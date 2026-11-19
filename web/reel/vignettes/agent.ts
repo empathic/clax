@@ -133,7 +133,7 @@ export default {
     const res = await fetch(`${d.base}/api/artifacts`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${d.token}`, "x-clax-session": session.id },
-      body: JSON.stringify({ title: "Northwind Ops", capabilities: { db: {} }, files: { "index.html": { content: v1, encoding: "utf8" } } }),
+      body: JSON.stringify({ title: "Northwind Ops", contract: "clax@1.0", capabilities: { db: {} }, files: { "index.html": { content: v1, encoding: "utf8" } } }),
     });
     if (!res.ok) throw new Error(`publish: ${res.status} ${await res.text()}`);
     const aid = ((await res.json()) as { artifact: { id: string } }).artifact.id;
@@ -144,7 +144,7 @@ export default {
     const owner = await ownerOf(stage.browser, origin, "Alex");
     const seed = await openAt(owner, origin, aid, 1);
     await seed.evaluate(async ([tasks, remaining]) => {
-      const db = await (window as unknown as { claude: { use(n: string): Promise<{ doc(p: string): { set(v: unknown): Promise<unknown> } }> } }).claude.use("db");
+      const db = (window as unknown as { clax: { db: { doc(p: string): { set(v: unknown): Promise<unknown> } } } }).clax.db;
       for (const [order, { id, ...task }] of tasks.entries()) await db.doc(`tasks/${id}`).set({ ...task, order });
       await db.doc("metrics/burndown").set({ remaining });
     }, [TASKS, BURNDOWN] as const);

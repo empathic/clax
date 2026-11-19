@@ -41,26 +41,27 @@ void main() {
   group('PromptBuilder.system', () {
     test(
       'is single-call.md, then the page contract, the runtime '
-      'capabilities, db.d.ts and clax-extensions.d.ts, in that order',
+      'capabilities and the contract 1.0 types, in that order',
       () async {
         final system = await PromptBuilder(rootBundle).system();
         final ownMd = await rootBundle.loadString(
           'assets/prompt/single-call.md',
         );
-        final dbTypes = File(appPath('assets/prompt/db.d.ts')).readAsStringSync();
-        final extTypes = File(appPath('assets/prompt/clax-extensions.d.ts'))
-            .readAsStringSync();
+        final types = [
+          for (final t in PromptBuilder.contractTypes)
+            File(appPath('assets/prompt/$t.d.ts')).readAsStringSync().trim(),
+        ];
 
         expect(system, startsWith(ownMd.trim()));
         expect(system, contains('## Page contract'));
-        expect(system, contains(dbTypes.trim()));
-        expect(system, contains(extTypes.trim()));
+        for (final t in types) {
+          expect(system, contains(t));
+        }
         final order = [
           system.indexOf(ownMd.trim()),
           system.indexOf('## Page contract'),
           system.indexOf('\n## Runtime capabilities\n'),
-          system.indexOf(dbTypes.trim()),
-          system.indexOf(extTypes.trim()),
+          for (final t in types) system.indexOf(t),
         ];
         expect(order.every((i) => i >= 0), isTrue, reason: '$order');
         expect([...order]..sort(), order);
@@ -83,14 +84,14 @@ void main() {
     test('the synced copies match the repository sources', () {
       // The gate's `scripts/sync-app-prompt.sh --check` proves this byte for
       // byte; this guards the d.ts copies from inside the test suite.
-      expect(
-        File(appPath('assets/prompt/db.d.ts')).readAsStringSync(),
-        File(appPath('../../web/contract/0.2.61/db.d.ts')).readAsStringSync(),
-      );
-      expect(
-        File(appPath('assets/prompt/clax-extensions.d.ts')).readAsStringSync(),
-        File(appPath('../../web/contract/clax-extensions.d.ts')).readAsStringSync(),
-      );
+      expect(PromptBuilder.contractTypes.first, 'clax');
+      for (final t in PromptBuilder.contractTypes) {
+        expect(
+          File(appPath('assets/prompt/$t.d.ts')).readAsStringSync(),
+          File(appPath('../../web/contract/$t/1.0/$t.d.ts')).readAsStringSync(),
+          reason: t,
+        );
+      }
     });
   });
 

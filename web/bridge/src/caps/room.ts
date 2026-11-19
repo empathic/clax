@@ -384,7 +384,7 @@ export function makeRoom(rpc: Pick<Rpc, "call" | "on">): Record<string, (...args
  * bridge/test/capabilities.test.ts). */
 export const ROOM_METHODS = PART_METHODS.room[1];
 
-/** The frozen `room` namespace a granted `room` resolves (`claude.use("room")`, `clax.room`). */
+/** The frozen `room` namespace a granted `room` resolves (the polyfill's `use("room")`, `clax.room`). */
 export function roomNamespace(rpc: Pick<Rpc, "call" | "on">): Readonly<Record<string, unknown>> {
   const m = makeRoom(rpc);
   return Object.freeze(Object.fromEntries(ROOM_METHODS.map(k => [k, m[k]])));

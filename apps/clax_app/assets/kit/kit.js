@@ -528,7 +528,10 @@ let dbPromise;
 export function getDb() {
   if (!dbPromise) {
     dbPromise = Promise.resolve()
-      .then(() => (window.claude && window.claude.use ? window.claude.use('db') : null))
+      .then(() => {
+        const db = window.clax && window.clax.db;
+        return db ? db.available.then((ok) => (ok ? db : null)) : null;
+      })
       .catch(() => null)
       .then((db) => {
         if (!db) {

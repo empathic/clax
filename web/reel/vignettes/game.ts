@@ -239,7 +239,7 @@ export default {
     const game = readFileSync(new URL("../seed/starchase.html", import.meta.url), "utf8");
     await d.offstage(() => api(base, token, `/api/artifacts/${aid}/versions`, {
       method: "POST", session: sid,
-      body: JSON.stringify({ if_version: 1, files: { "index.html": { content: game, encoding: "utf8" } }, capabilities: { room: {}, user: { scopes: ["profile"] } }, note: "A multiplayer star-chase", addresses: [tid] }),
+      body: JSON.stringify({ if_version: 1, files: { "index.html": { content: game, encoding: "utf8" } }, contract: "clax@1.0", capabilities: { room: {}, user: { scopes: ["profile"] } }, note: "A multiplayer star-chase", addresses: [tid] }),
     }));
     await d.offstage(() => api(base, token, `/api/artifacts/${aid}/threads/${tid}/comments`, { method: "POST", session: sid, body: JSON.stringify({ body: REPLY, author_kind: "agent" }) }));
     await d.until(async () => (await card.locator(".msg.agent").count()) > 0, "the agent's reply reached Alex's thread");

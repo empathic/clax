@@ -115,7 +115,7 @@ void main() {
         ['kit/fake-home.js'],
       );
       expect(tb.state.draft.files['kit/fake-home.js'], contains('fakeHome'));
-      expect(r['api'], contains('claude.use("home")'));
+      expect(r['api'], contains('await clax.home.available'));
     },
   );
 

@@ -651,12 +651,13 @@ export async function openArtifact(page: Page, base: string, id: string, n: numb
   return contentFrame(page, id, n);
 }
 
-/** Creates an artifact whose index.html is `html`, declaring `capabilities`. */
-export async function publishWith(base: string, token: string, title: string, html: string, capabilities: Record<string, unknown>) {
+/** Creates an artifact whose index.html is `html`, declaring `capabilities`
+ * and, when given, the root `contract` (`clax@1.0`). */
+export async function publishWith(base: string, token: string, title: string, html: string, capabilities: Record<string, unknown>, contract?: string) {
   const res = await fetch(`${base}/api/artifacts`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-    body: JSON.stringify({ title, capabilities, files: { "index.html": { content: html, encoding: "utf8" } } }),
+    body: JSON.stringify({ title, contract, capabilities, files: { "index.html": { content: html, encoding: "utf8" } } }),
   });
   if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
   return (await res.json()) as { artifact: { id: string; current_version: number } };

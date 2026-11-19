@@ -67,6 +67,7 @@ const PublishArgs = Type.Object({
   icon: opt(str("One generic word for the icon, such as chart or map.")),
   label: opt(str("Short label for this version.")),
   capabilities: opt(Type.Record(Type.String(), Type.Unknown(), { description: "Runtime capabilities the page declares, written as the version's `clax.json`; with a `clax.json` in `files`, it must equal that file's." })),
+  contract: opt(str("The root contract the page is written against, such as `clax@1.0`; omitted keeps the artifact's. Needed for a capability's `version`; with a `clax.json` in `files`, it must equal that file's `contract`.")),
   note: opt(str("A short change note for the person, at most 280 characters.")),
   addresses: opt(Type.Array(Type.String(), { description: "IDs of the comment threads this version addresses." })),
   tags: opt(Type.Array(Type.String(), { description: "Existing tags (names, from `tags`) to add to the artifact once published. Only the owner makes tags: an unknown one fails before anything is published, listing the tags there are." })),
@@ -1487,7 +1488,7 @@ class Tools {
     files[INDEX] = page;
     const body: Json = { files };
     if (title !== undefined) body.title = title;
-    for (const k of ["description", "icon", "label", "note"] as const) if (a[k] !== undefined) body[k] = a[k];
+    for (const k of ["description", "icon", "label", "contract", "note"] as const) if (a[k] !== undefined) body[k] = a[k];
     if (a.capabilities !== undefined) body.capabilities = a.capabilities;
     if (a.addresses) {
       for (const t of a.addresses) checkThreadId(t);

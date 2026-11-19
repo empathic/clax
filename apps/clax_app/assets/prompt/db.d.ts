@@ -7,9 +7,24 @@
  * surviving reloads, republishes, and sessions. The store is created on
  * the first write and erased when the artifact is deleted. Reads and
  * subscriptions see other viewers' writes live. Declare
- * `capabilities: {db: {}}` — a declaring artifact is organization-internal
- * and cannot be shared publicly, so every reader and writer is a
- * signed-in member of the owner's organization.
+ * `capabilities: {db: {}}`. A declaring artifact may be opened to the
+ * world: then anyone who loads its site, signed in or not, is a reader
+ * and writer at the `public` level below, which by default reads and
+ * writes nothing.
+ *
+ * PUBLIC. On a site open to the world, a visitor who is not signed in
+ * holds `public`, the level below `view`, and is known by an anonymous
+ * ID of their browser on this site alone: their `{self}` (their own
+ * `data/users/<id>/` subtree) and their author. That ID identifies a
+ * browser, not a person; never treat it as more. With no rule naming
+ * `public`, a visitor reads and writes nothing; name it to let strangers
+ * in, and only where they should be:
+ *   { path: "data/guestbook", read: "public", write: "public" },
+ *   { path: "data/users/{self}", read: "public", write: "public" }
+ * lets anyone read and sign the guestbook and keep their own subtree.
+ * `public` is the one write level below `interact`: a rule must name it
+ * as `write` for visitors to write. Their writes are rate limited per
+ * address and per artifact (`resource_exhausted`).
  *
  * ACCESS RULES. By default every viewer reads and writes shared
  * documents and each viewer's own `data/users/<id>/` subtree is private.
@@ -19,7 +34,9 @@
  * or Owner: also publishes versions and assets; an Editor from outside
  * the organization, invited by email, holds it only while the artifact
  * is not also shared by link), `owner` (the artifact's own owner; not a
- * person granted Owner), plus `view`, the lowest level, for paths that
+ * person granted Owner), plus `view`, the lowest level a viewer let in
+ * by the artifact's sharing holds (`public`, below it, is a world
+ * visitor's: see PUBLIC above), for paths that
  * should stay readable by everyone the server admits (Viewers, Commenters
  * and outside visitors hold `view`; it only ever widens reads, never
  * writes) — as the minimum level for each action at a path and below:
@@ -98,25 +115,34 @@
  * (`can("data.write")` = may write shared documents under the root rule;
  * `canEdit()` = admin, for controls a rule reserves for admin;
  * `isOwner()` = owner) rather than branching on the code. When
- * `can("data.write")` resolves null, or `claude.use("user")` itself
- * does, the platform has said nothing about this viewer's write level:
+ * `can("data.write")` resolves null, or `clax.user.available` resolves
+ * `false`, the platform has said nothing about this viewer's write level:
  * keep shared-data inputs, and if a well-formed `set()` then rejects
  * `invalid_argument` render them read-only for the rest of the visit.
  * Rules take effect for the live version on the next call after it goes
  * live; `{db: {}}` restores the defaults.
  * AVAILABILITY is a
- * per-view fact: obtain the namespace with `await claude.use("db")` —
- * it resolves `null` when this view cannot run db (not served, not
- * granted at initialization, or failed to load) — and handle the
+ * per-view fact: the namespace is `clax.db`, and
+ * `await clax.db.available` is `false` when this view cannot run db (not
+ * served, not granted at initialization, or failed to load); handle the
  * lifecycle rejection codes on calls and the `onSnapshot` error
  * callback.
+ *
+ * ANOTHER APP'S DOCUMENTS are readable through {@link DB.artifact} when
+ * this artifact declares the read in `capabilities.db.read`
+ * (`{"db": {"read": ["<id>"]}}`, at most 16 artifact IDs) and either that
+ * app shares with this one (`{"db": {"share": {"read": ["<this ID>"]}}}`)
+ * or the owner allows it: Clax asks the owner on the first read ("Let …
+ * read …'s data?") and keeps the answer. The reads are judged at `view`:
+ * documents private to one viewer (`data/users/<id>/…`) and paths whose
+ * rules need more than `view` behave as missing.
  */
 
 /** Rejection shape for every method and the `onSnapshot` error
- * callback. `message` is human-readable but not localized. */
-type DbError = {
+ * callback: a {@link HostError} with one of db's codes. `message` is
+ * human-readable but not localized. */
+type DbError = HostError & {
   code: DbErrorCode;
-  message: string;
 };
 
 /**
@@ -159,6 +185,20 @@ type DbError = {
  * on reads: a document this viewer cannot see behaves exactly like
  * one that does not exist (`exists: false`, omitted from queries).
  *
+ * Another app's documents ({@link DB.artifact}), on calls and on the
+ * `onSnapshot` error callback:
+ * - `not_declared` — this artifact's `capabilities.db.read` does not list
+ *   that app's ID (declare it: `{"db": {"read": ["<id>"]}}`), or that app
+ *   does not declare `db` and so keeps no documents to share. Nothing was
+ *   asked.
+ * - `not_granted` — the owner said no (Clax asks once per page load), or
+ *   a viewer who is not the owner has no grant to use. Render without that
+ *   app's data; retrying in this page load cannot succeed.
+ * When the owner withdraws a grant while the page runs, a live listener
+ * stops receiving that app's changes at once; its error callback gets
+ * `not_granted` at the listener's next refresh (after a reconnect of the
+ * event stream), and any later `get()` rejects `not_granted`.
+ *
  * Lifecycle codes (from the runtime itself, not the store):
  * - `not_granted` — this view did not grant db to the frame.
  * - `capability_disabled` — granted but not usable in this view
@@ -177,6 +217,7 @@ type DbErrorCode =
   | "quota_exceeded"
   | "unavailable"
   | "revoked"
+  | "not_declared"
   | "not_granted"
   | "capability_disabled"
   | "capability_removed"
@@ -490,8 +531,44 @@ type DB = {
    * segments (`tasks`, `boards/b1/columns`); throws `TypeError` for a
    * path that breaks the grammar above. */
   collection(path: string): CollectionReference;
+
+  /** Read-only refs over the documents of app `id` (an artifact ID); see
+   * ANOTHER APP'S DOCUMENTS above. Throws `TypeError` for a value that is
+   * not one; calls reject `not_declared` or `not_granted` as
+   * {@link DbErrorCode} describes. */
+  artifact(id: string): DbReadOnly;
 };
 
-interface ClaudeCapabilityMap {
-  db: DB;
+/** A document of another app: read and follow, never write. */
+type DbReadOnlyDocument = {
+  id: string;
+  path: string;
+  get(): Promise<DocumentSnapshot>;
+  onSnapshot(next: (snap: DocumentSnapshot) => void, error?: (e: DbError) => void): Unsubscribe;
+  collection(path: string): DbReadOnlyCollection;
+};
+
+/** A query over another app's collection: the builders of {@link Query}. */
+type DbReadOnlyQuery = {
+  where(field: string, op: string, value: unknown): DbReadOnlyQuery;
+  orderBy(field: string, dir?: "asc" | "desc"): DbReadOnlyQuery;
+  limit(n: number): DbReadOnlyQuery;
+  get(): Promise<QuerySnapshot>;
+  onSnapshot(next: (snap: QuerySnapshot) => void, error?: (e: DbError) => void): Unsubscribe;
+};
+
+/** A collection of another app (no `add`). */
+type DbReadOnlyCollection = DbReadOnlyQuery & {
+  path: string;
+  doc(id: string): DbReadOnlyDocument;
+};
+
+/** Another app's documents, read-only. */
+type DbReadOnly = {
+  doc(path: string): DbReadOnlyDocument;
+  collection(path: string): DbReadOnlyCollection;
+};
+
+interface ClaxCapabilityMap {
+  db: DB & Capability;
 }

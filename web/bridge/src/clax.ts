@@ -221,7 +221,7 @@ function capability(name: string, shapes: Readonly<Record<number, NamespaceShape
   const ns: object = CALLABLE.has(name) ? top("") : {};
   for (const m of members) Object.defineProperty(ns, m, { value: top(m), enumerable: true });
   // Not enumerated: a namespace's keys are its contract's members, the ones
-  // window.claude's use() (polyfill-claude.ts) always resolved.
+  // the polyfill's use() (polyfill-claude.ts) always resolved.
   Object.defineProperties(ns, {
     available: { get: ask },
     version: { get: () => version },

@@ -210,11 +210,12 @@
   render({ land: true });
 
   (async () => {
-    const c = window.claude;
-    if (!c || typeof c.use !== "function") return;
-    let user = null;
-    try { user = await c.use("user"); } catch (_) {}
-    try { db = await c.use("db"); } catch (_) {}
+    const c = window.clax;
+    if (!c) return;
+    /** The capability `cap` when this view can run it, else null. */
+    const granted = async (cap) => { try { return cap && (await cap.available) ? cap : null; } catch (_) { return null; } };
+    const user = await granted(c.user);
+    db = await granted(c.db);
     try { uid = user ? await user.id() : null; } catch (_) {}
     try { isOwner = user ? await user.isOwner() : false; } catch (_) {}
     if (!db) return;

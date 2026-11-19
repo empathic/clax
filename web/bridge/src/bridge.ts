@@ -2,8 +2,9 @@
  * Runtime bridge injected into every published page.
  * It exposes `window.clax` (clax.ts), each capability's namespace under the
  * root contract the page's tag names (`data-contract`), and on a page whose
- * tag names no `clax@` root (every page published before it) also
- * `window.claude.use(name)`, a polyfill over `window.clax` that resolves
+ * tag names no `clax@` root (every page published before it) also the
+ * `claude` global of contract 0.3.0, whose `use(name)` is a polyfill over
+ * `window.clax` that resolves
  * the namespace of each capability this view gets and `null` for the rest
  * (see `polyfill-claude.ts`); both share one grant per capability.
  * `db`, `assets`, `user` and `room` call the page's own origin
@@ -54,7 +55,7 @@
  * migration (`clax:migration`).
  * The daemon serves it right after the doctype (first in the skeleton's
  * `<head>` for a fragment), and only the document's first bridge tag runs, so
- * `window.clax` (and a legacy page's `window.claude`) exists before any page script; shell
+ * `window.clax` (and a legacy page's `claude` global) exists before any page script; shell
  * orders that read the page's content wait until the document has parsed.
  * While the page holds a `comments.customAnchors` registration, the bridge's
  * own comment mode, anchor resolution, and scroll-to stand down: the page
@@ -65,7 +66,7 @@
  * beside this script, never before the page has parsed: comment mode on the
  * first shell order that needs it (in practice right after the welcome),
  * clips when comment mode turns on, on the page's first request for an
- * origin capability (claude.use(), or a window.clax member or `available`)
+ * origin capability (the polyfill's `use()`, or a window.clax member or `available`)
  * the `origin` part (the site's client, those
  * capabilities' members and the room's socket), on a framed page's first
  * request for a shell capability the `caps` part (an unframed page gets
@@ -187,7 +188,7 @@ type PartName = keyof Parts;
   const resolveUse = (name: string): Promise<Grant | undefined> | null => ORIGIN_CAPABILITIES.includes(name)
     ? parts.origin().then(o => o.originUse(name, framed && rpc, parts.room, relay ? o.relayedSite(rpc, noCookie) : undefined, noCookie))
     : framed ? parts.caps().then(c => c.resolveUse(name, { rpc, sample: parts.sample, env: { ctx: commentsContext, clip: clips } })) : null;
-  // The page's requests for a capability (claude.use(), window.clax) not yet
+  // The page's requests for a capability (the polyfill's use(), window.clax) not yet
   // answered: the inspect view's tests start once they have
   // (`usesSettled`), as a page that wires its controls after its first
   // request is ready only then. One grant per name serves both globals.
@@ -206,7 +207,7 @@ type PartName = keyof Parts;
   };
   // Which runtime the page was written against: a `clax@` root gets
   // window.clax alone; any other value (every page published before Clax's
-  // own root) gets window.claude beside it.
+  // own root) gets the polyfill's `claude` global beside it.
   const contract = parseContract(meta.contract);
   // No source reports a change of a capability's availability to the page
   // yet, so window.clax's onAvailable hears none.
@@ -219,8 +220,8 @@ type PartName = keyof Parts;
   ]);
 
   // A page that already defined a non-configurable window.clax or
-  // window.claude keeps its own, with a warning. The polyfill is over the
-  // bridge's clax, so a page's own window.clax leaves window.claude working.
+  // `claude` keeps its own, with a warning. The polyfill is over the
+  // bridge's clax, so a page's own window.clax leaves the polyfill working.
   installGlobals(window, clax);
   if (contract.family === "legacy") installClaudePolyfill(clax, window);
 
@@ -486,7 +487,7 @@ type PartName = keyof Parts;
       // (`harness.ts`), the same way.
       case "clax:migrate": if (migrateFrame && typeof m.requestId === "string") {
         const requestId = m.requestId;
-        void parts.test().then(t => t.migrate(window, m, post, clock), err => post({ type: "clax:migration", requestId, ok: false, error: `the test harness did not load: ${err instanceof Error ? err.message : String(err)}` }));
+        void parts.test().then(t => t.migrate(window, m, post, clock, clax), err => post({ type: "clax:migration", requestId, ok: false, error: `the test harness did not load: ${err instanceof Error ? err.message : String(err)}` }));
       } break;
       case "clax:key": {
         const k = forwardedKey(m);

@@ -77,13 +77,22 @@ async function serve(page: Page, files: Record<string, string>, home?: Record<st
   if (home) {
     await page.addInitScript((state) => {
       const w = window as unknown as Record<string, unknown>;
-      w.claude = {
-        use: async (name: string) => {
-          const { fakeHome, fakeDb } = await import(`${location.origin}/kit/fake-home.js`);
-          if (name === "db") return (w.fakeDb ??= fakeDb((state as { docs?: Record<string, unknown> }).docs ?? {}));
-          if (name !== "home") return null;
-          return (w.fakeHome = fakeHome(state));
-        },
+      type Kit = { fakeHome(s: unknown): object; fakeDb(docs: unknown): object };
+      // A namespace whose `available` loads the kit on first read; its
+      // other members are those of what `make` builds from it, read live
+      // (a test may replace one on `window.fakeHome`).
+      const lazy = (make: (kit: Kit) => object) => {
+        let made: object | null = null;
+        let loaded: Promise<boolean> | undefined;
+        return new Proxy({}, {
+          get: (_, k) => k === "available"
+            ? (loaded ??= import(`${location.origin}/kit/fake-home.js`).then((mod: Kit) => { made = make(mod); return true; }))
+            : made ? Reflect.get(made, k) : undefined,
+        });
+      };
+      w.clax = {
+        home: lazy(({ fakeHome }) => (w.fakeHome = fakeHome(state))),
+        db: lazy(({ fakeDb }) => (w.fakeDb ??= fakeDb((state as { docs?: Record<string, unknown> }).docs ?? {})) as object),
       };
     }, home);
   }

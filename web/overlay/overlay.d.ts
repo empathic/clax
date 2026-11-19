@@ -3,9 +3,9 @@
 // `window.Clax`; the ES module `/_clax/overlay.mjs` exports the same names.
 // A plain page, a React or a SvelteKit app starts it once, in the browser:
 //
-//   const clax = Clax.overlay({ instance, queue, auth, launcher: false, context });
-//   clax.report({ mode: "screen" });
-//   clax.on("badge", n => …);
+//   const feedback = Clax.overlay({ instance, queue, auth, launcher: false, context });
+//   feedback.report({ mode: "screen" });
+//   feedback.on("badge", n => …);
 //
 // Kept equal to web/overlay/src/main.ts by web/overlay/src/dts-check.ts.
 

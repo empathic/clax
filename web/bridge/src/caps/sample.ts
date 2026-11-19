@@ -278,7 +278,7 @@ export function makeSample(rpc: Pick<Rpc, "call" | "on">): Record<string, (...ar
  * (checked against sample.d.ts in bridge/test/capabilities.test.ts). */
 export const SAMPLE_METHODS = PART_METHODS.sample[1];
 
-/** The `sample` namespace a granted `sample` resolves (`claude.use("sample")`, `clax.sample`): a frozen function
+/** The `sample` namespace a granted `sample` resolves (the polyfill's `use("sample")`, `clax.sample`): a frozen function
  * (the call) carrying `json` and `limits`. */
 export function sampleNamespace(rpc: Pick<Rpc, "call" | "on">): unknown {
   const m = makeSample(rpc) as Record<string, (...args: unknown[]) => unknown>;

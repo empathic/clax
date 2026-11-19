@@ -87,7 +87,7 @@ export const PEERS_MAX = 30;
 /** The least time between two `clax:cursor` messages, in ms (about ten a second). */
 export const LIVE_CURSOR_MS = 100;
 
-/** A page's request for capability `name` (`claude.use(name)`, or the first
+/** A page's request for capability `name` (the polyfill's `use(name)`, or the first
  * use of `window.clax[name]`); `name` is canonical (`self` is sent as `artifact`). */
 export type UseRequest = { type: "clax:use"; id: string; name: string };
 /** One namespace method call; `args` are structured-cloned from the page. */

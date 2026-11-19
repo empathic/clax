@@ -498,7 +498,8 @@ test('the save-failure notice drops the kept call it replaces: a tap on it opens
 test('a page whose db cannot be had says the arrangement cannot be saved, and a Star changes nothing', async () => {
   const home = fakeHome({ makes: [] });
   home.menuPick = 'star';
-  await start(root(), { use: async (name) => (name === 'home' ? home : Promise.reject(new Error('no db'))) });
+  home.available = Promise.resolve(true);
+  await start(root(), { home, db: { get available() { return Promise.reject(new Error('no db')); } } });
   await wait(() => section('all').length === SAMPLE.apps.length);
   await wait(() => ui.text('.h-notice') === 'Couldn’t save your arrangement');
   document.querySelector('[data-id="app-plants"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));

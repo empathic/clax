@@ -31,13 +31,16 @@ dark mode, and on a phone:
 - Browser storage (`localStorage`, `sessionStorage`, IndexedDB) is optional
   convenience only. Wrap every read and write in `try/catch` and make the page
   render correctly without it.
-- `window.claude.use(name)` is the entry point for runtime capabilities (see
-  "Runtime capabilities"). It resolves `null` for undeclared names (other than
-  `permissions` and `user`) and outside the viewer, except that `db`, `assets`,
-  `user` and `room` also work on the artifact's own site opened directly in a
-  browser (in the Clax app a room's `join` rejects `capability_disabled`: the
-  app opens no WebSocket), so pages must handle `null` and errors and work
-  without them.
+- `window.clax` is the entry point for runtime capabilities (see "Runtime
+  capabilities"): `clax.db`, `clax.user` and every other capability are
+  there before any page script runs, and `await clax.<name>.available`
+  says whether this view can run one. It is `false` for undeclared names
+  (other than `permissions` and `user`) and outside the viewer, except that
+  `db`, `assets`, `user` and `room` also work on the artifact's own site
+  opened directly in a browser (in the Clax app a room's `join` rejects
+  `capability_disabled`: the app opens no WebSocket), so pages must handle
+  `false` and errors and work without them. Name no top-level binding of
+  the page's own `clax`: it would hide `window.clax`.
 - Supporting files (stylesheets, scripts, images, data) are referenced with
   relative paths, for example `<link rel="stylesheet" href="style.css">`, and
   published under the same relative path in `files`. Do not use absolute

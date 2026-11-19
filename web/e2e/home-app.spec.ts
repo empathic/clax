@@ -141,10 +141,11 @@ test.describe("in app mode, through the shell", () => {
 const ORIGIN = "http://home.test";
 const TYPES: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".txt": "text/plain" };
 
-/** Serves the home app at ORIGIN; with `fake`, `claude.use("home")`
- * resolves the fake capability over that state (`window.fakeHome` keeps
- * its calls) and `claude.use("db")` a fake `db` seeded with `fake.docs`
- * and kept across reloads, else the page has no `claude` at all. */
+/** Serves the home app at ORIGIN; with `fake`, `window.clax.home` is the
+ * fake capability over that state (`window.fakeHome` keeps its calls) and
+ * `window.clax.db` a fake `db` seeded with `fake.docs` and kept across
+ * reloads, each available once kit/fake-home.js has loaded; else the page
+ * has no `clax` at all. */
 async function serve(page: Page, fake?: Record<string, unknown>) {
   const files = homeFiles();
   await page.route(`${ORIGIN}/**`, route => {
@@ -156,15 +157,22 @@ async function serve(page: Page, fake?: Record<string, unknown>) {
   if (fake) {
     await page.addInitScript((state) => {
       const w = window as unknown as Record<string, unknown>;
-      w.claude = {
-        use: async (name: string) => {
-          const { fakeHome, fakeDb } = await import(`${location.origin}/kit/fake-home.js`);
-          if (name === "db") return (w.fakeDb ??= fakeDb((state as { docs?: Record<string, unknown> }).docs ?? {}, { persist: "clax-home-db" }));
-          if (name !== "home") return null;
-          const home = fakeHome(state);
-          w.fakeHome = home;
-          return home;
-        },
+      type Kit = { fakeHome(s: unknown): object; fakeDb(docs: unknown, o: unknown): object };
+      // A namespace whose `available` loads the kit on first read; its
+      // other members are those of what `make` builds from it, read live
+      // (a test may replace one on `window.fakeHome`).
+      const lazy = (make: (kit: Kit) => object) => {
+        let made: object | null = null;
+        let loaded: Promise<boolean> | undefined;
+        return new Proxy({}, {
+          get: (_, k) => k === "available"
+            ? (loaded ??= import(`${location.origin}/kit/fake-home.js`).then((mod: Kit) => { made = make(mod); return true; }))
+            : made ? Reflect.get(made, k) : undefined,
+        });
+      };
+      w.clax = {
+        home: lazy(({ fakeHome }) => (w.fakeHome = fakeHome(state))),
+        db: lazy(({ fakeDb }) => (w.fakeDb ??= fakeDb((state as { docs?: Record<string, unknown> }).docs ?? {}, { persist: "clax-home-db" })) as object),
       };
     }, fake);
   }
