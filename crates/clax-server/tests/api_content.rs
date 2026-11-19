@@ -994,6 +994,46 @@ async fn the_runtime_contract_type_definitions_are_served_as_text() {
     assert_eq!(res.status(), 200);
 }
 
+/// Clax's own contract, the root and each capability versioned apart, is
+/// served at `/_clax/contract/<name>/<major>.<minor>/<name>.d.ts` for each
+/// version `web/contract/versions.json` names, beside the 0.3.0 files.
+#[tokio::test]
+async fn the_versioned_clax_contracts_are_served_as_text() {
+    let ts = TestServer::spawn().await;
+    for (path, want) in [
+        (
+            "/_clax/contract/clax/1.0/clax.d.ts",
+            include_str!("../../../web/contract/clax/1.0/clax.d.ts"),
+        ),
+        (
+            "/_clax/contract/db/1.0/db.d.ts",
+            include_str!("../../../web/contract/db/1.0/db.d.ts"),
+        ),
+        (
+            "/_clax/contract/net/1.0/net.d.ts",
+            include_str!("../../../web/contract/net/1.0/net.d.ts"),
+        ),
+        (
+            "/_clax/contract/0.3.0/claude.d.ts",
+            include_str!("../../../web/contract/0.3.0/claude.d.ts"),
+        ),
+    ] {
+        let res = ts.get(path).await;
+        assert_eq!(res.status(), 200, "{path}");
+        assert_eq!(res.headers()["content-type"], "text/plain; charset=utf-8");
+        assert_eq!(res.text().await.unwrap(), want, "{path}");
+    }
+    for missing in [
+        "/_clax/contract/db/9.0/db.d.ts",
+        "/_clax/contract/db/1.0/room.d.ts",
+        "/_clax/contract/files/1.0/files.d.ts",
+        "/_clax/contract/clax/1.0/",
+        "/_clax/contract/versions.json",
+    ] {
+        assert_eq!(ts.get(missing).await.status(), 404, "{missing}");
+    }
+}
+
 /// A local daemon serves this machine alone: a browser of another machine
 /// that is no connected person's reads nothing, not the shell's page, not
 /// the API, not an artifact's site (`clax_http::identity::local_peers`).
