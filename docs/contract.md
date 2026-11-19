@@ -253,6 +253,7 @@ Arguments:
 | `note` | string | no | This version's change note for the person, at most 280 characters (longer is cut, with `note_truncated: true`). |
 | `addresses` | array of thread IDs | no | Threads of this artifact this version addresses (at most 50). Linking does not resolve them. |
 | `capabilities` | object | no | The page's runtime capabilities declaration, as a full set (below). Clax writes it as the version's `clax.json`; with a `clax.json` in `files`, it must equal that file's. |
+| `contract` | string | no | The root contract the page is written against, `clax@<major>.<minor>` such as `clax@1.0` (below). Omitted keeps the artifact's; with a `clax.json` in `files`, it must equal that file's `contract`. |
 | `tags` | array of strings | no | Existing tags (names or IDs, see "Tags") to add to the artifact once published. |
 
 On an update, an omitted `title`, `description`, `icon` or `capabilities`
@@ -288,6 +289,33 @@ declaration when its pusher does not administer the page, is no version
 `capabilities` is written as the restored version's `clax.json`.
 `clax.json` is in no content hash (`content_sha256`), so a version the
 daemon writes it into keeps the hash of the files it was sent.
+
+The manifest also says which contract the page is written against:
+`{"contract": "clax@1.0", "capabilities": {"db": {"version": "1.2"}}}`.
+`contract` is the root contract, optional, `clax@<major>.<minor>`; a
+capability's `version`, a key every capability reserves, is that
+capability's own version, `<major>.<minor>`, and a capability that declares
+none is at `1.0`. Each means "written against this major, needing at least
+this minor". The daemon serves the latest minor of each major it supports
+(each with its type definitions at
+`/_clax/contract/<name>/<major>.<minor>/<name>.d.ts`, the root's `name`
+being `clax`). A malformed `contract` (in `clax.json`
+or the argument) is 400 `invalid_manifest`, a malformed `version` 400
+`invalid_capabilities`, and a `contract` argument that differs from the
+`clax.json` sent with it 400 `manifest_mismatch`. A root, or a capability
+version, the daemon does not serve (a major it does not serve, or a minor
+above the one it serves) is 400 `contract_unsupported`, whose message names
+what was asked and the versions served. A capability `version` needs a root
+contract in force, declared with it or stored on the artifact (else 400
+`invalid_manifest`). The root is the artifact's: declaring one stores it,
+and a publish that names none (no argument, no `clax.json`, or a
+`clax.json` without `contract`) keeps the stored one. An artifact that never
+declared one stores `0.3.0`, and every version of an artifact is served with
+its root as the bridge tag's `data-contract` (`0.3.0` for any root that is
+not `clax@…`). A fork and a draft of an app keep its root. A commit pushed
+with a `clax.json` declares its root the same way; one the daemon does not
+serve is refused as other declarations are (`version.push_refused`, reason
+`contract_unsupported`).
 
 The result also carries `note` and `addressed` (every thread linked to the
 new version: those named, plus those this session was marked working on for
@@ -444,6 +472,9 @@ Errors:
 - `body_too_large`: the files together exceed 64 MiB decoded, or the request
   body exceeds 96 MiB.
 - `label_too_long`: `label` exceeds 60 characters.
+- `contract_unsupported`: the root `contract`, or a capability's `version`,
+  is one the daemon does not serve; the message names what was asked and
+  the versions served (see `clax.json` above).
 - `invalid_icon`: `icon.svg` breaks a rule of the icon subset ("Page
   contract"). The message is the sentence to act on; extra field `rule`
   names the rule: `too_large`, `not_xml`, `doctype`, `nesting`,
@@ -8352,7 +8383,10 @@ The gated capabilities are `net`, `sample`, `shell`, `notify`, `share`,
 `use("account")` resolves `null` even once approved, and a page should not
 declare it. A gated name takes effect only once it is approved, and the
 declaration in force is the declaration without what waits: `net.hosts`
-cut to the approved hosts, and `net` gone when none is approved.
+cut to the approved hosts, and `net` gone when none is approved. A gated
+name declared at a `version` whose major differs from the approved
+declaration's (no `version` is `1.0`) waits as a new name does; a minor
+change does not wait.
 
 **Who approves.** Only the person who answers for the artifact, in Clax
 itself: on a local Clax its owner alone (a maker who is not the owner gets

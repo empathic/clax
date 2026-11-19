@@ -19,7 +19,7 @@ use super::Store;
 use super::artifacts::delete_record;
 use super::docs::caps_in;
 use clax_core::audit::AuditCtx;
-use clax_core::model::{Artifact, CONTRACT_VERSION, Version};
+use clax_core::model::{Artifact, Version};
 use clax_core::publish::ValidatedPublish;
 use clax_core::{ArtifactId, CoreError, Result};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -181,6 +181,13 @@ impl Store {
             .filter(|t| !t.trim().is_empty())
             .unwrap_or_else(|| "Untitled".to_string());
         let caps = p.capabilities.clone().unwrap_or(serde_json::json!({}));
+        // A draft of an app keeps its app's root, as its maker carries the
+        // app's declaration, unless it declares its own.
+        let inherited = match of {
+            Some(of) => self.contract_of(of)?,
+            None => None,
+        };
+        let contract = super::artifacts::stored_contract(p.contract, inherited);
         self.with_tx(|tx| {
             tx.execute(
                 "INSERT INTO artifacts (id, title, description, icon, created_at, updated_at, current_version,
@@ -194,7 +201,7 @@ impl Store {
                     p.icon,
                     now,
                     caps.to_string(),
-                    CONTRACT_VERSION,
+                    contract,
                     of.map(ArtifactId::as_str),
                     inherit_net
                 ],
@@ -560,6 +567,24 @@ mod tests {
         assert!(
             reopened.is_hidden(did.as_str()),
             "the hidden set survives a restart"
+        );
+    }
+
+    #[test]
+    fn a_draft_keeps_its_apps_root_contract_unless_it_declares_one() {
+        let (_d, st) = store();
+        let mut p = publish("App", None);
+        p.contract = Some(clax_core::contract::Version::FIRST);
+        let (app, _) = st.create_artifact(DAEMON, p, None).unwrap();
+        let app = ArtifactId::parse(&app.id).unwrap();
+        let d = st
+            .create_draft(DAEMON, Some(&app), publish("Draft", None))
+            .unwrap();
+        assert_eq!(d.artifact.contract_version, "clax@1.0");
+        let d = st.create_draft(DAEMON, None, publish("New", None)).unwrap();
+        assert_eq!(
+            d.artifact.contract_version, "0.3.0",
+            "a new app's is legacy"
         );
     }
 

@@ -28,7 +28,7 @@ class CapabilityDelta {
   const CapabilityDelta({required this.capabilities, required this.hosts});
 
   /// New top-level capability names (`net` among them only when the live
-  /// app declared none).
+  /// app declared none), and gated ones declared at a new major.
   final List<String> capabilities;
 
   /// `net` hosts the live app did not declare.
@@ -37,7 +37,35 @@ class CapabilityDelta {
   bool get isEmpty => capabilities.isEmpty && hosts.isEmpty;
 }
 
-/// What [next] declares beyond [live].
+/// The capabilities that reach past the page and so wait for approval:
+/// `GATED` in `crates/clax-core/src/capabilities.rs`.
+const gatedCapabilities = {
+  'net',
+  'sample',
+  'account',
+  'shell',
+  'notify',
+  'share',
+  'file',
+  'camera',
+  'location',
+};
+
+/// The major of a capability config's `version` (`"2.3"` is 2): 1 when it
+/// declares none, or one that is not `<major>.<minor>`.
+int _major(Object? config) => switch (config) {
+  {'version': final String v} => switch (RegExp(
+    r'^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$',
+  ).firstMatch(v)) {
+    final m? => int.tryParse(m.group(1)!) ?? 1,
+    null => 1,
+  },
+  _ => 1,
+};
+
+/// What [next] declares beyond [live]: names [live] lacks, and a
+/// [gatedCapabilities] name whose `version` major differs from [live]'s
+/// (a minor change adds nothing).
 CapabilityDelta addedCapabilities(
   Map<String, Object?> live,
   Map<String, Object?> next,
@@ -52,7 +80,10 @@ CapabilityDelta addedCapabilities(
   return CapabilityDelta(
     capabilities: [
       for (final k in next.keys)
-        if (!live.containsKey(k)) k,
+        if (!live.containsKey(k) ||
+            (gatedCapabilities.contains(k) &&
+                _major(live[k]) != _major(next[k])))
+          k,
     ],
     hosts: [
       for (final h in hostsOf(next))

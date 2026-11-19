@@ -8,7 +8,6 @@ use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use clax_core::model::CONTRACT_VERSION;
 use clax_core::model::FileMeta;
 use clax_core::publish::INDEX;
 use clax_core::wrap::wrap_page_framed_by;
@@ -180,9 +179,12 @@ async fn lookup(
     s.store_call_async(move |st| async move {
         // A deleted artifact's versions stay behind its row, and its files
         // until its content is removed: neither is served once it is gone.
-        st.get_artifact(&id)?.ok_or(CoreError::NotFound)?;
+        let artifact = st.get_artifact(&id)?.ok_or(CoreError::NotFound)?;
         let csp = st.content_security_policy(&id)?;
         let meta = st.file_meta(&id, n, &file)?.ok_or(CoreError::NotFound)?;
+        // Every version's page carries the artifact's root contract.
+        let contract = clax_core::contract::stamp(&artifact.contract_version);
+        cache.follow_contract(id.as_str(), contract);
         if !always_wrap && !is_html(&meta.content_type) {
             return Ok((
                 Served::Raw(read_bytes(&st, &id, n, &file).await?, meta),
@@ -209,7 +211,7 @@ async fn lookup(
                         &page,
                         id.as_str(),
                         n,
-                        CONTRACT_VERSION,
+                        contract,
                         &file,
                         &bridge,
                         Some(&shell),

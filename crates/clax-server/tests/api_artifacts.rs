@@ -609,6 +609,14 @@ async fn publish_body(
     (res.status().as_u16(), res.json().await.unwrap())
 }
 
+/// The manifest declaring `caps` and no root contract.
+fn manifest(caps: serde_json::Value) -> clax_core::manifest::Manifest {
+    clax_core::manifest::Manifest {
+        contract: None,
+        capabilities: caps,
+    }
+}
+
 async fn version_file(ts: &TestServer, aid: &str, n: u32, path: &str) -> reqwest::Response {
     ts.get(&format!("/api/artifacts/{aid}/versions/{n}/files/{path}"))
         .await
@@ -722,6 +730,120 @@ async fn a_capabilities_argument_that_differs_from_clax_json_is_refused() {
 }
 
 #[tokio::test]
+async fn a_declaration_this_clax_does_not_serve_is_refused() {
+    let ts = TestServer::spawn().await;
+    let page = |m: serde_json::Value| json!({"index.html": {"content": "<p>"}, "clax.json": {"content": m.to_string()}});
+    for (manifest, want, names) in [
+        (
+            json!({"contract": "clax@2.0", "capabilities": {}}),
+            "contract_unsupported",
+            "clax",
+        ),
+        (
+            json!({"contract": "clax@1.0", "capabilities": {"db": {"version": "2.0"}}}),
+            "contract_unsupported",
+            "db",
+        ),
+        (
+            json!({"contract": "clax@1.0", "capabilities": {"db": {"version": "1.1"}}}),
+            "contract_unsupported",
+            "db",
+        ),
+        (
+            json!({"capabilities": {"db": {"version": "1.0"}}}),
+            "invalid_manifest",
+            "contract",
+        ),
+        (
+            json!({"contract": "clax@1", "capabilities": {}}),
+            "invalid_manifest",
+            "contract",
+        ),
+        (
+            json!({"contract": "clax@1.0", "capabilities": {"db": {"version": "1"}}}),
+            "invalid_capabilities",
+            "db.version",
+        ),
+    ] {
+        let (s, v) = publish_body(&ts, None, 0, json!({"files": page(manifest.clone())})).await;
+        assert_eq!(
+            (s, v["error"]["code"].as_str()),
+            (400, Some(want)),
+            "{manifest}: {v}"
+        );
+        let message = v["error"]["message"].as_str().unwrap();
+        assert!(message.contains(names), "{manifest}: {message}");
+    }
+    let list: serde_json::Value = ts.get("/api/artifacts").await.json().await.unwrap();
+    assert_eq!(list["artifacts"], json!([]), "nothing is published");
+    // The argument and the file must agree, as capabilities must.
+    let (s, v) = publish_body(
+        &ts,
+        None,
+        0,
+        json!({"contract": "clax@1.0", "files": page(json!({"capabilities": {}}))}),
+    )
+    .await;
+    assert_eq!(
+        (s, v["error"]["code"].as_str()),
+        (400, Some("manifest_mismatch")),
+        "{v}"
+    );
+}
+
+#[tokio::test]
+async fn capability_versions_take_the_artifacts_stored_root() {
+    let ts = TestServer::spawn().await;
+    let (s, v) = publish_body(
+        &ts,
+        None,
+        0,
+        json!({"contract": "clax@1.0", "files": {"index.html": {"content": "<p>"}}}),
+    )
+    .await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(v["artifact"]["contract_version"], "clax@1.0", "{v}");
+    let aid = v["artifact"]["id"].as_str().unwrap().to_string();
+    // The root is kept, so capabilities alone may declare versions.
+    let (s, v) = publish_body(
+        &ts,
+        Some(&aid),
+        1,
+        json!({"capabilities": {"db": {"version": "1.0"}}, "files": {"index.html": {"content": "<p>2"}}}),
+    )
+    .await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(
+        v["artifact"]["capabilities"],
+        json!({"db": {"version": "1.0"}}),
+        "{v}"
+    );
+    assert_eq!(v["artifact"]["contract_version"], "clax@1.0", "{v}");
+    // A legacy artifact has no root to take.
+    let (_, v) = publish_body(
+        &ts,
+        None,
+        0,
+        json!({"files": {"index.html": {"content": "<p>"}}}),
+    )
+    .await;
+    assert_eq!(v["artifact"]["contract_version"], "0.3.0", "{v}");
+    let legacy = v["artifact"]["id"].as_str().unwrap().to_string();
+    let (s, v) = publish_body(
+        &ts,
+        Some(&legacy),
+        1,
+        json!({"capabilities": {"db": {"version": "1.0"}}, "files": {"index.html": {"content": "<p>2"}}}),
+    )
+    .await;
+    assert_eq!(
+        (s, v["error"]["code"].as_str()),
+        (400, Some("invalid_manifest")),
+        "{v}"
+    );
+}
+
+#[tokio::test]
 async fn a_capabilities_argument_alone_writes_clax_json() {
     let ts = TestServer::spawn().await;
     let caps = json!({"db": {}, "user": {"scopes": ["profile"]}});
@@ -739,7 +861,7 @@ async fn a_capabilities_argument_alone_writes_clax_json() {
     assert_eq!(res.status(), 200);
     assert_eq!(
         res.bytes().await.unwrap().to_vec(),
-        clax_core::manifest::render(&caps)
+        clax_core::manifest::render(&manifest(caps.clone()))
     );
     // A new argument rewrites it.
     let (s, v) = publish_body(
@@ -758,7 +880,7 @@ async fn a_capabilities_argument_alone_writes_clax_json() {
             .await
             .unwrap()
             .to_vec(),
-        clax_core::manifest::render(&json!({}))
+        clax_core::manifest::render(&manifest(json!({})))
     );
 }
 
@@ -790,7 +912,7 @@ async fn clax_json_carries_forward_when_a_publish_names_neither() {
             .await
             .unwrap()
             .to_vec(),
-        clax_core::manifest::render(&json!({"db": {}}))
+        clax_core::manifest::render(&manifest(json!({"db": {}})))
     );
     // Removing the file clears the declaration.
     let (s, v) = publish_body(
@@ -912,6 +1034,6 @@ async fn a_clax_json_from_before_manifests_owns_nothing() {
             .await
             .unwrap()
             .to_vec(),
-        clax_core::manifest::render(&json!({"db": {}}))
+        clax_core::manifest::render(&manifest(json!({"db": {}})))
     );
 }

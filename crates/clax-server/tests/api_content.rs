@@ -24,6 +24,71 @@ fn without_frame(html: &[u8]) -> String {
     }
 }
 
+/// The `data-contract` version `n` of `id`'s page is served with.
+async fn served_contract(ts: &TestServer, id: &str, n: u32) -> String {
+    let html = ts
+        .site_get(id, &format!("/_clax/v/{n}/"))
+        .await
+        .text()
+        .await
+        .unwrap();
+    let at = html.find("data-contract=\"").expect("a bridge tag") + "data-contract=\"".len();
+    html[at..at + html[at..].find('"').unwrap()].to_string()
+}
+
+/// Publishes version `n` of `id` from `body`.
+async fn publish_next(ts: &TestServer, id: &str, n: u32, mut body: serde_json::Value) {
+    body["if_version"] = serde_json::json!(n - 1);
+    let res = ts
+        .post_json(&format!("/api/artifacts/{id}/versions"), body)
+        .await;
+    assert_eq!(res.status(), 201, "{}", res.text().await.unwrap());
+}
+
+#[tokio::test]
+async fn the_bridge_tag_carries_the_artifacts_root_contract() {
+    let ts = TestServer::spawn().await;
+    let created = ts.publish("R", &[("index.html", "<p>1")]).await;
+    let id = created["artifact"]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        served_contract(&ts, &id, 1).await,
+        "0.3.0",
+        "no declaration is legacy"
+    );
+    publish_next(
+        &ts,
+        &id,
+        2,
+        serde_json::json!({"contract": "clax@1.0", "files": {"index.html": {"content": "<p>2"}}}),
+    )
+    .await;
+    // Publishing with no manifest keeps it, and so does a clax.json that
+    // names no contract.
+    publish_next(
+        &ts,
+        &id,
+        3,
+        serde_json::json!({"files": {"index.html": {"content": "<p>3"}}}),
+    )
+    .await;
+    publish_next(
+        &ts,
+        &id,
+        4,
+        serde_json::json!({"files": {"index.html": {"content": "<p>4"},
+                                     "clax.json": {"content": "{\"capabilities\": {}}"}}}),
+    )
+    .await;
+    for n in [2, 3, 4] {
+        assert_eq!(served_contract(&ts, &id, n).await, "clax@1.0", "v{n}");
+    }
+    assert_eq!(
+        served_contract(&ts, &id, 1).await,
+        "clax@1.0",
+        "the root is the artifact's for every version, a page served before too"
+    );
+}
+
 #[tokio::test]
 async fn serves_wrapped_index_and_files_with_caching_headers() {
     let ts = TestServer::spawn().await;

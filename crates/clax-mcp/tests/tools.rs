@@ -116,6 +116,34 @@ async fn publish_then_read_round_trips_the_page_and_files() {
 }
 
 #[tokio::test]
+async fn publish_passes_the_root_contract() {
+    let ts = TestServer::spawn().await;
+    let t = tools_for(&ts);
+    let made = ok(t
+        .publish(Parameters(PublishArgs {
+            contract: Some("clax@1.0".into()),
+            capabilities: Some(serde_json::json!({"db": {"version": "1.0"}})),
+            ..html("Rooted", "<p>1")
+        }))
+        .await);
+    let id = made["artifact_id"].as_str().unwrap().to_string();
+    let got: Value = ts
+        .get(&format!("/api/artifacts/{id}"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(got["artifact"]["contract_version"], "clax@1.0", "{got}");
+    let e = err(t
+        .publish(Parameters(PublishArgs {
+            contract: Some("clax@9.0".into()),
+            ..html("Unserved", "<p>1")
+        }))
+        .await);
+    assert_eq!(e["error"]["code"], "contract_unsupported", "{e}");
+}
+
+#[tokio::test]
 async fn publish_declares_through_clax_json_and_writes_it_from_capabilities() {
     let ts = TestServer::spawn().await;
     let t = tools_for(&ts);
@@ -151,7 +179,10 @@ async fn publish_declares_through_clax_json_and_writes_it_from_capabilities() {
         .await);
     assert_eq!(
         read["content"].as_str().unwrap().as_bytes(),
-        clax_core::manifest::render(&caps)
+        clax_core::manifest::render(&clax_core::manifest::Manifest {
+            contract: None,
+            capabilities: caps.clone(),
+        })
     );
     let e = err(t
         .publish(Parameters(PublishArgs {

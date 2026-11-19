@@ -691,7 +691,7 @@ impl Store {
             "INSERT INTO artifacts (id, title, created_at, updated_at, current_version, pinned,
                 capabilities_json, contract_version, owner_session_id, remote_mirror)
              VALUES (?1, ?2, ?3, ?3, 0, 0, '{}', ?4, NULL, 1)",
-            params![id.as_str(), title, now, clax_core::model::CONTRACT_VERSION],
+            params![id.as_str(), title, now, clax_core::model::LEGACY_CONTRACT],
         )?;
         tx.execute(
             "INSERT INTO remote_links (artifact_id, remote_id, remote_artifact_id, url,

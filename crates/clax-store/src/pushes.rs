@@ -210,6 +210,7 @@ impl Store {
                         code @ ("push_too_large"
                         | "invalid_manifest"
                         | "invalid_capabilities"
+                        | "contract_unsupported"
                         | "admin_only"),
                     ..
                 }) => {
@@ -385,9 +386,10 @@ impl Store {
     }
 
     /// The declaration pushed `changes` make through `clax.json` (see the
-    /// [module docs](self)), by `person` (`None`: the owner): the file's
-    /// `capabilities` when the commit changes it, `{}` when it removes it,
-    /// `None` when it leaves it as it was.
+    /// [module docs](self)), by `person` (`None`: the owner), as a root
+    /// contract and capabilities: the file's `contract` (`None` keeps the
+    /// stored root) and `capabilities` when the commit changes it, no root
+    /// and `{}` when it removes it, neither when it leaves it as it was.
     ///
     /// # Errors
     /// `invalid_manifest` or `invalid_capabilities` for a file that is not
@@ -398,15 +400,18 @@ impl Store {
         id: &ArtifactId,
         changes: &BTreeMap<String, FileChange>,
         person: Option<&str>,
-    ) -> Result<Option<serde_json::Value>> {
-        let caps = match changes.get(clax_core::manifest::MANIFEST_PATH) {
-            None => return Ok(None),
-            Some(FileChange::Remove) => serde_json::json!({}),
+    ) -> Result<(
+        Option<clax_core::contract::Version>,
+        Option<serde_json::Value>,
+    )> {
+        let (contract, caps) = match changes.get(clax_core::manifest::MANIFEST_PATH) {
+            None => return Ok((None, None)),
+            Some(FileChange::Remove) => (None, serde_json::json!({})),
             Some(FileChange::Put(f)) => {
-                let caps = clax_core::manifest::parse(&f.bytes)?;
-                clax_core::capabilities::validate(&caps)?;
-                clax_core::db::ReadDecl::from_capabilities(&caps, id.as_str())?;
-                caps
+                let m = clax_core::manifest::parse(&f.bytes)?;
+                clax_core::capabilities::validate(&m.capabilities)?;
+                clax_core::db::ReadDecl::from_capabilities(&m.capabilities, id.as_str())?;
+                (m.contract, m.capabilities)
             }
         };
         let current = self.get_artifact(id)?.ok_or(CoreError::NotFound)?;
@@ -416,7 +421,7 @@ impl Store {
                 "only the page's maker (on a local Clax, the owner too) changes its capabilities",
             ));
         }
-        Ok(Some(caps))
+        Ok((contract, Some(caps)))
     }
 
     /// Records pushed commit `c` as version `current + 1`; `refused` are
@@ -488,7 +493,7 @@ impl Store {
                 changes.insert(path.clone(), FileChange::Remove);
             }
         }
-        let capabilities = self.pushed_declaration(id, &changes, person.as_deref())?;
+        let (contract, capabilities) = self.pushed_declaration(id, &changes, person.as_deref())?;
         // The new version's authors: its publisher, and whoever wrote the
         // files it carries unchanged.
         let mut authors = vec![Author::of_token(person.as_deref())];
@@ -513,6 +518,7 @@ impl Store {
             label: None,
             if_version: Some(current),
             capabilities,
+            contract,
             files: changes,
             note,
             note_truncated,

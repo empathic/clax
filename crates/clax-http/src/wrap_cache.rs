@@ -2,7 +2,8 @@
 //! recently used first out once the wrapped pages exceed a byte budget. A file
 //! that cannot be wrapped (not UTF-8) is cached as such, so it is not read again
 //! to find out. Versions are immutable, so an entry only becomes stale when its
-//! artifact is deleted.
+//! artifact is deleted, or when the artifact's root contract, which every
+//! version's page is stamped with, changes ([`WrapCache::follow_contract`]).
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -26,6 +27,9 @@ struct Inner {
     bytes: usize,
     /// The bridge version the cached pages name (see [`WrapCache::follow_bridge`]).
     bridge: String,
+    /// The root contract each artifact's cached pages are stamped with
+    /// (see [`WrapCache::follow_contract`]).
+    contracts: HashMap<String, String>,
 }
 
 /// What an entry counts against the budget: its key's bytes, plus the wrapped
@@ -55,6 +59,7 @@ impl WrapCache {
                 order: VecDeque::new(),
                 bytes: 0,
                 bridge: String::new(),
+                contracts: HashMap::new(),
             }),
             max_bytes,
         }
@@ -123,7 +128,31 @@ impl WrapCache {
             g.order.clear();
             g.bytes = 0;
             g.bridge = bridge.to_string();
+            g.contracts.clear();
         }
+    }
+
+    /// Drops the cached pages of `artifact_id` when `contract` is not the
+    /// root contract they were stamped with, so every version's page names
+    /// the artifact's current root (a publish may declare a new one).
+    /// An artifact this cache has not followed has no page cached with
+    /// another root: its pages are cached only after this call.
+    pub fn follow_contract(&self, artifact_id: &str, contract: &str) {
+        let stale = {
+            let g = self.inner.lock().unwrap();
+            match g.contracts.get(artifact_id) {
+                Some(c) if c == contract => return,
+                followed => followed.is_some(),
+            }
+        };
+        if stale {
+            self.remove_artifact(artifact_id);
+        }
+        self.inner
+            .lock()
+            .unwrap()
+            .contracts
+            .insert(artifact_id.to_string(), contract.to_string());
     }
 
     /// Bytes the cached entries count against the budget (keys included).
@@ -144,6 +173,7 @@ impl WrapCache {
         });
         g.bytes -= freed;
         g.order.retain(|(id, _, _)| id != artifact_id);
+        g.contracts.remove(artifact_id);
     }
 }
 
@@ -252,5 +282,19 @@ mod tests {
             "larger than the budget: served, not cached"
         );
         assert_eq!(c.bytes(), 38);
+    }
+
+    #[test]
+    fn a_new_root_contract_drops_its_artifacts_pages() {
+        let c = WrapCache::new(1 << 20);
+        c.follow_contract("a", "0.3.0");
+        c.follow_contract("b", "0.3.0");
+        page(&c, "a", "index.html", "a1");
+        page(&c, "b", "index.html", "b1");
+        c.follow_contract("a", "0.3.0");
+        assert!(c.contains("a", 1, "index.html"), "the same root keeps it");
+        c.follow_contract("a", "clax@1.0");
+        assert!(!c.contains("a", 1, "index.html"));
+        assert!(c.contains("b", 1, "index.html"), "another artifact's stay");
     }
 }

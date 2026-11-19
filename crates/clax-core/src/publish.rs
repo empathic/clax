@@ -48,6 +48,11 @@ pub struct PublishRequest {
     pub label: Option<String>,
     pub if_version: Option<u32>,
     pub capabilities: Option<serde_json::Value>,
+    /// The root contract the page declares, `clax@<major>.<minor>`; `None`
+    /// (omitted or `null`) keeps the stored one. With a `clax.json` among
+    /// the files it must equal that file's ([`validate`]).
+    #[serde(default)]
+    pub contract: Option<String>,
     #[serde(default)]
     pub files: BTreeMap<String, Option<FileInput>>,
     /// A short change note for the version's changelog.
@@ -92,6 +97,10 @@ pub struct ValidatedPublish {
     pub label: Option<String>,
     pub if_version: Option<u32>,
     pub capabilities: Option<serde_json::Value>,
+    /// The root contract declared (by the `contract` argument or
+    /// `clax.json`); `None` keeps the artifact's stored one
+    /// ([`crate::model::LEGACY_CONTRACT`] for a new artifact).
+    pub contract: Option<crate::contract::Version>,
     pub files: BTreeMap<String, FileChange>,
     /// The note after [`crate::working::clean_line`].
     pub note: Option<String>,
@@ -633,49 +642,89 @@ pub fn check_meta_text(
     Ok(())
 }
 
-/// The declaration a publish makes, from its `capabilities` argument
-/// (`None` when omitted or `null`, already validated) and its files:
+/// The root contract a `contract` argument names: `None` when omitted.
+///
+/// # Errors
+/// `invalid_manifest` when it is not `clax@<major>.<minor>`.
+fn contract_argument(argument: Option<&str>) -> Result<Option<crate::contract::Version>> {
+    use crate::contract::{Version, parse_root, root_wire};
+    argument
+        .map(|a| {
+            parse_root(a).ok_or_else(|| {
+                CoreError::invalid(
+                    "invalid_manifest",
+                    format!(
+                        "contract is \"clax@<major>.<minor>\", such as \"{}\"; \"{a}\" is not",
+                        root_wire(Version::FIRST)
+                    ),
+                )
+            })
+        })
+        .transpose()
+}
+
+/// The declaration a publish makes, from its `capabilities` and `contract`
+/// arguments (`None` when omitted or `null`; the capabilities already
+/// validated) and its files, as a root contract and capabilities:
 ///
 /// - a `clax.json` among them ([`crate::manifest::MANIFEST_PATH`]) is the
-///   declaration: its `capabilities` must parse and validate, and an
-///   argument must equal it (else 400 `manifest_mismatch`);
-/// - an argument without one writes it ([`crate::manifest::render`]) into
-///   the files, replacing a removal of it;
-/// - a removal of it with no argument clears the declaration to `{}`;
+///   declaration: it must parse and its `capabilities` validate, and each
+///   argument given must equal the file's (else 400 `manifest_mismatch`);
+///   a file naming no `contract` keeps the stored root;
+/// - arguments without one: `capabilities` writes it
+///   ([`crate::manifest::render`], with the `contract` argument) into the
+///   files, replacing a removal of it, and `contract` declares the root;
+/// - a removal of it with no `capabilities` argument clears the
+///   capabilities to `{}`;
 /// - neither keeps the stored declaration (`None`), and the previous
 ///   version's `clax.json`, if any, carries forward as files do.
+///
+/// That the declaration is served, and that a capability's `version` has
+/// a root contract in force, is checked where the stored root is known
+/// ([`crate::contract::check`]).
 ///
 /// # Errors
 /// `invalid_manifest`, `invalid_capabilities` or `manifest_mismatch`.
 fn declaration(
     argument: Option<serde_json::Value>,
+    contract: Option<crate::contract::Version>,
     files: &mut BTreeMap<String, FileChange>,
-) -> Result<Option<serde_json::Value>> {
-    use crate::manifest::{MANIFEST_PATH, parse, render};
+) -> Result<(Option<crate::contract::Version>, Option<serde_json::Value>)> {
+    use crate::manifest::{MANIFEST_PATH, Manifest, parse, render};
     match (files.get(MANIFEST_PATH), argument) {
         (Some(FileChange::Put(f)), argument) => {
-            let caps = parse(&f.bytes)?;
-            crate::capabilities::validate(&caps)?;
-            if argument.is_some_and(|a| a != caps) {
+            let m = parse(&f.bytes)?;
+            crate::capabilities::validate(&m.capabilities)?;
+            if argument.is_some_and(|a| a != m.capabilities) {
                 return Err(CoreError::invalid(
                     "manifest_mismatch",
                     "capabilities differs from clax.json's; pass one of them, or the same declaration in both",
                 ));
             }
-            Ok(Some(caps))
+            if contract.is_some_and(|c| Some(c) != m.contract) {
+                return Err(CoreError::invalid(
+                    "manifest_mismatch",
+                    "contract differs from clax.json's; pass one of them, or the same contract in both",
+                ));
+            }
+            Ok((m.contract, Some(m.capabilities)))
         }
-        (_, Some(caps)) => {
+        (_, Some(capabilities)) => {
+            let m = Manifest {
+                contract,
+                capabilities,
+            };
             files.insert(
                 MANIFEST_PATH.to_string(),
                 FileChange::Put(DecodedFile {
-                    bytes: render(&caps),
+                    bytes: render(&m),
                     content_type: content_type_for(MANIFEST_PATH),
                 }),
             );
-            Ok(Some(caps))
+            Ok((contract, Some(m.capabilities)))
         }
-        (Some(FileChange::Remove), None) => Ok(Some(serde_json::json!({}))),
-        (None, None) => Ok(None),
+        (Some(FileChange::Remove), None) => Ok((contract, Some(serde_json::json!({})))),
+        (None, None) => Ok((contract, None)),
     }
 }
 
@@ -683,7 +732,7 @@ fn declaration(
 /// safe, encodings decodable, size caps, label length and the text metadata
 /// ([`check_meta_text`]) respected, an `icon.svg` within the icon rules
 /// ([`crate::icon::problem`]), and the declaration resolved from the
-/// `capabilities` argument and `clax.json` ([`declaration`]). Base64 content
+/// `capabilities` and `contract` arguments and `clax.json` ([`declaration`]). Base64 content
 /// may contain ASCII whitespace (line breaks from encoders), which is ignored.
 pub fn validate(req: PublishRequest) -> Result<ValidatedPublish> {
     let (note, note_truncated) = check_declared(
@@ -776,7 +825,8 @@ pub fn validate(req: PublishRequest) -> Result<ValidatedPublish> {
             }
         }
     }
-    let capabilities = declaration(req.capabilities, &mut files)?;
+    let contract = contract_argument(req.contract.as_deref())?;
+    let (contract, capabilities) = declaration(req.capabilities, contract, &mut files)?;
     Ok(ValidatedPublish {
         title: req.title,
         description: req.description,
@@ -784,6 +834,7 @@ pub fn validate(req: PublishRequest) -> Result<ValidatedPublish> {
         label: req.label,
         if_version: req.if_version,
         capabilities,
+        contract,
         files,
         note,
         note_truncated,
@@ -934,7 +985,13 @@ mod tests {
             let Some(FileChange::Put(f)) = p.files.get("clax.json") else {
                 panic!("{:?}", p.files.keys());
             };
-            assert_eq!(f.bytes, crate::manifest::render(&json!({"user": {}})));
+            assert_eq!(
+                f.bytes,
+                crate::manifest::render(&crate::manifest::Manifest {
+                    contract: None,
+                    capabilities: json!({"user": {}}),
+                })
+            );
             assert_eq!(f.content_type, "application/json");
         }
         let p = validate(req(&[("index.html", utf8("<p>")), ("clax.json", None)])).unwrap();
@@ -942,6 +999,65 @@ mod tests {
         let p = validate(req(&[("index.html", utf8("<p>"))])).unwrap();
         assert_eq!(p.capabilities, None, "neither keeps");
         assert!(!p.files.contains_key("clax.json"));
+    }
+
+    #[test]
+    fn the_contract_argument_and_clax_json_make_one_root() {
+        use crate::contract::Version;
+        use serde_json::json;
+        let code = |r: Result<ValidatedPublish>| match r {
+            Ok(_) => None,
+            Err(CoreError::Invalid { code, .. }) => Some(code),
+            Err(e) => panic!("{e:?}"),
+        };
+        let manifest = |m: &str| req(&[("index.html", utf8("<p>")), ("clax.json", utf8(m))]);
+        let p = validate(manifest(r#"{"contract": "clax@1.0", "capabilities": {}}"#)).unwrap();
+        assert_eq!(p.contract, Some(Version::FIRST));
+        let p = validate(manifest(r#"{"capabilities": {}}"#)).unwrap();
+        assert_eq!(
+            p.contract, None,
+            "a clax.json without one keeps the stored root"
+        );
+        let mut r = manifest(r#"{"contract": "clax@1.0", "capabilities": {}}"#);
+        r.contract = Some("clax@1.0".into());
+        assert_eq!(
+            validate(r).unwrap().contract,
+            Some(Version::FIRST),
+            "equal agrees"
+        );
+        let mut r = manifest(r#"{"capabilities": {}}"#);
+        r.contract = Some("clax@1.0".into());
+        assert_eq!(code(validate(r)), Some("manifest_mismatch"));
+        let mut r = manifest(r#"{"contract": "clax@1.0", "capabilities": {}}"#);
+        r.contract = Some("clax@1.1".into());
+        assert_eq!(code(validate(r)), Some("manifest_mismatch"));
+        for bad in ["clax@1", "0.3.0", "claude@0.2.61", ""] {
+            let mut r = req(&[("index.html", utf8("<p>"))]);
+            r.contract = Some(bad.into());
+            assert_eq!(code(validate(r)), Some("invalid_manifest"), "{bad:?}");
+        }
+        // The argument alone declares the root; with capabilities it is
+        // written into the clax.json the daemon writes.
+        let mut r = req(&[("index.html", utf8("<p>"))]);
+        r.contract = Some("clax@1.0".into());
+        let p = validate(r).unwrap();
+        assert_eq!((p.contract, p.capabilities), (Some(Version::FIRST), None));
+        let mut r = req(&[("index.html", utf8("<p>"))]);
+        r.contract = Some("clax@1.0".into());
+        r.capabilities = Some(json!({"db": {"version": "1.0"}}));
+        let p = validate(r).unwrap();
+        let Some(FileChange::Put(f)) = p.files.get("clax.json") else {
+            panic!("{:?}", p.files.keys());
+        };
+        assert_eq!(
+            crate::manifest::parse(&f.bytes).unwrap(),
+            crate::manifest::Manifest {
+                contract: Some(Version::FIRST),
+                capabilities: json!({"db": {"version": "1.0"}}),
+            }
+        );
+        let p = validate(req(&[("index.html", utf8("<p>"))])).unwrap();
+        assert_eq!(p.contract, None, "neither keeps");
     }
 
     #[test]

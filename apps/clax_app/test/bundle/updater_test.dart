@@ -82,6 +82,41 @@ void main() {
     expect(d.hosts, ['b.com']);
   });
 
+  // The same cases as crates/clax-core/src/capabilities.rs
+  // a_gated_capabilitys_new_major_waits_for_approval.
+  test('addedCapabilities lists a gated capability whose major changes', () {
+    Map<String, Object?> net(String v) => {
+      'net': {
+        'version': v,
+        'hosts': ['a.com'],
+      },
+    };
+    expect(addedCapabilities(net('1.0'), net('2.0')).capabilities, ['net']);
+    expect(
+      addedCapabilities({
+        'net': {
+          'hosts': ['a.com'],
+        },
+      }, net('2.0')).capabilities,
+      ['net'],
+      reason: 'no version is 1.0',
+    );
+    expect(addedCapabilities(net('1.0'), net('1.3')).isEmpty, isTrue);
+    expect(addedCapabilities(net('2.0'), net('2.0')).isEmpty, isTrue);
+    expect(
+      addedCapabilities(
+        {
+          'db': {'version': '1.0'},
+        },
+        {
+          'db': {'version': '2.0'},
+        },
+      ).isEmpty,
+      isTrue,
+      reason: 'db is not gated',
+    );
+  });
+
   test('an accepted update approves its version', () async {
     final out = await me.updater.update(
       aid,

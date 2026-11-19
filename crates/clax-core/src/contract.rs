@@ -1,0 +1,408 @@
+//! The page runtime's contract versions: the root contract a page declares
+//! in `clax.json` (`"contract": "clax@1.0"`) and the version each capability
+//! declares in its config (`"version": "1.2"`), against the versions this
+//! daemon serves (`web/contract/versions.json`, the type definitions under
+//! `web/contract/<name>/<major>.<minor>/`).
+//!
+//! `<major>.<minor>` means "written against this major, needing at least
+//! this minor": minors only add, a major may break. The daemon serves the
+//! latest minor of each major it supports, so a declaration is satisfied
+//! when its major is served at a minor at least the one asked.
+
+use crate::{CoreError, Result};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::fmt;
+use std::str::FromStr;
+use std::sync::OnceLock;
+
+/// The root contract's name: a manifest's `contract` is `clax@<version>`.
+pub const ROOT: &str = "clax";
+
+/// A contract version, `<major>.<minor>`, each a decimal number with no
+/// leading zero (`1.0`, `2.13`; never `01.0`, `1`, or `v1.0`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Version {
+    pub major: u32,
+    pub minor: u32,
+}
+
+impl Version {
+    /// `1.0`: every capability's first version, and the version of a
+    /// capability that declares none.
+    pub const FIRST: Version = Version { major: 1, minor: 0 };
+}
+
+/// A version that is not `<major>.<minor>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BadVersion;
+
+impl fmt::Display for BadVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a version is \"<major>.<minor>\", such as \"1.0\"")
+    }
+}
+
+impl std::error::Error for BadVersion {}
+
+/// One number of a version: decimal digits, no leading zero, within `u32`.
+fn number(s: &str) -> std::result::Result<u32, BadVersion> {
+    let canonical =
+        !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && (s == "0" || !s.starts_with('0'));
+    if !canonical {
+        return Err(BadVersion);
+    }
+    s.parse().map_err(|_| BadVersion)
+}
+
+impl FromStr for Version {
+    type Err = BadVersion;
+
+    fn from_str(s: &str) -> std::result::Result<Self, BadVersion> {
+        let (major, minor) = s.split_once('.').ok_or(BadVersion)?;
+        Ok(Version {
+            major: number(major)?,
+            minor: number(minor)?,
+        })
+    }
+}
+
+impl fmt::Display for Version {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.major, self.minor)
+    }
+}
+
+/// The root contract a wire value names: `clax@1.0` is `Some(1.0)`;
+/// anything else (a legacy stored value such as `0.3.0`, a malformed one)
+/// is `None`.
+#[must_use]
+pub fn parse_root(s: &str) -> Option<Version> {
+    s.strip_prefix(ROOT)?.strip_prefix('@')?.parse().ok()
+}
+
+/// The wire form of root contract `v`: `clax@<v>`.
+#[must_use]
+pub fn root_wire(v: Version) -> String {
+    format!("{ROOT}@{v}")
+}
+
+/// The bridge tag's `data-contract` for an artifact whose stored root is
+/// `stored`: the stored value when it is a root contract (`clax@1.0`),
+/// else [`crate::model::LEGACY_CONTRACT`] (every artifact published before
+/// root contracts, and every one that declares none).
+#[must_use]
+pub fn stamp(stored: &str) -> &str {
+    if parse_root(stored).is_some() {
+        stored
+    } else {
+        crate::model::LEGACY_CONTRACT
+    }
+}
+
+/// The capability a declared name's versions are those of: `self` is the
+/// `artifact` capability's other name.
+fn canonical(name: &str) -> &str {
+    match name {
+        "self" => "artifact",
+        other => other,
+    }
+}
+
+/// The contract versions a daemon serves: for the root ([`ROOT`]) and each
+/// capability, the latest minor of each major it supports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Served {
+    versions: BTreeMap<String, Vec<Version>>,
+}
+
+impl Served {
+    /// What this build serves: `web/contract/versions.json`.
+    ///
+    /// # Panics
+    /// When that file is not a valid listing (a unit test pins it).
+    pub fn get() -> &'static Served {
+        static SERVED: OnceLock<Served> = OnceLock::new();
+        SERVED.get_or_init(|| {
+            Served::from_json(include_str!("../../../web/contract/versions.json"))
+                .expect("web/contract/versions.json lists versions")
+        })
+    }
+
+    /// A listing in `versions.json`'s shape: an object of names, each an
+    /// array of `<major>.<minor>` strings, at most one per major.
+    ///
+    /// # Errors
+    /// `invalid_args` naming the first problem.
+    pub fn from_json(text: &str) -> Result<Served> {
+        let bad = |m: String| CoreError::invalid("invalid_args", m);
+        let raw: BTreeMap<String, Vec<String>> = serde_json::from_str(text)
+            .map_err(|e| bad(format!("a contract listing maps names to versions: {e}")))?;
+        let mut versions = BTreeMap::new();
+        for (name, list) in raw {
+            let mut vs: Vec<Version> = Vec::with_capacity(list.len());
+            for v in &list {
+                let v: Version = v
+                    .parse()
+                    .map_err(|_| bad(format!("{name}: '{v}' is not <major>.<minor>")))?;
+                if vs.iter().any(|w| w.major == v.major) {
+                    return Err(bad(format!("{name}: major {} is listed twice", v.major)));
+                }
+                vs.push(v);
+            }
+            vs.sort();
+            versions.insert(name, vs);
+        }
+        Ok(Served { versions })
+    }
+
+    /// The served version satisfying `want` for `name`: the served minor of
+    /// `want.major`, when it is at least `want.minor`. `None` when `name`
+    /// is not served at that major, or only at a lower minor.
+    #[must_use]
+    pub fn satisfies(&self, name: &str, want: Version) -> Option<Version> {
+        self.versions
+            .get(canonical(name))?
+            .iter()
+            .find(|v| v.major == want.major && v.minor >= want.minor)
+            .copied()
+    }
+
+    /// The versions `name` is served at, for a refusal's message: `1.0,
+    /// 2.3`, or `none`.
+    fn listed(&self, name: &str) -> String {
+        match self.versions.get(canonical(name)) {
+            Some(vs) if !vs.is_empty() => vs
+                .iter()
+                .map(Version::to_string)
+                .collect::<Vec<_>>()
+                .join(", "),
+            _ => "none".to_string(),
+        }
+    }
+}
+
+/// `contract_unsupported`: `asked` (`contract clax@2.0`, `capability db
+/// 3.1`) is not served, and `name` is served at what [`Served`] lists.
+fn unsupported(asked: &str, served: &Served, name: &str) -> CoreError {
+    CoreError::invalid(
+        "contract_unsupported",
+        format!(
+            "{asked} is not served here; this Clax serves {name} at {}",
+            served.listed(name)
+        ),
+    )
+}
+
+/// Checks a declaration against what `served` serves: the root contract
+/// `root` (the one in force: declared, else the artifact's stored one),
+/// and each capability of `caps` that declares a `version` (already
+/// validated, [`crate::capabilities::validate`]). A capability without a
+/// `version` is at `1.0` and is not checked here.
+///
+/// # Errors
+/// `contract_unsupported` naming the root or the capability, the version
+/// asked and the versions served; `invalid_manifest` when a capability
+/// declares a `version` with no root contract in force (capability
+/// versions belong to the root contract `clax@1.0` and later).
+pub fn check(root: Option<Version>, caps: &Value, served: &Served) -> Result<()> {
+    if let Some(v) = root
+        && served.satisfies(ROOT, v).is_none()
+    {
+        return Err(unsupported(
+            &format!("contract {}", root_wire(v)),
+            served,
+            ROOT,
+        ));
+    }
+    for (name, cfg) in caps.as_object().into_iter().flatten() {
+        let Some(want) = cfg.get("version") else {
+            continue;
+        };
+        let Some(want) = want.as_str().and_then(|w| w.parse::<Version>().ok()) else {
+            continue;
+        };
+        if root.is_none() {
+            return Err(CoreError::invalid(
+                "invalid_manifest",
+                format!(
+                    "capabilities.{name}.version needs a root contract: declare \"contract\": \"{}\" in clax.json, or pass contract",
+                    root_wire(Version::FIRST)
+                ),
+            ));
+        }
+        if served.satisfies(name, want).is_none() {
+            return Err(unsupported(
+                &format!("capability {name} {want}"),
+                served,
+                name,
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[warn(clippy::disallowed_methods)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn v(s: &str) -> Version {
+        s.parse().unwrap()
+    }
+
+    fn code(r: Result<()>) -> Option<&'static str> {
+        match r {
+            Ok(()) => None,
+            Err(CoreError::Invalid { code, .. }) => Some(code),
+            Err(e) => panic!("{e:?}"),
+        }
+    }
+
+    #[test]
+    fn a_version_is_two_canonical_numbers() {
+        assert_eq!(v("1.0"), Version { major: 1, minor: 0 });
+        assert_eq!(v("0.0"), Version { major: 0, minor: 0 });
+        assert_eq!(
+            v("12.304"),
+            Version {
+                major: 12,
+                minor: 304
+            }
+        );
+        assert_eq!(v("2.13").to_string(), "2.13");
+        for bad in [
+            "",
+            "1",
+            "1.",
+            ".1",
+            "01.0",
+            "1.00",
+            "v1.0",
+            "1.0.0",
+            "1.-1",
+            "+1.0",
+            " 1.0",
+            "1.0 ",
+            "4294967296.0",
+            "1,0",
+        ] {
+            assert_eq!(bad.parse::<Version>(), Err(BadVersion), "{bad:?}");
+        }
+        assert!(v("1.2") < v("1.10"));
+        assert!(v("1.10") < v("2.0"));
+    }
+
+    #[test]
+    fn the_root_wire_form_is_clax_at_a_version() {
+        assert_eq!(parse_root("clax@1.0"), Some(Version::FIRST));
+        assert_eq!(root_wire(v("2.3")), "clax@2.3");
+        for legacy in [
+            "0.3.0",
+            "0.2.61",
+            "1",
+            "",
+            "clax@1",
+            "clax@01.0",
+            "claude@0.2.61",
+            "clax1.0",
+        ] {
+            assert_eq!(parse_root(legacy), None, "{legacy:?}");
+        }
+        assert_eq!(stamp("clax@1.0"), "clax@1.0");
+        for legacy in ["0.3.0", "0.2.61", "1", ""] {
+            assert_eq!(stamp(legacy), "0.3.0", "{legacy:?}");
+        }
+    }
+
+    #[test]
+    fn this_build_serves_every_contract_at_1_0() {
+        let s = Served::get();
+        for name in ["clax", "db", "room", "net", "artifact", "self"] {
+            assert_eq!(
+                s.satisfies(name, Version::FIRST),
+                Some(Version::FIRST),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn satisfies_takes_the_served_minor_of_the_major_asked() {
+        let s = Served::from_json(r#"{"clax": ["1.0"], "db": ["1.3", "2.0"]}"#).unwrap();
+        assert_eq!(s.satisfies("db", v("1.0")), Some(v("1.3")));
+        assert_eq!(s.satisfies("db", v("1.3")), Some(v("1.3")));
+        assert_eq!(s.satisfies("db", v("1.4")), None);
+        assert_eq!(s.satisfies("db", v("2.0")), Some(v("2.0")));
+        assert_eq!(s.satisfies("db", v("3.0")), None);
+        assert_eq!(s.satisfies("room", v("1.0")), None);
+        for bad in [
+            r#"{"db": ["1.0", "1.2"]}"#,
+            r#"{"db": ["1"]}"#,
+            r#"{"db": "1.0"}"#,
+            "[]",
+        ] {
+            assert!(Served::from_json(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn check_refuses_what_is_not_served() {
+        let s = Served::from_json(r#"{"clax": ["1.0"], "db": ["1.0"], "room": ["1.0"]}"#).unwrap();
+        let one = Some(Version::FIRST);
+        assert_eq!(code(check(None, &json!({}), &s)), None);
+        assert_eq!(code(check(None, &json!({"db": {}}), &s)), None);
+        assert_eq!(
+            code(check(
+                one,
+                &json!({"db": {"version": "1.0"}, "room": {}}),
+                &s
+            )),
+            None
+        );
+        assert_eq!(
+            code(check(Some(v("2.0")), &json!({}), &s)),
+            Some("contract_unsupported")
+        );
+        assert_eq!(
+            code(check(Some(v("1.1")), &json!({}), &s)),
+            Some("contract_unsupported")
+        );
+        assert_eq!(
+            code(check(one, &json!({"db": {"version": "2.0"}}), &s)),
+            Some("contract_unsupported")
+        );
+        assert_eq!(
+            code(check(one, &json!({"db": {"version": "1.1"}}), &s)),
+            Some("contract_unsupported")
+        );
+        assert_eq!(
+            code(check(one, &json!({"account": {"version": "1.0"}}), &s)),
+            Some("contract_unsupported")
+        );
+        assert_eq!(
+            code(check(None, &json!({"db": {"version": "1.0"}}), &s)),
+            Some("invalid_manifest")
+        );
+    }
+
+    #[test]
+    fn a_refusal_names_what_was_asked_and_what_is_served() {
+        let s = Served::from_json(r#"{"clax": ["1.0"], "db": ["1.0", "2.4"]}"#).unwrap();
+        let Err(e) = check(Some(Version::FIRST), &json!({"db": {"version": "3.1"}}), &s) else {
+            panic!("refused");
+        };
+        assert_eq!(
+            e.to_string(),
+            "capability db 3.1 is not served here; this Clax serves db at 1.0, 2.4"
+        );
+        let Err(e) = check(Some(v("2.0")), &json!({}), &s) else {
+            panic!("refused");
+        };
+        assert_eq!(
+            e.to_string(),
+            "contract clax@2.0 is not served here; this Clax serves clax at 1.0"
+        );
+    }
+}

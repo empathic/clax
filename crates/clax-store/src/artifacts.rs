@@ -8,7 +8,7 @@ use clax_core::content::{NewFile, VersionMeta, VersionWrite};
 use clax_core::live::KIND_LIVE;
 use clax_core::model::ARTIFACT_TEXT_FIELDS;
 use clax_core::model::{
-    Artifact, ArtifactAuthors, CONTRACT_VERSION, FileMeta, ForkedFrom, Version, VersionAuthors,
+    Artifact, ArtifactAuthors, FileMeta, ForkedFrom, LEGACY_CONTRACT, Version, VersionAuthors,
 };
 use clax_core::publish::{DecodedFile, FileChange, INDEX, RestoreDeclaration, ValidatedPublish};
 use clax_core::visibility::OWNER;
@@ -362,6 +362,13 @@ impl Store {
             else {
                 return Err(CoreError::NotFound);
             };
+            if let Some(caps) = &patch.capabilities {
+                clax_core::contract::check(
+                    clax_core::contract::parse_root(&before.contract_version),
+                    caps,
+                    clax_core::contract::Served::get(),
+                )?;
+            }
             // The fields it sets are the patcher's now, and a page's
             // patch also its page's authors' (spec §8.2).
             let set: Vec<&str> = ARTIFACT_TEXT_FIELDS
@@ -899,12 +906,25 @@ impl Store {
             c.execute(
                 "INSERT INTO artifacts (id, title, created_at, updated_at, current_version, contract_version)
                  VALUES (?1, ?2, ?3, ?3, 1, ?4)",
-                params![id.as_str(), title, at, CONTRACT_VERSION],
+                params![id.as_str(), title, at, LEGACY_CONTRACT],
             )?;
             Ok(())
         })
         .unwrap();
         id
+    }
+}
+
+/// The root contract to store for a new artifact: `declared` in its wire
+/// form, else `inherited` (a draft's app's stored root), else
+/// [`LEGACY_CONTRACT`].
+pub(super) fn stored_contract(
+    declared: Option<clax_core::contract::Version>,
+    inherited: Option<String>,
+) -> String {
+    match declared {
+        Some(v) => clax_core::contract::root_wire(v),
+        None => inherited.unwrap_or_else(|| LEGACY_CONTRACT.to_string()),
     }
 }
 
@@ -1365,6 +1385,7 @@ impl Store {
             .filter(|t| !t.trim().is_empty())
             .unwrap_or_else(|| "Untitled".to_string());
         let caps = p.capabilities.clone().unwrap_or(serde_json::json!({}));
+        let contract = stored_contract(p.contract, None);
         // Reject before inserting, so a failed publish leaves no zero-version row.
         check_collisions(put_paths(&p))?;
         if let Some(tid) = p.addresses.first() {
@@ -1401,7 +1422,7 @@ impl Store {
                     pinned, capabilities_json, contract_version, owner_session_id, person)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?5, 0, 0, ?6, ?7, ?8,
                          COALESCE(?9, (SELECT person FROM sessions WHERE id = ?8)))",
-                params![id.as_str(), title, p.description, p.icon, now, caps.to_string(), CONTRACT_VERSION, session_id, p.person],
+                params![id.as_str(), title, p.description, p.icon, now, caps.to_string(), contract, session_id, p.person],
             )?;
             Ok(())
         })?;
@@ -1663,7 +1684,10 @@ impl Store {
             files.insert(
                 manifest.to_string(),
                 FileChange::Put(DecodedFile {
-                    bytes: clax_core::manifest::render(caps),
+                    bytes: clax_core::manifest::render(&clax_core::manifest::Manifest {
+                        contract: clax_core::contract::parse_root(&current.contract_version),
+                        capabilities: caps.clone(),
+                    }),
                     content_type: clax_core::publish::content_type_for(manifest),
                 }),
             );
@@ -1683,6 +1707,7 @@ impl Store {
                 Some(c) => Some(c),
                 None => self.recorded_version_capabilities(id, n)?,
             },
+            contract: None,
             files,
             note: Some(
                 declaration
@@ -1951,6 +1976,19 @@ impl Store {
             // read or share with its own artifact.
             clax_core::db::ReadDecl::from_capabilities(caps, id.as_str())?;
         }
+        if p.contract.is_some() || p.capabilities.is_some() {
+            // The root in force is the declared one, else the stored one,
+            // which a capability's `version` needs.
+            let root = match p.contract {
+                Some(v) => Some(v),
+                None => self
+                    .contract_of(id)?
+                    .as_deref()
+                    .and_then(clax_core::contract::parse_root),
+            };
+            let caps = p.capabilities.clone().unwrap_or(serde_json::Value::Null);
+            clax_core::contract::check(root, &caps, clax_core::contract::Served::get())?;
+        }
         let n = expected + 1;
         let adopt = matches!(step, VersionStep::Adopt(_));
         let carried = carried_of(prev, p, adopt);
@@ -2108,7 +2146,8 @@ impl Store {
             tx.execute(
                 "UPDATE artifacts SET current_version = ?2, updated_at = ?3,
                     title = COALESCE(?4, title), description = COALESCE(?5, description), icon = COALESCE(?6, icon),
-                    capabilities_json = COALESCE(?7, capabilities_json), text_authors_json = ?8
+                    capabilities_json = COALESCE(?7, capabilities_json), text_authors_json = ?8,
+                    contract_version = COALESCE(?9, contract_version)
                  WHERE id = ?1",
                 params![
                     id.as_str(),
@@ -2118,7 +2157,8 @@ impl Store {
                     p.description,
                     p.icon,
                     p.capabilities.as_ref().map(|c| c.to_string()),
-                    text
+                    text,
+                    p.contract.map(clax_core::contract::root_wire),
                 ],
             )?;
             if let Some(caps) = &p.capabilities {
@@ -2252,6 +2292,20 @@ impl Store {
 
     /// The artifact's `current_version`, deleted or not; `None` when there
     /// is no such row.
+    /// The root contract stored for artifact `id` (`clax@1.0`, or a legacy
+    /// value such as [`LEGACY_CONTRACT`]), or `None` when there is no such
+    /// artifact.
+    pub(super) fn contract_of(&self, id: &ArtifactId) -> Result<Option<String>> {
+        self.with_read(|c| {
+            Ok(c.query_row(
+                "SELECT contract_version FROM artifacts WHERE id = ?1",
+                params![id.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?)
+        })
+    }
+
     pub(super) fn current_version_of(&self, id: &ArtifactId) -> Result<Option<u32>> {
         self.with_read(|c| {
             Ok(c.query_row(
@@ -3067,6 +3121,7 @@ mod tests {
             label: Some("Restored v1".into()),
             if_version: Some(1),
             capabilities: None,
+            contract: None,
             files: BTreeMap::new(),
             note: None,
             note_truncated: false,

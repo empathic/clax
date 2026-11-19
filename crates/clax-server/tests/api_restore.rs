@@ -481,7 +481,10 @@ async fn a_restore_that_declares_writes_its_clax_json() {
     let manifest = file(&ts, &aid, 3, "clax.json").await.bytes().await.unwrap();
     assert_eq!(
         manifest.to_vec(),
-        clax_core::manifest::render(&json!({"user": {}})),
+        clax_core::manifest::render(&clax_core::manifest::Manifest {
+            contract: None,
+            capabilities: json!({"user": {}}),
+        }),
         "the file says what the version declares"
     );
     assert_eq!(
@@ -498,7 +501,10 @@ async fn a_restore_that_declares_writes_its_clax_json() {
             .await
             .unwrap()
             .to_vec(),
-        clax_core::manifest::render(&json!({"db": {}}))
+        clax_core::manifest::render(&clax_core::manifest::Manifest {
+            contract: None,
+            capabilities: json!({"db": {}}),
+        })
     );
 }
 

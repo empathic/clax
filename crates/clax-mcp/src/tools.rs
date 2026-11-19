@@ -108,6 +108,10 @@ pub struct PublishArgs {
     /// Runtime capabilities the page declares, written as the version's
     /// `clax.json`; with a `clax.json` in `files`, it must equal that file's.
     pub capabilities: Option<Value>,
+    /// The root contract the page is written against, such as `clax@1.0`;
+    /// omitted keeps the artifact's. Needed for a capability's `version`;
+    /// with a `clax.json` in `files`, it must equal that file's `contract`.
+    pub contract: Option<String>,
     /// A short change note for the person, at most 280 characters.
     pub note: Option<String>,
     /// IDs of the comment threads this version addresses.
@@ -2103,6 +2107,7 @@ impl ClaxTools {
             ("description", a.description),
             ("icon", a.icon),
             ("label", a.label),
+            ("contract", a.contract),
         ] {
             if let Some(v) = v {
                 body[k] = json!(v);
