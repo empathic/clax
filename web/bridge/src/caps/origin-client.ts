@@ -54,29 +54,29 @@ const ULID = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
  * `revoked`; a timeout, or no answer (status 0), is transient (`unavailable`). */
 export function dbError(status: number, err: ApiError, write: boolean): CapabilityError {
   const message = err.message ?? `HTTP ${status}`;
-  if (err.code === "quota_exceeded" || err.code === "resource_exhausted") return new CapabilityError(err.code, message);
-  if (err.code === "not_declared") return new CapabilityError("revoked", message);
+  if (err.code === "quota_exceeded" || err.code === "resource_exhausted") return new CapabilityError(err.code, message, {}, "db");
+  if (err.code === "not_declared") return new CapabilityError("revoked", message, {}, "db");
   // A spectator's write (spec 2026-10-11-clax-dev-hosted-design §16.1):
   // transient, as the viewer may join live.
-  if (err.code === "spectator") return new CapabilityError("unavailable", message);
-  if (status === 413 || status === 414 || status === 431) return new CapabilityError("invalid_argument", `the request is too large: ${message}`);
-  if (status === 404 && write) return new CapabilityError("invalid_argument", "this document does not exist, or this viewer cannot write it");
-  if ([400, 403, 404, 409].includes(status)) return new CapabilityError("invalid_argument", message);
-  if (status === 429) return new CapabilityError("resource_exhausted", message);
-  return new CapabilityError("unavailable", message);
+  if (err.code === "spectator") return new CapabilityError("unavailable", message, {}, "db");
+  if (status === 413 || status === 414 || status === 431) return new CapabilityError("invalid_argument", `the request is too large: ${message}`, {}, "db");
+  if (status === 404 && write) return new CapabilityError("invalid_argument", "this document does not exist, or this viewer cannot write it", {}, "db");
+  if ([400, 403, 404, 409].includes(status)) return new CapabilityError("invalid_argument", message, {}, "db");
+  if (status === 429) return new CapabilityError("resource_exhausted", message, {}, "db");
+  return new CapabilityError("unavailable", message, {}, "db");
 }
 
 /** A daemon error of an asset call (assets.d.ts `UploadErrorCode`); no
  * answer (status 0) is `store_unavailable`, the one code worth a retry. */
 export function assetsError(status: number, err: ApiError): CapabilityError {
   const message = err.message ?? `HTTP ${status}`;
-  if (status === 0) return new CapabilityError("store_unavailable", "the site could not be reached");
-  if (status === 413 || err.code === "asset_too_large" || err.code === "body_too_large") return new CapabilityError("too_large", message);
-  if (err.code === "unsupported_type") return new CapabilityError("unsupported_type", message);
-  if (status === 404) return new CapabilityError("quota_or_state", "the artifact cannot take assets now");
+  if (status === 0) return new CapabilityError("store_unavailable", "the site could not be reached", {}, "assets");
+  if (status === 413 || err.code === "asset_too_large" || err.code === "body_too_large") return new CapabilityError("too_large", message, {}, "assets");
+  if (err.code === "unsupported_type") return new CapabilityError("unsupported_type", message, {}, "assets");
+  if (status === 404) return new CapabilityError("quota_or_state", "the artifact cannot take assets now", {}, "assets");
   if (status === 401 || status === 403) return new CapabilityError("upstream_auth", "the site did not accept this view; reload the page");
-  if (status === 400) return new CapabilityError("invalid_request", message);
-  return new CapabilityError("upstream_error", message);
+  if (status === 400) return new CapabilityError("invalid_request", message, {}, "assets");
+  return new CapabilityError("upstream_error", message, {}, "assets");
 }
 
 const otherError = (status: number, err: ApiError) => new CapabilityError("unavailable", err.message ?? (status ? `HTTP ${status}` : "the site could not be reached"));

@@ -2,8 +2,8 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { requests } from "../src/parts-static";
 
 // The bridge on a page that declares `clax@1.0`, opened on its site: it
-// installs window.clax, and no window.claude. window.clax is defined
-// non-configurable, so the bridge loads once and every test shares it.
+// installs window.clax, and no window.claude. The bridge loads once and
+// every test shares it.
 type Ns = Record<string, (...a: unknown[]) => unknown> & { available: Promise<boolean>; version: string | null };
 const clax = () => (window as unknown as { clax: Record<string, unknown> & { contract: string; assetUrl(id: string): string } }).clax;
 const ns = (name: string) => clax()[name] as Ns;

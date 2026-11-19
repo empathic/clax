@@ -1,3 +1,4 @@
+import { Script, createContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NAMESPACES, type Namespaces } from "../src/namespaces";
 import { type UseContext, resolveUse } from "../src/caps/resolve";
@@ -240,13 +241,86 @@ describe("the bridge's error", () => {
     expect(new CapabilityError("not_granted", "no")).toMatchObject({ name: "HostError", code: "not_granted", retryable: false });
     expect(new CapabilityError("unavailable", "down")).toMatchObject({ name: "HostError", retryable: true });
     expect(new CapabilityError("upstream_error", "x", { retryable: true })).toMatchObject({ retryable: true });
+    expect(new CapabilityError("unavailable", "x", { retryable: false }, "db")).toMatchObject({ retryable: false });
+  });
+
+  // Each code a capability's 1.0 contract calls transient or says to retry
+  // after (web/contract/<name>/1.0/<name>.d.ts), and codes it does not.
+  const TRANSIENT: [string, string][] = [
+    ["artifact", "upstream_error"], // "retry only `upstream_error`"
+    ["assets", "store_unavailable"], // "the only retry-once code"
+    ["comments", "unavailable"], ["comments", "upstream_error"], // "retry only `unavailable` and `upstream_error`"
+    ["db", "unavailable"], // "a transient platform condition"
+    ["downloads", "rate_limited"], // "wait, then retry"
+    ["net", "timeout"], ["net", "upstream_error"], ["net", "unavailable"], // "could not be reached or did not answer in time"
+    ["room", "upstream_error"], ["room", "rate_limited"], // "transient", "try again shortly"
+    ["sample", "upstream_error"], // "Only `upstream_error` is transient"
+  ];
+  const PERMANENT: [string, string][] = [
+    ["artifact", "unavailable"], ["assets", "upstream_error"], ["comments", "rate_limited"], ["sample", "rate_limited"],
+    ["db", "revoked"], ["downloads", "declined"], ["net", "session_expired"],
+    // The device capabilities' and shell's `unavailable` is the device's or the view's lack.
+    ...["notify", "share", "file", "camera", "location", "shell", "home"].map((n): [string, string] => [n, "unavailable"]),
+  ];
+
+  it.each(TRANSIENT)("%s's %s is retryable", (cap, code) => {
+    expect(new CapabilityError(code, "x", {}, cap).retryable).toBe(true);
+  });
+
+  it.each(PERMANENT)("%s's %s is not retryable", (cap, code) => {
+    expect(new CapabilityError(code, "x", {}, cap).retryable).toBe(false);
+  });
+
+  it("is retryable as its capability says when the shell answers a call", async () => {
+    const rpc = new Rpc(() => {});
+    rpc.connect();
+    const notify = rpc.call("notify", "schedule", []).catch((e: unknown) => e);
+    const comments = rpc.call("comments", "create", []).catch((e: unknown) => e);
+    rpc.accept({ type: "clax:call-result", id: "c1", ok: false, error: { code: "unavailable", message: "no notifications here" } });
+    rpc.accept({ type: "clax:call-result", id: "c2", ok: false, error: { code: "upstream_error", message: "x" } });
+    expect(await notify).toMatchObject({ name: "HostError", code: "unavailable", retryable: false });
+    expect(await comments).toMatchObject({ name: "HostError", code: "upstream_error", retryable: true });
+  });
+
+  it("is retryable as sample's contract says when window.clax turns sample's plain failure into one", async () => {
+    const sample = Object.assign(async () => { throw { code: "upstream_error", message: "down" }; }, { json: async () => ({}), limits: async () => ({}) });
+    const clax = makeClax(grantsOf({ sample: { ns: sample, version: "1.0" } }), noChange, "clax@1.0") as Clax;
+    await expect((ns(clax, "sample") as unknown as Fn)("hi")).rejects.toMatchObject({ name: "HostError", code: "upstream_error", retryable: true });
   });
 });
 
 describe("installGlobals", () => {
   const claude = Object.freeze({ use: async () => null, assetUrl: (id: unknown) => String(id) });
 
-  it("installs window.clax frozen and fixed, and window.claude only when given one", () => {
+  /** A fresh global, as a page's window: `installGlobals` on it, then each of
+   * `scripts` run on it as a classic script. */
+  function classicPage(claudeGlobal: object | null, ...scripts: string[]): Record<string, unknown> {
+    const context = createContext({});
+    const global = new Script("globalThis").runInContext(context) as Record<string, unknown>;
+    installGlobals(global, makeClax(() => null, noChange, "clax@1.0"), claudeGlobal);
+    for (const s of scripts) new Script(s).runInContext(context);
+    return global;
+  }
+
+  it("lets a classic script's own top-level clax shadow window.clax, on a legacy page and a clax@1.0 page", async () => {
+    const legacyClaude = Object.freeze({ use: async (n: string) => `granted ${n}`, assetUrl: (id: unknown) => String(id) });
+    // A legacy page: its script declares clax (Clax's overlay idiom) and still reaches window.claude.
+    const legacy = classicPage(legacyClaude, "const clax = 1; globalThis.out = [clax, typeof window]; globalThis.used = claude.use('db');");
+    expect(legacy.out).toEqual([1, "undefined"]);
+    await expect(legacy.used).resolves.toBe("granted db");
+    // A clax@1.0 page, each lexical binding form.
+    expect(classicPage(null, "let clax = 2; globalThis.out = clax;").out).toBe(2);
+    expect(classicPage(null, "class clax {}; globalThis.out = typeof clax;").out).toBe("function");
+    // A top-level `function clax` replaces a configurable global by the
+    // language's rules too; node:vm's contextified global does not apply that
+    // replacement, so it is not checked here.
+    // A later script of the page sees its own binding too.
+    expect(classicPage(null, "const clax = 4;", "globalThis.out = clax;").out).toBe(4);
+    // The case a non-configurable global would refuse, for contrast.
+    expect(() => classicPage(null, "Object.defineProperty(globalThis, 'fixed', { value: 1, configurable: false });", "const fixed = 2;")).toThrow(/already been declared/);
+  });
+
+  it("installs window.clax read-only, and window.claude only when given one", () => {
     const clax = makeClax(() => null, noChange, "clax@1.0");
     const page: Record<string, unknown> = {};
     installGlobals(page, clax, null);
@@ -257,6 +331,8 @@ describe("installGlobals", () => {
     installGlobals(legacy, clax, claude);
     expect(legacy.clax).toBe(clax);
     expect(typeof (legacy.claude as typeof claude).use).toBe("function");
+    expect(Object.getOwnPropertyDescriptor(legacy, "clax")).toMatchObject({ writable: false, configurable: true, enumerable: true });
+    expect(Object.getOwnPropertyDescriptor(legacy, "claude")).toMatchObject({ writable: false, configurable: false, enumerable: true });
   });
 
   it("leaves a page's own window.clax in place with a warning, and still installs window.claude", () => {

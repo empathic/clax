@@ -99,7 +99,7 @@ export function originRoom(client: Pick<OriginClient, "socket" | "call">, shell:
       // A spectator's emit (spec 2026-10-11-clax-dev-hosted-design §16.1)
       // is the contract's transient `upstream_error`.
       if (f.t === "ack") w.resolve(f);
-      else w.reject(new CapabilityError(f.code === "spectator" ? "upstream_error" : String(f.code), String(f.message)));
+      else w.reject(new CapabilityError(f.code === "spectator" ? "upstream_error" : String(f.code), String(f.message), {}, "room"));
       return;
     }
     const { t, ...data } = f;

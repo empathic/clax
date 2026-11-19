@@ -49,21 +49,23 @@ function onErrorOf(args: unknown[]): Fn | null {
   return typeof f === "function" ? (f as Fn) : null;
 }
 
-/** A rejection as a HostError: a plain `{code, message, …}` (what `sample`
- * rejects with) becomes one with the same fields; anything else is kept. */
-function hostError(e: unknown): unknown {
+/** A rejection of capability `ns` as a HostError: a plain `{code, message,
+ * …}` (what `sample` rejects with) becomes one with the same fields,
+ * retryable as `ns`'s contract says; anything else is kept. */
+function hostError(e: unknown, ns: string): unknown {
   if (!e || typeof e !== "object" || e instanceof Error || typeof (e as { code?: unknown }).code !== "string") return e;
   const { code, message, ...extra } = e as { code: string; message?: unknown };
-  return new CapabilityError(code, String(message ?? ""), extra);
+  return new CapabilityError(code, String(message ?? ""), extra, ns);
 }
 
-/** Member `m` of `target` (the call itself when `m` is ""), or `missing()`
- * thrown when it has none; a promise it returns rejects a HostError. */
-function callOn(target: unknown, m: string, args: unknown[], missing: (m: string) => CapabilityError): unknown {
+/** Member `m` of `target` (the call itself when `m` is ""), a member of
+ * capability `ns`, or `missing()` thrown when it has none; a promise it
+ * returns rejects a HostError. */
+function callOn(target: unknown, m: string, args: unknown[], missing: (m: string) => CapabilityError, ns: string): unknown {
   const f = m === "" ? target : target == null ? undefined : (target as Record<string, unknown>)[m];
   if (typeof f !== "function") throw missing(m);
   const r = (f as Fn).apply(target, args);
-  return r instanceof Promise ? r.catch(e => { throw hostError(e); }) : r;
+  return r instanceof Promise ? r.catch(e => { throw hostError(e, ns); }) : r;
 }
 
 /** `db` 1.x's references carry their path, and a document's its ID, before
@@ -134,14 +136,14 @@ function capability(name: string, shapes: Readonly<Record<number, NamespaceShape
   function later(at: () => unknown, steps: readonly Step[], m: string, args: unknown[]): unknown {
     switch (kindOf(m)) {
       case "async":
-        return ask().then(() => callOn(at(), m, args, missing));
+        return ask().then(() => callOn(at(), m, args, missing, name));
       case "subscription": {
         let off: unknown;
         let dead = false;
         void ask().then(() => {
           if (dead) return;
           try {
-            off = callOn(at(), m, args, missing);
+            off = callOn(at(), m, args, missing, name);
           } catch (e) {
             const cb = onErrorOf(args);
             if (cb) { try { cb(e); } catch (x) { reportError(x); } } else if (!(e instanceof CapabilityError && e.code === "not_granted")) reportError(e);
@@ -166,7 +168,7 @@ function capability(name: string, shapes: Readonly<Record<number, NamespaceShape
       let target: unknown;
       try { target = at(); } catch { target = undefined; }
       const f = target == null ? undefined : m === "" ? target : (target as Record<string, unknown>)[m];
-      if (typeof f === "function") return callOn(target, m, args, missing);
+      if (typeof f === "function") return callOn(target, m, args, missing, name);
     }
     return later(at, steps, m, args);
   }
@@ -178,7 +180,7 @@ function capability(name: string, shapes: Readonly<Record<number, NamespaceShape
     const at = (): unknown => {
       if (!grant) throw refuse();
       const ns = grant.ns;
-      if (!kept || kept.ns !== ns) kept = { ns, at: steps.reduce<unknown>((h, [s, a]) => callOn(h, s, a, missing), ns) };
+      if (!kept || kept.ns !== ns) kept = { ns, at: steps.reduce<unknown>((h, [s, a]) => callOn(h, s, a, missing, name), ns) };
       return kept.at;
     };
     return new Proxy(Object.freeze({}), {
@@ -188,7 +190,7 @@ function capability(name: string, shapes: Readonly<Record<number, NamespaceShape
           let target: unknown;
           try { target = at(); } catch { target = undefined; }
           const v = target == null ? undefined : (target as Record<string, unknown>)[p];
-          if (typeof v === "function") return (...args: unknown[]) => callOn(target, p, args, missing);
+          if (typeof v === "function") return (...args: unknown[]) => callOn(target, p, args, missing, name);
           if (v !== undefined) return v;
         }
         // No thenable: awaiting a handle gives the handle.
@@ -241,15 +243,20 @@ export function makeClax(
 }
 
 /** Defines `clax` on `target` (the page's window) and, when given one,
- * `claude`: each fixed and enumerable. A name the page already defined
- * non-configurable stays the page's, with one warning naming every such
- * name. */
+ * `claude`, each read-only and enumerable. `claude` is non-configurable, as
+ * it always was. `clax` stays configurable: a page's own top-level `clax`
+ * binding in a classic script (`const clax = Clax.overlay(…)`, or a
+ * `function clax`) shadows or replaces it instead of failing with
+ * "Identifier 'clax' has already been declared", which a non-configurable
+ * global would cause; a `var clax = …` keeps the bridge's. A name the page
+ * already defined non-configurable stays the page's, with one warning
+ * naming every such name. */
 export function installGlobals(target: object, clax: Clax, claude: object | null): void {
   const failed: string[] = [];
   let error: unknown;
   for (const [name, value] of claude ? [["clax", clax], ["claude", claude]] as const : [["clax", clax]] as const) {
     try {
-      Object.defineProperty(target, name, { value, writable: false, configurable: false, enumerable: true });
+      Object.defineProperty(target, name, { value, writable: false, configurable: name === "clax", enumerable: true });
     } catch (e) {
       failed.push(`window.${name}`);
       error ??= e;
