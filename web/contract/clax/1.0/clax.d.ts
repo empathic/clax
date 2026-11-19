@@ -65,8 +65,8 @@ interface Capability {
   /**
    * Whether this view can run the capability's code: `false` where it is
    * not served, not declared, not granted, or its code failed to load.
-   * `user` and `permissions` need no declaration and are available on
-   * every Clax view. Permission stays on the calls themselves: a consent
+   * `user` and `permissions` need no declaration; their `available` can
+   * still be `false` (see their files). Permission stays on the calls themselves: a consent
    * prompt, rate limit or policy refusal arrives on a call (often as
    * `not_granted`, see {@link HostError}) and leaves `available`
    * unchanged. It answers for the
