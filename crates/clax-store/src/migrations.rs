@@ -2786,6 +2786,18 @@ pub const MIGRATIONS: &[&str] = &[
     //
     // `remote_links.pulled` is the migration's mark (`MARKS_AFTER_APP`).
     "ALTER TABLE remote_links ADD COLUMN pulled INTEGER NOT NULL DEFAULT 0;",
+    // 77: an artifact without a title of its own (`artifacts.untitled`):
+    // 1 when it was made without one or its title was cleared, so its
+    // `title` holds what to show in its place (its current page's
+    // `<title>`, else `Untitled`) and follows its page from version to
+    // version; 0 when `title` is its own, as every artifact made before
+    // this migration has. One `ADD COLUMN` with a constant default, which
+    // changes the schema's text alone, so its transaction writes the same
+    // few pages on the hosted Worker's VFS at any number of rows (see
+    // migration 64).
+    //
+    // `artifacts.untitled` is the migration's mark (`MARKS_AFTER_APP`).
+    "ALTER TABLE artifacts ADD COLUMN untitled INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// The ClaxBot migration, as a schema version (spec
@@ -2907,9 +2919,12 @@ pub const CLAX_ADMISSIONS_MIGRATION: u32 = ACCESS_GRANTS_MIGRATION + 1;
 /// store's erase (`clax_erase_owed_on_purge`), as a schema version.
 pub const CLAX_ERASES_MIGRATION: u32 = CLAX_ADMISSIONS_MIGRATION + 1;
 
-/// The migration that adds `remote_links.pulled`, as a schema version, and
-/// this build's last.
+/// The migration that adds `remote_links.pulled`, as a schema version.
 pub const PULLED_LINKS_MIGRATION: u32 = CLAX_ERASES_MIGRATION + 1;
+
+/// The migration that marks an artifact without a title of its own
+/// (`artifacts.untitled`), as a schema version, and this build's last.
+pub const UNTITLED_MIGRATION: u32 = PULLED_LINKS_MIGRATION + 1;
 
 /// The audit journal's migration, as a schema version (the
 /// `user_version` it leaves).
@@ -3072,11 +3087,11 @@ const APP_MIGRATION_MARKS: [Mark<'static>; 8] = [
 
 /// What each migration after the app's leaves in the schema, in order:
 /// ClaxBot's ([`CLAXBOT_MIGRATION`]), then [`LEGACY_PATHS_MIGRATION`] to
-/// [`PULLED_LINKS_MIGRATION`]. They follow the app's in every
+/// [`UNTITLED_MIGRATION`]. They follow the app's in every
 /// numbering, so a later numbering that takes a main migration below the
 /// app's moves them with the app's, and adoption tells how many of them a
 /// database holds by these marks, as it does the app's.
-const MARKS_AFTER_APP: [Mark<'static>; 27] = [
+const MARKS_AFTER_APP: [Mark<'static>; 28] = [
     Mark::Table("person_roles"),
     Mark::Column("artifacts", "legacy_paths"),
     Mark::Table("app_data_moved"),
@@ -3104,6 +3119,7 @@ const MARKS_AFTER_APP: [Mark<'static>; 27] = [
     Mark::Table("clax_admissions"),
     Mark::Trigger("clax_erase_owed_on_purge"),
     Mark::Column("remote_links", "pulled"),
+    Mark::Column("artifacts", "untitled"),
 ];
 
 /// Brings a database written by an earlier `flutter-app` build, which
@@ -6221,7 +6237,9 @@ mod tests {
             super::CLAX_ERASES_MIGRATION + 1
         );
         assert!(MIGRATIONS[first + 34].contains("ADD COLUMN pulled"));
-        assert_eq!(MIGRATIONS.len() as u32, super::PULLED_LINKS_MIGRATION);
+        assert_eq!(super::UNTITLED_MIGRATION, super::PULLED_LINKS_MIGRATION + 1);
+        assert!(MIGRATIONS[first + 35].contains("ALTER TABLE artifacts ADD COLUMN untitled"));
+        assert_eq!(MIGRATIONS.len() as u32, super::UNTITLED_MIGRATION);
     }
 
     #[test]
@@ -6388,8 +6406,8 @@ mod tests {
         drop(Store::open(&home).unwrap());
         {
             let c = Connection::open(home.db_path()).unwrap();
-            // The schema as it was at 67 (without 68's analytics and 69's
-            // queue requests), with an artifact.
+            // The schema as it was at 67 (without 68's analytics and the
+            // migrations 69 to 73 after it), with an artifact.
             c.execute_batch(
                 "ALTER TABLE remote_links DROP COLUMN pulled;
                  DROP TRIGGER clax_erase_owed_on_purge;
@@ -6415,6 +6433,7 @@ mod tests {
                  ALTER TABLE grants DROP COLUMN scope;
                  ALTER TABLE grants DROP COLUMN scope_expires_at;
                  ALTER TABLE device_codes DROP COLUMN scope;
+                 ALTER TABLE artifacts DROP COLUMN untitled;
                  INSERT INTO artifacts (id, title, created_at, updated_at, current_version, contract_version)
                  VALUES ('abcdefghjkmn', 'Plan', 'x', 'x', 1, '1');
                  PRAGMA user_version = 67;",
@@ -6423,7 +6442,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::PULLED_LINKS_MIGRATION);
+        assert_eq!(user_version(&c), super::UNTITLED_MIGRATION);
         let setting: String = c
             .query_row("SELECT analytics FROM artifacts", [], |r| r.get(0))
             .unwrap();
@@ -6470,7 +6489,8 @@ mod tests {
             // The schema as it was at 70: the owner's queue, a person's
             // with a triage member, and a row the person's maker had.
             c.execute_batch(
-                "ALTER TABLE remote_links DROP COLUMN pulled;
+                "ALTER TABLE artifacts DROP COLUMN untitled;
+                 ALTER TABLE remote_links DROP COLUMN pulled;
                  DROP TRIGGER clax_erase_owed_on_purge;
                  DROP TABLE clax_admissions;
                  DROP TABLE clax_view_batches;
@@ -6493,7 +6513,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::PULLED_LINKS_MIGRATION);
+        assert_eq!(user_version(&c), super::UNTITLED_MIGRATION);
         let rows: Vec<(String, String, String, String)> = c
             .prepare(
                 "SELECT queue_id, person, role, created_at FROM queue_members
@@ -6528,7 +6548,8 @@ mod tests {
             // inbox as migration 70 made it), with an inbox item of each
             // kind it took and a queue with members.
             c.execute_batch(&format!(
-                "ALTER TABLE remote_links DROP COLUMN pulled;
+                "ALTER TABLE artifacts DROP COLUMN untitled;
+                 ALTER TABLE remote_links DROP COLUMN pulled;
                  DROP TRIGGER clax_erase_owed_on_purge;
                  DROP TABLE clax_admissions;
                  DROP TABLE clax_view_batches;
@@ -6620,7 +6641,7 @@ mod tests {
         assert_eq!(was.0.len(), 11);
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::PULLED_LINKS_MIGRATION);
+        assert_eq!(user_version(&c), super::UNTITLED_MIGRATION);
         assert_eq!(before(&c), was, "every item and member kept");
         c.execute(
             "INSERT INTO inbox_items (id, kind, key, recipient, created_at)
@@ -6675,7 +6696,8 @@ mod tests {
         {
             let c = Connection::open(home.db_path()).unwrap();
             c.execute_batch(&format!(
-                "ALTER TABLE remote_links DROP COLUMN pulled;
+                "ALTER TABLE artifacts DROP COLUMN untitled;
+                 ALTER TABLE remote_links DROP COLUMN pulled;
                  DROP TRIGGER clax_erase_owed_on_purge;
                  DROP INDEX clax_erase_owed_by_next_try;
                  ALTER TABLE clax_erase_owed DROP COLUMN next_try;
@@ -6691,7 +6713,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::PULLED_LINKS_MIGRATION);
+        assert_eq!(user_version(&c), super::UNTITLED_MIGRATION);
         let owed = |c: &Connection| -> Vec<String> {
             c.prepare("SELECT artifact_id FROM clax_erase_owed ORDER BY artifact_id")
                 .unwrap()
@@ -6760,7 +6782,8 @@ mod tests {
         assert_eq!(super::CLAX_ADMISSIONS_MIGRATION, 74);
         assert_eq!(super::CLAX_ERASES_MIGRATION, 75);
         assert_eq!(super::PULLED_LINKS_MIGRATION, 76);
-        assert_eq!(user_version(&c), super::PULLED_LINKS_MIGRATION);
+        assert_eq!(super::UNTITLED_MIGRATION, 77);
+        assert_eq!(user_version(&c), super::UNTITLED_MIGRATION);
         assert!(super::JOBS_TABLES.contains(&"job_step_marks"));
         for table in super::JOBS_TABLES {
             assert_eq!(table_count(&c, table), 1, "{table}");
@@ -7540,7 +7563,7 @@ mod tests {
 
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::PULLED_LINKS_MIGRATION);
+        assert_eq!(user_version(&c), super::UNTITLED_MIGRATION);
         assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         for table in [
             "legal_agreements",
@@ -8040,14 +8063,15 @@ mod tests {
         // to 66, the Content Security Policy's to 67, analytics' to 68, the
         // preview fixes' to 69, the queue requests' to 70, the queue makers' to 71,
         // the queue access's to 72, the grant graph's to 73, the clax
-        // admissions' to 74, the clax erases' to 75 and the pulled links' to 76.
+        // admissions' to 74, the clax erases' to 75, the pulled links' to 76
+        // and the untitled flag's to 77.
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at(dir.path().join("ax"));
         installed_at_43(&home);
         drop(Store::open(&home).unwrap());
         let (cols, before) = {
             let c = Connection::open(home.db_path()).unwrap();
-            assert_eq!(user_version(&c), super::PULLED_LINKS_MIGRATION);
+            assert_eq!(user_version(&c), super::UNTITLED_MIGRATION);
             (columns_of(&c), every_row(&c))
         };
 
@@ -8055,8 +8079,8 @@ mod tests {
         let c = Connection::open(home.db_path()).unwrap();
         assert_eq!(
             user_version(&c),
-            super::PULLED_LINKS_MIGRATION + 1,
-            "ClaxBot's 50 and the migrations 51 to 76 after it are one later now"
+            super::UNTITLED_MIGRATION + 1,
+            "ClaxBot's 50 and the migrations 51 to 77 after it are one later now"
         );
         assert_eq!(shape_of(&c), fresh, "the later build's schema");
         assert_eq!(rows_in(&c, &cols), before, "every row kept");
@@ -8075,7 +8099,7 @@ mod tests {
             "ok"
         );
         let copied = Connection::open(&copy).unwrap();
-        assert_eq!(user_version(&copied), super::PULLED_LINKS_MIGRATION);
+        assert_eq!(user_version(&copied), super::UNTITLED_MIGRATION);
         assert_eq!(
             every_row(&copied),
             before,
@@ -8089,7 +8113,7 @@ mod tests {
         crate::migrate_with(&mut c, &later).unwrap();
         assert_eq!(
             (user_version(&c), schema_of(&c), every_row(&c)),
-            (super::PULLED_LINKS_MIGRATION + 1, schema, rows)
+            (super::UNTITLED_MIGRATION + 1, schema, rows)
         );
     }
 
@@ -8363,7 +8387,7 @@ mod tests {
     fn every_installed_home_opens_at_the_last_migration_keeping_every_table_and_row() {
         let fresh = fresh_shape();
         let last = MIGRATIONS.len() as u32;
-        assert_eq!(last, super::PULLED_LINKS_MIGRATION);
+        assert_eq!(last, super::UNTITLED_MIGRATION);
         for (name, fixtures) in installed_homes() {
             let dir = tempfile::tempdir().unwrap();
             let home = Home::at(dir.path().join("ax"));
@@ -8991,7 +9015,7 @@ mod tests {
 
         let st = opened_after_the_runs(&home);
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::PULLED_LINKS_MIGRATION);
+        assert_eq!(user_version(&c), super::UNTITLED_MIGRATION);
         assert_eq!(shape_of(&c), fresh_shape(), "a fresh database's schema");
         assert_eq!(
             run_indexes(&c),
@@ -9267,7 +9291,7 @@ mod tests {
         );
         drop(opened_after_the_runs(&home));
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::PULLED_LINKS_MIGRATION);
+        assert_eq!(user_version(&c), super::UNTITLED_MIGRATION);
         let before = every_row(&c);
         let set = |sql: &str| {
             c.execute(
@@ -9357,7 +9381,7 @@ mod tests {
             .query_row([], |r| r.get::<_, i64>(0))
             .unwrap();
         crate::migrate_with(&mut c, &super::NUMBERING).unwrap();
-        assert_eq!(user_version(&c), super::PULLED_LINKS_MIGRATION);
+        assert_eq!(user_version(&c), super::UNTITLED_MIGRATION);
         let finished: i64 = c
             .prepare_cached("SELECT count(*) FROM bot_runs WHERE status = 'finished'")
             .unwrap()
@@ -9679,7 +9703,7 @@ mod tests {
 
         let st = opened_after_the_runs(&home);
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::PULLED_LINKS_MIGRATION);
+        assert_eq!(user_version(&c), super::UNTITLED_MIGRATION);
         assert_eq!(shape_of(&c), fresh_shape(), "a fresh database's schema");
         assert_eq!(
             rows_in(&c, &cols),
@@ -9939,7 +9963,7 @@ mod tests {
         drop(at_64_with_runs(&home));
         drop(opened_after_the_runs(&home));
         let mut c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::PULLED_LINKS_MIGRATION);
+        assert_eq!(user_version(&c), super::UNTITLED_MIGRATION);
         let (schema, rows) = (schema_of(&c), every_row(&c));
         let before = super::Numbering {
             migrations: &MIGRATIONS[..super::RUN_BINDINGS_MIGRATION as usize],
@@ -9950,7 +9974,7 @@ mod tests {
             matches!(
                 refused,
                 Err(clax_core::CoreError::SchemaNewer { found, known })
-                    if found == super::PULLED_LINKS_MIGRATION
+                    if found == super::UNTITLED_MIGRATION
                         && known == super::RUN_BINDINGS_MIGRATION
             ),
             "{refused:?}"
