@@ -12582,7 +12582,7 @@ was made; and a run's end, sent until it is acknowledged.
   `/_clax/blob/<asset ID>` and `/_blob/<artifact ID>/<asset ID>` serve no
   bytes: they answer 301 to the asset's address on its artifact's site
   (`/_clax/blob/<asset ID>` there; the artifact's own assets alone for the
-  last, 404 for another's), whose access decides. `claude.assetUrl(id)` is
+  last, 404 for another's), whose access decides. `clax.assetUrl(id)` is
   the asset's address on the page's own site. The old
   keyed addresses `/c/<id>/v/<n>/k/<key>/…` and `/_clip/…` are 404.
 - Asset responses and the raw file route
