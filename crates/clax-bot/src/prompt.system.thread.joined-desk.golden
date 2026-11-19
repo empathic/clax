@@ -39,8 +39,8 @@ dark mode, and on a phone:
   `db`, `assets`, `user` and `room` also work on the artifact's own site
   opened directly in a browser (in the Clax app a room's `join` rejects
   `capability_disabled`: the app opens no WebSocket), so pages must handle
-  `false` and errors and work without them. Name no top-level binding of
-  the page's own `clax`: it would hide `window.clax`.
+  `false` and errors and work without them. Declare no top-level `clax` of
+  your own: it hides `window.clax`.
 - Supporting files (stylesheets, scripts, images, data) are referenced with
   relative paths, for example `<link rel="stylesheet" href="style.css">`, and
   published under the same relative path in `files`. Do not use absolute

@@ -262,7 +262,8 @@ given `capabilities` object is the full declaration: it replaces the stored
 one rather than merging with it, and `{}` clears it.
 
 The declaration is also a file: `clax.json` at the artifact's root,
-`{"capabilities": {...}}`, versioned, read, forked and pushed like any
+`{"contract": "clax@1.0", "capabilities": {...}}` (`contract`, the root
+contract, is optional; below), versioned, read, forked and pushed like any
 other. A publish whose `files` carry `clax.json` declares what it says;
 other top-level keys, or a file that is not such an object, are 400
 `invalid_manifest`, and a `capabilities` argument that differs from it is
@@ -312,7 +313,8 @@ and a publish that names none (no argument, no `clax.json`, or a
 `clax.json` without `contract`) keeps the stored one. An artifact that never
 declared one stores `0.3.0`, and every version of an artifact is served with
 its root as the bridge tag's `data-contract` (`0.3.0` for any root that is
-not `clax@…`). A fork and a draft of an app keep its root. A commit pushed
+not `clax@…`), from which the bridge chooses the page's globals ("Compatibility
+with claude.ai"). A fork and a draft of an app keep its root. A commit pushed
 with a `clax.json` declares its root the same way; one the daemon does not
 serve is refused as other declarations are (`version.push_refused`, reason
 `contract_unsupported`).
@@ -385,7 +387,7 @@ the declaration: a
 version that changes `clax.json` instead), and one equal to it is no
 change. The daemon
 reads the declaration on every call, so a change applies to `db` rules from
-the next call, and to what `use()` resolves in views loaded afterwards. A view
+the next call, and to what a capability's `available` answers in views loaded afterwards. A view
 already open keeps the declaration it loaded, including for other pages of the
 artifact reached inside it, until it is reloaded.
 
@@ -2659,7 +2661,9 @@ Every HTML page of a version is commentable: `index.html` and every supporting
 file stored as `text/html` are served with the bridge (a fragment inside the
 document skeleton, a full document as written plus the bridge tag; a page that
 already carries a bridge tag keeps exactly one). The bridge tag is placed so
-`window.claude` exists before any page script, `<head>` scripts included:
+`window.clax` (and, on a page that declares no root contract, the
+`window.claude` polyfill, "Compatibility with claude.ai") exists before any
+page script, `<head>` scripts included:
 first in the skeleton's `<head>` for a fragment, and immediately after the
 doctype (and any ASCII whitespace after it) in a full document, whatever
 follows. The browser then builds
@@ -3446,8 +3450,8 @@ name or a person ID: the shell gives it opaque keys and colours
 ### The `comments` capability
 
 A page that declares `capabilities: {comments: {}}` (or `{"composer_only":
-true}`, optionally with `"customAnchors": true`) gets `claude.use("comments")`
-per the 0.3.0 `comments.d.ts`, in every view of the artifact's page: a
+true}`, optionally with `"customAnchors": true`) gets `clax.comments`
+per `comments/1.0/comments.d.ts`, in every view of the artifact's page: a
 visitor of its site opened to the world is offered no comments.
 `openComposer` and `customAnchors().compose` open the shell's composer on the
 page's element, range, or anchor; the viewer types and posts. The write
@@ -3660,9 +3664,10 @@ so `resolve(id, false)` and `delete(id)` follow the level rule above.
   screenshot was too large". Otherwise `opts.area` is ignored. `openComposer` takes no area
   form in 0.2.61. Pins cannot be dragged, so `move` is never called.
 
-Clax extension (not in claude.ai's contract; declared in
-`clax-extensions.d.ts`, `ClaxExtensions.Comments`, served at
-`<daemon_url>/_clax/contract/clax-extensions.d.ts`): `working()` and
+Clax's own (not in claude.ai's contract; declared in
+`<daemon_url>/_clax/contract/comments/1.0/comments.d.ts`, and for a page
+that declares no root contract in `clax-extensions.d.ts`,
+`ClaxExtensions.Comments`): `working()` and
 `onWorking(fn)` report which agents are working on this artifact:
 `{working: boolean, agents: [{harness, label, message, since, threads,
 otherThreads}]}`. `threads` are handles of threads this document created;
@@ -3846,7 +3851,7 @@ drops them. Every message carries `nonce`:
 | `draft` | `state`: `null`, `{kind: "drafting", by, note?}` or `{kind: "showing", by, base, detail}` | With `draft` native: whenever the draft banner's text would change. `by` is the agent's name ("Clax" for the app's own). |
 | `gone` | none | When `init` gave `native` (even an empty list): once, when the artifact is deleted. |
 | `chrome` | `top`, `bottom` (`#rrggbb`, lowercase) | The page's background at the middle of the viewport's top and bottom edges (the first opaque background from the element there up to the root, else white), which the app paints the system's status and navigation bars in: on the page's first paint, whenever either changes, and the latest again at `init`. |
-| `pageWait` | `waiting` | `true` once a page still parsing (its own scripts slow the parse) has held up what the view asked of it, such as comment mode or a `use()`, for 400 ms, and again at `init` while it does; `false` when the parse ends or the page goes. A shorter wait is never posted. |
+| `pageWait` | `waiting` | `true` once a page still parsing (its own scripts slow the parse) has held up what the view asked of it, such as comment mode or a capability's `available`, for 400 ms, and again at `init` while it does; `false` when the parse ends or the page goes. A shorter wait is never posted. |
 | `inspection` | `png`, `errors`, `failed`, `text`, `title`, `height`; or `error` | The answer to `inspect`. |
 | `tests` | `passed`, `failed: [{name, error}]`, `skipped`; or `error` | The answer to `runTests`. |
 | `migration` | `ok: true`; or `ok: false`, `error` | The answer to `runMigration`. |
@@ -3938,7 +3943,7 @@ the migration writes its documents. The page still greets (`ready`).
 `runMigration({file, from, to, totalMs})` asks the bridge
 (`web/bridge/src/harness.ts`) to import `file` as a module, relative to
 the page, and call its default export with the page's
-`window.claude.use("db")` and `{from, to}`; the whole run, the load
+`window.clax.db` and `{from, to}`; the whole run, the load
 included, takes at most `totalMs` (30,000 by default, at most 120,000).
 `file` is a path in the app of at most 200 characters ending in `.js`,
 with no empty, `.` or `..` segment; `from` and `to` are integers of at
@@ -4376,7 +4381,7 @@ written by the agent when a change alters the shape of stored documents:
 
 ```js
 export default async function migrate(db, { from, to }) {
-  // db is window.claude.use("db"). Upgrade documents of any earlier shape.
+  // db is window.clax.db. Upgrade documents of any earlier shape.
 }
 ```
 
@@ -7859,8 +7864,8 @@ dark mode, and on a phone:
   `db`, `assets`, `user` and `room` also work on the artifact's own site
   opened directly in a browser (in the Clax app a room's `join` rejects
   `capability_disabled`: the app opens no WebSocket), so pages must handle
-  `false` and errors and work without them. Name no top-level binding of
-  the page's own `clax`: it would hide `window.clax`.
+  `false` and errors and work without them. Declare no top-level `clax` of
+  your own: it hides `window.clax`.
 - Supporting files (stylesheets, scripts, images, data) are referenced with
   relative paths, for example `<link rel="stylesheet" href="style.css">`, and
   published under the same relative path in `files`. Do not use absolute
@@ -8135,14 +8140,15 @@ What a page written for claude.ai meets in Clax, beyond the gesture rules:
 Further differences from the 0.2.61 contract, which a page rarely needs to
 plan for:
 
-- Everywhere: `files` and `mcp` resolve `null`. `db`, `assets`, `user` and
-  `room` are the artifact's own site's (its `/_clax/api/`, as whoever the
-  site's cookie names), framed or not: `use()` resolves them from the
-  artifact's current declaration and `whoami`, `assets` only for the owner.
-  The others are the Clax viewer's: `use()` resolves them `null` at once in
-  a page that is not framed, and after 10 seconds in a frame that is not
-  the Clax viewer. A call the shell never answers stays pending; it does not
-  reject `upstream_error`.
+- Everywhere: there is no `files` or `mcp` capability (`clax.files` and
+  `clax.mcp` are `undefined`, and the polyfill's `use` resolves them
+  `null`). `db`, `assets`, `user` and `room` are the artifact's own site's
+  (its `/_clax/api/`, as whoever the site's cookie names), framed or not:
+  their `available` answers from the artifact's current declaration and
+  `whoami`, `assets` only for the owner. The others are the Clax viewer's:
+  their `available` is `false` at once in a page that is not framed, and
+  after 10 seconds in a frame that is not the Clax viewer. A call the shell
+  never answers stays pending; it does not reject `upstream_error`.
 - The viewer's gesture is judged by the Clax window from its own events (see
   "The viewer's gesture" under "The `comments` capability" for the exact
   rules). Without it, `create`, `reply`, `resolve`, and `delete` reject
@@ -8179,8 +8185,9 @@ plan for:
 - `assets`: asset IDs are 26-character ULIDs, not 32 characters. An
   asset's `url` is `/_blob/<artifact ID>/<asset ID>`, served only for the
   artifact that owns it; a page loads no other app's assets. A page
-  rebuilds a stored asset's URL with `claude.assetUrl(id)` (Clax's
-  addition, `clax-extensions.d.ts`), as `assets.d.ts` says; the
+  rebuilds a stored asset's URL with `clax.assetUrl(id)` (the root
+  contract's, `clax/1.0/clax.d.ts`; `claude.assetUrl(id)` on a page that
+  declares no root contract), as `assets.d.ts` says; the
   root-relative `"/_blob/" + id` of older pages still resolves to the
   app's own asset on its own origin, but not in a sandboxed frame (the
   main origin), where the content policy refuses it. SVG is
@@ -8197,14 +8204,58 @@ plan for:
   composer but never stored, and `detail` is dropped. Pins cannot be
   dragged, so `move` is never called.
 
+### Compatibility with claude.ai
+
+A page written for claude.ai's runtime, `window.claude.use(name)`, runs in
+Clax unchanged as long as it declares no root contract. Which globals the
+bridge installs follows the page's root, its bridge tag's `data-contract`
+(`contract` under publishing, above):
+
+| `data-contract` | `window.clax` | `window.claude` |
+|---|---|---|
+| `clax@1.x` | root contract 1.x; each capability at its declared `version` (`1.0` when undeclared) | absent |
+| `0.3.0`, `0.2.61` or empty: every page published before the root contract existed, and every page that declares none | root contract 1.0; every capability at `1.0` | the polyfill, contract 0.3.0 |
+
+Both exist before any page script runs. `window.claude` is read-only and
+non-configurable. `window.clax` is read-only but configurable, so a page's
+own top-level `clax` in a classic script (a `const`, `let`, `class` or
+`function`) hides it instead of failing, and a `var clax` keeps the
+bridge's. A `clax` or `claude` already defined non-configurable on the
+window is left as it is, with a console warning.
+
+The polyfill (`web/bridge/src/polyfill-claude.ts`) is `{use, assetUrl}`
+over the bridge's own `window.clax`, never a `clax` the page defined:
+`use(name)` resolves `clax[name]` once its `available` resolves `true`,
+and `null` otherwise. It never resolves during the page's first
+synchronous run and never rejects, and it keeps one promise per
+capability until that capability's `onAvailable` reports a change, so
+`use` after a revocation resolves `null` and `await claude.use("db") ===
+clax.db` while `db` is available. `assetUrl` is `clax.assetUrl`. A name
+whose 0.3.0 meaning is not `window.clax`'s namespace of that name goes
+through one table, `TRANSLATE`, where any later difference between a
+capability's 1.x and 0.3.0 is added too:
+
+| Name | What `use` resolves |
+|---|---|
+| `self` | `clax.artifact`, the same promise as `use("artifact")` |
+| `files`, `mcp` | `null`: claude.ai's capabilities, which Clax never serves |
+| `sample` | `clax.sample` whose calls reject the plain `{code, message, text}` objects 0.3.0 rejects with, where `clax.sample`'s reject a `HostError` |
+
+Any other name not on `window.clax` resolves `null`. Every other
+capability's 1.0 is 0.3.0's shape, so the polyfill resolves its namespace
+as it is. The 0.3.0 type definitions stay served, unchanged, at
+`<daemon_url>/_clax/contract/0.3.0/<name>.d.ts`, beside claude.ai's
+`0.2.61` and Clax's 0.3.0 additions (`clax-extensions.d.ts`). Declaring
+`clax@1.0` moves a page to `window.clax` alone: it has no `window.claude`.
+
 ### Device capabilities in the Clax app
 
 In the Clax app (`apps/clax_app`), a page that declares them reaches the
 device: `{"notify": {}, "share": {}, "file": {}, "camera": {}, "location":
-{}}`. The types are `ClaxExtensions.Device` in
-`<daemon_url>/_clax/contract/clax-extensions.d.ts`. In a browser, in the
-app's draft preview (the inspect view), and when undeclared, `use()`
-resolves `null` for them.
+{}}`. Each has its own types,
+`<daemon_url>/_clax/contract/<name>/1.0/<name>.d.ts`. In a browser, in the
+app's draft preview (the inspect view), and when undeclared, their
+`available` is `false`.
 
 - `notify`: `schedule({id, title, body?, at | every: {hour, minute,
   weekdays?}, route?})` (an ISO time in the future, or every day at a local
@@ -8274,8 +8325,8 @@ changed by commenting on it. The app records its artifact ID in its own
 settings (`home.json` beside `device-grants.json`, not the daemon) and
 serves `home` to that app only: the shell asks the app once per view
 (`device {cap: "home", method: "available"}`), and only a yes makes
-`use("home")` resolve. Any other app that declares `{"home": {}}` gets
-`null`, and a call it makes anyway is refused. The calls travel as the
+`clax.home.available` resolve `true`. Any other app that declares
+`{"home": {}}` gets `false`, and a call it makes anyway is refused. The calls travel as the
 device capabilities' do (`device` and `deviceResult`), and events come back
 as `deviceEvent {cap: "home", name, data}`.
 
@@ -8394,12 +8445,12 @@ owner's: with `X-Clax-Reader` it is 403 `not_granted`, and on a hosted Clax
 it answers only at an artifact the owner made (403 `not_permitted` at one
 shared with the owner or open by its link).
 
-**In the page.** `(await window.claude.use("db")).artifact(id)` returns
+**In the page.** `clax.db.artifact(id)` returns
 read-only refs over app `id`'s documents: `doc(path)` with `get`,
 `onSnapshot` and `collection`, and `collection(path)` with `where`,
 `orderBy`, `limit`, `get`, `onSnapshot` and `doc` (no writes). A value that
-is not an artifact ID throws `TypeError`. The types are `ClaxExtensions.Db`
-in `<daemon_url>/_clax/contract/clax-extensions.d.ts`. The shell is the
+is not an artifact ID throws `TypeError`. The types are in
+`<daemon_url>/_clax/contract/db/1.0/db.d.ts`. The shell is the
 consent boundary: it names the page's own artifact in `X-Clax-Reader`
 (never anything the page sends), checks each path (no `.` or `..` segment),
 reads only B's document routes, and follows only `docs:<B>?reader=<A>`, so
@@ -8426,7 +8477,7 @@ of the event stream), and any later `get()` rejects `not_granted`.
 The gated capabilities are `net`, `sample`, `shell`, `notify`, `share`,
 `file`, `camera` and `location`; the rest act only inside the artifact.
 `account` is reserved: it is gated too, but no runtime serves it yet, so
-`use("account")` resolves `null` even once approved, and a page should not
+`window.clax` has no `account` even once approved, and a page should not
 declare it. A gated name takes effect only once it is approved, and the
 declaration in force is the declaration without what waits: `net.hosts`
 cut to the approved hosts, and `net` gone when none is approved. A gated
@@ -8572,13 +8623,13 @@ URL, method, header or body) or `https_only`; 413 `too_large`; 504
 `timeout`; 502 `too_many_redirects` or `upstream_error` (resolution,
 connection, TLS).
 
-**In the page.** `const net = await window.claude.use("net")` resolves the
-namespace in the owner's views (the Clax app, or the owner's browser) when
-`net` is declared, and `null` elsewhere. `net.fetch(url, init)` resolves
+**In the page.** `clax.net.available` resolves `true` in the owner's views
+(the Clax app, or the owner's browser) when `net` is declared, and `false`
+elsewhere. `clax.net.fetch(url, init)` resolves
 `{status, ok, url, headers, text(), json(), arrayBuffer(), blob()}` (a
 `blob()` of an image is shown with `URL.createObjectURL`, which the policy
-allows as `blob:`); the types are
-`ClaxExtensions.Net` in `clax-extensions.d.ts`. The shell refuses, before
+allows as `blob:`); the types are in
+`net/1.0/net.d.ts`. The shell refuses, before
 any request, a URL that is not `https` (`https_only`) or whose host is not
 declared (`not_declared`). The daemon's `not_granted` asks the owner once
 per view ("Let “A” use the internet?", naming every declared host, the
@@ -8594,10 +8645,10 @@ the shell adds `unavailable` (the daemon could not be reached) and
 A page that walks its viewer through Clax (a tour) points at Clax's own
 controls around it. It declares `{"shell": {}}`, which takes no options
 (any key in it is 400 `invalid_capabilities` on publish and `PATCH`), and
-`const shell = await window.claude.use("shell")` resolves the namespace in
-the owner's views and an editor's (a viewer whose artifact answers
-`may_edit: true`), and `null` for every other viewer and when undeclared.
-The types are `ClaxExtensions.Shell` in `clax-extensions.d.ts`.
+`clax.shell.available` resolves `true` in the owner's views and an
+editor's (a viewer whose artifact answers `may_edit: true`), and `false`
+for every other viewer and when undeclared. The types are in
+`shell/1.0/shell.d.ts`.
 
 The controls a page names:
 
@@ -8755,8 +8806,8 @@ reaches the next document.
 
 `sample` spends the API key configured on the person's machine, so only the
 person's own browser (the token and the owner cookie) can call it. The shell
-offers `sample` only when it holds the token, so `use("sample")` resolves
-`null` for a viewer on another machine. Consent is once per app, kept by the
+offers `sample` only when it holds the token, so `clax.sample.available` is
+`false` for a viewer on another machine. Consent is once per app, kept by the
 daemon until revoked: a view's first call reads the grant, the shell asks the
 person only when there is none, and Allow saves it (`PUT …/sample-grant`).
 Each app's spend is priced from the usage of every round it ran (the list
@@ -9547,7 +9598,7 @@ table that is invalid (not a table, an unknown key, another provider,
 `warn` line. The key is read from the named environment variable once, when
 the daemon starts, and is sent only to `base_url`, in the `x-api-key` header;
 it never appears in a response, an SSE frame, a log line or an error message.
-When the variable is unset, sample is off and `use("sample")` resolves `null`.
+When the variable is unset, sample is off and `clax.sample.available` is `false`.
 
 The `[questions]` table sets how long a mirrored `AskUserQuestion` waits in
 Clax (see "Agent questions").
@@ -12423,7 +12474,7 @@ was made; and a run's end, sent until it is acknowledged.
   write only where a `db` rule names `public`, the default rules granting
   them nothing. A visitor's `artifact` is `{"artifact": {"id", "title",
   "current_version", "capabilities"}}` alone (what the page declares, from
-  which the bridge decides what `use()` resolves). `whoami` is `{"kind": "owner" | "person" |
+  which the bridge decides what each capability's `available` answers). `whoami` is `{"kind": "owner" | "person" |
   "guest" | "link" | "visitor", "id"?, "name"?, "level", "can_edit"}`:
   `id` the viewer's public ID or the visitor's ID, `level` the `db` level,
   `can_edit` whether they may publish versions. A request whose `Origin`
@@ -12728,7 +12779,12 @@ was made; and a run's end, sent until it is acknowledged.
   HTML, JavaScript, CSS, SVG or plain text of 1 KiB or more. Event streams,
   images and fonts never are; published pages and their files are sent as
   stored.
-- The runtime contract's type definitions,
+- The runtime contract's type definitions: Clax's own, the root
+  `/_clax/contract/clax/<major>.<minor>/clax.d.ts` and each capability's
+  `/_clax/contract/<name>/<major>.<minor>/<name>.d.ts` for each version
+  `web/contract/versions.json` names (built into the daemon from
+  `web/contract/clax/` and `web/contract/<name>/`); and, for pages written
+  against claude.ai's runtime ("Compatibility with claude.ai"),
   `/_clax/contract/0.2.61/<name>.d.ts` (built into the daemon from
   `web/contract/0.2.61/`, claude.ai's files unchanged), Clax's own
   version of them, `/_clax/contract/0.3.0/<name>.d.ts` (from
@@ -12896,8 +12952,8 @@ are listed in [`docs/follow-ups.md`](follow-ups.md).
 
 ## What is not yet available
 
-- The `files` and `mcp` capabilities: `claude.use("files")` and
-  `claude.use("mcp")` resolve `null` in every version of Clax.
+- claude.ai's `files` and `mcp` capabilities: `window.clax` has neither,
+  and the polyfill's `use("files")` and `use("mcp")` resolve `null`.
 - Pi: the extension, its session handling and its tools are tested against a
   real daemon, but no model-driven Pi session has been run end to end, because
   no model provider key exists on the build machine.
