@@ -59,7 +59,8 @@ async fn the_bridge_tag_carries_the_artifacts_root_contract() {
         &ts,
         &id,
         2,
-        serde_json::json!({"contract": "clax@1.0", "files": {"index.html": {"content": "<p>2"}}}),
+        serde_json::json!({"files": {"index.html": {"content": "<p>2"},
+                                     "clax.json": {"content": "{\"contract\": \"clax@1.0\", \"capabilities\": {}}"}}}),
     )
     .await;
     // Publishing with no manifest keeps it, and so does a clax.json that

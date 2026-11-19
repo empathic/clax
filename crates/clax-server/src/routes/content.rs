@@ -182,9 +182,9 @@ async fn lookup(
         let artifact = st.get_artifact(&id)?.ok_or(CoreError::NotFound)?;
         let csp = st.content_security_policy(&id)?;
         let meta = st.file_meta(&id, n, &file)?.ok_or(CoreError::NotFound)?;
-        // Every version's page carries the artifact's root contract.
+        // Every version's page carries the artifact's root contract; a page
+        // the cache holds with another stamp is wrapped again.
         let contract = clax_core::contract::stamp(&artifact.contract_version);
-        cache.follow_contract(id.as_str(), contract);
         if !always_wrap && !is_html(&meta.content_type) {
             return Ok((
                 Served::Raw(read_bytes(&st, &id, n, &file).await?, meta),
@@ -198,11 +198,11 @@ async fn lookup(
         // read on the next pass.
         let mut bytes = None;
         loop {
-            if bytes.is_none() && !cache.contains(id.as_str(), n, &file) {
+            if bytes.is_none() && !cache.holds(id.as_str(), n, &file, contract) {
                 bytes = Some(read_bytes(&st, &id, n, &file).await?);
             }
             let mut unwrapped = None;
-            let wrapped = cache.get_or_wrap(id.as_str(), n, &file, || {
+            let wrapped = cache.get_or_wrap(id.as_str(), n, &file, contract, || {
                 let Some(bytes) = bytes.take() else {
                     return Err(std::io::Error::other(EVICTED));
                 };
