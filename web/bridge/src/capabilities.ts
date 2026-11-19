@@ -41,9 +41,6 @@ export const PART_METHODS = {
  * (caps/origin.ts, in the `origin` part); every other is the framing shell's. */
 export const ORIGIN_CAPABILITIES: readonly string[] = ["db", "assets", "user", "room"];
 
-/** Other spellings `use()` accepts, mapped to their canonical name. */
-export const ALIASES: Readonly<Record<string, CapabilityName>> = Object.freeze({ self: "artifact" });
-
 /** Capabilities whose page side is a lazy part of its own (parts/<name>.ts),
  * or `home`, built in the caps part (caps/home.ts): the part builds the
  * whole frozen namespace. */

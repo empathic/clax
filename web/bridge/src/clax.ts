@@ -211,11 +211,12 @@ function capability(name: string, shapes: Readonly<Record<number, NamespaceShape
   const top = (m: string) => (...args: unknown[]) => call(root, [], m, args);
   const ns: object = CALLABLE.has(name) ? top("") : {};
   for (const m of members) Object.defineProperty(ns, m, { value: top(m), enumerable: true });
+  // Not enumerated: a namespace's keys are its contract's members, the ones
+  // window.claude's use() (polyfill-claude.ts) always resolved.
   Object.defineProperties(ns, {
-    available: { get: ask, enumerable: true },
-    version: { get: () => version, enumerable: true },
+    available: { get: ask },
+    version: { get: () => version },
     onAvailable: {
-      enumerable: true,
       value: (cb: unknown) => {
         if (typeof cb !== "function") throw new TypeError(`${name}.onAvailable takes a function`);
         const f = cb as (available: boolean) => void;
@@ -242,25 +243,18 @@ export function makeClax(
   return Object.freeze({ contract, assetUrl, ...Object.fromEntries([...caps].map(([name, c]) => [name, c.ns])) }) as Clax;
 }
 
-/** Defines `clax` on `target` (the page's window) and, when given one,
- * `claude`, each read-only and enumerable. `claude` is non-configurable, as
- * it always was. `clax` stays configurable: a page's own top-level `clax`
- * binding in a classic script (`const clax = Clax.overlay(…)`, or a
- * `function clax`) shadows or replaces it instead of failing with
- * "Identifier 'clax' has already been declared", which a non-configurable
- * global would cause; a `var clax = …` keeps the bridge's. A name the page
- * already defined non-configurable stays the page's, with one warning
- * naming every such name. */
-export function installGlobals(target: object, clax: Clax, claude: object | null): void {
-  const failed: string[] = [];
-  let error: unknown;
-  for (const [name, value] of claude ? [["clax", clax], ["claude", claude]] as const : [["clax", clax]] as const) {
-    try {
-      Object.defineProperty(target, name, { value, writable: false, configurable: name === "clax", enumerable: true });
-    } catch (e) {
-      failed.push(`window.${name}`);
-      error ??= e;
-    }
+/** Defines `clax` on `target` (the page's window), read-only and
+ * enumerable (a legacy page's `claude` is polyfill-claude.ts's). `clax`
+ * stays configurable: a page's own top-level `clax` binding in a classic
+ * script (`const clax = Clax.overlay(…)`, or a `function clax`) shadows or
+ * replaces it instead of failing with "Identifier 'clax' has already been
+ * declared", which a non-configurable global would cause; a `var clax = …`
+ * keeps the bridge's. A `clax` the page already defined non-configurable
+ * stays the page's, with a warning. */
+export function installGlobals(target: object, clax: Clax): void {
+  try {
+    Object.defineProperty(target, "clax", { value: clax, writable: false, configurable: true, enumerable: true });
+  } catch (e) {
+    console.warn("clax: could not install window.clax", e);
   }
-  if (failed.length) console.warn(`clax: could not install ${failed.join(" and ")}`, error);
 }

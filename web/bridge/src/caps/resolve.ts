@@ -1,5 +1,5 @@
-// What the framing shell grants of its capabilities (`use()`, use.ts, and
-// `window.clax`, clax.ts), in the lazy `caps` part: the namespace, its
+// What the framing shell grants of its capabilities (`window.clax`,
+// clax.ts, and so `use()`, polyfill-claude.ts), in the lazy `caps` part: the namespace, its
 // page-side members from localsFor (index.ts), which `buildNamespace`
 // completes with calls to the shell, or, for `sample`, its own part's
 // finished namespace; and the version in force, the `version` of the

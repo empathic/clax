@@ -3,9 +3,9 @@
  * It exposes `window.clax` (clax.ts), each capability's namespace under the
  * root contract the page's tag names (`data-contract`), and on a page whose
  * tag names no `clax@` root (every page published before it) also
- * `window.claude.use(name)`, which resolves the frozen namespace of each
- * capability this view gets and `null` for the rest (see `use.ts`); both
- * share one grant per capability.
+ * `window.claude.use(name)`, a polyfill over `window.clax` that resolves
+ * the namespace of each capability this view gets and `null` for the rest
+ * (see `polyfill-claude.ts`); both share one grant per capability.
  * `db`, `assets`, `user` and `room` call the page's own origin
  * (`/_clax/api/…`, caps/origin.ts), framed or top-level, as does the
  * page-view report a tag with `data-count="1"` asks for (`count.ts`, one per
@@ -93,9 +93,9 @@ import { type Anchor, type AnchorResult, type Box, type BridgeToShell, INSPECT_F
 import { Rpc } from "./rpc";
 import type { Routes } from "./routes";
 import { whenParsed } from "./parsed";
-import { makeUse } from "./use";
 import { ORIGIN_CAPABILITIES } from "./capabilities";
-import { type Grant, assetUrl, installGlobals, makeClax } from "./clax";
+import { type Grant, installGlobals, makeClax } from "./clax";
+import { installClaudePolyfill } from "./polyfill-claude";
 
 /** How long the focus outline flashes after a scroll-to (`showFocus` with
  * `flash` in comment-mode.ts: two 0.9 s pulses). */
@@ -219,10 +219,10 @@ type PartName = keyof Parts;
   ]);
 
   // A page that already defined a non-configurable window.clax or
-  // window.claude keeps its own (installGlobals warns).
-  installGlobals(window, clax, contract.family === "legacy"
-    ? Object.freeze({ use: makeUse(name => grantOf(name).then(g => (g ? g.ns : null))), assetUrl })
-    : null);
+  // window.claude keeps its own, with a warning. The polyfill is over the
+  // bridge's clax, so a page's own window.clax leaves window.claude working.
+  installGlobals(window, clax);
+  if (contract.family === "legacy") installClaudePolyfill(clax, window);
 
   // One page-view report per load when the tag asks for it (`count.ts`),
   // with `fetch` as it is now, before any page script.

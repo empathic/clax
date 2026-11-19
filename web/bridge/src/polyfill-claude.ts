@@ -1,0 +1,71 @@
+// window.claude (web/contract/0.3.0/claude.d.ts) on a page whose bridge tag
+// names no `clax@` root: `use(name)` over the bridge's own window.clax
+// (clax.ts), never the page's, so a page that defined a `clax` of its own
+// keeps a working window.claude. `use(name)` resolves the capability's
+// window.clax namespace when its `available` resolves true, else null; it
+// never resolves during the page's first synchronous run and never
+// rejects. One promise is kept per capability (`self` and `artifact` share
+// one) until the capability's `onAvailable` reports a change, and one per
+// other name. A legacy page's capabilities are each granted at 1.0, which
+// serves 0.3.0's shape; `TRANSLATE` holds what differs.
+import type { Clax } from "./clax";
+
+/** A window.clax namespace's own members (web/contract/clax/1.0/clax.d.ts `Capability`). */
+type Capability = { readonly available: Promise<boolean>; onAvailable(cb: (available: boolean) => void): () => void };
+
+/** window.claude: `use` resolves the namespace 0.3.0's (and 0.2.61's) `ClaudeCapabilityMap` names, or null. */
+export type ClaudePolyfill = Readonly<{ use<T = unknown>(name: string): Promise<T | null>; assetUrl(id: unknown): string }>;
+
+/** Each name whose 0.3.0 meaning is not window.clax's namespace of that
+ * name: what `use` checks and resolves instead, a capability (its own
+ * `available` and `onAvailable`) or null. `self` is `artifact`; `files` and
+ * `mcp` are claude.ai's, which Clax never serves. Where a capability's 1.x
+ * departs from 0.3.0, its entry wraps `clax.<cap>` back to 0.3.0's shape,
+ * keeping `available` and `onAvailable`. */
+export const TRANSLATE: Readonly<Record<string, (clax: Clax) => unknown>> = Object.freeze({
+  self: (clax: Clax) => clax.artifact,
+  files: () => null,
+  mcp: () => null,
+});
+
+const isCapability = (v: unknown): v is Capability =>
+  (typeof v === "object" || typeof v === "function") && v !== null && typeof (v as Partial<Capability>).onAvailable === "function";
+
+/** The window.claude object over `clax`. */
+export function claudePolyfill(clax: Clax): ClaudePolyfill {
+  // Keyed by the capability, else by the name.
+  const kept = new Map<unknown, Promise<unknown>>();
+  const heard = new WeakSet<object>();
+  function use<T>(name: string): Promise<T | null> {
+    const key = typeof name === "string" ? name : "";
+    const found = Object.hasOwn(TRANSLATE, key) ? TRANSLATE[key](clax) : Object.hasOwn(clax, key) ? clax[key] : null;
+    const cap = isCapability(found) ? found : null;
+    const memo = cap ?? key;
+    let p = kept.get(memo);
+    if (!p) {
+      p = (async () => {
+        await Promise.resolve();
+        return cap && (await cap.available) ? cap : null;
+      })().catch(() => null);
+      kept.set(memo, p);
+      if (cap && !heard.has(cap)) {
+        heard.add(cap);
+        cap.onAvailable(() => { kept.delete(cap); });
+      }
+    }
+    return p as Promise<T | null>;
+  }
+  return Object.freeze({ use, assetUrl: clax.assetUrl });
+}
+
+/** Defines `claude` on `target` (the page's window) as `clax`'s polyfill:
+ * read-only, enumerable and non-configurable, as window.claude always was.
+ * A `claude` the page already defined non-configurable stays the page's,
+ * with one warning. */
+export function installClaudePolyfill(clax: Clax, target: Window): void {
+  try {
+    Object.defineProperty(target, "claude", { value: claudePolyfill(clax), writable: false, configurable: false, enumerable: true });
+  } catch (e) {
+    console.warn("clax: could not install window.claude", e);
+  }
+}

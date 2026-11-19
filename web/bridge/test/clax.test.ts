@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { NAMESPACES, type Namespaces } from "../src/namespaces";
 import { type UseContext, resolveUse } from "../src/caps/resolve";
 import { type Grant, installGlobals, makeClax } from "../src/clax";
+import { installClaudePolyfill } from "../src/polyfill-claude";
 import { commentsContext } from "../src/comments-context";
 import { parseContract } from "../src/meta";
 import { CapabilityError, Rpc, USE_TIMEOUT_MS } from "../src/rpc";
@@ -58,7 +59,11 @@ describe("makeClax: the namespaces before availability is known", () => {
       expect(Object.isFrozen(clax[name]), name).toBe(true);
       expect(ns(clax, name).version, name).toBeNull();
     }
-    expect(Object.keys(clax.db as object).sort()).toEqual(["artifact", "available", "collection", "doc", "onAvailable", "version"]);
+    // A namespace's own enumerable keys are its contract's members:
+    // `available`, `version` and `onAvailable` are there, not enumerated, so
+    // window.claude's use() resolves the namespace with the keys it always had.
+    expect(Object.keys(clax.db as object).sort()).toEqual(["artifact", "collection", "doc"]);
+    for (const m of ["available", "version", "onAvailable"]) expect(m in (clax.db as object), m).toBe(true);
     expect(typeof clax.sample).toBe("function");
     expect(typeof ns(clax, "sample").json).toBe("function");
     expect(resolve).not.toHaveBeenCalled();
@@ -290,60 +295,54 @@ describe("the bridge's error", () => {
 });
 
 describe("installGlobals", () => {
-  const claude = Object.freeze({ use: async () => null, assetUrl: (id: unknown) => String(id) });
-
-  /** A fresh global, as a page's window: `installGlobals` on it, then each of
-   * `scripts` run on it as a classic script. */
-  function classicPage(claudeGlobal: object | null, ...scripts: string[]): Record<string, unknown> {
+  /** A fresh global, as a page's window: `installGlobals` on it (and the
+   * window.claude polyfill, on a `legacy` page), then each of `scripts` run
+   * on it as a classic script. */
+  function classicPage(legacy: boolean, ...scripts: string[]): Record<string, unknown> {
     const context = createContext({});
     const global = new Script("globalThis").runInContext(context) as Record<string, unknown>;
-    installGlobals(global, makeClax(() => null, noChange, "clax@1.0"), claudeGlobal);
+    const clax = makeClax(grantsOf({ db: { ns: fakeDb("1"), version: "1.0" } }), noChange, "clax@1.0");
+    installGlobals(global, clax);
+    if (legacy) installClaudePolyfill(clax, global as unknown as Window);
     for (const s of scripts) new Script(s).runInContext(context);
     return global;
   }
 
   it("lets a classic script's own top-level clax shadow window.clax, on a legacy page and a clax@1.0 page", async () => {
-    const legacyClaude = Object.freeze({ use: async (n: string) => `granted ${n}`, assetUrl: (id: unknown) => String(id) });
     // A legacy page: its script declares clax (Clax's overlay idiom) and still reaches window.claude.
-    const legacy = classicPage(legacyClaude, "const clax = 1; globalThis.out = [clax, typeof window]; globalThis.used = claude.use('db');");
+    const legacy = classicPage(true, "const clax = 1; globalThis.out = [clax, typeof window]; globalThis.used = claude.use('db');");
     expect(legacy.out).toEqual([1, "undefined"]);
-    await expect(legacy.used).resolves.toBe("granted db");
+    await expect(legacy.used).resolves.toBe((legacy.clax as Clax).db);
     // A clax@1.0 page, each lexical binding form.
-    expect(classicPage(null, "let clax = 2; globalThis.out = clax;").out).toBe(2);
-    expect(classicPage(null, "class clax {}; globalThis.out = typeof clax;").out).toBe("function");
+    expect(classicPage(false, "let clax = 2; globalThis.out = clax;").out).toBe(2);
+    expect(classicPage(false, "class clax {}; globalThis.out = typeof clax;").out).toBe("function");
     // A top-level `function clax` replaces a configurable global by the
     // language's rules too; node:vm's contextified global does not apply that
     // replacement, so it is not checked here.
     // A later script of the page sees its own binding too.
-    expect(classicPage(null, "const clax = 4;", "globalThis.out = clax;").out).toBe(4);
+    expect(classicPage(false, "const clax = 4;", "globalThis.out = clax;").out).toBe(4);
     // The case a non-configurable global would refuse, for contrast.
-    expect(() => classicPage(null, "Object.defineProperty(globalThis, 'fixed', { value: 1, configurable: false });", "const fixed = 2;")).toThrow(/already been declared/);
+    expect(() => classicPage(false, "Object.defineProperty(globalThis, 'fixed', { value: 1, configurable: false });", "const fixed = 2;")).toThrow(/already been declared/);
   });
 
-  it("installs window.clax read-only, and window.claude only when given one", () => {
+  it("installs window.clax read-only and configurable, and nothing else", () => {
     const clax = makeClax(() => null, noChange, "clax@1.0");
     const page: Record<string, unknown> = {};
-    installGlobals(page, clax, null);
+    installGlobals(page, clax);
     expect(page.clax).toBe(clax);
-    expect("claude" in page).toBe(false);
+    expect(Object.keys(page)).toEqual(["clax"]);
     expect(() => { page.clax = {}; }).toThrow();
-    const legacy: Record<string, unknown> = {};
-    installGlobals(legacy, clax, claude);
-    expect(legacy.clax).toBe(clax);
-    expect(typeof (legacy.claude as typeof claude).use).toBe("function");
-    expect(Object.getOwnPropertyDescriptor(legacy, "clax")).toMatchObject({ writable: false, configurable: true, enumerable: true });
-    expect(Object.getOwnPropertyDescriptor(legacy, "claude")).toMatchObject({ writable: false, configurable: false, enumerable: true });
+    expect(Object.getOwnPropertyDescriptor(page, "clax")).toMatchObject({ writable: false, configurable: true, enumerable: true });
   });
 
-  it("leaves a page's own window.clax in place with a warning, and still installs window.claude", () => {
+  it("leaves a page's own window.clax in place with a warning", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const mine = { mine: true };
     const page: Record<string, unknown> = {};
     Object.defineProperty(page, "clax", { value: mine, configurable: false, writable: false });
-    installGlobals(page, makeClax(() => null, noChange, "clax@1.0"), claude);
+    installGlobals(page, makeClax(() => null, noChange, "clax@1.0"));
     expect(page.clax).toBe(mine);
     expect(warn).toHaveBeenCalledWith("clax: could not install window.clax", expect.anything());
-    expect(page.claude).toBe(claude);
   });
 });
 

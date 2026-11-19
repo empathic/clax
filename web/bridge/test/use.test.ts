@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { type UseContext, resolveUse } from "../src/caps/resolve";
 import { commentsContext } from "../src/comments-context";
-import { makeUse } from "../src/use";
 
 function fakeRpc(granted: Record<string, unknown>) {
   return {
@@ -21,28 +20,6 @@ function context(granted: Record<string, unknown>) {
   };
   return { rpc, resolve: (n: string) => resolveUse(n, o).then(g => g && g.ns), grant: (n: string) => resolveUse(n, o) };
 }
-
-describe("use()", () => {
-  it("never resolves during the page's synchronous run and memoises one promise per name", async () => {
-    const use = makeUse(async () => "ns");
-    let resolved = false;
-    const p = use("permissions");
-    void p.then(() => { resolved = true; });
-    expect(resolved).toBe(false);
-    expect(use("permissions")).toBe(p);
-    expect(await p).toBe("ns");
-  });
-
-  it("aliases self to artifact, takes a plain null, and never rejects", async () => {
-    const asked: string[] = [];
-    const use = makeUse(async n => { asked.push(n); throw new Error("no part"); });
-    expect(use("self")).toBe(use("artifact"));
-    await expect(use("self")).resolves.toBeNull();
-    await expect(use(42 as unknown as string)).resolves.toBeNull();
-    expect(asked).toEqual(["artifact", ""]);
-    await expect(makeUse(() => null)("db")).resolves.toBeNull();
-  });
-});
 
 describe("resolveUse (a framed page's shell capabilities)", () => {
   it("the device capabilities resolve namespaces whose members call the shell", async () => {
