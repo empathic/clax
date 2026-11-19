@@ -66,9 +66,32 @@ describe("window.claude over window.clax", () => {
     expect(claude.use("self")).toBe(claude.use("artifact"));
     for (const name of ["files", "mcp", "nope"]) await expect(claude.use(name), name).resolves.toBeNull();
     expect(claude.use("nope")).toBe(claude.use("nope"));
-    expect(Object.keys(TRANSLATE).sort()).toEqual(["files", "mcp", "self"]);
+    expect(Object.keys(TRANSLATE).sort()).toEqual(["files", "mcp", "sample", "self"]);
     // An unavailable artifact is unavailable by either name.
     await expect(claudePolyfill(harness({}).clax).use("self")).resolves.toBeNull();
+  });
+
+  it("keeps sample's own failures the plain {code, message, text} objects they were, where window.clax's are HostErrors", async () => {
+    const failure = { code: "upstream_error", message: "down", text: "partial" };
+    const sampleNs = Object.assign(async () => { throw failure; }, { json: async () => { throw failure; }, limits: async () => ({ maxTokens: 1 }) });
+    const { clax } = harness({ sample: { ns: sampleNs, version: "1.0" } });
+    const claude = claudePolyfill(clax);
+    const sample = (await claude.use("sample")) as Fn & Record<string, Fn>;
+    expect(claude.use("sample")).toBe(claude.use("sample"));
+    expect(typeof sample).toBe("function");
+    expect(Object.isFrozen(sample)).toBe(true);
+    expect(Object.keys(sample).sort()).toEqual(["json", "limits"]);
+    for (const call of [() => sample("hi"), () => sample.json("hi")]) {
+      const e = await (call() as Promise<unknown>).catch((x: unknown) => x);
+      expect(e).toBe(failure);
+      expect(e instanceof Error).toBe(false);
+      expect(Object.keys(e as object)).toEqual(["code", "message", "text"]);
+    }
+    await expect(sample.limits()).resolves.toEqual({ maxTokens: 1 });
+    await expect((clax.sample as Fn)("hi")).rejects.toMatchObject({ name: "HostError", code: "upstream_error", retryable: true, text: "partial" });
+    expect(await (clax.sample as Ns).available).toBe(true);
+    // Unavailable, it resolves null.
+    await expect(claudePolyfill(harness({}).clax).use("sample")).resolves.toBeNull();
   });
 
   it("hears a revocation: onAvailable(false) fires, the next call is refused, and use() then resolves null", async () => {

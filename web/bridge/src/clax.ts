@@ -49,14 +49,23 @@ function onErrorOf(args: unknown[]): Fn | null {
   return typeof f === "function" ? (f as Fn) : null;
 }
 
+// Each HostError `hostError` made, to the plain object it was made from.
+const plain = new WeakMap<object, object>();
+
 /** A rejection of capability `ns` as a HostError: a plain `{code, message,
  * …}` (what `sample` rejects with) becomes one with the same fields,
  * retryable as `ns`'s contract says; anything else is kept. */
 function hostError(e: unknown, ns: string): unknown {
   if (!e || typeof e !== "object" || e instanceof Error || typeof (e as { code?: unknown }).code !== "string") return e;
   const { code, message, ...extra } = e as { code: string; message?: unknown };
-  return new CapabilityError(code, String(message ?? ""), extra, ns);
+  const made = new CapabilityError(code, String(message ?? ""), extra, ns);
+  plain.set(made, e);
+  return made;
 }
+
+/** The plain object a namespace's member rejected with, where window.clax
+ * made a HostError of it (`hostError`); any other `e` itself. */
+export const plainOf = (e: unknown): unknown => (e && typeof e === "object" && plain.get(e)) || e;
 
 /** Member `m` of `target` (the call itself when `m` is ""), a member of
  * capability `ns`, or `missing()` thrown when it has none; a promise it

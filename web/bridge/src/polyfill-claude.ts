@@ -8,7 +8,7 @@
 // one) until the capability's `onAvailable` reports a change, and one per
 // other name. A legacy page's capabilities are each granted at 1.0, which
 // serves 0.3.0's shape; `TRANSLATE` holds what differs.
-import type { Clax } from "./clax";
+import { type Clax, plainOf } from "./clax";
 
 /** A window.clax namespace's own members (web/contract/clax/1.0/clax.d.ts `Capability`). */
 type Capability = { readonly available: Promise<boolean>; onAvailable(cb: (available: boolean) => void): () => void };
@@ -21,15 +21,46 @@ export type ClaudePolyfill = Readonly<{ use<T = unknown>(name: string): Promise<
  * `available` and `onAvailable`) or null. `self` is `artifact`; `files` and
  * `mcp` are claude.ai's, which Clax never serves. Where a capability's 1.x
  * departs from 0.3.0, its entry wraps `clax.<cap>` back to 0.3.0's shape,
- * keeping `available` and `onAvailable`. */
+ * keeping `available` and `onAvailable`: `sample`'s failures are the plain
+ * `{code, message, text}` objects 0.3.0 rejects with, where window.clax's
+ * are HostErrors. */
 export const TRANSLATE: Readonly<Record<string, (clax: Clax) => unknown>> = Object.freeze({
   self: (clax: Clax) => clax.artifact,
   files: () => null,
   mcp: () => null,
+  sample: (clax: Clax) => plainFailures(clax.sample),
 });
+
+type Fn = (...args: unknown[]) => unknown;
 
 const isCapability = (v: unknown): v is Capability =>
   (typeof v === "object" || typeof v === "function") && v !== null && typeof (v as Partial<Capability>).onAvailable === "function";
+
+const views = new WeakMap<object, object>();
+
+/** One view of capability `cap`, kept per `cap`: its members (and the call
+ * itself, for a callable namespace) reject with the plain object
+ * window.clax made a HostError of (`plainOf`), with `cap`'s own
+ * `available`, `version` and `onAvailable`, not enumerated. */
+function plainFailures(cap: unknown): object | null {
+  if (!isCapability(cap)) return null;
+  let view = views.get(cap);
+  if (!view) {
+    const wrap = (f: Fn): Fn => (...args) => {
+      const r = f(...args);
+      return r instanceof Promise ? r.catch(e => { throw plainOf(e); }) : r;
+    };
+    const v: Record<string, unknown> = typeof cap === "function" ? (wrap(cap as unknown as Fn) as unknown as Record<string, unknown>) : {};
+    for (const [k, m] of Object.entries(cap)) v[k] = typeof m === "function" ? wrap(m as Fn) : m;
+    Object.defineProperties(v, {
+      available: { get: () => cap.available },
+      version: { get: () => (cap as { version?: unknown }).version },
+      onAvailable: { value: (cb: (available: boolean) => void) => cap.onAvailable(cb) },
+    });
+    views.set(cap, (view = Object.freeze(v)));
+  }
+  return view;
+}
 
 /** The window.claude object over `clax`. */
 export function claudePolyfill(clax: Clax): ClaudePolyfill {
