@@ -9,7 +9,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { type Browser, type Frame, chromium, webkit } from "@playwright/test";
-import { test, expect, type Daemon, api, colorStats, last, openArtifact, publish, record, trustBrowser } from "./fixtures";
+import { test, expect, type Daemon, CONTRACT, api, colorStats, last, openArtifact, publish, record, trustBrowser } from "./fixtures";
 
 let d: Daemon;
 test.beforeEach(({ daemon }) => { d = daemon; });
@@ -54,6 +54,7 @@ for (const mode of ["subdomain"] as const) {
         method: "POST",
         body: JSON.stringify({
           title: `Locked ${mode}`,
+          contract: CONTRACT,
           capabilities: { db: {} },
           files: {
             "index.html": { content: page(away.url), encoding: "utf8" },
@@ -82,7 +83,7 @@ for (const mode of ["subdomain"] as const) {
       expect(away.hits()).toBe(0);
       // The bridge carries db to its own site.
       const got = await f.evaluate(async () => {
-        const db = await (window as unknown as { claude: { use(n: string): Promise<any> } }).claude.use("db");
+        const db = (window as unknown as { clax: { db: any } }).clax.db;
         await db.doc("notes/a").set({ t: "kept" });
         return (await db.doc("notes/a").get()).data().t as string;
       });

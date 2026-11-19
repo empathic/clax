@@ -1,5 +1,5 @@
 import { type Frame, type Page } from "@playwright/test";
-import { test, expect, type Daemon, api, commentModeIn, openArtifact, registerSession, nameField } from "./fixtures";
+import { test, expect, type Daemon, CONTRACT, api, commentModeIn, openArtifact, registerSession, nameField } from "./fixtures";
 import { advance, pauseTime, settle, shellNow } from "./time";
 
 // Commenting several times in a row, as a viewer does it: each flow is driven
@@ -17,7 +17,7 @@ const PAGE = `<!doctype html><html><head><title>Flows</title>
 <body><main><p id="p1">First paragraph, worth a comment.</p><p id="p2">Second paragraph, worth another.</p>
 <p><button id="open">Comment here</button> <button id="send">Send to the agent</button></p><p id="result">-</p></main><div id="space"></div>
 <script>(async () => {
-  const c = await claude.use("comments");
+  const c = clax.comments;
   const el = document.getElementById("p1");
   const anchor = await c.anchorFor(el);
   const out = document.getElementById("result");
@@ -32,7 +32,7 @@ async function publishLive(title: string, withThread = false) {
   const res = await fetch(`${d.base}/api/artifacts`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${d.token}`, "x-clax-session": s.id },
-    body: JSON.stringify({ title, capabilities: { comments: {} }, files: { "index.html": { content: PAGE, encoding: "utf8" } } }),
+    body: JSON.stringify({ title, contract: CONTRACT, capabilities: { comments: {} }, files: { "index.html": { content: PAGE, encoding: "utf8" } } }),
   });
   if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
   const id = ((await res.json()) as { artifact: { id: string } }).artifact.id;

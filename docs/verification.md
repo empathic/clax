@@ -326,7 +326,7 @@ title, `:N` its line.
 
 | § | Section | Tests that pin it |
 |---|---|---|
-| 1 | Purpose and success criteria | the loop in section 2; `web/e2e/comments.spec.ts:26` "element thread: pick, compose, pin, send, agent reply, resolve"; `:52` "range thread quotes the selected text"; `web/e2e/contract.spec.ts:206` "`${mode}: ${file} runs unchanged`" (claude.ai pages in both frame modes) |
+| 1 | Purpose and success criteria | the loop in section 2; `web/e2e/comments.spec.ts:26` "element thread: pick, compose, pin, send, agent reply, resolve"; `:52` "range thread quotes the selected text"; `web/e2e/contract.spec.ts:230` "`${file} runs`" (sample pages on `clax@1.0`); `web/e2e/polyfill-claude.spec.ts` (claude.ai pages through the `window.claude` polyfill) |
 | 5 | Storage and data model | `crates/clax-core/src/store/*.rs` unit tests (artifacts 19, docs 19, feedback 27, sessions 18, threads 18, assets 10, changelog 7, viewers 6, batches 4, watches 3, migrations 3); `crates/clax-server/tests/daemon.rs:8` `daemon_info_roundtrips_with_0600` |
 | 6 | HTTP API | `crates/clax-server/tests/api_artifacts.rs:6` `publish_get_list_roundtrip`, `:35` `republish_requires_matching_if_version`, `:65` `validation_errors_are_400_with_codes`; `api_assets.rs:5` `upload_serve_list_delete`; `api_content.rs:7` `serves_wrapped_index_and_files_with_caching_headers`; `api_events.rs:68` `publish_emits_version_event_filtered_by_artifact` |
 | 7 | Daemon discovery and lifecycle | `crates/clax-cli/tests/cli.rs:63` `serve_starts_a_background_daemon_and_stop_ends_it`, `:129` `concurrent_auto_starts_yield_one_daemon`; `switch.rs:109` `serve_replaces_an_older_daemon_on_its_port` |

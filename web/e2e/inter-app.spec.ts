@@ -6,7 +6,7 @@
 // revoke are web/e2e/db-artifact.spec.ts's.
 import type { Frame, Page } from "@playwright/test";
 import { hostChannel, initHost, noFrames, ofType } from "./app-host";
-import { test, expect, type Daemon, api, contentFrame, publishWith } from "./fixtures";
+import { test, expect, type Daemon, CONTRACT, api, contentFrame, publishWith } from "./fixtures";
 
 let d: Daemon;
 test.beforeEach(({ daemon }) => { d = daemon; });
@@ -19,7 +19,8 @@ const reader = (b: string) => `<!doctype html><html><head><title>Dashboard</titl
 <body><main><button id="show">Show runs</button><p id="out">idle</p></main>
 <script>
 (async () => {
-  const db = await claude.use("db");
+  const db = clax.db;
+  await db.available;
   document.getElementById("show").onclick = () => db.artifact("${b}").doc("runs/r1").get().then(
     s => { document.getElementById("out").textContent = s.data().km + " km"; },
     e => { document.getElementById("out").textContent = e.code; });
@@ -32,7 +33,7 @@ const reader = (b: string) => `<!doctype html><html><head><title>Dashboard</titl
 async function apps(tag: string, share = false) {
   const b = (await publishWith(d.base, d.token, `Runs ${tag}`, SOURCE, { db: {} })).artifact.id;
   await api(d.base, d.token, `/api/artifacts/${b}/docs/runs/r1`, { method: "PUT", body: JSON.stringify({ data: { km: 5 }, lww: true }) });
-  const a = (await publishWith(d.base, d.token, `Dashboard ${tag}`, reader(b), { db: { read: [b] } })).artifact.id;
+  const a = (await publishWith(d.base, d.token, `Dashboard ${tag}`, reader(b), { db: { read: [b] } }, CONTRACT)).artifact.id;
   // B's clax.json owns its declaration, so a new version changes it.
   if (share) await api(d.base, d.token, `/api/artifacts/${b}/versions`, { method: "POST", body: JSON.stringify({ if_version: 1, capabilities: { db: { share: { read: [a] } } }, files: { "index.html": { content: SOURCE } } }) });
   return { a, b };

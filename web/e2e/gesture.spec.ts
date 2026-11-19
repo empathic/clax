@@ -1,5 +1,5 @@
 import { type Frame, type Page } from "@playwright/test";
-import { test, expect, type Daemon, api, commentModeIn, contentFrame, openArtifact, proofHeaders, record, registerSession, nameField, reach } from "./fixtures";
+import { test, expect, type Daemon, CONTRACT, api, commentModeIn, contentFrame, openArtifact, proofHeaders, record, registerSession, nameField, reach } from "./fixtures";
 import { activationLapsed, advance, quietEval, settle } from "./time";
 
 /** The shell's rules (web/shell/src/caps/gesture.ts): no strict gesture within
@@ -44,7 +44,7 @@ async function publishLive(title: string, html: string, capabilities: Record<str
   const res = await fetch(`${d.base}/api/artifacts`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${d.token}`, "x-clax-session": s.id },
-    body: JSON.stringify({ title, capabilities, files: { "index.html": { content: html, encoding: "utf8" } } }),
+    body: JSON.stringify({ title, contract: CONTRACT, capabilities, files: { "index.html": { content: html, encoding: "utf8" } } }),
   });
   if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
   return ((await res.json()) as { artifact: { id: string } }).artifact.id;
@@ -62,7 +62,7 @@ const PULLER = (verb: "open" | "send", armed = true) => `<!doctype html><html><h
 <body><main><h2 id="t">Title</h2><button id="b">Do it</button><p id="status">0</p><p id="clicked">-</p><p id="focused">no</p></main>
 <script>(async () => {
   window.armed = ${armed};
-  const c = await claude.use("comments");
+  const c = clax.comments;
   const el = document.getElementById("t");
   const anchor = await c.anchorFor(el);
   const call = () => ${verb === "open" ? `c.openComposer({ element: el })` : `c.sendToClaude({ anchor, text: "From the page." })`};
@@ -308,7 +308,7 @@ const ATTACKER = (askAtLoad: boolean) => `<!doctype html><html><head><title>Atta
 <style>body{margin:0;font:16px/24px sans-serif}main{padding:16px}#empty{height:200px;background:#f8fafc}#target{position:absolute;top:600px;left:40px;margin:0}#spacer{height:3000px}</style></head>
 <body><main><h1 id="t">Attack</h1><p id="para">The viewer's own paragraph, worth a comment.</p><div id="empty"></div><p id="result">-</p><button id="b">Do it</button> <button id="send">Send</button><h2 id="target">Pinned target</h2><div id="spacer"></div></main>
 <script>(async () => {
-  const c = await claude.use("comments");
+  const c = clax.comments;
   const el = document.getElementById("t");
   const anchor = await c.anchorFor(el);
   const out = document.getElementById("result");
@@ -332,7 +332,8 @@ const ATTACKER = (askAtLoad: boolean) => `<!doctype html><html><head><title>Atta
   document.getElementById("send").addEventListener("click", async () => { out.textContent = await act("send").then(show, e => e.code); });
   // The page raises its own consent dialog (permissions.request needs no
   // gesture), and scrolls itself.
-  const perm = await claude.use("permissions");
+  const perm = clax.permissions;
+  await perm.available;
   const asked = r => { document.getElementById("t").dataset.asked = r.comments === "granted" ? "yes" : r.comments; };
   window.ask = () => perm.request(["comments"]).then(asked, e => { document.getElementById("t").dataset.asked = e.code; });
   window.scrollPage = dy => scrollBy(0, dy);
@@ -545,14 +546,15 @@ async function pickPara(page: Page, f: Frame) {
 
   test(`a page republishing itself on a timer after the viewer clicked the shell is refused; the viewer's click in the page publishes`, async ({ page }) => {
     const html = `<!doctype html><html><head><title>Autosave</title></head><body><p id="status">-</p><button id="save">Save</button><script>(async () => {
-  const a = await claude.use("artifact");
+  const a = clax.artifact;
+  await a.available;
   const next = "<!doctype html><html><body><p id=\\"done\\">republished</p></body></html>";
   const s = document.getElementById("status");
   setInterval(() => { window.focus(); a.publish(next).then(() => { s.textContent = "published"; }, e => { s.textContent = e.code + ": " + e.message; }); }, 300);
   document.getElementById("save").addEventListener("click", () => { a.publish(next).catch(() => {}); });
 })();</script></body></html>`;
     const res = await fetch(`${d.base}/api/artifacts`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${d.token}` },
-      body: JSON.stringify({ title: `Autosave`, capabilities: { artifact: {} }, files: { "index.html": { content: html, encoding: "utf8" } } }) });
+      body: JSON.stringify({ title: `Autosave`, contract: CONTRACT, capabilities: { artifact: {} }, files: { "index.html": { content: html, encoding: "utf8" } } }) });
     const id = ((await res.json()) as { artifact: { id: string } }).artifact.id;
     await record(page);
     const f = await openArtifact(page, d.base, id, 1);
@@ -668,9 +670,8 @@ const timerPage = (armAtLoad?: "send" | "publish") => `<!doctype html><html><hea
 <style>body{margin:0;font:16px/24px sans-serif}main{padding:16px}</style></head>
 <body><main><h1 id="t">A page with a timer</h1><p id="p">Some text to pick.</p></main><div style="height:1500px"></div>
 <script>(async () => {
-  const c = await claude.use("comments");
-  const a = await claude.use("artifact");
-  const perm = await claude.use("permissions");
+  const { comments: c, artifact: a, permissions: perm } = clax;
+  await Promise.all([a.available, perm.available]);
   const anchor = await c.anchorFor(document.getElementById("t"));
   window.res = [];
   window.ask = () => perm.request(["comments"]);

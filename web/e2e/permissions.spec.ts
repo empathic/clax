@@ -3,7 +3,7 @@
 // 2026-10-26-quickstart-d-permissions, Decisions 9 and 15). The declared host is under `.invalid`, so the
 // daemon's fetch after approving never reaches a network (`upstream_error`).
 import type { Frame, Page } from "@playwright/test";
-import { expect, api, contentFrame, openArtifact, publishWith, startDaemon, streamLive, test, type Daemon } from "./fixtures";
+import { expect, CONTRACT, api, contentFrame, openArtifact, publishWith, startDaemon, streamLive, test, type Daemon } from "./fixtures";
 import { type Person, connect, invite, leave } from "./people-helpers";
 
 let d: Daemon;
@@ -12,10 +12,10 @@ test.beforeEach(({ daemon }) => { d = daemon; });
 const PAGE = `<!doctype html><html><head><title>Forecast</title></head><body><p>forecast</p>
 <script>
 (async () => {
-  const net = await claude.use("net");
-  const db = await claude.use("db");
-  window.fetchHost = h => net === null ? Promise.resolve("no net") : net.fetch("https://" + h + "/x").then(r => "status:" + r.status, e => e.code);
-  window.r = { net: net !== null, db: db !== null, state: await (await claude.use("permissions")).state("net") };
+  const hasNet = await clax.net.available;
+  const hasDb = await clax.db.available;
+  window.fetchHost = h => !hasNet ? Promise.resolve("no net") : clax.net.fetch("https://" + h + "/x").then(r => "status:" + r.status, e => e.code);
+  window.r = { net: hasNet, db: hasDb, state: await clax.permissions.state("net") };
 })();
 </script></body></html>`;
 
@@ -30,7 +30,7 @@ const fetchHost = (f: Frame, host: string) => f.evaluate(h => (window as unknown
 const barText = (page: Page) => page.locator("[data-approval-bar] span");
 
 test("an unapproved capability resolves null and appears once the owner approves", async ({ page }) => {
-  const { artifact } = await publishWith(d.base, d.token, "Forecast", PAGE, { net: { hosts: ["api.clax.invalid"] }, db: {} });
+  const { artifact } = await publishWith(d.base, d.token, "Forecast", PAGE, { net: { hosts: ["api.clax.invalid"] }, db: {} }, CONTRACT);
   await openArtifact(page, d.base, artifact.id, 1);
   await expect.poll(() => reported(page, artifact.id, 1)).toEqual({ net: false, db: true, state: "unavailable" });
   await expect(barText(page)).toHaveText("v1 asks for: the internet (api.clax.invalid)");
@@ -48,7 +48,7 @@ test("an unapproved capability resolves null and appears once the owner approves
 
 test("a version that adds a host asks again and the approved host keeps working", async ({ page }) => {
   const caps1 = { net: { hosts: ["api.clax.invalid"] }, db: {} };
-  const { artifact } = await publishWith(d.base, d.token, "Forecast hosts", PAGE, caps1);
+  const { artifact } = await publishWith(d.base, d.token, "Forecast hosts", PAGE, caps1, CONTRACT);
   await openArtifact(page, d.base, artifact.id, 1);
   await barText(page).waitFor();
   await page.getByRole("button", { name: "Review" }).click();
@@ -75,7 +75,7 @@ test("only the owner sees the bar", async ({ browser }) => {
     const inv = await invite(lan, "Sam");
     test.skip("skip" in inv, "skip" in inv ? inv.skip : "");
     sam = await connect(browser, (inv as { command: string }).command, "Sam");
-    const { artifact } = await publishWith(lan.base, lan.token, "Forecast owner", PAGE, { net: { hosts: ["api.clax.invalid"] } });
+    const { artifact } = await publishWith(lan.base, lan.token, "Forecast owner", PAGE, { net: { hosts: ["api.clax.invalid"] } }, CONTRACT);
     // The owner sees the bar: the control.
     const owner = await ownerCtx.newPage();
     await owner.goto(`${lan.base}/a/${artifact.id}`);
@@ -99,7 +99,7 @@ test("only the owner sees the bar", async ({ browser }) => {
 });
 
 test("the Permissions panel revokes the internet and the page asks again", async ({ page }) => {
-  const { artifact } = await publishWith(d.base, d.token, "Forecast panel", PAGE, { net: { hosts: ["api.clax.invalid"] } });
+  const { artifact } = await publishWith(d.base, d.token, "Forecast panel", PAGE, { net: { hosts: ["api.clax.invalid"] } }, CONTRACT);
   await openArtifact(page, d.base, artifact.id, 1);
   await barText(page).waitFor();
   await page.getByRole("button", { name: "Review" }).click();

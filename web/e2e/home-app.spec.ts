@@ -10,7 +10,7 @@ import { extname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
 import { host, hostChannel, initHost, ofType, type HostMessage } from "./app-host";
-import { test, expect, api, contentFrame } from "./fixtures";
+import { test, expect, api, contentFrame, fakeHomeClax } from "./fixtures";
 import { activationLapsed, quietEval } from "./time";
 
 const repo = fileURLToPath(new URL("../..", import.meta.url));
@@ -154,28 +154,7 @@ async function serve(page: Page, fake?: Record<string, unknown>) {
     if (body === undefined) return route.fulfill({ status: 404, body: "" });
     return route.fulfill({ status: 200, contentType: TYPES[extname(path)] ?? "application/octet-stream", body });
   });
-  if (fake) {
-    await page.addInitScript((state) => {
-      const w = window as unknown as Record<string, unknown>;
-      type Kit = { fakeHome(s: unknown): object; fakeDb(docs: unknown, o: unknown): object };
-      // A namespace whose `available` loads the kit on first read; its
-      // other members are those of what `make` builds from it, read live
-      // (a test may replace one on `window.fakeHome`).
-      const lazy = (make: (kit: Kit) => object) => {
-        let made: object | null = null;
-        let loaded: Promise<boolean> | undefined;
-        return new Proxy({}, {
-          get: (_, k) => k === "available"
-            ? (loaded ??= import(`${location.origin}/kit/fake-home.js`).then((mod: Kit) => { made = make(mod); return true; }))
-            : made ? Reflect.get(made, k) : undefined,
-        });
-      };
-      w.clax = {
-        home: lazy(({ fakeHome }) => (w.fakeHome = fakeHome(state))),
-        db: lazy(({ fakeDb }) => (w.fakeDb ??= fakeDb((state as { docs?: Record<string, unknown> }).docs ?? {}, { persist: "clax-home-db" })) as object),
-      };
-    }, fake);
-  }
+  if (fake) await fakeHomeClax(page, fake, { persist: "clax-home-db" });
   await page.goto(`${ORIGIN}/index.html`);
 }
 

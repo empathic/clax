@@ -663,6 +663,40 @@ export async function publishWith(base: string, token: string, title: string, ht
   return (await res.json()) as { artifact: { id: string; current_version: number } };
 }
 
+/** The root contract the pages these tests publish declare (`publishWith`'s
+ * `contract`, or `clax.json`'s). */
+export const CONTRACT = "clax@1.0";
+/** A `clax.json` declaring {@link CONTRACT} and no capabilities, for `publish`'s files. */
+export const MANIFEST = JSON.stringify({ contract: CONTRACT, capabilities: {} });
+
+/** Gives `page`, before any of its scripts run, a fake `window.clax` in
+ * place of a host: its `home` is kit/fake-home.js's fake capability over
+ * `state` (kept as `window.fakeHome`, which keeps its calls), its `db` a
+ * fake seeded with `state.docs` and made with `dbOptions` (kept as
+ * `window.fakeDb`). Each namespace's `available` loads the kit from the
+ * page's origin on its first read and resolves true; its other members are
+ * those of what it built, read live (a test may replace one on
+ * `window.fakeHome`). */
+export async function fakeHomeClax(page: Page, state: Record<string, unknown>, dbOptions: Record<string, unknown> = {}): Promise<void> {
+  await page.addInitScript(([home, options]) => {
+    const w = window as unknown as Record<string, unknown>;
+    type Kit = { fakeHome(s: unknown): object; fakeDb(docs: unknown, o: unknown): object };
+    const lazy = (make: (kit: Kit) => object) => {
+      let made: object | null = null;
+      let loaded: Promise<boolean> | undefined;
+      return new Proxy({}, {
+        get: (_, k) => k === "available"
+          ? (loaded ??= import(`${location.origin}/kit/fake-home.js`).then((mod: Kit) => { made = make(mod); return true; }))
+          : made ? Reflect.get(made, k) : undefined,
+      });
+    };
+    w.clax = {
+      home: lazy(({ fakeHome }) => (w.fakeHome = fakeHome(home))),
+      db: lazy(({ fakeDb }) => (w.fakeDb ??= fakeDb((home as { docs?: Record<string, unknown> }).docs ?? {}, options)) as object),
+    };
+  }, [state, dbOptions] as const);
+}
+
 /** Records every clax:* message the shell page receives; clips are reduced
  * to their byte length in the log and kept by pick ID in `claxClips`. */
 export async function record(page: Page) {

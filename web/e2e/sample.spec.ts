@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { type Frame, type Page } from "@playwright/test";
-import { test, expect, type Daemon, STUB_CONFIG, api, approve, contentFrame, openArtifact, publishWith, reach, startDaemon } from "./fixtures";
+import { test, expect, type Daemon, CONTRACT, STUB_CONFIG, api, approve, contentFrame, openArtifact, publishWith, reach, startDaemon } from "./fixtures";
 import { hostedDaemon, openAt, ownerOf, shareByLink } from "./hosted-helpers";
 
 const PAGE = readFileSync(new URL("./pages/sample.html", import.meta.url), "utf8");
@@ -14,7 +14,7 @@ test.describe("with the stub provider", () => {
   /** Publishes the page, approves its declaration, and revokes the grant
    * approving made: the page asks the owner again on its first call. */
   async function publishApproved(title: string) {
-    const made = await publishWith(d.base, d.token, title, PAGE, { sample: {} });
+    const made = await publishWith(d.base, d.token, title, PAGE, { sample: {} }, CONTRACT);
     await approve(d.base, d.token, made.artifact.id);
     await api(d.base, d.token, `/api/artifacts/${made.artifact.id}/sample-grant`, { method: "DELETE" });
     return made;
@@ -112,7 +112,7 @@ test.describe("without a key", () => {
 
   test(`use("sample") resolves null and the header shows no count`, async ({ page }) => {
     // Approved, so it is the missing key that makes it unavailable.
-    const { artifact } = await publishWith(d.base, d.token, `No key`, PAGE, { sample: {} });
+    const { artifact } = await publishWith(d.base, d.token, `No key`, PAGE, { sample: {} }, CONTRACT);
     await approve(d.base, d.token, artifact.id);
     const f = await openArtifact(page, d.base, artifact.id, 1);
     await expect(f.locator("#status")).toHaveText("unavailable");
@@ -126,7 +126,7 @@ test("a guest, with the stub provider: use(\"sample\") resolves null: no dialog,
   const { d, origin } = await hostedDaemon("", {}, STUB_CONFIG);
   try {
     // Approved, so it is the guest's being no owner that makes it unavailable.
-    const { artifact } = await publishWith(d.base, d.token, "Sample guest", PAGE, { sample: {} });
+    const { artifact } = await publishWith(d.base, d.token, "Sample guest", PAGE, { sample: {} }, CONTRACT);
     await approve(d.base, d.token, artifact.id);
     await shareByLink(await ownerOf(browser, origin), artifact.id);
     const page = await (await browser.newContext()).newPage();

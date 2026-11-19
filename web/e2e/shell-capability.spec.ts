@@ -1,5 +1,5 @@
 import { type Frame, type Locator, type Page } from "@playwright/test";
-import { test, expect, type Daemon, approve, contentFrame, openArtifact, postThread, publishWith, reach, registerSession } from "./fixtures";
+import { test, expect, type Daemon, CONTRACT, approve, contentFrame, openArtifact, postThread, publishWith, reach, registerSession } from "./fixtures";
 import { hostedDaemon, memberOf, ownerOf, rightsOn } from "./hosted-helpers";
 import { advance, pauseTime, quietEval } from "./time";
 
@@ -22,7 +22,7 @@ body { margin: 0; padding: 16px; background: var(--bg); color: var(--fg); font: 
 (async () => {
   const out = document.getElementById("out");
   const say = v => { out.textContent = JSON.stringify(v); };
-  const shell = await claude.use("shell");
+  const shell = (await clax.shell.available) ? clax.shell : null;
   document.getElementById("probe").textContent = shell === null ? "null" : Object.keys(shell).sort().join(",");
   const call = fn => async () => { try { say(await fn()); } catch (e) { say({ code: e.code }); } };
   const add = (id, label, fn) => {
@@ -46,7 +46,7 @@ body { margin: 0; padding: 16px; background: var(--bg); color: var(--fg); font: 
 
 async function tour(page: Page, viewport = { width: 1280, height: 800 }, base = d) {
   await page.setViewportSize(viewport);
-  const { artifact } = await publishWith(base.base, base.token, `Tour`, TOUR, { shell: {} });
+  const { artifact } = await publishWith(base.base, base.token, `Tour`, TOUR, { shell: {} }, CONTRACT);
   await approve(base.base, base.token, artifact.id);
   const f = await openArtifact(page, base.base, artifact.id, 1);
   await expect(f.locator("#load")).not.toHaveText("-");
@@ -109,7 +109,7 @@ test(`a_ring_goes_after_six_seconds`, async ({ page }) => {
 
 test(`app_mode_shows_no_controls`, async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
-  const { artifact } = await publishWith(d.base, d.token, `Tour`, TOUR, { shell: {} });
+  const { artifact } = await publishWith(d.base, d.token, `Tour`, TOUR, { shell: {} }, CONTRACT);
   await approve(d.base, d.token, artifact.id);
   await page.goto(`${d.base}/a/${artifact.id}?app=1`);
   const f = await contentFrame(page, artifact.id, 1);
@@ -206,7 +206,7 @@ test(`a_commenter_gets_no_shell_and_an_editor_does`, async ({ browser }) => {
   const { d: hd, origin } = await hostedDaemon();
   try {
     const owner = await ownerOf(browser, origin);
-    const { artifact } = await publishWith(hd.base, hd.token, "Tour", TOUR, { shell: {} });
+    const { artifact } = await publishWith(hd.base, hd.token, "Tour", TOUR, { shell: {} }, CONTRACT);
     const aid = artifact.id;
     await approve(hd.base, hd.token, aid);
     const sam = await memberOf(browser, owner, origin, "Sam", rightsOn(aid));

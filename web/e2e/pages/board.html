@@ -20,9 +20,9 @@
 <div id="spacer" style="height: 1600px"></div>
 <script>
 (async () => {
-  const comments = await claude.use("comments");
+  const comments = clax.comments;
   const status = document.getElementById("status");
-  if (!comments) { status.textContent = "no comments"; return; }
+  if (!(await comments.available)) { status.textContent = "no comments"; return; }
   const card = document.getElementById("goals");
   card.querySelector(".comment").onclick = async () => { status.textContent = JSON.stringify(await comments.openComposer({ element: card })); };
   card.querySelector(".note").onclick = async () => {

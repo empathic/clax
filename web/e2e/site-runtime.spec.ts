@@ -1,5 +1,5 @@
 import type { Page, Request } from "@playwright/test";
-import { test, expect, type Daemon, api, asStranger, openArtifact, publishWith } from "./fixtures";
+import { test, expect, type Daemon, CONTRACT, api, asStranger, openArtifact, publishWith } from "./fixtures";
 import { ownerCookie } from "./questions-helpers";
 
 // The page runtime on the artifact's own origin (docs/contract.md, `/_clax/api/`):
@@ -14,9 +14,10 @@ const GUESTBOOK = `<!doctype html><html><head><title>Guestbook</title></head><bo
 <pre id="me">waiting</pre><pre id="read"></pre><pre id="list">waiting</pre><pre id="err"></pre>
 <script>
 (async () => {
-  const [db, user] = await Promise.all([claude.use("db"), claude.use("user")]);
-  document.getElementById("me").textContent = JSON.stringify({ db: !!db, id: user && await user.id(), owner: user && await user.isOwner() });
-  if (!db) return;
+  const { db, user } = clax;
+  const [hasDb, hasUser] = await Promise.all([db.available, user.available]);
+  document.getElementById("me").textContent = JSON.stringify({ db: hasDb, id: hasUser && await user.id(), owner: hasUser && await user.isOwner() });
+  if (!hasDb) return;
   const fail = e => { document.getElementById("err").textContent = e.code; };
   db.collection("data/guestbook/entries").orderBy("n").onSnapshot(s => {
     document.getElementById("list").textContent = s.docs.map(x => x.data().text).join(",");
@@ -47,7 +48,7 @@ test("a world-open site opened top-level writes and reads its db", async ({ brow
   const { artifact } = await publishWith(d.base, d.token, "World guestbook", GUESTBOOK, {
     db: { rules: [{ path: "data/guestbook", read: "public", write: "public" }] },
     user: {},
-  });
+  }, CONTRACT);
   // Opened to the world by the owner in their browser: with the token alone,
   // while an agent session of another test is live, it would wait for a
   // browser confirmation (202 confirmation_pending) and stay private.
@@ -101,7 +102,7 @@ test("a world-open site opened top-level writes and reads its db", async ({ brow
 // The shell frames each site through a site code (POST
 // /api/artifacts/<id>/site-code, /_clax/session/start).
 test("a private site framed in the shell reads its db through its own origin", async ({ page }) => {
-  const { artifact } = await publishWith(d.base, d.token, "Private guestbook", GUESTBOOK, { db: {}, user: {} });
+  const { artifact } = await publishWith(d.base, d.token, "Private guestbook", GUESTBOOK, { db: {}, user: {} }, CONTRACT);
   await api(d.base, d.token, `/api/artifacts/${artifact.id}/docs/data/guestbook/entries/grace`, { method: "PUT", body: JSON.stringify({ data: { text: "grace", n: 1 } }) });
   const site = siteOf(artifact.id);
   const fromFrame: string[] = [];
