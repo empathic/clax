@@ -30,7 +30,7 @@
  * `clax.user`, `clax.room` and every other capability exist on every
  * view, before any page script runs. A capability does nothing until a
  * member is called or `available` is read. Where this view cannot run
- * it, its asynchronous members reject a {@link HostError} with code
+ * it, every asynchronous member rejects a {@link HostError} with code
  * `not_granted`; ask first with `available`.
  */
 
@@ -38,11 +38,15 @@
  * What a refused or failed call rejects with: an `Error` whose `name` is
  * `"HostError"`. Branch on `code`, never on `message`.
  *
- * - `not_granted` (`retryable: false`) — this view cannot run the
- *   capability: it is not served here, not declared, not granted, or its
- *   code failed to load. `available` resolves `false` in the same cases.
- *   Calling again in this view does not succeed while `available` stays
- *   `false`.
+ * - `not_granted` (`retryable: false`) — this view may not make this
+ *   call. When the capability as a whole cannot run on this view (it is
+ *   not served here, not declared, not granted, or its code failed to
+ *   load), `available` is `false` and every call rejects `not_granted`.
+ *   A capability may also reject `not_granted` for a refusal of one call
+ *   while `available` stays `true` (a viewer who declined consent, a
+ *   read-only viewer, the owner's refusal); its own file lists those
+ *   cases. Calling again in this view does not succeed unless what
+ *   refused it changes.
  *
  * Every other code is the capability's own, listed in its file, including
  * the codes of a call that could not reach the daemon or that the daemon
@@ -61,8 +65,11 @@ interface Capability {
   /**
    * Whether this view can run the capability's code: `false` where it is
    * not served, not declared, not granted, or its code failed to load.
-   * Permission stays on the calls themselves: a consent prompt, rate limit
-   * or policy refusal arrives on a call, never here. It answers for the
+   * `user` and `permissions` need no declaration and are available on
+   * every Clax view. Permission stays on the calls themselves: a consent
+   * prompt, rate limit or policy refusal arrives on a call (often as
+   * `not_granted`, see {@link HostError}) and leaves `available`
+   * unchanged. It answers for the
    * moment it settles; {@link onAvailable} reports later changes.
    */
   readonly available: Promise<boolean>;
