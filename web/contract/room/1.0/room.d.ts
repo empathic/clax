@@ -85,7 +85,7 @@ declare namespace Claude {
      *  code that reaches it is terminal for that listener. Omit it and a
      *  room failure is silent -- an unavailable channel is never an
      *  exception in your handler. */
-    type OnError = (e: { code: RoomErrorCode; message: string }) => void;
+    type OnError = (e: HostError & { code: RoomErrorCode }) => void;
 
     /** Stamped by the platform on everything delivered; unforgeable by pages.
      *  Identity and echo, nothing about privilege (sending is enforced

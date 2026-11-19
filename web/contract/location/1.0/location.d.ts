@@ -59,7 +59,7 @@ declare namespace ClaxLocation {
      * starts again by itself), or a refused or failed start
      * (`not_granted`, `system_denied`, `location_off`, `unavailable`,
      * `no_gesture`, `bad_request`). No update follows it. */
-    onError?(e: { code: ErrorCode; message: string }): void;
+    onError?(e: HostError & { code: ErrorCode }): void;
   }
 
   interface Location {

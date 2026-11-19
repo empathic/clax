@@ -6,6 +6,7 @@
 // refs, without the writes, over another app's documents: each call is one
 // `db.read` call naming that app, which the shell serves on the owner's
 // consent.
+import { newId } from "../doc-id";
 import { CapabilityError, type Rpc, isCapabilityError } from "../rpc";
 
 export type WireDoc = { path: string; id: string; data: Record<string, unknown>; version: number };
@@ -88,11 +89,6 @@ function deepFreeze<T>(v: T): T {
     Object.freeze(v);
   }
   return v;
-}
-
-function newId(): string {
-  const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-  return Array.from(crypto.getRandomValues(new Uint8Array(20)), b => abc[b % abc.length]).join("");
 }
 
 export type DocumentSnapshot = Readonly<{ id: string; exists: boolean; data(): Record<string, unknown> | undefined; metadata: typeof META }>;

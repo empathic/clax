@@ -1,6 +1,8 @@
 // The capabilities of the page's own origin (`db`, `assets`, `user`, `room`):
-// the site's client, what `use()` resolves of them, their members and the
-// room's socket. Loaded on the page's first claude.use() of one of them,
+// the site's client, what this view gets of them (`originUse`: each
+// namespace with the version in force), their members and the room's
+// socket. Loaded on the page's first claude.use() or use of `window.clax`
+// of one of them,
 // framed or top-level, never for the shell's capabilities (parts/caps.ts).
 import { type Site, siteOf } from "../caps/origin";
 import { type SiteRelay, originClient } from "../caps/origin-client";

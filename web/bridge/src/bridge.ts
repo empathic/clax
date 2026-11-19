@@ -1,7 +1,11 @@
 /**
  * Runtime bridge injected into every published page.
- * It exposes `window.claude.use(name)`, which resolves the frozen namespace of
- * each capability this view gets and `null` for the rest (see `use.ts`).
+ * It exposes `window.clax` (clax.ts), each capability's namespace under the
+ * root contract the page's tag names (`data-contract`), and on a page whose
+ * tag names no `clax@` root (every page published before it) also
+ * `window.claude.use(name)`, which resolves the frozen namespace of each
+ * capability this view gets and `null` for the rest (see `use.ts`); both
+ * share one grant per capability.
  * `db`, `assets`, `user` and `room` call the page's own origin
  * (`/_clax/api/…`, caps/origin.ts), framed or top-level, as does the
  * page-view report a tag with `data-count="1"` asks for (`count.ts`, one per
@@ -50,7 +54,7 @@
  * migration (`clax:migration`).
  * The daemon serves it right after the doctype (first in the skeleton's
  * `<head>` for a fragment), and only the document's first bridge tag runs, so
- * `window.claude` exists before any page script; shell
+ * `window.clax` (and a legacy page's `window.claude`) exists before any page script; shell
  * orders that read the page's content wait until the document has parsed.
  * While the page holds a `comments.customAnchors` registration, the bridge's
  * own comment mode, anchor resolution, and scroll-to stand down: the page
@@ -60,10 +64,11 @@
  * capabilities' page-side members are lazy parts (parts/*.ts) imported from
  * beside this script, never before the page has parsed: comment mode on the
  * first shell order that needs it (in practice right after the welcome),
- * clips when comment mode turns on, on the page's first claude.use() of an
- * origin capability the `origin` part (the site's client, those
+ * clips when comment mode turns on, on the page's first request for an
+ * origin capability (claude.use(), or a window.clax member or `available`)
+ * the `origin` part (the site's client, those
  * capabilities' members and the room's socket), on a framed page's first
- * claude.use() of a shell capability the `caps` part (an unframed page gets
+ * request for a shell capability the `caps` part (an unframed page gets
  * null for those without loading anything), and `room` and `sample` each a
  * part of their own once granted. A part that cannot load is reported to the
  * shell once (clax:degraded). Waiting for the parse keeps the parts' module
@@ -79,7 +84,7 @@ import { type Blocked, BlockedLog, lockdownRefusal } from "./blocked";
 import { commentsContext } from "./comments-context";
 import { type CountWorld, count } from "./count";
 import { type ErrorRing, installErrorRing } from "./inspect";
-import { hashFor, helloFor, isFirstBridge, readMeta } from "./meta";
+import { hashFor, helloFor, isFirstBridge, parseContract, readMeta } from "./meta";
 import { followInPlace, linkToHandOver } from "./nav";
 import type { CommentPart, Parts } from "./parts/types";
 import { type Clock, retrying } from "./part-loader";
@@ -90,6 +95,7 @@ import type { Routes } from "./routes";
 import { whenParsed } from "./parsed";
 import { makeUse } from "./use";
 import { ORIGIN_CAPABILITIES } from "./capabilities";
+import { type Grant, assetUrl, installGlobals, makeClax } from "./clax";
 
 /** How long the focus outline flashes after a scroll-to (`showFocus` with
  * `flash` in comment-mode.ts: two 0.9 s pulses). */
@@ -178,21 +184,33 @@ type PartName = keyof Parts;
   // (`data-api="shell"`, read now, before any page script runs).
   const relay = framed && script?.dataset.api === "shell";
   const noCookie = () => post({ type: "clax:no-cookie" });
-  const resolveUse = (name: string) => ORIGIN_CAPABILITIES.includes(name)
+  const resolveUse = (name: string): Promise<Grant | undefined> | null => ORIGIN_CAPABILITIES.includes(name)
     ? parts.origin().then(o => o.originUse(name, framed && rpc, parts.room, relay ? o.relayedSite(rpc, noCookie) : undefined, noCookie))
     : framed ? parts.caps().then(c => c.resolveUse(name, { rpc, sample: parts.sample, env: { ctx: commentsContext, clip: clips } })) : null;
-  // The page's claude.use() calls not yet answered: the inspect view's tests
-  // start once they have (`usesSettled`), as a page that wires its controls
-  // after its first use() is ready only then.
+  // The page's requests for a capability (claude.use(), window.clax) not yet
+  // answered: the inspect view's tests start once they have
+  // (`usesSettled`), as a page that wires its controls after its first
+  // request is ready only then. One grant per name serves both globals.
   const using = new Set<Promise<unknown>>();
-  const use = makeUse(name => {
-    const p = resolveUse(name);
-    if (p) {
-      const kept: Promise<unknown> = p.then(() => {}, () => {}).finally(() => { using.delete(kept); });
+  const grants = new Map<string, Promise<Grant>>();
+  const grantOf = (name: string): Promise<Grant> => {
+    let g = grants.get(name);
+    if (!g) {
+      const p = resolveUse(name);
+      g = p ? p.then(r => r ?? null) : Promise.resolve(null);
+      const kept: Promise<unknown> = g.then(() => {}, () => {}).finally(() => { using.delete(kept); });
       using.add(kept);
+      grants.set(name, g);
     }
-    return p;
-  });
+    return g;
+  };
+  // Which runtime the page was written against: a `clax@` root gets
+  // window.clax alone; any other value (every page published before Clax's
+  // own root) gets window.claude beside it.
+  const contract = parseContract(meta.contract);
+  // No source reports a change of a capability's availability to the page
+  // yet, so window.clax's onAvailable hears none.
+  const clax = makeClax(grantOf, () => {}, contract.family === "clax" ? meta.contract : "clax@1.0");
   /** Once every use() asked so far has answered and the page has had a
    * turn after, or `ms` passed. */
   const usesSettled = (ms: number) => Promise.race([
@@ -200,22 +218,11 @@ type PartName = keyof Parts;
     new Promise(r => setTimeout(r, ms)),
   ]);
 
-  // The URL of this artifact's asset `id` on its own site, where `assets`
-  // serves it: an asset is served only on the site of the artifact that
-  // holds it, so a page loads only its own.
-  const assetUrl = (id: unknown) => `${location.origin}/_clax/blob/${encodeURIComponent(String(id))}`;
-
-  try {
-    Object.defineProperty(window, "claude", {
-      value: Object.freeze({ use, assetUrl }),
-      writable: false,
-      configurable: false,
-      enumerable: true,
-    });
-  } catch (e) {
-    // A page that already defined a non-configurable window.claude wins.
-    console.warn("clax: could not install window.claude", e);
-  }
+  // A page that already defined a non-configurable window.clax or
+  // window.claude keeps its own (installGlobals warns).
+  installGlobals(window, clax, contract.family === "legacy"
+    ? Object.freeze({ use: makeUse(name => grantOf(name).then(g => (g ? g.ns : null))), assetUrl })
+    : null);
 
   // One page-view report per load when the tag asks for it (`count.ts`),
   // with `fetch` as it is now, before any page script.

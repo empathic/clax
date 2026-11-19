@@ -5,6 +5,7 @@
 // snapshots, applies and coalesces this page's presence, batches onPeers per
 // animation frame, checks every argument, and turns terminal errors into one
 // onError per listener.
+import { PART_METHODS } from "../capabilities";
 import { CapabilityError, type Rpc } from "../rpc";
 
 export type WirePeer = {
@@ -379,11 +380,11 @@ export function makeRoom(rpc: Pick<Rpc, "call" | "on">): Record<string, (...args
   } as unknown as Record<string, (...args: never[]) => unknown>;
 }
 
-/** The members of the `room` namespace (checked against room.d.ts in
+/** The members of the `room` namespace at major 1 (checked against room.d.ts in
  * bridge/test/capabilities.test.ts). */
-export const ROOM_METHODS = ["emit", "on", "presence", "peers", "onPeers", "sendToClaudeSession", "canSendToClaudeSession", "join", "connected", "onConnection"] as const;
+export const ROOM_METHODS = PART_METHODS.room[1];
 
-/** The frozen `room` namespace `claude.use("room")` resolves. */
+/** The frozen `room` namespace a granted `room` resolves (`claude.use("room")`, `clax.room`). */
 export function roomNamespace(rpc: Pick<Rpc, "call" | "on">): Readonly<Record<string, unknown>> {
   const m = makeRoom(rpc);
   return Object.freeze(Object.fromEntries(ROOM_METHODS.map(k => [k, m[k]])));

@@ -46,12 +46,12 @@ declare namespace Claude {
    */
   namespace artifact {
     /**
-     * Rejection shape for {@link publish}. Branch on `.code`;
-     * `.message` is human-readable but not localized.
+     * Rejection shape for {@link publish}: a {@link HostError} with one
+     * of artifact's codes. Branch on `.code`; `.message` is
+     * human-readable but not localized.
      */
-    interface ArtifactError {
+    interface ArtifactError extends HostError {
       code: ArtifactErrorCode;
-      message: string;
       /** On `conflict`: the version identifier that is now live. */
       live?: string;
       /** On a files `conflict`: the files whose `ifMatch` no longer held. */

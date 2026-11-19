@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { CAPABILITY_METHODS, PART_CAPABILITIES } from "../src/capabilities";
+import { CAPABILITY_METHODS, PART_CAPABILITIES, SYNC_MEMBERS } from "../src/capabilities";
 import { HOME_METHODS } from "../src/caps/home";
 import { ROOM_METHODS } from "../src/caps/room";
 import { SAMPLE_METHODS } from "../src/caps/sample";
@@ -22,8 +22,8 @@ const contract = (name: string) =>
 /** Function names declared in a `namespace` (`function name(`). */
 const functions = (src: string) => [...new Set([...src.matchAll(/^\s*function (\w+)\(/gm)].map(m => m[1]))].sort();
 
-/** Method names of the block that starts at `header` (`name(` at the block's first indent level). */
-function members(src: string, header: string): string[] {
+/** The body of the block that starts at `header`. */
+function block(src: string, header: string): string {
   const start = src.indexOf(header);
   expect(start, header).toBeGreaterThanOrEqual(0);
   let depth = 0;
@@ -33,16 +33,45 @@ function members(src: string, header: string): string[] {
     if (src[i] === "{") depth++;
     else if (src[i] === "}" && --depth === 0) break;
   }
-  const body = src.slice(begin + 1, i);
-  const out = new Set<string>();
+  return src.slice(begin + 1, i);
+}
+
+/** The return type written after the parameter list that opens at `open` in `src`. */
+function returns(src: string, open: number): string {
+  let depth = 0;
+  let i = open;
+  for (; i < src.length; i++) {
+    if (src[i] === "(") depth++;
+    else if (src[i] === ")" && --depth === 0) break;
+  }
+  const rest = src.slice(i + 1).trimStart();
+  return rest.startsWith(":") ? rest.slice(1).trimStart() : "";
+}
+
+/** Each method of the block that starts at `header` (`name(` at the block's first indent level), with its return type. */
+function signatures(src: string, header: string): [string, string][] {
+  const body = block(src, header);
+  const out: [string, string][] = [];
   let level = 0;
+  let at = 0;
   for (const line of body.split("\n")) {
     const m = level === 0 ? line.match(/^\s*(?:readonly\s+)?(\w+)(?:<[^>]*>)?\(/) : null;
-    if (m) out.add(m[1]);
+    if (m) out.push([m[1], returns(body, at + m[0].length - 1)]);
     for (const ch of line) { if (ch === "{" || ch === "(") level++; else if (ch === "}" || ch === ")") level--; }
+    at += line.length + 1;
   }
-  return [...out].sort();
+  return out;
 }
+
+/** Method names of the block that starts at `header`. */
+const members = (src: string, header: string) => [...new Set(signatures(src, header).map(([n]) => n))].sort();
+
+/** Each `function name(` in `src`, with its return type. */
+const functionSignatures = (src: string): [string, string][] =>
+  [...src.matchAll(/^\s*function (\w+)(?:<[^>]*>)?\(/gm)].map(m => [m[1], returns(src, m.index + m[0].length - 1)]);
+
+/** The names among `sigs` whose return type is no promise. */
+const syncOf = (sigs: [string, string][]) => [...new Set(sigs.filter(([, r]) => !r.startsWith("Promise<")).map(([n]) => n))].sort();
 
 const METHOD_LISTS = [
   ["permissions", () => functions(contract("permissions"))],
@@ -63,7 +92,7 @@ const METHOD_LISTS = [
 
 describe("the namespace method lists match the 1.0 contracts", () => {
   it.each(METHOD_LISTS)("%s", (name, declared) => {
-    expect([...CAPABILITY_METHODS[name]].sort()).toEqual(declared());
+    expect([...CAPABILITY_METHODS[name][1]].sort()).toEqual(declared());
   });
 
   it("every listed capability is checked", () => {
@@ -88,6 +117,37 @@ describe("the namespace method lists match the 1.0 contracts", () => {
     for (const name of [...Object.keys(CAPABILITY_METHODS), ...PART_CAPABILITIES]) {
       expect(contract(name), name).toMatch(new RegExp(`interface ClaxCapabilityMap \\{\\s*${name}: [^;]+ & Capability;\\s*\\}`));
     }
+  });
+});
+
+const DB_BLOCKS = ["type DB = {", "type DocumentReference = {", "type Query = {", "type CollectionReference = Query & {", "type DbReadOnly = {", "type DbReadOnlyDocument = {", "type DbReadOnlyQuery = {", "type DbReadOnlyCollection = DbReadOnlyQuery & {"];
+type Sigs = () => [string, string][];
+
+/** Each capability's 1.0 signatures: its namespace's, and for `db` its references' and queries' too. */
+const SIGNATURES: [string, Sigs][] = [
+  ...["permissions", "artifact", "downloads", "user", "room", "sample"].map((n): [string, Sigs] => [n, () => functionSignatures(contract(n))]),
+  ["comments", () => signatures(contract("comments"), "interface Comments {")],
+  ["assets", () => signatures(contract("assets"), "interface Assets {")],
+  ["db", () => DB_BLOCKS.flatMap(h => signatures(contract("db"), h))],
+  ["notify", () => signatures(contract("notify"), "interface Notify {")],
+  ["share", () => signatures(contract("share"), "interface Share {")],
+  ["file", () => signatures(contract("file"), "interface FilePicker {")],
+  ["camera", () => signatures(contract("camera"), "interface Camera {")],
+  ["location", () => signatures(contract("location"), "interface Location {")],
+  ["net", () => signatures(contract("net"), "interface Net {")],
+  ["shell", () => signatures(contract("shell"), "interface Shell {")],
+  ["home", () => signatures(contract("home"), "interface Home {")],
+];
+
+describe("SYNC_MEMBERS names the 1.0 members that return no promise", () => {
+  it.each(SIGNATURES)("%s", (name, sigs) => {
+    expect([...SYNC_MEMBERS[name as keyof typeof SYNC_MEMBERS][1]].sort()).toEqual(syncOf(sigs()));
+  });
+
+  it("every capability is checked, each at major 1 only", () => {
+    expect(SIGNATURES.map(([n]) => n).sort()).toEqual(Object.keys(SYNC_MEMBERS).sort());
+    expect(Object.keys(SYNC_MEMBERS).sort()).toEqual([...Object.keys(CAPABILITY_METHODS), ...PART_CAPABILITIES].sort());
+    for (const [name, majors] of Object.entries(SYNC_MEMBERS)) expect(Object.keys(majors), name).toEqual(["1"]);
   });
 });
 

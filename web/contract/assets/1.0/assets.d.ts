@@ -153,12 +153,11 @@ declare namespace Claude {
     }
 
     /**
-     * Rejection shape for every call. `message` is human-readable but
-     * not localized.
+     * Rejection shape for every call: a {@link HostError} with one of
+     * assets' codes. `message` is human-readable but not localized.
      */
-    interface UploadError {
+    interface UploadError extends HostError {
       code: UploadErrorCode;
-      message: string;
     }
 
     /**

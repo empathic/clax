@@ -139,10 +139,10 @@
  */
 
 /** Rejection shape for every method and the `onSnapshot` error
- * callback. `message` is human-readable but not localized. */
-type DbError = {
+ * callback: a {@link HostError} with one of db's codes. `message` is
+ * human-readable but not localized. */
+type DbError = HostError & {
   code: DbErrorCode;
-  message: string;
 };
 
 /**

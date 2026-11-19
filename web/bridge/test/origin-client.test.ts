@@ -184,7 +184,7 @@ describe("the origin client", () => {
     stub(s => (s.method === "GET" ? json({ error: { code: "not_found" } }, 404) : json({ error: { code: "not_found", message: "m" } }, 404)));
     // A document that is not there (or not readable) reads as null; a write there is refused.
     expect(await c.call("db", "get", ["tasks/t1"])).toBeNull();
-    await expect(c.call("db", "set", ["tasks/t1", {}])).rejects.toMatchObject({ code: "invalid_argument", name: "CapabilityError" });
+    await expect(c.call("db", "set", ["tasks/t1", {}])).rejects.toMatchObject({ code: "invalid_argument", name: "HostError", retryable: false });
     // No session reached the site: whoami says so apart from any other failure.
     stub(() => json({ error: { code: "site_session_required", message: "open it from Clax" } }, 401));
     await expect(c.call("user", "whoami", [])).rejects.toMatchObject({ code: "unauthenticated" });

@@ -87,11 +87,16 @@ export const PEERS_MAX = 30;
 /** The least time between two `clax:cursor` messages, in ms (about ten a second). */
 export const LIVE_CURSOR_MS = 100;
 
-/** A page's `claude.use(name)`; `name` is canonical (`self` is sent as `artifact`). */
+/** A page's request for capability `name` (`claude.use(name)`, or the first
+ * use of `window.clax[name]`); `name` is canonical (`self` is sent as `artifact`). */
 export type UseRequest = { type: "clax:use"; id: string; name: string };
 /** One namespace method call; `args` are structured-cloned from the page. */
 export type CallRequest = { type: "clax:call"; id: string; ns: string; method: string; args: unknown[] };
-/** `granted: false` resolves the page's `use()` to null; `config` is the declared capability object. */
+/** `granted: false` resolves the page's `use()` to null and makes the
+ * capability unavailable in `window.clax`; `config` is the declared
+ * capability object as the declaration in force has it, which carries the
+ * capability version in force as its `version` key (`1.0` when it has none,
+ * `versionOf` in capabilities.ts). */
 export type UseResult = { type: "clax:use-result"; id: string; granted: boolean; config: unknown };
 export type CallError = { code: string; message: string; [k: string]: unknown };
 export type CallResult =

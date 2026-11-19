@@ -9,10 +9,10 @@
 
 declare namespace Claude {
   namespace downloads {
-    /** Rejection shape for {@link save}. Branch on `.code`. */
-    interface DownloadsError {
+    /** Rejection shape for {@link save}: a {@link HostError} with one of
+     *  downloads' codes. Branch on `.code`. */
+    interface DownloadsError extends HostError {
       code: DownloadsErrorCode;
-      message: string;
     }
 
     /**

@@ -6,15 +6,25 @@ import type { BridgeToShell, ShellToBridge } from "./protocol";
 /** How long `use()` waits for a shell that never answers before resolving null. */
 export const USE_TIMEOUT_MS = 10_000;
 
-/** A capability call's rejection: `code` is the contract's error code; extra
- * fields the shell sent (`live`, `paths`, ...) are copied onto the error. */
+/** The codes of a failure on the way, which the same call may get past if
+ * made again: the daemon or the site could not be reached. */
+const RETRYABLE: ReadonlySet<string> = new Set(["unavailable", "store_unavailable"]);
+
+/** A capability call's rejection, the contract's `HostError`
+ * (web/contract/clax/1.0/clax.d.ts): `name` is `"HostError"`, `code` the
+ * contract's error code, `retryable` whether the same call may succeed if
+ * made again (a `retryable` the shell sent, else true for a failure on the
+ * way); extra fields the shell sent (`live`, `paths`, ...) are copied onto
+ * the error. */
 export class CapabilityError extends Error {
   readonly code: string;
+  readonly retryable: boolean;
   constructor(code: string, message: string, extra: Record<string, unknown> = {}) {
     super(message);
-    this.name = "CapabilityError";
+    this.name = "HostError";
     this.code = code;
-    for (const [k, v] of Object.entries(extra)) if (k !== "name" && k !== "stack") (this as Record<string, unknown>)[k] = v;
+    this.retryable = typeof extra.retryable === "boolean" ? extra.retryable : RETRYABLE.has(code);
+    for (const [k, v] of Object.entries(extra)) if (k !== "name" && k !== "stack" && k !== "retryable") (this as Record<string, unknown>)[k] = v;
   }
 }
 
@@ -22,7 +32,7 @@ export class CapabilityError extends Error {
  * bridge (whose `Rpc` rejects calls with its own) and each lazy part are
  * separate builds, each with its own class. */
 export function isCapabilityError(e: unknown): e is CapabilityError {
-  return e instanceof Error && e.name === "CapabilityError" && typeof (e as { code?: unknown }).code === "string";
+  return e instanceof Error && e.name === "HostError" && typeof (e as { code?: unknown }).code === "string";
 }
 
 type Pending = { resolve(v: unknown): void; reject(e: unknown): void };

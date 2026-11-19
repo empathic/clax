@@ -9,15 +9,18 @@ export const test = (win: Window, m: Extract<ShellToBridge, { type: "clax:test" 
   answerTests(win, m, post, { timers: clock, now: () => clock.now(), load: u => import(/* @vite-ignore */ u) });
 
 /** The bridge's `clax:migrate` order `m`, answered on `post`: the file is
- * imported as a module and given the page's `window.claude.use("db")`. */
+ * imported as a module and given the page's `db`: `window.claude.use("db")`
+ * on a legacy page, else `window.clax.db` once available (null when not). */
 export const migrate = (win: Window, m: Extract<ShellToBridge, { type: "clax:migrate" }>, post: (m: BridgeToShell) => void, clock: HarnessTimers & { now(): number }): Promise<void> =>
   answerMigration(win, m, post, {
     timers: clock,
     now: () => clock.now(),
     load: u => import(/* @vite-ignore */ u),
     db: async () => {
-      const claude = (win as Window & { claude?: { use?(name: string): Promise<unknown> } }).claude;
-      if (typeof claude?.use !== "function") throw new Error("window.claude is missing");
-      return claude.use("db");
+      const page = win as Window & { claude?: { use?(name: string): Promise<unknown> }; clax?: { db?: { available?: Promise<boolean> } } };
+      if (typeof page.claude?.use === "function") return page.claude.use("db");
+      const db = page.clax?.db;
+      if (!db) throw new Error("window.clax is missing");
+      return (await db.available) ? db : null;
     },
   });

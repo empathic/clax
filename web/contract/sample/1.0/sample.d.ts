@@ -515,9 +515,9 @@ declare namespace Claude {
     // Errors
 
     /**
-     * The one failure shape: what `sample()` and `json()` reject with. A
-     * plain object, not an `Error` (`String(e)` is useless — read the
-     * fields). Branch on `.code`; `.message` is developer-facing English,
+     * The one failure shape: what `sample()` and `json()` reject with, a
+     * {@link HostError} (read the fields, not `String(e)`). Branch on
+     * `.code`; `.message` is developer-facing English,
      * not viewer copy. `.text` is the part of the answer you may keep on
      * screen: present whenever text had streamed before the failure — any
      * code, since with `tools` even `not_granted` or `rate_limited` can
@@ -526,9 +526,8 @@ declare namespace Claude {
      * and on `refused` (withdrawn — clear what you rendered). Tools that
      * already ran have run — `e.text` does not undo them.
      */
-    interface SampleError {
+    interface SampleError extends HostError {
       code: SampleErrorCode;
-      message: string;
       text?: string;
     }
 

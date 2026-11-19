@@ -75,12 +75,12 @@ declare namespace Claude {
    */
   namespace comments {
     /**
-     * Rejection shape for every method. Branch on `.code`; `.message`
-     * is human-readable but not localized.
+     * Rejection shape for every method: a {@link HostError} with one of
+     * comments' codes. Branch on `.code`; `.message` is human-readable
+     * but not localized.
      */
-    interface CommentsError {
+    interface CommentsError extends HostError {
       code: CommentsErrorCode;
-      message: string;
     }
 
     /**

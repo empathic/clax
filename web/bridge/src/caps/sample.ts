@@ -5,6 +5,7 @@
 // `onText` gets the whole text so far a few times a second, page tools run
 // here and their results go back, an abort rejects `cancelled` with the text
 // the page may keep. Every failure is one rejected {code, message, text?}.
+import { PART_METHODS } from "../capabilities";
 import type { Rpc } from "../rpc";
 
 export const MAX_PROMPT_BYTES = 65_536;
@@ -273,11 +274,11 @@ export function makeSample(rpc: Pick<Rpc, "call" | "on">): Record<string, (...ar
   } as unknown as Record<string, (...args: never[]) => unknown>;
 }
 
-/** The members of the `sample` namespace besides the call itself (checked
- * against sample.d.ts in bridge/test/capabilities.test.ts). */
-export const SAMPLE_METHODS = ["json", "limits"] as const;
+/** The members of the `sample` namespace at major 1 besides the call itself
+ * (checked against sample.d.ts in bridge/test/capabilities.test.ts). */
+export const SAMPLE_METHODS = PART_METHODS.sample[1];
 
-/** The `sample` namespace `claude.use("sample")` resolves: a frozen function
+/** The `sample` namespace a granted `sample` resolves (`claude.use("sample")`, `clax.sample`): a frozen function
  * (the call) carrying `json` and `limits`. */
 export function sampleNamespace(rpc: Pick<Rpc, "call" | "on">): unknown {
   const m = makeSample(rpc) as Record<string, (...args: unknown[]) => unknown>;

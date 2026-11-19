@@ -19,7 +19,7 @@ function context(granted: Record<string, unknown>) {
     sample: async () => ({ sampleNamespace: () => Object.freeze({ part: "sample" }) }) as never,
     env: { ctx: commentsContext, clip: () => import("../src/parts/clip") },
   };
-  return { rpc, resolve: (n: string) => resolveUse(n, o) };
+  return { rpc, resolve: (n: string) => resolveUse(n, o).then(g => g && g.ns), grant: (n: string) => resolveUse(n, o) };
 }
 
 describe("use()", () => {
@@ -67,6 +67,13 @@ describe("resolveUse (a framed page's shell capabilities)", () => {
     for (const n of ["artifact", "comments", "files", "mcp", "toString", "__proto__", "nonsense"]) await expect(resolve(n)).resolves.toBeNull();
     // Unknown names reach no shell.
     expect(rpc.use.mock.calls.map(c => c[0])).toEqual(["permissions", "sample", "artifact", "comments"]);
+  });
+
+  it("grants each at the version of the declared config the shell answers with, 1.0 when it names none", async () => {
+    const { grant } = context({ notify: { version: "1.3" }, share: {}, sample: { version: "1.1" } });
+    expect((await grant("notify"))?.version).toBe("1.3");
+    expect((await grant("share"))?.version).toBe("1.0");
+    expect((await grant("sample"))?.version).toBe("1.1");
   });
 
   it("resolves a granted artifact with its page-side members", async () => {

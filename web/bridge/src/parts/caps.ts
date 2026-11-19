@@ -1,5 +1,6 @@
-// What claude.use() resolves of the framing shell's capabilities, and their
-// page-side members: loaded on a framed page's first claude.use() of one.
+// What the framing shell grants of its capabilities (`resolveUse`: each
+// namespace with the version in force), and their page-side members: loaded
+// on a framed page's first claude.use() or use of `window.clax` of one.
 // (The page's own origin's are parts/origin.ts.) Also the app shell's scroll
 // report and restore, its watch of the page's pushState routes and its
 // report of the page's edge colours, loaded on its welcome (`app: true`).
