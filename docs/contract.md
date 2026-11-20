@@ -293,9 +293,10 @@ git; the event's `message` holds the refusal's words. On a page whose
 version below holds no `clax.json` (published before manifests, its
 capabilities in the artifact alone), a `contract_required` or
 `admin_only` refusal also names the `clax.json` that keeps those
-capabilities under `clax@1.0`. A restore's `capabilities` is written as the restored version's
-`clax.json`.
-`clax.json` is in no content hash (`content_sha256`), so a version the
+capabilities under `clax@1.0`.
+
+A restore's `capabilities` is written as the restored version's
+`clax.json`. `clax.json` is in no content hash (`content_sha256`), so a version the
 daemon writes it into keeps the hash of the files it was sent.
 
 The manifest also says which contract the page is written against:
