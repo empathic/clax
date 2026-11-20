@@ -175,7 +175,9 @@ async fn a_draft_is_rebased_over_a_version_someone_else_published() {
         .publish_version(
             &AuditCtx::DAEMON,
             &aid,
-            clax_core::publish::validate(req).unwrap(),
+            clax_core::publish::validate(req)
+                .unwrap()
+                .by(clax_core::attribution::Attribution::Owner),
             None,
         )
         .unwrap();

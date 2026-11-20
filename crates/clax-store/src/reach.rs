@@ -46,6 +46,14 @@ impl Store {
                 )?
                 .query_row(params![aid], |r| Ok((r.get(0)?, r.get(1)?)))
                 .optional()?;
+            // `*owner` (and NULL, from before authors were required) is
+            // the owner's.
+            let row = row.map(|(maker, gone)| {
+                (
+                    clax_core::attribution::rights_person(maker.as_deref()).map(str::to_string),
+                    gone,
+                )
+            });
             Ok(match row {
                 None | Some((_, true)) => Reach::Gone,
                 Some((None, false)) => Reach::Within,
@@ -88,7 +96,9 @@ impl Store {
     pub fn artifacts_made_by_people(&self) -> Result<Vec<String>> {
         use clax_core::audit::Actor;
         self.with_read(|c| {
-            let mut st = c.prepare_cached("SELECT id FROM artifacts WHERE person IS NOT NULL")?;
+            let mut st = c.prepare_cached(
+                "SELECT id FROM artifacts WHERE person IS NOT NULL AND person <> '*owner'",
+            )?;
             let mut out = st
                 .query_map([], |r| r.get(0))?
                 .collect::<rusqlite::Result<Vec<String>>>()?;
@@ -200,7 +210,13 @@ mod tests {
             .public_id;
         let owners = artifact(&st, None);
         let (made, _) = st
-            .fork_artifact(DAEMON, &owners, None, Some(&mia), None)
+            .fork_artifact(
+                DAEMON,
+                &owners,
+                None,
+                &clax_core::attribution::Attribution::of_token(&mia),
+                None,
+            )
             .unwrap();
         (d, st, mia, sam, owners.to_string(), made.id)
     }
@@ -293,7 +309,7 @@ mod tests {
                 }),
                 &src,
                 None,
-                Some(&mia),
+                &clax_core::attribution::Attribution::of_token(&mia),
                 None,
             )
             .unwrap();
@@ -302,7 +318,7 @@ mod tests {
                 &by(Actor::Owner { public_id: owner }),
                 &src,
                 None,
-                None,
+                &clax_core::attribution::Attribution::Owner,
                 None,
             )
             .unwrap();

@@ -226,7 +226,9 @@ fn publish(html: &str, if_version: Option<u32>) -> ValidatedPublish {
         "files": {"index.html": {"content": html}},
     }))
     .unwrap();
-    validate(req).unwrap()
+    validate(req)
+        .unwrap()
+        .by(clax_core::attribution::Attribution::Owner)
 }
 
 fn fixture<C: ContentStore + 'static>(content: impl FnOnce(&Home) -> C) -> Fixture<C> {

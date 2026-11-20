@@ -587,7 +587,14 @@ mod tests {
         };
         let mia = st.github_sign_in(DAEMON, &user, false).unwrap().0;
         let aid = artifact(&st, None);
-        st.add_asset(DAEMON, &aid, "text/plain", b"notes").unwrap();
+        st.add_asset(
+            DAEMON,
+            &aid,
+            "text/plain",
+            b"notes",
+            &clax_core::attribution::Attribution::Owner,
+        )
+        .unwrap();
         let to = ShareTo::Person(mia.who.viewer.public_id.clone());
         let share = st
             .share_artifact(DAEMON, aid.as_str(), &to, ShareAccess::Viewer, None)
@@ -603,7 +610,8 @@ mod tests {
             }))
             .unwrap(),
         )
-        .unwrap();
+        .unwrap()
+        .by(clax_core::attribution::Attribution::Owner);
         st.publish_version(DAEMON, aid, p, None).unwrap();
     }
 

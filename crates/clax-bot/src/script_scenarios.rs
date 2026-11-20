@@ -835,7 +835,9 @@ fn someone_publishes(env: &Env) {
         .publish_version(
             &AuditCtx::DAEMON,
             &ArtifactId::parse(&env.aid).unwrap(),
-            clax_core::publish::validate(req).unwrap(),
+            clax_core::publish::validate(req)
+                .unwrap()
+                .by(clax_core::attribution::Attribution::Owner),
             None,
         )
         .unwrap();
@@ -908,7 +910,9 @@ fn someone_publishes_again(env: &Env) {
         .publish_version(
             &AuditCtx::DAEMON,
             &ArtifactId::parse(&env.aid).unwrap(),
-            clax_core::publish::validate(req).unwrap(),
+            clax_core::publish::validate(req)
+                .unwrap()
+                .by(clax_core::attribution::Attribution::Owner),
             None,
         )
         .unwrap();

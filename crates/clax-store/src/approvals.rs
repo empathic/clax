@@ -2571,6 +2571,7 @@ mod tests {
                         author_kind: crate::threads::AUTHOR_VIEWER,
                         author_name: "x".into(),
                         via_session_id: None,
+                        agent_for: None,
                         body: body.into(),
                         via_page: false,
                     },

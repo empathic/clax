@@ -141,7 +141,8 @@ async fn publish_routes_run_under_the_publish_timeout() {
                 }))
                 .unwrap(),
             )
-            .unwrap(),
+            .unwrap()
+            .by(clax_core::attribution::Attribution::Owner),
             None,
         )
         .unwrap();

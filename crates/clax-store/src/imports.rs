@@ -308,7 +308,7 @@ impl Import<'_, '_> {
             .query_row(
                 "SELECT title, current_version FROM artifacts
                  WHERE id = ?1 AND deleted_at IS NULL AND hidden = 0
-                   AND (?2 = 0 OR person IS NULL)",
+                   AND (?2 = 0 OR person IS NULL OR person = '*owner')",
                 params![id, self.owners],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -323,7 +323,7 @@ impl Import<'_, '_> {
             .query_row(
                 "SELECT t.artifact_id FROM threads t
                    LEFT JOIN artifacts a ON a.id = t.artifact_id
-                  WHERE t.id = ?1 AND (?2 = 0 OR (a.id IS NOT NULL AND a.person IS NULL))",
+                  WHERE t.id = ?1 AND (?2 = 0 OR (a.id IS NOT NULL AND (a.person IS NULL OR a.person = '*owner')))",
                 params![tid, self.owners],
                 |r| r.get(0),
             )
@@ -819,7 +819,7 @@ impl Import<'_, '_> {
                          AND (?2 = 0 OR (
                              (SELECT person FROM sessions WHERE id = q.session_id) IS NULL
                              AND (q.artifact_id IS NULL OR EXISTS (SELECT 1 FROM artifacts a
-                                  WHERE a.id = q.artifact_id AND a.person IS NULL))))",
+                                  WHERE a.id = q.artifact_id AND (a.person IS NULL OR a.person = '*owner')))))",
                     params![q, self.owners],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
@@ -1161,7 +1161,8 @@ mod tests {
             }))
             .unwrap(),
         )
-        .unwrap();
+        .unwrap()
+        .by(clax_core::attribution::Attribution::Owner);
         st.publish_version(DAEMON, &aid, p, Some(&app)).unwrap();
         st.add_agent_reply(
             DAEMON,
@@ -1171,6 +1172,7 @@ mod tests {
                 author_name: "Clax".into(),
                 author_public_id: None,
                 via_session_id: Some(app.clone()),
+                agent_for: None,
                 body: reply.into(),
                 via_page: false,
             },
@@ -1353,7 +1355,8 @@ mod tests {
             }))
             .unwrap(),
         )
-        .unwrap();
+        .unwrap()
+        .by(clax_core::attribution::Attribution::Owner);
         st.publish_version(DAEMON, aid, p, Some(app)).unwrap();
     }
 
@@ -1367,6 +1370,7 @@ mod tests {
                 author_name: "Clax".into(),
                 author_public_id: None,
                 via_session_id: Some(app.to_string()),
+                agent_for: None,
                 body: body.into(),
                 via_page: false,
             },

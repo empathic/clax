@@ -2942,6 +2942,7 @@ pub(crate) mod tests {
                 author_name: "Claude".into(),
                 author_public_id: None,
                 via_session_id: Some(sid.clone()),
+                agent_for: None,
                 body: "on it".into(),
                 via_page: false,
             },
@@ -2961,8 +2962,14 @@ pub(crate) mod tests {
         )
         .unwrap();
         st.resolve_thread(DAEMON, &t1, "agent:claude").unwrap();
-        st.add_asset(DAEMON, &aid, "image/png", b"\x89PNG\r\n\x1a\nfake")
-            .unwrap();
+        st.add_asset(
+            DAEMON,
+            &aid,
+            "image/png",
+            b"\x89PNG\r\n\x1a\nfake",
+            &clax_core::attribution::Attribution::Owner,
+        )
+        .unwrap();
         let page = |origin: &str| {
             st.ensure_live_page(
                 DAEMON,
