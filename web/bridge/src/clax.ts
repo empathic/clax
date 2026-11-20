@@ -6,7 +6,11 @@
 // page's own origin's capabilities, the `caps` part's `resolveUse` for the
 // shell's), never in the first synchronous run and never rejecting: the
 // capability is available when it is granted at a major the bridge serves,
-// and `version` is then the grant's.
+// and `version` is then the grant's. A change the host reports (`change`:
+// an approval landing, a revocation) replaces that promise, so `available`
+// read after it answers for the new state; a promise read before it keeps
+// its answer. `onAvailable` hears each change of the answer, an approval
+// once the new grant resolves.
 //
 // Once available, every member is the granted namespace's own. Before
 // that, an asynchronous member waits for the answer and then calls the
@@ -110,7 +114,7 @@ function capability(name: string, shapes: Readonly<Record<number, NamespaceShape
         // A change reported while this was out asked again.
         if (asked !== q) return asked ?? false;
         grant = g;
-        if (g) version = g.version;
+        version = g ? g.version : null;
         return g !== null;
       });
     return (asked = q);
@@ -123,18 +127,21 @@ function capability(name: string, shapes: Readonly<Record<number, NamespaceShape
   };
 
   /** A change of availability the host reported: a revocation refuses at
-   * once; an approval asks `resolve` again. */
+   * once; an approval asks `resolve` again, unless nothing has asked yet and
+   * nothing listens (the namespace stays idle until it is used). */
   function change(available: boolean): void {
     const before = grant === undefined ? undefined : grant !== null;
     if (!available) {
       grant = null;
+      version = null;
       asked = Promise.resolve(false);
       if (before !== false) emit(false);
       return;
     }
+    const idle = asked === null && !listeners.size;
     grant = undefined;
     asked = null;
-    void ask().then(now => { if (now !== before) emit(now); });
+    if (!idle) void ask().then(now => { if (now !== before) emit(now); });
   }
 
   const kindOf = (m: string) => (!sync.has(m) ? "async" : SUBSCRIPTIONS.has(m) ? "subscription" : Object.hasOwn(BEFORE, m) ? "value" : "builder");

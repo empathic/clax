@@ -8,8 +8,9 @@
   // token, so a viewer without one sees those rows without Revoke. A row
   // waiting for approval offers Review, which opens the approval dialog
   // (ApprovalDialog). Withdrawing an approval changes what the page is
-  // served, so the view reloads (ArtifactController.permissionsChanged); the
-  // panel then opens again on the new document (the flag `reopenKey`). Loaded after the
+  // served: the open page hears it without a reload
+  // (ArtifactController.permissionsChanged), and the panel stays open and
+  // reads the answer again. Loaded after the
   // first paint (`more-menu.svelte.ts`), which keeps its opener; opened at
   // `"policy"` (the blocked notice's Permissions…) it focuses the Content
   // Security Policy setting. Under the rows, the artifact's Content Security
@@ -37,8 +38,6 @@
   // svelte-ignore state_referenced_locally
   const view = fromStore(ctl.state);
   const s = $derived(view.current);
-  // svelte-ignore state_referenced_locally
-  const reopenKey = `clax.permissions.reopen:${ctl.id}`;
 
   let open = $state(false);
   let answer = $state<PermissionsView | null>(null);
@@ -51,7 +50,6 @@
   const back = { el: null as HTMLElement | null };
 
   const auth = (): Record<string, string> => (token ? { authorization: `Bearer ${token}` } : {});
-  const remember = (on: boolean) => { try { if (on) sessionStorage.setItem(reopenKey, "1"); else sessionStorage.removeItem(reopenKey); } catch { /* the panel stays closed after the reload */ } };
 
   async function load(): Promise<void> {
     try {
@@ -98,14 +96,10 @@
   function close() {
     open = false;
     reviewing = false;
-    remember(false);
     if (back.el?.isConnected) back.el.focus?.();
   }
   onMount(() => {
     setPermissionsOpener(show);
-    let again = false;
-    try { again = sessionStorage.getItem(reopenKey) !== null; sessionStorage.removeItem(reopenKey); } catch { /* none */ }
-    if (again) show();
     return () => setPermissionsOpener(null);
   });
 
@@ -115,19 +109,15 @@
   async function revoke(r: PermissionRow): Promise<void> {
     if (!r.revoke || working) return;
     working = r.key;
-    const withdrawing = r.key.startsWith("approved:");
     try {
       if (r.revoke === "local") await ctl.host?.revoke(r.key);
       else {
-        // The view reloads when what is served shrinks; the panel reopens then.
-        if (withdrawing) remember(true);
         const res = await fetch(r.revoke.path, { method: r.revoke.method, headers: auth() });
         if (!res.ok && res.status !== 404) throw await readError(res);
         if (r.key === "sample") await ctl.host?.revoke("sample");
       }
       error = null;
     } catch (e) {
-      if (withdrawing) remember(false);
       error = failureText("Could not take that back.", e);
     } finally {
       working = null;

@@ -9,17 +9,25 @@ import { type Person, connect, invite, leave } from "./people-helpers";
 let d: Daemon;
 test.beforeEach(({ daemon }) => { d = daemon; });
 
+// The page reports what it can use at load and again on each change it
+// hears (onAvailable), with \`doc\`, a mark this document drew at load (a
+// reload draws another), and \`heard\`, every change in order.
 const PAGE = `<!doctype html><html><head><title>Forecast</title></head><body><p>forecast</p>
 <script>
-(async () => {
+const doc = Math.random();
+const heard = [];
+const report = async () => {
   const hasNet = await clax.net.available;
   const hasDb = await clax.db.available;
-  window.fetchHost = h => !hasNet ? Promise.resolve("no net") : clax.net.fetch("https://" + h + "/x").then(r => "status:" + r.status, e => e.code);
-  window.r = { net: hasNet, db: hasDb, state: await clax.permissions.state("net") };
-})();
+  window.r = { net: hasNet, db: hasDb, state: await clax.permissions.state("net"), doc, heard: [...heard] };
+};
+for (const name of ["net", "shell"]) clax[name].onAvailable(a => { heard.push(name + ":" + a); void report(); });
+window.fetchHost = async h => !(await clax.net.available) ? "no net" : clax.net.fetch("https://" + h + "/x").then(r => "status:" + r.status, e => e.code);
+window.askShell = () => clax.shell.can("comment").then(() => "ok", e => e.code);
+void report();
 </script></body></html>`;
 
-type R = { net: boolean; db: boolean; state: string };
+type R = { net: boolean; db: boolean; state: string; doc: number; heard: string[] };
 /** What the page in `page`'s frame for version `n` reports, once it has run; null while it loads or reloads. */
 async function reported(page: Page, id: string, n: number): Promise<R | null> {
   const f = page.frame({ url: new RegExp(`${id}\\.localhost:\\d+/_clax/v/${n}/`) });
@@ -32,14 +40,14 @@ const barText = (page: Page) => page.locator("[data-approval-bar] span");
 test("an unapproved capability resolves null and appears once the owner approves", async ({ page }) => {
   const { artifact } = await publishWith(d.base, d.token, "Forecast", PAGE, { net: { hosts: ["api.clax.invalid"] }, db: {} }, CONTRACT);
   await openArtifact(page, d.base, artifact.id, 1);
-  await expect.poll(() => reported(page, artifact.id, 1)).toEqual({ net: false, db: true, state: "unavailable" });
+  await expect.poll(() => reported(page, artifact.id, 1)).toMatchObject({ net: false, db: true, state: "unavailable" });
   await expect(barText(page)).toHaveText("v1 asks for: the internet (api.clax.invalid)");
   await page.getByRole("button", { name: "Review" }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText("Let “Forecast” use these?");
   await dialog.getByRole("button", { name: "Approve", exact: true }).click();
-  // The frame reloads and the page asks again.
-  await expect.poll(() => reported(page, artifact.id, 1)).toMatchObject({ net: true, db: true });
+  // The open page hears the approval: no reload.
+  await expect.poll(() => reported(page, artifact.id, 1)).toMatchObject({ net: true, db: true, heard: ["net:true"] });
   await expect(page.locator("[data-approval-bar]")).toHaveCount(0);
   const f = await contentFrame(page, artifact.id, 1);
   expect(await fetchHost(f, "api.clax.invalid")).toBe("upstream_error");
@@ -65,6 +73,35 @@ test("a version that adds a host asks again and the approved host keeps working"
   const f = await contentFrame(page, artifact.id, 2);
   expect(await fetchHost(f, "api.clax.invalid")).toBe("upstream_error");
   expect(await fetchHost(f, "api2.clax.invalid")).toBe("not_declared");
+});
+
+test("approving and withdrawing reach the open page as onAvailable, with no reload", async ({ page }) => {
+  const { artifact } = await publishWith(d.base, d.token, "Forecast live", PAGE, { net: { hosts: ["api.clax.invalid"] }, shell: {} }, CONTRACT);
+  await openArtifact(page, d.base, artifact.id, 1);
+  await expect.poll(() => reported(page, artifact.id, 1)).toMatchObject({ net: false, heard: [] });
+  const { doc } = (await reported(page, artifact.id, 1))!;
+  const f = await contentFrame(page, artifact.id, 1);
+  expect(await f.evaluate(() => (window as unknown as { askShell(): Promise<string> }).askShell())).toBe("not_granted");
+
+  await page.getByRole("button", { name: "Review" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Approve", exact: true }).click();
+  await expect.poll(async () => (await reported(page, artifact.id, 1))?.heard.slice().sort()).toEqual(["net:true", "shell:true"]);
+  await expect(page.locator("[data-approval-bar]")).toHaveCount(0);
+  // The same document: the frame was not reloaded, and \`available\` read now is true.
+  expect(await reported(page, artifact.id, 1)).toMatchObject({ net: true, doc });
+  expect(await f.evaluate(() => (window as unknown as { clax: { shell: { available: Promise<boolean> } } }).clax.shell.available)).toBe(true);
+  expect(await fetchHost(f, "api.clax.invalid")).toBe("upstream_error");
+
+  // Withdrawing the approval of shell, in the Permissions panel.
+  await page.getByRole("button", { name: "More" }).click();
+  await page.getByRole("menuitem", { name: "Permissions…" }).click();
+  const panel = page.getByRole("dialog", { name: /Permissions for/ });
+  await panel.locator("[data-permission='approved:shell']").getByRole("button", { name: "Revoke" }).click();
+  await expect(panel.locator("[data-permission='approved:shell']")).toHaveCount(0);
+  await expect.poll(async () => (await reported(page, artifact.id, 1))?.heard.at(-1)).toBe("shell:false");
+  expect(await f.evaluate(() => (window as unknown as { askShell(): Promise<string> }).askShell())).toBe("not_granted");
+  expect(await reported(page, artifact.id, 1)).toMatchObject({ net: true, doc });
+  await expect(panel).toBeVisible();
 });
 
 test("only the owner sees the bar", async ({ browser }) => {

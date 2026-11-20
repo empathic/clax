@@ -104,6 +104,12 @@ export type CallResult =
   | { type: "clax:call-result"; id: string; ok: false; error: CallError };
 /** A push from the shell to a capability (db snapshots, comments callbacks). */
 export type CapEvent = { type: "clax:event"; ns: string; topic: string; data: unknown };
+/** What the shell answers a `clax:use` of capability `name` changed while
+ * the frame's document is open (an approval landed, or one was withdrawn),
+ * or, with `available` still true, the config it answers with did: the
+ * bridge drops its grant of `name`, asks again, and reports the change to
+ * the page (`onAvailable`). The frame is not reloaded. */
+export type Availability = { type: "clax:available"; name: string; available: boolean };
 
 export type ShellToBridge =
   /** `app`: the shell is the Clax app's (`/a/<id>?app=1`); the page then
@@ -180,7 +186,8 @@ export type ShellToBridge =
   | { type: "clax:migrate"; requestId: string; file: string; from: number; to: number; totalMs?: number }
   | UseResult
   | CallResult
-  | CapEvent;
+  | CapEvent
+  | Availability;
 
 /** The name (`window.name`) the app's inspect view gives its content frame:
  * the bridge keeps the page's errors from its first script only there. A
@@ -324,5 +331,5 @@ export const BLOCKED_MAX = 20;
 /** The longest origin a `clax:blocked` carries. */
 export const BLOCKED_ORIGIN_MAX = 300;
 
-export const SHELL_TYPES: ReadonlySet<string> = new Set(["clax:welcome", "clax:comment-mode", "clax:hash", "clax:greet", "clax:back", "clax:resolve-anchors", "clax:scroll-to", "clax:focus", "clax:key", "clax:pick-refused", "clax:composer-ready", "clax:inspect", "clax:test", "clax:migrate", "clax:peers", "clax:storage-access", "clax:use-result", "clax:call-result", "clax:event"]);
+export const SHELL_TYPES: ReadonlySet<string> = new Set(["clax:welcome", "clax:comment-mode", "clax:hash", "clax:greet", "clax:back", "clax:resolve-anchors", "clax:scroll-to", "clax:focus", "clax:key", "clax:pick-refused", "clax:composer-ready", "clax:inspect", "clax:test", "clax:migrate", "clax:peers", "clax:storage-access", "clax:use-result", "clax:call-result", "clax:event", "clax:available"]);
 export const BRIDGE_TYPES: ReadonlySet<string> = new Set(["clax:hello", "clax:hover", "clax:pick-start", "clax:pick", "clax:anchors", "clax:cancel", "clax:shortcut", "clax:bye", "clax:navigate", "clax:hash", "clax:degraded", "clax:cursor", "clax:peer-at", "clax:no-cookie", "clax:storage-access", "clax:scroll", "clax:route", "clax:chrome", "clax:wait", "clax:inspection", "clax:tests", "clax:migration", "clax:blocked", "clax:use", "clax:call"]);

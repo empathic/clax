@@ -66,18 +66,16 @@ describe("PermissionsPanel", () => {
     expect(ctl.showApproval).toHaveBeenCalled();
   });
 
-  it("withdraw_sets_the_reopen_flag_and_the_panel_reopens_on_the_next_mount", async () => {
+  it("withdraw_keeps_the_panel_open_and_reads_the_answer_again_with_no_reopen_flag", async () => {
     const { calls } = setup(answer());
     permissionsOpen.current!();
     await vi.waitFor(() => expect(document.querySelector("[data-permission='approved:shell']")).not.toBeNull());
     (document.querySelector("[data-permission='approved:shell'] button") as HTMLButtonElement).click();
     await vi.waitFor(() => expect(calls.some(c => c.method === "DELETE" && c.url === `/api/artifacts/${ID}/capability-approval/shell`)).toBe(true));
-    expect(sessionStorage.getItem(`clax.permissions.reopen:${ID}`)).toBe("1");
-    for (const m of mounted.splice(0)) unmount(m);
-    document.body.replaceChildren();
-    setup(answer());
-    await vi.waitFor(() => expect(document.querySelector("[role=dialog]")).not.toBeNull());
-    expect(sessionStorage.getItem(`clax.permissions.reopen:${ID}`)).toBeNull();
+    // The page hears the withdrawal without a reload, so the panel stays and reads the answer again.
+    await vi.waitFor(() => expect(calls.filter(c => c.method === "GET" && c.url === `/api/artifacts/${ID}/permissions`)).toHaveLength(2));
+    expect(document.querySelector("[role=dialog]")).not.toBeNull();
+    expect(sessionStorage.length).toBe(0);
   });
 
   it("gives whoever administers it the Content Security Policy setting, which explains itself before it sends unrestricted, and returns to self at once", async () => {

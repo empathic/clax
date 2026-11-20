@@ -559,14 +559,18 @@ run. Beside its own members, each carries:
 
 - `available`: a promise of whether this view can run the capability's
   code (`false` where it is not served, not declared, not granted, or its
-  code failed to load). It answers for the moment it settles.
-- `onAvailable(cb)`: reserved for changes delivered while the page stays
-  open; it returns a function that stops the calls. A capability change
-  (an approval landing, a revocation) currently reloads the page, which
-  reads `available` afresh, so `cb` is not called for it.
+  code failed to load). It answers for the moment it settles. A change
+  while the page is open replaces it: `available` read after the change
+  answers for the new state, and a promise read before keeps its answer.
+- `onAvailable(cb)`: calls `cb` with each change while the page stays
+  open, with no reload: `cb(true)` once an approval has landed and the
+  capability is ready, `cb(false)` when it is withdrawn or revoked. Every
+  call made after `cb(false)` rejects `not_granted`; calls already in
+  flight finish or fail on their own. It returns a function that stops
+  the calls.
 - `version`: the capability version the page declared, such as `"1.0"`
   (`"1.0"` when it declares none), not the minor the daemon serves; `null`
-  until `available` resolves.
+  until `available` resolves, and while it is `false`.
 
 ```js
 if (await clax.db.available) {

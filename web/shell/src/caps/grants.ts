@@ -67,12 +67,18 @@ export class Grants {
   constructor(
     private readonly key: string,
     private readonly storage: Storage | null,
-    private readonly declared: Declared,
+    private declared: Declared,
     private readonly owner: boolean,
     private readonly ask: (p: Prompt) => Promise<PromptAnswer>,
     private readonly served: Served = {},
   ) {
     this.granted = new Set(read(storage, key).filter(n => !VIEW_ONLY.has(n)));
+  }
+
+  /** Judges every later state against `declared`, the declaration now in
+   * force (an approval landed or was withdrawn while the view is open). */
+  redeclare(declared: Declared): void {
+    this.declared = declared;
   }
 
   state(name: string): PermissionState {

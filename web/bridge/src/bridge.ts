@@ -13,7 +13,9 @@
  * load, on a hosted Clax); the others are the
  * framing shell's, and unframed they resolve `null`. Calls to the shell and
  * its answers travel as `clax:use`/`call`/`event` messages (see `protocol.ts`),
- * queued until the shell's welcome. When framed, it greets the shell with `clax:hello`
+ * queued until the shell's welcome; a change of what the shell grants while
+ * the page is open (an approval, a withdrawal) arrives as `clax:available`
+ * and reaches the page as `onAvailable`, with no reload. When framed, it greets the shell with `clax:hello`
  * (target "*"; artifact, version, and the page's published file, no page
  * content), then takes orders only from `window.parent` at
  * an origin in `shellOrigins` of its tag's `data-origin` (the daemon's
@@ -209,9 +211,11 @@ type PartName = keyof Parts;
   // window.clax alone; any other value (every page published before Clax's
   // own root) gets the polyfill's `claude` global beside it.
   const contract = parseContract(meta.contract);
-  // No source reports a change of a capability's availability to the page
-  // yet, so window.clax's onAvailable hears none.
-  const clax = makeClax(grantOf, () => {}, contract.family === "clax" ? meta.contract : "clax@1.0");
+  // The shell reports a change of what it grants (`clax:available`, an
+  // approval landing or one withdrawn): the grant kept for that name goes,
+  // so window.clax asks again and reports the change to onAvailable.
+  let changed!: (name: string, available: boolean) => void;
+  const clax = makeClax(grantOf, l => { changed = l; }, contract.family === "clax" ? meta.contract : "clax@1.0");
   /** Once every use() asked so far has answered and the page has had a
    * turn after, or `ms` passed. */
   const usesSettled = (ms: number) => Promise.race([
@@ -411,6 +415,7 @@ type PartName = keyof Parts;
         if (m.app) void parts.caps().then(c => { routes = c.app(window, post, meta.file, m.restoreScroll); }, () => {});
         break;
       case "clax:use-result": case "clax:call-result": case "clax:event": rpc.accept(m); break;
+      case "clax:available": grants.delete(m.name); changed(m.name, m.available === true); break;
       case "clax:comment-mode": shellMode = m.on; followMode(); break;
       // In place, with no entry of its own, and only ever its fragment: the
       // URL up to `#` is the page's own (absolute, so no <base> moves it).

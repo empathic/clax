@@ -70,22 +70,25 @@ interface Capability {
    * prompt, rate limit or policy refusal arrives on a call (often as
    * `not_granted`, see {@link HostError}) and leaves `available`
    * unchanged. It answers for the
-   * moment it settles. A later change (an approval landing, a
-   * revocation) currently reloads the page, which reads it afresh.
+   * moment it settles. A change while the page is open (an approval
+   * landing, a revocation) replaces it: `available` read after the
+   * change answers for the new state, and a promise read before keeps
+   * its answer. The page is not reloaded.
    */
   readonly available: Promise<boolean>;
   /**
-   * Reserved for changes of {@link available} delivered while the page
-   * stays open: calls `cb` with each one, and returns a function that
-   * stops the calls. A capability change (an approval landing, a
-   * revocation) currently reloads the page instead, so `cb` is not
-   * called for it.
+   * Calls `cb` with each change of {@link available} while the page stays
+   * open, with no reload: `cb(true)` once an approval has landed and the
+   * capability is ready, `cb(false)` when it is withdrawn or revoked.
+   * Every call made after `cb(false)` rejects `not_granted`; calls
+   * already in flight finish or fail on their own. Returns a function
+   * that stops the calls.
    */
   onAvailable(cb: (available: boolean) => void): () => void;
   /**
    * The capability version the page declared, `"<major>.<minor>"` (`"1.0"`
    * when it declares none), not the minor the daemon serves; `null` until
-   * {@link available} resolves.
+   * {@link available} resolves, and while it is `false`.
    */
   readonly version: string | null;
 }

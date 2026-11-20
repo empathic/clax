@@ -65,8 +65,6 @@ export type ViewState = {
   approvalHidden: string | null;
   /** An approval is in flight. */
   approving: boolean;
-  /** The declaration in force gained something since the frame was served: the top bar offers Reload. */
-  declarationStale: boolean;
   /** The artifact's site origin, undefined until the artifact is known. */
   origin: string | undefined;
   /** The page's own address on its site, when the frame could not open it
@@ -195,16 +193,6 @@ export function commentsOff(s: ViewState): boolean {
 }
 
 /** The artifact and its site are known: the islands show. */
-/** How the declaration in force `next` differs from `served`, the one a
- * frame was served: "removed" when a name or a `net` host it had is gone,
- * "added" when it only gained, else "same". */
-export function declarationMoved(served: Declared, next: Declared): "same" | "added" | "removed" {
-  const hosts = (d: Declared): string[] => (Array.isArray(d.net?.hosts) ? (d.net.hosts as string[]) : []);
-  const nextHosts = hosts(next);
-  if (Object.keys(served).some(k => !Object.hasOwn(next, k)) || hosts(served).some(h => !nextHosts.includes(h))) return "removed";
-  return JSON.stringify(served) === JSON.stringify(next) ? "same" : "added";
-}
-
 export function viewReady(s: ViewState): s is ViewState & { data: Loaded } {
   return !s.error && !!s.data && s.origin !== undefined;
 }
@@ -282,7 +270,7 @@ export class ArtifactController {
   private tagsAsked = 0;
   private approvalAsked = 0;
   private servedFor: string | null = null;
-  /** The declaration in force the capability host of the shown frame was built with. */
+  /** The declaration in force the capability host of the shown frame judges by. */
   private served: Declared = {};
   private tagsShown = 0;
   /** A ticket for a request whose answer carries the artifact's tags (a
@@ -436,7 +424,7 @@ export class ArtifactController {
     this.frameHash = this.startHash;
     this.state = new Store<ViewState>({
       pinnedVersion, startFile,
-      data: null, error: null, approvalHidden: null, approving: false, declarationStale: false, origin: undefined, openInTab: null, elsewhere: false, newer: null, deleted: false, commenting: false,
+      data: null, error: null, approvalHidden: null, approving: false, origin: undefined, openInTab: null, elsewhere: false, newer: null, deleted: false, commenting: false,
       panel: media("(min-width: 900px)"), narrow: media("(max-width: 480px)"),
       threads: [], resolved: {}, draft: null, selected: null, hovered: null, busy: 0,
       notice: null, hint: null, me: null, ask: null, file: startFile, sheet: null, working: [], attention: null,
@@ -766,8 +754,8 @@ export class ArtifactController {
       if (this.host) this.prompt.cancel();
       this.host?.dispose();
       const data = s.data;
-      // The declaration the page is served for as long as this frame lives:
-      // a refetch of the artifact does not change it (`declarationMoved`).
+      // The declaration the frame is served, kept across hosts made for the
+      // same frame: a change of it reaches the open page (`takeApproval`).
       if (this.servedFor !== key) { this.servedFor = key; this.served = (data.artifact.capabilities_in_force ?? {}) as Declared; }
       const declared = this.served;
       this.host = new CapabilityHost(getToken().then(token => {
@@ -1904,10 +1892,11 @@ export class ArtifactController {
   }
   /** Shows the bar again for a declaration "Not now" hid, so Approve acts on it (the Permissions panel's Review). */
   showApproval(): void { this.set({ approvalHidden: null }); }
-  /** Approves the declaration the bar shows, then reloads the frame once so
-   * the page asks again and is served what is now in force. A 409 means the
-   * declaration changed under the bar: the artifact is refetched and the
-   * bar shows the new one, with no retry. */
+  /** Approves the declaration the bar shows, then refetches the artifact,
+   * so what is now in force reaches the open page without a reload
+   * (`takeApproval`): the frame stays on its document and its version. A
+   * 409 means the declaration changed under the bar: the artifact is
+   * refetched and the bar shows the new one, with no retry. */
   async approve(): Promise<void> {
     const p = this.pending();
     if (!p || this.s.approving) return;
@@ -1922,25 +1911,23 @@ export class ArtifactController {
       return;
     }
     if (this.disposed) return;
+    await this.refetchArtifact();
     this.set({ approving: false });
-    holdKeysAcrossLoad();
-    nav.assign(this.here(this.pinnedVersion));
   }
   /** Another view, or an agent's publish, changed what is approved: refetch
    * the artifact and judge the declaration in force against the one the
    * frame was served (`takeApproval`). */
   permissionsChanged(): void { void this.refetchArtifact(); }
-  /** Reloads the shown version, so the page is served the declaration now in force. */
-  reloadHere(): void { holdKeysAcrossLoad(); nav.assign(this.here(this.pinnedVersion)); }
   /** A ticket for one fetch of the artifact's approval fields; an answer older than the latest ticket is dropped (`takeApproval`). */
   approvalTicket(): number { return ++this.approvalAsked; }
   /** Takes the fields about approval from a fresh answer `a` for the artifact
    * (ticket `t`): who may approve depends on the caller, and the owner's
    * browser is the owner only once its token request has set the owner
-   * cookie, after the document that carried the first answer. Then the
-   * declaration in force is judged against the one the frame was served:
-   * a name or host gone from it reloads at once (the page must not keep what
-   * is withdrawn), and one only gained shows Reload in the top bar. */
+   * cookie, after the document that carried the first answer. Then a
+   * declaration in force other than the one the frame is served goes to the
+   * capability host (`CapabilityHost.redeclare`), which tells the page what
+   * it gained or lost (`clax:available`, the page's `onAvailable`): neither
+   * an approval nor a withdrawal reloads the frame. */
   takeApproval(t: number, a: Artifact): void {
     const fields = (x: Artifact) => JSON.stringify([x.capabilities, x.capabilities_in_force ?? null, x.may_approve === true, x.pending_capabilities ?? null]);
     const cur = this.s.data?.artifact;
@@ -1948,10 +1935,11 @@ export class ArtifactController {
     if (fields(cur) !== fields(a)) {
       this.set(s => s.data ? { data: { ...s.data, artifact: { ...s.data.artifact, capabilities: a.capabilities, capabilities_in_force: a.capabilities_in_force, may_approve: a.may_approve, pending_capabilities: a.pending_capabilities } } } : {});
     }
-    const moved = declarationMoved(this.served, (a.capabilities_in_force ?? {}) as Declared);
-    if (moved === "removed") this.reloadHere();
-    else if (moved === "added" && !this.s.declarationStale) this.set({ declarationStale: true });
-    else if (moved === "same" && this.s.declarationStale) this.set({ declarationStale: false });
+    const next = (a.capabilities_in_force ?? {}) as Declared;
+    if (JSON.stringify(next) !== JSON.stringify(this.served)) {
+      this.served = next;
+      void this.host?.redeclare(next);
+    }
   }
   /** Refetches the artifact and takes the fields about approval from the answer. */
   private async refetchArtifact(): Promise<void> {

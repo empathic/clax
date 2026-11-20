@@ -5,8 +5,10 @@
 // window.clax namespace when its `available` resolves true, else null; it
 // never resolves during the page's first synchronous run and never
 // rejects. One promise is kept per capability (`self` and `artifact` share
-// one) until the capability's `onAvailable` reports a change, and one per
-// other name. A legacy page's capabilities are each granted at 1.0, which
+// one) while the capability's `available` stays the same promise (a change
+// of availability, an approval or a revocation while the page is open,
+// replaces it, so a `use` after the change answers for the new state), and
+// one per other name. A legacy page's capabilities are each granted at 1.0, which
 // serves 0.3.0's shape; `TRANSLATE` holds what differs.
 import { type Clax, plainOf } from "./clax";
 
@@ -64,27 +66,23 @@ function plainFailures(cap: unknown): object | null {
 
 /** The window.claude object over `clax`. */
 export function claudePolyfill(clax: Clax): ClaudePolyfill {
-  // Keyed by the capability, else by the name.
-  const kept = new Map<unknown, Promise<unknown>>();
-  const heard = new WeakSet<object>();
+  // Keyed by the capability, else by the name, with the capability's
+  // `available` promise it answers for (a change of availability replaces it).
+  const kept = new Map<unknown, [unknown, Promise<unknown>]>();
   function use<T>(name: string): Promise<T | null> {
     const key = typeof name === "string" ? name : "";
     const found = Object.hasOwn(TRANSLATE, key) ? TRANSLATE[key](clax) : Object.hasOwn(clax, key) ? clax[key] : null;
     const cap = isCapability(found) ? found : null;
-    const memo = cap ?? key;
-    let p = kept.get(memo);
-    if (!p) {
-      p = (async () => {
+    const available = cap?.available;
+    let k = kept.get(cap ?? key);
+    if (!k || k[0] !== available) {
+      const p = (async () => {
         await Promise.resolve();
-        return cap && (await cap.available) ? cap : null;
+        return cap && (await available) ? cap : null;
       })().catch(() => null);
-      kept.set(memo, p);
-      if (cap && !heard.has(cap)) {
-        heard.add(cap);
-        cap.onAvailable(() => { kept.delete(cap); });
-      }
+      kept.set(cap ?? key, (k = [available, p]));
     }
-    return p as Promise<T | null>;
+    return k[1] as Promise<T | null>;
   }
   return Object.freeze({ use, assetUrl: clax.assetUrl });
 }
