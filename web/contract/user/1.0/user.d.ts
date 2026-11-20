@@ -49,7 +49,7 @@ declare namespace Claude {
      *  rejection. For `db` it is the `admin` level: gate the controls a
      *  declared rule reserves for `admin` on this. It does NOT mean "may
      *  write SHARED db documents" -- by default the `interact` level writes
-     *  them too -- and neither does id(): a view-only member has an id and
+     *  them too -- and neither does id(): a view-only member has an ID and
      *  cannot write, while an editor invited from outside the organization
      *  writes and may have none. For that question ask can("data.write"); when
      *  it resolves null, keep the control and let a refused write decide
@@ -88,7 +88,7 @@ declare namespace Claude {
     function me(): Promise<Viewer>;
 
     interface Viewer {
-      /** Your id on this artifact: an opaque token (u_...); needs
+      /** Your ID on this artifact: an opaque token (u_...); needs
        *  capabilities:{user:{}}. null = no identity on this page (signed out,
        *  a guest the platform gives none, or the capability undeclared). The
        *  value `db` recognizes in data/users/<id>/. */
@@ -118,9 +118,9 @@ declare namespace Claude {
      *  artifact that organization owns and in every capability (`db`'s
      *  private data/users/<id>/ subtree, rows you attribute, votes you
      *  count), whether you belong to it or were invited from outside as a
-     *  guest; severed if the account is deleted. A member's id and a guest's
+     *  guest; severed if the account is deleted. A member's ID and a guest's
      *  look alike: `Profile.guest` (under scope "profile") and a `room`
-     *  sender's `guest` tell them apart, never the id.
+     *  sender's `guest` tell them apart, never the ID.
      *    1. Ids are comparable only within one scope.
      *    2. Within a scope they are stable forever: store them, key by them,
      *       compare them freely.
@@ -136,16 +136,16 @@ declare namespace Claude {
      *  write name / email / avatarUrl / color into `db` or page source (they
      *  differ per viewer, go stale, and outlive people); resolve
      *  again with profiles() when rendering. Two viewers of one page may
-     *  legitimately see different names for the same id. */
+     *  legitimately see different names for the same ID. */
     interface Profile {
-      /** The person's id -- the value THEIR id() returns on this artifact
+      /** The person's ID -- the value THEIR id() returns on this artifact
        *  (an opaque token), and the ONLY thing about them to write into state.
-       *  Every id you pass to profiles() gets an entry: a person this viewer
+       *  Every ID you pass to profiles() gets an entry: a person this viewer
        *  cannot resolve comes back with name "". */
       id: string;
       /** Their current display name, or "" when this viewer cannot resolve
        *  them (not someone this viewer may see named, no longer resolvable,
-       *  directory switched off, scope missing, or a stray id -- deliberately
+       *  directory switched off, scope missing, or a stray ID -- deliberately
        *  one signal). Falsy on purpose: render `p.name || "Someone"`, branch
        *  with `if (p.name)`. Note ?? does not catch "" -- use ||. User-set
        *  text: set it with textContent. */
@@ -167,12 +167,12 @@ declare namespace Claude {
        *  outside the organization that owns the artifact; needs scope
        *  "profile", like name; false for its members and whenever the
        *  platform said nothing. Display data, never authority, and never
-       *  stored: it can change while the id does not. */
+       *  stored: it can change while the ID does not. */
       guest: boolean;
     }
 
     /** Resolve the people your state refers to. BATCH-ONLY BY DESIGN (there
-     *  is deliberately no single-id form): collect the ids you are about to
+     *  is deliberately no single-ID form): collect the IDs you are about to
      *  draw, resolve, then look up synchronously --
      *
      *      const ps = await user.profiles(idsOnScreen);
@@ -183,8 +183,8 @@ declare namespace Claude {
      *  concurrent calls are coalesced into one round-trip, and cached entries
      *  are refreshed in the background -- so "call it again" is always right,
      *  and hoisting one call to load time goes stale the moment someone new
-     *  appears in shared state. Keys are EXACTLY the unique ids you passed:
-     *  unknown, foreign, erased or junk ids get an unresolved entry (name "",
+     *  appears in shared state. Keys are EXACTLY the unique IDs you passed:
+     *  unknown, foreign, erased or junk IDs get an unresolved entry (name "",
      *  generic avatar, stable color); nothing is added, nothing is dropped.
      *  Any length (the shell chunks and dedupes; absurd inputs resolve as
      *  unresolved entries with one console warning). A bare string is treated
@@ -213,7 +213,7 @@ declare namespace Claude {
      *  or assignee picker you render yourself. A typeahead, not a roster: at
      *  most 8 Profiles, best match first, relevance-ranked and non-exhaustive;
      *  it will never grow a limit option, a cursor, or a "more" flag.
-     *  search("") resolves the audience-relative DEFAULT SET (you, plus ids
+     *  search("") resolves the audience-relative DEFAULT SET (you, plus IDs
      *  this page already resolved) -- call it on focus so the menu opens
      *  pre-seeded; empty on a page that has resolved no one. Any other
      *  query searches the directory by name

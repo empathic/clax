@@ -225,7 +225,7 @@ type DbErrorCode =
 
 /**
  * PATH GRAMMAR (shared by every ref). A document path has an EVEN
- * number of slash-separated segments — the last is the document id,
+ * number of slash-separated segments — the last is the document ID,
  * the joined rest is its collection (`tasks/t1`, or nested:
  * `boards/b1/columns/c2`). A collection path is the odd-length
  * prefix form (`tasks`, `boards/b1/columns`). Count segments before
@@ -260,10 +260,10 @@ type DbErrorCode =
  * the declaration `id()` resolves null; it is async, and an
  * un-awaited promise is not a valid path segment, so the builder
  * throws) — the
- * store recognizes exactly that id as this viewer, no other value
- * works. A null id means no private subtree: disable the per-viewer
+ * store recognizes exactly that ID as this viewer, no other value
+ * works. A null ID means no private subtree: disable the per-viewer
  * feature for that visit rather than relocating its data to a
- * shared path; a view-only or comment-only member has an id yet cannot
+ * shared path; a view-only or comment-only member has an ID yet cannot
  * write there either, so treat a rejected write the same way. Another
  * viewer's documents under `data/users/`
  * read as non-existent (`exists: false`, omitted from queries and
@@ -333,8 +333,8 @@ type QuerySnapshot = {
 type Unsubscribe = () => void;
 
 type AcquireOptions = {
-  /** Who holds the lease — any stable string (a viewer id, a tab
-   * id). Renewal requires the same holder. */
+  /** Who holds the lease — any stable string (a viewer ID, a tab
+   * ID). Renewal requires the same holder. */
   holder: string;
   /** Requested lease length in milliseconds. Absent/0 means 30000;
    * values are clamped to [1000, 600000], never rejected. */
@@ -465,7 +465,7 @@ type Query = {
 
   /** Order by one top-level field (at most one `orderBy`);
    * `dir` defaults to `"asc"`. Documents missing the field sort
-   * last. Without `orderBy`, results are ordered by document id
+   * last. Without `orderBy`, results are ordered by document ID
    * (ascending) — the same on every delivery path. */
   orderBy(field: string, dir?: "asc" | "desc"): Query;
 
@@ -496,12 +496,12 @@ type CollectionReference = Query & {
   path: string;
 
   /** A document in this collection. Omit `id` to mint a fresh
-   * client-generated id — the retriable-create idiom (the store has
+   * client-generated ID — the retriable-create idiom (the store has
    * no idempotency key; a retried create with a fresh ref leaves at
-   * most one document per id). */
+   * most one document per ID). */
   doc(id?: string): DocumentReference;
 
-  /** Create a document under a client-generated id and resolve its
+  /** Create a document under a client-generated ID and resolve its
    * ref. Sugar for `.doc().set(data)`. */
   add(data: Record<string, unknown>): Promise<DocumentReference>;
 };

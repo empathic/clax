@@ -9,7 +9,7 @@
  * Where this view is open beside the viewer's own conversation with
  * Claude, the platform may hand that conversation the viewer's OWN
  * presence object (less `cursor` and `who`) as data -- what they are looking at,
- * never an instruction -- so publish fields a reader can use (ids, modes,
+ * never an instruction -- so publish fields a reader can use (IDs, modes,
  * flags, counts), and nothing you would not show everyone here anyway.
  * It is handed over whole or not at all: keys like identifiers, strings
  * free of control and invisible characters (1 KiB each at most; the
@@ -96,11 +96,11 @@ declare namespace Claude {
      *    page, so it may travel in data to address someone ("lower hand
      *    k3v6q2rt7wacd4fn"); stable across reconnects for that document's life, new
      *    on reload. Key cursors, one-vote-per-tab, "who is presenting" on
-     *    it; never persist it. Colour and your id (or a label) belong IN presence.
-     *  - `by` -- the sender's durable id: THEIR id from the `user`
+     *    it; never persist it. Colour and your ID (or a label) belong IN presence.
+     *  - `by` -- the sender's durable ID: THEIR ID from the `user`
      *    capability's `id()`, the key the `db` capability's per-user paths
      *    use -- when THIS artifact declares `user`. null when it does not
-     *    (such a page gets peers and `guest`: no ids, no names), for an
+     *    (such a page gets peers and `guest`: no IDs, no names), for an
      *    agent, and whenever the platform has not vouched for that sender,
      *    so treat null as normal. Never an account, email, or address; nothing
      *    degrades to one. Comparable only within one scope (see `user.id()`).
@@ -186,10 +186,10 @@ declare namespace Claude {
      *  absolute state ("at 0.42, 0.31"), never deltas. If you publish
      *  viewers' presence, render everyone's, with a marked "you". No
      *  names are delivered here: declare `user: {scopes: ["profile"]}`
-     *  (`user: {}` gives ids but no names) and resolve the ids on screen
+     *  (`user: {}` gives IDs but no names) and resolve the IDs on screen
      *  with `user.profiles(ids)` -- names and avatars as ITS viewer sees
      *  them (`p.name || "Someone"`), instead of trusting a name string
-     *  another page shipped. The id is the peer's `by`; where `by` is null
+     *  another page shipped. The ID is the peer's `by`; where `by` is null
      *  (see Sender) fall back to an AWAITED `user.id()` the peer put IN its
      *  own presence, then to a typed nickname and colour there -- which
      *  your page may prefer anyway. Either way it is display data,

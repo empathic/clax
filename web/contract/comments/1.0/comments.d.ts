@@ -295,7 +295,7 @@ declare namespace Claude {
     interface OverrideThread {
       /** A handle valid for this registration only (for
        * {@link CustomAnchors.open} and {@link CustomAnchors.placed}); not
-       * a store id, so it cannot feed the write verbs. Correlate a thread
+       * a store ID, so it cannot feed the write verbs. Correlate a thread
        * the page created by its anchor string. */
       id: string;
       /** The thread's anchor, verbatim: a name the page passed to
@@ -404,7 +404,7 @@ declare namespace Claude {
        * at `anchor` — the override's {@link Comments.openComposer}, with
        * the same gesture rules (deliberate viewer gesture, artifact
        * focused, rate-limited), soft refusal, and rejections. `anchor`
-       * is the page's own durable name for the spot (a shape id, a video
+       * is the page's own durable name for the spot (a shape ID, a video
        * timestamp, a cell reference): non-empty, at most 128 bytes as
        * UTF-8, no control or invisible characters, else `invalid`; or a
        * {@link CustomAnchors.domAnchor} path. Never layout data. Under
@@ -436,7 +436,7 @@ declare namespace Claude {
        * current list or already open, never dismisses a composer with
        * typed text or a card mid-send for it, and silently drops opens
        * past {@link Comments.openComposer}'s rate. Rejects `invalid` for
-       * a malformed id or point.
+       * a malformed ID or point.
        */
       open(id: string, at: Element | DocPoint): Promise<void>;
       /**

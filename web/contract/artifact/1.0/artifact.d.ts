@@ -258,7 +258,7 @@ declare namespace Claude {
     ): Promise<PublishResult>;
 
     /**
-     * One id-addressed edit to a LIVE DOC (an artifact created as a live
+     * One ID-addressed edit to a LIVE DOC (an artifact created as a live
      * doc — its content is an edit journal, there are no versions).
      * `target` is an element's `data-id`: the server stamps one on every
      * element it serves, so read it off the DOM (`el.dataset.id`).
@@ -275,8 +275,8 @@ declare namespace Claude {
      *   placed by ONE of: `before` / `after` — the `data-id` of a direct
      *   child of `target` (prefer these) — or `index`, which counts the
      *   parent's child NODES, whitespace text included. Initial `text` and
-     *   `attrs` are optional; the server assigns its id and returns it in
-     *   `created`, in op order — target (or anchor on) that id in a
+     *   `attrs` are optional; the server assigns its ID and returns it in
+     *   `created`, in op order — target (or anchor on) that ID in a
      *   following call. (`newId` is retired and refused.)
      * - `remove` deletes the element and its subtree.
      */
@@ -317,7 +317,7 @@ declare namespace Claude {
      * its own a second or two later, applied to this view in place (below).
      *
      * Apply your change to your own DOM as well — before the call, or
-     * synchronously when it resolves (then with the returned `created` id as
+     * synchronously when it resolves (then with the returned `created` ID as
      * the element's `data-id`), with exactly the attributes and text you
      * passed: this view is NOT re-rendered for its own edits — only for
      * other writers' (Claude's, another viewer's). An element you rendered
@@ -345,7 +345,7 @@ declare namespace Claude {
      * run again.
      *
      * Rejections: `not_writer` / `not_granted` (read-only viewer — hide the
-     * control), `invalid_content` (a bad op, an id that no longer exists,
+     * control), `invalid_content` (a bad op, an ID that no longer exists,
      * this artifact is not a live doc, or the edit would take the document
      * over a live-editing budget — below), `conflict` (the document moved
      * under the edit — re-issuing the same call is safe), `rate_limited`

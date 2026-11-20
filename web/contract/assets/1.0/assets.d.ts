@@ -1,14 +1,14 @@
 /**
  * The `assets` capability — store binary assets (image, SVG, video, PDF,
  * or web font) and text files (CSV, Markdown, JSON, plain text, CSS,
- * JavaScript) for this artifact and get back durable asset ids.
+ * JavaScript) for this artifact and get back durable asset IDs.
  *
  * Methods: `upload(blob, options?)` resolves `{id, url, sizeBytes,
  * contentType}`; `list()` resolves every stored asset plus the
  * artifact's storage usage; `delete(ref)` removes one asset. Assets live
  * with the artifact: they survive reloads and republishes, are shared by
  * all of the artifact's viewers, and are deleted with the artifact. The
- * `db` document an id is stored in remains the asset's index — a listing
+ * `db` document an ID is stored in remains the asset's index — a listing
  * carries no names or meaning of its own, so `list()` is for
  * housekeeping (a storage meter, removing assets no row points at), not
  * a gallery source. On a runtime predating a method, calling it rejects
@@ -23,7 +23,7 @@
  * rejection codes on
  * every call (`not_granted` remains the per-call backstop). Declare
  * `capabilities: {assets: {}}`
- * (declare `db` too — an asset id without a document to live in is lost
+ * (declare `db` too — an asset ID without a document to live in is lost
  * when the page reloads). A declaring artifact may be opened to the
  * world: its assets are then served to anyone who loads its site, and
  * uploading stays its writers' alone.
@@ -35,7 +35,7 @@
  * display URL, already correct for the current view — use it verbatim
  * as an `<img>`/`<video>`/`<script>` `src`, a stylesheet `<link>`
  * `href`, an `@font-face` `src: url()`, or a download link's `href`.
- * To display an asset whose id you read back
+ * To display an asset whose ID you read back
  * from `db`, use `clax.assetUrl(id)`: that URL resolves from every page
  * and version of the artifact, on the artifact's own site, and serves
  * only this artifact's assets.
@@ -98,7 +98,7 @@ declare namespace Claude {
 
     /** Resolution shape for {@link Claude.Assets.upload}. */
     interface UploadResult {
-      /** Opaque 32-char asset id — the DURABLE pointer. Store this in
+      /** Opaque 32-char asset ID — the DURABLE pointer. Store this in
        * `db` documents; it never changes and never embeds content. */
       id: string;
       /** Display URL for the current view; use it verbatim. Derivable
@@ -112,7 +112,7 @@ declare namespace Claude {
 
     /** One stored asset, as {@link Claude.Assets.list} reports it. */
     interface Asset {
-      /** Opaque 32-char asset id — the same durable pointer
+      /** Opaque 32-char asset ID — the same durable pointer
        * {@link Claude.Assets.upload} resolved. */
       id: string;
       /** Display URL for the current view; use it verbatim. */
@@ -147,7 +147,7 @@ declare namespace Claude {
     /** Resolution shape for {@link Claude.Assets.delete}. */
     interface DeleteResult {
       /** `true` when this call removed the asset; `false` when nothing
-       * was stored under that id (already deleted, or never uploaded to
+       * was stored under that ID (already deleted, or never uploaded to
        * this artifact). Both are success. */
       deleted: boolean;
     }
@@ -167,7 +167,7 @@ declare namespace Claude {
      *   argument is not a `Blob`/`File`, the blob is empty, `options`
      *   breaks a rule above, a text file (csv, markdown, json, plain,
      *   css, javascript) is not valid UTF-8, or delete's argument is not
-     *   an asset id or its `url`. A page bug, or a file to re-encode;
+     *   an asset ID or its `url`. A page bug, or a file to re-encode;
      *   fix the call.
      * - `too_large` — over the per-file limit (2 MiB for SVG, 16 MiB
      *   for CSS and JavaScript, 20 MiB for other types). Compress or
@@ -228,16 +228,16 @@ declare namespace Claude {
    */
   interface Assets {
     /**
-     * Store `blob` as an artifact asset and resolve with its id and
-     * display URL. The id is the durable pointer: write it into the
+     * Store `blob` as an artifact asset and resolve with its ID and
+     * display URL. The ID is the durable pointer: write it into the
      * document store right after the call resolves (for instance, a
      * ticket row keeping a screenshot field), and use the resolved
      * `url` for image or video sources in the current view. A later
-     * view rebuilds the source from the stored id as `clax.assetUrl(id)` —
-     * ids never expire, and that URL resolves from every page and
+     * view rebuilds the source from the stored ID as `clax.assetUrl(id)` —
+     * IDs never expire, and that URL resolves from every page and
      * version of the artifact.
      *
-     * The upload is not transactional with any `db` write: write the id
+     * The upload is not transactional with any `db` write: write the ID
      * into its document right after the call resolves, and treat a pointer
      * whose asset 404s as deleted (render a placeholder).
      *
@@ -254,20 +254,20 @@ declare namespace Claude {
     /**
      * List every asset stored for this artifact, oldest first, with the
      * artifact's storage usage. A housekeeping read: drive a storage
-     * meter from `usage`, or reconcile against the ids your `db` rows
+     * meter from `usage`, or reconcile against the IDs your `db` rows
      * hold to find assets nothing points at. It is not a substitute for
      * those rows — entries carry no names, order keys, or ownership.
      */
     list(): Promise<assets.ListResult>;
 
     /**
-     * Delete one asset by id (or its url exactly as `upload`/`list`
+     * Delete one asset by ID (or its url exactly as `upload`/`list`
      * returned it) and resolve `{deleted}`.
      * IRREVERSIBLE and artifact-wide: every viewer's `<img>`/link to it
      * starts returning 404, so remove or rewrite the `db` rows holding
-     * the id in the same deliberate user action, and otherwise call it
-     * only on ids no row points at — never speculatively or in bulk on
-     * load. Idempotent: an id with nothing stored resolves
+     * the ID in the same deliberate user action, and otherwise call it
+     * only on IDs no row points at — never speculatively or in bulk on
+     * load. Idempotent: an ID with nothing stored resolves
      * `{deleted: false}`.
      */
     delete(ref: string): Promise<assets.DeleteResult>;
