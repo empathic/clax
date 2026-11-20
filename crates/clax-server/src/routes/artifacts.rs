@@ -1552,7 +1552,7 @@ pub async fn publish(
     let ctx = s.feedback_ctx();
     let vf = VisFor::of(&a.caller, &s);
     let drafts = s.drafts.clone();
-    let scan = LegacyScan::of(&p);
+    let mut scan = LegacyScan::of(&p);
     let (artifact, version, warnings) = s
         .store_call_async(move |st| async move {
             let st = &*st;
@@ -1584,6 +1584,7 @@ pub async fn publish(
             }
             p.publish_key = publish_key_of(&grant, &key);
             let approved = st.capability_approval(&id)?;
+            scan.note_stored_root(st, &id)?;
             let (artifact, version) = st
                 .publish_version_async(&audit, &id, p, session.as_deref())
                 .await?;
@@ -1797,11 +1798,16 @@ fn pending_of(
 /// What a publish's files are read for before the store takes them, so
 /// its answer can warn of calls into the legacy runtime
 /// ([`legacy_warnings`]): the lines of the page text it puts that call
-/// `window.claude`, the paths it puts, and whether it puts `clax.json`.
+/// `window.claude`, the paths it puts, and whether the files it carries
+/// from the previous version are read too.
 struct LegacyScan {
     calls: Vec<String>,
     put: std::collections::BTreeSet<String>,
-    manifest_put: bool,
+    /// The publish puts `clax.json` or declares a root (by the `contract`
+    /// argument or that `clax.json`), or the artifact's stored root is
+    /// legacy ([`LegacyScan::note_stored_root`]): each may move a page off the
+    /// legacy runtime with files it does not send.
+    carried: bool,
 }
 
 impl LegacyScan {
@@ -1815,11 +1821,23 @@ impl LegacyScan {
                 .filter(|(_, c)| matches!(c, FileChange::Put(_)))
                 .map(|(path, _)| path.clone())
                 .collect(),
-            manifest_put: matches!(
-                p.files.get(clax_core::manifest::MANIFEST_PATH),
-                Some(FileChange::Put(_))
-            ),
+            carried: p.contract.is_some()
+                || matches!(
+                    p.files.get(clax_core::manifest::MANIFEST_PATH),
+                    Some(FileChange::Put(_))
+                ),
         }
+    }
+
+    /// Reads the carried files too when `id`'s stored root, before the
+    /// publish, is legacy.
+    fn note_stored_root(&mut self, st: &Store, id: &ArtifactId) -> clax_core::Result<()> {
+        if let Some(a) = st.get_artifact(id)?
+            && clax_core::contract::parse_root(&a.contract_version).is_none()
+        {
+            self.carried = true;
+        }
+        Ok(())
     }
 }
 
@@ -1828,10 +1846,11 @@ impl LegacyScan {
 /// root, one naming each `path:line` of its page text that calls the
 /// legacy runtime it is not served ([`clax_core::contract::legacy_warning`]).
 /// The files the publish put are read from it; the files carried from the
-/// previous version are read too when the publish put `clax.json` (a page
-/// moving off the legacy runtime sends one), and otherwise were read when
-/// that `clax.json` was. Empty when there is nothing to warn of; a
-/// warning never refuses the publish.
+/// previous version are read too when the publish put `clax.json`, passed
+/// the `contract` argument, or found the stored root legacy (a page moving
+/// off the legacy runtime does one of these), and otherwise were read when
+/// the version that last declared the root was. Empty when there is
+/// nothing to warn of; a warning never refuses the publish.
 async fn legacy_warnings(
     st: &Store,
     scan: LegacyScan,
@@ -1842,7 +1861,7 @@ async fn legacy_warnings(
         return Ok(Vec::new());
     }
     let mut calls = scan.calls;
-    if scan.manifest_put {
+    if scan.carried {
         let id = ArtifactId::parse(&artifact.id)?;
         for (path, meta) in &version.files {
             if scan.put.contains(path) || !clax_core::contract::page_text(&meta.content_type) {

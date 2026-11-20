@@ -37,7 +37,7 @@ export const NO_GESTURE = "publish from the viewer's own input in the page, neve
 /** The notice a writer is shown when their page's own publish is refused
  * `contract_required`: the page predates root contracts. */
 export const LEGACY_SAVE = "This page was made before page contracts, so it cannot save a new version of itself: an agent must first move it to clax@1.0";
-export const SHELL_RECENT =`publish from the viewer's click in the page, not within ${SHELL_QUIET_MS / 1000} s of their input to the Clax window; ask them to click again`;
+export const SHELL_RECENT = `publish from the viewer's click in the page, not within ${SHELL_QUIET_MS / 1000} s of their input to the Clax window; ask them to click again`;
 
 const isHtml = (contentType: string) => contentType.split(";")[0].trim().toLowerCase() === "text/html";
 

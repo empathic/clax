@@ -522,6 +522,40 @@ async fn a_legacy_page_moved_to_clax_1_0_is_warned_of_its_carried_window_claude_
 }
 
 #[tokio::test]
+async fn a_legacy_page_moved_by_the_contract_argument_alone_is_warned_of_its_carried_calls() {
+    let ts = TestServer::spawn().await;
+    let a = ts
+        .publish(
+            "Poll",
+            &[
+                ("index.html", "<!doctype html><body>0</body>"),
+                (
+                    "app.js",
+                    "clax.db.available;\nconst db = await window.claude.use(\"db\");\n",
+                ),
+            ],
+        )
+        .await;
+    let aid = a["artifact"]["id"].as_str().unwrap().to_string();
+    ts.store
+        .make_legacy_for_test(&clax_core::ArtifactId::parse(&aid).unwrap(), 1);
+    // The page moves to clax@1.0 by the contract argument, sending the
+    // index.html every publish sends and no clax.json: app.js is carried,
+    // and still calls window.claude.
+    let body = json!({"contract": "clax@1.0",
+        "files": {"index.html": {"content": "<!doctype html><body>1</body>"}}});
+    let (s, v) = publish_body(&ts, Some(&aid), 1, body).await;
+    assert_eq!(s, 201, "{v}");
+    let w = v["warnings"][0].as_str().expect("warned");
+    assert!(
+        w.starts_with(
+            "these lines call window.claude, which this version is not served: app.js:2; "
+        ),
+        "{w}"
+    );
+}
+
+#[tokio::test]
 async fn a_legacy_pages_own_publish_is_refused_and_its_version_still_served_legacy() {
     let ts = TestServer::spawn().await;
     let a = ts
