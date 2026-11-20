@@ -8,10 +8,12 @@ run. Beside its own members, each carries:
 - `available`: a promise of whether this view can run the capability's
   code (`false` where it is not served, not declared, not granted, or its
   code failed to load). It answers for the moment it settles.
-- `onAvailable(cb)`: calls `cb(available)` with each change while the page
-  is open (an approval landing, a revocation), and returns a function that
-  stops the calls.
-- `version`: the capability version in force, such as `"1.0"`, or `null`
+- `onAvailable(cb)`: reserved for changes delivered while the page stays
+  open; it returns a function that stops the calls. A capability change
+  (an approval landing, a revocation) currently reloads the page, which
+  reads `available` afresh, so `cb` is not called for it.
+- `version`: the capability version the page declared, such as `"1.0"`
+  (`"1.0"` when it declares none), not the minor the daemon serves; `null`
   until `available` resolves.
 
 ```js

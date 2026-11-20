@@ -7944,10 +7944,12 @@ run. Beside its own members, each carries:
 - `available`: a promise of whether this view can run the capability's
   code (`false` where it is not served, not declared, not granted, or its
   code failed to load). It answers for the moment it settles.
-- `onAvailable(cb)`: calls `cb(available)` with each change while the page
-  is open (an approval landing, a revocation), and returns a function that
-  stops the calls.
-- `version`: the capability version in force, such as `"1.0"`, or `null`
+- `onAvailable(cb)`: reserved for changes delivered while the page stays
+  open; it returns a function that stops the calls. A capability change
+  (an approval landing, a revocation) currently reloads the page, which
+  reads `available` afresh, so `cb` is not called for it.
+- `version`: the capability version the page declared, such as `"1.0"`
+  (`"1.0"` when it declares none), not the minor the daemon serves; `null`
   until `available` resolves.
 
 ```js
@@ -8238,9 +8240,9 @@ over the bridge's own `window.clax`, never a `clax` the page defined:
 `use(name)` resolves `clax[name]` once its `available` resolves `true`,
 and `null` otherwise. It never resolves during the page's first
 synchronous run and never rejects, and it keeps one promise per
-capability until that capability's `onAvailable` reports a change, so
-`use` after a revocation resolves `null` and `await claude.use("db") ===
-clax.db` while `db` is available. `assetUrl` is `clax.assetUrl`. A name
+capability until that capability's `onAvailable` reports a change (a
+capability change currently reloads the page, which starts over), so
+`await claude.use("db") === clax.db` while `db` is available. `assetUrl` is `clax.assetUrl`. A name
 whose 0.3.0 meaning is not `window.clax`'s namespace of that name goes
 through one table, `TRANSLATE`, where any later difference between a
 capability's 1.x and 0.3.0 is added too:
