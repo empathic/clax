@@ -71,6 +71,10 @@ dark mode, and on a phone:
   `capability_disabled`: the app opens no WebSocket), so pages must handle
   `false` and errors and work without them. Declare no top-level `clax` of
   your own: it hides `window.clax`.
+- Every version declares the root contract its page is written against,
+  `clax@1.0`, as `"contract"` in its `clax.json` (a publish writes it from
+  its `contract` argument, and a later version carries the previous one's);
+  a version that would have none is refused `contract_required`.
 - Supporting files (stylesheets, scripts, images, data) are referenced with
   relative paths, for example `<link rel="stylesheet" href="style.css">`, and
   published under the same relative path in `files`. Do not use absolute
@@ -169,10 +173,16 @@ Arguments:
 - `capabilities` (object, optional): the page's runtime capabilities
   declaration, as a full set, written as the version's `clax.json` (see
   "Runtime capabilities").
+- `contract` (string, optional): the root contract the page is written
+  against, `clax@1.0`, written as `"contract"` in the version's `clax.json`.
+  A new artifact needs one, here or in a `clax.json` among `files`; an
+  update without one carries the previous version's, and an update of a
+  page published before root contracts must pass it, or the publish is
+  refused `contract_required`.
 
 Returns `artifact_id`, `url` (for the person), `version` (the new version
 number), `title`, `files` (the published paths), `note`, `note_truncated`, and
-`addressed` (the thread IDs linked to the new version), and `waiting` when a declared capability awaits approval in Clax.
+`addressed` (the thread IDs linked to the new version), `waiting` when a declared capability awaits approval in Clax, and `warnings` when the page's files still call `window.claude` (each line named; the version is published).
 
 Update workflow: the `version` from the last `publish` or `read` of that artifact
 is the `if_version` for the next update. Pass it whenever you might not be the
@@ -569,8 +579,13 @@ run. Beside its own members, each carries:
   flight finish or fail on their own. It returns a function that stops
   the calls. Only an approval or a withdrawal of a capability that needs
   approval reaches an open page this way, and only on the current
-  version; any other change to what is in force reloads the page when
-  something is taken away, and offers Reload when something is added.
+  version. A change of such a capability's configuration alone, such as a
+  narrowed `net.hosts`, reaches it the same way but calls no `cb`: the
+  capability stays available, `available` re-resolves `true`, and its
+  calls follow the new configuration. Any other change to what is in
+  force reloads the page when something is taken away; when something is
+  only added, the top bar offers Reload, except while a newer version than
+  the one shown exists (its version menu then offers the latest).
 - `version`: the capability version the page declared, such as `"1.0"`
   (`"1.0"` when it declares none), not the minor the daemon serves; `null`
   until `available` resolves, and while it is `false`.
@@ -626,7 +641,7 @@ outside the Clax viewer (on the artifact's own site opened directly, `db`,
 `assets`, `user` and `room` still work). `permissions` and `user` need no
 declaration.
 
-A page published before root contracts, which declares no `contract`, still gets `window.claude` beside `window.clax`, as on claude.ai: its `use(name)` resolves a namespace or `null` (contract 0.3.0, `<daemon_url>/_clax/contract/0.3.0/<name>.d.ts`). Its next version must declare one, and declaring `clax@1.0` removes `window.claude`.
+A page published before root contracts, which declares no `contract`, still gets `window.claude` beside `window.clax`, as on claude.ai: its `use(name)` resolves a namespace or `null` (contract 0.3.0, `<daemon_url>/_clax/contract/0.3.0/<name>.d.ts`). Its next version must declare one, whether or not it has a `clax.json` yet, and declaring `clax@1.0` removes `window.claude`, so port the page's calls in that version: `await window.claude.use("x")` becomes `window.clax.x` once `await clax.x.available` is true, and `claude.assetUrl(id)` becomes `clax.assetUrl(id)`. A publish whose files still call `window.claude` answers `warnings` naming each line.
 
 A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `share`, `file`, `camera`, `location`) is in force only once the person who answers for the artifact approves (on your own Clax, its owner; on a hosted Clax, the page's maker) the version that first declares it, a new `net` host, or a new major `version` of it, in Clax. Until then its `available` is `false`, and the version before keeps what was approved; a new minor needs no approval. Publishing never approves, whoever publishes; the publish result says what waits. Tell the person to approve it in Clax.
 
