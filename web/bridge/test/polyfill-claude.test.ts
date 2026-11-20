@@ -62,13 +62,34 @@ describe("window.claude over window.clax", () => {
     expect(clax.files).toBeUndefined();
     expect(clax.mcp).toBeUndefined();
     expect(clax.self).toBeUndefined();
-    expect(await claude.use("self")).toBe(clax.artifact);
+    const self = (await claude.use("self")) as Record<string, Fn>;
+    expect(self).toBe(await claude.use("artifact"));
     expect(claude.use("self")).toBe(claude.use("artifact"));
+    expect(Object.keys(self).sort()).toEqual(Object.keys(clax.artifact as object).sort());
+    await expect(self.publish("<!doctype html>")).resolves.toBe("published");
     for (const name of ["files", "mcp", "nope"]) await expect(claude.use(name), name).resolves.toBeNull();
     expect(claude.use("nope")).toBe(claude.use("nope"));
-    expect(Object.keys(TRANSLATE).sort()).toEqual(["files", "mcp", "sample", "self"]);
+    expect(Object.keys(TRANSLATE).sort()).toEqual(["artifact", "files", "mcp", "sample", "self"]);
     // An unavailable artifact is unavailable by either name.
     await expect(claudePolyfill(harness({}).clax).use("self")).resolves.toBeNull();
+  });
+
+  it("gives a legacy page's own publish, refused contract_required, the invalid_content 0.3.0 has, and keeps every other failure", async () => {
+    const refusal = { code: "contract_required", message: "this publish would make a version with no root contract" };
+    let fail: unknown = refusal;
+    const ns = { ...artifactNs, publish: async () => { throw fail; } };
+    const { clax } = harness({ artifact: { ns, version: "1.0" } });
+    const claude = claudePolyfill(clax);
+    for (const name of ["self", "artifact"]) {
+      const a = (await claude.use(name)) as Record<string, Fn>;
+      fail = refusal;
+      await expect(a.publish("<!doctype html>"), name).rejects.toMatchObject({ name: "HostError", code: "invalid_content", message: refusal.message, retryable: false });
+      fail = { code: "conflict", message: "newer", live: "4" };
+      await expect(a.publish("<!doctype html>"), name).rejects.toMatchObject({ name: "HostError", code: "conflict", live: "4" });
+    }
+    // window.clax's own artifact keeps the code its contract has.
+    fail = refusal;
+    await expect((clax.artifact as Record<string, Fn>).publish("<!doctype html>")).rejects.toMatchObject({ code: "contract_required" });
   });
 
   it("keeps sample's own failures the plain {code, message, text} objects they were, where window.clax's are HostErrors", async () => {

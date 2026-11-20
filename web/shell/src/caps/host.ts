@@ -73,6 +73,9 @@ export interface CapEnv {
   ownPublish?: { active: number; settled?(): void };
   /** The files of the shown version, when known. */
   files?: Record<string, FileMeta>;
+  /** Shows the viewer a notice in the shell (the top bar's), for a refusal
+   * only they can act on. */
+  notice?(text: string): void;
   /** The published file of the page in the frame, from its latest matching
    * hello (null while the frame shows no greeted page); `index.html` when absent. */
   page?(): string | null;

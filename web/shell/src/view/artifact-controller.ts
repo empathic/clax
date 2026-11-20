@@ -799,6 +799,7 @@ export class ArtifactController {
           commentMode: (on: boolean) => this.pageCommenting(on),
           working: () => this.s.working,
           files: data.versions.find(v => v.n === shown)?.files,
+          notice: (text: string) => this.setNotice(`${text}.`),
           sampleStatus: token === null ? undefined : () => status ??= getSampleStatus(this.id, token),
           onSampleCalls: (n: number, cap: number | null) => this.set({ sampleCalls: { n, cap } }),
           spectating: () => this.s.spectator !== null,

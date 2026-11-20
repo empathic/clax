@@ -11,6 +11,7 @@
 // one per other name. A legacy page's capabilities are each granted at 1.0, which
 // serves 0.3.0's shape; `TRANSLATE` holds what differs.
 import { type Clax, plainOf } from "./clax";
+import { CapabilityError, isCapabilityError } from "./rpc";
 
 /** A window.clax namespace's own members (web/contract/clax/1.0/clax.d.ts `Capability`). */
 type Capability = { readonly available: Promise<boolean>; onAvailable(cb: (available: boolean) => void): () => void };
@@ -25,12 +26,15 @@ export type ClaudePolyfill = Readonly<{ use<T = unknown>(name: string): Promise<
  * departs from 0.3.0, its entry wraps `clax.<cap>` back to 0.3.0's shape,
  * keeping `available` and `onAvailable`: `sample`'s failures are the plain
  * `{code, message, text}` objects 0.3.0 rejects with, where window.clax's
- * are HostErrors. */
+ * are HostErrors; `artifact`'s (and `self`'s) `contract_required`, which
+ * 0.3.0's closed union of codes lacks, is its `invalid_content`
+ * (`legacyArtifact`). */
 export const TRANSLATE: Readonly<Record<string, (clax: Clax) => unknown>> = Object.freeze({
-  self: (clax: Clax) => clax.artifact,
+  self: (clax: Clax) => failuresAs(clax.artifact, legacyArtifact),
+  artifact: (clax: Clax) => failuresAs(clax.artifact, legacyArtifact),
   files: () => null,
   mcp: () => null,
-  sample: (clax: Clax) => plainFailures(clax.sample),
+  sample: (clax: Clax) => failuresAs(clax.sample, plainOf),
 });
 
 type Fn = (...args: unknown[]) => unknown;
@@ -38,19 +42,30 @@ type Fn = (...args: unknown[]) => unknown;
 const isCapability = (v: unknown): v is Capability =>
   (typeof v === "object" || typeof v === "function") && v !== null && typeof (v as Partial<Capability>).onAvailable === "function";
 
-const views = new WeakMap<object, object>();
+/** `artifact`'s failures as 0.3.0 has them: `contract_required` (a page
+ * published before root contracts cannot publish itself, as every new
+ * version declares one) is `invalid_content`, one of 0.3.0's codes, with
+ * the same message; every other failure is kept. */
+export function legacyArtifact(e: unknown): unknown {
+  if (!isCapabilityError(e) || e.code !== "contract_required") return e;
+  return new CapabilityError("invalid_content", e.message, { retryable: false }, "artifact");
+}
 
-/** One view of capability `cap`, kept per `cap`: its members (and the call
- * itself, for a callable namespace) reject with the plain object
- * window.clax made a HostError of (`plainOf`), with `cap`'s own
- * `available`, `version` and `onAvailable`, not enumerated. */
-function plainFailures(cap: unknown): object | null {
+const views = new WeakMap<(e: unknown) => unknown, WeakMap<object, object>>();
+
+/** One view of capability `cap`, kept per `cap` and `as`: its members (and
+ * the call itself, for a callable namespace) reject with `as` of what
+ * window.clax rejected with, with `cap`'s own `available`, `version` and
+ * `onAvailable`, not enumerated. */
+function failuresAs(cap: unknown, as: (e: unknown) => unknown): object | null {
   if (!isCapability(cap)) return null;
-  let view = views.get(cap);
+  let kept = views.get(as);
+  if (!kept) views.set(as, (kept = new WeakMap()));
+  let view = kept.get(cap);
   if (!view) {
     const wrap = (f: Fn): Fn => (...args) => {
       const r = f(...args);
-      return r instanceof Promise ? r.catch(e => { throw plainOf(e); }) : r;
+      return r instanceof Promise ? r.catch(e => { throw as(e); }) : r;
     };
     const v: Record<string, unknown> = typeof cap === "function" ? (wrap(cap as unknown as Fn) as unknown as Record<string, unknown>) : {};
     for (const [k, m] of Object.entries(cap)) v[k] = typeof m === "function" ? wrap(m as Fn) : m;
@@ -59,7 +74,7 @@ function plainFailures(cap: unknown): object | null {
       version: { get: () => (cap as { version?: unknown }).version },
       onAvailable: { value: (cb: (available: boolean) => void) => cap.onAvailable(cb) },
     });
-    views.set(cap, (view = Object.freeze(v)));
+    kept.set(cap, (view = Object.freeze(v)));
   }
   return view;
 }

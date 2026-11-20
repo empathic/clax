@@ -155,6 +155,26 @@ test("user: a legacy page reads who the viewer is through window.claude", async 
   expect(JSON.parse((await f.locator("#facts").textContent())!)).toEqual({ isOwner: true, canEdit: true, idShape: true, meIsId: true });
 });
 
+// self: Save publishes the page itself, which a legacy page cannot.
+const SELF = page("Self", `<button id="save">Save</button><p id="status">waiting</p>`, `
+  const self = await window.claude.use("self");
+  const status = document.getElementById("status");
+  if (!self) { status.textContent = "no self"; return; }
+  document.getElementById("save").onclick = () => self.publish("<!doctype html><html><body><p>saved</p></body></html>").then(() => { status.textContent = "saved"; }, e => { status.textContent = e.code; });
+  status.textContent = "ready";`);
+
+test("self: a legacy page's own publish rejects invalid_content, and its writer is told an agent must move it to clax@1.0", async ({ page: p }) => {
+  const { artifact } = await legacy("Polyfill self", SELF, { artifact: {} });
+  const f = await openArtifact(p, d.base, artifact.id, 1);
+  await expect(f.locator("#status")).toHaveText("ready");
+  await reach(p, f.getByRole("button", { name: "Save" }));
+  await f.getByRole("button", { name: "Save" }).click();
+  await expect(f.locator("#status")).toHaveText("invalid_content");
+  await expect(p.locator(".banner.notice")).toContainText("This page was made before page contracts, so it cannot save a new version of itself: an agent must first move it to clax@1.0.");
+  const { artifact: after } = await api(d.base, d.token, `/api/artifacts/${artifact.id}`) as { artifact: { current_version: number } };
+  expect(after.current_version).toBe(1);
+});
+
 // What a page's first script sees of the two globals.
 const GLOBALS = `<!doctype html><html lang="en"><head><title>Globals</title><script>
   window.seen = JSON.stringify({ claude: "claude" in window, clax: typeof (window.clax && window.clax.db.onAvailable) });
