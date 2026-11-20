@@ -325,7 +325,7 @@ test("a page loads its own site's assets and not another app's", async ({ page: 
   expect(got).toEqual(["status:200", "status:200", "status:200", "refused", "status:404", "status:404"]);
 });
 
-test("a legacy artifact's page loads its assets at the addresses it was given, and not another app's", async ({ page: p }) => {
+test("an artifact with legacy asset paths loads its assets at the addresses it was given, and not another app's", async ({ page: p }) => {
   const mk = async (title: string) => (await publish(d.base, d.token, title, { "index.html": "<p>", "clax.json": MANIFEST })).artifact.id as string;
   const [a, b] = [await mk("Legacy mine"), await mk("Legacy theirs")];
   await makeLegacy(a);
