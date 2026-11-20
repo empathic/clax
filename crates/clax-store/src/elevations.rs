@@ -140,7 +140,7 @@ fn holds_in(c: &Connection, granter: Option<&str>, aid: &str) -> Result<Option<R
     ]))?;
     let Some(g) = granter else {
         let mine: bool = c.query_row(
-            "SELECT EXISTS (SELECT 1 FROM artifacts WHERE id = ?1 AND person IS NULL AND deleted_at IS NULL)",
+            "SELECT EXISTS (SELECT 1 FROM artifacts WHERE id = ?1 AND (person IS NULL OR person = '*owner') AND deleted_at IS NULL)",
             params![aid],
             |r| r.get(0),
         )?;
@@ -320,7 +320,8 @@ pub(super) fn drop_artifact_in(
             |r| r.get(0),
         )
         .optional()?
-        .flatten();
+        .flatten()
+        .filter(|c| c != clax_core::visibility::OWNER);
     let Some(creator) = creator else {
         return Ok(());
     };

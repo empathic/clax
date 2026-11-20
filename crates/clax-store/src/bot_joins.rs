@@ -228,7 +228,9 @@ impl Store {
                             format!("no artifact {} is here", j.artifact_id),
                         ));
                     }
-                    Some(person) if person.as_deref() != maker => {
+                    Some(person)
+                        if clax_core::attribution::rights_person(person.as_deref()) != maker =>
+                    {
                         return Err(CoreError::invalid(
                             CODE_JOIN_ARTIFACT_REFUSED,
                             format!(

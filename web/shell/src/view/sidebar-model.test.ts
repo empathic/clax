@@ -78,4 +78,11 @@ describe("authorLabel", () => {
     expect(authorLabel({ ...c, author_kind: "viewer", author_name: "<b>Mia</b>", via_harness: null }, owner)).toBe("<b>Mia</b>");
     expect(authorLabel({ ...c, author_kind: "agent", author_name: "app", via_harness: "app" }, owner)).toBe("Clax");
   });
+
+  it("names ClaxBot's reply as ClaxBot for its person, never as the owner's agent", () => {
+    const bot = { ...c, author_kind: "agent" as const, author_name: "ClaxBot (for Sam)", via_harness: null };
+    expect(authorLabel(bot, owner)).toBe("ClaxBot (for Sam)");
+    expect(authorLabel(bot, sam)).toBe("ClaxBot (for Sam)");
+    expect(authorLabel(bot, null)).toBe("ClaxBot (for Sam)");
+  });
 });

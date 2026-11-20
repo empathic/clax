@@ -1095,10 +1095,11 @@ impl ReadRights {
         match &self.rights {
             None => true,
             Some((rights, person)) => {
-                let theirs = a.authors.creator.is_none() || a.authors.creator == *person;
+                let maker = a.authors.maker();
+                let theirs = maker.is_none() || maker == person.as_deref();
                 match &self.shared {
                     Some(shared) if !theirs => read(shared, &|_| false) && read(rights, &|_| false),
-                    _ => read(rights, &|x| x == a.id && a.authors.creator == *person),
+                    _ => read(rights, &|x| x == a.id && maker == person.as_deref()),
                 }
             }
         }

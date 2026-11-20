@@ -127,7 +127,7 @@ impl Store {
             return Ok(decided);
         }
         let mut p = validate(release.request(&[], true)?)?;
-        p.person = person.map(str::to_string);
+        p.author = Some(clax_core::attribution::Attribution::of_person(person));
         let id = ArtifactId::generate();
         let made = self
             .create_artifact_quota_async(ctx, &id, p, None, false, |tx, n| {
@@ -198,7 +198,7 @@ impl Store {
             .map(|v| v.files.into_keys().collect())
             .unwrap_or_default();
         let mut p = validate(release.request(&previous, false)?)?;
-        p.person = person.map(str::to_string);
+        p.author = Some(clax_core::attribution::Attribution::of_person(person));
         p.if_version = Some(version_n);
         let now = self.now();
         let written = self
@@ -510,7 +510,7 @@ mod tests {
         assert_eq!(listed[0].title, clax_core::quickstart::TITLE);
         assert!(listed[0].pinned);
         assert!(artifact.pinned);
-        assert_eq!(person_of(&st, &id), None);
+        assert_eq!(person_of(&st, &id).as_deref(), Some("*owner"));
         assert!(st.comments_on(&id).unwrap());
         assert_eq!(version.n, 1);
         assert_eq!(version.label, Some(format!("Quickstart {}", a.id)));
@@ -755,8 +755,15 @@ mod tests {
         let id = seeded(&st, &release("a")).await;
         let mut req = release("mine").request(&[], false).unwrap();
         req.if_version = Some(1);
-        st.publish_version(DAEMON, &id, validate(req).unwrap(), None)
-            .unwrap();
+        st.publish_version(
+            DAEMON,
+            &id,
+            validate(req)
+                .unwrap()
+                .by(clax_core::attribution::Attribution::Owner),
+            None,
+        )
+        .unwrap();
         assert!(matches!(
             st.update_quickstart(DAEMON, None, &release("b"))
                 .await
@@ -765,7 +772,15 @@ mod tests {
         ));
         assert_eq!(st.get_artifact(&id).unwrap().unwrap().current_version, 2);
 
-        st.restore_version(DAEMON, &id, 1, 2, None).unwrap();
+        st.restore_version(
+            DAEMON,
+            &id,
+            1,
+            2,
+            None,
+            clax_core::attribution::Attribution::Owner,
+        )
+        .unwrap();
         assert!(matches!(
             st.update_quickstart(DAEMON, None, &release("c"))
                 .await
@@ -779,7 +794,15 @@ mod tests {
     async fn a_restore_alone_stops_updates() {
         let (_d, st) = store();
         let id = seeded(&st, &release("a")).await;
-        st.restore_version(DAEMON, &id, 1, 1, None).unwrap();
+        st.restore_version(
+            DAEMON,
+            &id,
+            1,
+            1,
+            None,
+            clax_core::attribution::Attribution::Owner,
+        )
+        .unwrap();
         assert!(matches!(
             st.update_quickstart(DAEMON, None, &release("b"))
                 .await
@@ -825,6 +848,7 @@ mod tests {
             &id,
             MetaPatch {
                 title: Some("Mine".into()),
+                by: Some(clax_core::visibility::Author::Owner),
                 ..Default::default()
             },
         )
@@ -924,8 +948,15 @@ mod tests {
         let id = seeded(&st, &release("a")).await;
         let mut req = release("mine").request(&[], false).unwrap();
         req.if_version = Some(1);
-        st.publish_version(DAEMON, &id, validate(req).unwrap(), None)
-            .unwrap();
+        st.publish_version(
+            DAEMON,
+            &id,
+            validate(req)
+                .unwrap()
+                .by(clax_core::attribution::Attribution::Owner),
+            None,
+        )
+        .unwrap();
         assert!(matches!(
             st.update_quickstart(DAEMON, None, &release("b"))
                 .await
@@ -1015,6 +1046,7 @@ mod tests {
             &id,
             MetaPatch {
                 capabilities: Some(narrowed.clone()),
+                by: Some(clax_core::visibility::Author::Owner),
                 ..Default::default()
             },
         )
@@ -1045,6 +1077,7 @@ mod tests {
             &id,
             MetaPatch {
                 capabilities: Some(caps.clone()),
+                by: Some(clax_core::visibility::Author::Owner),
                 ..Default::default()
             },
         )

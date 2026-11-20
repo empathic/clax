@@ -197,7 +197,7 @@ impl Store {
                 )]),
                 ..Default::default()
             })?;
-            p.person = person.map(str::to_string);
+            p.author = Some(clax_core::attribution::Attribution::of_person(person));
             let id = ArtifactId::generate();
             let made = self
                 .create_artifact_then_async(ctx, &id, p, None, |tx, _| {

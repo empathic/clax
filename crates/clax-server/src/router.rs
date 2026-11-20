@@ -1219,7 +1219,8 @@ async fn test_slow_publish(
                 "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}
             }))
             .expect("valid publish request"),
-        )?;
+        )?
+        .by(clax_core::attribution::Attribution::Owner);
         let (artifact, version) =
             st.create_artifact(&clax_core::audit::AuditCtx::DAEMON, p, None)?;
         events.publish(clax_core::Event::Version {

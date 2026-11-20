@@ -730,6 +730,129 @@ async fn comments_on_a_claxbot_thread_follow_up_on_their_authors_credits_and_rig
     assert_eq!(all.last().unwrap().2["run"]["status"], "finished");
 }
 
+/// A run another person starts publishes and replies as ClaxBot for them:
+/// the version, its publisher card and the reply name that person, never
+/// the owner (docs/contract.md "Attribution").
+#[tokio::test]
+async fn a_persons_run_is_attributed_to_them_never_to_the_owner() {
+    use clax_store::flags::Flag;
+    let fake = FakeMessages::start(vec![]).await;
+    let (ts, driver) = held_daemon(&fake).await;
+    let id_of = |v: &Value| v["id"].as_str().unwrap().to_string();
+    let aid = id_of(&ts.publish("Greeting", &[("index.html", "<p>hi</p>")]).await["artifact"]);
+    let tid = id_of(&ts.thread(&aid, 1, "Say hello instead.").await);
+    let sam = ts.person("Sam").await;
+    let (st, p) = (ts.store.clone(), sam.public_id.clone());
+    tokio::task::spawn_blocking(move || {
+        let edits = clax_core::rights::Rights::parse(&json!([
+            {"type": "clax-artifacts", "actions": ["read", "update"], "locations": ["*"]},
+            {"type": "clax-comments", "actions": ["read", "write", "reply", "send"], "locations": ["*"]},
+        ]))
+        .unwrap();
+        st.set_person_rights(&AuditCtx::DAEMON, &p, Some(edits))
+            .unwrap();
+        st.set_flags(&AuditCtx::DAEMON, &p, &[(Flag::Claxbot, true)])
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    let code = format!(
+        "await clax.files.replace('index.html', 'hi', 'hello');
+         const p = await clax.draft.publish({{note: 'Says hello', addresses: ['{tid}']}});
+         await clax.threads.reply('{tid}', 'Changed it to say hello.');
+         return p.version;"
+    );
+    let fake = FakeMessages::start(vec![
+        Turn::script("tu_1", "Say hello", &code),
+        Turn::finish("Changed the greeting."),
+    ])
+    .await;
+    ts.store
+        .set_bot_settings(&AuditCtx::DAEMON, &on_fake(&fake.base))
+        .unwrap();
+    let res = ts
+        .client
+        .put(format!("{}/api/admin/provider/key", ts.base))
+        .header("cookie", ts.owner_cookie())
+        .json(&json!({"key": KEY}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    // Sam sends the thread to ClaxBot: the run acts for Sam.
+    let res = ts
+        .client
+        .post(format!("{}/api/bot/runs", ts.base))
+        .header("cookie", format!("clax_viewer={}", sam.cookie))
+        .json(&json!({"thread_ids": [tid], "artifact_id": aid}))
+        .send()
+        .await
+        .unwrap();
+    let (status, v) = clax_testkit::remotes::json_of(res).await;
+    assert_eq!(status, 201, "{v}");
+    let rid = v["run"]["id"].as_str().unwrap().to_string();
+    assert_eq!(ts.store.run(&rid).unwrap().unwrap().person, sam.public_id);
+    clax_server::bot::start_driver(&driver);
+    let all = events(&ts, &rid, None).await;
+    assert_eq!(
+        all.last().unwrap().2["run"]["status"],
+        "finished",
+        "{all:?}"
+    );
+    // The version ClaxBot published is Sam's.
+    let id = clax_core::ArtifactId::parse(&aid).unwrap();
+    let v2 = ts.store.get_version(&id, 2).unwrap().unwrap();
+    assert_eq!(v2.authors.person.as_deref(), Some(sam.public_id.as_str()));
+    // Its publisher card names Sam; the artifact's maker is the owner.
+    let res = ts
+        .client
+        .get(format!("{}/api/artifacts/{aid}/head", ts.base))
+        .header("cookie", ts.owner_cookie())
+        .send()
+        .await
+        .unwrap();
+    let (status, head) = clax_testkit::remotes::json_of(res).await;
+    assert_eq!(status, 200, "{head}");
+    assert_eq!(head["version"], 2, "{head}");
+    assert_eq!(head["published_by"]["name"], "Sam", "{head}");
+    assert_eq!(head["published_by"]["public_id"], sam.public_id.as_str());
+    assert_eq!(head["published_by"]["known"], true);
+    assert_eq!(head["owner"]["known"], true);
+    assert_ne!(head["owner"]["public_id"], sam.public_id.as_str());
+    // The reply is ClaxBot's for Sam, and recorded as Sam's agent's.
+    let t = ts.store.get_thread(&tid).unwrap().unwrap();
+    let reply = t
+        .comments
+        .iter()
+        .find(|c| c.author_kind == "agent")
+        .expect("ClaxBot replied");
+    assert_eq!(reply.author_name, "ClaxBot (for Sam)");
+    assert_eq!(reply.agent_person.as_deref(), Some(sam.public_id.as_str()));
+    // A version and an artifact from before authors were required (no
+    // person recorded) read as unknown, never as the owner.
+    let db = rusqlite::Connection::open(ts.home.db_path()).unwrap();
+    db.execute(
+        "UPDATE versions SET person = NULL WHERE artifact_id = ?1 AND n = 2",
+        [&aid],
+    )
+    .unwrap();
+    db.execute("UPDATE artifacts SET person = NULL WHERE id = ?1", [&aid])
+        .unwrap();
+    drop(db);
+    let res = ts
+        .client
+        .get(format!("{}/api/artifacts/{aid}/head", ts.base))
+        .header("cookie", ts.owner_cookie())
+        .send()
+        .await
+        .unwrap();
+    let (status, head) = clax_testkit::remotes::json_of(res).await;
+    assert_eq!(status, 200, "{head}");
+    let unknown = json!({"name": "Unknown", "login": null, "public_id": null, "known": false});
+    assert_eq!(head["published_by"], unknown, "{head}");
+    assert_eq!(head["owner"], unknown, "{head}");
+}
+
 #[tokio::test]
 async fn a_reader_of_the_artifact_sees_a_runs_outline_alone_and_loses_it_with_their_rights() {
     use clax_bot::{Event, EventSink};

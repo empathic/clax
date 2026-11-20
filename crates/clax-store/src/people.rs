@@ -2093,7 +2093,8 @@ impl Store {
     pub fn artifact_created_by(&self, aid: &str, person: Option<&str>) -> Result<bool> {
         self.with_read(|c| {
             Ok(c.query_row(
-                "SELECT EXISTS (SELECT 1 FROM artifacts WHERE id = ?1 AND person IS ?2)",
+                "SELECT EXISTS (SELECT 1 FROM artifacts WHERE id = ?1
+                   AND (person IS ?2 OR (?2 IS NULL AND person = '*owner')))",
                 params![aid, person],
                 |r| r.get(0),
             )?)
@@ -2707,7 +2708,8 @@ fn bot_rights_in(
 /// owner), on `c`: the `own` location of rights.
 fn own_in(c: &rusqlite::Connection, aid: &str, maker: Option<&str>) -> bool {
     c.query_row(
-        "SELECT EXISTS (SELECT 1 FROM artifacts WHERE id = ?1 AND person IS ?2)",
+        "SELECT EXISTS (SELECT 1 FROM artifacts WHERE id = ?1
+                   AND (person IS ?2 OR (?2 IS NULL AND person = '*owner')))",
         params![aid, maker],
         |r| r.get::<_, bool>(0),
     )
@@ -3949,7 +3951,7 @@ pub(crate) mod tests {
         let (gid, _, _) = approved(&st, "Sam", KEY_A);
         let sam = st.grant(&gid).unwrap().person.unwrap();
         let s = st.register_session(DAEMON, reg(Some(&gid))).unwrap();
-        let p = |t: &str| {
+        let p = |t: &str, by: clax_core::attribution::Attribution| {
             clax_core::publish::validate(
                 serde_json::from_value(serde_json::json!({"contract": "clax@1.0",
                     "title": t, "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}
@@ -3957,9 +3959,19 @@ pub(crate) mod tests {
                 .unwrap(),
             )
             .unwrap()
+            .by(by)
         };
-        let (mine, _) = st.create_artifact(DAEMON, p("mine"), Some(&s.id)).unwrap();
-        let (owners, _) = st.create_artifact(DAEMON, p("owner's"), None).unwrap();
+        let sams = clax_core::attribution::Attribution::Person(sam.clone());
+        let (mine, _) = st
+            .create_artifact(DAEMON, p("mine", sams), Some(&s.id))
+            .unwrap();
+        let (owners, _) = st
+            .create_artifact(
+                DAEMON,
+                p("owner's", clax_core::attribution::Attribution::Owner),
+                None,
+            )
+            .unwrap();
         assert!(
             st.artifact_created_by(mine.id.as_str(), Some(&sam))
                 .unwrap()
@@ -4002,6 +4014,7 @@ pub(crate) mod tests {
         let (gid, _, _) = approved(&st, "Sam", KEY_A);
         let sam = st.grant(&gid).unwrap().person.unwrap();
         let s = st.register_session(DAEMON, reg(Some(&gid))).unwrap();
+        let sams = clax_core::attribution::Attribution::Person(sam.clone());
         let req = |v: Option<u32>| -> PublishRequest {
             serde_json::from_value(serde_json::json!({"contract": "clax@1.0",
                 "if_version": v,
@@ -4010,16 +4023,36 @@ pub(crate) mod tests {
             .unwrap()
         };
         let (a, _) = st
-            .create_artifact(DAEMON, validate(req(None)).unwrap(), Some(&s.id))
+            .create_artifact(
+                DAEMON,
+                validate(req(None)).unwrap().by(sams.clone()),
+                Some(&s.id),
+            )
             .unwrap();
         let aid = clax_core::ArtifactId::parse(&a.id).unwrap();
-        let mut by_page = validate(req(Some(1))).unwrap();
+        let mut by_page = validate(req(Some(1)))
+            .unwrap()
+            .by(clax_core::attribution::Attribution::Owner);
         by_page.by_page = true;
         st.publish_version(DAEMON, &aid, by_page, None).unwrap();
-        st.publish_version(DAEMON, &aid, validate(req(Some(2))).unwrap(), None)
-            .unwrap();
+        st.publish_version(
+            DAEMON,
+            &aid,
+            validate(req(Some(2)))
+                .unwrap()
+                .by(clax_core::attribution::Attribution::Owner),
+            None,
+        )
+        .unwrap();
         let asset = st
-            .add_asset_by(DAEMON, &aid, "image/png", &[1], Some(&sam), false)
+            .add_asset_by(
+                DAEMON,
+                &aid,
+                "image/png",
+                &[1],
+                &clax_core::attribution::Attribution::of_token(&sam),
+                false,
+            )
             .unwrap();
         let rows = st
             .with_read(|c| {
@@ -4048,7 +4081,11 @@ pub(crate) mod tests {
         assert_eq!(rows.1, sam);
         assert_eq!(
             rows.2,
-            vec![(sam.clone(), false), (None, true), (None, false)]
+            vec![
+                (sam.clone(), false),
+                (Some("*owner".to_string()), true),
+                (Some("*owner".to_string()), false)
+            ]
         );
         // The page's own version keeps its page's author, Sam.
         let aid = clax_core::ArtifactId::parse(&a.id).unwrap();
@@ -4658,7 +4695,13 @@ pub(crate) mod tests {
             .public_id;
         let owners = crate::test_util::artifact(&st, None);
         let (made, _) = st
-            .fork_artifact(DAEMON, &owners, None, Some(&mia), None)
+            .fork_artifact(
+                DAEMON,
+                &owners,
+                None,
+                &clax_core::attribution::Attribution::of_token(&mia),
+                None,
+            )
             .unwrap();
         let mias = clax_core::ArtifactId::parse(&made.id).unwrap();
         (d, st, mia, mias)
@@ -4715,10 +4758,24 @@ pub(crate) mod tests {
     #[test]
     fn what_a_person_made_is_counted_without_naming_it() {
         let (_d, st, mia, mias) = hosted_mia();
-        st.add_asset_by(DAEMON, &mias, "image/png", &[1, 2, 3], Some(&mia), false)
-            .unwrap();
-        st.add_asset_by(DAEMON, &mias, "image/png", &[4, 5], Some(&mia), false)
-            .unwrap();
+        st.add_asset_by(
+            DAEMON,
+            &mias,
+            "image/png",
+            &[1, 2, 3],
+            &clax_core::attribution::Attribution::of_token(&mia),
+            false,
+        )
+        .unwrap();
+        st.add_asset_by(
+            DAEMON,
+            &mias,
+            "image/png",
+            &[4, 5],
+            &clax_core::attribution::Attribution::of_token(&mia),
+            false,
+        )
+        .unwrap();
         assert_eq!(
             st.person_made(&mia).unwrap(),
             Made {

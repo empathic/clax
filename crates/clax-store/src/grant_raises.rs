@@ -637,10 +637,13 @@ mod tests {
             .unwrap();
         drop(st);
         let home = clax_core::Home::at(dir.path().join("ax"));
+        // Back to just before migration 70, undoing the later
+        // migrations' column too, so both run again.
         {
             let c = Connection::open(home.db_path()).unwrap();
             c.execute_batch(&format!(
-                "DROP TABLE grant_elevations; PRAGMA user_version = {};",
+                "DROP TABLE grant_elevations; ALTER TABLE comments DROP COLUMN agent_person;
+                 PRAGMA user_version = {};",
                 crate::migrations::PULLED_LINKS_MIGRATION
             ))
             .unwrap();
@@ -649,7 +652,7 @@ mod tests {
         let version: u32 = st
             .with_read(|c| Ok(c.query_row("PRAGMA user_version", [], |r| r.get(0))?))
             .unwrap();
-        assert_eq!(version, crate::migrations::GRANT_RAISES_MIGRATION);
+        assert_eq!(version, crate::migrations::MIGRATIONS.len() as u32);
         assert!(st.grant_raises(&sam_g).unwrap().is_empty());
         assert!(
             !may(&st, &sam_g, "read", &q1),
@@ -734,7 +737,7 @@ mod tests {
         {
             let c = Connection::open(home.db_path()).unwrap();
             c.execute_batch(&format!(
-                "DROP TABLE grant_elevations;
+                "DROP TABLE grant_elevations; ALTER TABLE comments DROP COLUMN agent_person;
                  UPDATE grants SET scope = 'queue.request',
                    scope_expires_at = '2999-01-01T00:00:00.000Z', narrow_json = '[]'
                  WHERE id = '{sam_g}';

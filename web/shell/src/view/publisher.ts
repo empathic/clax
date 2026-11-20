@@ -14,8 +14,9 @@ export function publisherText(a: Artifact): string {
   return a.forked_from ? "" : "published from the command line";
 }
 
-/** A person as the app header names them: `@login`, else their name. */
-const handle = (p: PersonCard) => (p.login ? `@${p.login}` : p.name);
+/** A person as the app header names them: `@login`, else their name; an
+ * author never recorded, "Unknown author" (docs/contract.md "Attribution"). */
+const handle = (p: PersonCard) => (p.known === false ? "Unknown author" : p.login ? `@${p.login}` : p.name);
 
 /** Whether two cards are the same person, as the Get in Clax page decides
  * it: the same name, login and public ID. */
