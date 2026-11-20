@@ -179,12 +179,9 @@ async fn lookup(
     s.store_call_async(move |st| async move {
         // A deleted artifact's versions stay behind its row, and its files
         // until its content is removed: neither is served once it is gone.
-        let artifact = st.get_artifact(&id)?.ok_or(CoreError::NotFound)?;
+        st.get_artifact(&id)?.ok_or(CoreError::NotFound)?;
         let csp = st.content_security_policy(&id)?;
         let meta = st.file_meta(&id, n, &file)?.ok_or(CoreError::NotFound)?;
-        // Every version's page carries the artifact's root contract; a page
-        // the cache holds with another stamp is wrapped again.
-        let contract = clax_core::contract::stamp(&artifact.contract_version);
         if !always_wrap && !is_html(&meta.content_type) {
             return Ok((
                 Served::Raw(read_bytes(&st, &id, n, &file).await?, meta),
@@ -193,6 +190,14 @@ async fn lookup(
             ));
         }
         let count = counting && st.analytics_on(&id)?;
+        // Each version's page carries its own root contract, the one its
+        // `clax.json` names, which never changes: a cached page's stamp is
+        // it, and is not read again.
+        let contract = match cache.stamp_of(id.as_str(), n, &file) {
+            Some(stamp) => stamp,
+            None => clax_core::contract::stamp(st.version_root(&id, n).await?),
+        };
+        let contract = contract.as_str();
         // Read ahead of the cache, which wraps synchronously; a page it
         // holds is not read. One evicted between the check and the wrap is
         // read on the next pass.

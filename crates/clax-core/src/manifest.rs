@@ -72,6 +72,14 @@ pub fn parse(bytes: &[u8]) -> Result<Manifest> {
     }
 }
 
+/// The root contract a version's `clax.json` declares: `None` for a file
+/// that names no `contract` or does not parse as a manifest (a version's
+/// files are history, never refused when read), and so is legacy.
+#[must_use]
+pub fn root_of(bytes: &[u8]) -> Option<Version> {
+    parse(bytes).ok().and_then(|m| m.contract)
+}
+
 /// The `clax.json` declaring `m`: two-space indented JSON with a trailing
 /// newline, `contract` first and left out when `None`.
 pub fn render(m: &Manifest) -> Vec<u8> {
@@ -134,6 +142,16 @@ mod tests {
                 String::from_utf8_lossy(bad)
             );
         }
+    }
+
+    #[test]
+    fn a_versions_root_is_its_files_contract_else_none() {
+        assert_eq!(
+            root_of(br#"{"contract":"clax@1.0","capabilities":{}}"#),
+            Some(Version::FIRST)
+        );
+        assert_eq!(root_of(br#"{"capabilities":{}}"#), None);
+        assert_eq!(root_of(b"not json"), None);
     }
 
     #[test]

@@ -1,11 +1,12 @@
 //! Bounded cache of wrapped HTML pages keyed by (artifact, version, file), least
 //! recently used first out once the wrapped pages exceed a byte budget. A file
 //! that cannot be wrapped (not UTF-8) is cached as such, so it is not read again
-//! to find out. Each entry keeps the root contract its page was stamped with
-//! (an artifact's root, which every version's page carries, may change on a
-//! publish): a lookup with another stamp is a miss, and its wrap replaces the
-//! entry, compared and replaced under one lock. Versions are immutable, so an
-//! entry otherwise only becomes stale when its artifact is deleted.
+//! to find out. Each entry keeps the root contract its page was stamped with,
+//! its version's own ([`WrapCache::stamp_of`] answers it without reading the
+//! version again): a lookup with another stamp is a miss, and its wrap
+//! replaces the entry, compared and replaced under one lock. Versions are
+//! immutable, their roots among them, so an entry only becomes stale when its
+//! artifact is deleted.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -87,9 +88,6 @@ impl WrapCache {
     /// returned but not cached; older entries are evicted, least recently
     /// used first, to make room. An error is returned and not cached.
     ///
-    /// A caller holding a root read before a publish changed it replaces the
-    /// newer entry with its own; the next lookup with the current root
-    /// replaces it back, so no page outlives its root.
     pub fn get_or_wrap(
         &self,
         artifact_id: &str,
@@ -146,6 +144,19 @@ impl WrapCache {
     pub fn contains(&self, artifact_id: &str, n: u32, file: &str) -> bool {
         let key = (artifact_id.to_string(), n, file.to_string());
         self.inner.lock().unwrap().map.contains_key(&key)
+    }
+
+    /// The root contract the cached wrap (or "not wrappable" result) of `file`
+    /// in version `n` of `artifact_id` was stamped with, `None` when none is
+    /// cached.
+    pub fn stamp_of(&self, artifact_id: &str, n: u32, file: &str) -> Option<String> {
+        let key = (artifact_id.to_string(), n, file.to_string());
+        self.inner
+            .lock()
+            .unwrap()
+            .map
+            .get(&key)
+            .map(|e| e.contract.clone())
     }
 
     /// Whether a wrap of `file` in version `n` of `artifact_id` stamped with
@@ -317,7 +328,9 @@ mod tests {
     #[test]
     fn a_page_is_served_only_with_the_root_it_was_stamped_with() {
         let c = WrapCache::new(1 << 20);
+        assert_eq!(c.stamp_of("a", 1, "index.html"), None);
         assert_eq!(stamped(&c, "0.3.0", "legacy"), "legacy");
+        assert_eq!(c.stamp_of("a", 1, "index.html").as_deref(), Some("0.3.0"));
         assert_eq!(
             stamped(&c, "0.3.0", "unused"),
             "legacy",
@@ -335,34 +348,5 @@ mod tests {
             "a".len() + "index.html".len() + 4 + "rooted".len()
         );
         assert_eq!(stamped(&c, "clax@1.0", "unused"), "rooted");
-    }
-
-    /// A request that read the artifact's root before a publish changed it
-    /// wraps after one that read the new root: its page replaces the newer
-    /// one, and the next request with the current root is served its own.
-    #[test]
-    fn a_page_wrapped_with_a_stale_root_does_not_outlive_it() {
-        let c = WrapCache::new(1 << 20);
-        // A reads 0.3.0 and misses; before A's wrap is inserted, B, which
-        // read clax@1.0, wraps and caches its page.
-        let a = c
-            .get_or_wrap("a", 1, "index.html", "0.3.0", || {
-                assert_eq!(stamped(&c, "clax@1.0", "rooted"), "rooted");
-                Ok(Some("legacy".into()))
-            })
-            .unwrap()
-            .unwrap();
-        assert_eq!(*a, "legacy", "A is answered with what it wrapped");
-        assert!(!c.holds("a", 1, "index.html", "clax@1.0"));
-        assert_eq!(
-            stamped(&c, "clax@1.0", "rooted again"),
-            "rooted again",
-            "the current root is never served A's page"
-        );
-        assert_eq!(stamped(&c, "clax@1.0", "unused"), "rooted again");
-        assert_eq!(
-            c.bytes(),
-            "a".len() + "index.html".len() + 4 + "rooted again".len()
-        );
     }
 }

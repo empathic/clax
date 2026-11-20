@@ -102,6 +102,13 @@ pub struct ValidatedPublish {
     /// ([`crate::model::LEGACY_CONTRACT`] for a new artifact).
     pub contract: Option<crate::contract::Version>,
     pub files: BTreeMap<String, FileChange>,
+    /// The `clax.json` among `files` is the daemon's, rendered from the
+    /// `capabilities` argument ([`crate::manifest::render`]): the store
+    /// writes the root in force (`contract`, else the artifact's stored
+    /// one) into it, so every `clax.json` the daemon writes names the root
+    /// its version is served under. A `clax.json` the publisher sent is
+    /// written as sent.
+    pub rendered_manifest: bool,
     /// The note after [`crate::working::clean_line`].
     pub note: Option<String>,
     /// The note was cut to [`crate::changelog::MAX_NOTE_CHARS`].
@@ -670,10 +677,15 @@ fn contract_argument(argument: Option<&str>) -> Result<Option<crate::contract::V
 /// - a `clax.json` among them ([`crate::manifest::MANIFEST_PATH`]) is the
 ///   declaration: it must parse and its `capabilities` validate, and each
 ///   argument given must equal the file's (else 400 `manifest_mismatch`);
-///   a file naming no `contract` keeps the stored root;
+///   a file naming no `contract` leaves the stored root as it is, and its
+///   version, written as sent, is served legacy
+///   ([`crate::contract::stamp`]);
 /// - arguments without one: `capabilities` writes it
-///   ([`crate::manifest::render`], with the `contract` argument) into the
-///   files, replacing a removal of it, and `contract` declares the root;
+///   ([`crate::manifest::render`], with the `contract` argument; the store
+///   writes the stored root into it when that is omitted,
+///   [`ValidatedPublish::rendered_manifest`]) into the files, replacing a
+///   removal of it, and `contract` declares the root (the store writes it
+///   into the version's `clax.json`);
 /// - a removal of it with no `capabilities` argument clears the
 ///   capabilities to `{}`;
 /// - neither keeps the stored declaration (`None`), and the previous
@@ -826,6 +838,11 @@ pub fn validate(req: PublishRequest) -> Result<ValidatedPublish> {
         }
     }
     let contract = contract_argument(req.contract.as_deref())?;
+    let rendered_manifest = req.capabilities.is_some()
+        && !matches!(
+            files.get(crate::manifest::MANIFEST_PATH),
+            Some(FileChange::Put(_))
+        );
     let (contract, capabilities) = declaration(req.capabilities, contract, &mut files)?;
     Ok(ValidatedPublish {
         title: req.title,
@@ -836,6 +853,7 @@ pub fn validate(req: PublishRequest) -> Result<ValidatedPublish> {
         capabilities,
         contract,
         files,
+        rendered_manifest,
         note,
         note_truncated,
         addresses,
@@ -1014,10 +1032,7 @@ mod tests {
         let p = validate(manifest(r#"{"contract": "clax@1.0", "capabilities": {}}"#)).unwrap();
         assert_eq!(p.contract, Some(Version::FIRST));
         let p = validate(manifest(r#"{"capabilities": {}}"#)).unwrap();
-        assert_eq!(
-            p.contract, None,
-            "a clax.json without one keeps the stored root"
-        );
+        assert_eq!(p.contract, None, "a clax.json without one declares no root");
         let mut r = manifest(r#"{"contract": "clax@1.0", "capabilities": {}}"#);
         r.contract = Some("clax@1.0".into());
         assert_eq!(

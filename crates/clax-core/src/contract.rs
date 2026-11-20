@@ -87,17 +87,15 @@ pub fn root_wire(v: Version) -> String {
     format!("{ROOT}@{v}")
 }
 
-/// The bridge tag's `data-contract` for an artifact whose stored root is
-/// `stored`: the stored value when it is a root contract (`clax@1.0`),
-/// else [`crate::model::LEGACY_CONTRACT`] (every artifact published before
-/// root contracts, and every one that declares none).
+/// The bridge tag's `data-contract` for a version whose `clax.json`
+/// declares root `root` ([`crate::manifest::root_of`]): `clax@<root>`, or
+/// [`crate::model::LEGACY_CONTRACT`] for a version that declares none (no
+/// `clax.json`, or one naming no `contract`: every version published
+/// before root contracts among them). Each version is served under its
+/// own root, whatever the artifact's stored one is now.
 #[must_use]
-pub fn stamp(stored: &str) -> &str {
-    if parse_root(stored).is_some() {
-        stored
-    } else {
-        crate::model::LEGACY_CONTRACT
-    }
+pub fn stamp(root: Option<Version>) -> String {
+    root.map_or_else(|| crate::model::LEGACY_CONTRACT.to_string(), root_wire)
 }
 
 /// The capability a declared name's versions are those of: `self` is the
@@ -310,10 +308,8 @@ mod tests {
         ] {
             assert_eq!(parse_root(legacy), None, "{legacy:?}");
         }
-        assert_eq!(stamp("clax@1.0"), "clax@1.0");
-        for legacy in ["0.3.0", "0.2.61", "1", ""] {
-            assert_eq!(stamp(legacy), "0.3.0", "{legacy:?}");
-        }
+        assert_eq!(stamp(Some(Version::FIRST)), "clax@1.0");
+        assert_eq!(stamp(None), "0.3.0");
     }
 
     #[test]

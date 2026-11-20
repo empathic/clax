@@ -308,16 +308,26 @@ version, the daemon does not serve (a major it does not serve, or a minor
 above the one it serves) is 400 `contract_unsupported`, whose message names
 what was asked and the versions served. A capability `version` needs a root
 contract in force, declared with it or stored on the artifact (else 400
-`invalid_manifest`). The root is the artifact's: declaring one stores it,
-and a publish that names none (no argument, no `clax.json`, or a
-`clax.json` without `contract`) keeps the stored one. An artifact that never
-declared one stores `0.3.0`, and every version of an artifact is served with
-its root as the bridge tag's `data-contract` (`0.3.0` for any root that is
-not `clax@…`), from which the bridge chooses the page's globals ("Compatibility
-with claude.ai"). A fork and a draft of an app keep its root. A commit pushed
-with a `clax.json` declares its root the same way; one the daemon does not
-serve is refused as other declarations are (`version.push_refused`, reason
-`contract_unsupported`).
+`invalid_manifest`). Each version is served under its own root, the
+`contract` its `clax.json` names, as the bridge tag's `data-contract`, from
+which the bridge chooses the page's globals ("Compatibility with
+claude.ai"); a version with no `clax.json`, or one naming no `contract`, is
+legacy and served as `0.3.0`. Publishing under a new root leaves earlier
+versions served as they were. The artifact also stores a root, the default
+for the versions the daemon writes: declaring one (argument or `clax.json`)
+stores it, a publish naming none (no argument, no `clax.json`) keeps it, and
+an artifact that never declared one stores `0.3.0`. Every `clax.json` the
+daemon writes names the root in force, the declared one, else the stored
+one: the file it renders from `capabilities`, and, for a `contract`
+argument with no `clax.json`, the previous version's file (or a new one
+declaring the artifact's capabilities) with that root written in. A
+`clax.json` sent without `contract` is written as sent: its version is
+legacy, and the stored root stays. A restore takes the restored version's
+root and stores it, so restoring a legacy version returns the artifact to
+legacy; a fork takes the forked version's root; a draft of an app keeps the
+app's. A commit pushed with a `clax.json` declares its root the same way;
+one the daemon does not serve is refused as other declarations are
+(`version.push_refused`, reason `contract_unsupported`).
 
 The result also carries `note` and `addressed` (every thread linked to the
 new version: those named, plus those this session was marked working on for

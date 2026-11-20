@@ -6,7 +6,9 @@
 //!   authors it had there (spec 2026-10-08-multi-agent-multi-person §8.2),
 //!   and its title, description and icon are the source's, with their
 //!   authors; its capabilities are the declaration the source version was
-//!   published under ([`Store::version_capabilities`]). Its creator, and version 1's publisher, is the
+//!   published under ([`Store::version_capabilities`]), and its root
+//!   contract is the source version's own ([`Store::version_root`]), not
+//!   the source artifact's stored one. Its creator, and version 1's publisher, is the
 //!   forking person (`artifacts.person`, `versions.person`), and version 1
 //!   is the forking session's when an agent forks.
 //! - Its content comes from [`ContentStore::fork`]: a backend that keeps
@@ -149,6 +151,8 @@ impl Store {
             }
             files.insert(path.clone(), meta);
         }
+        // The root the source version is served under.
+        let contract = super::artifacts::stored_contract(self.version_root(from, n).await?, None);
         let note = fork_note(from.as_str(), n);
         let meta = self.publisher_meta(person, session_id, None)?;
         let paths: Vec<&str> = files.keys().map(String::as_str).collect();
@@ -219,7 +223,7 @@ impl Store {
                     src.icon,
                     now,
                     caps.to_string(),
-                    src.contract_version,
+                    contract,
                     session_id,
                     creator,
                     stored_authors(&text_map, creator.as_deref()),

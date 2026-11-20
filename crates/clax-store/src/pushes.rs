@@ -520,6 +520,7 @@ impl Store {
             capabilities,
             contract,
             files: changes,
+            rendered_manifest: false,
             note,
             note_truncated,
             addresses: Vec::new(),

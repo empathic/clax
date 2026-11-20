@@ -45,26 +45,44 @@ async fn publish_next(ts: &TestServer, id: &str, n: u32, mut body: serde_json::V
     assert_eq!(res.status(), 201, "{}", res.text().await.unwrap());
 }
 
-#[tokio::test]
-async fn the_bridge_tag_carries_the_artifacts_root_contract() {
-    let ts = TestServer::spawn().await;
+/// Version `n` of `id`'s `clax.json`, parsed.
+async fn served_manifest(ts: &TestServer, id: &str, n: u32) -> serde_json::Value {
+    let res = ts.site_get(id, &format!("/_clax/v/{n}/clax.json")).await;
+    assert_eq!(res.status(), 200, "v{n} has a clax.json");
+    serde_json::from_slice(&res.bytes().await.unwrap()).unwrap()
+}
+
+/// The root contract artifact `id` stores.
+fn stored_root(ts: &TestServer, id: &str) -> String {
+    let id = clax_core::ArtifactId::parse(id).unwrap();
+    ts.store
+        .get_artifact(&id)
+        .unwrap()
+        .unwrap()
+        .contract_version
+}
+
+/// A legacy artifact (v1, no clax.json) republished as `clax@1.0` (v2):
+/// its ID.
+async fn upgraded(ts: &TestServer) -> String {
     let created = ts.publish("R", &[("index.html", "<p>1")]).await;
     let id = created["artifact"]["id"].as_str().unwrap().to_string();
-    assert_eq!(
-        served_contract(&ts, &id, 1).await,
-        "0.3.0",
-        "no declaration is legacy"
-    );
     publish_next(
-        &ts,
+        ts,
         &id,
         2,
         serde_json::json!({"files": {"index.html": {"content": "<p>2"},
                                      "clax.json": {"content": "{\"contract\": \"clax@1.0\", \"capabilities\": {}}"}}}),
     )
     .await;
-    // Publishing with no manifest keeps it, and so does a clax.json that
-    // names no contract.
+    id
+}
+
+#[tokio::test]
+async fn each_version_is_served_under_its_own_root_contract() {
+    let ts = TestServer::spawn().await;
+    let id = upgraded(&ts).await;
+    // Publishing with no manifest carries the clax.json, and its root.
     publish_next(
         &ts,
         &id,
@@ -72,6 +90,8 @@ async fn the_bridge_tag_carries_the_artifacts_root_contract() {
         serde_json::json!({"files": {"index.html": {"content": "<p>3"}}}),
     )
     .await;
+    // A clax.json naming no contract declares no root: its version is
+    // legacy, and the stored root stays the default for later versions.
     publish_next(
         &ts,
         &id,
@@ -80,14 +100,123 @@ async fn the_bridge_tag_carries_the_artifacts_root_contract() {
                                      "clax.json": {"content": "{\"capabilities\": {}}"}}}),
     )
     .await;
-    for n in [2, 3, 4] {
-        assert_eq!(served_contract(&ts, &id, n).await, "clax@1.0", "v{n}");
+    for (n, root) in [(1, "0.3.0"), (2, "clax@1.0"), (3, "clax@1.0"), (4, "0.3.0")] {
+        assert_eq!(served_contract(&ts, &id, n).await, root, "v{n}");
     }
+    assert_eq!(stored_root(&ts, &id), "clax@1.0");
+}
+
+#[tokio::test]
+async fn a_restore_or_fork_takes_the_source_versions_root() {
+    let ts = TestServer::spawn().await;
+    let id = upgraded(&ts).await;
     assert_eq!(
         served_contract(&ts, &id, 1).await,
-        "clax@1.0",
-        "the root is the artifact's for every version, a page served before too"
+        "0.3.0",
+        "v1 stays legacy"
     );
+    assert_eq!(served_contract(&ts, &id, 2).await, "clax@1.0");
+    // A fork of v1 is legacy; of the current version, clax@1.0.
+    for (version, root) in [(1, "0.3.0"), (2, "clax@1.0")] {
+        let res = ts
+            .post_json(
+                &format!("/api/artifacts/{id}/fork"),
+                serde_json::json!({"version": version}),
+            )
+            .await;
+        assert_eq!(res.status(), 201, "{}", res.text().await.unwrap());
+        let fork: serde_json::Value = res.json().await.unwrap();
+        let fid = fork["artifact"]["id"].as_str().unwrap();
+        assert_eq!(
+            served_contract(&ts, fid, 1).await,
+            root,
+            "fork of v{version}"
+        );
+        assert_eq!(stored_root(&ts, fid), root, "fork of v{version}");
+    }
+    // Restoring v1 serves it legacy, and makes legacy the stored root.
+    let res = ts
+        .post_json(
+            &format!("/api/artifacts/{id}/versions:restore"),
+            serde_json::json!({"version": 1, "if_version": 2}),
+        )
+        .await;
+    assert_eq!(res.status(), 201, "{}", res.text().await.unwrap());
+    assert_eq!(served_contract(&ts, &id, 3).await, "0.3.0");
+    assert_eq!(stored_root(&ts, &id), "0.3.0");
+    // Restoring v2 brings clax@1.0 back.
+    let res = ts
+        .post_json(
+            &format!("/api/artifacts/{id}/versions:restore"),
+            serde_json::json!({"version": 2, "if_version": 3}),
+        )
+        .await;
+    assert_eq!(res.status(), 201, "{}", res.text().await.unwrap());
+    assert_eq!(served_contract(&ts, &id, 4).await, "clax@1.0");
+    assert_eq!(stored_root(&ts, &id), "clax@1.0");
+}
+
+#[tokio::test]
+async fn every_clax_json_the_daemon_writes_names_the_root_in_force() {
+    let ts = TestServer::spawn().await;
+    let id = upgraded(&ts).await;
+    // A capabilities argument alone, on a clax@1.0 artifact: its clax.json
+    // names the stored root.
+    publish_next(
+        &ts,
+        &id,
+        3,
+        serde_json::json!({"files": {"index.html": {"content": "<p>3"}},
+                           "capabilities": {"db": {"version": "1.0"}}}),
+    )
+    .await;
+    assert_eq!(
+        served_manifest(&ts, &id, 3).await,
+        serde_json::json!({"contract": "clax@1.0", "capabilities": {"db": {"version": "1.0"}}})
+    );
+    assert_eq!(served_contract(&ts, &id, 3).await, "clax@1.0");
+    // A contract argument alone, on a legacy artifact with no clax.json:
+    // the new version's clax.json declares it, with the capabilities.
+    let created = ts.publish("L", &[("index.html", "<p>1")]).await;
+    let legacy = created["artifact"]["id"].as_str().unwrap().to_string();
+    publish_next(
+        &ts,
+        &legacy,
+        2,
+        serde_json::json!({"files": {"index.html": {"content": "<p>2"}},
+                           "contract": "clax@1.0"}),
+    )
+    .await;
+    assert_eq!(
+        served_manifest(&ts, &legacy, 2).await,
+        serde_json::json!({"contract": "clax@1.0", "capabilities": {}})
+    );
+    assert_eq!(served_contract(&ts, &legacy, 2).await, "clax@1.0");
+    // And over a carried clax.json naming none, keeping its capabilities.
+    let created = ts
+        .publish(
+            "C",
+            &[
+                ("index.html", "<p>1"),
+                ("clax.json", "{\"capabilities\": {\"db\": {}}}"),
+            ],
+        )
+        .await;
+    let carried = created["artifact"]["id"].as_str().unwrap().to_string();
+    assert_eq!(served_contract(&ts, &carried, 1).await, "0.3.0");
+    publish_next(
+        &ts,
+        &carried,
+        2,
+        serde_json::json!({"files": {"index.html": {"content": "<p>2"}},
+                           "contract": "clax@1.0"}),
+    )
+    .await;
+    assert_eq!(
+        served_manifest(&ts, &carried, 2).await,
+        serde_json::json!({"contract": "clax@1.0", "capabilities": {"db": {}}})
+    );
+    assert_eq!(served_contract(&ts, &carried, 2).await, "clax@1.0");
 }
 
 #[tokio::test]
