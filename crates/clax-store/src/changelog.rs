@@ -213,7 +213,7 @@ mod tests {
         addresses: &[&str],
         working: &[String],
     ) -> clax_core::Result<clax_core::model::Version> {
-        let req: PublishRequest = serde_json::from_value(serde_json::json!({"contract": "clax@1.0", 
+        let req: PublishRequest = serde_json::from_value(serde_json::json!({"contract": "clax@1.0",
             "if_version": 1, "note": note, "addresses": addresses,
             "files": {"index.html": {"content": "<main><h2>Quarterly goals</h2></main>", "encoding": "utf8"}}
         }))
@@ -266,7 +266,7 @@ mod tests {
 
     #[test]
     fn a_long_note_is_cut_and_flagged_and_too_many_addresses_are_refused() {
-        let req: PublishRequest = serde_json::from_value(serde_json::json!({"contract": "clax@1.0", 
+        let req: PublishRequest = serde_json::from_value(serde_json::json!({"contract": "clax@1.0",
             "note": "n".repeat(400), "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}
         }))
         .unwrap();

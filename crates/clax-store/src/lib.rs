@@ -1133,7 +1133,7 @@ pub(crate) mod test_util {
 
     /// A one-version artifact titled "Quarterly Review", owned by `session`.
     pub fn artifact(store: &Store, session: Option<&str>) -> ArtifactId {
-        let req: PublishRequest = serde_json::from_value(serde_json::json!({"contract": "clax@1.0", 
+        let req: PublishRequest = serde_json::from_value(serde_json::json!({"contract": "clax@1.0",
             "title": "Quarterly Review",
             "files": {"index.html": {"content": "<main><h2>Quarterly goals</h2></main>", "encoding": "utf8"}}
         }))

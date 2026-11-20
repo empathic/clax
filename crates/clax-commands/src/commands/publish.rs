@@ -23,9 +23,9 @@ pub struct Args {
     pub files: Vec<String>,
     /// Include every file under this directory (except index.html) at its relative path.
     /// Entries whose name starts with `.` and symlinks are skipped. When updating
-    /// (--id/--url) the directory is mirrored: carried-forward files absent from it
-    /// are removed, but clax.json, which declares the version's root contract and
-    /// capabilities and is carried as the declaration is.
+    /// (--id/--url) the directory is mirrored: a carried-forward file absent from it
+    /// is removed, except clax.json, which declares the version's root contract and
+    /// capabilities: absent from the directory, it is carried forward unchanged.
     #[arg(long)]
     pub dir: Option<PathBuf>,
     /// Update this artifact instead of creating one.
