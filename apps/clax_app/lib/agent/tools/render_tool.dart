@@ -114,6 +114,7 @@ class RenderTool implements Tool {
   Map<String, String> _uploaded = const {};
   String? _uploadedTitle;
   String? _uploadedCaps;
+  String? _uploadedContract;
   int _docsCopied = 0;
   bool _docsTruncated = false;
 
@@ -265,7 +266,8 @@ class RenderTool implements Tool {
       of: s.ctx.artifactId,
       title: _titleOf(snap, s),
       capabilities: snap.capabilities,
-      files: snap.files,
+      contract: snap.contract,
+      files: snap.servedFiles,
     );
     _testDraft = info.id;
     await _writeOps(info.id, snap.stagedDb, []);
@@ -394,15 +396,17 @@ class RenderTool implements Tool {
       of: s.ctx.artifactId,
       title: title,
       capabilities: snap.capabilities,
-      files: snap.files,
+      contract: snap.contract,
+      files: snap.servedFiles,
     );
     final d = s.draft;
     d.draftArtifactId = info.id;
     d.draftVersion = info.version ?? 1;
     _draftBase = snap.baseVersion;
-    _uploaded = snap.files;
+    _uploaded = snap.servedFiles;
     _uploadedTitle = title;
     _uploadedCaps = _capsKey(snap.capabilities);
+    _uploadedContract = snap.contract;
     _docsCopied = info.docsCopied;
     _docsTruncated = info.docsTruncated;
     _applied = 0;
@@ -410,21 +414,23 @@ class RenderTool implements Tool {
 
   Future<void> _publish(Draft d, DraftSnapshot snap) async {
     final files = <String, String?>{
-      for (final MapEntry(:key, :value) in snap.files.entries)
+      for (final MapEntry(:key, :value) in snap.servedFiles.entries)
         if (_uploaded[key] != value) key: value,
       for (final path in _uploaded.keys)
-        if (!snap.files.containsKey(path)) path: null,
+        if (!snap.servedFiles.containsKey(path)) path: null,
     };
     final title = snap.title != null && snap.title != _uploadedTitle
         ? snap.title
         : null;
     final caps = _capsKey(snap.capabilities);
     final newCaps = snap.capabilities != null && caps != _uploadedCaps;
-    if (files.isEmpty && title == null && !newCaps) return;
+    final newContract = snap.contract != _uploadedContract;
+    if (files.isEmpty && title == null && !newCaps && !newContract) return;
     PublishRequest request(int version) => PublishRequest(
       ifVersion: version,
       title: title,
       capabilities: newCaps ? snap.capabilities : null,
+      contract: newContract ? snap.contract : null,
       // The daemon takes no publish without index.html; the other
       // unchanged files carry forward.
       files: {'index.html': snap.files['index.html'], ...files},
@@ -439,9 +445,10 @@ class RenderTool implements Tool {
       res = await api.publishDraft(id, request(current));
     }
     d.draftVersion = res.version.n;
-    _uploaded = snap.files;
+    _uploaded = snap.servedFiles;
     if (title != null) _uploadedTitle = title;
     if (newCaps) _uploadedCaps = caps;
+    _uploadedContract = snap.contract;
   }
 
   /// Writes the staged writes of [staged] the draft's copy has not had,

@@ -161,7 +161,11 @@ void main() {
     await tester.runAsync(() async {
       await me.api.publish(
         aid,
-        PublishRequest(ifVersion: 1, files: {'index.html': '<p>2</p>'}),
+        PublishRequest(
+          ifVersion: 1,
+          contract: appContract,
+          files: {'index.html': '<p>2</p>'},
+        ),
       );
       for (final v in (await me.api.getArtifact(aid)).versions) {
         remote.localVersion(
@@ -352,7 +356,11 @@ void main() {
     await tester.runAsync(
       () => me.api.publish(
         aid,
-        PublishRequest(ifVersion: 1, files: {'index.html': '<p>mine</p>'}),
+        PublishRequest(
+          ifVersion: 1,
+          contract: appContract,
+          files: {'index.html': '<p>mine</p>'},
+        ),
       ),
     );
     final v2 = (await tester.runAsync(() => me.api.getArtifact(aid)))!;
@@ -439,7 +447,11 @@ void main() {
       final n = (await me.api.getArtifact(aid)).artifact.currentVersion;
       await me.api.publish(
         aid,
-        PublishRequest(ifVersion: n, files: {'index.html': '<p>mine</p>'}),
+        PublishRequest(
+          ifVersion: n,
+          contract: appContract,
+          files: {'index.html': '<p>mine</p>'},
+        ),
       );
       final d = await me.api.getArtifact(aid);
       remote.localVersion(
@@ -714,7 +726,11 @@ void main() {
     await tester.runAsync(
       () => me.api.publish(
         aid,
-        PublishRequest(ifVersion: 1, files: {'index.html': '<p>mine</p>'}),
+        PublishRequest(
+          ifVersion: 1,
+          contract: appContract,
+          files: {'index.html': '<p>mine</p>'},
+        ),
       ),
     );
     final v2 = (await tester.runAsync(() => me.api.getArtifact(aid)))!;
@@ -749,7 +765,11 @@ void main() {
     await tester.runAsync(
       () => me.api.publish(
         aid,
-        PublishRequest(ifVersion: 1, files: {'index.html': '<p>mine</p>'}),
+        PublishRequest(
+          ifVersion: 1,
+          contract: appContract,
+          files: {'index.html': '<p>mine</p>'},
+        ),
       ),
     );
     final v2 = (await tester.runAsync(() => me.api.getArtifact(aid)))!;

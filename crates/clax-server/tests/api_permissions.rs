@@ -482,7 +482,7 @@ async fn an_apps_draft_is_held_to_its_apps_approval_and_never_approved_itself() 
     let aid = app(&ts, json!({"net": {"hosts": [HOST_NAME]}})).await;
     ts.approve(&aid).await.expect("net waited");
     let (status, body) = send(authed(&ts, Method::POST, "/api/drafts").json(&json!({
-        "of": aid, "title": "Draft",
+        "of": aid, "title": "Draft", "contract": "clax@1.0",
         "capabilities": {"net": {"hosts": [HOST_NAME, "b.clax.invalid"]}},
         "files": {"index.html": "<p>d</p>"},
     })))

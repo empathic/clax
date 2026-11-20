@@ -9,7 +9,7 @@
 // ./app-host.ts.
 import type { Frame, Page } from "@playwright/test";
 import { host, hostChannel, initHost, ofType, type HostMessage } from "./app-host";
-import { test, expect, type Daemon, api, contentFrame } from "./fixtures";
+import { test, expect, CONTRACT, type Daemon, api, contentFrame } from "./fixtures";
 
 let d: Daemon;
 test.beforeEach(({ daemon }) => { d = daemon; });
@@ -53,7 +53,7 @@ test("hangs", () => new Promise(() => {}));`;
 type Tests = HostMessage & { passed?: number; failed?: { name: string; error: string }[]; skipped?: number; error?: string };
 
 async function draft(files: Record<string, string>): Promise<string> {
-  const r = await api(d.base, d.token, "/api/drafts", { method: "POST", body: JSON.stringify({ title: "Counter", capabilities: { db: {} }, files }) }) as { draft: { id: string } };
+  const r = await api(d.base, d.token, "/api/drafts", { method: "POST", body: JSON.stringify({ title: "Counter", contract: CONTRACT, capabilities: { db: {} }, files }) }) as { draft: { id: string } };
   return r.draft.id;
 }
 

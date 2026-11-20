@@ -52,6 +52,72 @@ void main() {
     );
   });
 
+  test('a contract and capability versions parse, and encode where '
+      'clax.json has them', () {
+    final m = Manifest.parse(
+      _enc(
+        _ok()
+          ..['contract'] = 'clax@1.0'
+          ..['capabilities'] = {
+            'db': {'version': '1.2'},
+            'room': <String, Object?>{},
+          },
+      ),
+    );
+    expect(m.contract, 'clax@1.0');
+    expect(m.capabilities, {
+      'db': {'version': '1.2'},
+      'room': <String, Object?>{},
+    });
+    final s = utf8.decode(m.encode());
+    expect(
+      s.indexOf('\n  "contract": "clax@1.0"'),
+      allOf(
+        greaterThan(s.indexOf('\n  "icon": ')),
+        lessThan(s.indexOf('\n  "capabilities": ')),
+      ),
+    );
+    expect(Manifest.parse(m.encode()).encode(), m.encode());
+    expect(declaredContract(m), 'clax@1.0');
+  });
+
+  test('a manifest made before root contracts parses with none, and is '
+      'not declared', () {
+    final m = Manifest.parse(_enc(_ok()));
+    expect(m.contract, isNull);
+    expect(utf8.decode(m.encode()), isNot(contains('"contract"')));
+    expect(
+      () => declaredContract(m),
+      throwsA(
+        isA<BundleError>().having((e) => e.code, 'code', 'contract_required'),
+      ),
+    );
+  });
+
+  test('a malformed contract or capability version is bad_manifest', () {
+    for (final c in ['clax@1', 'clax@01.0', '1.0', 'claude@1.0', 3]) {
+      _refused(_ok()..['contract'] = c, 'bad_manifest');
+    }
+    for (final v in ['1', '1.02', 'v1.0', 2]) {
+      _refused(
+        _ok()
+          ..['contract'] = 'clax@1.0'
+          ..['capabilities'] = {
+            'db': {'version': v},
+          },
+        'bad_manifest',
+      );
+    }
+    // A capability version belongs to a root contract.
+    _refused(
+      _ok()
+        ..['capabilities'] = {
+          'db': {'version': '1.0'},
+        },
+      'bad_manifest',
+    );
+  });
+
   test('format over 1 is too_new, before anything else is checked', () {
     _refused({'format': 2, 'whatever': true}, 'too_new');
     _refused(_ok()..['format'] = 0, 'bad_manifest');

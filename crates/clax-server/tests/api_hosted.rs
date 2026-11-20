@@ -2978,7 +2978,7 @@ async fn the_daemon_tokens_own_routes_at_a_page_shared_with_the_owner_hold_to_th
     let draft = async || {
         json_of(
             token(reqwest::Method::POST, "/api/drafts")
-                .json(&json!({"of": mias, "title": "Draft",
+                .json(&json!({"of": mias, "title": "Draft", "contract": "clax@1.0",
                     "files": {"index.html": "<h1>draft</h1>"}}))
                 .send()
                 .await

@@ -741,6 +741,7 @@ class AgentLoop {
           PublishRequest(
             title: r.title!.trim(),
             capabilities: r.capabilities,
+            contract: r.contract ?? appContract,
             note: r.reply,
             files: {
               for (final e in files.entries)
@@ -1152,6 +1153,7 @@ class AgentLoop {
           title: snap.artifact.title,
           icon: snap.artifact.icon,
           capabilities: snap.artifact.capabilities,
+          contract: snap.artifact.contract,
           files: snap.files,
           shownDocs: {
             for (final c in documents)
@@ -1382,6 +1384,7 @@ class AgentLoop {
         title: snap.artifact.title,
         icon: snap.artifact.icon,
         capabilities: snap.artifact.capabilities,
+        contract: snap.artifact.contract,
         files: snap.files,
         items: items,
         threadIds: threadIds,
@@ -1578,6 +1581,7 @@ class AgentLoop {
       title: a.title,
       icon: a.icon,
       capabilities: a.capabilities,
+      contract: a.contract,
       files: mineText,
       sessionId: session,
       cancelled: scope.future,
@@ -1590,6 +1594,7 @@ class AgentLoop {
         files: mineText,
         title: a.title,
         capabilities: a.capabilities,
+        contract: a.contract,
         baseVersion: a.currentVersion,
       ),
       budget: RunBudget(RunCaps.change, model, _clock),
@@ -1790,6 +1795,7 @@ class AgentLoop {
       files: ctx.files,
       title: ctx.title,
       capabilities: ctx.capabilities,
+      contract: ctx.contract,
       baseVersion: ctx.baseVersion,
     );
     for (final e in start.entries) {
@@ -2102,6 +2108,10 @@ class AgentLoop {
                 ifVersion: v,
                 title: r.title,
                 capabilities: r.capabilities,
+                // Always sent: an app whose version declares none takes
+                // the first (every new version declares one).
+                contract:
+                    r.contract ?? snap.artifact.contract ?? appContract,
                 note: r.reply,
                 files: changed,
                 addresses: addresses,

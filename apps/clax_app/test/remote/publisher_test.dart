@@ -49,6 +49,7 @@ void main() {
   Future<String> makeApp() async {
     final made = await me.api.createArtifact(
       PublishRequest(
+        contract: appContract,
         title: 'Plant log',
         icon: 'leaf',
         entries: {'index.html': FileEntry.text('<p>v1</p>')},

@@ -1095,7 +1095,7 @@ async fn a_draft_publish_needs_a_clean_render_of_its_digest() {
         .unwrap()
         .to_string();
     let (s, v) = send(authed(&ts, Method::POST, "/api/drafts").json(&json!({
-        "of": aid, "title": "Budget",
+        "of": aid, "title": "Budget", "contract": "clax@1.0",
         "files": {"index.html": "<p>v2", "app.js": "let n = 1;"},
     })))
     .await;

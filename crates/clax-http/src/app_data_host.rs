@@ -755,6 +755,7 @@ mod tests {
         let req = serde_json::from_value(json!({
             "title": "Draft",
             "capabilities": {"db": {}},
+            "contract": "clax@1.0",
             "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}
         }))
         .unwrap();

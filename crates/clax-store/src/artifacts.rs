@@ -987,21 +987,11 @@ impl Store {
     }
 }
 
-/// The harness the Clax app registers its sessions under
-/// (`apps/clax_app/lib/clax/http_api.dart`, `registerAppSession`).
-pub const APP_HARNESS: &str = "app";
-
-/// The root contract to store for a new artifact: `declared` in its wire
-/// form, else `inherited` (a draft's app's stored root), else
-/// [`LEGACY_CONTRACT`].
-pub(super) fn stored_contract(
-    declared: Option<clax_core::contract::Version>,
-    inherited: Option<String>,
-) -> String {
-    match declared {
-        Some(v) => clax_core::contract::root_wire(v),
-        None => inherited.unwrap_or_else(|| LEGACY_CONTRACT.to_string()),
-    }
+/// The root contract to store for a new artifact's row before its first
+/// version: `declared` in its wire form, else [`LEGACY_CONTRACT`] (the
+/// version then stores its own, or is refused `contract_required`).
+pub(super) fn stored_contract(declared: Option<clax_core::contract::Version>) -> String {
+    declared.map_or_else(|| LEGACY_CONTRACT.to_string(), clax_core::contract::root_wire)
 }
 
 /// Rejects path sets where one path is a `/`-prefix of another (a file and a
@@ -1468,7 +1458,7 @@ impl Store {
             .filter(|t| !t.trim().is_empty())
             .unwrap_or_else(|| "Untitled".to_string());
         let caps = p.capabilities.clone().unwrap_or(serde_json::json!({}));
-        let contract = stored_contract(p.contract, None);
+        let contract = stored_contract(p.contract);
         // Reject before inserting, so a failed publish leaves no zero-version row.
         check_collisions(put_paths(&p))?;
         if let Some(tid) = p.addresses.first() {
@@ -2522,37 +2512,16 @@ impl Store {
         })
     }
 
-    /// The artifact's `current_version`, deleted or not; `None` when there
-    /// is no such row.
-    /// The root contract stored for artifact `id` (`clax@1.0`, or a legacy
-    /// value such as [`LEGACY_CONTRACT`]), or `None` when there is no such
-    /// artifact.
-    pub(super) fn contract_of(&self, id: &ArtifactId) -> Result<Option<String>> {
-        self.with_read(|c| {
-            Ok(c.query_row(
-                "SELECT contract_version FROM artifacts WHERE id = ?1",
-                params![id.as_str()],
-                |r| r.get(0),
-            )
-            .optional()?)
-        })
-    }
-
     /// Whether artifact `id`'s new versions may declare no root contract,
     /// where every other artifact's are refused `contract_required`
-    /// ([`Store::record_version_locked`]): a live page, whose versions are
-    /// snapshots of a page elsewhere, written against no contract; and,
-    /// until the Clax app's bundles and publishes declare one, an app (an
-    /// artifact made by a session of the app's harness, [`APP_HARNESS`]:
-    /// its install, updates, rollbacks and resets) and a draft of one
-    /// (`hidden`, made by `POST /api/drafts`).
+    /// ([`Store::record_version_locked`]): only a live page, whose versions
+    /// are snapshots of a page elsewhere, written against no contract. An
+    /// app, its drafts and every other artifact declare one.
     pub(super) fn contract_exempt(&self, id: &ArtifactId) -> Result<bool> {
         self.with_read(|c| {
             Ok(c.query_row(
-                "SELECT a.kind = ?2 OR a.hidden = 1 OR s.harness = ?3
-                 FROM artifacts a LEFT JOIN sessions s ON s.id = a.owner_session_id
-                 WHERE a.id = ?1",
-                params![id.as_str(), KIND_LIVE, APP_HARNESS],
+                "SELECT kind = ?2 FROM artifacts WHERE id = ?1",
+                params![id.as_str(), KIND_LIVE],
                 |r| r.get::<_, Option<bool>>(0),
             )
             .optional()?
@@ -2561,6 +2530,8 @@ impl Store {
         })
     }
 
+    /// The artifact's `current_version`, deleted or not; `None` when there
+    /// is no such row.
     pub(super) fn current_version_of(&self, id: &ArtifactId) -> Result<Option<u32>> {
         self.with_read(|c| {
             Ok(c.query_row(
@@ -3165,51 +3136,80 @@ mod tests {
     }
 
     #[test]
-    fn an_apps_drafts_and_live_pages_may_still_write_without_a_root() {
+    fn an_app_and_its_drafts_are_held_to_the_root_contract() {
         let (_d, store) = store();
-        // An app: made by a session of the Clax app's harness.
-        let app = crate::test_util::session(&store, super::APP_HARNESS, "install-1");
+        // An app: made by a session of the Clax app's harness, which any
+        // token holder can claim.
+        let app = crate::test_util::session(&store, "app", "install-1");
+        assert_eq!(
+            refusal(store.create_artifact(
+                DAEMON,
+                undeclared(&[("index.html", Some("<p>1"))], None),
+                Some(&app),
+            )),
+            "contract_required"
+        );
         let (a, _) = store
             .create_artifact(
                 DAEMON,
-                undeclared(&[("index.html", Some("<p>1"))], None),
+                publish(&[("index.html", Some("<p>1"))], None),
                 Some(&app),
             )
             .unwrap();
         let id = clax_core::ArtifactId::parse(&a.id).unwrap();
-        assert_eq!(a.contract_version, clax_core::model::LEGACY_CONTRACT);
+        assert_eq!(a.contract_version, "clax@1.0");
+        // A later version carries the root; one that removes it is refused.
         store
             .publish_version(
                 DAEMON,
                 &id,
                 undeclared(&[("index.html", Some("<p>2"))], Some(1)),
-                None,
+                Some(&app),
             )
             .unwrap();
-        store.restore_version(DAEMON, &id, 1, 2, None).unwrap();
-        assert_eq!(root_of(&store, &id, 3), None);
-        // A draft.
-        let d = store
-            .create_draft(
-                DAEMON,
-                None,
-                undeclared(&[("index.html", Some("<p>d"))], None),
-            )
-            .unwrap();
+        assert_eq!(root_of(&store, &id, 2).as_deref(), Some("clax@1.0"));
         assert_eq!(
-            d.artifact.contract_version,
-            clax_core::model::LEGACY_CONTRACT
-        );
-        // Any other session's artifact is held to the rule.
-        let other = crate::test_util::session(&store, "claude", "h-1");
-        assert_eq!(
-            refusal(store.create_artifact(
+            refusal(store.publish_version(
                 DAEMON,
-                undeclared(&[("index.html", Some("<p>1"))], None),
-                Some(&other)
+                &id,
+                undeclared(&[("index.html", Some("<p>3")), ("clax.json", None)], Some(2)),
+                Some(&app),
             )),
             "contract_required"
         );
+        // A legacy version of an app is not restored.
+        store.make_legacy_for_test(&id, 1);
+        assert_eq!(
+            refusal(store.restore_version(DAEMON, &id, 1, 2, None)),
+            "contract_required"
+        );
+        // A draft, of the app or of a new one, declares its own.
+        for of in [Some(&id), None] {
+            assert_eq!(
+                refusal(store.create_draft(
+                    DAEMON,
+                    of,
+                    undeclared(&[("index.html", Some("<p>d"))], None),
+                )),
+                "contract_required"
+            );
+        }
+        let d = store
+            .create_draft(
+                DAEMON,
+                Some(&id),
+                publish(&[("index.html", Some("<p>d"))], None),
+            )
+            .unwrap();
+        assert_eq!(d.artifact.contract_version, "clax@1.0");
+        let rows: i64 = store
+            .with_read(|c| {
+                Ok(c.query_row("SELECT count(*) FROM artifacts WHERE hidden = 1", [], |r| {
+                    r.get(0)
+                })?)
+            })
+            .unwrap();
+        assert_eq!(rows, 1, "a refused draft leaves no artifact");
     }
 
     #[test]

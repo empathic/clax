@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -13,6 +14,7 @@ import 'package:clax_app/platform/bundle_key.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../support/fake_inspector.dart';
+import '../support/paths.dart';
 import '../support/real_core.dart';
 
 /// An app that reads another app (`db.read`) exported, installed into a
@@ -30,6 +32,7 @@ void main() {
 
       final runs = await a.api.createArtifact(
         PublishRequest(
+          contract: appContract,
           title: 'Runs',
           capabilities: {'db': <String, Object?>{}},
           files: {'index.html': '<p>runs</p>'},
@@ -37,6 +40,7 @@ void main() {
       );
       final created = await a.api.createArtifact(
         PublishRequest(
+          contract: appContract,
           title: 'Dashboard',
           capabilities: {
             'db': {
@@ -53,12 +57,14 @@ void main() {
       final v1 = await BundleReader.read(first.bytes);
       expect(v1.files.keys, isNot(contains('clax.json')));
       expect(v1.manifest.capabilities, {'db': <String, Object?>{}});
+      expect(v1.manifest.contract, 'clax@1.0');
 
       final mine = (await b.installer.install(
         await b.installer.open(first.bytes),
       )).aid;
       final installed = await b.api.getArtifact(mine);
       expect(installed.artifact.capabilities, {'db': <String, Object?>{}});
+      expect(installed.artifact.contract, 'clax@1.0');
       expect(installed.current?.files.keys, contains('clax.json'));
       expect(installed.current?.contentSha256, v1.manifest.contentSha256);
 
@@ -75,6 +81,7 @@ void main() {
       final updated = await b.api.getArtifact(mine);
       expect(updated.artifact.currentVersion, 2);
       expect(updated.artifact.capabilities, {'db': <String, Object?>{}});
+      expect(updated.artifact.contract, 'clax@1.0');
       expect(
         await b.api.readFiles(mine, 2),
         containsPair('index.html', '<p>two</p>'),
@@ -83,7 +90,66 @@ void main() {
     skip: RealCore.skip,
     timeout: const Timeout(Duration(minutes: 3)),
   );
+  _appsDeclare();
 }
+
+/// The core holds the app to the root contract as it holds every writer:
+/// a session of the app's harness that names none is refused
+/// `contract_required` on a create and on a publish that leaves a version
+/// with none, a draft declares its own, and the shipped home bundle
+/// installs as a page served under `clax@1.0`, without the claude.ai
+/// polyfill.
+void _appsDeclare() => test(
+  'an app session declares the root contract, and the home app installs '
+  'served under clax@1.0',
+  () async {
+    final a = await _Home.open('C', seed: 3);
+    Matcher required() => throwsA(
+      isA<ClaxApiError>().having((e) => e.code, 'code', 'contract_required'),
+    );
+    await expectLater(
+      a.api.createArtifact(
+        PublishRequest(title: 'Old', files: {'index.html': '<p>1</p>'}),
+      ),
+      required(),
+    );
+    final made = await a.api.createArtifact(
+      PublishRequest(
+        title: 'Runs',
+        contract: appContract,
+        files: {'index.html': '<p>1</p>'},
+      ),
+    );
+    final aid = made.artifact.id;
+    expect(made.artifact.contract, 'clax@1.0');
+    final draft = await a.api.createDraft(
+      of: aid,
+      title: 'Runs',
+      contract: appContract,
+      files: {'index.html': '<p>d</p>'},
+    );
+    expect(draft.version, 1);
+    await expectLater(
+      a.api.publish(
+        aid,
+        PublishRequest(
+          ifVersion: 1,
+          files: {'index.html': '<p>2</p>', 'clax.json': null},
+        ),
+      ),
+      required(),
+    );
+
+    final home = File(appPath('assets/home/home.clax')).readAsBytesSync();
+    final installed = await a.installer.install(await a.installer.open(home));
+    final d = await a.api.getArtifact(installed.aid);
+    expect(d.artifact.contract, 'clax@1.0');
+    final page = await a.api.readFile(installed.aid, 1, 'clax.json');
+    expect(jsonDecode(page!), containsPair('contract', 'clax@1.0'));
+  },
+  skip: RealCore.skip,
+  timeout: const Timeout(Duration(minutes: 3)),
+);
 
 /// One app home over a real core: its API, lineage store, install key and
 /// the bundle services the app runs.

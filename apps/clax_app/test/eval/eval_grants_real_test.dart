@@ -20,6 +20,7 @@ void main() {
         await api.registerAppSession(installId: 'eval', pid: pid);
         final made = await api.createArtifact(
           PublishRequest(
+            contract: appContract,
             title: 'Split',
             capabilities: {
               'net': {

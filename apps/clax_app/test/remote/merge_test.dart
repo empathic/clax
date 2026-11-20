@@ -353,6 +353,7 @@ void main() {
     setUp(() async {
       final made = await me.api.createArtifact(
         PublishRequest(
+          contract: appContract,
           title: 'Plant log',
           icon: 'leaf',
           entries: {'index.html': FileEntry.text('<p>v1</p>')},
@@ -467,6 +468,7 @@ void main() {
       // files make the same hash in any app).
       final twin = await me.api.createArtifact(
         PublishRequest(
+          contract: appContract,
           title: 'Plant log',
           entries: {'index.html': FileEntry.bytes(utf('<p>both</p>'))},
         ),
@@ -539,6 +541,7 @@ void main() {
         'neither base', () async {
       final twin = await me.api.createArtifact(
         PublishRequest(
+          contract: appContract,
           title: 'Plant log',
           entries: {'index.html': FileEntry.bytes(utf('<p>both</p>'))},
         ),

@@ -277,6 +277,10 @@ class Exporter {
         version: release,
         title: state.title,
         iconWord: _word(d.artifact.icon),
+        // The root the app declares now; one published before root
+        // contracts is exported as written against the first, as its next
+        // change here would declare it.
+        contract: d.artifact.contract ?? appContract,
         capabilities: caps,
         files: files,
         seed: seed,

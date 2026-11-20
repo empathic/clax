@@ -1126,6 +1126,7 @@ void main() {
         'not', () async {
       final aid = api.seedArtifact('Runs', {'index.html': page});
       await api.createDraft(
+        contract: appContract,
         of: aid,
         title: 'Runs',
         files: {'index.html': page},
@@ -1135,6 +1136,7 @@ void main() {
       expect(await api.listDrafts(), isEmpty);
 
       final kept = await api.createDraft(
+        contract: appContract,
         of: aid,
         title: 'Runs',
         files: {'index.html': page},
@@ -1151,6 +1153,7 @@ void main() {
     api = FakeClaxApi(clock: () => stamp);
     final aid = api.seedArtifact('Runs', {'index.html': page});
     final old = await api.createDraft(
+      contract: appContract,
       of: aid,
       title: 'Runs',
       files: {'index.html': page},
@@ -1172,6 +1175,7 @@ void main() {
     );
     stamp = '2026-10-12T00:01:00Z';
     final running = await api.createDraft(
+      contract: appContract,
       title: 'A new app',
       files: {'index.html': page},
     );
@@ -1885,6 +1889,7 @@ class LostAnswerApi extends FakeClaxApi {
     String? of,
     required String title,
     Map<String, Object?>? capabilities,
+    required String contract,
     Map<String, String> files = const {},
     Map<String, FileEntry> entries = const {},
     bool inheritNet = true,
@@ -1893,6 +1898,7 @@ class LostAnswerApi extends FakeClaxApi {
       of: of,
       title: title,
       capabilities: capabilities,
+      contract: contract,
       files: files,
       entries: entries,
       inheritNet: inheritNet,

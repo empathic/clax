@@ -20,6 +20,7 @@ const editSchema = <String, Object?>{
     "removed",
     "db",
     "capabilities_json",
+    "contract",
     "resolve",
   ],
   "properties": {
@@ -98,6 +99,15 @@ const editSchema = <String, Object?>{
       "description":
           "The full capability declaration as a JSON object string, e.g. "
           "{\"db\":{}}; null keeps the current one.",
+    },
+    "contract": {
+      "anyOf": [
+        {"type": "string"},
+        {"type": "null"},
+      ],
+      "description":
+          "The root contract the app is written against, e.g. clax@1.0; "
+          "null keeps the app's (a new app declares clax@1.0).",
     },
     "resolve": {
       "type": "boolean",

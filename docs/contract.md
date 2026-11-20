@@ -337,10 +337,11 @@ write makes a new one. Publishing under a new root leaves earlier versions
 served as they were. A restore and a fork are new writes: each takes the
 source version's root, and a legacy source is refused `contract_required`.
 The artifact also records the root of its latest version (`0.3.0` for one
-whose versions all predate root contracts). A draft of an app keeps the
-app's. Until the Clax app's bundles and publishes declare a root, an
-app (an artifact a session of the app's harness made), its drafts and a
-live page's snapshots are exempt from `contract_required`. A commit pushed
+whose versions all predate root contracts). The Clax app is held to the
+same rule: its installs, updates, its agent's publishes and its drafts
+(`POST /api/drafts`, whose version 1 inherits no root from `of`) each
+declare one. Only a live page's snapshots, copies of a page elsewhere, are
+exempt from `contract_required`. A commit pushed
 with a `clax.json` declares its root the same way; one the daemon does not
 serve, and one whose tree has no `clax.json` naming a `contract`, are
 refused as other declarations are (`version.push_refused`, reason
@@ -2697,8 +2698,9 @@ Every HTML page of a version is commentable: `index.html` and every supporting
 file stored as `text/html` are served with the bridge (a fragment inside the
 document skeleton, a full document as written plus the bridge tag; a page that
 already carries a bridge tag keeps exactly one). The bridge tag is placed so
-`window.clax` (and, on a page that declares no root contract, the
-`window.claude` polyfill, "Compatibility with claude.ai") exists before any
+`window.clax` (and, on a version published before root contracts, which
+declares none, the `window.claude` polyfill, "Compatibility with
+claude.ai") exists before any
 page script, `<head>` scripts included:
 first in the skeleton's `<head>` for a fragment, and immediately after the
 doctype (and any ASCII whitespace after it) in a full document, whatever
@@ -3702,7 +3704,7 @@ so `resolve(id, false)` and `delete(id)` follow the level rule above.
 
 Clax's own (not in claude.ai's contract; declared in
 `<daemon_url>/_clax/contract/comments/1.0/comments.d.ts`, and for a page
-that declares no root contract in `clax-extensions.d.ts`,
+published before root contracts in `clax-extensions.d.ts`,
 `ClaxExtensions.Comments`): `working()` and
 `onWorking(fn)` report which agents are working on this artifact:
 `{working: boolean, agents: [{harness, label, message, since, threads,
@@ -4010,12 +4012,15 @@ or `{ok: false, error}`.
 published, rendered and read like any other, but hidden. All of its routes
 need the token:
 
-- `POST /api/drafts` with `{of, title, capabilities, files, inherit_net?}`
-  (`inherit_net` false keeps the draft offline, see "Fetching from the
-  network"; `of` the app's ID, absent or `null` for a new app; each file a string or a
-  publish's `{content, encoding, content_type}`) answers 201 `{draft: {id,
-  of, version, docs_copied, docs_truncated}}`: its version 1 holds
-  `files`, and it starts with a copy of `of`'s documents as the owner reads
+- `POST /api/drafts` with `{of, title, capabilities, contract, files,
+  inherit_net?}` (`inherit_net` false keeps the draft offline, see
+  "Fetching from the network"; `of` the app's ID, absent or `null` for a
+  new app; `contract` the root contract, as a publish's; each file a
+  string or a publish's `{content, encoding, content_type}`) answers 201
+  `{draft: {id, of, version, docs_copied, docs_truncated}}`: its version 1
+  holds `files` and declares `contract` (or the `clax.json` among `files`
+  names one; a draft is a new version like any other, so with neither it
+  is 400 `contract_required`), and it starts with a copy of `of`'s documents as the owner reads
   them, private `data/users/<id>/` subtrees left out, up to 2,000 documents
   or 8 MiB (`docs_truncated` says the copy stopped, or that `of`'s rules
   did not parse and nothing was copied). Writes its page makes land in the
@@ -4248,12 +4253,18 @@ this order:
 | `files/<path>` | Each file of the app's live version, `index.html` included, in byte order of path. |
 | `seed.jsonl` | The sender's documents, only when they chose to include them. |
 
-The manifest's keys, all present, none other: `format` (1); `lineage`
-(`l_` and 16 random bytes in lower-case base32, 26 characters, fixed at
-the app's first export); `version` (an integer from 1); `title` (1 to 200
-characters); `icon` (`{svg, word}`: `svg` is `"icon.svg"` when the bundle
-carries that file, else null; `word` an icon word or null);
-`capabilities` (the version's declaration, as the daemon takes it);
+The manifest's keys, all present but `contract`, none other: `format`
+(1); `lineage` (`l_` and 16 random bytes in lower-case base32, 26
+characters, fixed at the app's first export); `version` (an integer from
+1); `title` (1 to 200 characters); `icon` (`{svg, word}`: `svg` is
+`"icon.svg"` when the bundle carries that file, else null; `word` an icon
+word or null); `contract` (the root contract the app is written against,
+`clax@<major>.<minor>`, as `clax.json`'s, "The page contract"; every
+bundle Clax writes names one, and one written before root contracts
+has none); `capabilities` (the version's declaration, as the daemon
+takes it, each capability's config naming its `version` as in
+`clax.json`; a `version` in a manifest with no `contract` is
+`bad_manifest`);
 `kit` (the content hash of the files under `kit/`, or null; recorded
 only, since the kit travels as the app's own files); `files` (path to
 `{sha256, size, type}`, 1 to 512 files, each at most 16 MiB and 64 MiB in
@@ -4270,10 +4281,11 @@ characters.
 `content_sha256` is the version's content hash as the daemon reports it
 ("Versions, seen marks and attention"): `sha256:` and the hex SHA-256 of
 one line `<path>\0<sha256 hex>\0<size>\n` per file but `clax.json` in byte
-order of path (the declaration travels as the manifest's `capabilities`).
-A bundle holds no `clax.json`: the app leaves it out when it exports, and
-when it installs, updates or takes files it sends none and passes the
-manifest's (or its own) `capabilities`, so the daemon writes the file.
+order of path (the declaration travels as the manifest's `contract` and
+`capabilities`). A bundle holds no `clax.json`: the app leaves it out
+when it exports, and when it installs, updates or takes files it sends
+none and passes the manifest's (or its own) `contract` and
+`capabilities`, so the daemon writes the file.
 The signature is Ed25519 (RFC 8032, pure) by the author key over the 14
 bytes `clax-bundle/1\n` followed by the exact bytes of the `manifest.json`
 entry; the manifest holds every file's hash and the seed's, so it covers
@@ -4299,7 +4311,9 @@ its code:
    (`not_a_bundle`).
 2. `manifest.json` inflates to at most 256 KiB and follows the rules
    above (`bad_manifest`); a `format` above 1 is `too_new`; a `db`
-   declaring `read` or `share` is `not_shareable`.
+   declaring `read` or `share` is `not_shareable`. A Clax from before
+   root contracts takes no `contract` key, so it refuses a bundle a later
+   Clax wrote as `bad_manifest` ("the manifest has an unknown key").
 3. `manifest.sig` is the author key's signature, verified strictly: a key
    of small order, a non-canonical `S` or a non-canonical point encoding
    fails (`bad_signature`).
@@ -4354,13 +4368,17 @@ its record, its kept bundle and any document snapshot (on the
 for this install's own key), each declared capability in words with
 `net`'s hosts by name, and "Comes with <d> documents" when seeded. Install
 creates the app with the app session, so the recipient's agent can
-change it later, with the bundle's title, icon word, capabilities and
-files (each with its manifest type), labelled `v<N> from <who>`. The
+change it later, with the bundle's title, icon word, contract,
+capabilities and files (each with its manifest type), labelled `v<N>
+from <who>`. A bundle that names no `contract` is not installed, nor
+taken as an update (`contract_required`: "Made by an older Clax"),
+since every new version declares a root contract. The
 published version must report the manifest's `content_sha256`, else the
 app is deleted and the install fails. Seed documents are then written in
 `docs:batch` calls of 50. A failure at any step deletes the app. A 400
-`invalid_capabilities` (a capability this Clax does not know) is "This
-app needs a newer Clax". No check runs on a first install. Installing and
+`invalid_capabilities` (a capability this Clax does not know) or
+`contract_unsupported` (a root or capability version it does not serve)
+is "This app needs a newer Clax". No check runs on a first install. Installing and
 using an app needs no API key; changing it, or `sample`, does.
 
 **Updating.** An installed app is **unmodified** when its live version's
@@ -8227,8 +8245,8 @@ plan for:
   asset's `url` is `/_blob/<artifact ID>/<asset ID>`, served only for the
   artifact that owns it; a page loads no other app's assets. A page
   rebuilds a stored asset's URL with `clax.assetUrl(id)` (the root
-  contract's, `clax/1.0/clax.d.ts`; `claude.assetUrl(id)` on a page that
-  declares no root contract), as `assets.d.ts` says; the
+  contract's, `clax/1.0/clax.d.ts`; `claude.assetUrl(id)` on a page
+  published before root contracts), as `assets.d.ts` says; the
   root-relative `"/_blob/" + id` of older pages still resolves to the
   app's own asset on its own origin, but not in a sandboxed frame (the
   main origin), where the content policy refuses it. SVG is

@@ -181,13 +181,9 @@ impl Store {
             .filter(|t| !t.trim().is_empty())
             .unwrap_or_else(|| "Untitled".to_string());
         let caps = p.capabilities.clone().unwrap_or(serde_json::json!({}));
-        // A draft of an app keeps its app's root, as its maker carries the
-        // app's declaration, unless it declares its own.
-        let inherited = match of {
-            Some(of) => self.contract_of(of)?,
-            None => None,
-        };
-        let contract = super::artifacts::stored_contract(p.contract, inherited);
+        // A draft's version 1 declares its own root, as any new version
+        // does (`contract_required`): of an app or not, it inherits none.
+        let contract = super::artifacts::stored_contract(p.contract);
         self.with_tx(|tx| {
             tx.execute(
                 "INSERT INTO artifacts (id, title, description, icon, created_at, updated_at, current_version,
@@ -495,9 +491,12 @@ mod tests {
         via_page: false,
     };
 
+    /// A draft's version 1 titled `title`, declaring `caps` and the root
+    /// contract `clax@1.0`.
     fn publish(title: &str, caps: Option<Value>) -> ValidatedPublish {
         let mut req = json!({
             "title": title,
+            "contract": "clax@1.0",
             "files": {"index.html": {"content": "<main>draft</main>", "encoding": "utf8"}}
         });
         if let Some(c) = caps {
@@ -571,21 +570,23 @@ mod tests {
     }
 
     #[test]
-    fn a_draft_keeps_its_apps_root_contract_unless_it_declares_one() {
+    fn a_draft_declares_its_own_root_contract_and_inherits_none() {
         let (_d, st) = store();
-        let mut p = publish("App", None);
-        p.contract = Some(clax_core::contract::Version::FIRST);
-        let (app, _) = st.create_artifact(DAEMON, p, None).unwrap();
+        let (app, _) = st.create_artifact(DAEMON, publish("App", None), None).unwrap();
         let app = ArtifactId::parse(&app.id).unwrap();
-        let d = st
-            .create_draft(DAEMON, Some(&app), publish("Draft", None))
-            .unwrap();
-        assert_eq!(d.artifact.contract_version, "clax@1.0");
-        let d = st.create_draft(DAEMON, None, publish("New", None)).unwrap();
-        assert_eq!(
-            d.artifact.contract_version, "0.3.0",
-            "a new app's is legacy"
-        );
+        for of in [Some(&app), None] {
+            let mut undeclared = publish("Draft", None);
+            undeclared.contract = None;
+            assert!(matches!(
+                st.create_draft(DAEMON, of, undeclared),
+                Err(CoreError::Invalid {
+                    code: "contract_required",
+                    ..
+                })
+            ));
+            let d = st.create_draft(DAEMON, of, publish("Draft", None)).unwrap();
+            assert_eq!(d.artifact.contract_version, "clax@1.0");
+        }
     }
 
     #[test]

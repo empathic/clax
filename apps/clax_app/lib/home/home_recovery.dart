@@ -4,6 +4,7 @@ library;
 
 import 'package:flutter/foundation.dart';
 
+import '../bundle/bundle_reader.dart' show declaredContract;
 import '../bundle/installer.dart';
 import '../bundle/lineage_store.dart';
 import '../clax/api.dart';
@@ -57,9 +58,9 @@ Future<PublishResult> undoLast(
 
 /// Publishes the shipped home bundle's files ([shipped], the app's assets
 /// by default) as a new version of home app [homeAppId], with the
-/// bundle's title, icon and capabilities. Its documents and threads stay;
-/// files the bundle lacks are removed. The bundle must be the one
-/// `release.json` names, as for [ensureHomeApp].
+/// bundle's title, icon, root contract and capabilities. Its documents
+/// and threads stay; files the bundle lacks are removed. The bundle must
+/// be the one `release.json` names, as for [ensureHomeApp].
 ///
 /// The app's lineage entry then records the shipped release as its latest
 /// ([LineageEntry.withRelease], updates no longer stopped), with the
@@ -104,6 +105,7 @@ Future<PublishResult> reset(
       title: m.title,
       icon: m.icon.word,
       capabilities: m.capabilities,
+      contract: declaredContract(m),
       label: 'Reset to v${m.version}',
       note: 'Reset to Clax’s home screen v${m.version}',
       entries: {

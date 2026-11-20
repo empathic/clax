@@ -523,6 +523,7 @@ final class AgentTurns implements AgentPort {
         clean.files,
         title: clean.title,
         capabilities: clean.capabilities,
+        contract: clean.contract,
         stagedDb: clean.stagedDb,
         pins: clean.pins,
         reply: reply,
@@ -1169,6 +1170,7 @@ final class _Job {
       d.files,
       title: d.title,
       capabilities: d.capabilities,
+      contract: d.contract,
       stagedDb: d.stagedDb,
       pins: d.pins,
       reply: reply,
@@ -1182,11 +1184,14 @@ final class _Job {
   /// a new app's every file, a change's files that differ from its base
   /// (a removed one as null) with `index.html`, its threads as the
   /// version's addresses, and the title and capabilities when they
-  /// changed.
+  /// changed. It always declares [contract], the draft's root contract:
+  /// every new version declares one, and an app whose version declares
+  /// none takes it.
   Map<String, Object?> planOf(
     Map<String, String> files, {
     required String? title,
     required Map<String, Object?>? capabilities,
+    required String contract,
     required List<DbOp> stagedDb,
     required Map<String, int?> pins,
     required String reply,
@@ -1225,6 +1230,7 @@ final class _Job {
         if (capabilities != null &&
             (make || jsonEncode(capabilities) != jsonEncode(ctx.capabilities)))
           'capabilities': capabilities,
+        'contract': contract,
         'note': reply,
         'files': sent,
         if (!make && threads.isNotEmpty) 'addresses': threads,

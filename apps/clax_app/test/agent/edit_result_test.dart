@@ -26,6 +26,7 @@ Map<String, Object?> newAppJson() => {
     },
   ],
   'capabilities_json': '{"db":{}}',
+  'contract': null,
   'resolve': true,
 };
 
@@ -42,6 +43,7 @@ Map<String, Object?> changeJson() => {
     {'op': 'delete', 'collection': 'runs', 'doc_id': 'old', 'data_json': null},
   ],
   'capabilities_json': null,
+  'contract': null,
   'resolve': false,
 };
 
@@ -438,7 +440,7 @@ void main() {
       }
 
       node(editSchema, '#');
-      expect(unions, 3, reason: 'title, data_json, capabilities_json');
+      expect(unions, 4, reason: 'title, data_json, capabilities_json, contract');
       expect(unions, lessThanOrEqualTo(16));
       // The schema is plain JSON.
       expect(jsonDecode(jsonEncode(editSchema)), editSchema);

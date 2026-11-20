@@ -16,6 +16,7 @@ Rules:
 - {core.messages}
 - {core.images}
 - {core.finish}
+- A draft you publish is a new version, which declares the root contract its page is written against in `clax.json` (`"contract": "clax@1.0"`): when the draft's `clax.json` names none, write one that does, keeping its `capabilities`, or the publish is refused `contract_required`.
 {rules}
 
 # The clax API

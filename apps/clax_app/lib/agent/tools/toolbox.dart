@@ -72,6 +72,7 @@ class RunContext {
     this.title,
     this.icon,
     this.capabilities,
+    this.contract,
     required this.files,
     this.items = const [],
     this.threadIds = const [],
@@ -103,6 +104,11 @@ class RunContext {
   /// The base version's icon word.
   final String? icon;
   final Map<String, Object?>? capabilities;
+
+  /// The root contract the app declares ([ArtifactSummary.contract]); null
+  /// for a new app and one whose version declares none, whose draft then
+  /// declares [appContract].
+  final String? contract;
 
   /// The base version's text files by path.
   final Map<String, String> files;

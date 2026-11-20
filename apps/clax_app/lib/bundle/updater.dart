@@ -378,6 +378,18 @@ class Updater {
     final m = bundle.manifest;
     final entry = await store.entry(aid);
     if (_mismatch(entry, m, origin) case final why?) return UpdateRefused(why);
+    // Every new version declares a root contract: a bundle made before
+    // them names none to publish.
+    final String contract;
+    try {
+      contract = declaredContract(m);
+    } on BundleError catch (e) {
+      return UpdateRefused(
+        'v${m.version} was made by an older Clax: ask whoever sent it for '
+        'a new copy.',
+        details: [e.message],
+      );
+    }
     final from = entry!.version;
     final ArtifactDetail live;
     try {
@@ -415,6 +427,7 @@ class Updater {
         of: aid,
         title: title,
         capabilities: capabilities,
+        contract: contract,
         entries: entries,
         // The update's code is not published yet: it fetches nothing.
         inheritNet: false,
@@ -502,6 +515,7 @@ class Updater {
             title: title,
             icon: m.icon.word,
             capabilities: capabilities,
+            contract: contract,
             label: merged == null
                 ? 'Update v${m.version}'
                 : 'Your version with v${m.version}',
@@ -921,7 +935,10 @@ class Updater {
   /// copy of the documents ([checkDraft]: the page and its tests; no
   /// `migrate.js` runs, as no release changes), then, once [confirm] (when
   /// given) agrees, published pinned to the version checked, as [label]
-  /// with [note]. The lineage is left as it is. Never throws.
+  /// with [note]. The version declares the root contract the `clax.json`
+  /// among [entries] names (a public version made on the web), else the
+  /// one the app declares now, else [appContract]. The lineage is left as
+  /// it is. Never throws.
   Future<UpdateOutcome> takeFiles(
     String aid, {
     required Map<String, FileEntry?> entries,
@@ -961,6 +978,19 @@ class Updater {
     }
   }
 
+  /// The root contract the `clax.json` [file] names, or null.
+  static String? _rootIn(FileEntry? file) {
+    if (file == null) return null;
+    try {
+      return switch (jsonDecode(utf8.decode(file.bytes))) {
+        {'contract': final String c} when isRootContract(c) => c,
+        _ => null,
+      };
+    } on FormatException {
+      return null;
+    }
+  }
+
   Future<UpdateOutcome> _takeFiles(
     String aid,
     Map<String, FileEntry?> entries,
@@ -981,6 +1011,8 @@ class Updater {
       return UpdateRefused('The app could not be read.', details: [e.message]);
     }
     final base = live.artifact.currentVersion;
+    final contract =
+        _rootIn(entries[manifestPath]) ?? live.artifact.contract ?? appContract;
     final version = (await store.entry(aid))?.version ?? 0;
     // Never clax.json: `capabilities` declares, and the daemon writes it.
     final sent = withoutManifest(entries);
@@ -995,6 +1027,7 @@ class Updater {
         of: aid,
         title: title,
         capabilities: capabilities,
+        contract: contract,
         entries: kept,
         // Its code is not published yet: it fetches nothing.
         inheritNet: false,
@@ -1043,6 +1076,7 @@ class Updater {
           title: title,
           icon: live.artifact.icon,
           capabilities: capabilities,
+          contract: contract,
           label: label,
           note: note,
           entries: {

@@ -290,7 +290,8 @@ async fn refusals_before_any_request() {
 /// `POST /api/drafts` of `of` declaring `caps`; the draft's ID.
 async fn draft(ts: &TestServer, of: Option<&str>, caps: Value) -> String {
     let (status, body) = send(authed(ts, Method::POST, "/api/drafts").json(
-        &json!({"of": of, "title": "Draft", "capabilities": caps, "files": {"index.html": "<p>d</p>"}}),
+        &json!({"of": of, "title": "Draft", "contract": "clax@1.0", "capabilities": caps,
+            "files": {"index.html": "<p>d</p>"}}),
     ))
     .await;
     assert_eq!(status, 201, "{body}");
@@ -384,7 +385,7 @@ async fn a_draft_fetches_under_its_live_apps_grants() {
         send(authed(&ts, Method::PUT, &grants).json(&json!({"hosts": ["api.example.com"]}))).await;
     assert_eq!(status, 200);
     let (status, body) = send(authed(&ts, Method::POST, "/api/drafts").json(&json!({
-        "of": aid, "title": "Check", "inherit_net": false,
+        "of": aid, "title": "Check", "inherit_net": false, "contract": "clax@1.0",
         "capabilities": {"net": {"hosts": ["api.example.com"]}},
         "files": {"index.html": "<p>d</p>"}
     })))

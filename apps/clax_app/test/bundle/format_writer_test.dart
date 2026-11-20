@@ -38,7 +38,7 @@ void main() {
     );
     expect(
       sha256Hex(w.bytes),
-      '2a06ee04e7b52ecfa69f30fe6b7c5208c986d3d4b93a36ee2980dbccec7debb2',
+      'b3c45f3dfd621b9a46a9ba7dc3d8cc688a7557ebf828cbd2e23436adf29ea132',
     );
     final again = await sampleBundle(
       seed: [
@@ -178,6 +178,7 @@ void main() {
       version: 1,
       title: 'Mine',
       iconWord: null,
+      contract: 'clax@1.0',
       capabilities: {},
       files: {'index.html': BundleFile(b('x'), type: 'text/html')},
       keySeed: keySeed,

@@ -177,15 +177,20 @@ files.
   message shows the files (or, when they are large, some of them and the
   list): `read_file` the others when you need them.
 - The contract below was written for agents with Clax's own tools. Here,
-  `set_meta` sets the title and the capability declaration (always the full
-  declaration), `finish` is your publish, and `db_*` and `db_write` are your
-  document tools. Never fetch `daemon_url` or any URL.
-- In the app, declare each capability without a `version` key, and declare
-  no `contract`: `set_meta` takes none, and an app's pages are served under
-  the legacy root (`window.clax` with every capability at `1.0`, and
-  `window.claude` beside it) until app bundles can declare one. Where the
-  runtime capabilities below say to declare a `contract` or a capability's
-  `version`, leave both out; write pages against `window.clax`.
+  `set_meta` sets the title, the capability declaration (always the full
+  declaration) and the root `contract`, `finish` is your publish, and `db_*`
+  and `db_write` are your document tools. Never fetch `daemon_url` or any
+  URL.
+- Every app declares the root contract `clax@1.0`, in the same format as
+  `clax.json`: the app's draft starts with it (an app's own, or `clax@1.0`
+  for a new app and for one whose current version declares none), every
+  render and `finish` sends it, and `set_meta`'s `contract` changes it. A
+  capability's config names the capability version it is written against
+  as `"version"` (`{"db": {"version": "1.0"}}`; leaving it out means
+  `1.0`). A page under `clax@1.0` has `window.clax` and no `window.claude`:
+  write against `window.clax`, and when you change an app whose code still
+  calls `window.claude.use(...)`, move it to `window.clax` in the same
+  change.
 
 ## The app icon
 

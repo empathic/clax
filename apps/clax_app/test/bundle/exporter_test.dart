@@ -26,6 +26,7 @@ void main() {
   Future<String> makeApp() async {
     final r = await me.api.createArtifact(
       PublishRequest(
+        contract: appContract,
         title: 'Plant Log!',
         icon: 'leaf',
         capabilities: {

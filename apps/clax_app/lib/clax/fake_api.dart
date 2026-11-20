@@ -104,6 +104,12 @@ class FakeClaxApi implements ClaxApi {
   /// stored other bytes would.
   bool reportWrongContentHash = false;
 
+  /// When true, a create, draft, publish or restore that would leave a
+  /// version whose `clax.json` names no root contract is refused 400
+  /// `contract_required`, as the daemon does; false stands for a daemon
+  /// from before root contracts, which took any version.
+  bool requiresContract = false;
+
   /// Whether a publish refuses a bad `icon.svg` (400 `invalid_icon`), as
   /// the daemon does; false stands for a build from before the icon rules,
   /// to make history that holds one.
@@ -724,7 +730,13 @@ class FakeClaxApi implements ClaxApi {
       throw _invalid('missing_index', 'a version must include index.html');
     }
     _checkIcon(files);
-    final declared = _declare(_requestFiles(r), r.capabilities, files);
+    final declared = _declare(
+      _requestFiles(r),
+      r.capabilities,
+      files,
+      contract: r.contract,
+    );
+    _needRoot(files);
     final aid = _newArtifactId();
     final a = _artifacts[aid] = _FakeArtifact(
       id: aid,
@@ -761,7 +773,14 @@ class FakeClaxApi implements ClaxApi {
         files[e.key] = e.value!;
       }
     }
-    final declared = _declare(_requestFiles(r), r.capabilities, files);
+    final declared = _declare(
+      _requestFiles(r),
+      r.capabilities,
+      files,
+      contract: r.contract,
+      current: a.capabilities,
+    );
+    _needRoot(files);
     if (r.title != null) a.title = r.title!;
     if (r.icon != null) a.icon = r.icon;
     if (declared != null) a.capabilities = Map.of(declared);
@@ -847,9 +866,12 @@ class FakeClaxApi implements ClaxApi {
     final a = _artifact(aid);
     if (n < 1 || n > a.versions.length) throw _notFound();
     _checkVersion(a, ifVersion);
+    final files = Map.of(a.versions[n - 1].blobs);
+    // The restored version's root is the new one's: one with none is not
+    // restored.
+    _needRoot(files);
     if (title != null) a.title = title;
     if (icon != null) a.icon = icon;
-    final files = Map.of(a.versions[n - 1].blobs);
     // As the daemon does, a declaration given with the restore is written
     // as its clax.json.
     if (capabilities != null) {
@@ -1310,6 +1332,7 @@ class FakeClaxApi implements ClaxApi {
     String? of,
     required String title,
     Map<String, Object?>? capabilities,
+    required String contract,
     Map<String, String> files = const {},
     Map<String, FileEntry> entries = const {},
     bool inheritNet = true,
@@ -1319,6 +1342,7 @@ class FakeClaxApi implements ClaxApi {
       'of': of,
       'title': title,
       'capabilities': capabilities,
+      'contract': contract,
       'files': Map.of(files),
       'entries': Map.of(entries),
     });
@@ -1334,11 +1358,22 @@ class FakeClaxApi implements ClaxApi {
       throw _invalid('missing_index', 'a version must include index.html');
     }
     _checkIcon(blobs);
+    final caps = <String, Object?>{
+      ...?(capabilities ?? app?.capabilities),
+    };
+    _declare(
+      {for (final e in blobs.entries) e.key: e.value},
+      null,
+      blobs,
+      contract: contract,
+      current: caps,
+    );
+    _needRoot(blobs);
     final id = _newArtifactId();
     final d = _artifacts[id] = _FakeArtifact(
       id: id,
       title: title,
-      capabilities: Map.of(capabilities ?? app?.capabilities ?? const {}),
+      capabilities: caps,
       versions: [_version(id, 1, blobs)],
       draftOf: of,
       hidden: true,
@@ -1398,7 +1433,14 @@ class FakeClaxApi implements ClaxApi {
         files[e.key] = e.value!;
       }
     }
-    final declared = _declare(_requestFiles(r), r.capabilities, files);
+    final declared = _declare(
+      _requestFiles(r),
+      r.capabilities,
+      files,
+      contract: r.contract,
+      current: a.capabilities,
+    );
+    _needRoot(files);
     if (r.title != null) a.title = r.title!;
     if (r.icon != null) a.icon = r.icon;
     if (declared != null) a.capabilities = Map.of(declared);
@@ -2341,23 +2383,31 @@ class FakeClaxApi implements ClaxApi {
   /// A request's files and entries (an entry wins), null for a removal.
   /// The declaration a publish makes, as the daemon decides it
   /// (`clax_core::publish`): a `clax.json` it sends is the declaration (400
-  /// `invalid_manifest` when it is not `{"capabilities": {…}}`, and
-  /// `manifest_mismatch` when [capabilities] differs); [capabilities]
-  /// without one writes it into [files]; a removal of it with none clears
-  /// the declaration; neither keeps it (null).
+  /// `invalid_manifest` when it is not `{"contract"?, "capabilities": {…}}`,
+  /// and `manifest_mismatch` when [capabilities] or [contract] differs);
+  /// [capabilities] or [contract] without one writes it into [files], with
+  /// [contract] or else the root the carried `clax.json` names, and
+  /// [current] as the capabilities when only [contract] is given; a
+  /// removal of it with none clears the declaration; neither keeps it
+  /// (null). The version's root is then [_rootOf] its files.
   static Map<String, Object?>? _declare(
     Map<String, _FakeFile?> sent,
     Map<String, Object?>? capabilities,
-    Map<String, _FakeFile> files,
-  ) {
+    Map<String, _FakeFile> files, {
+    String? contract,
+    Map<String, Object?> current = const {},
+  }) {
     if (sent[manifestPath] case final file?) {
       Map<String, Object?>? declared;
+      Object? root;
       try {
         final j = jsonDecode(utf8.decode(file.bytes));
         if (j is Map<String, Object?> &&
-            j.length == 1 &&
-            j['capabilities'] is Map<String, Object?>) {
+            j.keys.every((k) => k == 'contract' || k == 'capabilities') &&
+            j['capabilities'] is Map<String, Object?> &&
+            (!j.containsKey('contract') || isRootContract(j['contract']))) {
           declared = j['capabilities'] as Map<String, Object?>;
+          root = j['contract'];
         }
       } on FormatException {
         declared = null;
@@ -2365,21 +2415,25 @@ class FakeClaxApi implements ClaxApi {
       if (declared == null) {
         throw _invalid(
           'invalid_manifest',
-          'clax.json must be {"capabilities": {...}}',
+          'clax.json must be {"contract": "clax@<major>.<minor>", '
+              '"capabilities": {...}}',
         );
       }
-      if (capabilities != null &&
-          _canonical(capabilities) != _canonical(declared)) {
+      if ((capabilities != null &&
+              _canonical(capabilities) != _canonical(declared)) ||
+          (contract != null && contract != root)) {
         throw _invalid(
           'manifest_mismatch',
-          "capabilities differs from clax.json's",
+          "capabilities or contract differs from clax.json's",
         );
       }
       return declared;
     }
-    if (capabilities != null) {
+    if (capabilities != null || contract != null) {
+      final root = contract ?? (sent.containsKey(manifestPath) ? null : _rootOf(files));
+      final caps = capabilities ?? _capsOf(files) ?? current;
       final text =
-          '${const JsonEncoder.withIndent('  ').convert({'capabilities': capabilities})}\n';
+          '${const JsonEncoder.withIndent('  ').convert({'contract': ?root, 'capabilities': caps})}\n';
       files[manifestPath] = _FakeFile(
         Uint8List.fromList(utf8.encode(text)),
         'application/json',
@@ -2389,6 +2443,44 @@ class FakeClaxApi implements ClaxApi {
     }
     if (sent.containsKey(manifestPath)) return const {};
     return null;
+  }
+
+  /// The root contract [files]' `clax.json` names, or null (legacy).
+  static String? _rootOf(Map<String, _FakeFile> files) =>
+      switch (_manifestOf(files)?['contract']) {
+        final String c when isRootContract(c) => c,
+        _ => null,
+      };
+
+  static Map<String, Object?>? _capsOf(Map<String, _FakeFile> files) =>
+      switch (_manifestOf(files)?['capabilities']) {
+        final Map<String, Object?> c => c,
+        _ => null,
+      };
+
+  static Map<String, Object?>? _manifestOf(Map<String, _FakeFile> files) {
+    final f = files[manifestPath];
+    if (f == null) return null;
+    try {
+      return switch (jsonDecode(utf8.decode(f.bytes))) {
+        final Map<String, Object?> j => j,
+        _ => null,
+      };
+    } on FormatException {
+      return null;
+    }
+  }
+
+  /// Refuses a version of [files] that names no root contract, as the
+  /// daemon does, when [requiresContract].
+  void _needRoot(Map<String, _FakeFile> files) {
+    if (requiresContract && _rootOf(files) == null) {
+      throw _invalid(
+        'contract_required',
+        'this publish declares no root contract: put "contract": '
+            '"clax@1.0" in clax.json, or pass contract',
+      );
+    }
   }
 
   /// [v] as JSON with every object's keys sorted, for comparing
@@ -2688,6 +2780,7 @@ class _FakeArtifact {
     updatedAt: now,
     createdAt: now,
     capabilities: capabilities,
+    contract: FakeClaxApi._rootOf(versions.last.blobs),
     ownerSessionId: ownerSession,
     ownerHarness: ownerSession == null ? null : 'app',
   );

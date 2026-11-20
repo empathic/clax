@@ -43,6 +43,10 @@ struct CreateBody {
     title: Option<String>,
     #[serde(default)]
     capabilities: Option<Value>,
+    /// The root contract the draft's version 1 declares,
+    /// `clax@<major>.<minor>`, as a publish's `contract`.
+    #[serde(default)]
+    contract: Option<String>,
     #[serde(default)]
     files: BTreeMap<String, DraftFile>,
     /// Whether the draft's fetches use `of`'s network grants (default
@@ -51,9 +55,11 @@ struct CreateBody {
     inherit_net: Option<bool>,
 }
 
-/// `POST /api/drafts` `{of, title, capabilities, files, inherit_net?}`: a
-/// draft of the app `of` (or of a new app) whose version 1 holds `files`
-/// (each a string, or a publish's `{content, encoding, content_type}`),
+/// `POST /api/drafts` `{of, title, capabilities, contract, files,
+/// inherit_net?}`: a draft of the app `of` (or of a new app) whose version
+/// 1 holds `files` (each a string, or a publish's `{content, encoding,
+/// content_type}`) and declares `contract` (or the `clax.json` among
+/// `files` does; else 400 `contract_required`, as any new version),
 /// with a copy of `of`'s documents (on a hosted daemon, at an app another
 /// person made, those the caller's level there reads, and none without
 /// `clax-db` `read` there). Its fetches use `of`'s network grants
@@ -91,6 +97,7 @@ pub async fn create(
         let p = validate(PublishRequest {
             title: b.title,
             capabilities: b.capabilities,
+            contract: b.contract,
             files,
             ..PublishRequest::default()
         })?;
