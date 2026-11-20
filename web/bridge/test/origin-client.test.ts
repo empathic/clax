@@ -190,7 +190,8 @@ describe("the origin client", () => {
     await expect(c.call("user", "whoami", [])).rejects.toMatchObject({ code: "unauthenticated" });
     vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("offline"); }));
     await expect(c.call("db", "get", ["tasks/t1"])).rejects.toMatchObject({ code: "unavailable" });
-    await expect(c.call("user", "whoami", [])).rejects.toMatchObject({ code: "unavailable" });
+    // A failure on the way is user's, whose contract calls no code transient.
+    await expect(c.call("user", "whoami", [])).rejects.toMatchObject({ code: "unavailable", retryable: false });
     await expect(c.call("db", "frobnicate", [])).rejects.toMatchObject({ code: "capability_removed" });
   });
 

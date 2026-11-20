@@ -264,6 +264,8 @@ describe("the bridge's error", () => {
   const PERMANENT: [string, string][] = [
     ["artifact", "unavailable"], ["assets", "upstream_error"], ["comments", "rate_limited"], ["sample", "rate_limited"],
     ["db", "revoked"], ["downloads", "declined"], ["net", "session_expired"],
+    // Room names `upstream_error` transient, never `unavailable`; user names none.
+    ["room", "unavailable"], ["user", "unavailable"],
     // The device capabilities' and shell's `unavailable` is the device's or the view's lack.
     ...["notify", "share", "file", "camera", "location", "shell", "home"].map((n): [string, string] => [n, "unavailable"]),
   ];

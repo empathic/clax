@@ -155,7 +155,7 @@ export function makeDb(rpc: Pick<Rpc, "call" | "on">) {
       if (error) { try { error(e); } catch (x) { reportError(x); } } else reportError(e);
     };
     if (active.size >= MAX_SUBSCRIPTIONS) {
-      queueMicrotask(() => report(new CapabilityError("resource_exhausted", `at most ${MAX_SUBSCRIPTIONS} subscriptions per view`)));
+      queueMicrotask(() => report(new CapabilityError("resource_exhausted", `at most ${MAX_SUBSCRIPTIONS} subscriptions per view`, {}, "db")));
       return () => {};
     }
     const sub = `s${++seq}`;
@@ -167,7 +167,7 @@ export function makeDb(rpc: Pick<Rpc, "call" | "on">) {
     });
     const offErr = rpc.on("db", "snapshot-error", d => {
       const x = d as { sub: string; code: string; message: string };
-      if (x.sub === sub) fail(new CapabilityError(x.code, x.message));
+      if (x.sub === sub) fail(new CapabilityError(x.code, x.message, {}, "db"));
     });
     const stop = () => {
       offSnap();
@@ -179,7 +179,7 @@ export function makeDb(rpc: Pick<Rpc, "call" | "on">) {
       if (dead) return;
       dead = true;
       stop();
-      report(isCapabilityError(e) ? e : new CapabilityError("unavailable", String(e)));
+      report(isCapabilityError(e) ? e : new CapabilityError("unavailable", String(e), {}, "db"));
     }
     try {
       if (spec.kind === "query") checkQuery({ ...spec, orders: spec.orderBy ? 1 : 0 });

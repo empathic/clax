@@ -79,7 +79,9 @@ export function assetsError(status: number, err: ApiError): CapabilityError {
   return new CapabilityError("upstream_error", message, {}, "assets");
 }
 
-const otherError = (status: number, err: ApiError) => new CapabilityError("unavailable", err.message ?? (status ? `HTTP ${status}` : "the site could not be reached"));
+/** Capability `ns`'s failure on the way, for a call no other mapping covers. */
+const otherError = (ns: string) => (status: number, err: ApiError) =>
+  new CapabilityError("unavailable", err.message ?? (status ? `HTTP ${status}` : "the site could not be reached"), {}, ns);
 const invalid = (message: string) => new CapabilityError("invalid_argument", message);
 
 /** `docs/<path>`, each segment encoded; a segment that could leave the
@@ -270,9 +272,9 @@ export function originClient(base: URL, relay?: SiteRelay): OriginClient {
       }
       case "user.whoami":
         // A 401 is the site's `site_session_required`: no session reached it.
-        return send("whoami", {}, (s, e) => (s === 401 ? new CapabilityError("unauthenticated", e.message ?? "no site session") : otherError(s, e)));
+        return send("whoami", {}, (s, e) => (s === 401 ? new CapabilityError("unauthenticated", e.message ?? "no site session", {}, "user") : otherError("user")(s, e)));
       case "artifact.get":
-        return ((await send("artifact", {}, otherError)) as { artifact: unknown }).artifact;
+        return ((await send("artifact", {}, otherError("artifact"))) as { artifact: unknown }).artifact;
       default:
         throw new CapabilityError("capability_removed", `${cap}.${method} is not part of this runtime`);
     }

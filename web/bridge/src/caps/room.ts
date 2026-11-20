@@ -31,7 +31,7 @@ export const FLUSH_FALLBACK_MS = 50;
 export const JOIN_TIMEOUT_MS = 10_000;
 
 const EMPTY: readonly Peer[] = Object.freeze([]);
-const reject = (code: string, message: string) => Promise.reject(new CapabilityError(code, message));
+const reject = (code: string, message: string) => Promise.reject(new CapabilityError(code, message, {}, "room"));
 const safe = (fn: () => void) => { try { fn(); } catch (e) { reportError(e); } };
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -354,7 +354,7 @@ export function makeRoom(rpc: Pick<Rpc, "call" | "on">): Record<string, (...args
     const api = makeNamed(s, name);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, no) => {
-      timer = setTimeout(() => no(new CapabilityError("upstream_error", `joining '${name}' got no answer within 10 s`)), JOIN_TIMEOUT_MS);
+      timer = setTimeout(() => no(new CapabilityError("upstream_error", `joining '${name}' got no answer within 10 s`, {}, "room")), JOIN_TIMEOUT_MS);
     });
     const answered = Promise.race([rpc.call("room", "join", [name]), timeout]).finally(() => clearTimeout(timer));
     const ready = answered.then(() => api, e => {
