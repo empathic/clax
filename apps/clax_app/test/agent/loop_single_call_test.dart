@@ -15,7 +15,9 @@ import 'package:clax_app/clax/fake_api.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../support/fake_inspector.dart';
 import 'loop_support.dart';
+import 'tools/support.dart' show StepClock;
 
 const page = '<!doctype html><title>Runs</title><button>Save</button>';
 
@@ -47,6 +49,93 @@ void main() {
     api = FakeClaxApi();
     timings = RecordingTimings();
     sid = (await api.registerAppSession(installId: 'install', pid: 1)).id;
+  });
+
+  group('a change to an app made before root contracts', () {
+    const oldKit =
+        'export function getDb() {\n'
+        "  return window.claude ? window.claude.use('db') : null;\n"
+        '}\n';
+    late String aid;
+    late FakeInspector inspector;
+
+    setUp(() {
+      aid = api.seedArtifact('Runs', {
+        'index.html': page,
+        'kit/kit.js': oldKit,
+      }, capabilities: const {'db': {}});
+      inspector = FakeInspector();
+    });
+
+    AgentLoop rendering(List<Object> script) {
+      backend = HeldBackend(script);
+      return AgentLoop(
+        api: api,
+        singleCall: () => backend,
+        prompts: PromptBuilder(rootBundle),
+        model: () => 'claude-haiku-5-5',
+        timings: timings,
+        inspector: inspector,
+        baseUrl: () => Uri.parse('http://127.0.0.1:7999'),
+        clock: StepClock(),
+      );
+    }
+
+    test('renders the version with the shipped kit before publishing it', () async {
+      final loop = rendering([
+        change(reply: 'Keep.', edits: [edit('Save', 'Keep')]),
+      ]);
+      final item = api.sendComment(aid, 'Say Keep', queue: false);
+      final outcome = await loop.change(aid, [item], session: sid);
+      expect(outcome, isA<ChangeLanded>().having((o) => o.version, 'v', 2));
+      expect(inspector.calls, hasLength(1));
+      final names = api.callNames.toList();
+      expect(names, contains('createDraft'));
+      expect(
+        names.indexOf('createDraft'),
+        lessThan(names.indexOf('publish')),
+        reason: 'rendered before anything is published',
+      );
+      final shipped = await rootBundle.loadString('assets/kit/kit.js');
+      expect(api.filesOf(aid, 2)['kit/kit.js'], shipped);
+      expect(api.filesOf(aid, 2)['index.html'], contains('Keep'));
+    });
+
+    test('a render with errors is retried with what it found, and nothing '
+        'is published', () async {
+      final loop = rendering([
+        change(reply: 'Keep.', edits: [edit('Save', 'Keep')]),
+        change(reply: 'Keep.', edits: [edit('Save', 'Keep')]),
+      ]);
+      for (var i = 0; i < 2; i++) {
+        inspector.answer(
+          inspector.clean(errors: const [(kind: 'error', text: 'getDb is not a function')]),
+        );
+      }
+      final item = api.sendComment(aid, 'Say Keep', queue: false);
+      final outcome = await loop.change(aid, [item], session: sid);
+      expect(backend.seen, hasLength(2));
+      expect(
+        backend.seen[1].userText,
+        contains('the page did not render clean with it: uncaught error: getDb is not a function'),
+      );
+      expect(outcome, isA<ChangeFailed>());
+      expect(api.callNames, isNot(contains('publish')));
+      expect(api.currentVersion(aid), 1);
+    });
+
+    test('without a renderer the change fails and publishes nothing', () async {
+      final loop = loopWith([
+        change(reply: 'Keep.', edits: [edit('Save', 'Keep')]),
+      ]);
+      final item = api.sendComment(aid, 'Say Keep', queue: false);
+      final outcome = await loop.change(aid, [item], session: sid);
+      expect(
+        outcome,
+        isA<ChangeFailed>().having((o) => o.reason, 'reason', contains('no renderer is set up here')),
+      );
+      expect(api.callNames, isNot(contains('publish')));
+    });
   });
 
   group('newApp', () {

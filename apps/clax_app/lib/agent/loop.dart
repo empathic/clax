@@ -2075,6 +2075,12 @@ class AgentLoop {
               : const <String, String>{};
           changed = {...edited, ...kit};
           _refuseLegacyRuntime({...after, ...kit});
+          // The shipped kit replaces the app's: nothing publishes it before
+          // a render of the page with it came back clean.
+          if (kit.isNotEmpty) {
+            await _renderKitChange(aid, snap, {...after, ...kit}, r, cancelled);
+            if (cancel.isCancelled) return const ChangeCancelled();
+          }
           await _refuseUnshown(aid, r.db, shown);
         } on ResultInvalid catch (e) {
           if (retryReason != null) return await fail(e.reason);
@@ -2217,6 +2223,78 @@ class AgentLoop {
     } on Object catch (e) {
       _log('change on $aid failed: $e');
       return await fail('$e');
+    }
+  }
+
+  /// For a single-call change to app [aid] (as [snap] read it) that takes
+  /// the shipped kit ([refreshedKit]: its version names no root contract):
+  /// renders [files], the version the result [r] would publish, as the tool
+  /// loop's `render` does, before anything is published. Throws
+  /// [ResultInvalid] naming what the render found when the page does not
+  /// render clean (the result is retried, as for any invalid result), and
+  /// [AgentError] when this loop has no renderer, as nothing would check
+  /// the kit it would publish.
+  Future<void> _renderKitChange(
+    String aid,
+    _Snapshot snap,
+    Map<String, String> files,
+    EditResult r,
+    Future<void>? cancelled,
+  ) async {
+    final inspector = _inspector;
+    final base = _baseUrl?.call();
+    if (inspector == null || base == null) {
+      throw const AgentError(
+        'This app was made before root contracts, so its first change takes '
+        'the kit Clax ships, which must be checked in a render, and no '
+        'renderer is set up here.',
+      );
+    }
+    final title = r.title ?? snap.artifact.title;
+    final capabilities = r.capabilities ?? snap.artifact.capabilities;
+    final contract = r.contract ?? appContract;
+    final v = snap.artifact.currentVersion;
+    final draft = Draft(
+      files: files,
+      title: title,
+      capabilities: capabilities,
+      contract: contract,
+      baseVersion: v,
+    );
+    final state = RunState(
+      ctx: RunContext(
+        kind: RequestKind.change,
+        artifactId: aid,
+        baseVersion: v,
+        title: title,
+        capabilities: capabilities,
+        contract: contract,
+        files: files,
+        cancelled: cancelled,
+        clock: _clock,
+      ),
+      draft: draft,
+      budget: RunBudget(RunCaps.change, _model(), _clock),
+    );
+    final render = RenderTool(_api, inspector, baseUrl: base);
+    try {
+      final out = await render.call(const {}, state);
+      if (draft.renderedClean) return;
+      final found = draft.lastRenderProblems.isNotEmpty
+          ? draft.lastRenderProblems.join('; ')
+          : out is ToolRefused
+          ? out.message
+          : 'it did not render';
+      throw ResultInvalid(
+        'This app was made before root contracts, so this change also '
+        'takes the kit Clax ships (kit/), whose db is window.clax\'s; the '
+        'page did not render clean with it: $found. Fix the page so it '
+        'works with window.clax and the shipped kit.',
+      );
+    } on ToolInputError catch (e) {
+      throw ResultInvalid(e.message);
+    } finally {
+      await render.cleanup();
     }
   }
 
