@@ -1458,6 +1458,19 @@ async fn a_runs_clax_json_that_changes_the_declaration_is_its_makers() {
         ),
         "planned"
     );
+    let in_force = r#"{"contract": "clax@1.0", "capabilities": {}}"#;
+    assert_eq!(
+        code(host.plan_publish(&cx, draft(in_force)).await),
+        "planned"
+    );
+    // Under a page that stores the legacy root, the same file moves it to
+    // clax@1.0: a change of the declaration, the owner's.
+    ts.store
+        .make_legacy_for_test(&clax_core::ArtifactId::parse(&aid).unwrap(), 1);
+    assert_eq!(
+        code(host.plan_publish(&cx, draft(in_force)).await),
+        "admin_only"
+    );
 }
 
 /// A run's event stream opened by an owner browser session ends when

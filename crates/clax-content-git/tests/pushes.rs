@@ -1294,3 +1294,64 @@ async fn a_pushed_clax_json_declares_the_version_as_a_publish_would() {
         Some(r#"{"contract": "clax@1.0", "capabilities": {}}"#)
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pushed_change_of_the_root_contract_alone_is_the_makers() {
+    let f = fixture().await;
+    let reconcile = async || {
+        f.st.reconcile_pushes_async(DAEMON, &f.id, &Pusher::default())
+            .await
+            .unwrap()
+            .len()
+    };
+    let manifest = r#"{"contract": "clax@1.0", "capabilities": {}}"#;
+    f.write("clax.json", manifest);
+    f.commit("Declare nothing").await;
+    f.push_as(Pusher::default()).await;
+    assert_eq!(reconcile().await, 1);
+    // Version 2 as one published before root contracts: the artifact
+    // stores the legacy root, and version 2 holds no clax.json.
+    f.st.make_legacy_for_test(&f.id, 2);
+    let stored = || f.st.get_artifact(&f.id).unwrap().unwrap();
+    assert_eq!(stored().contract_version, "0.3.0");
+    assert_eq!(stored().capabilities, serde_json::json!({}));
+    // A person who did not make the page writes a clax.json moving it to
+    // clax@1.0, the capabilities as they are: the maker's change.
+    let rae = person(&f.st, "Rae");
+    may_publish(&f.st, &rae, &f.id);
+    f.write(
+        "clax.json",
+        "{\"contract\":\"clax@1.0\",\"capabilities\":{}}\n",
+    );
+    f.write("index.html", "<p>rae</p>");
+    f.commit("Rae's page under clax@1.0").await;
+    f.push_as(as_person(&rae)).await;
+    let moved = f.git.text(&f.clone, &["rev-parse", "HEAD"]).await;
+    assert_eq!(reconcile().await, 0);
+    assert_eq!(
+        f.refusals().last(),
+        Some(&(moved, "admin_only".to_string()))
+    );
+    assert_eq!(stored().contract_version, "0.3.0");
+    // The owner, on a local Clax, moves it.
+    f.write("clax.json", &format!("{manifest}\n"));
+    f.write("index.html", "<p>owner</p>");
+    f.commit("The owner's page under clax@1.0").await;
+    f.push_as(Pusher::default()).await;
+    assert_eq!(reconcile().await, 1);
+    assert_eq!(stored().contract_version, "clax@1.0");
+    // The root in force is the person's to push, clax.json rewritten or not.
+    f.write(
+        "clax.json",
+        r#"{"capabilities": {}, "contract": "clax@1.0"}"#,
+    );
+    f.write("index.html", "<p>rae again</p>");
+    f.commit("Rae's page, under the root in force").await;
+    f.push_as(as_person(&rae)).await;
+    assert_eq!(reconcile().await, 1);
+    f.write("index.html", "<p>rae once more</p>");
+    f.commit("Rae's page, clax.json as it was").await;
+    f.push_as(as_person(&rae)).await;
+    assert_eq!(reconcile().await, 1);
+    assert_eq!(stored().current_version, 5);
+}

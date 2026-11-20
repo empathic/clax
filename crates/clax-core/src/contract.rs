@@ -87,6 +87,18 @@ pub fn root_wire(v: Version) -> String {
     format!("{ROOT}@{v}")
 }
 
+/// Whether a write declaring root `declared` changes the root an artifact
+/// stores, `stored` (its `contract_version`: `clax@<major>.<minor>`, or a
+/// legacy value such as `0.3.0`). `None` declares no root, so the previous
+/// version's is carried and nothing changes; any other root, a minor
+/// included, is a change. A change of the root is a change of the
+/// declaration, which on a hosted Clax its administrator alone makes
+/// (`admin_only`), as for its capabilities.
+#[must_use]
+pub fn changes_root(declared: Option<Version>, stored: &str) -> bool {
+    declared.is_some_and(|d| parse_root(stored) != Some(d))
+}
+
 /// The bridge tag's `data-contract` for a version whose `clax.json`
 /// declares root `root` ([`crate::manifest::root_of`]): `clax@<root>`, or
 /// [`crate::model::LEGACY_CONTRACT`] for a version that declares none (no
@@ -340,6 +352,16 @@ mod tests {
         }
         assert_eq!(stamp(Some(Version::FIRST)), "clax@1.0");
         assert_eq!(stamp(None), "0.3.0");
+    }
+
+    #[test]
+    fn a_declared_root_other_than_the_stored_one_changes_it() {
+        assert!(!changes_root(None, "clax@1.0"));
+        assert!(!changes_root(None, "0.3.0"));
+        assert!(!changes_root(Some(v("1.0")), "clax@1.0"));
+        assert!(changes_root(Some(v("1.0")), "0.3.0"));
+        assert!(changes_root(Some(v("1.1")), "clax@1.0"));
+        assert!(changes_root(Some(v("2.0")), "clax@1.0"));
     }
 
     #[test]

@@ -1101,19 +1101,21 @@ pub async fn get(
     }
 }
 
-/// 403 `admin_only` when `pinned` or `capabilities` would change artifact
-/// `id`'s and `caller` does not administer it
+/// 403 `admin_only` when `pinned`, `capabilities` or the root contract
+/// (`contract`, [`clax_core::contract::changes_root`]) would change
+/// artifact `id`'s and `caller` does not administer it
 /// ([`clax_http::agent::administers`]): an editor changes contents alone. A
 /// value equal to the stored one is no change, so an editor's publish that
-/// sends the page's capabilities as they are passes.
+/// sends the page's capabilities and root as they are passes.
 pub(crate) async fn admin_change(
     s: &AppState,
     caller: &clax_http::auth::Caller,
     id: &ArtifactId,
     pinned: Option<bool>,
     capabilities: Option<Value>,
+    contract: Option<clax_core::contract::Version>,
 ) -> Result<(), ApiError> {
-    if pinned.is_none() && capabilities.is_none() {
+    if pinned.is_none() && capabilities.is_none() && contract.is_none() {
         return Ok(());
     }
     let (caller, id) = (caller.clone(), id.clone());
@@ -1125,7 +1127,8 @@ pub(crate) async fn admin_change(
                 return Ok(true);
             };
             let same = pinned.is_none_or(|p| p == cur.pinned)
-                && capabilities.as_ref().is_none_or(|c| *c == cur.capabilities);
+                && capabilities.as_ref().is_none_or(|c| *c == cur.capabilities)
+                && !clax_core::contract::changes_root(contract, &cur.contract_version);
             Ok(same || clax_http::agent::administers(st, &caller, id.as_str(), hosted)?)
         })
         .await?;
@@ -1358,7 +1361,7 @@ pub async fn patch(
     if let Some(caps) = b.capabilities.clone() {
         manifest_owned(&s, &id, caps).await?;
     }
-    admin_change(&s, &a.caller, &id, b.pinned, b.capabilities.clone()).await?;
+    admin_change(&s, &a.caller, &id, b.pinned, b.capabilities.clone(), None).await?;
     if let Some(change) = change {
         match super::setting_change::admit(&s, &a.caller, deferred, &id, change, qid).await? {
             // Waiting on the person: nothing of the patch is applied.
@@ -1530,7 +1533,7 @@ pub async fn publish(
     }
     p.by_page = by_page;
     p.person = publisher(&a.caller);
-    admin_change(&s, &a.caller, &id, None, p.capabilities.clone()).await?;
+    admin_change(&s, &a.caller, &id, None, p.capabilities.clone(), p.contract).await?;
     // A person's agent's publish leaves the owner's agents' untargeted
     // feedback where it is: it is not the person's agent's to take.
     let retarget = grant.is_none();
@@ -1634,7 +1637,8 @@ pub struct RestoreBody {
 /// On a hosted daemon the token restores only where the owner's scope
 /// updates the artifact ([`clax_http::hosted::require_right`]: 403
 /// `not_permitted` at one shared with the owner as a viewer or open by its
-/// link), and changes its capabilities only where the owner administers it
+/// link), and changes its capabilities or root contract (version `n`'s)
+/// only where the owner administers it
 /// (403 `admin_only`, [`admin_change`]).
 pub async fn restore(
     State(s): State<AppState>,
@@ -1686,9 +1690,22 @@ pub async fn restore(
             .await?
         }
     };
-    if capabilities.is_some() {
+    // The restored version is served under its own root, which becomes the
+    // stored one: a change of the root when it differs.
+    let root = {
+        let aid = id.clone();
+        s.store_call_async(move |st| async move {
+            match st.version_root(&aid, n).await {
+                Ok(r) => Ok(r),
+                Err(clax_core::CoreError::NotFound) => Ok(None),
+                Err(e) => Err(e),
+            }
+        })
+        .await?
+    };
+    if capabilities.is_some() || root.is_some() {
         let caller = d.caller(&s).await?;
-        admin_change(&s, &caller, &id, None, capabilities).await?;
+        admin_change(&s, &caller, &id, None, capabilities, root).await?;
     }
     let session = session_header(&headers)?;
     let events = s.events.clone();

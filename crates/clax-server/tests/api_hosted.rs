@@ -2772,6 +2772,172 @@ async fn an_editors_clax_json_that_changes_the_declaration_is_admin_only() {
 }
 
 #[tokio::test]
+async fn an_editors_change_of_the_root_contract_alone_is_admin_only() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let owner_pid = site.pid(&owner).await;
+    let mia = site.person(&owner, "Mia").await;
+    let mut agent = site.token_agent(&mia, "laptop").await;
+    assert_eq!(agent.initialize("claude-code").await, 200);
+    let (_, r) = agent
+        .call(
+            "publish",
+            json!({"contract": "clax@1.0", "html": "<h1>1</h1>", "title": "Mia's", "capabilities": {}}),
+        )
+        .await;
+    assert_eq!(tool_code(&r), "", "{r}");
+    let id = site
+        .ts
+        .store
+        .list_artifacts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.title == "Mia's")
+        .unwrap()
+        .id;
+    let aid = clax_core::ArtifactId::parse(&id).unwrap();
+    // Version 1 as one published before root contracts: the artifact
+    // stores the legacy root.
+    site.ts.store.make_legacy_for_test(&aid, 1);
+    let (s, v) = site
+        .put(
+            &mia,
+            &format!("/api/hosted/artifacts/{id}/shares"),
+            json!({"person": owner_pid, "access": "editor"}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let publish = async |if_version: u32, mut body: serde_json::Value| {
+        body["if_version"] = json!(if_version);
+        json_of(
+            site.ts
+                .client
+                .post(site.url(&format!("/api/artifacts/{id}/versions")))
+                .header(HOST, format!("localhost:{}", site.ts.addr.port()))
+                .bearer_auth(&site.ts.token)
+                .json(&body)
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await
+    };
+    let root = |r: &str| json!({"contract": r, "files": {"index.html": {"content": "<h1>2</h1>"}}});
+    let manifest = json!({"files": {
+        "index.html": {"content": "<h1>2</h1>"},
+        "clax.json": {"content": r#"{"contract": "clax@1.0", "capabilities": {}}"#},
+    }});
+    // The capabilities as they are, under another root: the maker's
+    // change, by the contract argument or by clax.json.
+    let (s, v) = publish(1, root("clax@1.0")).await;
+    assert_eq!((s, code(&v)), (403, "admin_only"), "{v}");
+    let (s, v) = publish(1, manifest.clone()).await;
+    assert_eq!((s, code(&v)), (403, "admin_only"), "{v}");
+    assert_eq!(site.ts.store.list_versions(&aid).unwrap().len(), 1);
+    assert_eq!(
+        site.ts
+            .store
+            .get_artifact(&aid)
+            .unwrap()
+            .unwrap()
+            .contract_version,
+        "0.3.0"
+    );
+    // Its maker moves it to clax@1.0.
+    let (_, r) = agent
+        .call(
+            "publish",
+            json!({"id": id, "if_version": 1, "contract": "clax@1.0", "html": "<h1>2</h1>"}),
+        )
+        .await;
+    assert_eq!(tool_code(&r), "", "{r}");
+    // The root in force is the editor's to publish, named or carried.
+    let (s, v) = publish(2, root("clax@1.0")).await;
+    assert_eq!(s, 201, "{v}");
+    let (s, v) = publish(3, manifest).await;
+    assert_eq!(s, 201, "{v}");
+    let (s, v) = publish(
+        4,
+        json!({"files": {"index.html": {"content": "<h1>5</h1>"}}}),
+    )
+    .await;
+    assert_eq!(s, 201, "{v}");
+}
+
+#[tokio::test]
+async fn an_editors_restore_of_a_version_under_another_root_is_admin_only() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let owner_pid = site.pid(&owner).await;
+    let mia = site.person(&owner, "Mia").await;
+    let mut agent = site.token_agent(&mia, "laptop").await;
+    assert_eq!(agent.initialize("claude-code").await, 200);
+    let (_, r) = agent
+        .call(
+            "publish",
+            json!({"contract": "clax@1.0", "html": "<h1>1</h1>", "title": "Mia's", "capabilities": {}}),
+        )
+        .await;
+    assert_eq!(tool_code(&r), "", "{r}");
+    let id = site
+        .ts
+        .store
+        .list_artifacts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.title == "Mia's")
+        .unwrap()
+        .id;
+    let aid = clax_core::ArtifactId::parse(&id).unwrap();
+    let (_, r) = agent
+        .call(
+            "publish",
+            json!({"id": id, "if_version": 1, "html": "<h1>2</h1>"}),
+        )
+        .await;
+    assert_eq!(tool_code(&r), "", "{r}");
+    // Version 2, the current one, as one published before root contracts.
+    site.ts.store.make_legacy_for_test(&aid, 2);
+    let (s, v) = site
+        .put(
+            &mia,
+            &format!("/api/hosted/artifacts/{id}/shares"),
+            json!({"person": owner_pid, "access": "editor"}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let restore = async |version: u32, if_version: u32| {
+        json_of(
+            site.ts
+                .client
+                .post(site.url(&format!("/api/artifacts/{id}/versions:restore")))
+                .header(HOST, format!("localhost:{}", site.ts.addr.port()))
+                .bearer_auth(&site.ts.token)
+                .json(&json!({"version": version, "if_version": if_version}))
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await
+    };
+    // Version 1 is served under clax@1.0, the artifact under 0.3.0: the
+    // maker's to bring back, though its capabilities are those in force.
+    let (s, v) = restore(1, 2).await;
+    assert_eq!((s, code(&v)), (403, "admin_only"), "{v}");
+    assert_eq!(site.ts.store.list_versions(&aid).unwrap().len(), 2);
+    // Once the artifact is under clax@1.0, the same restore is the editor's.
+    let (_, r) = agent
+        .call(
+            "publish",
+            json!({"id": id, "if_version": 2, "contract": "clax@1.0", "html": "<h1>3</h1>"}),
+        )
+        .await;
+    assert_eq!(tool_code(&r), "", "{r}");
+    let (s, v) = restore(1, 3).await;
+    assert_eq!(s, 201, "{v}");
+}
+
+#[tokio::test]
 async fn a_members_page_waits_for_its_maker() {
     let site = Site::new().await;
     let owner = site.owner().await;

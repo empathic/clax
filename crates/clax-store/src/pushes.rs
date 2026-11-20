@@ -54,8 +54,9 @@
 //! does, and one that removes it clears the declaration; a commit leaving
 //! it as it was keeps the declaration. A `clax.json` that is not a manifest
 //! or does not validate refuses the commit (`invalid_manifest`,
-//! `invalid_capabilities`), and so does a change of the declaration by a
-//! pusher who does not administer the artifact (`admin_only`): its maker,
+//! `invalid_capabilities`), and so does a change of the declaration, its
+//! capabilities or its root contract, by a pusher who does not administer
+//! the artifact (`admin_only`): its maker,
 //! and on a local Clax the owner ([`Store::set_hosted`]). So does a commit
 //! whose tree has no `clax.json` naming a root contract
 //! (`contract_required`), as every new version declares one. The note is the commit's message,
@@ -397,8 +398,10 @@ impl Store {
     ///
     /// # Errors
     /// `invalid_manifest` or `invalid_capabilities` for a file that is not
-    /// a valid manifest; `admin_only` for a change of `id`'s declaration by
-    /// a person who does not administer it.
+    /// a valid manifest; `admin_only` for a change of `id`'s declaration
+    /// (its capabilities, or the root contract it stores:
+    /// [`clax_core::contract::changes_root`]) by a person who does not
+    /// administer it.
     fn pushed_declaration(
         &self,
         id: &ArtifactId,
@@ -419,10 +422,12 @@ impl Store {
             }
         };
         let current = self.get_artifact(id)?.ok_or(CoreError::NotFound)?;
-        if caps != current.capabilities && !self.push_administers(id, person)? {
+        let changes_declaration = caps != current.capabilities
+            || clax_core::contract::changes_root(contract, &current.contract_version);
+        if changes_declaration && !self.push_administers(id, person)? {
             return Err(CoreError::invalid(
                 "admin_only",
-                "only the page's maker (on a local Clax, the owner too) changes its capabilities",
+                "only the page's maker (on a local Clax, the owner too) changes its capabilities or root contract",
             ));
         }
         Ok((contract, Some(caps)))

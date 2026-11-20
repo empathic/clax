@@ -941,12 +941,14 @@ async fn step_in_reach(
             };
             let right = (RightType::Artifacts, "update");
             clax_http::hosted::require_right(s, h, right, &aid).await?;
-            // A change of its capabilities is its maker's, as a publish's.
-            if p.request.capabilities.is_some() {
+            // A change of its capabilities or root contract is its maker's,
+            // as a publish's.
+            if p.request.capabilities.is_some() || p.request.contract.is_some() {
                 let caller = d.caller(s).await?;
                 let id = ArtifactId::parse(&aid)?;
                 let caps = p.request.capabilities.clone();
-                super::artifacts::admin_change(s, &caller, &id, None, caps).await?;
+                let root = p.request.contract;
+                super::artifacts::admin_change(s, &caller, &id, None, caps, root).await?;
             }
             let hosted = s.hosted.is_some();
             let owners = s
