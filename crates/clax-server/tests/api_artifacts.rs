@@ -434,9 +434,91 @@ async fn a_new_artifact_that_declares_no_root_contract_is_refused() {
             message.contains("\"contract\": \"clax@1.0\" in clax.json, or pass contract"),
             "{message}"
         );
+        assert!(!message.contains("window.claude"), "{message}");
     }
+    // A new page that calls the legacy runtime is told how to port it.
+    let legacy =
+        json!({"content": "<script>\nconst db = await window.claude.use(\"db\");\n</script>"});
+    let (s, v) = publish_body(&ts, None, 0, json!({"files": {"index.html": legacy}})).await;
+    assert_eq!(
+        (s, v["error"]["code"].as_str()),
+        (400, Some("contract_required")),
+        "{v}"
+    );
+    let message = v["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("clax@1.0 serves no window.claude"),
+        "{message}"
+    );
+    assert!(
+        message.contains("`await window.claude.use(\"x\")` becomes `window.clax.x` once `await clax.x.available` is true"),
+        "{message}"
+    );
     let list: serde_json::Value = ts.get("/api/artifacts").await.json().await.unwrap();
     assert_eq!(list["artifacts"], json!([]), "nothing is published");
+}
+
+#[tokio::test]
+async fn a_publish_warns_of_page_text_that_still_calls_window_claude() {
+    let ts = TestServer::spawn().await;
+    let calls = "<!doctype html><script>\nconst db = await window.claude.use(\"db\");\nimg.src = claude.assetUrl(id);\n</script>";
+    let (s, v) = publish_body(
+        &ts,
+        None,
+        0,
+        json!({"contract": "clax@1.0", "files": {"index.html": {"content": calls},
+            "app.js": {"content": "clax.db.available;\nwindow.claude.use(\"room\");\n"}}}),
+    )
+    .await;
+    assert_eq!(s, 201, "{v}");
+    let warnings = v["warnings"].as_array().expect("warned");
+    assert_eq!(warnings.len(), 1, "{v}");
+    let w = warnings[0].as_str().unwrap();
+    assert!(
+        w.starts_with("these lines call window.claude, which this version is not served: app.js:2, index.html:2, index.html:3; "),
+        "{w}"
+    );
+    assert!(
+        w.contains("`claude.assetUrl(id)` becomes `clax.assetUrl(id)`"),
+        "{w}"
+    );
+    let aid = v["artifact"]["id"].as_str().unwrap().to_string();
+    // A version whose files call it no longer is published without one.
+    let clean =
+        json!({"files": {"index.html": {"content": "<!doctype html><p>clax</p>"}, "app.js": null}});
+    let (s, v) = publish_body(&ts, Some(&aid), 1, clean).await;
+    assert_eq!(s, 201, "{v}");
+    assert!(v.get("warnings").is_none(), "{v}");
+}
+
+#[tokio::test]
+async fn a_legacy_page_moved_to_clax_1_0_is_warned_of_its_carried_window_claude_calls() {
+    let ts = TestServer::spawn().await;
+    let a = ts
+        .publish(
+            "Poll",
+            &[
+                ("index.html", "<!doctype html><body>0</body>"),
+                ("app.js", "const db = await window.claude.use(\"db\");\n"),
+            ],
+        )
+        .await;
+    let aid = a["artifact"]["id"].as_str().unwrap().to_string();
+    ts.store
+        .make_legacy_for_test(&clax_core::ArtifactId::parse(&aid).unwrap(), 1);
+    // The page moves to clax@1.0 sending index.html and clax.json: app.js
+    // is carried, and still calls it.
+    let body = json!({"files": {"index.html": {"content": "<!doctype html><body>1</body>"},
+        "clax.json": {"content": "{\"contract\": \"clax@1.0\", \"capabilities\": {}}"}}});
+    let (s, v) = publish_body(&ts, Some(&aid), 1, body).await;
+    assert_eq!(s, 201, "{v}");
+    let w = v["warnings"][0].as_str().expect("warned");
+    assert!(
+        w.starts_with(
+            "these lines call window.claude, which this version is not served: app.js:1; "
+        ),
+        "{w}"
+    );
 }
 
 #[tokio::test]
@@ -462,6 +544,12 @@ async fn a_legacy_pages_own_publish_is_refused_and_its_version_still_served_lega
     assert_eq!(res.status(), 400);
     let v: serde_json::Value = res.json().await.unwrap();
     assert_eq!(v["error"]["code"], "contract_required", "{v}");
+    // Its previous version was served window.claude, which clax@1.0 is not.
+    let message = v["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("clax@1.0 serves no window.claude"),
+        "{message}"
+    );
     // The version stays as it was published: served legacy.
     let html = ts.site_get(&aid, "/_clax/v/1/").await.text().await.unwrap();
     assert!(html.contains("data-contract=\"0.3.0\""), "{html}");

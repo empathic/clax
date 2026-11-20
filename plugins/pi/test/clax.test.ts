@@ -268,6 +268,16 @@ describe("clax Pi extension", () => {
     expect(plain).not.toHaveProperty("waiting");
   });
 
+  it("passes on the daemon's warnings of page text that still calls window.claude", async () => {
+    const { pi, ctx } = load(daemon.home, "pi-warnings");
+    await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
+    const warned = json(await pi.callTool("clax_publish", { contract: "clax@1.0", html: '<title>Legacy</title><script>\nconst db = await window.claude.use("db");\n</script>' }, ctx));
+    expect(warned.warnings).toHaveLength(1);
+    expect(warned.warnings[0]).toMatch(/^these lines call window\.claude, which this version is not served: index\.html:2; /);
+    const plain = json(await pi.callTool("clax_publish", { contract: "clax@1.0", html: "<title>Plain</title>" }, ctx));
+    expect(plain).not.toHaveProperty("warnings");
+  });
+
   it("forks the version a URL names into a new artifact", async () => {
     const { pi, ctx } = load(daemon.home, "pi-fork");
     await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);

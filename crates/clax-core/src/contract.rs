@@ -222,16 +222,109 @@ fn unsupported(asked: &str, served: &Served, name: &str) -> CoreError {
 /// `contract_required`: a new version must declare its root contract, and
 /// this one would have none (no `clax.json`, or one naming no
 /// `contract`). `what` names the write (`this publish`, `version 3 is
-/// legacy, so its restore`); the message says how to declare.
+/// legacy, so its restore`); the message says how to declare. When
+/// `legacy_page` (the previous version declares no root, or the write's
+/// files call the legacy runtime, [`legacy_calls`]), it also says that
+/// `clax@1.0` serves no `window.claude` and how to port the page's calls
+/// ([`PORT_LEGACY`]).
 #[must_use]
-pub fn required(what: &str) -> CoreError {
+pub fn required(what: &str, legacy_page: bool) -> CoreError {
+    let port = if legacy_page {
+        format!("; {PORT_LEGACY}")
+    } else {
+        String::new()
+    };
     CoreError::invalid(
         "contract_required",
         format!(
-            "{what} would make a version with no root contract; every new version declares one: put \"contract\": \"{}\" in clax.json, or pass contract",
+            "{what} would make a version with no root contract; every new version declares one: put \"contract\": \"{}\" in clax.json, or pass contract{port}",
             root_wire(Version::FIRST)
         ),
     )
+}
+
+/// How a page written for the legacy runtime moves to `clax@1.0`, which
+/// serves no `window.claude`: the words of a `contract_required` refusal
+/// on such a page and of a publish's warning ([`legacy_warning`]).
+pub const PORT_LEGACY: &str = "clax@1.0 serves no window.claude, so port the page's calls to window.clax: `await window.claude.use(\"x\")` becomes `window.clax.x` once `await clax.x.available` is true, and `claude.assetUrl(id)` becomes `clax.assetUrl(id)`";
+
+/// Whether `line` calls the legacy runtime: `window.claude`,
+/// `claude.use(` or `claude.assetUrl`.
+fn calls_legacy(line: &str) -> bool {
+    line.contains("window.claude")
+        || line.contains("claude.use(")
+        || line.contains("claude.assetUrl")
+}
+
+/// Each `path:line` (1-based) of `text`, the file at `path`, that calls
+/// the legacy runtime (`window.claude`, `claude.use(`, `claude.assetUrl`),
+/// which a version under a `clax@` root is not served.
+#[must_use]
+pub fn legacy_calls(path: &str, text: &str) -> Vec<String> {
+    text.lines()
+        .enumerate()
+        .filter(|(_, line)| calls_legacy(line))
+        .map(|(i, _)| format!("{path}:{}", i + 1))
+        .collect()
+}
+
+/// Whether a file of `content_type` is text a page's scripts run from:
+/// HTML, JavaScript or SVG, the files [`legacy_calls`] reads.
+#[must_use]
+pub fn page_text(content_type: &str) -> bool {
+    let ct = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    ct == "text/html" || ct == "image/svg+xml" || ct.ends_with("javascript")
+}
+
+/// [`legacy_calls`] of each page-text file ([`page_text`]) `files` puts,
+/// in path order.
+#[must_use]
+pub fn legacy_calls_in(
+    files: &std::collections::BTreeMap<String, crate::publish::FileChange>,
+) -> Vec<String> {
+    files
+        .iter()
+        .filter_map(|(path, change)| match change {
+            crate::publish::FileChange::Put(f) if page_text(&f.content_type) => {
+                std::str::from_utf8(&f.bytes)
+                    .ok()
+                    .map(|t| legacy_calls(path, t))
+            }
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// At most this many places are named in [`legacy_warning`].
+const SHOWN_CALLS: usize = 12;
+
+/// The warning a publish answers when the version it made, under a `clax@`
+/// root, has files that call the legacy runtime at `calls`
+/// ([`legacy_calls`]); `None` when there are none.
+#[must_use]
+pub fn legacy_warning(calls: &[String]) -> Option<String> {
+    if calls.is_empty() {
+        return None;
+    }
+    let shown = calls
+        .iter()
+        .take(SHOWN_CALLS)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let more = match calls.len().saturating_sub(SHOWN_CALLS) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    Some(format!(
+        "these lines call window.claude, which this version is not served: {shown}{more}; {PORT_LEGACY}"
+    ))
 }
 
 /// Checks a declaration against what `served` serves: the root contract
@@ -440,7 +533,7 @@ mod tests {
     fn the_latest_root_is_the_highest_served_and_a_missing_one_names_how_to_declare() {
         let s = Served::from_json(r#"{"clax": ["2.1", "1.4"]}"#).unwrap();
         assert_eq!(s.latest_root(), v("2.1"));
-        let e = required("this publish");
+        let e = required("this publish", false);
         assert!(
             matches!(
                 e,
@@ -454,6 +547,47 @@ mod tests {
         assert_eq!(
             e.to_string(),
             "this publish would make a version with no root contract; every new version declares one: put \"contract\": \"clax@1.0\" in clax.json, or pass contract"
+        );
+    }
+
+    #[test]
+    fn a_refusal_on_a_legacy_page_says_how_to_port_its_window_claude_calls() {
+        let e = required("this publish", true).to_string();
+        assert!(
+            e.contains("put \"contract\": \"clax@1.0\" in clax.json"),
+            "{e}"
+        );
+        assert!(e.contains("clax@1.0 serves no window.claude"), "{e}");
+        assert!(
+            e.contains("`await window.claude.use(\"x\")` becomes `window.clax.x` once `await clax.x.available` is true"),
+            "{e}"
+        );
+        assert!(
+            e.contains("`claude.assetUrl(id)` becomes `clax.assetUrl(id)`"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn legacy_calls_name_each_line_that_calls_the_legacy_runtime() {
+        let text = "<script>\nconst db = await window.claude.use(\"db\");\nclax.db.available;\nimg.src = claude.assetUrl(id);\nconst x = claude.use(\"room\");\n</script>";
+        assert_eq!(
+            legacy_calls("index.html", text),
+            ["index.html:2", "index.html:4", "index.html:5"]
+        );
+        assert!(legacy_calls("index.html", "window.clax.db; clax.assetUrl(id)").is_empty());
+        assert_eq!(legacy_warning(&[]), None);
+        let many: Vec<String> = (1..=14).map(|n| format!("a.js:{n}")).collect();
+        let w = legacy_warning(&many).unwrap();
+        assert!(
+            w.starts_with(
+                "these lines call window.claude, which this version is not served: a.js:1, a.js:2"
+            ),
+            "{w}"
+        );
+        assert!(
+            w.contains("a.js:12 and 2 more; clax@1.0 serves no window.claude"),
+            "{w}"
         );
     }
 

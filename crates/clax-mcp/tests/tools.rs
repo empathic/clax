@@ -268,6 +268,27 @@ async fn publish_says_what_waits_for_approval() {
 }
 
 #[tokio::test]
+async fn publish_passes_on_the_daemons_warnings_of_window_claude_calls() {
+    let ts = TestServer::spawn().await;
+    let t = tools_for(&ts);
+    let warned = ok(t
+        .publish(Parameters(html(
+            "Legacy",
+            "<script>\nconst db = await window.claude.use(\"db\");\n</script>",
+        )))
+        .await);
+    let w = warned["warnings"][0].as_str().expect("warned");
+    assert!(
+        w.starts_with(
+            "these lines call window.claude, which this version is not served: index.html:2; "
+        ),
+        "{warned}"
+    );
+    let plain = ok(t.publish(Parameters(html("Plain", "<p>1"))).await);
+    assert!(plain.get("warnings").is_none(), "{plain}");
+}
+
+#[tokio::test]
 async fn stale_if_version_is_an_error_result_naming_current() {
     let ts = TestServer::spawn().await;
     let t = tools_for(&ts);

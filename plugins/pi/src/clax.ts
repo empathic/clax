@@ -1538,6 +1538,9 @@ class Tools {
     };
     const waiting = waitingLine(res.pending_capabilities);
     if (waiting !== null) out.waiting = waiting;
+    // What the daemon warns of, which never refused the publish: page text
+    // still calling the legacy runtime its version is not served.
+    if (Array.isArray(res.warnings) && res.warnings.length > 0) out.warnings = res.warnings;
     // The version is published whatever the tags' fate: a refusal is
     // reported beside it, never as the publish's failure.
     if (tags.length > 0) {
@@ -2925,7 +2928,7 @@ export function claxExtension(opts: ClaxOptions = {}): (pi: ExtensionAPI) => voi
     };
 
     define("publish", "Clax publish",
-      "Publish an HTML page as a new artifact, or as a new version of an existing one (pass `id` or `url`, with `if_version`). Give the page as `html` or `file_path`, plus optional supporting `files`. A new page names the root contract it is written against, `clax@1.0`, as `contract` (or in a `clax.json` among `files`); a later version carries its previous version's, and one left with none is refused `contract_required`. Returns the artifact ID, its URL for the person, the new version number, and `waiting` when a declared capability awaits approval in Clax. Add a short `note` (at most 280 characters) saying what changed, and list the comment threads this version addresses in `addresses`; threads you were marked working on, background threads aside, are added for you. The person sees both as the version's changelog; nothing is resolved by it. Pass `tags` to add existing tags (see `tags`).",
+      "Publish an HTML page as a new artifact, or as a new version of an existing one (pass `id` or `url`, with `if_version`). Give the page as `html` or `file_path`, plus optional supporting `files`. A new page names the root contract it is written against, `clax@1.0`, as `contract` (or in a `clax.json` among `files`); a later version carries its previous version's, and one left with none is refused `contract_required`. Returns the artifact ID, its URL for the person, the new version number, `waiting` when a declared capability awaits approval in Clax, and `warnings` naming each line that still calls `window.claude`, which a `clax@1.0` page is not served (port it to `window.clax`). Add a short `note` (at most 280 characters) saying what changed, and list the comment threads this version addresses in `addresses`; threads you were marked working on, background threads aside, are added for you. The person sees both as the version's changelog; nothing is resolved by it. Pass `tags` to add existing tags (see `tags`).",
       "Publish an HTML page (artifact) to the local Clax server, or a new version of one",
       PublishArgs, (ctx, a) => tools.publish(ctx, a));
     define("read", "Clax read",

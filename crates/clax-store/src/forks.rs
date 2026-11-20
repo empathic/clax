@@ -157,9 +157,10 @@ impl Store {
         // artifact, whose version 1 must declare one as every new version
         // does: a legacy version is not forked.
         let Some(root) = self.version_root(from, n).await? else {
-            return Err(clax_core::contract::required(&format!(
-                "version {n} declares no root contract, so forking it"
-            )));
+            return Err(clax_core::contract::required(
+                &format!("version {n} declares no root contract, so forking it"),
+                false,
+            ));
         };
         let contract = clax_core::contract::root_wire(root);
         let note = fork_note(from.as_str(), n);

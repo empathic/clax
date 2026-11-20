@@ -2112,15 +2112,25 @@ impl Store {
             None => None,
         };
         if version_root.is_none() && !self.contract_exempt(id)? {
-            return Err(clax_core::contract::required(&match step {
-                VersionStep::Restore { from, .. } => {
-                    format!("version {from} declares no root contract, so restoring it")
-                }
-                VersionStep::Adopt(commit) => {
-                    format!("pushed commit {}", commit.get(..12).unwrap_or(commit))
-                }
-                VersionStep::Write => "this publish".to_string(),
-            }));
+            // A page written for the legacy runtime (its previous version
+            // declares no root, it is a legacy version restored, or its
+            // files call `window.claude`) is told that clax@1.0 serves no
+            // `window.claude`, and how to port it.
+            let legacy_page = matches!(step, VersionStep::Restore { .. })
+                || (expected > 0 && prev_manifest.as_ref().and_then(|m| m.contract).is_none())
+                || !clax_core::contract::legacy_calls_in(&p.files).is_empty();
+            return Err(clax_core::contract::required(
+                &match step {
+                    VersionStep::Restore { from, .. } => {
+                        format!("version {from} declares no root contract, so restoring it")
+                    }
+                    VersionStep::Adopt(commit) => {
+                        format!("pushed commit {}", commit.get(..12).unwrap_or(commit))
+                    }
+                    VersionStep::Write => "this publish".to_string(),
+                },
+                legacy_page,
+            ));
         }
         // What the artifact stores as its root after the version, a record
         // of the latest: the version's own. A version an exempt artifact

@@ -2195,6 +2195,11 @@ impl ClaxTools {
         if let Some(waiting) = waiting_line(&res["pending_capabilities"]) {
             out["waiting"] = json!(waiting);
         }
+        // What the daemon warns of, which never refused the publish: page
+        // text still calling the legacy runtime its version is not served.
+        if res["warnings"].as_array().is_some_and(|w| !w.is_empty()) {
+            out["warnings"] = res["warnings"].clone();
+        }
         // The version is published whatever the tags' fate: a refusal is
         // reported beside it, never as the publish's failure.
         if !tags.is_empty() {
@@ -4617,7 +4622,7 @@ direct_tools!(
 #[tool_router]
 impl ClaxTools {
     #[tool(
-        description = "Publish an HTML page as a new artifact, or as a new version of an existing one (pass `id` or `url`, with `if_version`). Give the page as `html` or `file_path`, plus optional supporting `files`. A new page names the root contract it is written against, `clax@1.0`, as `contract` (or in a `clax.json` among `files`); a later version carries its previous version's, and one left with none is refused `contract_required`. Returns the artifact ID, its URL for the person, the new version number, and `waiting` when a declared capability awaits approval in Clax. Add a short `note` (at most 280 characters) saying what changed, and list the comment threads this version addresses in `addresses`; threads you were marked working on, background threads aside, are added for you. The person sees both as the version's changelog; nothing is resolved by it. Pass `tags` to add existing tags (see `tags`).",
+        description = "Publish an HTML page as a new artifact, or as a new version of an existing one (pass `id` or `url`, with `if_version`). Give the page as `html` or `file_path`, plus optional supporting `files`. A new page names the root contract it is written against, `clax@1.0`, as `contract` (or in a `clax.json` among `files`); a later version carries its previous version's, and one left with none is refused `contract_required`. Returns the artifact ID, its URL for the person, the new version number, `waiting` when a declared capability awaits approval in Clax, and `warnings` naming each line that still calls `window.claude`, which a `clax@1.0` page is not served (port it to `window.clax`). Add a short `note` (at most 280 characters) saying what changed, and list the comment threads this version addresses in `addresses`; threads you were marked working on, background threads aside, are added for you. The person sees both as the version's changelog; nothing is resolved by it. Pass `tags` to add existing tags (see `tags`).",
         annotations(
             read_only_hint = false,
             destructive_hint = false,

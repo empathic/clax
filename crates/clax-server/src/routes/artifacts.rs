@@ -440,7 +440,10 @@ pub async fn list(
 /// on (`PUT /api/hosted/artifacts/<aid>/comments` is a hosted daemon's). A person's agent creates from a
 /// session, as its person (spec §6.7, §8.2); the answer is filtered for an
 /// agent channel's reader. Its `pending_capabilities` says what the
-/// declaration holds that waits for approval in Clax (`say_pending`).
+/// declaration holds that waits for approval in Clax (`say_pending`), and
+/// its `warnings`, present when there is one, the lines of page text that
+/// call the legacy runtime (`window.claude`) the version is not served
+/// ([`legacy_warnings`]): a warning never refuses the publish.
 pub async fn create(
     State(s): State<AppState>,
     TokenOrAgent(a): TokenOrAgent<clax_http::agent::ArtifactsCreate>,
@@ -486,15 +489,16 @@ pub async fn create(
     let ctx = s.feedback_ctx();
     let vf = VisFor::of(&a.caller, &s);
     let drafts = s.drafts.clone();
-    let (artifact, version) = s
+    let scan = LegacyScan::of(&p);
+    let (artifact, version, warnings) = s
         .store_call_async(move |st| async move {
             let st = &*st;
             let session = publishing_session(st, &session, grant.as_deref())?;
             let _keyed = lock_key(st, &grant, &key).await;
-            if let Some(done) =
+            if let Some((a, v)) =
                 replayed(st, grant.as_deref(), key.as_deref(), None, &vf.build(st)?)?
             {
-                return Ok(done);
+                return Ok((a, v, Vec::new()));
             }
             p.publish_key = publish_key_of(&grant, &key);
             let (artifact, version) = st
@@ -524,11 +528,12 @@ pub async fn create(
                 },
                 None => None,
             };
+            let warnings = legacy_warnings(st, scan, &artifact, &version).await?;
             let (mut a, v) = vis.filter_published(st, &artifact, &version)?;
             if lineage.is_some() {
                 a["forked_from"] = json!(lineage);
             }
-            Ok((a, v))
+            Ok((a, v, warnings))
         })
         .await?;
     let mut artifact = artifact;
@@ -542,6 +547,9 @@ pub async fn create(
     let url = format!("/a/{}", artifact["id"].as_str().unwrap_or_default());
     let mut v =
         json!({"artifact": artifact, "version": version, "url": url, "note_truncated": truncated});
+    if !warnings.is_empty() {
+        v["warnings"] = json!(warnings);
+    }
     say_pending(&s, &mut v).await?;
     if !a.holds_token() {
         strip_sessions(&mut v);
@@ -1488,7 +1496,8 @@ pub async fn list_versions(
 /// filtered for an agent channel's reader, so a file carried forward from
 /// someone it has not approved stays withheld. A body naming `comments` is
 /// 400 `invalid_args`: the switch is set at creation and by its own route.
-/// The answer carries `pending_capabilities`, as a create's does.
+/// The answer carries `pending_capabilities` and `warnings`, as a
+/// create's does.
 pub async fn publish(
     State(s): State<AppState>,
     TokenOrAgent(a): TokenOrAgent<clax_http::agent::Publish>,
@@ -1541,20 +1550,21 @@ pub async fn publish(
     let ctx = s.feedback_ctx();
     let vf = VisFor::of(&a.caller, &s);
     let drafts = s.drafts.clone();
-    let (artifact, version) = s
+    let scan = LegacyScan::of(&p);
+    let (artifact, version, warnings) = s
         .store_call_async(move |st| async move {
             let st = &*st;
             let session = publishing_session(st, &session, grant.as_deref())?;
             let _keyed = lock_key(st, &grant, &key).await;
             // A publish sent again whose first answer was lost: what it made.
-            if let Some(done) = replayed(
+            if let Some((a, v)) = replayed(
                 st,
                 grant.as_deref(),
                 key.as_deref(),
                 Some(&id),
                 &vf.build(st)?,
             )? {
-                return Ok(done);
+                return Ok((a, v, Vec::new()));
             }
             // Read before the clear below: the threads this session was
             // working on are linked to the new version.
@@ -1591,7 +1601,9 @@ pub async fn publish(
                     crate::routes::threads::publish_thread(&ctx, st, &t);
                 }
             }
-            vis.filter_published(st, &artifact, &version)
+            let warnings = legacy_warnings(st, scan, &artifact, &version).await?;
+            let (a, v) = vis.filter_published(st, &artifact, &version)?;
+            Ok((a, v, warnings))
         })
         .await?;
     // A public twin that follows new versions gets this one.
@@ -1601,6 +1613,9 @@ pub async fn publish(
     let url = format!("/a/{}", artifact["id"].as_str().unwrap_or_default());
     let mut v =
         json!({"artifact": artifact, "version": version, "url": url, "note_truncated": truncated});
+    if !warnings.is_empty() {
+        v["warnings"] = json!(warnings);
+    }
     say_pending(&s, &mut v).await?;
     if !a.holds_token() {
         strip_sessions(&mut v);
@@ -1780,6 +1795,77 @@ fn pending_of(
         Some(p) if version["n"].as_u64() == Some(u64::from(p.version)) => json!(p),
         _ => Value::Null,
     }
+}
+
+/// What a publish's files are read for before the store takes them, so
+/// its answer can warn of calls into the legacy runtime
+/// ([`legacy_warnings`]): the lines of the page text it puts that call
+/// `window.claude`, the paths it puts, and whether it puts `clax.json`.
+struct LegacyScan {
+    calls: Vec<String>,
+    put: std::collections::BTreeSet<String>,
+    manifest_put: bool,
+}
+
+impl LegacyScan {
+    fn of(p: &clax_core::publish::ValidatedPublish) -> LegacyScan {
+        use clax_core::publish::FileChange;
+        LegacyScan {
+            calls: clax_core::contract::legacy_calls_in(&p.files),
+            put: p
+                .files
+                .iter()
+                .filter(|(_, c)| matches!(c, FileChange::Put(_)))
+                .map(|(path, _)| path.clone())
+                .collect(),
+            manifest_put: matches!(
+                p.files.get(clax_core::manifest::MANIFEST_PATH),
+                Some(FileChange::Put(_))
+            ),
+        }
+    }
+}
+
+/// The publish answer's `warnings` for `version` of `artifact`, which the
+/// publish `scan` read made: when the version is served under a `clax@`
+/// root, one naming each `path:line` of its page text that calls the
+/// legacy runtime it is not served ([`clax_core::contract::legacy_warning`]).
+/// The files the publish put are read from it; the files carried from the
+/// previous version are read too when the publish put `clax.json` (a page
+/// moving off the legacy runtime sends one), and otherwise were read when
+/// that `clax.json` was. Empty when there is nothing to warn of; a
+/// warning never refuses the publish.
+async fn legacy_warnings(
+    st: &Store,
+    scan: LegacyScan,
+    artifact: &Artifact,
+    version: &clax_core::model::Version,
+) -> clax_core::Result<Vec<String>> {
+    if clax_core::contract::parse_root(&artifact.contract_version).is_none() {
+        return Ok(Vec::new());
+    }
+    let mut calls = scan.calls;
+    if scan.manifest_put {
+        let id = ArtifactId::parse(&artifact.id)?;
+        for (path, meta) in &version.files {
+            if scan.put.contains(path) || !clax_core::contract::page_text(&meta.content_type) {
+                continue;
+            }
+            if let Some(bytes) = st.content().read_file(&id, version.n, path).await?
+                && let Ok(text) = std::str::from_utf8(&bytes)
+            {
+                calls.extend(clax_core::contract::legacy_calls(path, text));
+            }
+        }
+    }
+    // By path, each path's lines in order.
+    calls.sort_by(|a, b| {
+        let path = |s: &str| s.rsplit_once(':').map_or(s, |(p, _)| p).to_string();
+        path(a).cmp(&path(b))
+    });
+    Ok(clax_core::contract::legacy_warning(&calls)
+        .into_iter()
+        .collect())
 }
 
 /// Version `n`, filtered for an agent channel's reader; without the token,
