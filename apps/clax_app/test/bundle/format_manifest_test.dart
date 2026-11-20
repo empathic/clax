@@ -9,7 +9,12 @@ import 'format_fixtures.dart';
 
 Uint8List _enc(Map<String, Object?> m) => b(jsonEncode(m));
 
+/// A format-1 manifest, from before root contracts.
 Map<String, Object?> _ok() => manifestJson({'index.html': b('<p>hi</p>')});
+
+/// A format-2 manifest, naming its root contract.
+Map<String, Object?> _ok2() =>
+    manifestJson({'index.html': b('<p>hi</p>')}, contract: 'clax@1.0');
 
 void _refused(Map<String, Object?> m, String code) => expect(
   () => Manifest.parse(_enc(m)),
@@ -56,14 +61,14 @@ void main() {
       'clax.json has them', () {
     final m = Manifest.parse(
       _enc(
-        _ok()
-          ..['contract'] = 'clax@1.0'
+        _ok2()
           ..['capabilities'] = {
             'db': {'version': '1.2'},
             'room': <String, Object?>{},
           },
       ),
     );
+    expect(m.format, 2);
     expect(m.contract, 'clax@1.0');
     expect(m.capabilities, {
       'db': {'version': '1.2'},
@@ -84,8 +89,10 @@ void main() {
   test('a manifest made before root contracts parses with none, and is '
       'not declared', () {
     final m = Manifest.parse(_enc(_ok()));
+    expect(m.format, 1);
     expect(m.contract, isNull);
     expect(utf8.decode(m.encode()), isNot(contains('"contract"')));
+    expect(utf8.decode(m.encode()), startsWith('{\n  "format": 1,\n'));
     expect(
       () => declaredContract(m),
       throwsA(
@@ -95,13 +102,12 @@ void main() {
   });
 
   test('a malformed contract or capability version is bad_manifest', () {
-    for (final c in ['clax@1', 'clax@01.0', '1.0', 'claude@1.0', 3]) {
-      _refused(_ok()..['contract'] = c, 'bad_manifest');
+    for (final c in ['clax@1', 'clax@01.0', '1.0', 'claude@1.0', 3, null]) {
+      _refused(_ok2()..['contract'] = c, 'bad_manifest');
     }
     for (final v in ['1', '1.02', 'v1.0', 2]) {
       _refused(
-        _ok()
-          ..['contract'] = 'clax@1.0'
+        _ok2()
           ..['capabilities'] = {
             'db': {'version': v},
           },
@@ -118,10 +124,22 @@ void main() {
     );
   });
 
-  test('format over 1 is too_new, before anything else is checked', () {
-    _refused({'format': 2, 'whatever': true}, 'too_new');
+  test('format over 2 is too_new, before anything else is checked', () {
+    _refused({'format': 3, 'whatever': true}, 'too_new');
+    _refused(_ok2()..['format'] = 3, 'too_new');
     _refused(_ok()..['format'] = 0, 'bad_manifest');
     _refused(_ok()..['format'] = 1.0, 'bad_manifest');
+    _refused(_ok2()..['format'] = 2.0, 'bad_manifest');
+  });
+
+  test('format 2 names a contract and format 1 has none', () {
+    // A format-2 manifest with no `contract` is not one.
+    _refused(_ok2()..remove('contract'), 'bad_manifest');
+    // `contract` inside format 1 is an unknown key there, as a Clax from
+    // before root contracts reads it.
+    _refused(_ok()..['contract'] = 'clax@1.0', 'bad_manifest');
+    _refused(_ok2()..['format'] = 1, 'bad_manifest');
+    expect(Manifest.parse(_enc(_ok2())).contract, 'clax@1.0');
   });
 
   test('refuses a manifest that breaks the schema', () {

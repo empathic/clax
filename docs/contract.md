@@ -4307,18 +4307,18 @@ this order:
 | `files/<path>` | Each file of the app's live version, `index.html` included, in byte order of path. |
 | `seed.jsonl` | The sender's documents, only when they chose to include them. |
 
-The manifest's keys, all present but `contract`, none other: `format`
-(1); `lineage` (`l_` and 16 random bytes in lower-case base32, 26
+The manifest's keys, all present, none other: `format` (2; a format-1
+manifest, from before root contracts, has every key but `contract`);
+`lineage` (`l_` and 16 random bytes in lower-case base32, 26
 characters, fixed at the app's first export); `version` (an integer from
 1); `title` (1 to 200 characters); `icon` (`{svg, word}`: `svg` is
 `"icon.svg"` when the bundle carries that file, else null; `word` an icon
 word or null); `contract` (the root contract the app is written against,
 `clax@<major>.<minor>`, as `clax.json`'s, "The page contract"; every
-bundle Clax writes names one, and one written before root contracts
-has none); `capabilities` (the version's declaration, as the daemon
-takes it, each capability's config naming its `version` as in
-`clax.json`; a `version` in a manifest with no `contract` is
-`bad_manifest`);
+bundle Clax writes is format 2 and names one); `capabilities` (the
+version's declaration, as the daemon takes it, each capability's config
+naming its `version` as in `clax.json`; a `version` in a format-1
+manifest is `bad_manifest`);
 `kit` (the content hash of the files under `kit/`, or null; recorded
 only, since the kit travels as the app's own files); `files` (path to
 `{sha256, size, type}`, 1 to 512 files, each at most 16 MiB and 64 MiB in
@@ -4364,10 +4364,14 @@ its code:
    with matching local and central headers and no bytes outside them
    (`not_a_bundle`).
 2. `manifest.json` inflates to at most 256 KiB and follows the rules
-   above (`bad_manifest`); a `format` above 1 is `too_new`; a `db`
-   declaring `read` or `share` is `not_shareable`. A Clax from before
-   root contracts takes no `contract` key, so it refuses a bundle a later
-   Clax wrote as `bad_manifest` ("the manifest has an unknown key").
+   above (`bad_manifest`); a `format` above 2 is `too_new`, checked
+   before any other rule; a `db` declaring `read` or `share` is
+   `not_shareable`. Format 2 needs `contract` and format 1 may not hold
+   one (`bad_manifest`). A format-1 bundle is read (an export kept from
+   before root contracts, a public copy's history) but not installed or
+   taken as an update: that is `contract_required`. A Clax from before
+   root contracts reads only format 1, so it answers a format-2 bundle
+   `too_new` ("update Clax to open it").
 3. `manifest.sig` is the author key's signature, verified strictly: a key
    of small order, a non-canonical `S` or a non-canonical point encoding
    fails (`bad_signature`).

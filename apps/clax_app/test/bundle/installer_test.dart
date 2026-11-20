@@ -41,6 +41,27 @@ void main() {
     );
   });
 
+  test('a bundle in a format above 2 asks for a newer Clax', () async {
+    final files = {'index.html': utf('<p>next</p>')};
+    await expectLater(
+      me.installer.open(
+        await fx.craft(
+          fx.manifestJson(files, contract: 'clax@1.0')..['format'] = 3,
+          files,
+        ),
+      ),
+      throwsA(
+        isA<BundleFailure>()
+            .having((f) => f.code, 'code', 'too_new')
+            .having(
+              (f) => f.message,
+              'message',
+              'Made by a newer Clax: update Clax to open it.',
+            ),
+      ),
+    );
+  });
+
   test('a bundle got from a remote installs linked, and its next version '
       'under another key opens as a linked update', () async {
     const remote = 'https://clax.example';

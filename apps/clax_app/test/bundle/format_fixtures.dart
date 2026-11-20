@@ -59,16 +59,20 @@ Future<WrittenBundle> sampleBundle({
   authorName: 'Alex',
 );
 
-/// A valid manifest's JSON for [files] (path to bytes) and [seed].
+/// A valid manifest's JSON for [files] (path to bytes) and [seed]: format
+/// 2 naming [contract], or with none a format-1 manifest from before root
+/// contracts.
 Map<String, Object?> manifestJson(
   Map<String, Uint8List> files, {
   Map<String, Object?>? seed,
+  String? contract,
 }) => {
-  'format': 1,
+  'format': contract == null ? 1 : 2,
   'lineage': lineage,
   'version': 1,
   'title': 'T',
   'icon': {'svg': null, 'word': null},
+  'contract': ?contract,
   'capabilities': <String, Object?>{},
   'kit': null,
   'files': {

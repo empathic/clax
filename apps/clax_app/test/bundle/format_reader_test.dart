@@ -325,10 +325,36 @@ void main() {
     },
   );
 
-  test('format 2 is too_new', () async {
+  test('format 3 is too_new', () async {
     await expectReadRefused(
-      await craft(manifestJson(_files())..['format'] = 2, _files()),
+      await craft(
+        manifestJson(_files(), contract: 'clax@1.0')..['format'] = 3,
+        _files(),
+      ),
       'too_new',
+    );
+  });
+
+  test('format 2 reads with its contract, format 1 with none', () async {
+    final two = await BundleReader.read(
+      await craft(manifestJson(_files(), contract: 'clax@1.0'), _files()),
+    );
+    expect(two.manifest.format, 2);
+    expect(two.manifest.contract, 'clax@1.0');
+    final one = await BundleReader.read(
+      await craft(manifestJson(_files()), _files()),
+    );
+    expect(one.manifest.format, 1);
+    expect(one.manifest.contract, isNull);
+  });
+
+  test('a contract inside format 1 is bad_manifest', () async {
+    await expectReadRefused(
+      await craft(
+        manifestJson(_files(), contract: 'clax@1.0')..['format'] = 1,
+        _files(),
+      ),
+      'bad_manifest',
     );
   });
 

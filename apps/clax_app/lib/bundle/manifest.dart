@@ -22,8 +22,15 @@ class BundleError implements Exception {
   String toString() => 'BundleError($code): $message';
 }
 
-/// The bundle format this Clax reads and writes.
-const bundleFormat = 1;
+/// The newest bundle format this Clax reads, and the one it writes: 2,
+/// whose manifest names the root contract (`contract`). A format-1
+/// manifest, from before root contracts, names none: it is still read (an
+/// export kept from then, a public copy's history) but never written, and
+/// a Clax that reads only format 1 answers a format-2 bundle `too_new`.
+const bundleFormat = 2;
+
+/// The bundle format from before root contracts, which has no `contract`.
+const legacyBundleFormat = 1;
 
 /// At most this many files in a bundle.
 const maxBundleFiles = 512;
@@ -166,7 +173,9 @@ class Manifest {
 
   /// Parses and checks [bytes] (§4.2 and its further rules). Throws
   /// [BundleError]: `too_new` for a format above [bundleFormat],
-  /// `not_shareable` for `db.read` or `db.share`, else `bad_manifest`.
+  /// `not_shareable` for `db.read` or `db.share`, else `bad_manifest`
+  /// (among them a format-2 manifest without `contract` and a format-1
+  /// manifest with one).
   static Manifest parse(Uint8List bytes) {
     if (bytes.length >= 3 &&
         bytes[0] == 0xef &&
@@ -183,7 +192,9 @@ class Manifest {
     return _checkJson(json);
   }
 
-  final int format = bundleFormat;
+  /// [bundleFormat] for a manifest that names a [contract], else
+  /// [legacyBundleFormat].
+  int get format => contract == null ? legacyBundleFormat : bundleFormat;
   final String lineage;
   final int version;
   final String title;
@@ -191,9 +202,10 @@ class Manifest {
 
   /// The root contract the app is written against (`clax@1.0`), as
   /// `clax.json`'s `contract`: an install or update publishes it with the
-  /// files. Null in a bundle made before root contracts, which is read
-  /// (an export kept from then, a public copy's history) but not installed
-  /// or taken as an update ([declaredContract]).
+  /// files. Present exactly in format 2; null in a format-1 bundle, made
+  /// before root contracts, which is read (an export kept from then, a
+  /// public copy's history) but not installed or taken as an update
+  /// ([declaredContract]).
   final String? contract;
 
   /// The version's full capability declaration, passed to the daemon
@@ -275,8 +287,8 @@ Map<String, Object?> _object(
 }
 
 /// [m]'s root contract, which an install or update publishes. Throws
-/// [BundleError] `contract_required` for a bundle made before root
-/// contracts: every new version declares one, and a bundle that names
+/// [BundleError] `contract_required` for a format-1 bundle, made before
+/// root contracts: every new version declares one, and a bundle that names
 /// none says nothing about which contract its code was written against.
 String declaredContract(Manifest m) =>
     m.contract ??
@@ -322,18 +334,16 @@ Manifest _checkJson(Object? json) {
       'Made by a newer Clax: update Clax to open it',
     );
   }
-  final m = _object(
-    json,
-    'the manifest',
-    const [
-      'format', 'lineage', 'version', 'title', 'icon', 'capabilities', 'kit',
-      'files', 'content_sha256', 'seed', 'author', 'forked_from', //
-    ],
-    optional: const ['contract'],
-  );
-  if (format is! int || format != bundleFormat) {
-    throw _bad('format is not 1');
+  if (format is! int ||
+      (format != bundleFormat && format != legacyBundleFormat)) {
+    throw _bad('format is not $legacyBundleFormat or $bundleFormat');
   }
+  // Format 2 adds `contract`, and only format 2 has it.
+  final m = _object(json, 'the manifest', [
+    'format', 'lineage', 'version', 'title', 'icon', 'capabilities', 'kit',
+    'files', 'content_sha256', 'seed', 'author', 'forked_from', //
+    if (format == bundleFormat) 'contract',
+  ]);
 
   final iconJson = _object(m['icon'], 'icon', const ['svg', 'word']);
   final svg = iconJson['svg'];
@@ -350,7 +360,9 @@ Manifest _checkJson(Object? json) {
   if (!withinJsonDepth(caps)) {
     throw _bad('capabilities nests deeper than $maxJsonDepth levels');
   }
-  final contract = _stringOrNull(m['contract'], 'contract', re: _contractRe);
+  final contract = format == bundleFormat
+      ? _string(m['contract'], 'contract', re: _contractRe)
+      : null;
   for (final MapEntry(:key, :value) in caps.entries) {
     if (value case {'version': final Object? v}) {
       if (contract == null) {
