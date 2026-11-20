@@ -991,7 +991,10 @@ impl Store {
 /// version: `declared` in its wire form, else [`LEGACY_CONTRACT`] (the
 /// version then stores its own, or is refused `contract_required`).
 pub(super) fn stored_contract(declared: Option<clax_core::contract::Version>) -> String {
-    declared.map_or_else(|| LEGACY_CONTRACT.to_string(), clax_core::contract::root_wire)
+    declared.map_or_else(
+        || LEGACY_CONTRACT.to_string(),
+        clax_core::contract::root_wire,
+    )
 }
 
 /// Rejects path sets where one path is a `/`-prefix of another (a file and a
@@ -3172,7 +3175,10 @@ mod tests {
             refusal(store.publish_version(
                 DAEMON,
                 &id,
-                undeclared(&[("index.html", Some("<p>3")), ("clax.json", None)], Some(2)),
+                undeclared(
+                    &[("index.html", Some("<p>3")), ("clax.json", None)],
+                    Some(2)
+                ),
                 Some(&app),
             )),
             "contract_required"
@@ -3204,9 +3210,11 @@ mod tests {
         assert_eq!(d.artifact.contract_version, "clax@1.0");
         let rows: i64 = store
             .with_read(|c| {
-                Ok(c.query_row("SELECT count(*) FROM artifacts WHERE hidden = 1", [], |r| {
-                    r.get(0)
-                })?)
+                Ok(
+                    c.query_row("SELECT count(*) FROM artifacts WHERE hidden = 1", [], |r| {
+                        r.get(0)
+                    })?,
+                )
             })
             .unwrap();
         assert_eq!(rows, 1, "a refused draft leaves no artifact");

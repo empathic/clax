@@ -572,7 +572,9 @@ mod tests {
     #[test]
     fn a_draft_declares_its_own_root_contract_and_inherits_none() {
         let (_d, st) = store();
-        let (app, _) = st.create_artifact(DAEMON, publish("App", None), None).unwrap();
+        let (app, _) = st
+            .create_artifact(DAEMON, publish("App", None), None)
+            .unwrap();
         let app = ArtifactId::parse(&app.id).unwrap();
         for of in [Some(&app), None] {
             let mut undeclared = publish("Draft", None);
