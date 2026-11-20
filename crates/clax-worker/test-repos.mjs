@@ -263,6 +263,7 @@ async function api(base, method, path, body) {
  */
 async function checkPushes(base, home, work, jj) {
   const created = await api(base, "POST", "/api/artifacts", {
+    contract: "clax@1.0",
     title: "Pushed",
     files: { "index.html": { content: "<h1>one</h1>\n" } },
   });
@@ -352,6 +353,7 @@ async function checkPushes(base, home, work, jj) {
 async function checkGitTokenRoutes(base, home, work, jj) {
   const sh = (cwd, cmd) => ok(home, "sh", cwd, ["-c", cmd.replace(" jj git ", ` ${jj} git `)]);
   const created = await api(base, "POST", "/api/artifacts", {
+    contract: "clax@1.0",
     title: "Routed",
     files: { "index.html": { content: "<h1>routed</h1>\n" } },
   });

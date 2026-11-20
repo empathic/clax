@@ -1871,7 +1871,7 @@ async fn a_persons_hook_question_waits_only_while_its_person_has_clax_open() {
             "POST",
             "/api/artifacts",
             Some(&sid),
-            Some(json!({"title": "Sam's", "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}})),
+            Some(json!({"contract": "clax@1.0", "title": "Sam's", "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}})),
         )
         .await;
     assert_eq!(r.status(), 201, "{}", r.text().await.unwrap());

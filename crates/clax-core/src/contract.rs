@@ -166,6 +166,21 @@ impl Served {
             .copied()
     }
 
+    /// The latest root contract served: the one the daemon declares for
+    /// the versions it writes of its own (a ClaxBot brief's placeholder, an
+    /// external artifact's link page).
+    ///
+    /// # Panics
+    /// When the listing serves no root (a unit test pins this build's).
+    #[must_use]
+    pub fn latest_root(&self) -> Version {
+        *self
+            .versions
+            .get(ROOT)
+            .and_then(|vs| vs.last())
+            .expect("a daemon serves a root contract")
+    }
+
     /// The versions `name` is served at, for a refusal's message: `1.0,
     /// 2.3`, or `none`.
     fn listed(&self, name: &str) -> String {
@@ -192,8 +207,23 @@ fn unsupported(asked: &str, served: &Served, name: &str) -> CoreError {
     )
 }
 
+/// `contract_required`: a new version must declare its root contract, and
+/// this one would have none (no `clax.json`, or one naming no
+/// `contract`). `what` names the write (`this publish`, `version 3 is
+/// legacy, so its restore`); the message says how to declare.
+#[must_use]
+pub fn required(what: &str) -> CoreError {
+    CoreError::invalid(
+        "contract_required",
+        format!(
+            "{what} would make a version with no root contract; every new version declares one: put \"contract\": \"{}\" in clax.json, or pass contract",
+            root_wire(Version::FIRST)
+        ),
+    )
+}
+
 /// Checks a declaration against what `served` serves: the root contract
-/// `root` (the one in force: declared, else the artifact's stored one),
+/// `root` (the one in force: declared, else the previous version's),
 /// and each capability of `caps` that declares a `version` (already
 /// validated, [`crate::capabilities::validate`]). A capability without a
 /// `version` is at `1.0` and is not checked here.
@@ -315,6 +345,7 @@ mod tests {
     #[test]
     fn this_build_serves_every_contract_at_1_0() {
         let s = Served::get();
+        assert_eq!(s.latest_root(), Version::FIRST);
         for name in ["clax", "db", "room", "net", "artifact", "self"] {
             assert_eq!(
                 s.satisfies(name, Version::FIRST),
@@ -380,6 +411,27 @@ mod tests {
         assert_eq!(
             code(check(None, &json!({"db": {"version": "1.0"}}), &s)),
             Some("invalid_manifest")
+        );
+    }
+
+    #[test]
+    fn the_latest_root_is_the_highest_served_and_a_missing_one_names_how_to_declare() {
+        let s = Served::from_json(r#"{"clax": ["2.1", "1.4"]}"#).unwrap();
+        assert_eq!(s.latest_root(), v("2.1"));
+        let e = required("this publish");
+        assert!(
+            matches!(
+                e,
+                CoreError::Invalid {
+                    code: "contract_required",
+                    ..
+                }
+            ),
+            "{e:?}"
+        );
+        assert_eq!(
+            e.to_string(),
+            "this publish would make a version with no root contract; every new version declares one: put \"contract\": \"clax@1.0\" in clax.json, or pass contract"
         );
     }
 

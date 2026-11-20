@@ -154,6 +154,9 @@ export const artifactHandler: HandlerFactory = env => {
         }
         if (res.status === 413 || err.code === "file_too_large" || err.code === "body_too_large") throw new CapError("too_large", err.message ?? "too large");
         if (res.status === 401) throw new CapError("not_writer", "this view can see the page but cannot publish it");
+        // A page whose version declares no root contract (legacy) cannot make
+        // a new version of itself: every new version declares one.
+        if (err.code === "contract_required") throw new CapError("contract_required", err.message ?? "the new version would declare no root contract");
         if (res.status === 400) throw new CapError("invalid_content", err.message ?? "the daemon refused the page");
         throw new CapError("upstream_error", err.message ?? `HTTP ${res.status}`);
       } finally {

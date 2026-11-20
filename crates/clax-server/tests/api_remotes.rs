@@ -65,7 +65,7 @@ async fn three_versions(local: &TestServer) -> String {
         local,
         &aid,
         1,
-        json!({"files": files(&[("index.html", "<h1>v2</h1>")]), "label": "Second", "note": "Tightened"}),
+        json!({"contract": "clax@1.0", "files": files(&[("index.html", "<h1>v2</h1>")]), "label": "Second", "note": "Tightened"}),
         Some(&sid),
     )
     .await;
@@ -73,7 +73,7 @@ async fn three_versions(local: &TestServer) -> String {
         local,
         &aid,
         2,
-        json!({"files": {"index.html": {"content": "<h1>v3</h1>", "encoding": "utf8"}, "notes.txt": null}, "label": "Third"}),
+        json!({"contract": "clax@1.0", "files": {"index.html": {"content": "<h1>v3</h1>", "encoding": "utf8"}, "notes.txt": null}, "label": "Third"}),
         Some(&sid),
     )
     .await;
@@ -177,7 +177,7 @@ async fn a_push_publishes_every_version_with_its_authorship_and_later_ones_follo
         &local,
         &aid,
         3,
-        json!({"files": files(&[("index.html", "<h1>v4</h1>")]), "label": "Fourth"}),
+        json!({"contract": "clax@1.0", "files": files(&[("index.html", "<h1>v4</h1>")]), "label": "Fourth"}),
         None,
     )
     .await;
@@ -228,7 +228,7 @@ async fn a_push_is_refused_when_the_public_copy_moved_and_goes_new_or_onto_a_for
         &local,
         &aid,
         3,
-        json!({"files": files(&[("index.html", "<h1>mine</h1>")])}),
+        json!({"contract": "clax@1.0", "files": files(&[("index.html", "<h1>mine</h1>")])}),
         None,
     )
     .await;
@@ -362,7 +362,7 @@ async fn an_agents_push_waits_for_the_owners_approval_in_the_browser() {
         &local,
         &aid,
         3,
-        json!({"files": files(&[("index.html", "<h1>v4</h1>")])}),
+        json!({"contract": "clax@1.0", "files": files(&[("index.html", "<h1>v4</h1>")])}),
         Some(&sid),
     )
     .await;
@@ -557,7 +557,7 @@ async fn a_push_whose_answer_was_lost_is_answered_the_version_it_made() {
         .to_string();
     // The public Clax took the first push, but its answer never came back.
     let key = clax_server::public::version_key(&aid, 1, "new:-");
-    let body = json!({"title": "Plan", "files": files(&[("index.html", "<h1>v1</h1>")])});
+    let body = json!({"contract": "clax@1.0", "title": "Plan", "files": files(&[("index.html", "<h1>v1</h1>")])});
     let (s, first) = as_token(&public, &token, "/api/artifacts", body.clone(), Some(&key)).await;
     assert_eq!(s, 201, "{first}");
     let rid = first["artifact"]["id"].as_str().unwrap().to_string();
@@ -577,7 +577,7 @@ async fn a_push_whose_answer_was_lost_is_answered_the_version_it_made() {
         &local,
         &aid,
         1,
-        json!({"files": files(&[("index.html", "<h1>v2</h1>")])}),
+        json!({"contract": "clax@1.0", "files": files(&[("index.html", "<h1>v2</h1>")])}),
         None,
     )
     .await;
@@ -603,7 +603,7 @@ async fn a_push_whose_answer_was_lost_is_answered_the_version_it_made() {
         &public,
         &token,
         "/api/artifacts",
-        json!({"title": "X", "files": files(&[("index.html", "x")])}),
+        json!({"contract": "clax@1.0", "title": "X", "files": files(&[("index.html", "x")])}),
         Some(&key),
     )
     .await;
@@ -788,7 +788,7 @@ async fn a_pages_assets_are_uploaded_and_its_references_rewritten() {
         &local,
         &aid,
         1,
-        json!({"files": files(&[("index.html", &page)])}),
+        json!({"contract": "clax@1.0", "files": files(&[("index.html", &page)])}),
         None,
     )
     .await;
@@ -826,7 +826,7 @@ async fn a_pages_assets_are_uploaded_and_its_references_rewritten() {
         &local,
         &aid,
         2,
-        json!({"files": files(&[("index.html", &format!("{page}<p>2</p>"))])}),
+        json!({"contract": "clax@1.0", "files": files(&[("index.html", &format!("{page}<p>2</p>"))])}),
         None,
     )
     .await;
@@ -896,7 +896,7 @@ async fn a_refused_automatic_push_reaches_the_owners_inbox() {
         &local,
         &aid,
         3,
-        json!({"files": files(&[("index.html", "<h1>mine</h1>")])}),
+        json!({"contract": "clax@1.0", "files": files(&[("index.html", "<h1>mine</h1>")])}),
         None,
     )
     .await;
@@ -941,7 +941,7 @@ async fn an_approval_pushes_the_versions_the_owner_was_asked_about() {
         &local,
         &aid,
         3,
-        json!({"files": files(&[("index.html", "<h1>v4</h1>")])}),
+        json!({"contract": "clax@1.0", "files": files(&[("index.html", "<h1>v4</h1>")])}),
         Some(&sid),
     )
     .await;

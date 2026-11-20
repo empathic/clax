@@ -173,7 +173,7 @@ test(`the_ring_follows_a_scrolling_container_and_goes_when_its_control_leaves_it
   const res = await fetch(`${freshDaemon.base}/api/artifacts`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${freshDaemon.token}`, "x-clax-session": sid },
-    body: JSON.stringify({ title: "Tour", capabilities: { shell: {} }, files: { "index.html": { content: TOUR.replace("<h2>Tour</h2>", "<h2>Quarterly goals</h2>"), encoding: "utf8" } } }),
+    body: JSON.stringify({ title: "Tour", contract: CONTRACT, capabilities: { shell: {} }, files: { "index.html": { content: TOUR.replace("<h2>Tour</h2>", "<h2>Quarterly goals</h2>"), encoding: "utf8" } } }),
   });
   const { artifact } = (await res.json()) as { artifact: { id: string } };
   await approve(freshDaemon.base, freshDaemon.token, artifact.id);

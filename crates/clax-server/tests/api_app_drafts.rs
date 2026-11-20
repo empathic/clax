@@ -26,11 +26,13 @@ fn authed(ts: &TestServer, m: Method, path: &str) -> reqwest::RequestBuilder {
 
 /// Publishes an app declaring `caps`; its ID.
 async fn app(ts: &TestServer, title: &str, caps: Value) -> String {
-    let (s, v) = send(authed(ts, Method::POST, "/api/artifacts").json(&json!({
-        "title": title,
-        "capabilities": caps,
-        "files": {"index.html": {"content": "<p>app</p>"}}
-    })))
+    let (s, v) = send(authed(ts, Method::POST, "/api/artifacts").json(
+        &json!({"contract": "clax@1.0",
+            "title": title,
+            "capabilities": caps,
+            "files": {"index.html": {"content": "<p>app</p>"}}
+        }),
+    ))
     .await;
     assert_eq!(s, 201, "{v}");
     v["artifact"]["id"].as_str().unwrap().to_string()

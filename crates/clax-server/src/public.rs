@@ -2074,7 +2074,7 @@ mod tests {
         assert_eq!(m["icon"], Value::Null);
         clax_core::publish::check_meta_text(Some(title), Some(description), None).unwrap();
         clax_core::publish::validate(
-            serde_json::from_value(json!({
+            serde_json::from_value(json!({"contract": "clax@1.0",
                 "title": m["title"], "description": m["description"], "icon": m["icon"],
                 "files": {"index.html": {"content": "<p>"}},
             }))

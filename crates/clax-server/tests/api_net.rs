@@ -72,7 +72,7 @@ fn authed(ts: &TestServer, m: Method, path: &str) -> reqwest::RequestBuilder {
 /// first answer to its ask.
 async fn app(ts: &TestServer, caps: Value) -> String {
     let (status, body) = send(authed(ts, Method::POST, "/api/artifacts").json(
-        &json!({"title": "Weather", "capabilities": caps, "files": {"index.html": {"content": "<p>x</p>"}}}),
+        &json!({"contract": "clax@1.0", "title": "Weather", "capabilities": caps, "files": {"index.html": {"content": "<p>x</p>"}}}),
     ))
     .await;
     assert_eq!(status, 201, "{body}");
@@ -278,7 +278,7 @@ async fn refusals_before_any_request() {
     assert!(echo.0.lock().unwrap().is_empty());
 
     let (status, got) = send(authed(&ts, Method::POST, "/api/artifacts").json(
-        &json!({"title": "x", "capabilities": {"net": {"hosts": ["127.0.0.1"]}}, "files": {"index.html": {"content": "<p>x</p>"}}}),
+        &json!({"contract": "clax@1.0", "title": "x", "capabilities": {"net": {"hosts": ["127.0.0.1"]}}, "files": {"index.html": {"content": "<p>x</p>"}}}),
     ))
     .await;
     assert_eq!(

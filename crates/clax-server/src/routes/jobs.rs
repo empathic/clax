@@ -1145,7 +1145,7 @@ mod tests {
     }
 
     fn publish(html: &str) -> clax_core::publish::ValidatedPublish {
-        let req: PublishRequest = serde_json::from_value(json!({
+        let req: PublishRequest = serde_json::from_value(json!({"contract": "clax@1.0",
             "title": "Budget",
             "capabilities": {"db": {}},
             "files": {"index.html": {"content": html}},

@@ -205,7 +205,7 @@ impl Daemon {
             .post(format!("{}/api/artifacts", self.base()))
             .bearer_auth(self.token())
             .header("x-clax-session", &sid)
-            .json(&serde_json::json!({"title": "Hooked", "files": {"index.html": {"content": "<h2>Goals</h2>", "encoding": "utf8"}}}))
+            .json(&serde_json::json!({"contract": "clax@1.0", "title": "Hooked", "files": {"index.html": {"content": "<h2>Goals</h2>", "encoding": "utf8"}}}))
             .send()
             .unwrap()
             .json()

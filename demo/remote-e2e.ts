@@ -335,6 +335,7 @@ try {
   // 1. A private page on the Worker.
   const made = await owner.call<{ artifact: { id: string } }>("POST", "/api/artifacts", {
     title: "Private plan",
+    contract: "clax@1.0",
     files: { "index.html": { content: PAGE, encoding: "utf8" } },
   });
   const raid = made.artifact.id;

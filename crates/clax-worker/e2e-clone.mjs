@@ -106,7 +106,7 @@ async function main() {
     const page = "<title>Tide tables</title><main><h2 id=h>Tide tables</h2><p>High water at 06:12.</p></main>";
     const { artifact } = await api(origin, "/api/artifacts", {
       method: "POST",
-      body: JSON.stringify({ title: "Tide tables", files: { "index.html": { content: page, encoding: "utf8" } } }),
+      body: JSON.stringify({ contract: "clax@1.0", title: "Tide tables", files: { "index.html": { content: page, encoding: "utf8" } } }),
     });
     const id = artifact.id;
     const { adaState, samState } = await signIn(browser, origin);

@@ -10,7 +10,7 @@ import { extname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
 import { host, hostChannel, initHost, ofType, type HostMessage } from "./app-host";
-import { test, expect, api, contentFrame, fakeHomeClax } from "./fixtures";
+import { test, expect, CONTRACT, api, contentFrame, fakeHomeClax } from "./fixtures";
 import { activationLapsed, quietEval } from "./time";
 
 const repo = fileURLToPath(new URL("../..", import.meta.url));
@@ -72,7 +72,7 @@ test.describe("in app mode, through the shell", () => {
 
   test("a touch long press arms the tile, and its release asks the app for the menu, which the shell accepts", async ({ page, daemon: d }) => {
     const files = Object.fromEntries(Object.entries(homeFiles()).map(([k, v]) => [k, { content: v, encoding: "utf8" }]));
-    const { artifact } = await api(d.base, d.token, "/api/artifacts", { method: "POST", body: JSON.stringify({ title: "Home", capabilities: { home: {}, db: {} }, files }) }) as { artifact: { id: string } };
+    const { artifact } = await api(d.base, d.token, "/api/artifacts", { method: "POST", body: JSON.stringify({ title: "Home", contract: CONTRACT, capabilities: { home: {}, db: {} }, files }) }) as { artifact: { id: string } };
     await hostChannel(page);
     await page.goto(`${d.base}/a/${artifact.id}?app=1`);
     const frame = await contentFrame(page, artifact.id, 1);

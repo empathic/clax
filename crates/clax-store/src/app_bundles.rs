@@ -560,9 +560,11 @@ mod tests {
         let a = artifact(&st, None);
         let v = st.get_version(&a, 1).unwrap().unwrap();
         let c = v.content_sha256.unwrap();
-        // The version's files claim all but five bytes of the limit.
+        // The version's files (its index.html and clax.json) claim all but
+        // five bytes of the limit.
         let mut files = v.files;
-        files.get_mut("index.html").unwrap().size = MAX_BODY_BYTES - 5;
+        let manifest = files["clax.json"].size;
+        files.get_mut("index.html").unwrap().size = MAX_BODY_BYTES - 5 - manifest;
         st.with_tx(|tx| {
             tx.execute(
                 "UPDATE versions SET files_json = ?2 WHERE artifact_id = ?1 AND n = 1",

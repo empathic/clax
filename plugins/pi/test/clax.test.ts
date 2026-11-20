@@ -229,7 +229,7 @@ describe("clax Pi extension", () => {
     const { ctx } = fakeContext(repo, "pi-ids-1");
     loaded.push({ pi, ctx });
     await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
-    const pub = await pi.callTool("clax_publish", { html: "<title>Ids</title>", title: "Ids" }, ctx, "toolu_pi_e2e_1");
+    const pub = await pi.callTool("clax_publish", { contract: "clax@1.0", html: "<title>Ids</title>", title: "Ids" }, ctx, "toolu_pi_e2e_1");
     expect(pub.isError).toBe(false);
     // Shutting down sends the call's report before ending the session.
     await pi.emit("session_shutdown", { type: "session_shutdown", reason: "quit" }, ctx);
@@ -246,10 +246,10 @@ describe("clax Pi extension", () => {
     const { pi, ctx } = load(daemon.home, "pi-roundtrip");
     await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
     const html = "<!doctype html><title>Round trip</title><p>hello</p>";
-    const pub = await pi.callTool("clax_publish", { html, title: "Round trip" }, ctx);
+    const pub = await pi.callTool("clax_publish", { contract: "clax@1.0", html, title: "Round trip" }, ctx);
     expect(pub.isError).toBe(false);
     const p = json(pub);
-    expect(p).toMatchObject({ version: 1, title: "Round trip", files: ["index.html"], feedback: [] });
+    expect(p).toMatchObject({ version: 1, title: "Round trip", files: ["clax.json", "index.html"], feedback: [] });
     expect(p.url).toMatch(new RegExp(`^http://localhost:\\d+/a/${p.artifact_id}$`));
 
     const read = json(await pi.callTool("clax_read", { url_or_id: p.url }, ctx));
@@ -262,16 +262,16 @@ describe("clax Pi extension", () => {
   it("says what waits for approval in Clax when a publish declares a gated capability", async () => {
     const { pi, ctx } = load(daemon.home, "pi-waiting");
     await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
-    const waits = json(await pi.callTool("clax_publish", { html: "<title>Waits</title>", capabilities: { net: { hosts: ["api.clax.invalid"] } } }, ctx));
+    const waits = json(await pi.callTool("clax_publish", { contract: "clax@1.0", html: "<title>Waits</title>", capabilities: { net: { hosts: ["api.clax.invalid"] } } }, ctx));
     expect(waits.waiting).toBe("Waiting for approval in Clax: the internet (api.clax.invalid).");
-    const plain = json(await pi.callTool("clax_publish", { html: "<title>Plain</title>", capabilities: { db: {} } }, ctx));
+    const plain = json(await pi.callTool("clax_publish", { contract: "clax@1.0", html: "<title>Plain</title>", capabilities: { db: {} } }, ctx));
     expect(plain).not.toHaveProperty("waiting");
   });
 
   it("forks the version a URL names into a new artifact", async () => {
     const { pi, ctx } = load(daemon.home, "pi-fork");
     await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
-    const p = json(await pi.callTool("clax_publish", { html: "<title>Plan</title><p>one" }, ctx));
+    const p = json(await pi.callTool("clax_publish", { contract: "clax@1.0", html: "<title>Plan</title><p>one" }, ctx));
     json(await pi.callTool("clax_publish", { id: p.artifact_id, if_version: 1, html: "<title>Plan</title><p>two" }, ctx));
     const f = json(await pi.callTool("clax_fork", { url_or_id: `${p.url}/v/1` }, ctx));
     expect(f).toMatchObject({ version: 1, title: "Plan", forked_from: { artifact_id: p.artifact_id, version: 1, title: "Plan" }, feedback: [] });
@@ -287,7 +287,7 @@ describe("clax Pi extension", () => {
     writeFileSync(join(cwd, "page.html"), "<!doctype html><title>From file</title>");
     const { pi, ctx } = load(daemon.home, "pi-relative", cwd);
     await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
-    const p = json(await pi.callTool("clax_publish", { file_path: "page.html" }, ctx));
+    const p = json(await pi.callTool("clax_publish", { contract: "clax@1.0", file_path: "page.html" }, ctx));
     const read = json(await pi.callTool("clax_read", { url_or_id: p.artifact_id }, ctx));
     expect(read.content).toBe("<!doctype html><title>From file</title>");
   });
@@ -295,7 +295,7 @@ describe("clax Pi extension", () => {
   it("reports a stale if_version as a conflict naming the current version", async () => {
     const { pi, ctx } = load(daemon.home, "pi-conflict");
     await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
-    const p = json(await pi.callTool("clax_publish", { html: "<title>v1</title>" }, ctx));
+    const p = json(await pi.callTool("clax_publish", { contract: "clax@1.0", html: "<title>v1</title>" }, ctx));
     json(await pi.callTool("clax_publish", { id: p.artifact_id, if_version: 1, html: "<title>v2</title>" }, ctx));
 
     const stale = await pi.callTool("clax_publish", { id: p.artifact_id, if_version: 1, html: "<title>v3</title>" }, ctx);
@@ -304,7 +304,7 @@ describe("clax Pi extension", () => {
     expect(body.feedback).toEqual([]);
     expect(body.error).toMatchObject({
       code: "conflict", current: 2,
-      current_version: { n: 2, files: ["index.html"], url: `${p.url}/v/2` },
+      current_version: { n: 2, files: ["clax.json", "index.html"], url: `${p.url}/v/2` },
       hint: "read the current version, merge your change, and retry with if_version = 2",
     });
   });
@@ -312,8 +312,8 @@ describe("clax Pi extension", () => {
   it("lists only this session's artifacts with scope mine", async () => {
     const { pi, ctx } = load(daemon.home, "pi-mine");
     await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
-    const mine = json(await pi.callTool("clax_publish", { html: "<title>mine</title>", title: "mine" }, ctx));
-    const other = await api(daemon, "/api/artifacts", { method: "POST", body: JSON.stringify({ title: "other", files: { "index.html": { content: "<title>other</title>", encoding: "utf8" } } }) });
+    const mine = json(await pi.callTool("clax_publish", { contract: "clax@1.0", html: "<title>mine</title>", title: "mine" }, ctx));
+    const other = await api(daemon, "/api/artifacts", { method: "POST", body: JSON.stringify({ title: "other", contract: "clax@1.0", files: { "index.html": { content: "<title>other</title>", encoding: "utf8" } } }) });
 
     const all = json(await pi.callTool("clax_list", {}, ctx)).artifacts.map((a: any) => a.id);
     expect(all).toContain(mine.artifact_id);
@@ -332,7 +332,7 @@ describe("clax Pi extension", () => {
     // An artifact carries at most 20 tags: one more is refused after the version lands.
     const names = Array.from({ length: 21 }, (_, i) => `pi-full-${i}`);
     for (const name of names) await api(daemon, "/api/tags", { method: "POST", body: JSON.stringify({ name }) });
-    const p = json(await pi.callTool("clax_publish", { html: "<title>full</title>" }, ctx));
+    const p = json(await pi.callTool("clax_publish", { contract: "clax@1.0", html: "<title>full</title>" }, ctx));
     await api(daemon, `/api/artifacts/${p.artifact_id}/tags`, { method: "PUT", body: JSON.stringify({ tags: names.slice(0, 20) }) });
     const r = await pi.callTool("clax_publish", { id: p.artifact_id, html: "<title>full</title><p>2", tags: [names[20]] }, ctx);
     expect(r.isError).toBe(false);
@@ -345,7 +345,7 @@ describe("clax Pi extension", () => {
   it("applies the owner's tags through publish and tag, and lists and filters by them", async () => {
     const { pi, ctx } = load(daemon.home, "pi-tags");
     await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
-    const refused = await pi.callTool("clax_publish", { html: "<title>t</title>", tags: ["pi-unknown"] }, ctx);
+    const refused = await pi.callTool("clax_publish", { contract: "clax@1.0", html: "<title>t</title>", tags: ["pi-unknown"] }, ctx);
     expect(refused.isError).toBe(true);
     expect(json(refused).error).toMatchObject({ code: "unknown_tag" });
     expect(json(refused).error.message).toContain("nothing was published");
@@ -354,7 +354,7 @@ describe("clax Pi extension", () => {
     }
     const listed = json(await pi.callTool("clax_tags", {}, ctx));
     expect(listed.tags).toEqual(expect.arrayContaining([{ name: "pi-draft", colour: "gray", description: null, count: 0 }]));
-    const p = json(await pi.callTool("clax_publish", { html: "<title>tagged</title>", tags: ["PI-DRAFT"] }, ctx));
+    const p = json(await pi.callTool("clax_publish", { contract: "clax@1.0", html: "<title>tagged</title>", tags: ["PI-DRAFT"] }, ctx));
     expect(p.tags).toEqual(["pi-draft"]);
     const t = json(await pi.callTool("clax_tag", { url_or_id: p.artifact_id, add: ["pi-final"], remove: ["pi-draft"] }, ctx));
     expect(t).toMatchObject({ artifact_id: p.artifact_id, tags: ["pi-final"], changed: true });
@@ -405,7 +405,7 @@ describe("clax Pi extension", () => {
   it("uploads assets as multipart and returns their URLs", async () => {
     const { pi, ctx } = load(daemon.home, "pi-assets");
     await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
-    const p = json(await pi.callTool("clax_publish", { html: "<title>assets</title>" }, ctx));
+    const p = json(await pi.callTool("clax_publish", { contract: "clax@1.0", html: "<title>assets</title>" }, ctx));
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
     writeFileSync(join(scratch, "dot.png"), png);
     const res = json(await pi.callTool("clax_asset_upload", { url_or_id: p.artifact_id, file_path: "dot.png" }, ctx));
@@ -421,7 +421,7 @@ describe("clax Pi extension", () => {
   it("leaves the asset content type to the daemon, which infers it from the file name", async () => {
     const { pi, ctx } = load(daemon.home, "pi-tiff");
     await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
-    const p = json(await pi.callTool("clax_publish", { html: "<title>tiff</title>" }, ctx));
+    const p = json(await pi.callTool("clax_publish", { contract: "clax@1.0", html: "<title>tiff</title>" }, ctx));
     // The part carries no Content-Type; the daemon infers image/tiff from the name.
     writeFileSync(join(scratch, "scan.tiff"), Buffer.from("II*\0\x08\0\0\0"));
     const res = json(await pi.callTool("clax_asset_upload", { url_or_id: p.artifact_id, file_path: "scan.tiff" }, ctx));
@@ -430,7 +430,7 @@ describe("clax Pi extension", () => {
 
   it("takes a new artifact's title from the page's <title> when none is given", async () => {
     const { pi, ctx } = load(daemon.home, "pi-title");
-    const p = json(await pi.callTool("clax_publish", { html: "<title>  From &amp; the\n page </title><p>x</p>" }, ctx));
+    const p = json(await pi.callTool("clax_publish", { contract: "clax@1.0", html: "<title>  From &amp; the\n page </title><p>x</p>" }, ctx));
     expect(p).toMatchObject({ version: 1, title: "From & the page" });
     const v2 = json(await pi.callTool("clax_publish", { id: p.artifact_id, html: "<p>no title</p>" }, ctx));
     expect(v2).toMatchObject({ version: 2, title: "From & the page" });
@@ -438,12 +438,21 @@ describe("clax Pi extension", () => {
 
   it("refuses a new artifact with neither a title nor a page <title>", async () => {
     const { pi, ctx } = load(daemon.home, "pi-untitled");
-    const res = await pi.callTool("clax_publish", { html: "<p>no title</p>" }, ctx);
+    const res = await pi.callTool("clax_publish", { contract: "clax@1.0", html: "<p>no title</p>" }, ctx);
     expect(res.isError).toBe(true);
     expect(json(res).error).toEqual({
       code: "invalid_args",
       message: "a new artifact needs a title: pass `title`, or give the page a non-empty <title>",
     });
+  });
+
+  it("refuses a new artifact that declares no root contract, saying how to declare one", async () => {
+    const { pi, ctx } = load(daemon.home, "pi-undeclared");
+    const res = await pi.callTool("clax_publish", { html: "<title>Undeclared</title>" }, ctx);
+    expect(res.isError).toBe(true);
+    const { error } = json(res) as { error: { code: string; message: string } };
+    expect(error.code).toBe("contract_required");
+    expect(error.message).toContain(`"contract": "clax@1.0" in clax.json, or pass contract`);
   });
 
   it("registers a new session when its session was ended under it, and publishes", async () => {
@@ -452,7 +461,7 @@ describe("clax Pi extension", () => {
     const first = json(await pi.callTool("clax_status", {}, ctx)).session;
     await api(daemon, `/api/sessions/${first.id}`, { method: "PATCH", body: JSON.stringify({ ended: true }) });
 
-    const pub = await pi.callTool("clax_publish", { html: "<title>after end</title>" }, ctx);
+    const pub = await pi.callTool("clax_publish", { contract: "clax@1.0", html: "<title>after end</title>" }, ctx);
     expect(pub.isError, JSON.stringify(json(pub))).toBe(false);
     const live = (await sessions()).filter(s => s.harness_session_id === "pi-ended" && s.ended_at === null);
     expect(live).toHaveLength(1);
@@ -464,7 +473,7 @@ describe("clax Pi extension", () => {
 
   it("reports opened from the opener's exit status", async () => {
     const { pi, ctx } = load(daemon.home, "pi-open");
-    const p = json(await pi.callTool("clax_publish", { html: "<title>open me</title>" }, ctx));
+    const p = json(await pi.callTool("clax_publish", { contract: "clax@1.0", html: "<title>open me</title>" }, ctx));
     // An opener that exits is waited for however slowly it starts on a
     // loaded machine; one that lingers is given up on after `openWaitMs`.
     const openWith = async (script: string, openWaitMs = 30_000, extra: NodeJS.ProcessEnv = {}) => {
@@ -537,7 +546,7 @@ describe("clax Pi extension", () => {
 
   it("refuses a relative path when the session has no working directory", async () => {
     const { pi, ctx } = load(daemon.home, "pi-no-cwd", "");
-    const res = await pi.callTool("clax_publish", { file_path: "page.html", title: "t" }, ctx);
+    const res = await pi.callTool("clax_publish", { contract: "clax@1.0", file_path: "page.html", title: "t" }, ctx);
     expect(json(res).error).toEqual({
       code: "invalid_args",
       message: "file paths must be absolute: there is no session working directory to resolve 'page.html' against",
@@ -744,7 +753,7 @@ describe("clax Pi extension", () => {
   it("the clax command reports status and lists artifacts", async () => {
     const { pi, ctx, notes } = load(daemon.home, "pi-command");
     await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
-    json(await pi.callTool("clax_publish", { html: "<title>cmd</title>", title: "Command page" }, ctx));
+    json(await pi.callTool("clax_publish", { contract: "clax@1.0", html: "<title>cmd</title>", title: "Command page" }, ctx));
     await pi.runCommand("clax", "status", ctx);
     expect(notes.at(-1)?.message).toMatch(/^clax daemon at http:\/\/localhost:\d+ \(v[^)]+\), session /);
     await pi.runCommand("clax", "list", ctx);
@@ -862,7 +871,7 @@ function parts(o: { content: { type: string; text?: string }[]; isError: boolean
 describe("comments", () => {
   it("tier 1: clax tool results carry pending feedback once", async () => {
     const { pi, ctx } = load(daemon.home, "pi-tier1");
-    const p = parts(await pi.callToolAsPi("clax_publish", { html: "<h2>Goals</h2>", title: "Pi loop" }, ctx)).json;
+    const p = parts(await pi.callToolAsPi("clax_publish", { contract: "clax@1.0", html: "<h2>Goals</h2>", title: "Pi loop" }, ctx)).json;
     await browserThread(p.artifact_id, "@agent make it two columns");
     const r = parts(await pi.callToolAsPi("clax_list", {}, ctx));
     expect(r.json.feedback).toHaveLength(1);
@@ -889,7 +898,7 @@ describe("comments", () => {
 
   it("read, reply, resolve, and watch match the MCP tools", async () => {
     const { pi, ctx } = load(daemon.home, "pi-comments");
-    const aid = parts(await pi.callToolAsPi("clax_publish", { html: "<h2>Goals</h2>", title: "Pi threads" }, ctx)).json.artifact_id;
+    const aid = parts(await pi.callToolAsPi("clax_publish", { contract: "clax@1.0", html: "<h2>Goals</h2>", title: "Pi threads" }, ctx)).json.artifact_id;
     const plain = await browserThread(aid, "plain note");
     const sent = await browserThread(aid, "@agent fix it");
     const read = parts(await pi.callToolAsPi("clax_comments_read", { url_or_id: aid }, ctx)).json;
@@ -922,7 +931,7 @@ describe("comments", () => {
   it("watch says a comment wakes the session only while the injection loop runs", async () => {
     const { pi, ctx } = load(daemon.home, "pi-wake");
     // Before session_start the loop cannot run: nothing wakes the session.
-    const aid = parts(await pi.callToolAsPi("clax_publish", { html: "<h2>Goals</h2>", title: "Pi wake" }, ctx)).json.artifact_id;
+    const aid = parts(await pi.callToolAsPi("clax_publish", { contract: "clax@1.0", html: "<h2>Goals</h2>", title: "Pi wake" }, ctx)).json.artifact_id;
     const before = parts(await pi.callToolAsPi("clax_watch", { url_or_id: aid }, ctx)).json.wake;
     expect(before).toMatchObject({ when_idle: false, via: null });
     expect(before.reason).toContain("injection loop is not running");
@@ -963,7 +972,7 @@ describe("comments", () => {
 
   it("wait_for_feedback returns on a send, not at its timeout, and asks to call again", async () => {
     const { pi, ctx } = load(daemon.home, "pi-wait");
-    const aid = parts(await pi.callToolAsPi("clax_publish", { html: "<h2>Goals</h2>", title: "Pi wait" }, ctx)).json.artifact_id;
+    const aid = parts(await pi.callToolAsPi("clax_publish", { contract: "clax@1.0", html: "<h2>Goals</h2>", title: "Pi wait" }, ctx)).json.artifact_id;
     const sid = await sessionOf("pi-wait");
     // The longest wait: only the send can end it within the test's time.
     const waiting = pi.callToolAsPi("clax_wait_for_feedback", { url_or_id: aid, timeout_s: 600 }, ctx);
@@ -981,7 +990,7 @@ describe("comments", () => {
     const polls = trackPolls("pi-inject");
     const { pi, ctx } = load(daemon.home, "pi-inject");
     await pi.emit("session_start", {}, ctx);
-    const aid = parts(await pi.callTool("clax_publish", { html: "<h2>Goals</h2>", title: "Pi inject" }, ctx)).json.artifact_id;
+    const aid = parts(await pi.callTool("clax_publish", { contract: "clax@1.0", html: "<h2>Goals</h2>", title: "Pi inject" }, ctx)).json.artifact_id;
     await browserThread(aid, "@agent please shorten it");
     await expect.poll(() => pi.sent.length).toBe(1);
     expect(pi.sent[0].options).toEqual({ deliverAs: "followUp" });
@@ -999,7 +1008,7 @@ describe("comments", () => {
     const { pi, ctx } = load(daemon.home, "pi-inject-wait");
     await pi.emit("session_start", {}, ctx);
     await expect.poll(() => polls.length).toBe(1);
-    const aid = parts(await pi.callTool("clax_publish", { html: "<h2>Goals</h2>", title: "Pi inject wait" }, ctx)).json.artifact_id;
+    const aid = parts(await pi.callTool("clax_publish", { contract: "clax@1.0", html: "<h2>Goals</h2>", title: "Pi inject wait" }, ctx)).json.artifact_id;
     const sid = await sessionOf("pi-inject-wait");
     const waiting = pi.callToolAsPi("clax_wait_for_feedback", { url_or_id: aid, timeout_s: 600 }, ctx);
     expect((await api(daemon, `/api/_test/sessions/${sid}/feedback/waiters?until=1`)).count).toBe(1);
@@ -1021,7 +1030,7 @@ describe("comments", () => {
     loaded.push({ pi, ctx });
     await pi.emit("session_start", {}, ctx);
     copyFileSync(join(daemon.home, "daemon.json"), join(home, "daemon.json"));
-    const aid = parts(await pi.callTool("clax_publish", { html: "<h2>Goals</h2>", title: "Pi inject yield" }, ctx)).json.artifact_id;
+    const aid = parts(await pi.callTool("clax_publish", { contract: "clax@1.0", html: "<h2>Goals</h2>", title: "Pi inject yield" }, ctx)).json.artifact_id;
     const sid = await sessionOf("pi-inject-yield");
     const polls = trackPolls("pi-inject-yield");
     const pauses = trackTimers(INJECT_RETRY_MS);
@@ -1180,7 +1189,7 @@ describe("comments", () => {
 
   it("tier 1 leaves error results alone and the feedback pending", async () => {
     const { pi, ctx } = load(daemon.home, "pi-tier1-error");
-    const aid = parts(await pi.callToolAsPi("clax_publish", { html: "<h2>Goals</h2>", title: "Pi error" }, ctx)).json.artifact_id;
+    const aid = parts(await pi.callToolAsPi("clax_publish", { contract: "clax@1.0", html: "<h2>Goals</h2>", title: "Pi error" }, ctx)).json.artifact_id;
     await browserThread(aid, "@agent after the error");
     const failed = await pi.callToolAsPi("clax_read", { url_or_id: aid, path: "missing.css" }, ctx);
     expect(failed.isError).toBe(true);
@@ -1191,8 +1200,8 @@ describe("comments", () => {
 
   it("tier 1 does not piggyback on wait_for_feedback or on tools it did not register", async () => {
     const { pi, ctx } = load(daemon.home, "pi-tier1-skip");
-    const a = parts(await pi.callToolAsPi("clax_publish", { html: "<h2>Goals</h2>", title: "Pi quiet" }, ctx)).json.artifact_id;
-    const b = parts(await pi.callToolAsPi("clax_publish", { html: "<h2>Goals</h2>", title: "Pi busy" }, ctx)).json.artifact_id;
+    const a = parts(await pi.callToolAsPi("clax_publish", { contract: "clax@1.0", html: "<h2>Goals</h2>", title: "Pi quiet" }, ctx)).json.artifact_id;
+    const b = parts(await pi.callToolAsPi("clax_publish", { contract: "clax@1.0", html: "<h2>Goals</h2>", title: "Pi busy" }, ctx)).json.artifact_id;
     await browserThread(b, "@agent on the other page");
     // Waiting on `a` hands over nothing; the comment on `b` is not appended.
     const waiting = pi.callToolAsPi("clax_wait_for_feedback", { url_or_id: a, timeout_s: 30 }, ctx);
@@ -1342,7 +1351,7 @@ describe("comments", () => {
   it("clax_ask places a question in its thread, says what to tell the terminal, and shows an in-terminal question in the inbox without waiting", async () => {
     const { pi, ctx } = load(daemon.home, "pi-thread-ask");
     await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
-    const aid = parts(await pi.callTool("clax_publish", { html: "<h2>Goals</h2>", title: "Thread ask" }, ctx)).json.artifact_id;
+    const aid = parts(await pi.callTool("clax_publish", { contract: "clax@1.0", html: "<h2>Goals</h2>", title: "Thread ask" }, ctx)).json.artifact_id;
     const tid = await browserThread(aid, "Which?");
     const asking = pi.callToolAsPi("clax_ask", { questions: askBody("Placed").questions, url_or_id: aid, thread_id: tid, timeout_s: 30 }, ctx);
     await expireQuestion(await openQuestion("Placed"));
@@ -1358,7 +1367,7 @@ describe("comments", () => {
     const item = (await api(daemon, "/api/inbox?kind=question")).items.find((i: any) => i.question?.id === n.question_id);
     expect(item).toMatchObject({ url: `/inbox?q=${n.question_id}`, question: { in_terminal: true } });
     expect(parts(await pi.callToolAsPi("clax_ask", { question_id: n.question_id, cancel: true }, ctx)).json.status).toBe("withdrawn");
-    const other = parts(await pi.callTool("clax_publish", { html: "<h2>Other</h2>", title: "Other page" }, ctx)).json.artifact_id;
+    const other = parts(await pi.callTool("clax_publish", { contract: "clax@1.0", html: "<h2>Other</h2>", title: "Other page" }, ctx)).json.artifact_id;
     const elsewhere = await pi.callTool("clax_ask", { questions: askBody("Pick").questions, url_or_id: other, thread_id: tid }, ctx);
     expect(json(elsewhere).error.code).toBe("invalid_thread");
     for (const args of [
@@ -1375,7 +1384,7 @@ describe("comments", () => {
 
   it("sends addressed with a reply, which the daemon refuses on an artifact", async () => {
     const { pi, ctx } = load(daemon.home, "pi-addressed");
-    const aid = parts(await pi.callToolAsPi("clax_publish", { html: "<h2>Goals</h2>", title: "Pi addressed" }, ctx)).json.artifact_id;
+    const aid = parts(await pi.callToolAsPi("clax_publish", { contract: "clax@1.0", html: "<h2>Goals</h2>", title: "Pi addressed" }, ctx)).json.artifact_id;
     const sent = await browserThread(aid, "@agent fix it");
     const res = await pi.callTool("clax_comments_reply", { url_or_id: aid, thread_id: sent, text: "Fixed.", addressed: true }, ctx);
     expect(res.isError).toBe(true);
@@ -1386,7 +1395,7 @@ describe("comments", () => {
 
   it("refuses a thread ID that is not a canonical ULID", async () => {
     const { pi, ctx } = load(daemon.home, "pi-bad-thread");
-    const aid = parts(await pi.callToolAsPi("clax_publish", { html: "<h2>Goals</h2>", title: "Pi ULID" }, ctx)).json.artifact_id;
+    const aid = parts(await pi.callToolAsPi("clax_publish", { contract: "clax@1.0", html: "<h2>Goals</h2>", title: "Pi ULID" }, ctx)).json.artifact_id;
     const res = await pi.callTool("clax_comments_read", { url_or_id: aid, thread_id: "81K6AB3Q9X7N2M4P5R6S8T0V1W" }, ctx);
     expect(res.isError).toBe(true);
     expect(json(res).error).toEqual({ code: "invalid_args", message: "'81K6AB3Q9X7N2M4P5R6S8T0V1W' is not a thread ID" });
@@ -1524,7 +1533,7 @@ describe("comments", () => {
       const live = async () => ((await api(d, "/api/sessions")).sessions as any[]).find(s => s.harness_session_id === "pi-inject-restart" && s.ended_at === null);
       await expect.poll(live, { interval: 200 }).toBeTruthy();
       const sid = (await live()).id;
-      const aid = (await api(d, "/api/artifacts", { method: "POST", body: JSON.stringify({ title: "Back", files: { "index.html": { content: "<h2>Goals</h2>", encoding: "utf8" } } }) })).artifact.id;
+      const aid = (await api(d, "/api/artifacts", { method: "POST", body: JSON.stringify({ title: "Back", contract: "clax@1.0", files: { "index.html": { content: "<h2>Goals</h2>", encoding: "utf8" } } }) })).artifact.id;
       await api(d, `/api/sessions/${sid}/watches/${aid}`, { method: "PUT", body: JSON.stringify({ replies_armed: true }) });
       await browserThread(aid, "@agent welcome back", d);
       await expect.poll(() => pi.sent.length).toBe(1);
@@ -1535,7 +1544,7 @@ describe("comments", () => {
 
   it("the db tools match the MCP tools", async () => {
     const { pi, ctx } = load(daemon.home, "pi-db");
-    const aid = parts(await pi.callToolAsPi("clax_publish", { html: "<p>db</p>", title: "Pi db", capabilities: { db: {} } }, ctx)).json.artifact_id;
+    const aid = parts(await pi.callToolAsPi("clax_publish", { contract: "clax@1.0", html: "<p>db</p>", title: "Pi db", capabilities: { db: {} } }, ctx)).json.artifact_id;
     const set = parts(await pi.callToolAsPi("clax_db_set", { url_or_id: aid, collection: "tasks", doc_id: "t1", data: { n: 1 } }, ctx)).json;
     expect(set).toMatchObject({ artifact_id: aid, path: "tasks/t1", version: 1, created: true });
     const pinned = await pi.callToolAsPi("clax_db_set", { url_or_id: aid, collection: "tasks", doc_id: "t1", data: { n: 2 } }, ctx);
@@ -1633,7 +1642,7 @@ describe("comments", () => {
   it("clax_working marks the artifact and done clears it, as the MCP tool does", async () => {
     const { pi, ctx } = load(daemon.home, "pi-working");
     await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
-    const pub = JSON.parse((await pi.callTool("clax_publish", { html: "<h2>Goals</h2>", title: "W" }, ctx)).content[0].text!);
+    const pub = JSON.parse((await pi.callTool("clax_publish", { contract: "clax@1.0", html: "<h2>Goals</h2>", title: "W" }, ctx)).content[0].text!);
     const set = await pi.callTool("clax_working", { url_or_id: pub.artifact_id, message: "Two columns" }, ctx);
     expect(set.isError).toBe(false);
     expect(JSON.parse(set.content[0].text!)).toMatchObject({ working: true, message: "Two columns", expires_in_s: 120, message_truncated: false });
@@ -1692,7 +1701,7 @@ describe("comments", () => {
   it("clax_draft shows people a draft over the current version and done drops it, as the MCP tool does", async () => {
     const { pi, ctx } = load(daemon.home, "pi-draft");
     await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
-    const pub = JSON.parse((await pi.callTool("clax_publish", { html: "<h2>Goals</h2><p>One</p>", title: "D" }, ctx)).content[0].text!);
+    const pub = JSON.parse((await pi.callTool("clax_publish", { contract: "clax@1.0", html: "<h2>Goals</h2><p>One</p>", title: "D" }, ctx)).content[0].text!);
     const d = await pi.callTool("clax_draft", { url_or_id: pub.artifact_id, html: "<h2>Goals</h2><p>Two</p>", note: "rewording" }, ctx);
     expect(d.isError).toBe(false);
     expect(JSON.parse(d.content[0].text!)).toMatchObject({ drafting: true, base_version: 1, paths: ["index.html"], note: "rewording", expires_in_s: 120 });
@@ -1712,7 +1721,7 @@ describe("comments", () => {
   it("clax_git_remote asks from the Pi session and reports not_available where Clax keeps no repositories, as the MCP tool does", async () => {
     const { pi, ctx } = load(daemon.home, "pi-git-remote");
     await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
-    const pub = JSON.parse((await pi.callTool("clax_publish", { html: "<p>g</p>", title: "G" }, ctx)).content[0].text!);
+    const pub = JSON.parse((await pi.callTool("clax_publish", { contract: "clax@1.0", html: "<p>g</p>", title: "G" }, ctx)).content[0].text!);
     const r = await pi.callTool("clax_git_remote", { url_or_id: pub.artifact_id, scope: "read" }, ctx);
     expect(r.isError).toBe(true);
     expect(JSON.parse(r.content[0].text!).error.code).toBe("not_available");
@@ -1721,7 +1730,7 @@ describe("comments", () => {
   it("tool calls renew working records at most every 15 s, and agent_end ends them", async () => {
     const { pi, ctx } = load(daemon.home, "pi-renew");
     await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
-    const pub = JSON.parse((await pi.callTool("clax_publish", { html: "<p>r</p>", title: "R" }, ctx)).content[0].text!);
+    const pub = JSON.parse((await pi.callTool("clax_publish", { contract: "clax@1.0", html: "<p>r</p>", title: "R" }, ctx)).content[0].text!);
     await pi.callTool("clax_working", { url_or_id: pub.artifact_id, message: "m" }, ctx);
     const renews: number[] = [];
     const spy = vi.spyOn(DaemonClient.prototype, "renewWorking").mockImplementation(async function (this: DaemonClient) { renews.push(Date.now()); return { renewed: 1 }; });
@@ -1745,7 +1754,7 @@ describe("comments", () => {
   it("clax_publish carries a note and addresses, as the MCP tool does", async () => {
     const { pi, ctx } = load(daemon.home, "pi-note");
     await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
-    const v1 = JSON.parse((await pi.callTool("clax_publish", { html: "<h2>Goals</h2>", title: "N" }, ctx)).content[0].text!);
+    const v1 = JSON.parse((await pi.callTool("clax_publish", { contract: "clax@1.0", html: "<h2>Goals</h2>", title: "N" }, ctx)).content[0].text!);
     const form = new FormData();
     form.set("anchor", JSON.stringify({ kind: "element", selector: "body > h2", quote: "Goals", prefix: null, suffix: null, html_hash: null, rect: null, custom_name: null }));
     form.set("body", "plain");
@@ -1758,7 +1767,7 @@ describe("comments", () => {
   it("tier 5: a batch reaches Pi as one follow-up message led by its note", async () => {
     const { pi, ctx } = load(daemon.home, "pi-batch");
     await pi.emit("session_start", {}, ctx);
-    const aid = parts(await pi.callTool("clax_publish", { html: "<h2>Goals</h2>", title: "Pi batch" }, ctx)).json.artifact_id;
+    const aid = parts(await pi.callTool("clax_publish", { contract: "clax@1.0", html: "<h2>Goals</h2>", title: "Pi batch" }, ctx)).json.artifact_id;
     const ids = [await browserThread(aid, "one"), await browserThread(aid, "two")];
     const res = await fetch(`${daemon.base}/api/artifacts/${aid}/threads:send`, { method: "POST", headers: { "content-type": "application/json", cookie: await browserCookie() }, body: JSON.stringify({ thread_ids: ids, note: "Together" }) });
     expect(res.status).toBe(200);
@@ -2103,11 +2112,11 @@ describe("agents and people", () => {
     const b = load(daemon.home, "pi-hand-b");
     json(await a.pi.callTool("clax_status", { name: "pi-hand-a" }, a.ctx));
     json(await b.pi.callTool("clax_status", { name: "pi-hand-b" }, b.ctx));
-    const pub = json(await a.pi.callTool("clax_publish", { html: "<h2>Axis</h2>", title: "Axis" }, a.ctx));
+    const pub = json(await a.pi.callTool("clax_publish", { contract: "clax@1.0", html: "<h2>Axis</h2>", title: "Axis" }, a.ctx));
     const tid = await browserThread(pub.artifact_id, "fix the axis @agent");
     const got = parts(await a.pi.callTool("clax_wait_for_feedback", { timeout_s: 1 }, a.ctx)).json;
     expect(got.feedback[0].thread_id).toBe(tid);
-    const other = json(await a.pi.callTool("clax_publish", { html: "<h2>Other</h2>", title: "Other" }, a.ctx));
+    const other = json(await a.pi.callTool("clax_publish", { contract: "clax@1.0", html: "<h2>Other</h2>", title: "Other" }, a.ctx));
     const wrong = await a.pi.callTool("clax_comments_handoff", { url_or_id: other.artifact_id, thread_id: tid, to: "pi-hand-b" }, a.ctx);
     expect(JSON.parse(wrong.content[0]!.text!).error.code).toBe("not_found");
     const moved = json(await a.pi.callTool("clax_comments_handoff", { url_or_id: pub.artifact_id, thread_id: tid, to: "pi-hand-b" }, a.ctx));
@@ -2229,7 +2238,7 @@ describe("publishing failures", () => {
     const { pi, ctx, fake } = await setup("pi-create-timeout");
     try {
       vi.spyOn(DaemonClient.prototype, "create").mockRejectedValue(new ClientError("timeout", "deadline passed"));
-      const e = errorOf(await pi.callToolAsPi("clax_publish", { html: "<p>x", title: "T" }, ctx));
+      const e = errorOf(await pi.callToolAsPi("clax_publish", { contract: "clax@1.0", html: "<p>x", title: "T" }, ctx));
       expect(e.code).toBe("timeout");
       expect(e.message).toContain("call list");
       expect(e.message).not.toContain("read the artifact");

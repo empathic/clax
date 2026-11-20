@@ -108,7 +108,7 @@ async fn publish(embed: &Embed, html: &str, session: Option<&str>) -> String {
     let (status, v) = call_json(
         embed,
         h,
-        Some(json!({"title": "t", "files": {"index.html": {"content": html, "encoding": "utf8"}}})),
+        Some(json!({"contract": "clax@1.0", "title": "t", "files": {"index.html": {"content": html, "encoding": "utf8"}}})),
     )
     .await;
     assert_eq!(status, 201, "{v}");
@@ -230,7 +230,7 @@ async fn a_page_served_to_a_content_frame_names_the_apps_shell_for_its_bridge() 
     let (status, v) = call_json(
         &embed,
         head("POST", "/api/artifacts", As::Owner),
-        Some(json!({"title": "t", "files": {
+        Some(json!({"contract": "clax@1.0", "title": "t", "files": {
             "index.html": {"content": "<title>t</title>hi", "encoding": "utf8"},
             "about.html": {"content": "<title>a</title>about", "encoding": "utf8"},
         }})),
@@ -280,7 +280,7 @@ async fn publish_db(embed: &Embed) -> String {
     let (status, v) = call_json(
         embed,
         head("POST", "/api/artifacts", As::Owner),
-        Some(json!({"title": "Board", "capabilities": {"db": {}},
+        Some(json!({"contract": "clax@1.0", "title": "Board", "capabilities": {"db": {}},
             "files": {"index.html": {"content": "<title>b</title><main></main>", "encoding": "utf8"}}})),
     )
     .await;
@@ -1139,8 +1139,10 @@ async fn the_apps_shell_samples_as_the_owners_browser() {
     let (status, v) = call_json(
         &embed,
         head("POST", "/api/artifacts", As::Owner),
-        Some(json!({"title": "t", "capabilities": {"sample": {}},
-            "files": {"index.html": {"content": "<title>t</title>", "encoding": "utf8"}}})),
+        Some(
+            json!({"contract": "clax@1.0", "title": "t", "capabilities": {"sample": {}},
+            "files": {"index.html": {"content": "<title>t</title>", "encoding": "utf8"}}}),
+        ),
     )
     .await;
     assert_eq!(status, 201, "{v}");

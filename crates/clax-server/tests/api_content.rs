@@ -3,9 +3,10 @@ use clax_server::shell::bridge_version;
 use clax_testkit::TestServer;
 
 /// The bridge tag of version 1's page `file` of `id` as served: naming the
-/// shell's origin, the daemon's public origin (`data-origin`).
+/// shell's origin, the daemon's public origin (`data-origin`), and the root
+/// contract every new version declares, as these tests' pages do.
 fn shell_tag(ts: &TestServer, id: &str, file: &str) -> String {
-    bridge_tag_for(id, 1, "0.3.0", file, &bridge_version(&*ts.web)).replace(
+    bridge_tag_for(id, 1, "clax@1.0", file, &bridge_version(&*ts.web)).replace(
         "></script>",
         &format!(
             " data-origin=\"http://localhost:{}\"></script>",
@@ -62,11 +63,13 @@ fn stored_root(ts: &TestServer, id: &str) -> String {
         .contract_version
 }
 
-/// A legacy artifact (v1, no clax.json) republished as `clax@1.0` (v2):
-/// its ID.
+/// A legacy artifact (v1 published before root contracts, no clax.json)
+/// republished as `clax@1.0` (v2): its ID.
 async fn upgraded(ts: &TestServer) -> String {
     let created = ts.publish("R", &[("index.html", "<p>1")]).await;
     let id = created["artifact"]["id"].as_str().unwrap().to_string();
+    ts.store
+        .make_legacy_for_test(&clax_core::ArtifactId::parse(&id).unwrap(), 1);
     publish_next(
         ts,
         &id,
@@ -90,17 +93,18 @@ async fn each_version_is_served_under_its_own_root_contract() {
         serde_json::json!({"files": {"index.html": {"content": "<p>3"}}}),
     )
     .await;
-    // A clax.json naming no contract declares no root: its version is
-    // legacy, and the stored root stays the default for later versions.
-    publish_next(
-        &ts,
-        &id,
-        4,
-        serde_json::json!({"files": {"index.html": {"content": "<p>4"},
+    // A clax.json naming no contract would make a legacy version: refused.
+    let res = ts
+        .post_json(
+            &format!("/api/artifacts/{id}/versions"),
+            serde_json::json!({"if_version": 3, "files": {"index.html": {"content": "<p>4"},
                                      "clax.json": {"content": "{\"capabilities\": {}}"}}}),
-    )
-    .await;
-    for (n, root) in [(1, "0.3.0"), (2, "clax@1.0"), (3, "clax@1.0"), (4, "0.3.0")] {
+        )
+        .await;
+    assert_eq!(res.status(), 400);
+    let v: serde_json::Value = res.json().await.unwrap();
+    assert_eq!(v["error"]["code"], "contract_required", "{v}");
+    for (n, root) in [(1, "0.3.0"), (2, "clax@1.0"), (3, "clax@1.0")] {
         assert_eq!(served_contract(&ts, &id, n).await, root, "v{n}");
     }
     assert_eq!(stored_root(&ts, &id), "clax@1.0");
@@ -116,43 +120,45 @@ async fn a_restore_or_fork_takes_the_source_versions_root() {
         "v1 stays legacy"
     );
     assert_eq!(served_contract(&ts, &id, 2).await, "clax@1.0");
-    // A fork of v1 is legacy; of the current version, clax@1.0.
-    for (version, root) in [(1, "0.3.0"), (2, "clax@1.0")] {
-        let res = ts
-            .post_json(
-                &format!("/api/artifacts/{id}/fork"),
-                serde_json::json!({"version": version}),
-            )
-            .await;
-        assert_eq!(res.status(), 201, "{}", res.text().await.unwrap());
-        let fork: serde_json::Value = res.json().await.unwrap();
-        let fid = fork["artifact"]["id"].as_str().unwrap();
-        assert_eq!(
-            served_contract(&ts, fid, 1).await,
-            root,
-            "fork of v{version}"
-        );
-        assert_eq!(stored_root(&ts, fid), root, "fork of v{version}");
-    }
-    // Restoring v1 serves it legacy, and makes legacy the stored root.
-    let res = ts
-        .post_json(
-            &format!("/api/artifacts/{id}/versions:restore"),
+    // A fork or a restore is a new version: of v1, which declares no root,
+    // it is refused, and nothing is made.
+    for (path, body) in [
+        (
+            format!("/api/artifacts/{id}/fork"),
+            serde_json::json!({"version": 1}),
+        ),
+        (
+            format!("/api/artifacts/{id}/versions:restore"),
             serde_json::json!({"version": 1, "if_version": 2}),
+        ),
+    ] {
+        let res = ts.post_json(&path, body).await;
+        assert_eq!(res.status(), 400, "{path}");
+        let v: serde_json::Value = res.json().await.unwrap();
+        assert_eq!(v["error"]["code"], "contract_required", "{path}: {v}");
+    }
+    let list: serde_json::Value = ts.get("/api/artifacts").await.json().await.unwrap();
+    assert_eq!(list["artifacts"].as_array().unwrap().len(), 1, "no fork");
+    // Of v2, each takes its root, clax@1.0.
+    let res = ts
+        .post_json(
+            &format!("/api/artifacts/{id}/fork"),
+            serde_json::json!({"version": 2}),
         )
         .await;
     assert_eq!(res.status(), 201, "{}", res.text().await.unwrap());
-    assert_eq!(served_contract(&ts, &id, 3).await, "0.3.0");
-    assert_eq!(stored_root(&ts, &id), "0.3.0");
-    // Restoring v2 brings clax@1.0 back.
+    let fork: serde_json::Value = res.json().await.unwrap();
+    let fid = fork["artifact"]["id"].as_str().unwrap();
+    assert_eq!(served_contract(&ts, fid, 1).await, "clax@1.0");
+    assert_eq!(stored_root(&ts, fid), "clax@1.0");
     let res = ts
         .post_json(
             &format!("/api/artifacts/{id}/versions:restore"),
-            serde_json::json!({"version": 2, "if_version": 3}),
+            serde_json::json!({"version": 2, "if_version": 2}),
         )
         .await;
     assert_eq!(res.status(), 201, "{}", res.text().await.unwrap());
-    assert_eq!(served_contract(&ts, &id, 4).await, "clax@1.0");
+    assert_eq!(served_contract(&ts, &id, 3).await, "clax@1.0");
     assert_eq!(stored_root(&ts, &id), "clax@1.0");
 }
 
@@ -161,7 +167,7 @@ async fn every_clax_json_the_daemon_writes_names_the_root_in_force() {
     let ts = TestServer::spawn().await;
     let id = upgraded(&ts).await;
     // A capabilities argument alone, on a clax@1.0 artifact: its clax.json
-    // names the stored root.
+    // names the previous version's root.
     publish_next(
         &ts,
         &id,
@@ -179,6 +185,8 @@ async fn every_clax_json_the_daemon_writes_names_the_root_in_force() {
     // the new version's clax.json declares it, with the capabilities.
     let created = ts.publish("L", &[("index.html", "<p>1")]).await;
     let legacy = created["artifact"]["id"].as_str().unwrap().to_string();
+    ts.store
+        .make_legacy_for_test(&clax_core::ArtifactId::parse(&legacy).unwrap(), 1);
     publish_next(
         &ts,
         &legacy,
@@ -192,17 +200,29 @@ async fn every_clax_json_the_daemon_writes_names_the_root_in_force() {
         serde_json::json!({"contract": "clax@1.0", "capabilities": {}})
     );
     assert_eq!(served_contract(&ts, &legacy, 2).await, "clax@1.0");
-    // And over a carried clax.json naming none, keeping its capabilities.
+    // And over a carried clax.json naming none (one published before root
+    // contracts, its bytes put in the version's place), keeping its
+    // capabilities.
     let created = ts
         .publish(
             "C",
             &[
                 ("index.html", "<p>1"),
-                ("clax.json", "{\"capabilities\": {\"db\": {}}}"),
+                (
+                    "clax.json",
+                    "{\"contract\": \"clax@1.0\", \"capabilities\": {\"db\": {}}}",
+                ),
             ],
         )
         .await;
     let carried = created["artifact"]["id"].as_str().unwrap().to_string();
+    ts.store
+        .rewrite_manifest_for_test(
+            &clax_core::ArtifactId::parse(&carried).unwrap(),
+            1,
+            b"{\"capabilities\": {\"db\": {}}}",
+        )
+        .await;
     assert_eq!(served_contract(&ts, &carried, 1).await, "0.3.0");
     publish_next(
         &ts,
@@ -239,7 +259,7 @@ async fn serves_wrapped_index_and_files_with_caching_headers() {
     let html = res.text().await.unwrap();
     assert!(html.starts_with("<!doctype html>"));
     assert!(html.contains(&format!(
-        "data-artifact=\"{id}\" data-version=\"1\" data-contract=\"0.3.0\""
+        "data-artifact=\"{id}\" data-version=\"1\" data-contract=\"clax@1.0\""
     )));
     let res = ts.site_get(id, "/_clax/v/1/css/a.css").await;
     assert_eq!(res.headers()["content-type"], "text/css");
@@ -1102,7 +1122,7 @@ async fn an_html_file_that_is_not_utf8_is_served_as_stored_and_remembered() {
     let res = ts
         .post_json(
             "/api/artifacts",
-            serde_json::json!({"title": "L", "files": {
+            serde_json::json!({"contract": "clax@1.0", "title": "L", "files": {
                 "index.html": {"content": "<p>i</p>", "encoding": "utf8"},
                 "latin1.html": {"content": "PHA+Y2Fm6TwvcD4=", "encoding": "base64"}
             }}),

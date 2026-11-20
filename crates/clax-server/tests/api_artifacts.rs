@@ -77,7 +77,7 @@ async fn validation_errors_are_400_with_codes() {
     let res = ts
         .post_json(
             "/api/artifacts",
-            json!({"files": {"index.html": {"content": "1"}, "../x": {"content": "1"}}}),
+            json!({"contract": "clax@1.0", "files": {"index.html": {"content": "1"}, "../x": {"content": "1"}}}),
         )
         .await;
     assert_eq!(
@@ -413,6 +413,60 @@ async fn a_page_publish_is_announced_by_page() {
     );
 }
 
+#[tokio::test]
+async fn a_new_artifact_that_declares_no_root_contract_is_refused() {
+    let ts = TestServer::spawn().await;
+    let page = json!({"content": "<p>"});
+    for body in [
+        json!({"title": "None", "files": {"index.html": page}}),
+        json!({"title": "Sent", "files": {"index.html": page,
+            "clax.json": {"content": "{\"capabilities\": {}}"}}}),
+        json!({"title": "Caps", "capabilities": {"db": {}}, "files": {"index.html": page}}),
+    ] {
+        let (s, v) = publish_body(&ts, None, 0, body.clone()).await;
+        assert_eq!(
+            (s, v["error"]["code"].as_str()),
+            (400, Some("contract_required")),
+            "{body}: {v}"
+        );
+        let message = v["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("\"contract\": \"clax@1.0\" in clax.json, or pass contract"),
+            "{message}"
+        );
+    }
+    let list: serde_json::Value = ts.get("/api/artifacts").await.json().await.unwrap();
+    assert_eq!(list["artifacts"], json!([]), "nothing is published");
+}
+
+#[tokio::test]
+async fn a_legacy_pages_own_publish_is_refused_and_its_version_still_served_legacy() {
+    let ts = TestServer::spawn().await;
+    let a = ts
+        .publish("Poll", &[("index.html", "<!doctype html><body>0</body>")])
+        .await;
+    let aid = a["artifact"]["id"].as_str().unwrap().to_string();
+    ts.store
+        .make_legacy_for_test(&clax_core::ArtifactId::parse(&aid).unwrap(), 1);
+    let body = json!({"if_version": 1, "files": {"index.html": {"content": "<!doctype html><body>1</body>", "encoding": "utf8"}}});
+    let res = ts
+        .authed(
+            ts.client
+                .post(format!("{}/api/artifacts/{aid}/versions", ts.base)),
+        )
+        .header("x-clax-via", "page")
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 400);
+    let v: serde_json::Value = res.json().await.unwrap();
+    assert_eq!(v["error"]["code"], "contract_required", "{v}");
+    // The version stays as it was published: served legacy.
+    let html = ts.site_get(&aid, "/_clax/v/1/").await.text().await.unwrap();
+    assert!(html.contains("data-contract=\"0.3.0\""), "{html}");
+}
+
 async fn patch(ts: &TestServer, aid: &str, body: serde_json::Value) -> reqwest::Response {
     ts.authed(ts.client.patch(format!("{}/api/artifacts/{aid}", ts.base)))
         .json(&body)
@@ -424,18 +478,20 @@ async fn patch(ts: &TestServer, aid: &str, body: serde_json::Value) -> reqwest::
 #[tokio::test]
 async fn patch_replaces_the_capabilities_declaration() {
     let ts = TestServer::spawn().await;
-    // Published without clax.json, so PATCH declares (see
-    // patch_cannot_change_a_declaration_clax_json_owns).
+    // A version with no clax.json (published before root contracts), so
+    // PATCH declares (see patch_cannot_change_a_declaration_clax_json_owns).
     let res = ts
         .post_json(
             "/api/artifacts",
-            json!({"title": "T", "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}}),
+            json!({"contract": "clax@1.0", "title": "T", "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}}),
         )
         .await;
     let aid = res.json::<serde_json::Value>().await.unwrap()["artifact"]["id"]
         .as_str()
         .unwrap()
         .to_string();
+    ts.store
+        .make_legacy_for_test(&clax_core::ArtifactId::parse(&aid).unwrap(), 1);
     let v: serde_json::Value = patch(&ts, &aid, json!({"capabilities": {"artifact": {}}}))
         .await
         .json()
@@ -487,8 +543,7 @@ async fn patch_replaces_the_capabilities_declaration() {
 async fn publish_capabilities_are_a_full_set_and_validated() {
     let ts = TestServer::spawn().await;
     let page = |caps: Option<serde_json::Value>, v: Option<u32>| {
-        let mut b =
-            json!({"title": "T", "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}});
+        let mut b = json!({"contract": "clax@1.0", "title": "T", "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}});
         if let Some(c) = caps {
             b["capabilities"] = c;
         }
@@ -553,6 +608,9 @@ async fn a_read_declaration_naming_its_own_artifact_is_refused() {
     let ts = TestServer::spawn().await;
     let created = ts.publish("A", &[("index.html", "<p>v1</p>")]).await;
     let aid = created["artifact"]["id"].as_str().unwrap().to_string();
+    // No clax.json owns its declaration, so PATCH declares.
+    ts.store
+        .make_legacy_for_test(&clax_core::ArtifactId::parse(&aid).unwrap(), 1);
     let other = ts.publish("B", &[("index.html", "<p>b</p>")]).await;
     let bid = other["artifact"]["id"].as_str().unwrap().to_string();
     let code = |v: serde_json::Value| v["error"]["code"].clone();
@@ -609,10 +667,10 @@ async fn publish_body(
     (res.status().as_u16(), res.json().await.unwrap())
 }
 
-/// The manifest declaring `caps` and no root contract.
+/// The manifest declaring `caps` under `clax@1.0`, as the daemon writes it.
 fn manifest(caps: serde_json::Value) -> clax_core::manifest::Manifest {
     clax_core::manifest::Manifest {
-        contract: None,
+        contract: Some(clax_core::contract::Version::FIRST),
         capabilities: caps,
     }
 }
@@ -634,7 +692,7 @@ fn file_paths(v: &serde_json::Value) -> Vec<String> {
 #[tokio::test]
 async fn a_publish_with_clax_json_declares_from_it() {
     let ts = TestServer::spawn().await;
-    let manifest = "{\"capabilities\": {\"db\": {}}}";
+    let manifest = "{\"contract\": \"clax@1.0\", \"capabilities\": {\"db\": {}}}";
     let (s, v) = publish_body(
         &ts,
         None,
@@ -664,9 +722,11 @@ async fn a_publish_with_clax_json_declares_from_it() {
         ("[]", "invalid_manifest"),
         ("{\"capabilities\": ", "invalid_manifest"),
         (
-            "{\"capabilities\": {\"comments\": {\"composer_only\": 1}}}",
+            "{\"contract\": \"clax@1.0\", \"capabilities\": {\"comments\": {\"composer_only\": 1}}}",
             "invalid_capabilities",
         ),
+        // A manifest that names no root contract, which is never rewritten.
+        ("{\"capabilities\": {}}", "contract_required"),
     ] {
         let (s, v) = publish_body(
             &ts,
@@ -692,7 +752,7 @@ async fn a_capabilities_argument_that_differs_from_clax_json_is_refused() {
     let ts = TestServer::spawn().await;
     let files = || {
         json!({"index.html": {"content": "<p>"},
-               "clax.json": {"content": "{\"capabilities\": {\"db\": {}}}"}})
+               "clax.json": {"content": "{\"contract\": \"clax@1.0\", \"capabilities\": {\"db\": {}}}"}})
     };
     let (s, v) = publish_body(
         &ts,
@@ -792,7 +852,7 @@ async fn a_declaration_this_clax_does_not_serve_is_refused() {
 }
 
 #[tokio::test]
-async fn capability_versions_take_the_artifacts_stored_root() {
+async fn capability_versions_take_the_previous_versions_root() {
     let ts = TestServer::spawn().await;
     let (s, v) = publish_body(
         &ts,
@@ -804,7 +864,7 @@ async fn capability_versions_take_the_artifacts_stored_root() {
     assert_eq!(s, 201, "{v}");
     assert_eq!(v["artifact"]["contract_version"], "clax@1.0", "{v}");
     let aid = v["artifact"]["id"].as_str().unwrap().to_string();
-    // The root is kept, so capabilities alone may declare versions.
+    // The previous version's root carries, so capabilities alone may declare versions.
     let (s, v) = publish_body(
         &ts,
         Some(&aid),
@@ -819,16 +879,17 @@ async fn capability_versions_take_the_artifacts_stored_root() {
         "{v}"
     );
     assert_eq!(v["artifact"]["contract_version"], "clax@1.0", "{v}");
-    // A legacy artifact has no root to take.
+    // A version published before root contracts has no root to take.
     let (_, v) = publish_body(
         &ts,
         None,
         0,
-        json!({"files": {"index.html": {"content": "<p>"}}}),
+        json!({"contract": "clax@1.0", "files": {"index.html": {"content": "<p>"}}}),
     )
     .await;
-    assert_eq!(v["artifact"]["contract_version"], "0.3.0", "{v}");
     let legacy = v["artifact"]["id"].as_str().unwrap().to_string();
+    ts.store
+        .make_legacy_for_test(&clax_core::ArtifactId::parse(&legacy).unwrap(), 1);
     let (s, v) = publish_body(
         &ts,
         Some(&legacy),
@@ -851,7 +912,7 @@ async fn a_capabilities_argument_alone_writes_clax_json() {
         &ts,
         None,
         0,
-        json!({"capabilities": caps, "files": {"index.html": {"content": "<p>"}}}),
+        json!({"contract": "clax@1.0", "capabilities": caps, "files": {"index.html": {"content": "<p>"}}}),
     )
     .await;
     assert_eq!(s, 201, "{v}");
@@ -891,7 +952,7 @@ async fn clax_json_carries_forward_when_a_publish_names_neither() {
         &ts,
         None,
         0,
-        json!({"capabilities": {"db": {}}, "files": {"index.html": {"content": "<p>"}}}),
+        json!({"contract": "clax@1.0", "capabilities": {"db": {}}, "files": {"index.html": {"content": "<p>"}}}),
     )
     .await;
     let aid = v["artifact"]["id"].as_str().unwrap().to_string();
@@ -914,7 +975,7 @@ async fn clax_json_carries_forward_when_a_publish_names_neither() {
             .to_vec(),
         clax_core::manifest::render(&manifest(json!({"db": {}})))
     );
-    // Removing the file clears the declaration.
+    // Removing the file would leave the version no root contract.
     let (s, v) = publish_body(
         &ts,
         Some(&aid),
@@ -922,22 +983,30 @@ async fn clax_json_carries_forward_when_a_publish_names_neither() {
         json!({"files": {"index.html": {"content": "<p>3"}, "clax.json": null}}),
     )
     .await;
-    assert_eq!(s, 201, "{v}");
-    assert_eq!(file_paths(&v), ["index.html"]);
-    assert_eq!(v["artifact"]["capabilities"], json!({}), "{v}");
-    // A page without one keeps its declaration and gains no file.
-    let res = patch(&ts, &aid, json!({"capabilities": {"user": {}}})).await;
-    assert_eq!(res.status(), 200);
+    assert_eq!(
+        (s, v["error"]["code"].as_str()),
+        (400, Some("contract_required")),
+        "{v}"
+    );
+    // A capabilities argument alone is written into it with the carried root.
     let (s, v) = publish_body(
         &ts,
         Some(&aid),
-        3,
-        json!({"files": {"index.html": {"content": "<p>4"}}}),
+        2,
+        json!({"capabilities": {"user": {}}, "files": {"index.html": {"content": "<p>3"}}}),
     )
     .await;
     assert_eq!(s, 201, "{v}");
-    assert_eq!(file_paths(&v), ["index.html"]);
     assert_eq!(v["artifact"]["capabilities"], json!({"user": {}}), "{v}");
+    assert_eq!(
+        version_file(&ts, &aid, 3, "clax.json")
+            .await
+            .bytes()
+            .await
+            .unwrap()
+            .to_vec(),
+        clax_core::manifest::render(&manifest(json!({"user": {}})))
+    );
 }
 
 #[tokio::test]
@@ -947,7 +1016,7 @@ async fn patch_cannot_change_a_declaration_clax_json_owns() {
         &ts,
         None,
         0,
-        json!({"capabilities": {"db": {}}, "files": {"index.html": {"content": "<p>"}}}),
+        json!({"contract": "clax@1.0", "capabilities": {"db": {}}, "files": {"index.html": {"content": "<p>"}}}),
     )
     .await;
     let aid = v["artifact"]["id"].as_str().unwrap().to_string();
@@ -958,15 +1027,10 @@ async fn patch_cannot_change_a_declaration_clax_json_owns() {
     // The declaration in force is no change.
     let res = patch(&ts, &aid, json!({"capabilities": {"db": {}}})).await;
     assert_eq!(res.status(), 200);
-    // Without clax.json, PATCH declares as before.
-    let (s, _) = publish_body(
-        &ts,
-        Some(&aid),
-        1,
-        json!({"files": {"index.html": {"content": "<p>2"}, "clax.json": null}}),
-    )
-    .await;
-    assert_eq!(s, 201);
+    // Without clax.json (a version published before it), PATCH declares as
+    // before.
+    ts.store
+        .make_legacy_for_test(&clax_core::ArtifactId::parse(&aid).unwrap(), 1);
     let res = patch(&ts, &aid, json!({"capabilities": {"user": {}}})).await;
     assert_eq!(res.status(), 200);
     let v: serde_json::Value = res.json().await.unwrap();
@@ -975,32 +1039,27 @@ async fn patch_cannot_change_a_declaration_clax_json_owns() {
 
 #[tokio::test]
 async fn a_clax_json_from_before_manifests_owns_nothing() {
-    use clax_core::publish::{DecodedFile, FileChange, PublishRequest, validate};
     let ts = TestServer::spawn().await;
-    // A page's own clax.json, published before clax.json meant anything.
-    let req: PublishRequest = serde_json::from_value(json!({
-        "title": "Old",
-        "files": {"index.html": {"content": "<p>1</p>"}},
-    }))
-    .unwrap();
-    let mut v1 = validate(req).unwrap();
-    v1.files.insert(
-        "clax.json".into(),
-        FileChange::Put(DecodedFile {
-            bytes: br#"{"theme": "dark"}"#.to_vec(),
-            content_type: "application/json".into(),
-        }),
-    );
-    let (a, _) = ts
-        .store
-        .create_artifact_async(&clax_core::audit::AuditCtx::DAEMON, v1, None)
-        .await
-        .unwrap();
-    let aid = a.id;
+    // A page's own clax.json, published before clax.json meant anything: no
+    // write makes one now, so its bytes are put in the version's place.
+    let (s, v) = publish_body(
+        &ts,
+        None,
+        0,
+        json!({"title": "Old", "files": {"index.html": {"content": "<p>1</p>"},
+            "clax.json": {"content": "{\"contract\": \"clax@1.0\", \"capabilities\": {}}"}}}),
+    )
+    .await;
+    assert_eq!(s, 201, "{v}");
+    let aid = v["artifact"]["id"].as_str().unwrap().to_string();
+    let id = clax_core::ArtifactId::parse(&aid).unwrap();
+    ts.store
+        .rewrite_manifest_for_test(&id, 1, br#"{"theme": "dark"}"#)
+        .await;
     // PATCH declares as for a page without one.
     let res = patch(&ts, &aid, json!({"capabilities": {"db": {}}})).await;
     assert_eq!(res.status(), 200);
-    // A publish naming neither carries it, unread, and keeps the declaration.
+    // A publish naming neither would carry it, and with it no root contract.
     let (s, v) = publish_body(
         &ts,
         Some(&aid),
@@ -1008,27 +1067,22 @@ async fn a_clax_json_from_before_manifests_owns_nothing() {
         json!({"files": {"index.html": {"content": "<p>2</p>"}}}),
     )
     .await;
-    assert_eq!(s, 201, "{v}");
-    assert_eq!(v["artifact"]["capabilities"], json!({"db": {}}), "{v}");
     assert_eq!(
-        version_file(&ts, &aid, 2, "clax.json")
-            .await
-            .text()
-            .await
-            .unwrap(),
-        r#"{"theme": "dark"}"#
+        (s, v["error"]["code"].as_str()),
+        (400, Some("contract_required")),
+        "{v}"
     );
     // Declaring writes over it.
-    let (s, _) = publish_body(
+    let (s, v) = publish_body(
         &ts,
         Some(&aid),
-        2,
-        json!({"capabilities": {"db": {}}, "files": {"index.html": {"content": "<p>3</p>"}}}),
+        1,
+        json!({"contract": "clax@1.0", "capabilities": {"db": {}}, "files": {"index.html": {"content": "<p>3</p>"}}}),
     )
     .await;
-    assert_eq!(s, 201);
+    assert_eq!(s, 201, "{v}");
     assert_eq!(
-        version_file(&ts, &aid, 3, "clax.json")
+        version_file(&ts, &aid, 2, "clax.json")
             .await
             .bytes()
             .await

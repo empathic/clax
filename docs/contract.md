@@ -99,8 +99,10 @@ and the database from the command line". Without `--json`, `read` writes the
 file's content (no trailing newline added) and `asset upload` prints one asset
 URL per line. The other commands' JSON is their own shape, not the tool
 result shape below. `clax publish` takes a new artifact's title from
-`--title`, else the page's `<title>`, as the `publish` tool does. `clax
-open` exits 1 with `could not open a browser; open <url> yourself` when the
+`--title`, else the page's `<title>`, as the `publish` tool does, and its
+root contract from `--contract` (the tool's `contract`), else a `clax.json`
+among its files; an update with neither carries the previous version's.
+`clax open` exits 1 with `could not open a browser; open <url> yourself` when the
 opener fails (see `open`); `clax open --json` only prints the URL.
 
 ### Results
@@ -253,7 +255,7 @@ Arguments:
 | `note` | string | no | This version's change note for the person, at most 280 characters (longer is cut, with `note_truncated: true`). |
 | `addresses` | array of thread IDs | no | Threads of this artifact this version addresses (at most 50). Linking does not resolve them. |
 | `capabilities` | object | no | The page's runtime capabilities declaration, as a full set (below). Clax writes it as the version's `clax.json`; with a `clax.json` in `files`, it must equal that file's. |
-| `contract` | string | no | The root contract the page is written against, `clax@<major>.<minor>` such as `clax@1.0` (below). Omitted keeps the artifact's; with a `clax.json` in `files`, it must equal that file's `contract`. |
+| `contract` | string | no | The root contract the page is written against, `clax@<major>.<minor>` such as `clax@1.0` (below). Omitted carries the previous version's `clax.json`; every new version declares one, here or in a `clax.json` in `files` (else `contract_required`), and with a `clax.json` in `files` it must equal that file's `contract`. |
 | `tags` | array of strings | no | Existing tags (names or IDs, see "Tags") to add to the artifact once published. |
 
 On an update, an omitted `title`, `description`, `icon` or `capabilities`
@@ -263,7 +265,7 @@ one rather than merging with it, and `{}` clears it.
 
 The declaration is also a file: `clax.json` at the artifact's root,
 `{"contract": "clax@1.0", "capabilities": {...}}` (`contract`, the root
-contract, is optional; below), versioned, read, forked and pushed like any
+contract, which every new version declares; below), versioned, read, forked and pushed like any
 other. A publish whose `files` carry `clax.json` declares what it says;
 other top-level keys, or a file that is not such an object, are 400
 `invalid_manifest`, and a `capabilities` argument that differs from it is
@@ -272,12 +274,11 @@ other top-level keys, or a file that is not such an object, are 400
 (two-space indented JSON with a trailing newline). Naming neither carries the
 previous version's `clax.json` forward with its declaration, and
 `"clax.json": null` without `capabilities` clears the declaration to `{}`.
-A page published before `clax.json` has none until a publish declares.
-A `clax.json` such a page held of its own, which is not a manifest, declares
-nothing while it is carried forward: a publish naming neither keeps the
-stored declaration and the file as they are, and `PATCH` still declares.
-A publish that sends that file again is 400 `invalid_manifest`, and one
-with `capabilities` writes the manifest over it.
+A page published before `clax.json` has none, and its next version must
+declare a root contract (below). A `clax.json` such a page held of its
+own, which is not a manifest, declares nothing: a publish that sends that
+file again is 400 `invalid_manifest`, one with `capabilities` and
+`contract` writes the manifest over it, and `PATCH` still declares.
 On either refusal nothing is published. A declaration that
 changes the page's needs the publisher to administer it (403
 `admin_only`, below). A commit pushed to the artifact's repository
@@ -286,14 +287,14 @@ it says, and one that removes it clears the declaration. A commit whose
 `clax.json` is not a manifest or does not validate, or that changes the
 declaration when its pusher does not administer the page, is no version
 (`version.push_refused`, reason `invalid_manifest`,
-`invalid_capabilities` or `admin_only`) and stays in git. A restore's
+`invalid_capabilities`, `contract_required` or `admin_only`) and stays in git. A restore's
 `capabilities` is written as the restored version's `clax.json`.
 `clax.json` is in no content hash (`content_sha256`), so a version the
 daemon writes it into keeps the hash of the files it was sent.
 
 The manifest also says which contract the page is written against:
 `{"contract": "clax@1.0", "capabilities": {"db": {"version": "1.2"}}}`.
-`contract` is the root contract, optional, `clax@<major>.<minor>`; a
+`contract` is the root contract, `clax@<major>.<minor>`; a
 capability's `version`, a key every capability reserves, is that
 capability's own version, `<major>.<minor>`, and a capability that declares
 none is at `1.0`. Each means "written against this major, needing at least
@@ -306,28 +307,44 @@ or the argument) is 400 `invalid_manifest`, a malformed `version` 400
 `clax.json` sent with it 400 `manifest_mismatch`. A root, or a capability
 version, the daemon does not serve (a major it does not serve, or a minor
 above the one it serves) is 400 `contract_unsupported`, whose message names
-what was asked and the versions served. A capability `version` needs a root
-contract in force, declared with it or stored on the artifact (else 400
-`invalid_manifest`). Each version is served under its own root, the
-`contract` its `clax.json` names, as the bridge tag's `data-contract`, from
-which the bridge chooses the page's globals ("Compatibility with
-claude.ai"); a version with no `clax.json`, or one naming no `contract`, is
-legacy and served as `0.3.0`. Publishing under a new root leaves earlier
-versions served as they were. The artifact also stores a root, the default
-for the versions the daemon writes: declaring one (argument or `clax.json`)
-stores it, a publish naming none (no argument, no `clax.json`) keeps it, and
-an artifact that never declared one stores `0.3.0`. Every `clax.json` the
-daemon writes names the root in force, the declared one, else the stored
-one: the file it renders from `capabilities`, and, for a `contract`
-argument with no `clax.json`, the previous version's file (or a new one
-declaring the artifact's capabilities) with that root written in. A
-`clax.json` sent without `contract` is written as sent: its version is
-legacy, and the stored root stays. A restore takes the restored version's
-root and stores it, so restoring a legacy version returns the artifact to
-legacy; a fork takes the forked version's root; a draft of an app keeps the
-app's. A commit pushed with a `clax.json` declares its root the same way;
-one the daemon does not serve is refused as other declarations are
-(`version.push_refused`, reason `contract_unsupported`).
+what was asked and the versions served.
+
+Every new version declares its root contract: its `clax.json` names a
+`contract`, sent with it, written by the daemon from the `contract`
+argument, or carried forward from the previous version. A write that would
+make a version without one is refused 400 `contract_required`, whose
+message says how to declare (`"contract": "clax@1.0"` in `clax.json`, or
+the `contract` argument), and nothing is published: a new artifact that
+declares none, a `clax.json` sent without `contract` (never rewritten),
+`"clax.json": null`, and a publish naming neither to an artifact whose
+current version declares none. A publish naming neither to an artifact
+whose current version declares one carries that `clax.json` forward, and a
+`capabilities` argument with no `contract` is written into it with that
+root. Every `clax.json` the daemon writes names the root in force, the
+declared one, else the previous version's: the file it renders from
+`capabilities`, and, for a `contract` argument with no `clax.json`, the
+previous version's file (or a new one declaring the artifact's
+capabilities) with that root written in. A capability `version` needs a
+root in force, declared with it or the previous version's (else 400
+`invalid_manifest`).
+
+Each version is served under its own root, the `contract` its `clax.json`
+names, as the bridge tag's `data-contract`, from which the bridge chooses
+the page's globals ("Compatibility with claude.ai"). A version published
+before root contracts, with no `clax.json` or one naming no `contract`, is
+legacy and served as `0.3.0`, with `window.claude`, as it always was; no
+write makes a new one. Publishing under a new root leaves earlier versions
+served as they were. A restore and a fork are new writes: each takes the
+source version's root, and a legacy source is refused `contract_required`.
+The artifact also records the root of its latest version (`0.3.0` for one
+whose versions all predate root contracts). A draft of an app keeps the
+app's. Until the Clax app's bundles and publishes declare a root, an
+app (an artifact a session of the app's harness made), its drafts and a
+live page's snapshots are exempt from `contract_required`. A commit pushed
+with a `clax.json` declares its root the same way; one the daemon does not
+serve, and one whose tree has no `clax.json` naming a `contract`, are
+refused as other declarations are (`version.push_refused`, reason
+`contract_unsupported` or `contract_required`).
 
 The result also carries `note` and `addressed` (every thread linked to the
 new version: those named, plus those this session was marked working on for
@@ -378,7 +395,9 @@ answers as a publish does (201 `{artifact, version, url, note_truncated}`),
 and a `version` event follows. Errors: 409 `conflict` with `current` when
 `if_version` is not the current version; 404 `not_found` for an unknown
 artifact or version; 400 `invalid_args` when `version` or `if_version` is
-missing; 400 `live_page` for a live page. On a hosted Clax it needs
+missing; 400 `live_page` for a live page; 400 `contract_required` when
+version `n` declares no root contract (published before root contracts),
+as the new version would not. On a hosted Clax it needs
 `clax-artifacts` `update` in the owner's reach (403 `not_permitted` at a
 page shared with the owner as a viewer, or open by its link), and
 `capabilities` that change the page's need the owner to administer it
@@ -487,6 +506,11 @@ Errors:
 - `contract_unsupported`: the root `contract`, or a capability's `version`,
   is one the daemon does not serve; the message names what was asked and
   the versions served (see `clax.json` above).
+- `contract_required`: the version would declare no root contract (a new
+  artifact declaring none, a `clax.json` sent without `contract`, or a
+  publish declaring nothing to a page whose current version declares
+  none); the message says how to declare. A restore or fork of a version
+  published before root contracts is refused the same.
 - `invalid_icon`: `icon.svg` breaks a rule of the icon subset ("Page
   contract"). The message is the sentence to act on; extra field `rule`
   names the rule: `too_large`, `not_xml`, `doctype`, `nesting`,
@@ -715,7 +739,9 @@ an agent of another machine lacking read is refused 403 `not_permitted`
 as every read is, and a person's browser 404; lacking `create`, 403
 `not_permitted`; a guest
 403 `not_permitted` (on a hosted daemon, 401 `sign_in_required`); a live
-page 400 `live_page`.
+page 400 `live_page`; a version that declares no root contract (published
+before root contracts) 400 `contract_required`, as the fork's version 1
+would not.
 
 ```json
 { "artifact_id": "9z1x4c7v2b5n", "url": "http://localhost:7480/a/9z1x4c7v2b5n", "version": 1,
@@ -723,7 +749,7 @@ page 400 `live_page`.
   "feedback": [] }
 ```
 
-Errors: `invalid_id`, `not_found`, `unknown_version`, `not_permitted`.
+Errors: `invalid_id`, `not_found`, `unknown_version`, `not_permitted`, `contract_required`.
 
 ### publish_public
 
@@ -7985,14 +8011,17 @@ Declare the contract the page is written against and what it uses in
 or pass `contract` and the inner object as `capabilities` on `publish` and
 Clax writes the file. The `capabilities` object is the full set: passing it
 replaces the stored one, omitting it (and any `clax.json`) keeps it, and
-`{}` clears it; omitting `contract` keeps the stored one. A `capabilities`
+`{}` clears it. Every new version declares the contract: a new page names
+it (in `clax.json` or as `contract`), a later publish naming neither
+carries the previous version's `clax.json`, and a version left without one
+is refused (`contract_required`). A `capabilities`
 or `contract` argument that differs from the `clax.json` sent with it is
 refused (`manifest_mismatch`). A capability's config may name its
 `version`, `"<major>.<minor>"`: written against that major, needing at
 least that minor, as `{"db": {"version": "1.0"}}`. Omitted, it is `1.0`,
 the capability's first version, never the latest: declare one only to opt
 into a later version. `version` means nothing else in any capability, and
-it needs a root contract, declared or kept. Publishing refuses a contract
+it needs a root contract, declared or carried. Publishing refuses a contract
 or a version the daemon does not serve (`contract_unsupported`). Render
 without a capability first and light features up when its `available`
 resolves `true`: it is `false` for a name the page did not declare and
@@ -8000,7 +8029,7 @@ outside the Clax viewer (on the artifact's own site opened directly, `db`,
 `assets`, `user` and `room` still work). `permissions` and `user` need no
 declaration.
 
-A page that declares no `contract` still gets `window.claude` beside `window.clax`, as on claude.ai: its `use(name)` resolves a namespace or `null` (contract 0.3.0, `<daemon_url>/_clax/contract/0.3.0/<name>.d.ts`); declaring `clax@1.0` removes it.
+A page published before root contracts, which declares no `contract`, still gets `window.claude` beside `window.clax`, as on claude.ai: its `use(name)` resolves a namespace or `null` (contract 0.3.0, `<daemon_url>/_clax/contract/0.3.0/<name>.d.ts`). Its next version must declare one, and declaring `clax@1.0` removes `window.claude`.
 
 A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `share`, `file`, `camera`, `location`) is in force only once the person who answers for the artifact approves (on your own Clax, its owner; on a hosted Clax, the page's maker) the version that first declares it, a new `net` host, or a new major `version` of it, in Clax. Until then its `available` is `false`, and the version before keeps what was approved; a new minor needs no approval. Publishing never approves, whoever publishes; the publish result says what waits. Tell the person to approve it in Clax.
 
@@ -8218,15 +8247,18 @@ plan for:
 
 ### Compatibility with claude.ai
 
-A page written for claude.ai's runtime, `window.claude.use(name)`, runs in
-Clax unchanged as long as it declares no root contract. Which globals the
+A page written for claude.ai's runtime, `window.claude.use(name)`, and
+published before root contracts runs in Clax unchanged: its versions
+declare none. Every new version declares one (`contract_required` under
+publishing, above), under which `window.claude` is absent, so such a page
+moves to `window.clax` when it is next published. Which globals the
 bridge installs follows the page's root, its bridge tag's `data-contract`
 (`contract` under publishing, above):
 
 | `data-contract` | `window.clax` | `window.claude` |
 |---|---|---|
 | `clax@1.x` | root contract 1.x; each capability at its declared `version` (`1.0` when undeclared) | absent |
-| `0.3.0`, `0.2.61` or empty: every page published before the root contract existed, and every page that declares none | root contract 1.0; every capability at `1.0` | the polyfill, contract 0.3.0 |
+| `0.3.0`, `0.2.61` or empty: every version published before the root contract existed (no new version declares none) | root contract 1.0; every capability at `1.0` | the polyfill, contract 0.3.0 |
 
 Both exist before any page script runs. `window.claude` is read-only and
 non-configurable. `window.clax` is read-only but configurable, so a page's

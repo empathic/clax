@@ -109,8 +109,10 @@ pub struct PublishArgs {
     /// `clax.json`; with a `clax.json` in `files`, it must equal that file's.
     pub capabilities: Option<Value>,
     /// The root contract the page is written against, such as `clax@1.0`;
-    /// omitted keeps the artifact's. Needed for a capability's `version`;
-    /// with a `clax.json` in `files`, it must equal that file's `contract`.
+    /// omitted carries the previous version's `clax.json`. Every new
+    /// version declares one, here or in a `clax.json` in `files` (else
+    /// `contract_required`); with a `clax.json` in `files`, it must equal
+    /// that file's `contract`.
     pub contract: Option<String>,
     /// A short change note for the person, at most 280 characters.
     pub note: Option<String>,

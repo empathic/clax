@@ -23,7 +23,7 @@ async fn remote_artifact(public: &Public, page: &str) -> String {
         .cli(
             Method::POST,
             "/api/artifacts",
-            Some(json!({"title": "Theirs",
+            Some(json!({"contract": "clax@1.0", "title": "Theirs",
                 "files": {"index.html": {"content": page, "encoding": "utf8"}}})),
         )
         .await;

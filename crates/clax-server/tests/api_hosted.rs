@@ -2174,7 +2174,7 @@ async fn no_owner_path_reads_a_members_page() {
     let (_, r) = agent
         .call(
             "publish",
-            json!({"html": "<h1>Mia's</h1>", "title": "Mia's", "capabilities": {"db": {}}}),
+            json!({"contract": "clax@1.0", "html": "<h1>Mia's</h1>", "title": "Mia's", "capabilities": {"db": {}}}),
         )
         .await;
     assert_eq!(tool_code(&r), "", "{r}");
@@ -2479,7 +2479,7 @@ async fn no_owner_path_reads_a_members_page() {
         job(reqwest::Method::POST, "/api/jobs/j-none/steps/publish")
             .json(&json!({"publish": {
                 "artifact_id": mias, "base": 1,
-                "request": {"title": "Mine now", "files":
+                "request": {"contract": "clax@1.0", "title": "Mine now", "files":
                     {"index.html": {"content": "<h1>the owner's</h1>", "encoding": "utf8"}}},
             }}))
             .send()
@@ -2644,7 +2644,7 @@ async fn an_editors_restore_of_a_version_that_declared_others_is_admin_only() {
     let (_, r) = agent
         .call(
             "publish",
-            json!({"html": "<h1>1</h1>", "title": "Mia's", "capabilities": wide.clone()}),
+            json!({"contract": "clax@1.0", "html": "<h1>1</h1>", "title": "Mia's", "capabilities": wide.clone()}),
         )
         .await;
     assert_eq!(tool_code(&r), "", "{r}");
@@ -2723,7 +2723,7 @@ async fn an_editors_clax_json_that_changes_the_declaration_is_admin_only() {
     let (_, r) = agent
         .call(
             "publish",
-            json!({"html": "<h1>1</h1>", "title": "Mia's", "capabilities": {}}),
+            json!({"contract": "clax@1.0", "html": "<h1>1</h1>", "title": "Mia's", "capabilities": {}}),
         )
         .await;
     assert_eq!(tool_code(&r), "", "{r}");
@@ -2762,12 +2762,12 @@ async fn an_editors_clax_json_that_changes_the_declaration_is_admin_only() {
         .await
     };
     // The file declares as the argument does: a change is the maker's.
-    let (s, v) = publish(r#"{"capabilities": {"db": {}}}"#).await;
+    let (s, v) = publish(r#"{"contract": "clax@1.0", "capabilities": {"db": {}}}"#).await;
     assert_eq!((s, code(&v)), (403, "admin_only"), "{v}");
     let aid = clax_core::ArtifactId::parse(&id).unwrap();
     assert_eq!(site.ts.store.list_versions(&aid).unwrap().len(), 1);
     // The declaration in force, as the file, is the editor's to publish.
-    let (s, v) = publish(r#"{"capabilities": {}}"#).await;
+    let (s, v) = publish(r#"{"contract": "clax@1.0", "capabilities": {}}"#).await;
     assert_eq!(s, 201, "{v}");
 }
 
@@ -2782,7 +2782,7 @@ async fn a_members_page_waits_for_its_maker() {
     let (_, r) = agent
         .call(
             "publish",
-            json!({"html": "<h1>1</h1>", "title": "Mia's controls",
+            json!({"contract": "clax@1.0", "html": "<h1>1</h1>", "title": "Mia's controls",
                 "capabilities": {"shell": {}, "sample": {}, "net": {"hosts": ["x.clax.invalid"]}}}),
         )
         .await;
@@ -2851,8 +2851,10 @@ async fn a_members_page_waits_for_its_maker() {
             .post(site.url("/api/artifacts"))
             .header(HOST, format!("localhost:{}", site.ts.addr.port()))
             .bearer_auth(&site.ts.token)
-            .json(&json!({"title": "Ada's", "capabilities": declared,
-                "files": {"index.html": {"content": "<h1>a</h1>"}}}))
+            .json(
+                &json!({"contract": "clax@1.0", "title": "Ada's", "capabilities": declared,
+                "files": {"index.html": {"content": "<h1>a</h1>"}}}),
+            )
             .send()
             .await
             .unwrap(),
@@ -2889,7 +2891,7 @@ async fn the_daemon_tokens_own_routes_at_a_page_shared_with_the_owner_hold_to_th
     let (_, r) = agent
         .call(
             "publish",
-            json!({"html": "<h1>Mia's</h1>", "title": "Mia's", "capabilities": caps.clone()}),
+            json!({"contract": "clax@1.0", "html": "<h1>Mia's</h1>", "title": "Mia's", "capabilities": caps.clone()}),
         )
         .await;
     assert_eq!(tool_code(&r), "", "{r}");
@@ -3102,7 +3104,7 @@ async fn the_daemon_tokens_own_routes_at_a_page_shared_with_the_owner_hold_to_th
     // document at the owner's level.
     let publish = |capabilities: Option<Value>, docs: Value| {
         let mut p = json!({"artifact_id": mias, "base": 2, "docs": docs,
-            "request": {"title": "Mia's", "files":
+            "request": {"contract": "clax@1.0", "title": "Mia's", "files":
                 {"index.html": {"content": "<h1>edited</h1>", "encoding": "utf8"}}}});
         if let Some(c) = capabilities {
             p["request"]["capabilities"] = c;
@@ -3147,7 +3149,7 @@ async fn an_approval_request_at_a_page_that_left_the_owners_reach_is_no_longer_t
     let (_, r) = agent
         .call(
             "publish",
-            json!({"html": "<h1>Mia's</h1>", "title": "Mia's"}),
+            json!({"contract": "clax@1.0", "html": "<h1>Mia's</h1>", "title": "Mia's"}),
         )
         .await;
     assert_eq!(tool_code(&r), "", "{r}");
@@ -3230,7 +3232,7 @@ async fn the_owners_agents_get_no_comment_on_a_page_that_left_their_reach() {
     let (_, r) = agent
         .call(
             "publish",
-            json!({"html": "<h1>Mia's</h1>", "title": "Mia's page"}),
+            json!({"contract": "clax@1.0", "html": "<h1>Mia's</h1>", "title": "Mia's page"}),
         )
         .await;
     assert_eq!(tool_code(&r), "", "{r}");
@@ -3353,7 +3355,7 @@ async fn a_page_shared_with_the_owner_gives_them_its_shares_level_alone() {
     let (_, r) = agent
         .call(
             "publish",
-            json!({"html": "<h1>Mia's</h1>", "title": "Mia's", "capabilities": caps}),
+            json!({"contract": "clax@1.0", "html": "<h1>Mia's</h1>", "title": "Mia's", "capabilities": caps}),
         )
         .await;
     assert_eq!(tool_code(&r), "", "{r}");
@@ -4327,7 +4329,10 @@ async fn an_agent_token_acts_through_the_mcp_adapter_within_its_persons_rights()
         .await;
     assert_eq!(tool_code(&r), "not_permitted", "{r}");
     let (_, r) = agent
-        .call("publish", json!({"html": "<h1>new</h1>", "title": "New"}))
+        .call(
+            "publish",
+            json!({"contract": "clax@1.0", "html": "<h1>new</h1>", "title": "New"}),
+        )
         .await;
     assert_eq!(tool_code(&r), "not_permitted", "{r}");
     assert_eq!(site.ts.store.list_artifacts().unwrap().len(), 2);
@@ -4335,7 +4340,7 @@ async fn an_agent_token_acts_through_the_mcp_adapter_within_its_persons_rights()
     let (_, r) = agent
         .call(
             "publish",
-            json!({"file_path": "/etc/hosts", "title": "Hosts"}),
+            json!({"contract": "clax@1.0", "file_path": "/etc/hosts", "title": "Hosts"}),
         )
         .await;
     assert_eq!(tool_code(&r), "invalid_args", "{r}");
@@ -4777,8 +4782,14 @@ async fn an_agent_tokens_bodies_are_bounded_like_a_signed_grants() {
     assert_eq!(b.initialize("two").await, 200);
     let html = |w: &str| format!("<h1>{w}</h1><p>{}</p>", "x".repeat(3 * MIB / 2));
     let (ra, rb) = tokio::join!(
-        a.call("publish", json!({"html": html("A"), "title": "A"})),
-        b.call("publish", json!({"html": html("B"), "title": "B"}))
+        a.call(
+            "publish",
+            json!({"contract": "clax@1.0", "html": html("A"), "title": "A"})
+        ),
+        b.call(
+            "publish",
+            json!({"contract": "clax@1.0", "html": html("B"), "title": "B"})
+        )
     );
     for (s, r) in [ra, rb] {
         assert_eq!((s, tool_code(&r).as_str()), (200, ""), "{r}");
@@ -5195,7 +5206,7 @@ async fn a_kept_socket_reopens_only_while_its_session_is_live() {
         .ts
         .post_json(
             "/api/artifacts",
-            json!({"title": "Room", "capabilities": {"room": {}}, "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}}),
+            json!({"contract": "clax@1.0", "title": "Room", "capabilities": {"room": {}}, "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}}),
         )
         .await;
     assert_eq!(res.status(), 201);
@@ -6914,7 +6925,7 @@ async fn an_artifact_shared_with_a_person_opens_to_them_at_its_access_alone() {
     let (_, r) = agent
         .call(
             "publish",
-            json!({"html": "<h1>Sam's own</h1>", "title": "Notes"}),
+            json!({"contract": "clax@1.0", "html": "<h1>Sam's own</h1>", "title": "Notes"}),
         )
         .await;
     assert_eq!(tool_code(&r), "", "{r}");
@@ -9910,7 +9921,7 @@ async fn claxbot_document_writes_are_announced_at_the_paths_read_level() {
         .ts
         .post_json(
             "/api/artifacts",
-            json!({"title": "Tracker",
+            json!({"contract": "clax@1.0", "title": "Tracker",
                    "capabilities": {"db": {"rules": [{"path": "team", "read": "interact"}]}},
                    "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}}),
         )

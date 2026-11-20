@@ -137,7 +137,7 @@ async fn a_published_path_under_clax_is_refused() {
         let res = ts
             .post_json(
                 "/api/artifacts",
-                json!({"title": "S", "files": {
+                json!({"contract": "clax@1.0", "title": "S", "files": {
                     "index.html": {"content": "<p>", "encoding": "utf8"},
                     path: {"content": "x", "encoding": "utf8"},
                 }}),

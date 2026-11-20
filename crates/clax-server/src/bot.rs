@@ -841,7 +841,12 @@ impl BotHost for ServerHost {
                 })
                 .await?;
                 let spec = args.first().cloned().unwrap_or(Value::Null);
+                // The placeholder declares the root this daemon serves, so
+                // the brief's draft, which starts from it, carries that
+                // `clax.json` into the version it publishes.
+                let root = clax_core::contract::Served::get().latest_root();
                 let req: clax_core::publish::PublishRequest = serde_json::from_value(json!({
+                    "contract": clax_core::contract::root_wire(root),
                     "title": spec["title"],
                     "description": spec["description"],
                     "files": {"index.html": {"encoding": "utf8",

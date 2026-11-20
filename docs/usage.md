@@ -142,7 +142,7 @@ server cannot run `clax` at all, its one tool, `status`, says why, and
 ## Use
 
 ```
-clax publish index.html --dir site   # publish a directory; prints the artifact URL (--json gives the ID)
+clax publish index.html --dir site --contract clax@1.0   # publish a directory; prints the artifact URL (--json gives the ID)
 clax open <ID>                       # open an artifact in the browser, signing it in
 clax login [path]                    # print a one-use sign-in link for a browser
 clax logout                          # end every browser's owner session (each needs clax open again)

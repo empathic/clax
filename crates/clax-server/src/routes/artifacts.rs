@@ -769,8 +769,12 @@ pub async fn create_from_brief(
             content_type: None,
         }),
     );
+    // The placeholder is the daemon's own page, under the root it serves;
+    // ClaxBot's draft starts from it, carrying that clax.json.
+    let root = clax_core::contract::Served::get().latest_root();
     let mut p = validate(PublishRequest {
         title: Some(title),
+        contract: Some(clax_core::contract::root_wire(root)),
         files,
         ..Default::default()
     })?;

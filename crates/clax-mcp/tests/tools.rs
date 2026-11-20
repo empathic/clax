@@ -41,6 +41,7 @@ fn err(r: Result<CallToolResult, rmcp::ErrorData>) -> Value {
 
 fn html(title: &str, page: &str) -> PublishArgs {
     PublishArgs {
+        contract: Some("clax@1.0".into()),
         html: Some(page.to_string()),
         title: Some(title.to_string()),
         ..Default::default()
@@ -72,7 +73,10 @@ async fn publish_then_read_round_trips_the_page_and_files() {
         pub1["url"],
         format!("http://localhost:{}/a/{id}", ts.addr.port())
     );
-    assert_eq!(pub1["files"], serde_json::json!(["app.js", "index.html"]));
+    assert_eq!(
+        pub1["files"],
+        serde_json::json!(["app.js", "clax.json", "index.html"])
+    );
 
     let page = ok(t
         .read(Parameters(ReadArgs {
@@ -104,7 +108,10 @@ async fn publish_then_read_round_trips_the_page_and_files() {
         }))
         .await);
     assert_eq!(pub2["version"], 2);
-    assert_eq!(pub2["files"], serde_json::json!(["app.js", "index.html"]));
+    assert_eq!(
+        pub2["files"],
+        serde_json::json!(["app.js", "clax.json", "index.html"])
+    );
     let old = ok(t
         .read(Parameters(ReadArgs {
             url_or_id: id,
@@ -141,6 +148,16 @@ async fn publish_passes_the_root_contract() {
         }))
         .await);
     assert_eq!(e["error"]["code"], "contract_unsupported", "{e}");
+    // A new artifact that declares none is refused, saying how to declare.
+    let e = err(t
+        .publish(Parameters(PublishArgs {
+            contract: None,
+            ..html("Undeclared", "<p>1")
+        }))
+        .await);
+    assert_eq!(e["error"]["code"], "contract_required", "{e}");
+    let message = e["error"]["message"].as_str().unwrap();
+    assert!(message.contains("or pass contract"), "{message}");
 }
 
 #[tokio::test]
@@ -180,7 +197,7 @@ async fn publish_declares_through_clax_json_and_writes_it_from_capabilities() {
     assert_eq!(
         read["content"].as_str().unwrap().as_bytes(),
         clax_core::manifest::render(&clax_core::manifest::Manifest {
-            contract: None,
+            contract: Some(clax_core::contract::Version::FIRST),
             capabilities: caps.clone(),
         })
     );
@@ -189,7 +206,7 @@ async fn publish_declares_through_clax_json_and_writes_it_from_capabilities() {
             id: Some(id.clone()),
             if_version: Some(1),
             capabilities: Some(serde_json::json!({})),
-            files: file(r#"{"capabilities": {"db": {}}}"#),
+            files: file(r#"{"contract": "clax@1.0", "capabilities": {"db": {}}}"#),
             ..html("Manifest", "<p>2")
         }))
         .await);
@@ -206,7 +223,7 @@ async fn publish_declares_through_clax_json_and_writes_it_from_capabilities() {
     ok(t.publish(Parameters(PublishArgs {
         id: Some(id.clone()),
         if_version: Some(1),
-        files: file(r#"{"capabilities": {}}"#),
+        files: file(r#"{"contract": "clax@1.0", "capabilities": {}}"#),
         ..html("Manifest", "<p>2")
     }))
     .await);
@@ -269,7 +286,7 @@ async fn stale_if_version_is_an_error_result_naming_current() {
     assert_eq!(e["error"]["current"], 1);
     let cur = &e["error"]["current_version"];
     assert_eq!(cur["n"], 1, "{e}");
-    assert_eq!(cur["files"], serde_json::json!(["index.html"]));
+    assert_eq!(cur["files"], serde_json::json!(["clax.json", "index.html"]));
     assert!(cur["created_at"].is_string());
     assert!(cur["label"].is_null());
     assert_eq!(
@@ -316,6 +333,7 @@ async fn publish_reads_local_files() {
     );
     let p = ok(t
         .publish(Parameters(PublishArgs {
+            contract: Some("clax@1.0".into()),
             file_path: Some(page.to_string_lossy().into()),
             files: Some(files),
             title: Some("Disk".into()),
@@ -749,6 +767,7 @@ async fn relative_paths_need_a_session_working_directory() {
     // daemon.json-style relative names must never resolve against the daemon's cwd.
     let e = err(t
         .publish(Parameters(PublishArgs {
+            contract: Some("clax@1.0".into()),
             file_path: Some("page.html".into()),
             ..Default::default()
         }))
@@ -795,6 +814,7 @@ async fn relative_paths_need_a_session_working_directory() {
     let (st, _) = session_tools(&ts, &dir.path().to_string_lossy()).await;
     let p = ok(st
         .publish(Parameters(PublishArgs {
+            contract: Some("clax@1.0".into()),
             file_path: Some("page.html".into()),
             title: Some("Relative".into()),
             ..Default::default()
@@ -941,6 +961,7 @@ async fn a_new_artifact_takes_its_title_from_the_page_when_none_is_given() {
     let t = tools_for(&ts);
     let p = ok(t
         .publish(Parameters(PublishArgs {
+            contract: Some("clax@1.0".into()),
             html: Some("<html><head><TITLE lang=en>\n Q3 &amp; Q4 </TITLE></head></html>".into()),
             ..Default::default()
         }))
@@ -952,6 +973,7 @@ async fn a_new_artifact_takes_its_title_from_the_page_when_none_is_given() {
     std::fs::write(&page, "<title>From disk</title><p>").unwrap();
     let p = ok(t
         .publish(Parameters(PublishArgs {
+            contract: Some("clax@1.0".into()),
             file_path: Some(page.to_string_lossy().into()),
             ..Default::default()
         }))
@@ -983,6 +1005,7 @@ async fn a_new_artifact_without_any_title_is_invalid_args_naming_both_remedies()
     for page in ["<p>no title", "<title>  </title><p>"] {
         let e = err(t
             .publish(Parameters(PublishArgs {
+                contract: Some("clax@1.0".into()),
                 html: Some(page.into()),
                 ..Default::default()
             }))
@@ -1105,6 +1128,7 @@ async fn a_working_directory_filled_in_later_is_used_after_the_next_heartbeat() 
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("page.html"), "<title>Later</title>").unwrap();
     let relative = || PublishArgs {
+        contract: Some("clax@1.0".into()),
         file_path: Some("page.html".into()),
         ..Default::default()
     };

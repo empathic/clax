@@ -135,6 +135,7 @@ describe("artifact.publish in the shell", () => {
       [400, { error: { code: "file_too_large", message: "big" } }, "too_large"],
       [401, { error: { code: "unauthorized", message: "no" } }, "not_writer"],
       [400, { error: { code: "missing_index", message: "no index" } }, "invalid_content"],
+      [400, { error: { code: "contract_required", message: "no root contract" } }, "contract_required"],
       [500, { error: { code: "internal", message: "oops" } }, "upstream_error"],
     ];
     for (const [status, body, code] of cases) {

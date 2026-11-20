@@ -598,7 +598,7 @@ mod tests {
     fn a_run_keeps_the_shape_it_started_with() {
         let (_d, st) = store();
         set(&st, &[(Setting::WebSearchEnabled, json!(true))]);
-        let req: clax_core::publish::PublishRequest = serde_json::from_value(json!({
+        let req: clax_core::publish::PublishRequest = serde_json::from_value(json!({"contract": "clax@1.0", 
             "title": "Report",
             "files": {"index.html": {"content": "<!doctype html><title>R</title>", "encoding": "utf8"}}
         }))
@@ -706,7 +706,7 @@ mod tests {
             ..RequestContext::default()
         };
         let (_d, st) = store();
-        let req: clax_core::publish::PublishRequest = serde_json::from_value(json!({
+        let req: clax_core::publish::PublishRequest = serde_json::from_value(json!({"contract": "clax@1.0", 
             "title": "R",
             "files": {"index.html": {"content": "<!doctype html><title>R</title>", "encoding": "utf8"}}
         }))

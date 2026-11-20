@@ -15,7 +15,8 @@ pub const MANIFEST_PATH: &str = "clax.json";
 #[derive(Clone, Debug, PartialEq)]
 pub struct Manifest {
     /// The root contract (`"contract": "clax@1.0"`); `None` when the file
-    /// names none, which keeps the artifact's stored one.
+    /// names none: a version written with such a file is refused
+    /// `contract_required`, and one stored before root contracts is legacy.
     pub contract: Option<Version>,
     /// The `capabilities` object, as written.
     pub capabilities: Value,

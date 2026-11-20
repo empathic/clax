@@ -1,15 +1,27 @@
 // Pages written for claude.ai's runtime, `window.claude.use(name)` (contract
-// 0.3.0, web/contract/0.3.0/), keep working in Clax: a page that declares no
-// root contract is served as a legacy page, and the bridge gives it the
-// `window.claude` polyfill over `window.clax` (web/bridge/src/polyfill-claude.ts).
+// 0.3.0, web/contract/0.3.0/), keep working in Clax: a version published
+// before root contracts declares none and is served as a legacy page, and
+// the bridge gives it the `window.claude` polyfill over `window.clax`
+// (web/bridge/src/polyfill-claude.ts). No write makes such a version now,
+// so each page here is published declaring clax@1.0 and then made one
+// published before root contracts (`makeLegacyVersion`, on the daemon's
+// database).
 // One page per capability family, each written only against
 // `window.claude.use` and driven end to end in the viewer, as a viewer and
 // the daemon's API see it; and a page that declares `clax@1.0`, which has no
 // `window.claude` at all.
-import { test, expect, type Daemon, CONTRACT, api, openArtifact, publishWith, reach } from "./fixtures";
+import { test, expect, type Daemon, CONTRACT, api, makeLegacyVersion, openArtifact, publishWith, reach } from "./fixtures";
 
 let d: Daemon;
 test.beforeEach(({ daemon }) => { d = daemon; });
+
+/** A legacy page: `html` declaring `capabilities`, its version 1 made one
+ * published before root contracts. */
+async function legacy(title: string, html: string, capabilities: Record<string, unknown>) {
+  const made = await publishWith(d.base, d.token, title, html, capabilities);
+  await makeLegacyVersion(d, made.artifact.id);
+  return made;
+}
 
 const page = (title: string, body: string, script: string) =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title></head><body>${body}<script>\n(async () => {\n${script}\n})();\n</script></body></html>`;
@@ -77,7 +89,7 @@ const USER = page("Who", `<pre id="facts">waiting</pre>`, `
   facts.textContent = JSON.stringify({ isOwner: await user.isOwner(), canEdit: await user.canEdit(), idShape: /^u_[0-9a-f]{22}$/.test(id), meIsId: (await user.me()).id === id });`);
 
 test("db: a legacy page writes and follows its documents through window.claude", async ({ page: p }) => {
-  const { artifact } = await publishWith(d.base, d.token, "Polyfill db", DB, { db: {} });
+  const { artifact } = await legacy("Polyfill db", DB, { db: {} });
   const f = await openArtifact(p, d.base, artifact.id, 1);
   await expect(f.locator("#status")).toHaveText("ready");
   await f.getByRole("textbox", { name: "Note" }).fill("Buy milk");
@@ -94,7 +106,7 @@ test("db: a legacy page writes and follows its documents through window.claude",
 });
 
 test("room: a legacy page's presence and events come back to it through window.claude", async ({ page: p }) => {
-  const { artifact } = await publishWith(d.base, d.token, "Polyfill room", ROOM, { room: { topics: { reaction: "interact" } } });
+  const { artifact } = await legacy("Polyfill room", ROOM, { room: { topics: { reaction: "interact" } } });
   const f = await openArtifact(p, d.base, artifact.id, 1);
   await expect(f.locator("#status")).toHaveText("connected");
   await expect(f.locator("#peers")).toHaveText("this tab: nothing");
@@ -105,7 +117,7 @@ test("room: a legacy page's presence and events come back to it through window.c
 });
 
 test("comments: a legacy page opens the composer through window.claude, and its own write is refused", async ({ page: p }) => {
-  const { artifact } = await publishWith(d.base, d.token, "Polyfill comments", COMMENTS, { comments: { composer_only: true } });
+  const { artifact } = await legacy("Polyfill comments", COMMENTS, { comments: { composer_only: true } });
   const f = await openArtifact(p, d.base, artifact.id, 1);
   await expect(f.locator("#status")).toHaveText("ready");
   await f.getByRole("button", { name: "Comment on this card" }).click();
@@ -127,7 +139,7 @@ test("comments: a legacy page opens the composer through window.claude, and its 
 });
 
 test("assets: a legacy page uploads through window.claude and shows the asset from claude.assetUrl", async ({ page: p }) => {
-  const { artifact } = await publishWith(d.base, d.token, "Polyfill assets", ASSETS, { assets: {} });
+  const { artifact } = await legacy("Polyfill assets", ASSETS, { assets: {} });
   const f = await openArtifact(p, d.base, artifact.id, 1);
   await expect(f.locator("#status")).toHaveText("ready");
   await f.getByRole("button", { name: "Upload" }).click();
@@ -137,7 +149,7 @@ test("assets: a legacy page uploads through window.claude and shows the asset fr
 });
 
 test("user: a legacy page reads who the viewer is through window.claude", async ({ page: p }) => {
-  const { artifact } = await publishWith(d.base, d.token, "Polyfill user", USER, { user: {} });
+  const { artifact } = await legacy("Polyfill user", USER, { user: {} });
   const f = await openArtifact(p, d.base, artifact.id, 1);
   await expect(f.locator("#facts")).not.toHaveText("waiting");
   expect(JSON.parse((await f.locator("#facts").textContent())!)).toEqual({ isOwner: true, canEdit: true, idShape: true, meIsId: true });
@@ -148,11 +160,11 @@ const GLOBALS = `<!doctype html><html lang="en"><head><title>Globals</title><scr
   window.seen = JSON.stringify({ claude: "claude" in window, clax: typeof (window.clax && window.clax.db.onAvailable) });
 </script></head><body><p id="out"></p><script>document.getElementById("out").textContent = window.seen;</script></body></html>`;
 
-test("a page that declares clax@1.0 has no window.claude; one that declares no contract has both", async ({ page: p }) => {
+test("a page that declares clax@1.0 has no window.claude; one published before root contracts has both", async ({ page: p }) => {
   const declared = await publishWith(d.base, d.token, "Declared", GLOBALS, {}, CONTRACT);
   let f = await openArtifact(p, d.base, declared.artifact.id, 1);
   await expect(f.locator("#out")).toHaveText(JSON.stringify({ claude: false, clax: "function" }));
-  const legacy = await publishWith(d.base, d.token, "Legacy", GLOBALS, {});
-  f = await openArtifact(p, d.base, legacy.artifact.id, 1);
+  const old = await legacy("Legacy", GLOBALS, {});
+  f = await openArtifact(p, d.base, old.artifact.id, 1);
   await expect(f.locator("#out")).toHaveText(JSON.stringify({ claude: true, clax: "function" }));
 });

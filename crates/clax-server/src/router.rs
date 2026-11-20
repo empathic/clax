@@ -1197,6 +1197,7 @@ async fn test_slow_publish(
         }
         let p = clax_core::publish::validate(
             serde_json::from_value(serde_json::json!({
+                "contract": "clax@1.0",
                 "title": "slow",
                 "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}
             }))

@@ -381,7 +381,7 @@ async fn doc_events_follow_the_level_fixed_when_the_stream_opened() {
     let res = ts
         .post_json(
             "/api/artifacts",
-            json!({"title": "T", "capabilities": {"db": {}}, "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}}),
+            json!({"contract": "clax@1.0", "title": "T", "capabilities": {"db": {}}, "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}}),
         )
         .await;
     let aid = aid_of(&res.json().await.unwrap());

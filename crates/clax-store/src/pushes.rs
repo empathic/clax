@@ -56,7 +56,9 @@
 //! or does not validate refuses the commit (`invalid_manifest`,
 //! `invalid_capabilities`), and so does a change of the declaration by a
 //! pusher who does not administer the artifact (`admin_only`): its maker,
-//! and on a local Clax the owner ([`Store::set_hosted`]). The note is the commit's message,
+//! and on a local Clax the owner ([`Store::set_hosted`]). So does a commit
+//! whose tree has no `clax.json` naming a root contract
+//! (`contract_required`), as every new version declares one. The note is the commit's message,
 //! after a line saying so when the commit does not simply follow the
 //! version below it.
 
@@ -211,6 +213,7 @@ impl Store {
                         | "invalid_manifest"
                         | "invalid_capabilities"
                         | "contract_unsupported"
+                        | "contract_required"
                         | "admin_only"),
                     ..
                 }) => {
@@ -387,8 +390,9 @@ impl Store {
 
     /// The declaration pushed `changes` make through `clax.json` (see the
     /// [module docs](self)), by `person` (`None`: the owner), as a root
-    /// contract and capabilities: the file's `contract` (`None` keeps the
-    /// stored root) and `capabilities` when the commit changes it, no root
+    /// contract and capabilities: the file's `contract` (`None`: the
+    /// version has none, and is refused) and `capabilities` when the
+    /// commit changes it, no root
     /// and `{}` when it removes it, neither when it leaves it as it was.
     ///
     /// # Errors

@@ -184,7 +184,7 @@ fn hook_requests_send_via_hook() {
         "POST",
         "/api/artifacts",
         &[("x-clax-session", &sid)],
-        json!({"title": "T", "files": {"index.html": {"content": "<title>T</title>", "encoding": "utf8"}}}),
+        json!({"contract": "clax@1.0", "title": "T", "files": {"index.html": {"content": "<title>T</title>", "encoding": "utf8"}}}),
     );
     let aid = made["artifact"]["id"].as_str().unwrap();
     api(

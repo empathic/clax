@@ -1409,12 +1409,13 @@ mod tests {
 
     /// A publish naming `key` of grant `g1`, at `if_version`.
     fn keyed(key: &str, if_version: Option<u32>) -> clax_core::publish::ValidatedPublish {
-        let req: clax_core::publish::PublishRequest = serde_json::from_value(serde_json::json!({
-            "title": "Notes",
-            "if_version": if_version,
-            "files": {"index.html": {"content": key, "encoding": "utf8"}}
-        }))
-        .unwrap();
+        let req: clax_core::publish::PublishRequest =
+            serde_json::from_value(serde_json::json!({"contract": "clax@1.0",
+                "title": "Notes",
+                "if_version": if_version,
+                "files": {"index.html": {"content": key, "encoding": "utf8"}}
+            }))
+            .unwrap();
         let mut p = clax_core::publish::validate(req).unwrap();
         p.publish_key = Some(PublishKey {
             grant_id: "g1".into(),

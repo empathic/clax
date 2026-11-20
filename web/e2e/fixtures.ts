@@ -472,8 +472,12 @@ export function run(cmd: string, args: string[], opts: { env?: NodeJS.ProcessEnv
   });
 }
 
+/** Publishes `files` as a new artifact, or as the next version of `id`. A
+ * new artifact declares {@link CONTRACT} unless `files` carry a
+ * `clax.json`, as every new artifact must; a later version carries its
+ * previous version's. */
 export async function publish(base: string, token: string, title: string, files: Record<string, string>, ifVersion?: number, id?: string) {
-  const body = { title, if_version: ifVersion, files: Object.fromEntries(Object.entries(files).map(([k, v]) => [k, { content: v, encoding: "utf8" }])) };
+  const body = { title, if_version: ifVersion, contract: declared(files, id), files: Object.fromEntries(Object.entries(files).map(([k, v]) => [k, { content: v, encoding: "utf8" }])) };
   const url = id ? `${base}/api/artifacts/${id}/versions` : `${base}/api/artifacts`;
   const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
   if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
@@ -490,7 +494,7 @@ export async function registerSession(base: string, token: string, harness = "cl
 
 /** Publishes as `sessionId` (which then owns and watches the artifact). */
 export async function publishAs(base: string, token: string, sessionId: string, title: string, files: Record<string, string>, ifVersion?: number, id?: string) {
-  const body = { title, if_version: ifVersion, files: Object.fromEntries(Object.entries(files).map(([k, v]) => [k, { content: v, encoding: "utf8" }])) };
+  const body = { title, if_version: ifVersion, contract: declared(files, id), files: Object.fromEntries(Object.entries(files).map(([k, v]) => [k, { content: v, encoding: "utf8" }])) };
   const url = id ? `${base}/api/artifacts/${id}/versions` : `${base}/api/artifacts`;
   const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}`, "x-clax-session": sessionId }, body: JSON.stringify(body) });
   if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
@@ -652,8 +656,8 @@ export async function openArtifact(page: Page, base: string, id: string, n: numb
 }
 
 /** Creates an artifact whose index.html is `html`, declaring `capabilities`
- * and, when given, the root `contract` (`clax@1.0`). */
-export async function publishWith(base: string, token: string, title: string, html: string, capabilities: Record<string, unknown>, contract?: string) {
+ * and the root `contract` ({@link CONTRACT} unless given). */
+export async function publishWith(base: string, token: string, title: string, html: string, capabilities: Record<string, unknown>, contract: string = CONTRACT) {
   const res = await fetch(`${base}/api/artifacts`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
@@ -668,6 +672,27 @@ export async function publishWith(base: string, token: string, title: string, ht
 export const CONTRACT = "clax@1.0";
 /** A `clax.json` declaring {@link CONTRACT} and no capabilities, for `publish`'s files. */
 export const MANIFEST = JSON.stringify({ contract: CONTRACT, capabilities: {} });
+
+/** The `contract` argument a publish of `files` sends: {@link CONTRACT} for a
+ * new artifact (no `id`) whose files carry no `clax.json`; else none. */
+function declared(files: Record<string, string>, id?: string): string | undefined {
+  return id === undefined && !Object.hasOwn(files, "clax.json") ? CONTRACT : undefined;
+}
+
+/** Makes version `n` of artifact `id` on daemon `d` one published before
+ * root contracts, which no write can make now: its `clax.json` leaves the
+ * version's files, so the daemon serves it legacy (`0.3.0`, with
+ * `window.claude`), and the artifact records `0.3.0`. Call it before the
+ * version is first served: the daemon keeps a served page's root. */
+export async function makeLegacyVersion(d: { home: string }, id: string, n = 1): Promise<void> {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(join(d.home, "clax.db"));
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    db.prepare(`UPDATE versions SET files_json = json_remove(files_json, '$."clax.json"') WHERE artifact_id = ? AND n = ?`).run(id, n);
+    db.prepare("UPDATE artifacts SET contract_version = '0.3.0' WHERE id = ?").run(id);
+  } finally { db.close(); }
+}
 
 /** Gives `page`, before any of its scripts run, a fake `window.clax` in
  * place of a host: its `home` is kit/fake-home.js's fake capability over

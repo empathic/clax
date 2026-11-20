@@ -179,7 +179,7 @@ async fn publish_tool_call_lists_produced_seq() {
     let r = call(
         &c,
         "publish",
-        json!({"html": "<title>Called</title><p>x", "note": "first"}),
+        json!({"contract": "clax@1.0", "html": "<title>Called</title><p>x", "note": "first"}),
     )
     .await;
     assert_ne!(r.is_error, Some(true), "{r:?}");
@@ -285,7 +285,12 @@ async fn shim_and_daemon_mcp_send_via_mcp() {
     let d = tempfile::tempdir().unwrap();
     let s = session(&ts, &repo(d.path())).await;
     let c = connect(shim_tools(&ts, &s)).await;
-    let r = call(&c, "publish", json!({"html": "<title>Shim</title>"})).await;
+    let r = call(
+        &c,
+        "publish",
+        json!({"contract": "clax@1.0", "html": "<title>Shim</title>"}),
+    )
+    .await;
     assert_ne!(r.is_error, Some(true), "{r:?}");
     let create = events(&ts)
         .into_iter()
@@ -305,7 +310,12 @@ async fn shim_and_daemon_mcp_send_via_mcp() {
         ts.home.log_path(),
     );
     let c = connect(daemon.clone()).await;
-    let r = call(&c, "publish", json!({"html": "<title>Daemon</title>"})).await;
+    let r = call(
+        &c,
+        "publish",
+        json!({"contract": "clax@1.0", "html": "<title>Daemon</title>"}),
+    )
+    .await;
     assert_ne!(r.is_error, Some(true), "{r:?}");
     daemon.settle_reports().await;
     let all = events(&ts);

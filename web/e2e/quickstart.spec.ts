@@ -82,6 +82,7 @@ test("the quickstart's watch prompt names the shell it is framed in", async ({ p
       headers: { "content-type": "application/json", authorization: `Bearer ${own.token}` },
       body: JSON.stringify({
         title: "Clax Quickstart",
+        contract: JSON.parse(read("clax.json")).contract,
         capabilities: JSON.parse(read("clax.json")).capabilities,
         files: Object.fromEntries(["index.html", "style.css", "ideas-data.js"].map(f => [f, { content: read(f), encoding: "utf8" }])),
       }),

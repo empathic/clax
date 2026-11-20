@@ -514,7 +514,7 @@ mod tests {
     fn store() -> (tempfile::TempDir, Arc<Store>, ArtifactId) {
         let dir = tempfile::tempdir().unwrap();
         let st = Arc::new(Store::open(&clax_core::Home::at(dir.path().join("ax"))).unwrap());
-        let req = serde_json::from_value(json!({
+        let req = serde_json::from_value(json!({"contract": "clax@1.0",
             "title": "Tracker",
             "capabilities": {"db": {}},
             "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}

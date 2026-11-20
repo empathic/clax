@@ -103,6 +103,12 @@ declare namespace Claude {
      *   published; drop that path and publish the rest — or an `html`
      *   publish was attempted, which such an artifact never accepts; use
      *   the files form.
+     * - `contract_required` — the page's version declares no root
+     *   contract (a page published before them, served with
+     *   `window.claude`), and every new version must declare one: such
+     *   a page cannot publish itself. Nothing was published; hide write
+     *   affordances. Its author republishes it with `"contract"` in
+     *   `clax.json`.
      * - `rate_limited` — publishing too often; slow down and batch.
      * - `shell_input_recent` — the call came from the viewer's click or
      *   key in the page, but within 5.5 s of their input to the Clax
@@ -137,6 +143,7 @@ declare namespace Claude {
       | "too_large"
       | "invalid_content"
       | "read_only_path"
+      | "contract_required"
       | "rate_limited"
       | "shell_input_recent"
       | "consent_required"

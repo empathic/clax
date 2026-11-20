@@ -49,14 +49,17 @@ Declare the contract the page is written against and what it uses in
 or pass `contract` and the inner object as `capabilities` on `publish` and
 Clax writes the file. The `capabilities` object is the full set: passing it
 replaces the stored one, omitting it (and any `clax.json`) keeps it, and
-`{}` clears it; omitting `contract` keeps the stored one. A `capabilities`
+`{}` clears it. Every new version declares the contract: a new page names
+it (in `clax.json` or as `contract`), a later publish naming neither
+carries the previous version's `clax.json`, and a version left without one
+is refused (`contract_required`). A `capabilities`
 or `contract` argument that differs from the `clax.json` sent with it is
 refused (`manifest_mismatch`). A capability's config may name its
 `version`, `"<major>.<minor>"`: written against that major, needing at
 least that minor, as `{"db": {"version": "1.0"}}`. Omitted, it is `1.0`,
 the capability's first version, never the latest: declare one only to opt
 into a later version. `version` means nothing else in any capability, and
-it needs a root contract, declared or kept. Publishing refuses a contract
+it needs a root contract, declared or carried. Publishing refuses a contract
 or a version the daemon does not serve (`contract_unsupported`). Render
 without a capability first and light features up when its `available`
 resolves `true`: it is `false` for a name the page did not declare and
@@ -64,7 +67,7 @@ outside the Clax viewer (on the artifact's own site opened directly, `db`,
 `assets`, `user` and `room` still work). `permissions` and `user` need no
 declaration.
 
-A page that declares no `contract` still gets `window.claude` beside `window.clax`, as on claude.ai: its `use(name)` resolves a namespace or `null` (contract 0.3.0, `<daemon_url>/_clax/contract/0.3.0/<name>.d.ts`); declaring `clax@1.0` removes it.
+A page published before root contracts, which declares no `contract`, still gets `window.claude` beside `window.clax`, as on claude.ai: its `use(name)` resolves a namespace or `null` (contract 0.3.0, `<daemon_url>/_clax/contract/0.3.0/<name>.d.ts`). Its next version must declare one, and declaring `clax@1.0` removes `window.claude`.
 
 A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `share`, `file`, `camera`, `location`) is in force only once the person who answers for the artifact approves (on your own Clax, its owner; on a hosted Clax, the page's maker) the version that first declares it, a new `net` host, or a new major `version` of it, in Clax. Until then its `available` is `false`, and the version before keeps what was approved; a new minor needs no approval. Publishing never approves, whoever publishes; the publish result says what waits. Tell the person to approve it in Clax.
 

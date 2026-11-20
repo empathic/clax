@@ -1098,7 +1098,7 @@ async fn create_with_comments_false() {
         .ts
         .post_json(
             "/api/artifacts",
-            json!({"title": "App", "files": file, "comments": false}),
+            json!({"contract": "clax@1.0", "title": "App", "files": file, "comments": false}),
         )
         .await;
     let (s, v) = json_of(res).await;
@@ -1142,7 +1142,10 @@ async fn a_local_daemon_takes_no_comments_switch_on_create() {
     }
     assert!(ts.store.list_artifacts().unwrap().is_empty());
     let res = ts
-        .post_json("/api/artifacts", json!({"title": "Page", "files": file}))
+        .post_json(
+            "/api/artifacts",
+            json!({"contract": "clax@1.0", "title": "Page", "files": file}),
+        )
         .await;
     let (s, v) = json_of(res).await;
     assert_eq!((s, &v["artifact"]["comments"]), (201, &json!(true)), "{v}");

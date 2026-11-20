@@ -423,6 +423,11 @@
       ],
       "files": [
         {
+          "content": "{\"capabilities\":{},\"contract\":\"clax@1.0\"}",
+          "content_type": "application/json",
+          "path": "clax.json"
+        },
+        {
           "content": "h1 {}",
           "content_type": "text/css",
           "path": "extra.css"
@@ -441,6 +446,11 @@
         "<thread-1>"
       ],
       "files": [
+        {
+          "content": "{\"capabilities\":{},\"contract\":\"clax@1.0\"}",
+          "content_type": "application/json",
+          "path": "clax.json"
+        },
         {
           "content": "h1 {}",
           "content_type": "text/css",
@@ -1952,6 +1962,11 @@
       "addresses": [],
       "content_sha256": "sha256:6bfac317d6e7b72e67c768f69b808cc85430280149a85ffda3a7d96e75a613c9",
       "files": {
+        "clax.json": {
+          "content_type": "application/json",
+          "sha256": "9aba78ef185def3f098c03c2ff7dbf8d05fb12af2c65659fe3ea474dd97b5d19",
+          "size": 51
+        },
         "extra.css": {
           "content_type": "text/css",
           "sha256": "a0109f77a9a25bfd69cec821ff7bd539e63ebb00a13753f9989fab1d5a278202",
@@ -1970,6 +1985,11 @@
       "addresses": [],
       "content_sha256": "sha256:d56f399038f8eff19faabbdb36f954001655a40a3dc6645de57bc9016f01d333",
       "files": {
+        "clax.json": {
+          "content_type": "application/json",
+          "sha256": "9aba78ef185def3f098c03c2ff7dbf8d05fb12af2c65659fe3ea474dd97b5d19",
+          "size": 51
+        },
         "extra.css": {
           "content_type": "text/css",
           "sha256": "a0109f77a9a25bfd69cec821ff7bd539e63ebb00a13753f9989fab1d5a278202",

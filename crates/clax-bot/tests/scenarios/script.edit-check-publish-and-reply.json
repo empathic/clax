@@ -321,6 +321,11 @@
       ],
       "files": [
         {
+          "content": "{\"capabilities\":{},\"contract\":\"clax@1.0\"}",
+          "content_type": "application/json",
+          "path": "clax.json"
+        },
+        {
           "content": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>Quarterly Report</title>\n<style>\n  :root { --bg: #fff; --fg: #111; --accent: #00c; }\n  @media (prefers-color-scheme: dark) {\n    :root:not([data-theme=\"light\"]) { --bg: #111; --fg: #eee; }\n  }\n  :root[data-theme=\"dark\"] { --bg: #111; --fg: #eee; }\n  body { margin: 0; padding: 16px; background: var(--bg); color: var(--fg); }\n  h1 { color: var(--accent); }\n</style>\n</head>\n<body>\n<h1>Quarterly goals</h1>\n</body>\n</html>\n",
           "content_type": "text/html",
           "path": "index.html"
@@ -1017,6 +1022,11 @@
       "addresses": [],
       "content_sha256": "sha256:202902e1b4436b4816a3200187e73c01fd523b0b6cc341f529f827f3a0dc937f",
       "files": {
+        "clax.json": {
+          "content_type": "application/json",
+          "sha256": "9aba78ef185def3f098c03c2ff7dbf8d05fb12af2c65659fe3ea474dd97b5d19",
+          "size": 51
+        },
         "index.html": {
           "content_type": "text/html",
           "sha256": "67753c9e6d8e99ae606fa01a03e88fa4fbc217a4af49013b989db69c6f85c0c1",

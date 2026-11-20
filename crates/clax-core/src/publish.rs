@@ -49,8 +49,9 @@ pub struct PublishRequest {
     pub if_version: Option<u32>,
     pub capabilities: Option<serde_json::Value>,
     /// The root contract the page declares, `clax@<major>.<minor>`; `None`
-    /// (omitted or `null`) keeps the stored one. With a `clax.json` among
-    /// the files it must equal that file's ([`validate`]).
+    /// (omitted or `null`) takes the previous version's `clax.json`'s, and
+    /// a version left with none is refused `contract_required`. With a
+    /// `clax.json` among the files it must equal that file's ([`validate`]).
     #[serde(default)]
     pub contract: Option<String>,
     #[serde(default)]
@@ -98,16 +99,17 @@ pub struct ValidatedPublish {
     pub if_version: Option<u32>,
     pub capabilities: Option<serde_json::Value>,
     /// The root contract declared (by the `contract` argument or
-    /// `clax.json`); `None` keeps the artifact's stored one
-    /// ([`crate::model::LEGACY_CONTRACT`] for a new artifact).
+    /// `clax.json`); `None` takes the previous version's `clax.json`'s,
+    /// carried forward. The store refuses a version that would declare
+    /// none (`contract_required`, [`crate::contract::required`]).
     pub contract: Option<crate::contract::Version>,
     pub files: BTreeMap<String, FileChange>,
     /// The `clax.json` among `files` is the daemon's, rendered from the
     /// `capabilities` argument ([`crate::manifest::render`]): the store
-    /// writes the root in force (`contract`, else the artifact's stored
-    /// one) into it, so every `clax.json` the daemon writes names the root
-    /// its version is served under. A `clax.json` the publisher sent is
-    /// written as sent.
+    /// writes the root in force (`contract`, else the previous version's)
+    /// into it, so every `clax.json` the daemon writes names the root its
+    /// version is served under. A `clax.json` the publisher sent is
+    /// written as sent, and refused when it names no `contract`.
     pub rendered_manifest: bool,
     /// The note after [`crate::working::clean_line`].
     pub note: Option<String>,
@@ -677,12 +679,11 @@ fn contract_argument(argument: Option<&str>) -> Result<Option<crate::contract::V
 /// - a `clax.json` among them ([`crate::manifest::MANIFEST_PATH`]) is the
 ///   declaration: it must parse and its `capabilities` validate, and each
 ///   argument given must equal the file's (else 400 `manifest_mismatch`);
-///   a file naming no `contract` leaves the stored root as it is, and its
-///   version, written as sent, is served legacy
-///   ([`crate::contract::stamp`]);
+///   a file naming no `contract` is never rewritten, and the store refuses
+///   its version (`contract_required`);
 /// - arguments without one: `capabilities` writes it
 ///   ([`crate::manifest::render`], with the `contract` argument; the store
-///   writes the stored root into it when that is omitted,
+///   writes the previous version's root into it when that is omitted,
 ///   [`ValidatedPublish::rendered_manifest`]) into the files, replacing a
 ///   removal of it, and `contract` declares the root (the store writes it
 ///   into the version's `clax.json`);
@@ -692,8 +693,9 @@ fn contract_argument(argument: Option<&str>) -> Result<Option<crate::contract::V
 ///   version's `clax.json`, if any, carries forward as files do.
 ///
 /// That the declaration is served, and that a capability's `version` has
-/// a root contract in force, is checked where the stored root is known
-/// ([`crate::contract::check`]).
+/// a root contract in force, is checked where the previous version is
+/// known ([`crate::contract::check`]), and so is that the version declares
+/// a root at all ([`crate::contract::required`]).
 ///
 /// # Errors
 /// `invalid_manifest`, `invalid_capabilities` or `manifest_mismatch`.

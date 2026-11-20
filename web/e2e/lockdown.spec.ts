@@ -99,6 +99,7 @@ test("subdomain: a comment clip of the page's own image shows the image", async 
     method: "POST",
     body: JSON.stringify({
       title: "Clip own image",
+      contract: CONTRACT,
       files: {
         "index.html": { content: `<!doctype html><title>Pic</title><body style="margin:0;background:#fff"><img id="pic" src="dot.svg" width="120" height="120" alt="dot"></body>`, encoding: "utf8" },
         "dot.svg": { content: DOT, encoding: "utf8" },
@@ -139,6 +140,7 @@ for (const engine of [chromium, webkit]) {
           method: "POST",
           body: JSON.stringify({
             title: `Escape ${engine.name()} ${mode}`,
+            contract: CONTRACT,
             files: {
               "index.html": { content: "<!doctype html><title>Escape</title><p>escape</p>", encoding: "utf8" },
               "sw.js": { content: SW.replaceAll("AWAY", away.url), encoding: "utf8" },
@@ -213,7 +215,7 @@ for (const engine of [chromium, webkit]) {
       try {
         const { artifact } = await api(d.base, d.token, "/api/artifacts", {
           method: "POST",
-          body: JSON.stringify({ title: `Framed ${engine.name()} ${mode}`, files: { "index.html": { content: "<!doctype html><title>Framed</title><p>framed</p>", encoding: "utf8" } } }),
+          body: JSON.stringify({ title: `Framed ${engine.name()} ${mode}`, contract: CONTRACT, files: { "index.html": { content: "<!doctype html><title>Framed</title><p>framed</p>", encoding: "utf8" } } }),
         }) as { artifact: { id: string } };
         const p = await browser.newPage();
         const f = await openArtifact(p, d.base, artifact.id, 1);

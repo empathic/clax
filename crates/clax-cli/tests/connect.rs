@@ -267,7 +267,7 @@ async fn remote_mode_signs_every_request_and_never_starts_a_daemon() {
     let r = ts
         .post_json(
             "/api/artifacts",
-            json!({"title": "Plan", "files": {"index.html": {"content": "<p>plan</p>", "encoding": "utf8"}}}),
+            json!({"contract": "clax@1.0", "title": "Plan", "files": {"index.html": {"content": "<p>plan</p>", "encoding": "utf8"}}}),
         )
         .await;
     assert_eq!(r.status(), 201);
@@ -792,7 +792,7 @@ async fn remote_cli_commands_work_as_listed() {
         .ts
         .post_json(
             "/api/artifacts",
-            json!({"title": "The owner's plan", "files": {"index.html": {"content": "<p>owner words</p>", "encoding": "utf8"}}}),
+            json!({"contract": "clax@1.0", "title": "The owner's plan", "files": {"index.html": {"content": "<p>owner words</p>", "encoding": "utf8"}}}),
         )
         .await;
     assert_eq!(r.status(), 201);

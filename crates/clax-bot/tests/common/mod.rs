@@ -465,7 +465,7 @@ fn new_thread(store: &Store, aid: &str, body: &str) -> String {
 }
 
 fn new_artifact(store: &Store) -> String {
-    let req: PublishRequest = serde_json::from_value(json!({
+    let req: PublishRequest = serde_json::from_value(json!({"contract": "clax@1.0",
         "title": "Quarterly Report",
         "files": {"index.html": {"content": PAGE, "encoding": "utf8"}}
     }))

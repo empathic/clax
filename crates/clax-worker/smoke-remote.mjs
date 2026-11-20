@@ -536,7 +536,7 @@ async function smoke(c, o) {
   }, c.as === "token" || c.as === "agent" ? [OWNER] : ["agent token"]);
 
   await step("publish v1 (mcp)", async () => {
-    const r = await c.tool("publish", { html: PAGE(`v1 ${RUN}`), title: `Smoke ${RUN}` });
+    const r = await c.tool("publish", { contract: "clax@1.0", html: PAGE(`v1 ${RUN}`), title: `Smoke ${RUN}` });
     aid = r.json?.id ?? r.json?.artifact?.id ?? /\b([0-9a-z]{12})\b/.exec(r.text)?.[1] ?? "";
     if (!aid) throw new Error(`no artifact ID in ${short(r.text)}`);
     return { detail: `artifact ${aid}` };
@@ -691,7 +691,7 @@ async function smoke(c, o) {
 
   await step("site: two db artifacts kept apart", async () => {
     for (const n of ["A", "B"]) {
-      const r = await c.tool("publish", { html: PAGE(`db ${n} ${RUN}`), title: `Smoke db ${n} ${RUN}`, capabilities: { db: {} } });
+      const r = await c.tool("publish", { contract: "clax@1.0", html: PAGE(`db ${n} ${RUN}`), title: `Smoke db ${n} ${RUN}`, capabilities: { db: {} } });
       const id = r.json?.id ?? r.json?.artifact?.id ?? /\b([0-9a-z]{12})\b/.exec(r.text)?.[1];
       if (!id) throw new Error(`no artifact ID in ${short(r.text)}`);
       dbIds.push(id);
@@ -928,7 +928,7 @@ async function smoke(c, o) {
     if (me?.unavailable_reason) skip(`ClaxBot is unavailable to the owner (${short(me.unavailable_reason, 120)})`);
     const made = await c.owner("/api/artifacts", {
       method: "POST",
-      body: JSON.stringify({ title: `Smoke web ${RUN}`, files: { "index.html": { content: PAGE(`web ${RUN}`), encoding: "utf8" } } }),
+      body: JSON.stringify({ contract: "clax@1.0", title: `Smoke web ${RUN}`, files: { "index.html": { content: PAGE(`web ${RUN}`), encoding: "utf8" } } }),
     });
     webAid = made.json.artifact.id;
     const form = new FormData();

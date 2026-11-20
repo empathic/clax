@@ -67,7 +67,7 @@ const PublishArgs = Type.Object({
   icon: opt(str("One generic word for the icon, such as chart or map.")),
   label: opt(str("Short label for this version.")),
   capabilities: opt(Type.Record(Type.String(), Type.Unknown(), { description: "Runtime capabilities the page declares, written as the version's `clax.json`; with a `clax.json` in `files`, it must equal that file's." })),
-  contract: opt(str("The root contract the page is written against, such as `clax@1.0`; omitted keeps the artifact's. Needed for a capability's `version`; with a `clax.json` in `files`, it must equal that file's `contract`.")),
+  contract: opt(str("The root contract the page is written against, such as `clax@1.0`; omitted carries the previous version's `clax.json`. Every new version declares one, here or in a `clax.json` in `files` (else `contract_required`); with a `clax.json` in `files`, it must equal that file's `contract`.")),
   note: opt(str("A short change note for the person, at most 280 characters.")),
   addresses: opt(Type.Array(Type.String(), { description: "IDs of the comment threads this version addresses." })),
   tags: opt(Type.Array(Type.String(), { description: "Existing tags (names, from `tags`) to add to the artifact once published. Only the owner makes tags: an unknown one fails before anything is published, listing the tags there are." })),

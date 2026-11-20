@@ -22,6 +22,7 @@ async fn open_returns_the_browser_url_without_opening_when_the_opener_is_off() {
     .with_opener(Opener::Off);
     let published = t
         .publish(Parameters(PublishArgs {
+            contract: Some("clax@1.0".into()),
             html: Some("<p>".into()),
             title: Some("Open me".into()),
             ..Default::default()

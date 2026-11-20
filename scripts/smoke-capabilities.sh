@@ -107,7 +107,7 @@ def healthy():
 until("the daemon to answer /healthz", healthy)
 
 caps = {"db": {"rules": [{"path": "settings", "write": "admin"}]}, "user": {}}
-s, v, _ = call("POST", "/api/artifacts", {"title": "Team Tracker", "capabilities": caps, "files": {"index.html": {"content": PAGE, "encoding": "utf8"}}}, token=True)
+s, v, _ = call("POST", "/api/artifacts", {"title": "Team Tracker", "contract": "clax@1.0", "capabilities": caps, "files": {"index.html": {"content": PAGE, "encoding": "utf8"}}}, token=True)
 if s != 201: fail(f"publish: {s} {v}")
 AID = v["artifact"]["id"]
 ok(f"published the tracker page ({AID})")

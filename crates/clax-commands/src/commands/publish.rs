@@ -24,7 +24,8 @@ pub struct Args {
     /// Include every file under this directory (except index.html) at its relative path.
     /// Entries whose name starts with `.` and symlinks are skipped. When updating
     /// (--id/--url) the directory is mirrored: carried-forward files absent from it
-    /// are removed.
+    /// are removed, but clax.json, which declares the version's root contract and
+    /// capabilities and is carried as the declaration is.
     #[arg(long)]
     pub dir: Option<PathBuf>,
     /// Update this artifact instead of creating one.
@@ -45,6 +46,11 @@ pub struct Args {
     /// Label for this version.
     #[arg(long)]
     pub label: Option<String>,
+    /// The root contract the page is written against, such as clax@1.0.
+    /// Every new version declares one, here or in a clax.json among the
+    /// files; an update without either carries the previous version's.
+    #[arg(long)]
+    pub contract: Option<String>,
     /// Expected current version; defaults to the artifact's current version.
     #[arg(long)]
     pub if_version: Option<u32>,
@@ -169,7 +175,10 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &Args) -> anyhow::Result<()> {
                 .as_object()
                 .context("server response lacks files")?;
             for path in existing.keys() {
-                if path != clax_core::publish::INDEX && !files.contains_key(path) {
+                if path != clax_core::publish::INDEX
+                    && path != clax_core::manifest::MANIFEST_PATH
+                    && !files.contains_key(path)
+                {
                     files.insert(path.clone(), None);
                 }
             }
@@ -184,6 +193,7 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &Args) -> anyhow::Result<()> {
         description: a.description.clone(),
         icon: a.icon.clone(),
         label: a.label.clone(),
+        contract: a.contract.clone(),
         note: a.note.clone(),
         addresses: (!a.addresses.is_empty()).then(|| a.addresses.clone()),
         tags: (!a.tags.is_empty()).then(|| a.tags.clone()),

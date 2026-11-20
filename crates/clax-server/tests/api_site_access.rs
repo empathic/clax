@@ -1070,7 +1070,7 @@ impl Site {
             .ts
             .post_json(
                 "/api/artifacts",
-                json!({
+                json!({"contract": "clax@1.0",
                     "title": "Guestbook",
                     "capabilities": {"room": {}, "db": {"rules": [
                         {"path": "data/guestbook", "read": "public", "write": "public"}
@@ -1430,7 +1430,7 @@ impl Site {
             .ts
             .post_json(
                 "/api/artifacts",
-                json!({
+                json!({"contract": "clax@1.0",
                     "title": title,
                     "capabilities": {"room": {}},
                     "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}

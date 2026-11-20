@@ -31,7 +31,7 @@ async fn artifact(ts: &TestServer, caps: Value) -> String {
     let res = ts
         .post_json(
             "/api/artifacts",
-            json!({"title": "Tracker", "capabilities": caps, "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}}),
+            json!({"contract": "clax@1.0", "title": "Tracker", "capabilities": caps, "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}}),
         )
         .await;
     assert_eq!(res.status(), 201);
@@ -962,15 +962,11 @@ async fn document_404s_name_the_path_and_artifact_404s_do_not() {
 #[tokio::test]
 async fn rules_changed_by_patch_apply_to_the_next_call() {
     let ts = TestServer::spawn().await;
-    // Declared by PATCH, so no clax.json owns the declaration.
+    // Declared by PATCH, so no clax.json owns the declaration: a version
+    // published before root contracts.
     let aid = artifact(&ts, json!({})).await;
-    let removed = ts
-        .post_json(
-            &format!("/api/artifacts/{aid}/versions"),
-            json!({"if_version": 1, "files": {"index.html": {"content": "<main></main>"}, "clax.json": null}}),
-        )
-        .await;
-    assert_eq!(removed.status(), 201);
+    ts.store
+        .make_legacy_for_test(&clax_core::ArtifactId::parse(&aid).unwrap(), 1);
     let res = ts
         .authed(ts.client.patch(format!("{}/api/artifacts/{aid}", ts.base)))
         .json(&json!({"capabilities": {"db": {}}}))

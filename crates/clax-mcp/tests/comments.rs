@@ -140,6 +140,7 @@ async fn forward(
 async fn publish(t: &ClaxTools) -> String {
     let r = t
         .publish(Parameters(PublishArgs {
+            contract: Some("clax@1.0".into()),
             html: Some("<main><h2>Goals</h2></main>".into()),
             title: Some("Loop".into()),
             ..Default::default()
@@ -786,6 +787,7 @@ async fn working_marks_the_artifact_and_done_clears_it() {
     let (pub_, _) = blocks(
         &tools
             .publish(Parameters(PublishArgs {
+                contract: Some("clax@1.0".into()),
                 html: Some("<h2>Goals</h2>".into()),
                 title: Some("T".into()),
                 ..Default::default()
@@ -964,6 +966,7 @@ async fn working_refuses_bad_threads_and_the_sessionless_endpoint() {
     let (pub_, _) = blocks(
         &tools
             .publish(Parameters(PublishArgs {
+                contract: Some("clax@1.0".into()),
                 html: Some("<p>".into()),
                 title: Some("T".into()),
                 ..Default::default()
@@ -1018,6 +1021,7 @@ async fn publish_carries_a_note_and_links_addressed_and_working_threads() {
     let (v1, _) = blocks(
         &tools
             .publish(Parameters(PublishArgs {
+                contract: Some("clax@1.0".into()),
                 html: Some("<h2>Goals</h2>".into()),
                 title: Some("T".into()),
                 ..Default::default()
@@ -1067,6 +1071,7 @@ async fn a_batch_piggybacks_as_one_group_on_the_next_tool_result() {
     let (p, _) = blocks(
         &tools
             .publish(Parameters(PublishArgs {
+                contract: Some("clax@1.0".into()),
                 html: Some("<h2>Goals</h2>".into()),
                 title: Some("Batch".into()),
                 ..Default::default()

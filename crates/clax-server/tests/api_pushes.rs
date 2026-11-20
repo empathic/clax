@@ -154,7 +154,7 @@ async fn a_push_that_narrows_the_approval_announces_the_permissions() {
     let res = ts
         .post_json(
             "/api/artifacts",
-            serde_json::json!({
+            serde_json::json!({"contract": "clax@1.0",
                 "title": "Weather",
                 "capabilities": {"net": {"hosts": ["a.clax.invalid", "b.clax.invalid"]}},
                 "files": {"index.html": {"content": "<p>one</p>"}},
@@ -175,7 +175,7 @@ async fn a_push_that_narrows_the_approval_announces_the_permissions() {
         &aid,
         &[(
             "clax.json",
-            r#"{"capabilities":{"net":{"hosts":["a.clax.invalid"]}}}"#,
+            r#"{"contract":"clax@1.0","capabilities":{"net":{"hosts":["a.clax.invalid"]}}}"#,
         )],
         "Drop b",
     )
@@ -271,4 +271,53 @@ async fn a_publish_over_a_push_whose_pusher_may_not_publish_is_refused_409() {
         .await
         .unwrap();
     assert_eq!(versions["versions"].as_array().unwrap().len(), 1);
+}
+
+/// A commit whose `clax.json` names no root contract is no version, as
+/// every new version declares one: it is refused as a commit whose pusher
+/// may not publish is, with the reason recorded.
+#[tokio::test]
+async fn a_pushed_commit_that_declares_no_root_contract_is_refused() {
+    let content = Arc::new(MemGitContent::in_memory(
+        Person {
+            name: "Clax".into(),
+            email: "clax@users.clax.dev".into(),
+        },
+        Arc::new(SystemClock),
+    ));
+    let ts = TestServer::spawn_on_one_connection(content.clone()).await;
+    let a = ts.publish("Pushed", &[("index.html", "<p>one</p>")]).await;
+    let aid = a["artifact"]["id"].as_str().unwrap().to_string();
+    push_files(
+        &content,
+        &aid,
+        &[("clax.json", r#"{"capabilities": {}}"#)],
+        "Dropped the contract",
+    )
+    .await;
+    let res = ts
+        .post_json(
+            &format!("/api/artifacts/{aid}/versions"),
+            serde_json::json!({"if_version": 1, "files": {"index.html": {"content": "<p>mine</p>"}}}),
+        )
+        .await;
+    assert_eq!(res.status(), 409);
+    let body: serde_json::Value = res.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "push_refused", "{body}");
+    let versions: serde_json::Value = ts
+        .get_authed(&format!("/api/artifacts/{aid}/versions"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(versions["versions"].as_array().unwrap().len(), 1);
+    let reasons: Vec<serde_json::Value> = ts
+        .store
+        .events_after(0, 10_000)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == "version.push_refused")
+        .map(|e| serde_json::from_str::<serde_json::Value>(&e.body).unwrap()["reason"].clone())
+        .collect();
+    assert_eq!(reasons, [serde_json::json!("contract_required")]);
 }

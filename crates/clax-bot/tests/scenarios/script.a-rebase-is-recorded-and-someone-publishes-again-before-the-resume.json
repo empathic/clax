@@ -747,6 +747,11 @@
       "addresses": [],
       "content_sha256": "sha256:bda50ebfe882eee8c3e083ff496716d8e93014861e5eca02be6d1712975fca4f",
       "files": {
+        "clax.json": {
+          "content_type": "application/json",
+          "sha256": "9aba78ef185def3f098c03c2ff7dbf8d05fb12af2c65659fe3ea474dd97b5d19",
+          "size": 51
+        },
         "index.html": {
           "content_type": "text/html",
           "sha256": "da77668fafb02c61eae7281502445d0d9536989f1953ebe5c8e5c5ad584e40ee",
@@ -765,6 +770,11 @@
       "addresses": [],
       "content_sha256": "sha256:02150f0fc26b28fd860a5a27e6463b65558f39b7e93a1e6239b7d39dd9e4dfd6",
       "files": {
+        "clax.json": {
+          "content_type": "application/json",
+          "sha256": "9aba78ef185def3f098c03c2ff7dbf8d05fb12af2c65659fe3ea474dd97b5d19",
+          "size": 51
+        },
         "index.html": {
           "content_type": "text/html",
           "sha256": "7e8894812b654270a0cb7a039e2278e88a483d5101cc9f8a3e0743c7f13d7499",
