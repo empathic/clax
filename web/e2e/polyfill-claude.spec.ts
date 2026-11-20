@@ -170,7 +170,7 @@ test("self: a legacy page's own publish rejects invalid_content, and its writer 
   await reach(p, f.getByRole("button", { name: "Save" }));
   await f.getByRole("button", { name: "Save" }).click();
   await expect(f.locator("#status")).toHaveText("invalid_content");
-  await expect(p.locator(".banner.notice")).toContainText("This page was made before page contracts, so it cannot save a new version of itself: an agent must first move it to clax@1.0.");
+  await expect(p.locator(".banner.notice")).toContainText("This version predates page contracts, so the page cannot save a new version of itself from it: an agent must first move it to clax@1.0.");
   const { artifact: after } = await api(d.base, d.token, `/api/artifacts/${artifact.id}`) as { artifact: { current_version: number } };
   expect(after.current_version).toBe(1);
 });

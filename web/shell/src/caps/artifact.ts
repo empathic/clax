@@ -35,8 +35,9 @@ export const PUBLISH_GAP_MS = 2_000;
 export const PUBLISH_PER_MINUTE = 10;
 export const NO_GESTURE = "publish from the viewer's own input in the page, never on load or a timer";
 /** The notice a writer is shown when their page's own publish is refused
- * `contract_required`: the page predates root contracts. */
-export const LEGACY_SAVE = "This page was made before page contracts, so it cannot save a new version of itself: an agent must first move it to clax@1.0";
+ * `contract_required`: the version it is served predates root contracts
+ * (a page made before them, or such a version restored). */
+export const LEGACY_SAVE = "This version predates page contracts, so the page cannot save a new version of itself from it: an agent must first move it to clax@1.0";
 export const SHELL_RECENT = `publish from the viewer's click in the page, not within ${SHELL_QUIET_MS / 1000} s of their input to the Clax window; ask them to click again`;
 
 const isHtml = (contentType: string) => contentType.split(";")[0].trim().toLowerCase() === "text/html";
