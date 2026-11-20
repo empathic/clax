@@ -279,16 +279,18 @@ declare a root contract (below). A `clax.json` such a page held of its
 own, which is not a manifest, declares nothing: a publish that sends that
 file again is 400 `invalid_manifest`, one with `capabilities` and
 `contract` writes the manifest over it, and `PATCH` still declares.
-On either refusal nothing is published. A declaration that
-changes the page's, its capabilities or its root contract, needs the
-publisher to administer it (403 `admin_only`, below). A commit pushed to the artifact's repository
-declares the same way: one that adds or changes `clax.json` declares what
-it says, and one that removes it clears the declaration. A commit whose
-`clax.json` is not a manifest or does not validate, or that changes the
-declaration when its pusher does not administer the page, is no version
+On either refusal nothing is published. A declaration that changes the
+page's, its capabilities or its root contract from one `clax@` root to
+another, needs the publisher to administer it (403 `admin_only`, below).
+A commit pushed to the artifact's repository declares the same way: one
+that adds or changes `clax.json` declares what it says, and one that
+removes it clears the declaration. A commit whose `clax.json` is not a
+manifest or does not validate, or that changes the declaration when its
+pusher does not administer the page, is no version
 (`version.push_refused`, reason `invalid_manifest`,
-`invalid_capabilities`, `contract_required` or `admin_only`) and stays in git. A restore's
-`capabilities` is written as the restored version's `clax.json`.
+`invalid_capabilities`, `contract_required` or `admin_only`) and stays in
+git. A restore's `capabilities` is written as the restored version's
+`clax.json`.
 `clax.json` is in no content hash (`content_sha256`), so a version the
 daemon writes it into keeps the hash of the files it was sent.
 
@@ -316,29 +318,30 @@ make a version without one is refused 400 `contract_required`, whose
 message says how to declare (`"contract": "clax@1.0"` in `clax.json`, or
 the `contract` argument), and, when the page was written for the legacy
 runtime (its previous version declares none, or the files sent call
-`window.claude`, `claude.use(` or `claude.assetUrl`), that `clax@1.0` serves no `window.claude` and how to
-port the calls; nothing is published: a new artifact that
-declares none, a `clax.json` sent without `contract` (never rewritten),
-`"clax.json": null`, and a publish naming neither to an artifact whose
-current version declares none. A publish naming neither to an artifact
-whose current version declares one carries that `clax.json` forward, and a
-`capabilities` argument with no `contract` is written into it with that
-root. Every `clax.json` the daemon writes names the root in force, the
-declared one, else the previous version's: the file it renders from
-`capabilities`, and, for a `contract` argument with no `clax.json`, the
-previous version's file (or a new one declaring the artifact's
-capabilities) with that root written in. A capability `version` needs a
-root in force, declared with it or the previous version's (else 400
-`invalid_manifest`). Naming a root other than the one the artifact
-stores, a page published before root contracts declaring its first
-`clax@1.0` included, changes its declaration as a change of its
-capabilities does: it needs the publisher (or pusher) to administer the
-artifact, else 403 `admin_only`. The person who made an artifact, and
-that person's agents, administer it; the owner and the owner's agents
-administer every artifact on a local Clax and, on a hosted one, those the
-owner made. So an editor, on either, cannot move a legacy page to
-`clax@1.0`. The root in force, named or carried, is an editor's to
-publish.
+`window.claude`, `claude.use(` or `claude.assetUrl`), that `clax@1.0`
+serves no `window.claude` and how to port the calls; nothing is
+published: a new artifact that declares none, a `clax.json` sent without
+`contract` (never rewritten), `"clax.json": null`, and a publish naming
+neither to an artifact whose current version declares none. A publish
+naming neither to an artifact whose current version declares one carries
+that `clax.json` forward, and a `capabilities` argument with no
+`contract` is written into it with that root. Every `clax.json` the
+daemon writes names the root in force, the declared one, else the
+previous version's: the file it renders from `capabilities`, and, for a
+`contract` argument with no `clax.json`, the previous version's file (or
+a new one declaring the artifact's capabilities) with that root written
+in. A capability `version` needs a root in force, declared with it or the
+previous version's (else 400 `invalid_manifest`). Moving an artifact from
+the `clax@` root it stores to another (`clax@1.0` to `clax@1.1` or
+`clax@2.0`) changes its declaration as a change of its capabilities does:
+it needs the publisher (or pusher) to administer the artifact, else 403
+`admin_only`. The person who made an artifact, and that person's agents,
+administer it; the owner and the owner's agents administer every
+artifact on a local Clax and, on a hosted one, those the owner made. A
+page published before root contracts naming its first `clax@` root is no
+such move: every new version must name one, so an editor names it, the
+page's capabilities as they are. The root in force, named or carried, is
+an editor's to publish.
 
 Each version is served under its own root, the `contract` its `clax.json`
 names, as the bridge tag's `data-contract`, from which the bridge chooses
@@ -429,15 +432,15 @@ missing; 400 `live_page` for a live page. The new version keeps version
 (`0.3.0`, with `window.claude`), and the artifact stores `0.3.0` after it.
 A `capabilities` given is written into `clax.json` with that root, so
 with a legacy `n` it may name no capability `version` (400
-`invalid_manifest`). On a hosted Clax it needs
-`clax-artifacts` `update` in the owner's reach (403 `not_permitted` at a
-page shared with the owner as a viewer, or open by its link), and
-`capabilities` that change the page's need the owner to administer it
-(403 `admin_only`, as a publish). Restoring a version served under a root
-other than the one the artifact stores is not a change of the root: it
-brings back a declaration the artifact already had, and is an editor's. Each restore stores `n`'s files
-again under the new version, so it adds their size on disk. The Clax app's
-Versions tab uses it for undo.
+`invalid_manifest`). On a hosted Clax it needs `clax-artifacts` `update`
+in the owner's reach (403 `not_permitted` at a page shared with the owner
+as a viewer, or open by its link), and `capabilities` that change the
+page's, or an `n` served under a `clax@` root other than the `clax@` root
+the artifact stores, need the owner to administer it (403 `admin_only`,
+as a publish). Restoring a legacy `n` over a `clax@` root, or a `clax@`
+`n` over a legacy root, is no change of the root, and an editor's. Each
+restore stores `n`'s files again under the new version, so it adds their
+size on disk. The Clax app's Versions tab uses it for undo.
 
 The declaration can also be changed without publishing a version:
 `PATCH /api/artifacts/<id>` (token required) with `{"capabilities": {...}}`
@@ -1982,15 +1985,16 @@ visibility filter (see "What reaches an agent") leaves them alone.
   does. Anyone else is 403 `owner_only` (401 without a credential). On a
   hosted Clax, members apply the owner's tags; they make none.
 - **Applying is the artifact's administrators'.** Setting an artifact's
-  tags takes what changing its pin, capabilities or root contract does: a
-  person and that person's agents on the artifacts the person made, and the owner
-  and the owner's agents on any artifact, or on a hosted Clax only on the
-  artifacts the owner made (`clax_http::agent::administers`). An editor
-  (another person's `update` right, a hosted editor's share, the owner's
-  included) changes the contents, not the tags, pin, capabilities or
-  root contract: 403 `admin_only`. A person's agent needs `clax-artifacts` `update` at the
-  artifact (403 `not_permitted`), and writes from a session (400
-  `no_session`).
+  tags takes what changing its pin, capabilities or `clax@` root contract
+  does: a person and that person's agents on the artifacts the person
+  made, and the owner and the owner's agents on any artifact, or on a
+  hosted Clax only on the artifacts the owner made
+  (`clax_http::agent::administers`). An editor (another person's `update`
+  right, a hosted editor's share, the owner's included) changes the
+  contents, not the tags, pin, capabilities or `clax@` root contract
+  (naming a legacy page's first is an editor's): 403 `admin_only`. A
+  person's agent needs `clax-artifacts` `update` at the artifact (403
+  `not_permitted`), and writes from a session (400 `no_session`).
 - **Agents apply only.** A tag that is not on the list is refused
   (`unknown_tag`), its message listing the tags there are; nothing makes a
   tag implicitly.

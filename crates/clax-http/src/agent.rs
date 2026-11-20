@@ -1215,7 +1215,7 @@ pub fn administers(
 pub fn admin_only() -> ApiError {
     ApiError::forbidden(
         "admin_only",
-        "only the page's maker (on a local Clax, the owner too) changes its pin, capabilities or root contract",
+        "only the page's maker (on a local Clax, the owner too) changes its pin or capabilities, or moves it to another root contract",
     )
 }
 

@@ -399,9 +399,10 @@ impl Store {
     /// # Errors
     /// `invalid_manifest` or `invalid_capabilities` for a file that is not
     /// a valid manifest; `admin_only` for a change of `id`'s declaration
-    /// (its capabilities, or the root contract it stores:
-    /// [`clax_core::contract::changes_root`]) by a person who does not
-    /// administer it.
+    /// (its capabilities, or a move from the `clax@` root it stores to
+    /// another: [`clax_core::contract::changes_root`]; a legacy artifact's
+    /// first `clax@` root is no change) by a person who does not administer
+    /// it.
     fn pushed_declaration(
         &self,
         id: &ArtifactId,
@@ -427,7 +428,7 @@ impl Store {
         if changes_declaration && !self.push_administers(id, person)? {
             return Err(CoreError::invalid(
                 "admin_only",
-                "only the page's maker (on a local Clax, the owner too) changes its capabilities or root contract",
+                "only the page's maker (on a local Clax, the owner too) changes its capabilities or moves it to another root contract",
             ));
         }
         Ok((contract, Some(caps)))

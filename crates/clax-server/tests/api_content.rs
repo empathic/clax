@@ -167,6 +167,18 @@ async fn a_restore_or_fork_takes_the_source_versions_root() {
     assert_eq!(res.status(), 400);
     let v: serde_json::Value = res.json().await.unwrap();
     assert_eq!(v["error"]["code"], "contract_required", "{v}");
+    // A restore's capabilities are written with the restored version's
+    // root: over legacy v1, none, so a capability version is refused.
+    let res = ts
+        .post_json(
+            &format!("/api/artifacts/{id}/versions:restore"),
+            serde_json::json!({"version": 1, "if_version": 3,
+                               "capabilities": {"db": {"version": "1.0"}}}),
+        )
+        .await;
+    assert_eq!(res.status(), 400);
+    let v: serde_json::Value = res.json().await.unwrap();
+    assert_eq!(v["error"]["code"], "invalid_manifest", "{v}");
     // A restore of v2 brings back its root.
     let res = ts
         .post_json(

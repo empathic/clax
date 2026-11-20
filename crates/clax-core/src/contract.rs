@@ -89,14 +89,20 @@ pub fn root_wire(v: Version) -> String {
 
 /// Whether a write declaring root `declared` changes the root an artifact
 /// stores, `stored` (its `contract_version`: `clax@<major>.<minor>`, or a
-/// legacy value such as `0.3.0`). `None` declares no root, so the previous
-/// version's is carried and nothing changes; any other root, a minor
-/// included, is a change. A change of the root is a change of the
-/// declaration, which on a hosted Clax its administrator alone makes
-/// (`admin_only`), as for its capabilities.
+/// legacy value such as `0.3.0`), in the sense `admin_only` gates: a move
+/// from one `clax@` root to another, a minor included. That is a change of
+/// the declaration, which the artifact's administrator alone makes, as for
+/// its capabilities. `None` declares no root (the previous version's is
+/// carried, or a restore brings a legacy version back): no change. A
+/// legacy artifact's first `clax@` root is no change either: every new
+/// version must name one (`contract_required`), so it is an editor's to
+/// name.
 #[must_use]
 pub fn changes_root(declared: Option<Version>, stored: &str) -> bool {
-    declared.is_some_and(|d| parse_root(stored) != Some(d))
+    match (declared, parse_root(stored)) {
+        (Some(d), Some(s)) => d != s,
+        _ => false,
+    }
 }
 
 /// The bridge tag's `data-contract` for a version whose `clax.json`
@@ -448,13 +454,20 @@ mod tests {
     }
 
     #[test]
-    fn a_declared_root_other_than_the_stored_one_changes_it() {
+    fn only_a_move_between_clax_roots_changes_the_root() {
         assert!(!changes_root(None, "clax@1.0"));
         assert!(!changes_root(None, "0.3.0"));
         assert!(!changes_root(Some(v("1.0")), "clax@1.0"));
-        assert!(changes_root(Some(v("1.0")), "0.3.0"));
+        // A legacy artifact's first clax@ root, from any legacy value.
+        for legacy in ["0.3.0", "0.2.61", ""] {
+            assert!(!changes_root(Some(v("1.0")), legacy), "{legacy:?}");
+            assert!(!changes_root(Some(v("2.0")), legacy), "{legacy:?}");
+        }
+        // Between clax@ roots, a minor included, either way.
         assert!(changes_root(Some(v("1.1")), "clax@1.0"));
         assert!(changes_root(Some(v("2.0")), "clax@1.0"));
+        assert!(changes_root(Some(v("1.0")), "clax@1.1"));
+        assert!(changes_root(Some(v("1.0")), "clax@2.0"));
     }
 
     #[test]

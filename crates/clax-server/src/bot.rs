@@ -56,12 +56,16 @@ impl Sandbox for UnavailableSandbox {
     }
 }
 
-/// The `admin_only` refusal of a run's draft on a page whose current
-/// version names no root contract, by a person who does not administer
-/// it: its next version must name one, which only the page's maker adds
-/// (leaving `clax.json` as it is would be refused `contract_required`), so
-/// the run stops rather than publish again.
-pub const ADMIN_ONLY_LEGACY: &str = "this page was made before root contracts, and only its maker (on a local Clax, the owner too) can move it to clax@1.0, which every new version needs: no draft of this run can be published, so do not publish again; call give_up, saying the page's maker must move it to clax@1.0 first";
+/// The `admin_only` refusal of a run's draft that changes a page's
+/// capabilities, or moves it from one `clax@` root to another, by a
+/// person who does not administer it: only those need the page's maker.
+pub const ADMIN_ONLY: &str = "only the page's maker (on a local Clax, the owner too) changes its capabilities or moves it to another root contract: leave clax.json as it is";
+
+/// [`ADMIN_ONLY`] on a page whose current version names no root contract:
+/// its next version must name one (leaving `clax.json` as it is would be
+/// refused `contract_required`), and naming `clax@1.0` is the run's to do,
+/// so the refusal says to keep the capabilities in force while doing so.
+pub const ADMIN_ONLY_LEGACY: &str = "only the page's maker (on a local Clax, the owner too) changes its capabilities: this page was made before root contracts, so write a clax.json naming \"contract\": \"clax@1.0\" with the capabilities the page has now";
 
 /// The sandbox this build runs scripts in.
 pub fn sandbox() -> Arc<dyn Sandbox> {
@@ -950,8 +954,9 @@ impl BotHost for ServerHost {
         .map_err(|e| HostError::new("invalid_args", e.to_string()))?;
         let p = clax_core::publish::validate(req).map_err(|e| host_error(&e))?;
         // A clax.json the draft changes or removes declares, and a change of
-        // the declaration, its capabilities or its root contract, is its
-        // maker's, as a publish's (`admin_change`).
+        // the declaration, its capabilities or a move between clax@ roots
+        // (a legacy page's first is no change), is its maker's, as a
+        // publish's (`admin_change`).
         if let Some(caps) = p.capabilities.clone() {
             let root = p.contract;
             let (aid, person) = (run.artifact_id.clone(), run.person.clone());
@@ -967,8 +972,10 @@ impl BotHost for ServerHost {
                     return Ok(());
                 }
                 let administers = if person == OWNER {
-                    !hosted || st.artifact_created_by(&aid, None)
-                        .map_err(|e| host_error(&e))?
+                    !hosted
+                        || st
+                            .artifact_created_by(&aid, None)
+                            .map_err(|e| host_error(&e))?
                 } else {
                     st.artifact_created_by(&aid, Some(&person))
                         .map_err(|e| host_error(&e))?
@@ -976,15 +983,11 @@ impl BotHost for ServerHost {
                 if administers {
                     Ok(())
                 } else if clax_core::contract::parse_root(&cur.contract_version).is_none() {
-                    // A page made before root contracts: its next version
-                    // must name one, which only its maker may add, so no
-                    // draft of this run can be published.
+                    // A page made before root contracts: the run names its
+                    // first root, the capabilities as they are.
                     Err(HostError::new("admin_only", ADMIN_ONLY_LEGACY))
                 } else {
-                    Err(HostError::new(
-                        "admin_only",
-                        "only the page's maker (on a local Clax, the owner too) changes its capabilities or root contract: leave clax.json as it is",
-                    ))
+                    Err(HostError::new("admin_only", ADMIN_ONLY))
                 }
             })
             .await?;

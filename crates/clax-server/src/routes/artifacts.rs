@@ -1114,7 +1114,9 @@ pub async fn get(
 /// artifact `id`'s and `caller` does not administer it
 /// ([`clax_http::agent::administers`]): an editor changes contents alone. A
 /// value equal to the stored one is no change, so an editor's publish that
-/// sends the page's capabilities and root as they are passes.
+/// sends the page's capabilities and root as they are passes; so is a
+/// legacy artifact's first `clax@` root, or a restore of a legacy version
+/// (only a move between `clax@` roots changes the root).
 pub(crate) async fn admin_change(
     s: &AppState,
     caller: &clax_http::auth::Caller,
@@ -1692,26 +1694,30 @@ pub async fn restore(
     };
     let (declaration, truncated) = b.declaration.validated()?;
     // A restore that declares none takes the restored version's: that is a
-    // change of capabilities when it differs from the current one.
-    let capabilities = match declaration.capabilities.clone() {
-        Some(c) => Some(c),
-        None => {
-            let aid = id.as_str().to_string();
-            s.store_call(move |st| match st.version_capabilities(&aid, n) {
-                Ok(c) => Ok(Some(c)),
-                // The restore itself answers an unknown artifact or version.
-                Err(clax_core::CoreError::NotFound) => Ok(None),
-                Err(e) => Err(e),
-            })
-            .await?
-        }
-    };
-    // The restored version is served under its own root, legacy included,
-    // which becomes the stored one; that is no change of the root for
-    // `admin_only`: it brings back a declaration the artifact already had.
-    if capabilities.is_some() {
+    // change of capabilities when it differs from the current one. The
+    // restored version is served under its own root, legacy included,
+    // which becomes the stored one: a change of the root for `admin_only`
+    // only from one `clax@` root to another
+    // ([`clax_core::contract::changes_root`]).
+    let (declared, aid) = (declaration.capabilities.clone(), id.clone());
+    let found = s
+        .store_call_async(move |st| async move {
+            let capabilities = match declared {
+                Some(c) => c,
+                None => match st.version_capabilities(aid.as_str(), n) {
+                    Ok(c) => c,
+                    // The restore itself answers an unknown artifact or
+                    // version.
+                    Err(clax_core::CoreError::NotFound) => return Ok(None),
+                    Err(e) => return Err(e),
+                },
+            };
+            Ok(Some((capabilities, st.version_root(&aid, n).await?)))
+        })
+        .await?;
+    if let Some((capabilities, root)) = found {
         let caller = d.caller(&s).await?;
-        admin_change(&s, &caller, &id, None, capabilities, None).await?;
+        admin_change(&s, &caller, &id, None, Some(capabilities), root).await?;
     }
     let session = session_header(&headers)?;
     let events = s.events.clone();

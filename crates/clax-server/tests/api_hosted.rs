@@ -2772,7 +2772,7 @@ async fn an_editors_clax_json_that_changes_the_declaration_is_admin_only() {
 }
 
 #[tokio::test]
-async fn an_editors_change_of_the_root_contract_alone_is_admin_only() {
+async fn an_editor_names_a_legacy_pages_first_clax_root_but_does_not_move_it_between_clax_roots() {
     let site = Site::new().await;
     let owner = site.owner().await;
     let owner_pid = site.pid(&owner).await;
@@ -2823,38 +2823,56 @@ async fn an_editors_change_of_the_root_contract_alone_is_admin_only() {
         .await
     };
     let root = |r: &str| json!({"contract": r, "files": {"index.html": {"content": "<h1>2</h1>"}}});
-    let manifest = json!({"files": {
-        "index.html": {"content": "<h1>2</h1>"},
-        "clax.json": {"content": r#"{"contract": "clax@1.0", "capabilities": {}}"#},
-    }});
-    // The capabilities as they are, under another root: the maker's
-    // change, by the contract argument or by clax.json.
-    let (s, v) = publish(1, root("clax@1.0")).await;
-    assert_eq!((s, code(&v)), (403, "admin_only"), "{v}");
-    let (s, v) = publish(1, manifest.clone()).await;
-    assert_eq!((s, code(&v)), (403, "admin_only"), "{v}");
-    assert_eq!(site.ts.store.list_versions(&aid).unwrap().len(), 1);
-    assert_eq!(
+    let manifest = |m: &str| {
+        json!({"files": {
+            "index.html": {"content": "<h1>2</h1>"},
+            "clax.json": {"content": m},
+        }})
+    };
+    let stored = || {
         site.ts
             .store
             .get_artifact(&aid)
             .unwrap()
             .unwrap()
-            .contract_version,
-        "0.3.0"
-    );
-    // Its maker moves it to clax@1.0.
-    let (_, r) = agent
-        .call(
-            "publish",
-            json!({"id": id, "if_version": 1, "contract": "clax@1.0", "html": "<h1>2</h1>"}),
-        )
-        .await;
-    assert_eq!(tool_code(&r), "", "{r}");
-    // The root in force is the editor's to publish, named or carried.
-    let (s, v) = publish(2, root("clax@1.0")).await;
+            .contract_version
+    };
+    // Naming clax@1.0 with a capability the page does not declare is a
+    // change of its capabilities: the maker's.
+    let (s, v) = publish(
+        1,
+        manifest(r#"{"contract": "clax@1.0", "capabilities": {"db": {}}}"#),
+    )
+    .await;
+    assert_eq!((s, code(&v)), (403, "admin_only"), "{v}");
+    assert_eq!(site.ts.store.list_versions(&aid).unwrap().len(), 1);
+    assert_eq!(stored(), "0.3.0");
+    // The capabilities as they are, under its first clax@ root: the
+    // editor's, by the contract argument.
+    let (s, v) = publish(1, root("clax@1.0")).await;
     assert_eq!(s, 201, "{v}");
-    let (s, v) = publish(3, manifest).await;
+    assert_eq!(stored(), "clax@1.0");
+    // And by clax.json, on a page legacy again.
+    site.ts.store.make_legacy_for_test(&aid, 2);
+    let (s, v) = publish(
+        2,
+        manifest(r#"{"contract": "clax@1.0", "capabilities": {}}"#),
+    )
+    .await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(stored(), "clax@1.0");
+    // From clax@1.0 to another clax@ root is the maker's, by either.
+    let (s, v) = publish(3, root("clax@2.0")).await;
+    assert_eq!((s, code(&v)), (403, "admin_only"), "{v}");
+    let (s, v) = publish(
+        3,
+        manifest(r#"{"contract": "clax@1.1", "capabilities": {}}"#),
+    )
+    .await;
+    assert_eq!((s, code(&v)), (403, "admin_only"), "{v}");
+    assert_eq!(site.ts.store.list_versions(&aid).unwrap().len(), 3);
+    // The root in force is the editor's to publish, named or carried.
+    let (s, v) = publish(3, root("clax@1.0")).await;
     assert_eq!(s, 201, "{v}");
     let (s, v) = publish(
         4,
@@ -2862,6 +2880,70 @@ async fn an_editors_change_of_the_root_contract_alone_is_admin_only() {
     )
     .await;
     assert_eq!(s, 201, "{v}");
+    assert_eq!(stored(), "clax@1.0");
+}
+
+#[tokio::test]
+async fn an_editors_restore_between_clax_roots_is_admin_only() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let owner_pid = site.pid(&owner).await;
+    let mia = site.person(&owner, "Mia").await;
+    let mut agent = site.token_agent(&mia, "laptop").await;
+    assert_eq!(agent.initialize("claude-code").await, 200);
+    let (_, r) = agent
+        .call(
+            "publish",
+            json!({"contract": "clax@1.0", "html": "<h1>1</h1>", "title": "Mia's", "capabilities": {}}),
+        )
+        .await;
+    assert_eq!(tool_code(&r), "", "{r}");
+    let id = site
+        .ts
+        .store
+        .list_artifacts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.title == "Mia's")
+        .unwrap()
+        .id;
+    let aid = clax_core::ArtifactId::parse(&id).unwrap();
+    // Version 1 as one written under a root this build does not serve:
+    // the only way to hold a second clax@ root while one is served.
+    site.ts
+        .store
+        .rewrite_manifest_for_test(&aid, 1, br#"{"contract": "clax@2.0", "capabilities": {}}"#)
+        .await;
+    let (_, r) = agent
+        .call(
+            "publish",
+            json!({"id": id, "if_version": 1, "contract": "clax@1.0", "html": "<h1>2</h1>"}),
+        )
+        .await;
+    assert_eq!(tool_code(&r), "", "{r}");
+    let (s, v) = site
+        .put(
+            &mia,
+            &format!("/api/hosted/artifacts/{id}/shares"),
+            json!({"person": owner_pid, "access": "editor"}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let (s, v) = json_of(
+        site.ts
+            .client
+            .post(site.url(&format!("/api/artifacts/{id}/versions:restore")))
+            .header(HOST, format!("localhost:{}", site.ts.addr.port()))
+            .bearer_auth(&site.ts.token)
+            .json(&json!({"version": 1, "if_version": 2}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    // Version 1 is served under clax@2.0, the artifact stores clax@1.0.
+    assert_eq!((s, code(&v)), (403, "admin_only"), "{v}");
+    assert_eq!(site.ts.store.list_versions(&aid).unwrap().len(), 2);
 }
 
 #[tokio::test]

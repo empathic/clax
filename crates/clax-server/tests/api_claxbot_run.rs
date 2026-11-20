@@ -1463,24 +1463,45 @@ async fn a_runs_clax_json_that_changes_the_declaration_is_its_makers() {
         code(host.plan_publish(&cx, draft(in_force)).await),
         "planned"
     );
-    // Under a page that stores the legacy root, the same file moves it to
-    // clax@1.0: a change of the declaration, the owner's.
-    ts.store
-        .make_legacy_for_test(&clax_core::ArtifactId::parse(&aid).unwrap(), 1);
-    // Leaving clax.json as it is would be contract_required, so the
-    // refusal tells the run to stop and send the person to the page's
-    // maker, and the same call again changes nothing.
-    let Err(e) = host.plan_publish(&cx, draft(in_force)).await else {
+    // Another clax@ root is the owner's.
+    let Err(e) = host
+        .plan_publish(
+            &cx,
+            draft(r#"{"contract": "clax@2.0", "capabilities": {}}"#),
+        )
+        .await
+    else {
         panic!("refused");
     };
     assert_eq!(
-        (e.code.as_str(), e.message.as_str(), e.retryable),
-        ("admin_only", clax_server::bot::ADMIN_ONLY_LEGACY, false)
+        (e.code.as_str(), e.message.as_str()),
+        ("admin_only", clax_server::bot::ADMIN_ONLY)
     );
-    assert!(e.message.contains("call give_up"), "{}", e.message);
+    // Under a page that stores the legacy root, the same file names its
+    // first clax@ root: Vic's to publish.
+    ts.store
+        .make_legacy_for_test(&clax_core::ArtifactId::parse(&aid).unwrap(), 1);
+    assert_eq!(
+        code(host.plan_publish(&cx, draft(in_force)).await),
+        "planned"
+    );
+    // With a capability the page does not declare, the owner's: the
+    // refusal says to name clax@1.0 with the capabilities in force.
+    let Err(e) = host
+        .plan_publish(
+            &cx,
+            draft(r#"{"contract": "clax@1.0", "capabilities": {"db": {}}}"#),
+        )
+        .await
+    else {
+        panic!("refused");
+    };
+    assert_eq!(
+        (e.code.as_str(), e.message.as_str()),
+        ("admin_only", clax_server::bot::ADMIN_ONLY_LEGACY)
+    );
     assert!(
-        e.message
-            .contains("the page's maker must move it to clax@1.0"),
+        e.message.contains("\"contract\": \"clax@1.0\""),
         "{}",
         e.message
     );

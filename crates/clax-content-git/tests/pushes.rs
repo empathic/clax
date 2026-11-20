@@ -1296,7 +1296,7 @@ async fn a_pushed_clax_json_declares_the_version_as_a_publish_would() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_pushed_change_of_the_root_contract_alone_is_the_makers() {
+async fn a_pushed_first_clax_root_is_anyones_and_a_move_between_clax_roots_the_makers() {
     let f = fixture().await;
     let reconcile = async || {
         f.st.reconcile_pushes_async(DAEMON, &f.id, &Pusher::default())
@@ -1315,30 +1315,45 @@ async fn a_pushed_change_of_the_root_contract_alone_is_the_makers() {
     let stored = || f.st.get_artifact(&f.id).unwrap().unwrap();
     assert_eq!(stored().contract_version, "0.3.0");
     assert_eq!(stored().capabilities, serde_json::json!({}));
-    // A person who did not make the page writes a clax.json moving it to
-    // clax@1.0, the capabilities as they are: the maker's change.
     let rae = person(&f.st, "Rae");
     may_publish(&f.st, &rae, &f.id);
+    let refused = async |message: &str| {
+        f.commit(message).await;
+        f.push_as(as_person(&rae)).await;
+        let head = f.git.text(&f.clone, &["rev-parse", "HEAD"]).await;
+        assert_eq!(reconcile().await, 0, "{message}");
+        assert_eq!(
+            f.refusals().last(),
+            Some(&(head, "admin_only".to_string())),
+            "{message}"
+        );
+    };
+    // A person who did not make the page writes a clax.json naming its
+    // first clax@ root with a capability it does not declare: a change of
+    // its capabilities, the maker's.
+    f.write(
+        "clax.json",
+        "{\"contract\":\"clax@1.0\",\"capabilities\":{\"db\":{}}}\n",
+    );
+    f.write("index.html", "<p>rae</p>");
+    refused("Rae's page under clax@1.0, with db").await;
+    assert_eq!(stored().contract_version, "0.3.0");
+    // The capabilities as they are: the move to clax@1.0 is Rae's.
     f.write(
         "clax.json",
         "{\"contract\":\"clax@1.0\",\"capabilities\":{}}\n",
     );
-    f.write("index.html", "<p>rae</p>");
     f.commit("Rae's page under clax@1.0").await;
     f.push_as(as_person(&rae)).await;
-    let moved = f.git.text(&f.clone, &["rev-parse", "HEAD"]).await;
-    assert_eq!(reconcile().await, 0);
-    assert_eq!(
-        f.refusals().last(),
-        Some(&(moved, "admin_only".to_string()))
-    );
-    assert_eq!(stored().contract_version, "0.3.0");
-    // The owner, on a local Clax, moves it.
-    f.write("clax.json", &format!("{manifest}\n"));
-    f.write("index.html", "<p>owner</p>");
-    f.commit("The owner's page under clax@1.0").await;
-    f.push_as(Pusher::default()).await;
     assert_eq!(reconcile().await, 1);
+    assert_eq!(stored().contract_version, "clax@1.0");
+    // From clax@1.0 to another clax@ root is the maker's.
+    f.write(
+        "clax.json",
+        "{\"contract\":\"clax@2.0\",\"capabilities\":{}}\n",
+    );
+    f.write("index.html", "<p>rae under 2.0</p>");
+    refused("Rae's page under clax@2.0").await;
     assert_eq!(stored().contract_version, "clax@1.0");
     // The root in force is the person's to push, clax.json rewritten or not.
     f.write(
@@ -1354,4 +1369,5 @@ async fn a_pushed_change_of_the_root_contract_alone_is_the_makers() {
     f.push_as(as_person(&rae)).await;
     assert_eq!(reconcile().await, 1);
     assert_eq!(stored().current_version, 5);
+    assert_eq!(stored().contract_version, "clax@1.0");
 }
