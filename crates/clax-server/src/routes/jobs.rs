@@ -731,7 +731,8 @@ fn parse_step(b: StepBody) -> Result<Step, ApiError> {
 /// `not_permitted` within it): a publish to an artifact needs
 /// `clax-artifacts` `update` there, and its document writes, made at the
 /// owner's level, an artifact the owner made, and a change of its
-/// capabilities the owner's administering it (403 `admin_only`); a reply
+/// capabilities or root contract the owner's administering it (403
+/// `admin_only`); a reply
 /// needs `clax-comments` `reply` at the job's artifact, and `resolve` too
 /// when it resolves.
 pub async fn commit(

@@ -280,8 +280,8 @@ own, which is not a manifest, declares nothing: a publish that sends that
 file again is 400 `invalid_manifest`, one with `capabilities` and
 `contract` writes the manifest over it, and `PATCH` still declares.
 On either refusal nothing is published. A declaration that
-changes the page's needs the publisher to administer it (403
-`admin_only`, below). A commit pushed to the artifact's repository
+changes the page's, its capabilities or its root contract, needs the
+publisher to administer it (403 `admin_only`, below). A commit pushed to the artifact's repository
 declares the same way: one that adds or changes `clax.json` declares what
 it says, and one that removes it clears the declaration. A commit whose
 `clax.json` is not a manifest or does not validate, or that changes the
@@ -326,7 +326,13 @@ declared one, else the previous version's: the file it renders from
 previous version's file (or a new one declaring the artifact's
 capabilities) with that root written in. A capability `version` needs a
 root in force, declared with it or the previous version's (else 400
-`invalid_manifest`).
+`invalid_manifest`). Naming a root other than the one the artifact
+stores, a page published before root contracts declaring its first
+`clax@1.0` included, changes its declaration as a change of its
+capabilities does: on a hosted Clax it needs the publisher (or pusher)
+to administer the artifact (403 `admin_only`), so an editor cannot move
+a legacy page to `clax@1.0`. The root in force, named or carried, is an
+editor's to publish.
 
 Each version is served under its own root, the `contract` its `clax.json`
 names, as the bridge tag's `data-contract`, from which the bridge chooses
@@ -401,8 +407,9 @@ version `n` declares no root contract (published before root contracts),
 as the new version would not. On a hosted Clax it needs
 `clax-artifacts` `update` in the owner's reach (403 `not_permitted` at a
 page shared with the owner as a viewer, or open by its link), and
-`capabilities` that change the page's need the owner to administer it
-(403 `admin_only`, as a publish). Each restore stores `n`'s files
+`capabilities` that change the page's, or a version `n` served under a
+root other than the one the artifact stores, need the owner to
+administer it (403 `admin_only`, as a publish). Each restore stores `n`'s files
 again under the new version, so it adds their size on disk. The Clax app's
 Versions tab uses it for undo.
 
@@ -1932,13 +1939,13 @@ visibility filter (see "What reaches an agent") leaves them alone.
   does. Anyone else is 403 `owner_only` (401 without a credential). On a
   hosted Clax, members apply the owner's tags; they make none.
 - **Applying is the artifact's administrators'.** Setting an artifact's
-  tags takes what changing its pin or capabilities does: a person and
-  that person's agents on the artifacts the person made, and the owner
+  tags takes what changing its pin, capabilities or root contract does: a
+  person and that person's agents on the artifacts the person made, and the owner
   and the owner's agents on any artifact, or on a hosted Clax only on the
   artifacts the owner made (`clax_http::agent::administers`). An editor
   (another person's `update` right, a hosted editor's share, the owner's
-  included) changes the contents, not the tags, pin or capabilities: 403
-  `admin_only`. A person's agent needs `clax-artifacts` `update` at the
+  included) changes the contents, not the tags, pin, capabilities or
+  root contract: 403 `admin_only`. A person's agent needs `clax-artifacts` `update` at the
   artifact (403 `not_permitted`), and writes from a session (400
   `no_session`).
 - **Agents apply only.** A tag that is not on the list is refused
@@ -4124,7 +4131,7 @@ transaction with the step: either both exist, or neither does.
 | `PUT /api/jobs/<id>/threads/<tid>` | token, owner token | `{comment_id, stopped?}` | `{job}`; 400 `invalid_thread` (on a hosted Clax also for a thread of an artifact out of the caller's reach) |
 | `DELETE /api/jobs/<id>/threads/<tid>` | token, owner token | — | `{job}` |
 | `PUT /api/jobs/<id>/questions/<qid>` | token, owner token | — | `{job}`, a `running` job `waiting` while the question is open (its answer, decline or withdrawal, `job_end` when the job ends first, is stored in the job and moves it back); 400 `invalid_question` for a question not of the `ask` tool or another job's, and on a hosted Clax for one no agent of the owner's asked or about an artifact out of the caller's reach |
-| `POST /api/jobs/<id>/steps/<key>` | token, owner token | `{result?, publish?, reply?, state?}`, one of `result`, `publish` and `reply`; `state` only `"done"` | `{job, step: {key, result, version_n, created_at}, replayed, version?}`; 409 `version_moved` `{current}`, `doc_moved` `{path}`, `not_rendered_clean`, `job_moved`, `version_present`; 400 `invalid_step`; on a hosted Clax a publish needs `clax-artifacts` `update` at its artifact and a reply `clax-comments` `reply` at the job's (404 out of the caller's reach, 403 `not_permitted` within it), a publish's `docs` an artifact the owner made (403 `not_permitted`), a publish that changes the artifact's capabilities its administering it (403 `admin_only`), and a reply with `resolve` `clax-comments` `resolve` too |
+| `POST /api/jobs/<id>/steps/<key>` | token, owner token | `{result?, publish?, reply?, state?}`, one of `result`, `publish` and `reply`; `state` only `"done"` | `{job, step: {key, result, version_n, created_at}, replayed, version?}`; 409 `version_moved` `{current}`, `doc_moved` `{path}`, `not_rendered_clean`, `job_moved`, `version_present`; 400 `invalid_step`; on a hosted Clax a publish needs `clax-artifacts` `update` at its artifact and a reply `clax-comments` `reply` at the job's (404 out of the caller's reach, 403 `not_permitted` within it), a publish's `docs` an artifact the owner made (403 `not_permitted`), a publish that changes the artifact's capabilities or root contract its administering it (403 `admin_only`), and a reply with `resolve` `clax-comments` `resolve` too |
 | `GET /api/agent-read-consents` | token | — | `{consents: [{reader, source}]}`; on a hosted Clax those whose two artifacts are in the caller's reach |
 | `PUT /api/agent-read-consents/<reader>/<source>` | token | — | 204; 404 when either artifact is missing, or on a hosted Clax out of the caller's reach |
 | `DELETE /api/agent-read-consents/<reader>/<source>` | token | — | `{deleted}`; on a hosted Clax 404 when either artifact is out of the caller's reach |
@@ -12088,10 +12095,10 @@ was made; and a run's end, sent until it is acknowledged.
   them (see "Connecting a machine"). A maker may share an artifact with the
   owner as with anyone. Only an artifact's maker (the owner for the
   artifacts the owner made) shares it, sets or lists its link, and
-  changes its pin, tags or capabilities: the owner does none of these at
-  an artifact another person made, shared with them or not (403
-  `forbidden` on the sharing routes, 403 `admin_only` for a pin, tags or
-  capabilities, once it is in reach). An artifact out of reach answers
+  changes its pin, tags, capabilities or root contract: the owner does
+  none of these at an artifact another person made, shared with them or
+  not (403 `forbidden` on the sharing routes, 403 `admin_only` for a pin,
+  tags, capabilities or root contract, once it is in reach). An artifact out of reach answers
   404 `not_found` wherever a route names it, never 403, and listings
   leave it out; within reach, an action the caller's rights lack is 403
   `not_permitted`. A
