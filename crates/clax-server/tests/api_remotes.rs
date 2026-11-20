@@ -1205,3 +1205,178 @@ async fn a_clax_app_sign_in_names_its_kind_to_the_remote() {
         .unwrap();
     assert!(!public.ts.store.is_person_device_grant(&gid).unwrap());
 }
+
+/// The files of version `n` of public artifact `rid`, each path's text.
+fn public_files(public: &Public, rid: &str, n: u32) -> std::collections::BTreeMap<String, String> {
+    let id = ArtifactId::parse(rid).unwrap();
+    let v = public.ts.store.get_version(&id, n).unwrap().unwrap();
+    v.files
+        .keys()
+        .map(|p| {
+            let (bytes, _) = public.ts.store.read_file(&id, n, p).unwrap().unwrap();
+            (p.clone(), String::from_utf8(bytes).unwrap())
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_public_copy_starts_at_the_pages_first_rooted_version() {
+    let public = Public::new().await;
+    let local = TestServer::spawn().await;
+    connect(&local, &public).await;
+    // A page whose versions 1 and 2 were published before root contracts.
+    let aid = local
+        .publish(
+            "Plan",
+            &[("index.html", "<h1>v1</h1>"), ("old.txt", "legacy")],
+        )
+        .await["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    version(
+        &local,
+        &aid,
+        1,
+        json!({"contract": "clax@1.0", "files": files(&[("index.html", "<h1>v2</h1>")])}),
+        None,
+    )
+    .await;
+    let id = ArtifactId::parse(&aid).unwrap();
+    local.store.make_legacy_for_test(&id, 1);
+    local.store.make_legacy_for_test(&id, 2);
+    let push = format!("/api/artifacts/{aid}/push");
+    // With no rooted version it is refused before anything goes to the
+    // public Clax, and an agent's owner is asked nothing.
+    let (s, v) = owner_post(&local, &push, json!({})).await;
+    assert_eq!((s, code(&v)), (400, "contract_required"), "{v}");
+    let msg = v["error"]["message"].as_str().unwrap();
+    assert!(
+        msg.contains("\"contract\": \"clax@1.0\" in clax.json"),
+        "{msg}"
+    );
+    let sid = local.register_session("claude", "h-r").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (s, v) = local_req(&local, reqwest::Method::POST, &push, json!({}), Some(&sid)).await;
+    assert_eq!((s, code(&v)), (400, "contract_required"), "{v}");
+    assert!(local.store.remote_links(&aid).unwrap().is_empty());
+    let listed: Value = public
+        .ts
+        .get_authed("/api/artifacts")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(listed["artifacts"], json!([]), "{listed}");
+    // Version 3 declares clax@1.0: the public copy is made from it alone,
+    // with its files and nothing of the legacy versions' dropped paths.
+    version(
+        &local,
+        &aid,
+        2,
+        json!({"contract": "clax@1.0", "files": {"index.html": {"content": "<h1>v3</h1>", "encoding": "utf8"}, "old.txt": null}}),
+        None,
+    )
+    .await;
+    let (s, v) = owner_post(&local, &push, json!({})).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["pushed"], json!([{"n": 3, "remote_n": 1}]), "{v}");
+    assert_eq!(
+        (
+            v["link"]["pushed_n"].as_u64(),
+            v["link"]["remote_n"].as_u64()
+        ),
+        (Some(3), Some(1))
+    );
+    let rid = v["link"]["remote_artifact_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let got = public_files(&public, &rid, 1);
+    assert_eq!(
+        got.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["clax.json", "index.html"]
+    );
+    assert_eq!(got["index.html"], "<h1>v3</h1>");
+    assert!(
+        got["clax.json"].contains("\"contract\": \"clax@1.0\""),
+        "{got:?}"
+    );
+    // Version 4 is the public copy's next.
+    version(
+        &local,
+        &aid,
+        3,
+        json!({"files": files(&[("index.html", "<h1>v4</h1>")])}),
+        None,
+    )
+    .await;
+    let (s, v) = owner_post(&local, &push, json!({})).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["pushed"], json!([{"n": 4, "remote_n": 2}]), "{v}");
+    // A restored legacy version stays here, and is not tried again: the
+    // next rooted version goes up after it, built on version 4.
+    let (s, v) = post(
+        &local,
+        &format!("/api/artifacts/{aid}/versions:restore"),
+        json!({"version": 1, "if_version": 4}),
+    )
+    .await;
+    assert_eq!(s, 201, "{v}");
+    let (s, v) = owner_post(&local, &push, json!({})).await;
+    assert_eq!((s, &v["pushed"]), (200, &json!([])), "{v}");
+    version(
+        &local,
+        &aid,
+        5,
+        json!({"contract": "clax@1.0", "files": files(&[("index.html", "<h1>v6</h1>")])}),
+        None,
+    )
+    .await;
+    let (s, v) = owner_post(&local, &push, json!({})).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["pushed"], json!([{"n": 6, "remote_n": 3}]), "{v}");
+    let got = public_files(&public, &rid, 3);
+    assert_eq!(got["index.html"], "<h1>v6</h1>");
+    assert_eq!(got["old.txt"], "legacy", "{got:?}");
+    let (s, v) = owner_post(&local, &push, json!({})).await;
+    assert_eq!((s, &v["pushed"]), (200, &json!([])), "{v}");
+    let pa = public
+        .ts
+        .store
+        .get_artifact(&ArtifactId::parse(&rid).unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(pa.current_version, 3);
+}
+
+#[tokio::test]
+async fn an_apps_legacy_version_is_refused_before_the_public_clax_is_asked() {
+    let public = Public::new().await;
+    let local = TestServer::spawn().await;
+    connect(&local, &public).await;
+    let aid = local.publish("App", &[("index.html", "<h1>v1</h1>")]).await["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    local
+        .store
+        .make_legacy_for_test(&ArtifactId::parse(&aid).unwrap(), 1);
+    let (s, v) = owner_post(
+        &local,
+        &format!("/api/artifacts/{aid}/push"),
+        json!({"mode": "app", "version": 1}),
+    )
+    .await;
+    assert_eq!((s, code(&v)), (400, "contract_required"), "{v}");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("version 1 of this app declares no root contract"),
+        "{v}"
+    );
+    assert!(local.store.remote_links(&aid).unwrap().is_empty());
+}

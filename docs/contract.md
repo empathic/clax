@@ -849,7 +849,10 @@ name one), `not_connected` (its sign-in is not finished), `remote_moved`
 `fork` or `new`), `remote_unreachable`, `remote_signed_out` (its token was
 revoked there: the remote is marked `signed_out`, and every later push
 answers so until it is connected again), `remote_refused` (the public Clax's own refusal, in
-`remote_code`), `live_page`, `no_session`.
+`remote_code`), `live_page`, `no_session`, `contract_required` (no
+version of the artifact declares a root contract, and a public copy
+starts at the first that does: publish one with `"contract": "clax@1.0"`
+first; refused before the owner is asked).
 
 ### asset_upload
 
@@ -1596,11 +1599,24 @@ as the tool does. An agent never sees the device code or the token.
 `publish_public` tool, all `POST /api/artifacts/<id>/push {remote?,
 mode?, auto?, question_id?}` → `{status: "pushed", url, remote, link,
 pushed: [{n, remote_n}], assets_not_pushed}`. The first push creates the
-public artifact from version 1 and publishes each later version in order;
+public artifact from the first version whose `clax.json` declares a root
+contract and publishes each later one in order;
 the link it records (`GET /api/artifacts/<id>/remotes` → `{links:
 [{remote_id, remote_name, origin, remote_artifact_id, url, pushed_n,
 remote_n, auto, behind, pushed_at}], remotes}`) makes each later push send
-only the versions not pushed yet, to the same public artifact. Each version
+only the versions not pushed yet, to the same public artifact. A version
+that declares no root contract (published before root contracts, or
+restored from one) stays local and is never sent: a public Clax makes no
+version without one, so a page whose early history predates root
+contracts goes public from its first rooted version (`pushed` names each
+local version `n` with the public `remote_n` it made, so `[{n: 3,
+remote_n: 1}]` for a page whose versions 1 and 2 are legacy), and the next
+rooted version after a legacy one is built on the last one sent. A push
+of a page none of whose versions declares one (in mode `app`, whose
+chosen version declares none) is refused 400 `contract_required` before
+the owner is asked or anything is sent: publish a version with
+`"contract": "clax@1.0"` in `clax.json` (or the `contract` argument)
+first. Each version
 carries its label, note and files (a path the version dropped is removed
 there); its publisher there is the person whose token this Clax holds, and
 its agent a session named as the local agent that published it (the
