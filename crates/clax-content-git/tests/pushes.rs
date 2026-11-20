@@ -1371,3 +1371,72 @@ async fn a_pushed_first_clax_root_is_anyones_and_a_move_between_clax_roots_the_m
     assert_eq!(stored().current_version, 5);
     assert_eq!(stored().contract_version, "clax@1.0");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_refused_on_a_page_whose_capabilities_no_file_holds_names_them() {
+    let f = fixture().await;
+    let reconcile = async || {
+        f.st.reconcile_pushes_async(DAEMON, &f.id, &Pusher::default())
+            .await
+            .unwrap()
+            .len()
+    };
+    f.write(
+        "clax.json",
+        r#"{"contract": "clax@1.0", "capabilities": {"db": {}}}"#,
+    );
+    f.commit("Declare db").await;
+    f.push_as(Pusher::default()).await;
+    assert_eq!(reconcile().await, 1);
+    // Version 2 as one published before manifests: db is the artifact's,
+    // in no clax.json of the version.
+    f.st.make_legacy_for_test(&f.id, 2);
+    let stored = || f.st.get_artifact(&f.id).unwrap().unwrap();
+    assert_eq!(stored().capabilities, serde_json::json!({"db": {}}));
+    let rae = person(&f.st, "Rae");
+    may_publish(&f.st, &rae, &f.id);
+    // The last refusal's reason and words.
+    let last = || {
+        let e =
+            f.st.events_after(0, 10_000)
+                .unwrap()
+                .into_iter()
+                .rfind(|e| e.kind == "version.push_refused")
+                .unwrap();
+        let b: serde_json::Value = serde_json::from_str(&e.body).unwrap();
+        (
+            b["reason"].as_str().unwrap().to_string(),
+            b["message"].as_str().unwrap_or_default().to_string(),
+        )
+    };
+    let keeps = r#"{"contract": "clax@1.0", "capabilities": {"db":{}}}"#;
+    // A clone with no clax.json: the commit names no root, and the
+    // refusal says which clax.json keeps the capabilities.
+    f.git.text(&f.clone, &["rm", "-q", "clax.json"]).await;
+    f.write("index.html", "<p>rae</p>");
+    f.commit("Rae's page, no manifest").await;
+    f.push_as(as_person(&rae)).await;
+    assert_eq!(reconcile().await, 0);
+    let (reason, message) = last();
+    assert_eq!(reason, "contract_required");
+    assert!(message.contains(keeps), "{message}");
+    // A clax.json naming clax@1.0 that drops db is the maker's: the
+    // refusal names the capabilities too.
+    f.write(
+        "clax.json",
+        r#"{"contract": "clax@1.0", "capabilities": {}}"#,
+    );
+    f.commit("Rae's page under clax@1.0, without db").await;
+    f.push_as(as_person(&rae)).await;
+    assert_eq!(reconcile().await, 0);
+    let (reason, message) = last();
+    assert_eq!(reason, "admin_only");
+    assert!(message.contains(keeps), "{message}");
+    // The clax.json it names is Rae's to push.
+    f.write("clax.json", keeps);
+    f.commit("Rae's page under clax@1.0").await;
+    f.push_as(as_person(&rae)).await;
+    assert_eq!(reconcile().await, 1);
+    assert_eq!(stored().contract_version, "clax@1.0");
+    assert_eq!(stored().capabilities, serde_json::json!({"db": {}}));
+}

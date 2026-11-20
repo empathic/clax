@@ -289,7 +289,11 @@ manifest or does not validate, or that changes the declaration when its
 pusher does not administer the page, is no version
 (`version.push_refused`, reason `invalid_manifest`,
 `invalid_capabilities`, `contract_required` or `admin_only`) and stays in
-git. A restore's `capabilities` is written as the restored version's
+git; the event's `message` holds the refusal's words. On a page whose
+version below holds no `clax.json` (published before manifests, its
+capabilities in the artifact alone), a `contract_required` or
+`admin_only` refusal also names the `clax.json` that keeps those
+capabilities under `clax@1.0`. A restore's `capabilities` is written as the restored version's
 `clax.json`.
 `clax.json` is in no content hash (`content_sha256`), so a version the
 daemon writes it into keeps the hash of the files it was sent.
@@ -8357,8 +8361,9 @@ publish itself: its own `publish` (`claude.use("self")` or
 `claude.use("artifact")`) rejects `invalid_content`, a code of 0.3.0's
 (where `window.clax.artifact` would reject `contract_required`), with
 the daemon's message, and the shell shows the viewer who may publish a
-notice that the page was made before page contracts and an agent must
-move it to `clax@1.0` before it can save. Which globals the
+notice that the version predates page contracts (a page made before them,
+or such a version restored) and an agent must move it to `clax@1.0`
+before it can save. Which globals the
 bridge installs follows the page's root, its bridge tag's `data-contract`
 (`contract` under publishing, above):
 
@@ -10306,7 +10311,7 @@ the body below.
 |---|---|---|
 | `artifact.create` | `title, kind (html\|live), icon, capabilities, contract_version`; `forked_from{artifact_id, n}` on a fork | first publish, a fork, or a live page's creation |
 | `version.publish` | `n, label, note, title, files{path:{sha256,size,content_type}}, content_sha256, carried[paths], addresses[thread IDs], by_page`; `source{artifact_id, n}` on a fork's version 1; `restored_from` (the version restored) for a restore | every version write, a restore (`versions:restore`) included; for a restore, `carried` names only the files (other than `index.html`) whose bytes equal the previous version's |
-| `version.push_refused` | `commit, person, session, reason (unknown_person\|person_revoked\|not_a_person\|no_right\|session_ended\|foreign_session\|grant_ended\|push_too_large\|invalid_manifest\|invalid_capabilities\|admin_only)` (`system:daemon`) | a commit pushed to an artifact's repository left unrecorded because its pusher may not publish the artifact, its trees are too large, or its `clax.json` is not a valid manifest or changes the declaration its pusher does not administer; once per commit |
+| `version.push_refused` | `commit, person, session, reason (unknown_person\|person_revoked\|not_a_person\|no_right\|session_ended\|foreign_session\|grant_ended\|push_too_large\|invalid_manifest\|invalid_capabilities\|contract_unsupported\|contract_required\|admin_only), message?` (`system:daemon`) | a commit pushed to an artifact's repository left unrecorded because its pusher may not publish the artifact, its trees are too large, or its `clax.json` is not a valid manifest, declares a root it may not, or changes the declaration its pusher does not administer (`message`: the refusal's words, for a refusal of the commit's contents); once per commit |
 | `artifact.update` | `fields{title?, description?, icon?, pinned?, capabilities?, db_read_grants?, tags?, share?{op (set\|remove), id, person, github_login, access?, reason? (owner)}}`; `db_read_grants` is `{"grant": <source ID>}` or `{"revoke": <source ID>}`, with the source as `artifact2_id` | pin, unpin, metadata edits, the owner's cross-app read grants (see "Reading another app's documents"); a change to its tags (`tags`: the names it carries after); a share set or removed (`reason: owner` when a share is dropped because it reached the owner, at the owner's GitHub sign-in or a viewer folded into the owner) |
 | `artifact.delete` | `title, current_version` | delete |
 | `asset.upload` | `asset_id, path, sha256, size, content_type`; `forked_from{artifact_id, asset_id}` on a fork's copy | asset store writes, and each asset a fork copies |

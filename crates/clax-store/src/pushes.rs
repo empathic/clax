@@ -96,6 +96,14 @@ pub(super) struct Reconciled {
     pub blocked: Option<String>,
 }
 
+/// Why a pushed commit is no version, as `version.push_refused` records it.
+struct Refusal<'a> {
+    /// The code: a standing's, or the refusal of the commit's contents.
+    reason: &'static str,
+    /// The refusal's words, for a commit whose contents were refused.
+    message: Option<&'a str>,
+}
+
 /// Whether a pusher may publish the artifact now, and as whom.
 #[derive(Debug, PartialEq, Eq)]
 enum Standing {
@@ -195,7 +203,11 @@ impl Store {
                     // Not a version, but on main where a clone reaches it.
                     let by = [Author::of_token(pusher.person.as_deref())];
                     self.revoke_blind_tokens(id, &by).await?;
-                    self.record_push_refused(ctx, id, &c.commit, pusher, reason)?;
+                    let refusal = Refusal {
+                        reason,
+                        message: None,
+                    };
+                    self.record_push_refused(ctx, id, &c.commit, pusher, refusal)?;
                     refused.push(c.commit.clone());
                     continue;
                 }
@@ -216,11 +228,15 @@ impl Store {
                         | "contract_unsupported"
                         | "contract_required"
                         | "admin_only"),
-                    ..
+                    message,
                 }) => {
                     let by = [Author::of_token(pusher.person.as_deref())];
                     self.revoke_blind_tokens(id, &by).await?;
-                    self.record_push_refused(ctx, id, &c.commit, pusher, code)?;
+                    let refusal = Refusal {
+                        reason: code,
+                        message: Some(&message),
+                    };
+                    self.record_push_refused(ctx, id, &c.commit, pusher, refusal)?;
                     refused.push(c.commit.clone());
                 }
                 Ok((a, v)) => {
@@ -317,15 +333,17 @@ impl Store {
     }
 
     /// Records `version.push_refused` for `commit` of `id`, pushed by
-    /// `pusher`, unless an earlier one names it.
+    /// `pusher`, unless an earlier one names it: its `reason`, and the
+    /// refusal's `message` when the commit's contents were refused.
     fn record_push_refused(
         &self,
         ctx: &AuditCtx,
         id: &ArtifactId,
         commit: &str,
         pusher: &Pusher,
-        reason: &'static str,
+        refusal: Refusal<'_>,
     ) -> Result<()> {
+        let Refusal { reason, message } = refusal;
         tracing::warn!(
             artifact = id.as_str(),
             commit,
@@ -349,6 +367,9 @@ impl Store {
                 .with("person", pusher.person.clone())
                 .with("session", pusher.session_id.clone())
                 .with("reason", reason);
+            if let Some(m) = message {
+                rec = rec.with("message", m);
+            }
             rec.ids.artifact = Some(id.as_str().to_string());
             self.record_audit(tx, ctx, rec)?;
             Ok(())
@@ -503,7 +524,20 @@ impl Store {
                 changes.insert(path.clone(), FileChange::Remove);
             }
         }
-        let (contract, capabilities) = self.pushed_declaration(id, &changes, person.as_deref())?;
+        // A version below with no clax.json (one published before
+        // manifests) leaves the capabilities in the artifact alone, where a
+        // clone does not see them: a refusal of the declaration names them.
+        let stored_caps = match &below {
+            Some(v) if !v.files.contains_key(clax_core::manifest::MANIFEST_PATH) => self
+                .get_artifact(id)?
+                .map(|a| a.capabilities)
+                .filter(serde_json::Value::is_object),
+            _ => None,
+        };
+        let hint = |e: CoreError| naming_stored_caps(e, stored_caps.as_ref());
+        let (contract, capabilities) = self
+            .pushed_declaration(id, &changes, person.as_deref())
+            .map_err(hint)?;
         // The new version's authors: its publisher, and whoever wrote the
         // files it carries unchanged.
         let mut authors = vec![Author::of_token(person.as_deref())];
@@ -553,6 +587,30 @@ impl Store {
         )
         .await
         .map(|(a, v, ())| (a, v))
+        .map_err(hint)
+    }
+}
+
+/// `e`, when it is a pushed commit's `contract_required` or `admin_only`
+/// and the artifact's capabilities are `stored` in no `clax.json` of the
+/// version below, with the `clax.json` that names `clax@1.0` and keeps
+/// them appended, so the pusher can write it.
+fn naming_stored_caps(e: CoreError, stored: Option<&serde_json::Value>) -> CoreError {
+    match (e, stored) {
+        (
+            CoreError::Invalid {
+                code: code @ ("contract_required" | "admin_only"),
+                message,
+            },
+            Some(caps),
+        ) => CoreError::Invalid {
+            code,
+            message: format!(
+                "{message}; this page's capabilities are held in no clax.json, so a clax.json that keeps them is {{\"contract\": \"{}\", \"capabilities\": {caps}}}",
+                clax_core::contract::root_wire(clax_core::contract::Version::FIRST)
+            ),
+        },
+        (e, _) => e,
     }
 }
 
