@@ -1467,9 +1467,22 @@ async fn a_runs_clax_json_that_changes_the_declaration_is_its_makers() {
     // clax@1.0: a change of the declaration, the owner's.
     ts.store
         .make_legacy_for_test(&clax_core::ArtifactId::parse(&aid).unwrap(), 1);
+    // Leaving clax.json as it is would be contract_required, so the
+    // refusal tells the run to stop and send the person to the page's
+    // maker, and the same call again changes nothing.
+    let Err(e) = host.plan_publish(&cx, draft(in_force)).await else {
+        panic!("refused");
+    };
     assert_eq!(
-        code(host.plan_publish(&cx, draft(in_force)).await),
-        "admin_only"
+        (e.code.as_str(), e.message.as_str(), e.retryable),
+        ("admin_only", clax_server::bot::ADMIN_ONLY_LEGACY, false)
+    );
+    assert!(e.message.contains("call give_up"), "{}", e.message);
+    assert!(
+        e.message
+            .contains("the page's maker must move it to clax@1.0"),
+        "{}",
+        e.message
     );
 }
 

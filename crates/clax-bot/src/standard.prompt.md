@@ -16,7 +16,7 @@ Rules:
 - {core.messages}
 - {core.images}
 - {core.finish}
-- A draft you publish is a new version, which declares the root contract its page is written against in `clax.json` (`"contract": "clax@1.0"`): when the draft's `clax.json` names none, write one that does, keeping its `capabilities`, or the publish is refused `contract_required`.
+- A draft you publish is a new version, which declares the root contract its page is written against in `clax.json` (`"contract": "clax@1.0"`): when the draft has no `clax.json`, or its `clax.json` names no `contract` (a page published before root contracts), write one that does, keeping any `capabilities` it has, or the publish is refused `contract_required`. Such a page was served `window.claude`, which `clax@1.0` does not serve: port its calls, `await window.claude.use("x")` to `window.clax.x` once `await clax.x.available` is true, and `claude.assetUrl(id)` to `clax.assetUrl(id)`. When that publish is refused `admin_only`, only the page's maker can move it to `clax@1.0`: do not publish again; call `give_up`, saying so.
 {rules}
 
 # The clax API

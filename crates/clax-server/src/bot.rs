@@ -56,6 +56,13 @@ impl Sandbox for UnavailableSandbox {
     }
 }
 
+/// The `admin_only` refusal of a run's draft on a page whose current
+/// version names no root contract, by a person who does not administer
+/// it: its next version must name one, which only the page's maker adds
+/// (leaving `clax.json` as it is would be refused `contract_required`), so
+/// the run stops rather than publish again.
+pub const ADMIN_ONLY_LEGACY: &str = "this page was made before root contracts, and only its maker (on a local Clax, the owner too) can move it to clax@1.0, which every new version needs: no draft of this run can be published, so do not publish again; call give_up, saying the page's maker must move it to clax@1.0 first";
+
 /// The sandbox this build runs scripts in.
 pub fn sandbox() -> Arc<dyn Sandbox> {
     #[cfg(all(
@@ -968,6 +975,11 @@ impl BotHost for ServerHost {
                 };
                 if administers {
                     Ok(())
+                } else if clax_core::contract::parse_root(&cur.contract_version).is_none() {
+                    // A page made before root contracts: its next version
+                    // must name one, which only its maker may add, so no
+                    // draft of this run can be published.
+                    Err(HostError::new("admin_only", ADMIN_ONLY_LEGACY))
                 } else {
                     Err(HostError::new(
                         "admin_only",
