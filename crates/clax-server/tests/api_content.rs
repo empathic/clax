@@ -120,26 +120,20 @@ async fn a_restore_or_fork_takes_the_source_versions_root() {
         "v1 stays legacy"
     );
     assert_eq!(served_contract(&ts, &id, 2).await, "clax@1.0");
-    // A fork or a restore is a new version: of v1, which declares no root,
-    // it is refused, and nothing is made.
-    for (path, body) in [
-        (
-            format!("/api/artifacts/{id}/fork"),
+    // A fork of v1, which declares no root, is refused, and nothing is
+    // made.
+    let res = ts
+        .post_json(
+            &format!("/api/artifacts/{id}/fork"),
             serde_json::json!({"version": 1}),
-        ),
-        (
-            format!("/api/artifacts/{id}/versions:restore"),
-            serde_json::json!({"version": 1, "if_version": 2}),
-        ),
-    ] {
-        let res = ts.post_json(&path, body).await;
-        assert_eq!(res.status(), 400, "{path}");
-        let v: serde_json::Value = res.json().await.unwrap();
-        assert_eq!(v["error"]["code"], "contract_required", "{path}: {v}");
-    }
+        )
+        .await;
+    assert_eq!(res.status(), 400);
+    let v: serde_json::Value = res.json().await.unwrap();
+    assert_eq!(v["error"]["code"], "contract_required", "{v}");
     let list: serde_json::Value = ts.get("/api/artifacts").await.json().await.unwrap();
     assert_eq!(list["artifacts"].as_array().unwrap().len(), 1, "no fork");
-    // Of v2, each takes its root, clax@1.0.
+    // A fork of v2 takes its root, clax@1.0.
     let res = ts
         .post_json(
             &format!("/api/artifacts/{id}/fork"),
@@ -151,14 +145,37 @@ async fn a_restore_or_fork_takes_the_source_versions_root() {
     let fid = fork["artifact"]["id"].as_str().unwrap();
     assert_eq!(served_contract(&ts, fid, 1).await, "clax@1.0");
     assert_eq!(stored_root(&ts, fid), "clax@1.0");
+    // A restore re-serves v1 as it was: v3 is legacy, served 0.3.0 (under
+    // which the bridge gives the page window.claude), and the artifact
+    // stores legacy after it.
     let res = ts
         .post_json(
             &format!("/api/artifacts/{id}/versions:restore"),
-            serde_json::json!({"version": 2, "if_version": 2}),
+            serde_json::json!({"version": 1, "if_version": 2}),
         )
         .await;
     assert_eq!(res.status(), 201, "{}", res.text().await.unwrap());
-    assert_eq!(served_contract(&ts, &id, 3).await, "clax@1.0");
+    assert_eq!(served_contract(&ts, &id, 3).await, "0.3.0");
+    assert_eq!(stored_root(&ts, &id), "0.3.0");
+    // So a publish that declares nothing has no root to carry.
+    let res = ts
+        .post_json(
+            &format!("/api/artifacts/{id}/versions"),
+            serde_json::json!({"if_version": 3, "files": {"index.html": {"content": "<p>4"}}}),
+        )
+        .await;
+    assert_eq!(res.status(), 400);
+    let v: serde_json::Value = res.json().await.unwrap();
+    assert_eq!(v["error"]["code"], "contract_required", "{v}");
+    // A restore of v2 brings back its root.
+    let res = ts
+        .post_json(
+            &format!("/api/artifacts/{id}/versions:restore"),
+            serde_json::json!({"version": 2, "if_version": 3}),
+        )
+        .await;
+    assert_eq!(res.status(), 201, "{}", res.text().await.unwrap());
+    assert_eq!(served_contract(&ts, &id, 4).await, "clax@1.0");
     assert_eq!(stored_root(&ts, &id), "clax@1.0");
 }
 

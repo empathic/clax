@@ -2101,7 +2101,9 @@ impl Store {
         let carried = carried_of(prev, p, adopt);
         // The root the new version is served under: its `clax.json`'s,
         // written or carried. Every new version declares one
-        // (`contract_required`), but on an artifact [`Store::contract_exempt`]
+        // (`contract_required`), but a restore, which re-serves version
+        // `from`'s files and declaration as they were, a legacy root
+        // included, and a version of an artifact [`Store::contract_exempt`]
         // names.
         let version_root = match p.files.get(manifest) {
             Some(FileChange::Put(f)) => clax_core::manifest::root_of(&f.bytes),
@@ -2111,26 +2113,25 @@ impl Store {
             }
             None => None,
         };
-        if version_root.is_none() && !self.contract_exempt(id)? {
+        let what = match step {
+            VersionStep::Restore { .. } => None,
+            VersionStep::Adopt(commit) => Some(format!(
+                "pushed commit {}",
+                commit.get(..12).unwrap_or(commit)
+            )),
+            VersionStep::Write => Some("this publish".to_string()),
+        };
+        if let Some(what) = what
+            && version_root.is_none()
+            && !self.contract_exempt(id)?
+        {
             // A page written for the legacy runtime (its previous version
-            // declares no root, it is a legacy version restored, or its
-            // files call `window.claude`) is told that clax@1.0 serves no
-            // `window.claude`, and how to port it.
-            let legacy_page = matches!(step, VersionStep::Restore { .. })
-                || (expected > 0 && prev_manifest.as_ref().and_then(|m| m.contract).is_none())
+            // declares no root, or its files call `window.claude`) is told
+            // that clax@1.0 serves no `window.claude`, and how to port it.
+            let legacy_page = (expected > 0
+                && prev_manifest.as_ref().and_then(|m| m.contract).is_none())
                 || !clax_core::contract::legacy_calls_in(&p.files).is_empty();
-            return Err(clax_core::contract::required(
-                &match step {
-                    VersionStep::Restore { from, .. } => {
-                        format!("version {from} declares no root contract, so restoring it")
-                    }
-                    VersionStep::Adopt(commit) => {
-                        format!("pushed commit {}", commit.get(..12).unwrap_or(commit))
-                    }
-                    VersionStep::Write => "this publish".to_string(),
-                },
-                legacy_page,
-            ));
+            return Err(clax_core::contract::required(&what, legacy_page));
         }
         // What the artifact stores as its root after the version, a record
         // of the latest: the version's own. A version an exempt artifact
@@ -3110,7 +3111,7 @@ mod tests {
     }
 
     #[test]
-    fn a_legacy_version_is_neither_restored_nor_built_on_but_a_rooted_one_is() {
+    fn a_legacy_version_is_restored_as_legacy_but_not_built_on() {
         let (_d, store) = store();
         let (a, _) = store
             .create_artifact(DAEMON, publish(&[("index.html", Some("<p>1"))], None), None)
@@ -3138,14 +3139,28 @@ mod tests {
             )
             .unwrap();
         assert_eq!(root_of(&store, &id, 2).as_deref(), Some("clax@1.0"));
+        // A restore re-serves version 1 as it was: legacy, and the stored
+        // root reads legacy after it.
+        let (a, v) = store.restore_version(DAEMON, &id, 1, 2, None).unwrap();
+        assert_eq!(v.n, 3);
+        assert_eq!(a.contract_version, clax_core::model::LEGACY_CONTRACT);
+        assert_eq!(root_of(&store, &id, 3), None);
+        // So the next publish declaring nothing has nothing to carry.
         assert_eq!(
-            refusal(store.restore_version(DAEMON, &id, 1, 2, None)),
+            refusal(store.publish_version(
+                DAEMON,
+                &id,
+                undeclared(&[("index.html", Some("<p>4"))], Some(3)),
+                None
+            )),
             "contract_required"
         );
-        let (a, v) = store.restore_version(DAEMON, &id, 2, 2, None).unwrap();
-        assert_eq!(v.n, 3);
+        assert_eq!(store.get_artifact(&id).unwrap().unwrap().current_version, 3);
+        // A rooted version restores under its root.
+        let (a, v) = store.restore_version(DAEMON, &id, 2, 3, None).unwrap();
+        assert_eq!(v.n, 4);
         assert_eq!(a.contract_version, "clax@1.0");
-        assert_eq!(root_of(&store, &id, 3).as_deref(), Some("clax@1.0"));
+        assert_eq!(root_of(&store, &id, 4).as_deref(), Some("clax@1.0"));
     }
 
     #[test]
@@ -3193,12 +3208,26 @@ mod tests {
             )),
             "contract_required"
         );
-        // A legacy version of an app is not restored.
+        // A legacy version of an app is restored as it was, legacy (the
+        // Clax app's undo and roll-back), with the declaration it had.
         store.make_legacy_for_test(&id, 1);
-        assert_eq!(
-            refusal(store.restore_version(DAEMON, &id, 1, 2, None)),
-            "contract_required"
-        );
+        let declared = clax_core::publish::RestoreDeclaration {
+            capabilities: Some(serde_json::json!({"db": {}})),
+            ..Default::default()
+        };
+        let (a, v) = store
+            .block_on(store.restore_version_declaring_async(
+                DAEMON,
+                &id,
+                1,
+                2,
+                Some(app.as_str()),
+                declared,
+            ))
+            .unwrap();
+        assert_eq!(v.n, 3);
+        assert_eq!(a.contract_version, clax_core::model::LEGACY_CONTRACT);
+        assert_eq!(root_of(&store, &id, 3), None);
         // A draft, of the app or of a new one, declares its own.
         for of in [Some(&id), None] {
             assert_eq!(

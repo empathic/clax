@@ -106,6 +106,22 @@ void main() {
     expect(me.snapshots.has(aid), isFalse);
   });
 
+  test('a failed live migration over an app installed before root '
+      'contracts rolls back to its legacy version, served legacy', () async {
+    me.api.dropRoot(aid, 1);
+    expect((await me.api.getArtifact(aid)).artifact.contract, isNull);
+    final out = await updaterWith(breaking()).update(aid, await v2());
+    expect(out, isA<UpdateRolledBack>());
+    expect((out as UpdateRolledBack).restored, isTrue);
+    final d = await me.api.getArtifact(aid);
+    expect(d.artifact.currentVersion, 3);
+    expect(d.artifact.contract, isNull, reason: 'v1 had no root contract');
+    expect(d.artifact.capabilities, {'db': {}});
+    expect(d.current!.contentSha256, d.versions.first.contentSha256);
+    expect(await docs(), before);
+    expect(me.snapshots.has(aid), isFalse);
+  });
+
   test('a failed live migration puts back the person\'s data/users '
       'documents from its journal, through the migration view', () async {
     var runs = 0;

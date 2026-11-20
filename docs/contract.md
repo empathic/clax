@@ -315,9 +315,8 @@ argument, or carried forward from the previous version. A write that would
 make a version without one is refused 400 `contract_required`, whose
 message says how to declare (`"contract": "clax@1.0"` in `clax.json`, or
 the `contract` argument), and, when the page was written for the legacy
-runtime (its previous version declares none, a legacy version is
-restored, or the files sent call `window.claude`, `claude.use(` or
-`claude.assetUrl`), that `clax@1.0` serves no `window.claude` and how to
+runtime (its previous version declares none, or the files sent call
+`window.claude`, `claude.use(` or `claude.assetUrl`), that `clax@1.0` serves no `window.claude` and how to
 port the calls; nothing is published: a new artifact that
 declares none, a `clax.json` sent without `contract` (never rewritten),
 `"clax.json": null`, and a publish naming neither to an artifact whose
@@ -346,11 +345,16 @@ names, as the bridge tag's `data-contract`, from which the bridge chooses
 the page's globals ("Compatibility with claude.ai"). A version published
 before root contracts, with no `clax.json` or one naming no `contract`, is
 legacy and served as `0.3.0`, with `window.claude`, as it always was; no
-write makes a new one. Publishing under a new root leaves earlier versions
-served as they were. A restore and a fork are new writes: each takes the
-source version's root, and a legacy source is refused `contract_required`.
-The artifact also records the root of its latest version (`0.3.0` for one
-whose versions all predate root contracts). The Clax app is held to the
+write but a restore makes a new one. Publishing under a new root leaves
+earlier versions served as they were. A restore re-serves the restored
+version's files and declaration as they were, so it keeps that version's
+root, legacy included: restoring a legacy version makes a new version
+served `0.3.0`, with `window.claude`. A fork takes the source version's
+root too, but a legacy source is refused `contract_required`. The
+artifact also records the root of its latest version (`0.3.0` for one
+whose versions all predate root contracts, or whose latest is a legacy
+version restored, so a publish to it that declares nothing has no root to
+carry and is refused). The Clax app is held to the
 same rule: its installs, updates, its agent's publishes and its drafts
 (`POST /api/drafts`, whose version 1 inherits no root from `of`) each
 declare one. Only a live page's snapshots, copies of a page elsewhere, are
@@ -419,14 +423,19 @@ answers as a publish does (201 `{artifact, version, url, note_truncated}`),
 and a `version` event follows. Errors: 409 `conflict` with `current` when
 `if_version` is not the current version; 404 `not_found` for an unknown
 artifact or version; 400 `invalid_args` when `version` or `if_version` is
-missing; 400 `live_page` for a live page; 400 `contract_required` when
-version `n` declares no root contract (published before root contracts),
-as the new version would not. On a hosted Clax it needs
+missing; 400 `live_page` for a live page. The new version keeps version
+`n`'s root, the `contract` its `clax.json` names: one `n` declares none
+(published before root contracts) is restored as it was, served legacy
+(`0.3.0`, with `window.claude`), and the artifact stores `0.3.0` after it.
+A `capabilities` given is written into `clax.json` with that root, so
+with a legacy `n` it may name no capability `version` (400
+`invalid_manifest`). On a hosted Clax it needs
 `clax-artifacts` `update` in the owner's reach (403 `not_permitted` at a
 page shared with the owner as a viewer, or open by its link), and
-`capabilities` that change the page's, or a version `n` served under a
-root other than the one the artifact stores, need the owner to
-administer it (403 `admin_only`, as a publish). Each restore stores `n`'s files
+`capabilities` that change the page's need the owner to administer it
+(403 `admin_only`, as a publish). Restoring a version served under a root
+other than the one the artifact stores is not a change of the root: it
+brings back a declaration the artifact already had, and is an editor's. Each restore stores `n`'s files
 again under the new version, so it adds their size on disk. The Clax app's
 Versions tab uses it for undo.
 
@@ -534,8 +543,9 @@ Errors:
 - `contract_required`: the version would declare no root contract (a new
   artifact declaring none, a `clax.json` sent without `contract`, or a
   publish declaring nothing to a page whose current version declares
-  none); the message says how to declare. A restore or fork of a version
-  published before root contracts is refused the same.
+  none); the message says how to declare. A fork of a version published
+  before root contracts is refused the same; a restore of one is not (it
+  keeps that version's legacy root).
 - `invalid_icon`: `icon.svg` breaks a rule of the icon subset ("Page
   contract"). The message is the sentence to act on; extra field `rule`
   names the rule: `too_large`, `not_xml`, `doctype`, `nesting`,

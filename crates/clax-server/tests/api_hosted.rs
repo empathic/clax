@@ -2865,7 +2865,7 @@ async fn an_editors_change_of_the_root_contract_alone_is_admin_only() {
 }
 
 #[tokio::test]
-async fn an_editors_restore_of_a_version_under_another_root_is_admin_only() {
+async fn an_editors_restore_is_no_change_of_the_root_contract() {
     let site = Site::new().await;
     let owner = site.owner().await;
     let owner_pid = site.pid(&owner).await;
@@ -2920,21 +2920,25 @@ async fn an_editors_restore_of_a_version_under_another_root_is_admin_only() {
         )
         .await
     };
-    // Version 1 is served under clax@1.0, the artifact under 0.3.0: the
-    // maker's to bring back, though its capabilities are those in force.
+    let stored = || {
+        site.ts
+            .store
+            .get_artifact(&aid)
+            .unwrap()
+            .unwrap()
+            .contract_version
+    };
+    // Version 1 is served under clax@1.0, the artifact under 0.3.0: a
+    // restore brings back a declaration the artifact already had, so it is
+    // the editor's, with the capabilities in force.
     let (s, v) = restore(1, 2).await;
-    assert_eq!((s, code(&v)), (403, "admin_only"), "{v}");
-    assert_eq!(site.ts.store.list_versions(&aid).unwrap().len(), 2);
-    // Once the artifact is under clax@1.0, the same restore is the editor's.
-    let (_, r) = agent
-        .call(
-            "publish",
-            json!({"id": id, "if_version": 2, "contract": "clax@1.0", "html": "<h1>3</h1>"}),
-        )
-        .await;
-    assert_eq!(tool_code(&r), "", "{r}");
-    let (s, v) = restore(1, 3).await;
     assert_eq!(s, 201, "{v}");
+    assert_eq!(stored(), "clax@1.0");
+    // And back to legacy version 2, under the root it had.
+    let (s, v) = restore(2, 3).await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(stored(), "0.3.0");
+    assert_eq!(site.ts.store.list_versions(&aid).unwrap().len(), 4);
 }
 
 #[tokio::test]

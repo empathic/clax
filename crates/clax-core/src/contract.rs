@@ -221,8 +221,8 @@ fn unsupported(asked: &str, served: &Served, name: &str) -> CoreError {
 
 /// `contract_required`: a new version must declare its root contract, and
 /// this one would have none (no `clax.json`, or one naming no
-/// `contract`). `what` names the write (`this publish`, `version 3 is
-/// legacy, so its restore`); the message says how to declare. When
+/// `contract`). `what` names the write (`this publish`, `pushed commit
+/// 1a2b3c4d5e6f`); the message says how to declare. When
 /// `legacy_page` (the previous version declares no root, or the write's
 /// files call the legacy runtime, [`legacy_calls`]), it also says that
 /// `clax@1.0` serves no `window.claude` and how to port the page's calls

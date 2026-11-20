@@ -1652,9 +1652,10 @@ pub struct RestoreBody {
 /// On a hosted daemon the token restores only where the owner's scope
 /// updates the artifact ([`clax_http::hosted::require_right`]: 403
 /// `not_permitted` at one shared with the owner as a viewer or open by its
-/// link), and changes its capabilities or root contract (version `n`'s)
-/// only where the owner administers it
-/// (403 `admin_only`, [`admin_change`]).
+/// link), and changes its capabilities only where the owner administers
+/// it (403 `admin_only`, [`admin_change`]). Version `n` is restored under
+/// its own root, a legacy one (none) included, and that is no change of
+/// the root: an editor's to make.
 pub async fn restore(
     State(s): State<AppState>,
     d: clax_http::agent::DeniedToGrants,
@@ -1705,22 +1706,12 @@ pub async fn restore(
             .await?
         }
     };
-    // The restored version is served under its own root, which becomes the
-    // stored one: a change of the root when it differs.
-    let root = {
-        let aid = id.clone();
-        s.store_call_async(move |st| async move {
-            match st.version_root(&aid, n).await {
-                Ok(r) => Ok(r),
-                Err(clax_core::CoreError::NotFound) => Ok(None),
-                Err(e) => Err(e),
-            }
-        })
-        .await?
-    };
-    if capabilities.is_some() || root.is_some() {
+    // The restored version is served under its own root, legacy included,
+    // which becomes the stored one; that is no change of the root for
+    // `admin_only`: it brings back a declaration the artifact already had.
+    if capabilities.is_some() {
         let caller = d.caller(&s).await?;
-        admin_change(&s, &caller, &id, None, capabilities, root).await?;
+        admin_change(&s, &caller, &id, None, capabilities, None).await?;
     }
     let session = session_header(&headers)?;
     let events = s.events.clone();

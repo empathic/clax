@@ -104,10 +104,11 @@ class FakeClaxApi implements ClaxApi {
   /// stored other bytes would.
   bool reportWrongContentHash = false;
 
-  /// When true, a create, draft, publish or restore that would leave a
-  /// version whose `clax.json` names no root contract is refused 400
+  /// When true, a create, draft or publish that would leave a version
+  /// whose `clax.json` names no root contract is refused 400
   /// `contract_required`, as the daemon does; false stands for a daemon
-  /// from before root contracts, which took any version.
+  /// from before root contracts, which took any version. A restore keeps
+  /// the restored version's root, none included, either way.
   bool requiresContract = false;
 
   /// Whether a publish refuses a bad `icon.svg` (400 `invalid_icon`), as
@@ -175,6 +176,20 @@ class FakeClaxApi implements ClaxApi {
       versions: [_version(aid, 1, blobs, session: ownerSession)],
     )..icon = icon;
     return aid;
+  }
+
+  /// Makes version [n] of [aid] one published before root contracts: its
+  /// `clax.json` keeps its capabilities and names no `contract` (the
+  /// version's content hash, which leaves `clax.json` out, is unchanged).
+  void dropRoot(String aid, int n) {
+    final blobs = _artifact(aid).versions[n - 1].blobs;
+    final m = _manifestOf(blobs);
+    if (m == null) return;
+    blobs.addAll(
+      _texts({
+        manifestPath: jsonEncode({'capabilities': m['capabilities'] ?? {}}),
+      }),
+    );
   }
 
   /// Adds a version of [aid] with [files], as another agent's publish
@@ -873,10 +888,9 @@ class FakeClaxApi implements ClaxApi {
     final a = _artifact(aid);
     if (n < 1 || n > a.versions.length) throw _notFound();
     _checkVersion(a, ifVersion);
+    // The restored version's root is the new one's, none (legacy)
+    // included, as the daemon's restore keeps it.
     final files = Map.of(a.versions[n - 1].blobs);
-    // The restored version's root is the new one's: one with none is not
-    // restored.
-    _needRoot(files);
     if (title != null) a.title = title;
     if (icon != null) a.icon = icon;
     // As the daemon does, a declaration given with the restore is written

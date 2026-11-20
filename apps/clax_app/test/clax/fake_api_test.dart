@@ -60,7 +60,7 @@ void main() {
       apiError('contract_required'),
     );
     // An app from before root contracts: a publish declares one, and its
-    // legacy version is not restored.
+    // legacy version is restored as it was, legacy.
     final old = api.seedArtifact('Old', {'index.html': 'old'});
     expect((await api.getArtifact(old)).artifact.contract, isNull);
     await expectLater(
@@ -76,11 +76,13 @@ void main() {
       ),
     );
     expect((await api.getArtifact(old)).artifact.contract, 'clax@1.0');
+    final back = await api.restoreVersion(old, 1, ifVersion: 2);
+    expect(back.version.n, 3);
+    expect((await api.getArtifact(old)).artifact.contract, isNull);
     await expectLater(
-      api.restoreVersion(old, 1, ifVersion: 2),
+      api.publish(old, PublishRequest(ifVersion: 3, files: {'index.html': 'y'})),
       apiError('contract_required'),
     );
-    expect(api.currentVersion(old), 2);
   });
 
   test('publish carries files forward, removes nulls, and refuses a stale ifVersion', () async {
