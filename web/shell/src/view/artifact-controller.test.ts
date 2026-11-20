@@ -1660,14 +1660,14 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
    * bar's). `posted` is what the shell sends the frame, `assign` every
    * navigation of the shell. */
   async function servedWith(before: Record<string, unknown>, pending: unknown = null) {
-    const answer: { v: Record<string, unknown>; pending: unknown } = { v: before, pending };
+    const answer: { v: Record<string, unknown>; pending: unknown; current: number } = { v: before, pending, current: loaded.artifact.current_version };
     const { nav } = await import("../nav");
     const assign = vi.spyOn(nav, "assign").mockImplementation(() => {});
     const started1 = await started({
       artifact: { capabilities: before, capabilities_in_force: before, may_approve: true, pending_capabilities: pending },
       routes: (url, init) => {
         if (url.endsWith("/capability-approval") && init?.method === "PUT") return { ok: true };
-        return url === `/api/artifacts/${ID}` ? { ...loaded, artifact: { ...loaded.artifact, may_approve: true, pending_capabilities: answer.pending, capabilities: { ...answer.v, net: { hosts: ["x.clax.invalid"] } }, capabilities_in_force: answer.v } } : undefined;
+        return url === `/api/artifacts/${ID}` ? { ...loaded, artifact: { ...loaded.artifact, current_version: answer.current, may_approve: true, pending_capabilities: answer.pending, capabilities: { ...answer.v, net: { hosts: ["x.clax.invalid"] } }, capabilities_in_force: answer.v } } : undefined;
       },
     });
     const win = started1.frame.contentWindow!;
@@ -1745,6 +1745,66 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     expect(changes()).toEqual([["net", true]]);
     expect(assign).not.toHaveBeenCalled();
     ctl.dispose();
+  });
+
+  it("a_name_that_needs_no_approval_added_is_not_told_live_and_offers_reload", async () => {
+    const { ctl, frame, answer, assign, changes } = await servedWith({ shell: {} });
+    const es = await streamOf(frame);
+    assign.mockClear();
+    answer.v = { shell: {}, db: {} };
+    es.emit("permissions", { type: "permissions", artifact_id: ID });
+    await vi.waitFor(() => expect(ctl.state.get().declarationStale).toBe(true));
+    expect(changes()).toEqual([]);
+    expect(assign).not.toHaveBeenCalled();
+    // Back to the declaration served: the offer goes.
+    answer.v = { shell: {} };
+    es.emit("permissions", { type: "permissions", artifact_id: ID });
+    await vi.waitFor(() => expect(ctl.state.get().declarationStale).toBe(false));
+    expect(changes()).toEqual([]);
+    ctl.dispose();
+  });
+
+  it("a_name_that_needs_no_approval_removed_reloads_at_once_and_is_not_told_live", async () => {
+    const { ctl, frame, answer, assign, changes } = await servedWith({ shell: {}, db: {} });
+    const es = await streamOf(frame);
+    assign.mockClear();
+    answer.v = { shell: {} };
+    es.emit("ready", { type: "ready" });
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+    expect(changes()).toEqual([]);
+    ctl.dispose();
+  });
+
+  it("a_frame_on_an_older_version_hears_nothing_live_of_the_current_versions_declaration", async () => {
+    const { ctl, frame, answer, assign, changes } = await servedWith({ db: {} });
+    const es = await streamOf(frame);
+    assign.mockClear();
+    // Version 3 is out and its shell was approved; the frame still shows 2.
+    answer.current = 3;
+    answer.v = { db: {}, shell: {} };
+    es.emit("permissions", { type: "permissions", artifact_id: ID });
+    await vi.waitFor(() => expect(ctl.state.get().declarationStale).toBe(true));
+    expect(changes()).toEqual([]);
+    expect(assign).not.toHaveBeenCalled();
+    // Version 3 drops db: the older frame reloads, as before.
+    answer.v = { shell: {} };
+    es.emit("permissions", { type: "permissions", artifact_id: ID });
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+    expect(changes()).toEqual([]);
+    ctl.dispose();
+  });
+
+  it("declarationMoved_tells_removal_from_addition_and_onlyGatedMoved_names_approval_changes", async () => {
+    const { declarationMoved, onlyGatedMoved } = await import("./artifact-controller");
+    expect(declarationMoved({ db: {} }, { db: {} })).toBe("same");
+    expect(declarationMoved({ db: {} }, { db: {}, shell: {} })).toBe("added");
+    expect(declarationMoved({ db: {}, shell: {} }, { db: {} })).toBe("removed");
+    expect(declarationMoved({ net: { hosts: ["a", "b"] } }, { net: { hosts: ["a"] } })).toBe("removed");
+    expect(declarationMoved({ net: { hosts: ["a"] } }, { net: { hosts: ["a", "b"] } })).toBe("added");
+    expect(onlyGatedMoved({ db: {} }, { db: {}, shell: {}, net: { hosts: ["a"] } })).toBe(true);
+    expect(onlyGatedMoved({ db: {} }, { db: {}, room: {} })).toBe(false);
+    expect(onlyGatedMoved({ comments: {} }, { comments: { composer_only: true } })).toBe(false);
+    expect(onlyGatedMoved({ db: {}, shell: {} }, {})).toBe(false);
   });
 
   it("carries app=1 in its URLs and no other query", async () => {

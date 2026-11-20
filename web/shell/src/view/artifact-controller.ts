@@ -65,6 +65,8 @@ export type ViewState = {
   approvalHidden: string | null;
   /** An approval is in flight. */
   approving: boolean;
+  /** The declaration in force gained something the frame cannot be told live since it was served: the top bar offers Reload. */
+  declarationStale: boolean;
   /** The artifact's site origin, undefined until the artifact is known. */
   origin: string | undefined;
   /** The page's own address on its site, when the frame could not open it
@@ -193,6 +195,26 @@ export function commentsOff(s: ViewState): boolean {
 }
 
 /** The artifact and its site are known: the islands show. */
+/** How the declaration in force `next` differs from `served`, the one a
+ * frame was served: "removed" when a name or a `net` host it had is gone,
+ * "added" when it only gained, else "same". */
+export function declarationMoved(served: Declared, next: Declared): "same" | "added" | "removed" {
+  const hosts = (d: Declared): string[] => (Array.isArray(d.net?.hosts) ? (d.net.hosts as string[]) : []);
+  const nextHosts = hosts(next);
+  if (Object.keys(served).some(k => !Object.hasOwn(next, k)) || hosts(served).some(h => !nextHosts.includes(h))) return "removed";
+  return JSON.stringify(served) === JSON.stringify(next) ? "same" : "added";
+}
+
+/** The capabilities whose declaration takes effect only once approved
+ * (crates/clax-core/src/capabilities.rs `GATED`): an approval or a
+ * withdrawal changes only these. */
+export const GATED: ReadonlySet<string> = new Set(["net", "sample", "account", "shell", "notify", "share", "file", "camera", "location"]);
+
+/** Whether `served` and `next` differ only in `GATED` names. */
+export function onlyGatedMoved(served: Declared, next: Declared): boolean {
+  return [...new Set([...Object.keys(served), ...Object.keys(next)])].every(k => GATED.has(k) || JSON.stringify(served[k]) === JSON.stringify(next[k]));
+}
+
 export function viewReady(s: ViewState): s is ViewState & { data: Loaded } {
   return !s.error && !!s.data && s.origin !== undefined;
 }
@@ -424,7 +446,7 @@ export class ArtifactController {
     this.frameHash = this.startHash;
     this.state = new Store<ViewState>({
       pinnedVersion, startFile,
-      data: null, error: null, approvalHidden: null, approving: false, origin: undefined, openInTab: null, elsewhere: false, newer: null, deleted: false, commenting: false,
+      data: null, error: null, approvalHidden: null, approving: false, declarationStale: false, origin: undefined, openInTab: null, elsewhere: false, newer: null, deleted: false, commenting: false,
       panel: media("(min-width: 900px)"), narrow: media("(max-width: 480px)"),
       threads: [], resolved: {}, draft: null, selected: null, hovered: null, busy: 0,
       notice: null, hint: null, me: null, ask: null, file: startFile, sheet: null, working: [], attention: null,
@@ -1918,16 +1940,23 @@ export class ArtifactController {
    * the artifact and judge the declaration in force against the one the
    * frame was served (`takeApproval`). */
   permissionsChanged(): void { void this.refetchArtifact(); }
+  /** Reloads the shown version, so the page is served the declaration now in force. */
+  reloadHere(): void { holdKeysAcrossLoad(); nav.assign(this.here(this.pinnedVersion)); }
   /** A ticket for one fetch of the artifact's approval fields; an answer older than the latest ticket is dropped (`takeApproval`). */
   approvalTicket(): number { return ++this.approvalAsked; }
   /** Takes the fields about approval from a fresh answer `a` for the artifact
    * (ticket `t`): who may approve depends on the caller, and the owner's
    * browser is the owner only once its token request has set the owner
-   * cookie, after the document that carried the first answer. Then a
-   * declaration in force other than the one the frame is served goes to the
+   * cookie, after the document that carried the first answer. Then the
+   * declaration in force is judged against the one the frame is served.
+   * When the frame shows the current version and only `GATED` names
+   * moved (an approval landed, or one was withdrawn), it goes to the
    * capability host (`CapabilityHost.redeclare`), which tells the page what
-   * it gained or lost (`clax:available`, the page's `onAvailable`): neither
-   * an approval nor a withdrawal reloads the frame. */
+   * it gained or lost (`clax:available`, the page's `onAvailable`), with no
+   * reload. Any other change (a name that needs no approval, or a frame on
+   * an older version, which the current version's declaration does not
+   * describe) reloads at once when something is gone, and shows Reload in
+   * the top bar when something was only gained. */
   takeApproval(t: number, a: Artifact): void {
     const fields = (x: Artifact) => JSON.stringify([x.capabilities, x.capabilities_in_force ?? null, x.may_approve === true, x.pending_capabilities ?? null]);
     const cur = this.s.data?.artifact;
@@ -1936,10 +1965,20 @@ export class ArtifactController {
       this.set(s => s.data ? { data: { ...s.data, artifact: { ...s.data.artifact, capabilities: a.capabilities, capabilities_in_force: a.capabilities_in_force, may_approve: a.may_approve, pending_capabilities: a.pending_capabilities } } } : {});
     }
     const next = (a.capabilities_in_force ?? {}) as Declared;
-    if (JSON.stringify(next) !== JSON.stringify(this.served)) {
+    const moved = declarationMoved(this.served, next);
+    if (moved === "same") {
+      if (this.s.declarationStale) this.set({ declarationStale: false });
+      return;
+    }
+    // Live only what an approval or a withdrawal changes, and only for the
+    // version the declaration in force is the current version's.
+    if (this.shown() === a.current_version && onlyGatedMoved(this.served, next)) {
       this.served = next;
       void this.host?.redeclare(next);
+      return;
     }
+    if (moved === "removed") this.reloadHere();
+    else if (!this.s.declarationStale) this.set({ declarationStale: true });
   }
   /** Refetches the artifact and takes the fields about approval from the answer. */
   private async refetchArtifact(): Promise<void> {

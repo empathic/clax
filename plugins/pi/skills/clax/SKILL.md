@@ -567,7 +567,10 @@ run. Beside its own members, each carries:
   capability is ready, `cb(false)` when it is withdrawn or revoked. Every
   call made after `cb(false)` rejects `not_granted`; calls already in
   flight finish or fail on their own. It returns a function that stops
-  the calls.
+  the calls. Only an approval or a withdrawal of a capability that needs
+  approval reaches an open page this way, and only on the current
+  version; any other change to what is in force reloads the page when
+  something is taken away, and offers Reload when something is added.
 - `version`: the capability version the page declared, such as `"1.0"`
   (`"1.0"` when it declares none), not the minor the daemon serves; `null`
   until `available` resolves, and while it is `false`.
