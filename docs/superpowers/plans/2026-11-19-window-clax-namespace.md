@@ -276,3 +276,53 @@ The owner reviewed the open decisions and rulings. These override the Design whe
 
 - [ ] Tests: approving a pending `net` while a `clax@1.0` page is open fires `clax.net.onAvailable(true)`, `available` re-resolves `true`, and the frame is not reloaded; revoking fires `onAvailable(false)` and the next call rejects `not_granted`; on a legacy page, `claude.use("net")` after the approval resolves the namespace without a reload; the e2e lane covers approve-without-reload.
 - [ ] Commit `feat(bridge): deliver capability approvals and revocations to open pages as onAvailable`.
+
+## Amendment 2: owner decisions, round 2 (2026-11-20)
+
+These override Amendment 1 where they differ.
+
+- **Restore may keep a legacy root** (qualifier 2975b211). A restore re-serves a prior version's exact files and declaration, so restoring a version with no root contract makes a new version served legacy (`0.3.0`, with `window.claude`). Only restore is excepted: publish, create, push, fork and drafts still need a contract.
+- **A public copy starts at the first rooted version** (qualifier 1167b129). `publish_public` sends only versions whose `clax.json` names a root; legacy history stays local. A page with no rooted version is refused with a message to publish it with a contract first.
+- **An editor may make the first move to `clax@`** (qualifier b2e0346d). Under `admin_only`, only a change from one `clax@` root to another needs the administrator; legacy → `clax@<v>` is an editor's to make.
+- **Live pages stay exempt** from `contract_required`: recorded as a waiver on `contract_exempt` (`crates/clax-store/src/artifacts.rs`), beside alternative 2d7c67d8.
+- **App bundle format 2** (qualifier e43793e2). Bundles carry `contract` under `format: 2`, so an older Clax answers "update Clax" (`too_new`) instead of "damaged".
+
+### Task 11: Restore keeps the restored version's root
+
+**Files:** `crates/clax-store/src/artifacts.rs` (`record_version_locked`, `VersionStep::Restore`), `crates/clax-core/src/contract.rs` (`changes_root`), `crates/clax-server/src/routes/artifacts.rs` (restore refusal text ~2115), the app's rollback/undo paths only if they special-case the refusal (`apps/clax_app/lib/{clax/api,bundle/updater,home/home_recovery,agent/tools/finish}.dart`), `docs/contract.md` (restore), tests beside `an_app_and_its_drafts_are_held_to_the_root_contract`.
+
+- [ ] Tests: restoring a legacy version succeeds and the new version is served `0.3.0` with `window.claude`; the stored contract then reads legacy, so the next publish without a contract is refused `contract_required`; fork of a legacy version is still refused; under `admin_only`, an editor's restore is not treated as a root change (it brings back a declaration the artifact already had); the app's `_rollBackVersion` over a legacy version reports `restored: true`.
+- [ ] Resolve 2975b211 with the commit, with evidence.
+- [ ] Commit `feat(store): a restore keeps the restored version's root, legacy included`.
+
+### Task 12: publish_public skips legacy history
+
+**Files:** `crates/clax-server/src/public.rs` (`send`, ~1526-1599), its tests, `docs/contract.md` (publishing public), the four SKILL.md `publish_public` lines if they describe history.
+
+- [ ] Tests: a page with v1–v2 legacy and v3 rooted publishes publicly as one remote version carrying v3's files (then v4 as the next); a page whose versions are all legacy is refused before any remote call, with a message to publish it with `"contract": "clax@1.0"` first; a later sync after more rooted versions sends only the new ones.
+- [ ] Resolve 1167b129 with the commit, with evidence.
+- [ ] Commit `fix(public): a public copy starts at the page's first rooted version`.
+
+### Task 13: An editor may make the first move to clax@
+
+**Files:** `crates/clax-core/src/contract.rs` (`changes_root` or its callers: `admin_change` in `crates/clax-server/src/routes/artifacts.rs` ~1099-1129, `Store::pushed_declaration` in `crates/clax-store/src/pushes.rs`), `crates/clax-server/tests/api_hosted.rs` (`an_editors_change_of_the_root_contract_alone_is_admin_only`), the ClaxBot editor message (`crates/clax-server/src/bot.rs`), `docs/contract.md` admin_only paragraphs.
+
+- [ ] Tests: on a hosted Clax with `admin_only`, an editor's publish and push moving a legacy artifact to `clax@1.0` (with no capability change) succeed; an editor's move from `clax@1.0` to another `clax@` root is still `403 admin_only`; a capability change still needs the administrator.
+- [ ] Resolve b2e0346d with the commit, with evidence.
+- [ ] Commit `feat(server): an editor may move a legacy artifact to its first clax@ root`.
+
+### Task 14: App bundle format 2
+
+**Files:** `apps/clax_app/lib/bundle/{manifest,writer,installer}.dart` (format constant, reader), the kept-bundle readers (`exporter.dart`, `remote/merge.dart`), `docs/contract.md` ("Reading a bundle"), tests.
+
+- [ ] Tests: `BundleWriter` writes `format: 2` with `contract`; the reader takes format 2, and format 1 without `contract` (refused at install as `contract_required`, as today) and refuses `contract` inside format 1 as `bad_manifest`; a format-3 bundle reads `too_new`.
+- [ ] Supersede alternative e43793e2 with a resolve citing the commit.
+- [ ] Commit `feat(app): bundles that carry a contract are format 2`.
+
+### Task 15: Residuals from the amendment review
+
+**Files:** `crates/clax-server/src/routes/artifacts.rs` (`LegacyScan`/`legacy_warnings` ~1729-1795), `web/shell/src/caps/artifact.ts:40`, `docs/contract.md` (publish-result warnings).
+
+- [ ] Test: a publish that sends only a `contract` argument (no files) to a legacy artifact whose carried `index.html` calls `window.claude.use(` returns the legacy-call warning. Scan carried files whenever `manifest_put` or a `contract` argument is given, or the stored root was legacy.
+- [ ] `SHELL_RECENT` spacing; docs say the warning reaches MCP and HTTP publish results, not ClaxBot draft publishes.
+- [ ] Commit `fix(server): a contract-argument move warns about carried window.claude calls`.
