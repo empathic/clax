@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:clax_app/agent/inspector.dart' show TestRun;
 import 'package:clax_app/agent/ledger.dart';
+import 'package:clax_app/agent/legacy_runtime.dart' show kitLostDbProblem;
 import 'package:clax_app/agent/request.dart';
 import 'package:clax_app/agent/tools/budget.dart';
 import 'package:clax_app/agent/tools/data_tools.dart';
@@ -469,6 +470,57 @@ void main() {
         'contract': 'clax@1.0',
         'capabilities': {'db': <String, Object?>{}},
       });
+    });
+
+    test('a draft that still calls the legacy runtime is refused at render '
+        'and at finish, naming each place', () async {
+      final r = await Rig.make(
+        files: {
+          'index.html': page,
+          'app.js': 'const db = await window.claude.use("db");\n'
+              'img.src = claude.assetUrl(id);\n',
+        },
+      );
+      await r.edit('Save', 'Keep');
+      const why =
+          'This app was written for the legacy runtime; move these calls to '
+          'window.clax: app.js:1, app.js:2.';
+      expect(await r.call('render', {'file': null}), refused(startsWith(why)));
+      expect(await r.finish('Keep.'), refused(startsWith(why)));
+      expect(r.named('createDraft'), isEmpty, reason: 'no render was served');
+      expect(r.named('publish'), isEmpty);
+      // Moved to window.clax, it renders and publishes.
+      await r.ok('write_file', {
+        'path': 'app.js',
+        'content': 'const db = window.clax.db;\nimg.src = clax.assetUrl(id);\n',
+      });
+      await r.renderNow();
+      await r.finish('Keep.');
+      expect(r.state.outcome, isA<RunFinished>(), reason: '${r.state.outcome}');
+    });
+
+    test('a render of a page declaring db whose kit found no db fails, and '
+        'finish refuses it', () async {
+      final r = await Rig.make();
+      await r.edit('Save', 'Keep');
+      r.inspector.answer(
+        r.inspector.clean(
+          errors: [
+            (
+              kind: 'console',
+              text:
+                  '[kit] The db capability is not available (declare {"db": '
+                  '{}}); useDoc and useCollection keep data in memory only, '
+                  'lost on reload.',
+            ),
+          ],
+        ),
+      );
+      await r.renderNow();
+      expect(r.draft.lastRenderHadErrors, isTrue);
+      expect(r.draft.lastRenderProblems, contains(kitLostDbProblem));
+      expect(await r.finish('Keep.'), refused(contains('uncaught errors')));
+      expect(r.named('publish'), isEmpty);
     });
 
     test('ledger_written_before_publish', () async {

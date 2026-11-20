@@ -242,6 +242,49 @@ void main() {
     expect((await me.api.getArtifact(aid)).artifact.contract, 'clax@1.0');
   });
 
+  test('files taken whose clax.json names no root contract are refused, '
+      'never relabelled', () async {
+    final out = await me.updater.takeFiles(
+      aid,
+      entries: {
+        'index.html': FileEntry.text('<p>web</p>'),
+        'clax.json': FileEntry.text('{"capabilities": {"db": {}}}'),
+      },
+      title: 'Plant log',
+      capabilities: const {'db': {}},
+      label: 'v3 from clax.example',
+      note: 'Took v3',
+    );
+    expect(
+      out,
+      isA<UpdateRefused>().having(
+        (o) => o.message,
+        'message',
+        Updater.noRootTaken,
+      ),
+    );
+    expect(me.api.callNames, isNot(contains('createDraft')));
+    expect(me.api.callNames, isNot(contains('publish')));
+    final taken = await me.updater.takeFiles(
+      aid,
+      entries: {
+        'index.html': FileEntry.text('<p>web</p>'),
+        'clax.json': FileEntry.text(
+          '{"contract": "clax@1.0", "capabilities": {"db": {}}}',
+        ),
+      },
+      title: 'Plant log',
+      capabilities: const {'db': {}},
+      label: 'v3 from clax.example',
+      note: 'Took v3',
+    );
+    expect(taken, isA<FilesTaken>(), reason: '$taken');
+    final r =
+        me.api.calls.lastWhere((c) => c.name == 'publish').args['request']!
+            as PublishRequest;
+    expect(r.contract, 'clax@1.0');
+  });
+
   test('an update from a bundle made before root contracts is refused '
       'before anything is drafted', () async {
     final files = {'index.html': utf('<p>v2</p>')};

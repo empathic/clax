@@ -523,7 +523,8 @@ export function Toast({ message, tone, icon, closing, onGone }) {
 let dbPromise;
 /**
  * The `db` capability, or null when the page runs without it (not declared, or outside the
- * viewer); then the hooks keep data in memory, lost on reload, and warn once in the console.
+ * viewer); then the hooks keep data in memory, lost on reload, and log it once with
+ * console.error, which an agent's render of a page declaring db counts as a failure.
  */
 export function getDb() {
   if (!dbPromise) {
@@ -535,7 +536,7 @@ export function getDb() {
       .catch(() => null)
       .then((db) => {
         if (!db) {
-          console.warn('[kit] The db capability is not available (declare {"db": {}}); '
+          console.error('[kit] The db capability is not available (declare {"db": {}}); '
             + 'useDoc and useCollection keep data in memory only, lost on reload.');
         }
         return db;

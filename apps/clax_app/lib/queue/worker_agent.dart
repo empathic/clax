@@ -9,6 +9,7 @@ import 'package:flutter/services.dart' show CachingAssetBundle;
 
 import '../agent/edit_result.dart' show DbOp;
 import '../agent/failure.dart' show changeCapUsd;
+import '../agent/legacy_runtime.dart' show refreshLegacyKit;
 import '../agent/loop.dart' show anchorLine;
 import '../agent/messages_api_backend.dart';
 import '../agent/plan.dart';
@@ -304,6 +305,7 @@ final class WorkerJobs {
       contract: app.contract,
       baseVersion: base,
     );
+    if (app.contract == null) await refreshLegacyKit(draft, _kit);
     List<Map<String, Object?>> first({
       KeepGoingNote? note,
       Map<String, String>? now,

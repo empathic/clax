@@ -105,7 +105,11 @@ void main() {
       'lands later, in the background', (tester) async {
     await setUpFlows(tester);
     addTearDown(() => tmp.deleteSync(recursive: true));
-    final aid = me.api.seedArtifact('Plant log', {'index.html': '<p>hi</p>'});
+    final aid = me.api.seedArtifact(
+      'Plant log',
+      {'index.html': '<p>hi</p>'},
+      contract: appContract,
+    );
     final v = (await tester.runAsync(() => me.api.getArtifact(aid)))!;
     remote.localVersion(
       aid,
@@ -157,7 +161,11 @@ void main() {
         return remote.connected(r.origin);
       },
     );
-    final aid = me.api.seedArtifact('Plant log', {'index.html': '<p>1</p>'});
+    final aid = me.api.seedArtifact(
+      'Plant log',
+      {'index.html': '<p>1</p>'},
+      contract: appContract,
+    );
     await tester.runAsync(() async {
       await me.api.publish(
         aid,
@@ -204,7 +212,11 @@ void main() {
   ) async {
     await setUpFlows(tester);
     addTearDown(() => tmp.deleteSync(recursive: true));
-    final aid = me.api.seedArtifact('Plant log', {'index.html': '<p>1</p>'});
+    final aid = me.api.seedArtifact(
+      'Plant log',
+      {'index.html': '<p>1</p>'},
+      contract: appContract,
+    );
     await tester.runAsync(() async {
       final v = await me.api.getArtifact(aid);
       remote.localVersion(
@@ -516,7 +528,11 @@ void main() {
 
   /// App [aid] made here and published once (public v1).
   Future<(String, FakePublicCopy)> published(WidgetTester tester) async {
-    final aid = me.api.seedArtifact('Plant log', {'index.html': '<p>hi</p>'});
+    final aid = me.api.seedArtifact(
+      'Plant log',
+      {'index.html': '<p>hi</p>'},
+      contract: appContract,
+    );
     final v = (await tester.runAsync(() => me.api.getArtifact(aid)))!;
     remote.localVersion(
       aid,

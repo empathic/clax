@@ -936,14 +936,18 @@ class Updater {
   /// `migrate.js` runs, as no release changes), then, once [confirm] (when
   /// given) agrees, published pinned to the version checked, as [label]
   /// with [note]. The version declares the root contract the `clax.json`
-  /// among [entries] names (a public version made on the web), else the
-  /// one the app declares now, else [appContract]. The lineage is left as
-  /// it is. Never throws.
+  /// among [entries] names, its own, else [contract] (a combine passes the
+  /// app's own root, the files being its own and another's): files that
+  /// name none (a public version published before every version declared
+  /// one) are refused ([UpdateRefused], [noRootTaken]) before anything is
+  /// drafted, never taken under another root. The lineage is left as it
+  /// is. Never throws.
   Future<UpdateOutcome> takeFiles(
     String aid, {
     required Map<String, FileEntry?> entries,
     required String title,
     required Map<String, Object?> capabilities,
+    String? contract,
     required String label,
     required String note,
     void Function(UpdateStep step)? onStep,
@@ -962,6 +966,7 @@ class Updater {
             entries,
             title,
             capabilities,
+            contract,
             label,
             note,
             onStep,
@@ -977,6 +982,12 @@ class Updater {
       return UpdateRefused('The version could not be taken.', details: ['$e']);
     }
   }
+
+  /// Why files whose `clax.json` names no root contract are not taken.
+  static const noRootTaken =
+      'This version declares no contract: it was published before every '
+      'version had to, so Clax didn’t take it. Publish it again from a '
+      'current Clax, then take it.';
 
   /// The root contract the `clax.json` [file] names, or null.
   static String? _rootIn(FileEntry? file) {
@@ -996,6 +1007,7 @@ class Updater {
     Map<String, FileEntry?> entries,
     String title,
     Map<String, Object?> capabilities,
+    String? combined,
     String label,
     String note,
     void Function(UpdateStep step)? onStep,
@@ -1011,8 +1023,8 @@ class Updater {
       return UpdateRefused('The app could not be read.', details: [e.message]);
     }
     final base = live.artifact.currentVersion;
-    final contract =
-        _rootIn(entries[manifestPath]) ?? live.artifact.contract ?? appContract;
+    final contract = _rootIn(entries[manifestPath]) ?? combined;
+    if (contract == null) return const UpdateRefused(noRootTaken);
     final version = (await store.entry(aid))?.version ?? 0;
     // Never clax.json: `capabilities` declares, and the daemon writes it.
     final sent = withoutManifest(entries);

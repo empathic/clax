@@ -724,7 +724,11 @@ void main() {
         store: me.store,
         open: (_) {},
       );
-      aid = me.api.seedArtifact('Plant log', {'index.html': '<p>hi</p>'});
+      aid = me.api.seedArtifact(
+        'Plant log',
+        {'index.html': '<p>hi</p>'},
+        contract: appContract,
+      );
       final v = await me.api.getArtifact(aid);
       remote.localVersion(
         aid,
@@ -786,8 +790,16 @@ void main() {
       await setUpApp(tester);
       addTearDown(() => tmp.deleteSync(recursive: true));
       final nav = GlobalKey<NavigatorState>();
-      final other = me.api.seedArtifact('Runs', {'index.html': '<p>r</p>'});
-      final home = me.api.seedArtifact('Home', {'index.html': '<p>h</p>'});
+      final other = me.api.seedArtifact(
+        'Runs',
+        {'index.html': '<p>r</p>'},
+        contract: appContract,
+      );
+      final home = me.api.seedArtifact(
+        'Home',
+        {'index.html': '<p>h</p>'},
+        contract: appContract,
+      );
       final homeFlows = HomeFlows(
         contextOf: () => nav.currentContext,
         api: me.api,

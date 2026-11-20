@@ -151,21 +151,28 @@ class FakeClaxApi implements ClaxApi {
 
   // --- test controls ---
 
-  /// Adds an artifact at version 1 with [files] and returns its ID.
+  /// Adds an artifact at version 1 with [files] and returns its ID: with
+  /// [contract], a `clax.json` naming it and [capabilities]; without, a
+  /// version written before root contracts.
   String seedArtifact(
     String title,
     Map<String, String> files, {
     Map<String, Object?> capabilities = const {},
     String? icon,
     String? ownerSession,
+    String? contract,
   }) {
     final aid = _newArtifactId();
+    final blobs = _texts(files);
+    if (contract != null) {
+      _declare(const {}, capabilities, blobs, contract: contract);
+    }
     _artifacts[aid] = _FakeArtifact(
       id: aid,
       title: title,
       capabilities: Map.of(capabilities),
       ownerSession: ownerSession,
-      versions: [_version(aid, 1, _texts(files), session: ownerSession)],
+      versions: [_version(aid, 1, blobs, session: ownerSession)],
     )..icon = icon;
     return aid;
   }

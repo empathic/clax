@@ -188,9 +188,13 @@ files.
   capability's config names the capability version it is written against
   as `"version"` (`{"db": {"version": "1.0"}}`; leaving it out means
   `1.0`). A page under `clax@1.0` has `window.clax` and no `window.claude`:
-  write against `window.clax`, and when you change an app whose code still
-  calls `window.claude.use(...)`, move it to `window.clax` in the same
-  change.
+  write against `window.clax`. When you change an app whose version declares
+  no contract, its `kit/` files start as the current kit, and `render` and
+  `finish` refuse a draft that still calls `window.claude`, `claude.use(` or
+  `claude.assetUrl`, naming each place: move those calls to `window.clax`
+  (`await clax.db.available`, `clax.db`, `clax.assetUrl(id)`) in the same
+  change. A render of a page that declares db fails when the kit logs that it
+  found no db.
 
 ## The app icon
 

@@ -378,7 +378,10 @@ void main() {
         copy.raid,
         contentSha256: 'sha256:web',
         by: sam,
-        files: {'index.html': utf('<p>v2 on the web</p>')},
+        files: {
+          'index.html': utf('<p>v2 on the web</p>'),
+          'clax.json': utf('{"contract": "clax@1.0", "capabilities": {}}'),
+        },
       );
       me.api.calls.clear();
       remote.calls.clear();

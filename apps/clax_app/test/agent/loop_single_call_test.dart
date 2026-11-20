@@ -465,6 +465,32 @@ void main() {
       expect(api.filesOf(aid, 2)['index.html'], '$page<p>');
     });
 
+    test('a result that still calls the legacy runtime is retried with the '
+        'places named, and publishes nothing', () async {
+      final legacy = change(
+        edits: [edit('Save', 'Keep')],
+        files: [
+          const FileWrite(
+            path: 'app.js',
+            content: 'const db = await window.claude.use("db");\n',
+          ),
+        ],
+      );
+      final loop = loopWith([legacy, legacy]);
+      final item = api.sendComment(aid, 'x', queue: false);
+      final outcome = await loop.change(aid, [item], session: sid);
+      expect(backend.seen, hasLength(2));
+      expect(
+        backend.seen[1].userText,
+        contains(
+          'This app was written for the legacy runtime; move these calls to '
+          'window.clax: app.js:1',
+        ),
+      );
+      expect(outcome, isA<ChangeFailed>());
+      expect(api.callNames, isNot(contains('publish')));
+    });
+
     test('an invalid result retries once with the failure named', () async {
       final loop = loopWith([
         change(removed: ['index.html']),

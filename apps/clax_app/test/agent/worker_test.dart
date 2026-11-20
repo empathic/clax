@@ -107,6 +107,36 @@ void main() {
     api.releasePolls();
   });
 
+  test('a change to an app made before root contracts takes the shipped '
+      'kit, whose db is window.clax\'s, and keeps its documents', () async {
+    api.requiresContract = true;
+    const oldKit =
+        'export function getDb() {\n'
+        "  return window.claude && window.claude.use ? window.claude.use('db') "
+        ': null;\n'
+        '}\n';
+    final aid = api.seedArtifact(
+      'Runs',
+      {'index.html': page, 'kit/kit.js': oldKit},
+      capabilities: const {'db': {}},
+    );
+    api.putDoc(aid, 'runs/a', {'km': 5});
+    workerWith([
+      changeCalls(reply: 'Keep.', edits: [('Save', 'Keep')]),
+    ]).start();
+    await idle();
+    api.sendComment(aid, 'Say Keep');
+    await until(() => api.currentVersion(aid) == 2);
+    await idle();
+    final shipped = await rootBundle.loadString('assets/kit/kit.js');
+    expect(api.filesOf(aid, 2)['kit/kit.js'], shipped);
+    expect(shipped, contains('window.clax'));
+    expect(shipped, isNot(contains('window.claude')));
+    expect(api.filesOf(aid, 2)['index.html'], contains('Keep'));
+    expect((await api.getArtifact(aid)).artifact.contract, 'clax@1.0');
+    expect((await api.getDoc(aid, 'runs/a'))!.data, {'km': 5});
+  });
+
   test('second_batch_runs_on_the_landed_version', () async {
     final aid = api.seedArtifact('Runs', {'index.html': page});
     workerWith([

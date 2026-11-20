@@ -9,6 +9,7 @@ import '../../clax/api.dart';
 import '../backend.dart' show CancelWatch;
 import '../edit_result.dart' show DbOp;
 import '../inspector.dart';
+import '../legacy_runtime.dart';
 import '../progress.dart';
 import 'draft.dart';
 import 'tool_spec.dart';
@@ -144,6 +145,10 @@ class RenderTool implements Tool {
       );
     }
     if (_stopped) return _cancelled();
+    // Its version declares clax@1.0, which has no window.claude: a page
+    // still calling it would break, so it is not rendered (nor published).
+    final legacy = legacyRuntimeUses(s.draft.files);
+    if (legacy.isNotEmpty) throw ToolInputError(legacyRuntimeRefusal(legacy));
     if (!s.budget.canRender) {
       throw ToolInputError(
         'You have used all ${s.budget.caps.renders} renders of this run; '
@@ -208,7 +213,14 @@ class RenderTool implements Tool {
         )
         .then<Object>((i) => i, onError: (Object e) => e);
     final seen = await Future.any<Object>([inspecting, deadline.future]);
-    final uncaught = seen is Inspection ? seen.uncaught.length : -1;
+    // A page that declares db but whose kit found none would keep the
+    // person's data in memory only: that render fails as an error does.
+    final lostDb =
+        seen is Inspection &&
+        kitLostDb([for (final e in seen.errors) e.text], snap.capabilities);
+    final uncaught = seen is Inspection
+        ? seen.uncaught.length + (lostDb ? 1 : 0)
+        : -1;
     if (scratch != null && (uncaught != 0 || _stopped)) {
       unawaited(scratch.then(_forget, onError: (Object _) {}));
     }
@@ -237,6 +249,7 @@ class RenderTool implements Tool {
       testsFailed: tests is TestRun && tests.failed.isNotEmpty,
       problems: [
         for (final e in seen.uncaught) 'uncaught ${e.kind}: ${e.text}',
+        if (lostDb) kitLostDbProblem,
         if (tests is TestRun)
           for (final f in tests.failed) 'failing test ${f.name}: ${f.error}',
       ],
@@ -246,6 +259,7 @@ class RenderTool implements Tool {
       'console_errors': [
         for (final e in seen.errors) {'kind': e.kind, 'text': e.text},
       ],
+      if (lostDb) 'uncaught': [kitLostDbProblem],
       'failed_requests': seen.failed,
       'text': seen.text,
       'title': seen.title,

@@ -4372,7 +4372,13 @@ change it later, with the bundle's title, icon word, contract,
 capabilities and files (each with its manifest type), labelled `v<N>
 from <who>`. A bundle that names no `contract` is not installed, nor
 taken as an update (`contract_required`: "Made by an older Clax"),
-since every new version declares a root contract. The
+since every new version declares a root contract. An export, and a push
+to a public copy, carry the exported version's own root (its
+`clax.json`'s), never the app's latest; a version that names none is
+not exported ("change the app once, then share it"). Files taken from a
+public version made on the web are taken under the root their
+`clax.json` names, and refused when it names none; a combine of the
+person's version with another declares the app's own root. The
 published version must report the manifest's `content_sha256`, else the
 app is deleted and the install fails. Seed documents are then written in
 `docs:batch` calls of 50. A failure at any step deletes the app. A 400

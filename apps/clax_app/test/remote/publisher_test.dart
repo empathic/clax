@@ -181,6 +181,21 @@ void main() {
     });
   });
 
+  test('a version that names no root contract is not pushed', () async {
+    final aid = me.api.seedArtifact('Old', {'index.html': '<p>old</p>'});
+    final out = await publisher().publish(aid, version: 1);
+    expect(
+      out,
+      isA<Refused>().having(
+        (r) => r.message,
+        'message',
+        contains('change the app once'),
+      ),
+    );
+    expect(remote.calls.where((c) => c != 'remotes'), isEmpty);
+    expect(remote.copies, isEmpty);
+  });
+
   test('publish_exports_pushes_uploads_and_links', () async {
     final aid = await makeApp();
     final pub = publisher();

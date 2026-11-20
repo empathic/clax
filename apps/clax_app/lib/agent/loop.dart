@@ -15,6 +15,7 @@ import 'failure.dart';
 import 'icon_svg.dart' show appIconPath;
 import 'inspector.dart';
 import 'ledger.dart';
+import 'legacy_runtime.dart';
 import 'line_diff.dart';
 import 'plan.dart';
 import 'progress.dart';
@@ -726,6 +727,9 @@ class AgentLoop {
       try {
         validateResult(r, kind: RequestKind.newApp, existingPaths: const {});
         files = applyResult(const {}, r);
+        _refuseLegacyRuntime({
+          for (final e in files.entries) e.key: ?e.value,
+        });
       } on ResultInvalid catch (e) {
         if (retryReason != null) throw AgentError(e.reason);
         retryReason = e.reason;
@@ -1588,15 +1592,17 @@ class AgentLoop {
       clock: _clock,
     );
     final model = _model();
+    final draft = Draft(
+      files: mineText,
+      title: a.title,
+      capabilities: a.capabilities,
+      contract: a.contract,
+      baseVersion: a.currentVersion,
+    );
+    if (a.contract == null) await refreshLegacyKit(draft, bundledKit);
     final state = RunState(
       ctx: ctx,
-      draft: Draft(
-        files: mineText,
-        title: a.title,
-        capabilities: a.capabilities,
-        contract: a.contract,
-        baseVersion: a.currentVersion,
-      ),
+      draft: draft,
       budget: RunBudget(RunCaps.change, model, _clock),
     );
     final render = RenderTool(_api, _inspector!, baseUrl: _baseUrl!());
@@ -1807,6 +1813,9 @@ class AgentLoop {
     }
     if (startTitle != null || startCapabilities != null) {
       draft.setMeta(title: startTitle, capabilities: startCapabilities);
+    }
+    if (ctx.kind == RequestKind.change && ctx.contract == null) {
+      await refreshLegacyKit(draft, bundledKit);
     }
     final state = RunState(
       ctx: ctx,
@@ -2049,7 +2058,23 @@ class AgentLoop {
             kind: RequestKind.change,
             existingPaths: snap.files.keys.toSet(),
           );
-          changed = applyResult(snap.files, r);
+          final edited = applyResult(snap.files, r);
+          // Its version declares clax@1.0, which has no window.claude: an
+          // app whose version names no root contract takes the shipped kit,
+          // and a result still calling the legacy runtime is retried.
+          final after = Map.of(snap.files);
+          for (final MapEntry(:key, :value) in edited.entries) {
+            if (value == null) {
+              after.remove(key);
+            } else {
+              after[key] = value;
+            }
+          }
+          final kit = snap.artifact.contract == null
+              ? await refreshedKit(after, bundledKit)
+              : const <String, String>{};
+          changed = {...edited, ...kit};
+          _refuseLegacyRuntime({...after, ...kit});
           await _refuseUnshown(aid, r.db, shown);
         } on ResultInvalid catch (e) {
           if (retryReason != null) return await fail(e.reason);
@@ -2193,6 +2218,13 @@ class AgentLoop {
       _log('change on $aid failed: $e');
       return await fail('$e');
     }
+  }
+
+  /// Throws [ResultInvalid] when [files] call the legacy runtime
+  /// ([legacyRuntimeUses]): the version they would make has none.
+  static void _refuseLegacyRuntime(Map<String, String> files) {
+    final uses = legacyRuntimeUses(files);
+    if (uses.isNotEmpty) throw ResultInvalid(legacyRuntimeRefusal(uses));
   }
 
   /// For recovery: settles what [ledger] says this app published on [aid],

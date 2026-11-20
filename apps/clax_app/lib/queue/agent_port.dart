@@ -16,6 +16,7 @@ import '../agent/failure.dart'
         minKeepGoingUsd,
         planAfterStops;
 import '../agent/icon_svg.dart' show appIconPath;
+import '../agent/legacy_runtime.dart';
 import '../agent/prompt.dart' show KeepGoingNote;
 import '../agent/request.dart' show RequestKind;
 import '../agent/runner.dart' show RunInput;
@@ -130,6 +131,16 @@ String draftDigest(
 /// The runner answers the render as failed with [message].
 final class RendersSpent implements Exception {
   const RendersSpent(this.message);
+  final String message;
+  @override
+  String toString() => message;
+}
+
+/// A render [AgentTurns.renderSpec] refuses for what the draft holds (a
+/// call into the legacy runtime, [legacyRuntimeUses]): the runner answers
+/// the render as failed with [message], and no render is spent.
+final class RenderRefused implements Exception {
+  const RenderRefused(this.message);
   final String message;
   @override
   String toString() => message;
@@ -606,8 +617,10 @@ final class AgentTurns implements AgentPort {
         'what works',
       );
     }
-    budget.addRender();
     final snap = job.state.draft.snapshot();
+    final legacy = legacyRuntimeUses(snap.files);
+    if (legacy.isNotEmpty) throw RenderRefused(legacyRuntimeRefusal(legacy));
+    budget.addRender();
     final digest = draftDigest(snap.files, carried: job.agent.carried);
     final draftId = await serveDraft(jobId, snap);
     job.served['$turn/$callId'] = (
@@ -630,10 +643,21 @@ final class AgentTurns implements AgentPort {
     final job = _open[jobId];
     final served = job?.served['$turn/$callId'];
     if (job == null || served == null) return;
+    // A page that declares db whose kit found none keeps the person's data
+    // in memory only: the render fails here as an error does, so finish
+    // refuses it.
+    final logged = switch (outcome.data) {
+      {'inspection': {'console_errors': final List<Object?> l}} => [
+        for (final e in l)
+          if (e case {'text': final String t}) t,
+      ],
+      _ => const <String>[],
+    };
+    final lostDb = kitLostDb(logged, served.snapshot.capabilities);
     job.mark(
       '$turn/$callId',
       served.snapshot,
-      errors: outcome.errors,
+      errors: [...outcome.errors, if (lostDb) kitLostDbProblem],
       failedTests: outcome.failedTests,
     );
   }
@@ -1120,6 +1144,10 @@ final class _Job {
         d.changedFrom(s.ctx.files, title: s.ctx.title, caps: s.ctx.capabilities);
     _Served? shown;
     if (changed) {
+      final legacy = legacyRuntimeUses(d.files);
+      if (legacy.isNotEmpty) {
+        throw PublishRefused('legacy_runtime', legacyRuntimeRefusal(legacy));
+      }
       if (d.renderedPageRevision == null) {
         throw const PublishRefused(
           'not_rendered',

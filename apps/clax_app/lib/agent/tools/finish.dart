@@ -9,6 +9,7 @@ import '../backend.dart' show CancelWatch;
 import '../edit_result.dart' show DbOp, maxDbOps;
 import '../failure.dart';
 import '../icon_svg.dart' show appIconPath;
+import '../legacy_runtime.dart';
 import '../ledger.dart';
 import '../reply_hold.dart';
 import '../request.dart';
@@ -263,6 +264,8 @@ class FinishTool implements Tool {
         s.ctx.kind == RequestKind.newApp ||
         d.changedFrom(_baseFiles!, title: _baseTitle, caps: _baseCaps);
     if (changed) {
+      final legacy = legacyRuntimeUses(d.files);
+      if (legacy.isNotEmpty) throw ToolInputError(legacyRuntimeRefusal(legacy));
       if (d.renderedPageRevision == null) {
         throw const ToolInputError(
           'Render the draft before finish: every change is checked before '
