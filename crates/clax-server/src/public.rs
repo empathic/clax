@@ -1851,17 +1851,6 @@ async fn push_once(
             run.target = Some(l.remote_artifact_id.clone());
             run.at = l.remote_n;
             run.uploaded = run.uploaded_to(&l.remote_artifact_id).await?;
-            if l.pushed_n >= end {
-                // Nothing to send: still refused when the public copy moved.
-                let v = run
-                    .c
-                    .get(&format!("/api/artifacts/{}", l.remote_artifact_id))
-                    .await?;
-                let there = v["artifact"]["current_version"].as_u64().unwrap_or(0) as u32;
-                if there != l.remote_n {
-                    return Err(moved(l, there));
-                }
-            }
             l.pushed_n + 1
         }
         (Mode::Fork, Some(l)) => {
@@ -1898,6 +1887,18 @@ async fn push_once(
     } else {
         Vec::new()
     };
+    // Nothing to send (nothing new, or only legacy versions, which are
+    // never sent): still refused when the public copy moved.
+    if let (Mode::Update, Some(l), true) = (mode, &link, versions.is_empty()) {
+        let v = run
+            .c
+            .get(&format!("/api/artifacts/{}", l.remote_artifact_id))
+            .await?;
+        let there = v["artifact"]["current_version"].as_u64().unwrap_or(0) as u32;
+        if there != l.remote_n {
+            return Err(moved(l, there));
+        }
+    }
     let meta = outgoing_meta(&artifact);
     let mut pushed = Vec::new();
     let mut referenced_any: BTreeSet<String> = BTreeSet::new();

@@ -1380,3 +1380,56 @@ async fn an_apps_legacy_version_is_refused_before_the_public_clax_is_asked() {
     );
     assert!(local.store.remote_links(&aid).unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn a_push_of_only_legacy_versions_is_still_refused_when_the_public_copy_moved() {
+    let public = Public::new().await;
+    let local = TestServer::spawn().await;
+    connect(&local, &public).await;
+    // Version 1 published before root contracts, version 2 rooted.
+    let aid = local
+        .publish("Plan", &[("index.html", "<h1>v1</h1>")])
+        .await["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    version(
+        &local,
+        &aid,
+        1,
+        json!({"contract": "clax@1.0", "files": files(&[("index.html", "<h1>v2</h1>")])}),
+        None,
+    )
+    .await;
+    local
+        .store
+        .make_legacy_for_test(&ArtifactId::parse(&aid).unwrap(), 1);
+    let push = format!("/api/artifacts/{aid}/push");
+    let (s, v) = owner_post(&local, &push, json!({})).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["pushed"], json!([{"n": 2, "remote_n": 1}]), "{v}");
+    let rid = v["link"]["remote_artifact_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // Someone publishes on the public copy; here, a restore of the legacy
+    // version 1 is all that is new, and it is never sent.
+    let (s, v) = public
+        .cli(
+            reqwest::Method::POST,
+            &format!("/api/artifacts/{rid}/versions"),
+            Some(json!({"if_version": 1, "files": files(&[("index.html", "<h1>theirs</h1>")])})),
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    let (s, v) = post(
+        &local,
+        &format!("/api/artifacts/{aid}/versions:restore"),
+        json!({"version": 1, "if_version": 2}),
+    )
+    .await;
+    assert_eq!(s, 201, "{v}");
+    let (s, v) = owner_post(&local, &push, json!({})).await;
+    assert_eq!((s, code(&v)), (409, "remote_moved"), "{v}");
+    assert_eq!(v["error"]["remote_version"].as_u64(), Some(2), "{v}");
+}
