@@ -64,8 +64,10 @@ pub const ADMIN_ONLY: &str = "only the page's maker (on a local Clax, the owner 
 /// [`ADMIN_ONLY`] on a page whose current version names no root contract:
 /// its next version must name one (leaving `clax.json` as it is would be
 /// refused `contract_required`), and naming `clax@1.0` is the run's to do,
-/// so the refusal says to keep the capabilities in force while doing so.
-pub const ADMIN_ONLY_LEGACY: &str = "only the page's maker (on a local Clax, the owner too) changes its capabilities: this page was made before root contracts, so write a clax.json naming \"contract\": \"clax@1.0\" with the capabilities the page has now";
+/// so the refusal says to keep the capabilities in force while doing so:
+/// those the draft's base `clax.json` declares, which a draft of a page
+/// that held none is given (`clax_bot::draft`).
+pub const ADMIN_ONLY_LEGACY: &str = "only the page's maker (on a local Clax, the owner too) changes its capabilities: this page was made before root contracts, so write clax.json as clax.draft.theirs(\"clax.json\") holds it, the capabilities the page has now, adding \"contract\": \"clax@1.0\"";
 
 /// The sandbox this build runs scripts in.
 pub fn sandbox() -> Arc<dyn Sandbox> {
