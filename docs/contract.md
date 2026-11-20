@@ -383,12 +383,15 @@ location). A version that needs no approval carries no `waiting`.
 
 When the version is served under a `clax@` root and its page text (HTML,
 JavaScript and SVG files) still calls the legacy runtime it is not served
-(`window.claude`, `claude.use(`, `claude.assetUrl`), the HTTP answer and
-the tool result carry `warnings`: one string naming each `path:line` (the
-first twelve, then how many more) and how to port the calls. It reads the
-files the publish sends, and, when the publish sends `clax.json` (as a
-page moving off the legacy runtime does), the files carried from the
-previous version too. A warning never refuses the publish; a version
+(`window.claude`, `claude.use(`, `claude.assetUrl`), the publish's
+answer carries `warnings`: one string naming each `path:line` (the first
+twelve, then how many more) and how to port the calls. It reaches the
+MCP tool result and the HTTP answer (`POST /api/artifacts`, `POST
+/api/artifacts/<id>/versions`), not a ClaxBot draft's publish. It reads
+the files the publish sends, and the files carried from the previous
+version too when the publish sends `clax.json` or the `contract`
+argument, or the artifact's stored root is legacy (as when a page moves
+off the legacy runtime). A warning never refuses the publish; a version
 with nothing to warn of carries no `warnings`.
 
 With `tags`, the tool first reads the tags there are (`GET /api/tags`): a
@@ -4178,7 +4181,7 @@ transaction with the step: either both exist, or neither does.
 | `PUT /api/jobs/<id>/threads/<tid>` | token, owner token | `{comment_id, stopped?}` | `{job}`; 400 `invalid_thread` (on a hosted Clax also for a thread of an artifact out of the caller's reach) |
 | `DELETE /api/jobs/<id>/threads/<tid>` | token, owner token | — | `{job}` |
 | `PUT /api/jobs/<id>/questions/<qid>` | token, owner token | — | `{job}`, a `running` job `waiting` while the question is open (its answer, decline or withdrawal, `job_end` when the job ends first, is stored in the job and moves it back); 400 `invalid_question` for a question not of the `ask` tool or another job's, and on a hosted Clax for one no agent of the owner's asked or about an artifact out of the caller's reach |
-| `POST /api/jobs/<id>/steps/<key>` | token, owner token | `{result?, publish?, reply?, state?}`, one of `result`, `publish` and `reply`; `state` only `"done"` | `{job, step: {key, result, version_n, created_at}, replayed, version?}`; 409 `version_moved` `{current}`, `doc_moved` `{path}`, `not_rendered_clean`, `job_moved`, `version_present`; 400 `invalid_step`; on a hosted Clax a publish needs `clax-artifacts` `update` at its artifact and a reply `clax-comments` `reply` at the job's (404 out of the caller's reach, 403 `not_permitted` within it), a publish's `docs` an artifact the owner made (403 `not_permitted`), a publish that changes the artifact's capabilities or root contract its administering it (403 `admin_only`), and a reply with `resolve` `clax-comments` `resolve` too |
+| `POST /api/jobs/<id>/steps/<key>` | token, owner token | `{result?, publish?, reply?, state?}`, one of `result`, `publish` and `reply`; `state` only `"done"` | `{job, step: {key, result, version_n, created_at}, replayed, version?}`; 409 `version_moved` `{current}`, `doc_moved` `{path}`, `not_rendered_clean`, `job_moved`, `version_present`; 400 `invalid_step`; on a hosted Clax a publish needs `clax-artifacts` `update` at its artifact and a reply `clax-comments` `reply` at the job's (404 out of the caller's reach, 403 `not_permitted` within it), a publish's `docs` an artifact the owner made (403 `not_permitted`), a publish that changes the artifact's capabilities or moves it between `clax@` root contracts its administering it (403 `admin_only`; naming a legacy page's first `clax@` root is an editor's), and a reply with `resolve` `clax-comments` `resolve` too |
 | `GET /api/agent-read-consents` | token | — | `{consents: [{reader, source}]}`; on a hosted Clax those whose two artifacts are in the caller's reach |
 | `PUT /api/agent-read-consents/<reader>/<source>` | token | — | 204; 404 when either artifact is missing, or on a hosted Clax out of the caller's reach |
 | `DELETE /api/agent-read-consents/<reader>/<source>` | token | — | `{deleted}`; on a hosted Clax 404 when either artifact is out of the caller's reach |
@@ -12169,10 +12172,11 @@ was made; and a run's end, sent until it is acknowledged.
   them (see "Connecting a machine"). A maker may share an artifact with the
   owner as with anyone. Only an artifact's maker (the owner for the
   artifacts the owner made) shares it, sets or lists its link, and
-  changes its pin, tags, capabilities or root contract: the owner does
-  none of these at an artifact another person made, shared with them or
-  not (403 `forbidden` on the sharing routes, 403 `admin_only` for a pin,
-  tags, capabilities or root contract, once it is in reach). An artifact out of reach answers
+  changes its pin, tags, capabilities or `clax@` root contract (naming a
+  legacy page's first is an editor's): the owner does none of these at an
+  artifact another person made, shared with them or not (403 `forbidden`
+  on the sharing routes, 403 `admin_only` for a pin, tags, capabilities or
+  a change between `clax@` roots, once it is in reach). An artifact out of reach answers
   404 `not_found` wherever a route names it, never 403, and listings
   leave it out; within reach, an action the caller's rights lack is 403
   `not_permitted`. A
