@@ -232,3 +232,45 @@ Every "move to `clax`" row of the scope table outside `web/e2e` and `docs/contra
 - **A second served major of any capability.** This plan ships every capability at `1.0` and builds the machinery (`versions.json`, `Served`, `NAMESPACES` by major, approval on a major change), exercised by test-only 2.0 entries.
 - **A reverse polyfill** (`window.clax` over claude.ai's `window.claude`, for a Clax page opened as a claude.ai Artifact).
 - **Retiring contract 0.3.0** and the legacy branch.
+
+---
+
+## Amendment: owner decisions (2026-11-20)
+
+The owner reviewed the open decisions and rulings. These override the Design where they differ.
+
+- **Every new write declares a contract.** A version can be created only with a `clax.json` naming a root contract (`clax@<major>.<minor>`), whether it is written directly or the daemon renders it from a `contract` argument or carries it forward from the previous version. A write that would produce a version without one is refused `400 contract_required`. This covers publish, create, a page's `artifact.publish`, push, app drafts and bundles, restore and fork. Existing versions are untouched and stay served legacy with the `window.claude` polyfill; nothing new can opt into legacy. This replaces keep-on-omit for the root and the "a new artifact with no declaration stores `0.3.0`" rule.
+- **Apps use the same scheme.** App bundles, `set_meta` and the app's publish declare the root contract and capability versions in the same format as `clax.json`.
+- **A root-contract change is gated by `admin_only`**, as a capability change is (qualifier ea7c333a).
+- **`onAvailable` is live.** Approvals and revocations reach an open page as `onAvailable` events; approving a capability no longer reloads the frame. No reload across a permissions request boundary.
+- **Bundle size:** accepted for this branch; a follow-up moves legacy-only code out of the eager bridge.
+- Kept as built: both `Clax` (overlay) and `clax` (runtime) globals; every other ruling.
+
+### Task 7: Every new write declares a contract
+
+**Files:** `crates/clax-core/src/{publish,manifest,contract}.rs`, `crates/clax-store/src/{artifacts,drafts,pushes,forks}.rs`, the MCP publish tool and `plugins/pi` publish (errors), `docs/contract.md` (publish, push, restore, fork, error codes), the four SKILL.md files and synced app prompt, `crates/clax-server/tests/*`, `crates/clax-store` tests, `web/e2e` fixtures and specs that publish without a contract (they must now declare one, except the polyfill spec, whose legacy pages are made as existing versions through a test-only path).
+
+- [ ] Tests: a create, publish, push (a commit whose tree has no `clax.json` or one without `contract`), draft, restore of a legacy version, and fork of a legacy version are each refused `contract_required`; a publish that sends no `clax.json` to a `clax@1.0` artifact carries the previous `clax.json` forward and succeeds; a sent `clax.json` without `contract` is refused (`contract_required`), never rewritten; an existing legacy version is still served `0.3.0` with `window.claude`.
+- [ ] Implement; the refusal message names how to declare (`"contract": "clax@1.0"` in `clax.json`, or the `contract` argument).
+- [ ] Commit `feat(publish): every new version declares a contract; refuse contract_required`.
+
+### Task 8: Apps declare the contract in the same format
+
+**Files:** `apps/clax_app/lib/bundle/{manifest,updater,installer}.dart`, `apps/clax_app/lib/agent/{edit_schema,tools/file_tools}.dart` (`set_meta`), `apps/clax_app/lib/clax/http_api.dart` (the app's publish), `apps/clax_app/home/manifest.json` and the kit, the app prompt (`system.md`, replacing the "declare no contract" paragraph), their tests; closes the need behind qualifier 69e435dd (owner's to close).
+
+- [ ] Tests: a bundle manifest with `contract` and capability `version`s parses, installs and publishes them; an older manifest without `contract` is refused at install with the same `contract_required` meaning; `set_meta` takes `contract`; the home app and a kit-made app are served `clax@1.0` without `window.claude`.
+- [ ] Commit `feat(app): bundles and set_meta declare the root contract and capability versions`.
+
+### Task 9: A root-contract change is gated by admin_only
+
+**Files:** wherever `admin_only` compares capabilities and the pin on publish and push (qualifier ea7c333a names it); tests beside the existing `admin_only` ones.
+
+- [ ] Tests: on a hosted Clax with `admin_only`, a non-admin publish or push that changes only the root contract is refused as a capability change is; the same contract is allowed.
+- [ ] Commit `fix(server): a root-contract change needs the rights a capability change does`.
+
+### Task 10: onAvailable is live; approving does not reload
+
+**Files:** `web/shell/src/view/artifact-controller.ts` (approve, revoke), the shell's capability host (`web/shell/src/caps/`), the bridge's grant path (`web/bridge/src/bridge.ts` `onChange`, `clax.ts`, `polyfill-claude.ts` memo), protocol messages, docs (`docs/contract.md`, `web/contract/clax/1.0/clax.d.ts` `onAvailable`, SKILL.md, prompt) replacing "reserved; a change reloads the page", qualifiers 9fc88075/17cfab96 (reply).
+
+- [ ] Tests: approving a pending `net` while a `clax@1.0` page is open fires `clax.net.onAvailable(true)`, `available` re-resolves `true`, and the frame is not reloaded; revoking fires `onAvailable(false)` and the next call rejects `not_granted`; on a legacy page, `claude.use("net")` after the approval resolves the namespace without a reload; the e2e lane covers approve-without-reload.
+- [ ] Commit `feat(bridge): deliver capability approvals and revocations to open pages as onAvailable`.
