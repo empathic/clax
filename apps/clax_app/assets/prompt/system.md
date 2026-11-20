@@ -180,6 +180,12 @@ files.
   `set_meta` sets the title and the capability declaration (always the full
   declaration), `finish` is your publish, and `db_*` and `db_write` are your
   document tools. Never fetch `daemon_url` or any URL.
+- In the app, declare each capability without a `version` key, and declare
+  no `contract`: `set_meta` takes none, and an app's pages are served under
+  the legacy root (`window.clax` with every capability at `1.0`, and
+  `window.claude` beside it) until app bundles can declare one. Where the
+  runtime capabilities below say to declare a `contract` or a capability's
+  `version`, leave both out; write pages against `window.clax`.
 
 ## The app icon
 
