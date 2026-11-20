@@ -988,7 +988,7 @@ async fn an_agent_whose_person_may_not_see_an_author_of_a_forks_source_gets_no_t
             &AuditCtx::DAEMON,
             &ArtifactId::parse(&src).unwrap(),
             Some(3),
-            None,
+            &clax_core::attribution::Attribution::Owner,
             None,
         )
         .unwrap();
@@ -1013,7 +1013,7 @@ async fn an_agent_whose_person_may_not_see_an_author_of_a_forks_source_gets_no_t
             &AuditCtx::DAEMON,
             &ArtifactId::parse(&src).unwrap(),
             Some(1),
-            None,
+            &clax_core::attribution::Attribution::Owner,
             None,
         )
         .unwrap();
@@ -1138,7 +1138,7 @@ async fn a_person_who_may_read_a_fork_but_not_its_source_gets_no_token_for_the_f
             &AuditCtx::DAEMON,
             &ArtifactId::parse(&src).unwrap(),
             Some(2),
-            None,
+            &clax_core::attribution::Attribution::Owner,
             None,
         )
         .unwrap();
@@ -1412,7 +1412,7 @@ async fn a_link_to_a_fork_does_not_open_its_source() {
                 &AuditCtx::DAEMON,
                 &ArtifactId::parse(&src).unwrap(),
                 Some(1),
-                None,
+                &clax_core::attribution::Attribution::Owner,
                 None,
             )
             .unwrap();

@@ -482,7 +482,7 @@ pub async fn create(
     let reader = SourceReader::new(a.caller.clone(), a.member().cloned(), s.hosted.is_some());
     let comments = comments.unwrap_or(true);
     require_title(p.title.as_deref())?;
-    p.person = publisher(&a.caller);
+    p.author = publisher(&a.caller);
     let truncated = p.note_truncated;
     let session = session_header(&headers)?;
     let grant = a.grant().map(str::to_string);
@@ -788,7 +788,7 @@ pub async fn create_from_brief(
         files,
         ..Default::default()
     })?;
-    p.person = person;
+    p.author = publisher(&caller);
     let ctx = s.feedback_ctx();
     let with_path = d.holds_token();
     let vf = VisFor::of(&caller, &s);
@@ -981,10 +981,23 @@ pub(crate) async fn mark_brief(s: &AppState, views: &mut [Value]) -> Result<(), 
 /// Who publishes for `caller` (spec §8.2): a person's agent's person (none
 /// for a grant of the owner's row); `None` otherwise, which takes the
 /// publishing session's person.
-fn publisher(caller: &clax_http::auth::Caller) -> Option<String> {
+/// Who a publish by `caller` is attributed to (docs/contract.md
+/// "Attribution"): a person's agent's, its person (the owner for a grant
+/// of the owner's row); the owner's own and the owner's agents', the
+/// owner; a person or viewer in a browser, themselves; an anonymous
+/// caller, no one, so the store refuses the write (`author_required`).
+pub(crate) fn publisher(
+    caller: &clax_http::auth::Caller,
+) -> Option<clax_core::attribution::Attribution> {
+    use clax_core::attribution::Attribution;
+    use clax_http::auth::Caller;
     match caller {
-        clax_http::auth::Caller::PersonAgent { person, .. } => person.clone(),
-        _ => None,
+        Caller::PersonAgent { person, .. } => Some(Attribution::of_person(person.as_deref())),
+        Caller::Owner { .. } | Caller::OwnerAgent { .. } => Some(Attribution::Owner),
+        Caller::Person { viewer } | Caller::Viewer { viewer } => {
+            Some(Attribution::Person(viewer.public_id.clone()))
+        }
+        Caller::Anonymous => None,
     }
 }
 
@@ -1341,14 +1354,13 @@ pub async fn patch(
             "question_id goes with site_access or content_security_policy",
         ));
     }
-    // Who sets the text fields (spec §8.2): a person's agent's person, else
-    // the owner; a page's patch also carries its page's authors.
-    let by = match &a.caller {
-        clax_http::auth::Caller::PersonAgent { person, .. } => {
-            clax_core::visibility::Author::of_token(person.as_deref())
-        }
-        _ => clax_core::visibility::Author::Owner,
-    };
+    // Who sets the text fields (spec §8.2; docs/contract.md "Attribution"),
+    // as a publish names its publisher: a person's agent's person, the
+    // owner for the owner's token and agents, the renaming viewer for a
+    // browser's rename, and no one for an anonymous caller, which the store
+    // refuses (`author_required`). A page's patch also carries its page's
+    // authors.
+    let by = publisher(&a.caller).map(|w| clax_core::visibility::Author::of_token(Some(w.token())));
     let via_page = page_marker(&a.caller, &headers)?;
     if via_page && change.is_some() {
         return Err(ApiError::forbidden(
@@ -1420,7 +1432,7 @@ pub async fn patch(
                     icon: b.icon,
                     pinned: b.pinned,
                     capabilities: b.capabilities,
-                    by: Some(by),
+                    by,
                     via_page,
                 },
             )?;
@@ -1566,7 +1578,7 @@ pub async fn publish(
         return Err(crate::routes::app_drafts::refused("session"));
     }
     p.by_page = by_page;
-    p.person = publisher(&a.caller);
+    p.author = publisher(&a.caller);
     admin_change(&s, &a.caller, &id, None, p.capabilities.clone(), p.contract).await?;
     // A pulled page's versions published there since come down first.
     crate::pull::catch_up(&s, &id).await;
@@ -1749,12 +1761,16 @@ pub async fn restore(
         admin_change(&s, &caller, &id, None, Some(capabilities), root).await?;
     }
     let session = session_header(&headers)?;
+    // Only the daemon token restores (`RequireToken`, `DeniedToGrants`): the
+    // owner, by hand or through their agents.
+    let restorer = Some(clax_core::attribution::Attribution::Owner);
     let events = s.events.clone();
     let (artifact, version) = s
         .store_call_async(move |st| async move {
             let st = &*st;
             let session = publishing_session(st, &session, None)?;
             let approved = st.capability_approval(&id)?;
+            let author = clax_core::attribution::required(restorer.as_ref(), "a restore")?;
             let (artifact, version) = st
                 .restore_version_declaring_async(
                     &audit,
@@ -1762,6 +1778,7 @@ pub async fn restore(
                     n,
                     if_version,
                     session.as_deref(),
+                    author,
                     declaration,
                 )
                 .await?;
@@ -2026,7 +2043,7 @@ impl SourceReader {
             }
             Caller::PersonAgent { person, rights, .. } => {
                 rights.allows(RightType::Artifacts, "read", Some(&src.id), &|x| {
-                    x == src.id && src.authors.creator == *person
+                    x == src.id && src.authors.maker() == person.as_deref()
                 })
             }
             Caller::Person { viewer } => {
@@ -2181,7 +2198,6 @@ pub async fn fork(
     audit: AuditCtx,
     req: Result<Json<ForkBody>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    use clax_http::auth::Caller;
     let id = a.artifact()?;
     let b = body(req)?;
     if s.live_ids.contains(id.as_str()) {
@@ -2195,13 +2211,9 @@ pub async fn fork(
     s.store_call(move |st| fork_refusal(st, &c, m.as_deref(), &aid))
         .await?
         .map_or(Ok(()), Err)?;
-    // Who forks: the owner (no person), a person's agent's person, or a
-    // connected person in their browser.
-    let person: Option<String> = match &a.caller {
-        Caller::PersonAgent { person, .. } => person.clone(),
-        Caller::Person { viewer } => Some(viewer.public_id.clone()),
-        _ => None,
-    };
+    // Who forks: the owner (and the owner's agents), a person's agent's
+    // person, or a connected person in their browser, always explicitly.
+    let author = clax_core::attribution::required(publisher(&a.caller).as_ref(), "a fork")?;
     // A spectator forks too: a fork writes nothing of the source's (spec
     // 2026-10-11-clax-dev-hosted-design §7: beyond the seats one reads and
     // forks).
@@ -2217,13 +2229,7 @@ pub async fn fork(
             let st = &*st;
             let session = publishing_session(st, &session, grant.as_deref())?;
             let (artifact, version) = st
-                .fork_artifact_async(
-                    &audit,
-                    &id,
-                    b.version,
-                    person.as_deref(),
-                    session.as_deref(),
-                )
+                .fork_artifact_async(&audit, &id, b.version, &author, session.as_deref())
                 .await?;
             if let Some(sid) = &session {
                 st.ensure_watch(&audit, sid, &ArtifactId::parse(&artifact.id)?)?;

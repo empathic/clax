@@ -30,7 +30,9 @@ fn publish(st: &Store, id: Option<&ArtifactId>, html: &str) -> ArtifactId {
         // A new artifact declares its root contract; a later version carries it.
         None => req["contract"] = "clax@1.0".into(),
     }
-    let p = clax_core::publish::validate(serde_json::from_value(req).unwrap()).unwrap();
+    let p = clax_core::publish::validate(serde_json::from_value(req).unwrap())
+        .unwrap()
+        .by(clax_core::attribution::Attribution::Owner);
     let a = match id {
         None => st.create_artifact(DAEMON, p, None).unwrap().0,
         Some(id) => st.publish_version(DAEMON, id, p, None).unwrap().0,
@@ -42,7 +44,14 @@ fn forks_with_history(st: &Store, git: &MemGitContent) {
     let src = publish(st, None, "<p>one");
     publish(st, Some(&src), "<p>two");
     publish(st, Some(&src), "<p>three");
-    let (a, v) = wait(st.fork_artifact_async(DAEMON, &src, Some(2), Some(MIA), None)).unwrap();
+    let (a, v) = wait(st.fork_artifact_async(
+        DAEMON,
+        &src,
+        Some(2),
+        &clax_core::attribution::Attribution::of_token(MIA),
+        None,
+    ))
+    .unwrap();
     let fork = ArtifactId::parse(&a.id).unwrap();
     assert_eq!(
         v.note.as_deref(),
@@ -141,7 +150,16 @@ fn a_fork_that_cannot_be_recorded_deletes_its_repository() {
              BEGIN SELECT RAISE(ABORT, 'no forks here'); END;",
         )
         .unwrap();
-    assert!(wait(st.fork_artifact_async(DAEMON, &src, None, Some(MIA), None)).is_err());
+    assert!(
+        wait(st.fork_artifact_async(
+            DAEMON,
+            &src,
+            None,
+            &clax_core::attribution::Attribution::of_token(MIA),
+            None
+        ))
+        .is_err()
+    );
     assert_eq!(git.host().names(), names, "the fork's copy is gone");
     assert_eq!(st.list_artifacts().unwrap().len(), 1);
 }

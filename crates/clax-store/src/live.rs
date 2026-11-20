@@ -87,7 +87,7 @@ pub(super) fn snapshot_publish_noted(
     html: &[u8],
     note: &str,
 ) -> Result<ValidatedPublish> {
-    clax_core::publish::validate(PublishRequest {
+    let mut p = clax_core::publish::validate(PublishRequest {
         title: Some(title.to_string()),
         note: Some(note.to_string()),
         if_version: Some(expected),
@@ -100,7 +100,11 @@ pub(super) fn snapshot_publish_noted(
             }),
         )]),
         ..Default::default()
-    })
+    })?;
+    // A live page is the owner's alone (only the owner and the owner's
+    // extension reach live pages), so is every snapshot of it.
+    p.author = Some(clax_core::attribution::Attribution::Owner);
+    Ok(p)
 }
 
 /// [`Store::mark_pending`] inside a transaction.
@@ -1677,6 +1681,7 @@ mod tests {
             author_name: "claude".into(),
             author_public_id: None,
             via_session_id: None,
+            agent_for: Some(clax_core::attribution::Attribution::Owner),
             body: body.into(),
             via_page: false,
         };
