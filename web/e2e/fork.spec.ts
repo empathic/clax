@@ -17,8 +17,24 @@ test("the owner forks the version shown, lands on the fork and sees where it cam
   const fork = page.locator(".topbar button.fork");
   await expect(fork).toBeVisible();
   await expect(fork).toHaveAttribute("title", "Fork v1 into an artifact of your own");
+  const listed = async () => ((await (await fetch(`${d.base}/api/artifacts`, { headers: { authorization: `Bearer ${d.token}` } })).json()) as { artifacts: unknown[] }).artifacts.length;
+  const before = await listed();
   await fork.click();
+  // Fork asks first: Escape and Cancel leave everything as it was.
+  const dialog = page.getByRole("dialog", { name: "Fork this version?" });
+  await expect(dialog).toContainText("Fork v1 of “Fork me” into an artifact of your own?");
+  await expect(dialog.getByRole("button", { name: "Fork", exact: true })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await fork.click();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page).toHaveURL(new RegExp(`/a/${id}/v/1$`));
+  expect(await listed()).toBe(before);
+  await fork.click();
+  await dialog.getByRole("button", { name: "Fork", exact: true }).click();
   await expect(page).not.toHaveURL(new RegExp(`/a/${id}`));
+  expect(await listed()).toBe(before + 1);
   const fid = /\/a\/([a-z0-9]+)$/.exec(new URL(page.url()).pathname)![1];
   expect(fid).not.toBe(id);
   await expect(page.locator(".topbar h1")).toHaveText("Fork me");
@@ -39,7 +55,8 @@ test("at phone width Fork is in the more menu and the source stays named", async
   await page.goto(`${d.base}/a/${id}`);
   await expect(page.locator(".topbar button.fork")).toBeHidden();
   await page.locator(".topbar button[aria-label=More]").click();
-  await page.getByRole("menuitem", { name: "Fork" }).click();
+  await page.getByRole("menuitem", { name: "Fork…" }).click();
+  await page.getByRole("dialog", { name: "Fork this version?" }).getByRole("button", { name: "Fork", exact: true }).click();
   await expect(page).not.toHaveURL(new RegExp(`/a/${id}`));
   await expect(page.locator(".ttl .by a.lineage")).toHaveText("Forked from Phone fork v2");
   await expect(page.locator(".ttl .by a.lineage")).toBeVisible();
