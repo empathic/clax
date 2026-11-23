@@ -25,9 +25,10 @@
   // (an artifact a version of which carries an app bundle), Get in Clax, its
   // own lazy chunk, links to the app's get page (on a phone, a more menu item),
   // drawn as a ghost for the owner's shell and whoever may share the app.
-  // Fork (an icon, its own lazy chunk: the shown version, into an artifact of the viewer's) comes with the
-  // more menu, for the owner's shell and a viewer who may fork (`may_fork`); on a phone it is a more
-  // menu item. Neither shows on a live page or a deleted one; a spectator,
+  // Fork (an icon, its own lazy chunk: the shown version, into an artifact of the viewer's, once the
+  // Fork dialog, another lazy chunk, has asked) comes with the more menu, for the owner's shell and
+  // a viewer who may fork (`may_fork`); on a phone it is a more menu item, Fork…, opening the same
+  // dialog. Neither shows on a live page or a deleted one; a spectator,
   // who reads, forks too. Publish (to a public Clax this Clax is signed in
   // to) comes with the more menu too, in the owner's shell of a local daemon
   // only; on a phone it is a more menu item. The more menu's Permissions…
@@ -41,7 +42,7 @@
   import { getToken } from "../api";
   import { COMMENTS_OFF } from "../failure";
   import { type ArtifactController, commentsOff, viewReady } from "../view/artifact-controller";
-  import { analyticsOpen, botOpen, clone, cloneOpen, forkButton, legal, moreMenu, permissions, permissionsOpen, publish, publishOpen, share, shareOpen, usage, who } from "./more-menu.svelte";
+  import { analyticsOpen, botOpen, clone, cloneOpen, forkButton, forkOpen, legal, moreMenu, permissions, permissionsOpen, publish, publishOpen, share, shareOpen, usage, who } from "./more-menu.svelte";
   import SampleCount from "./SampleCount.svelte";
   import { feedbackMenu } from "../feedback/slot.svelte";
   import ThemeSwitch from "./ThemeSwitch.svelte";
@@ -59,16 +60,10 @@
   const Share = $derived(share.current);
   const Publish = $derived(publish.current);
   const Permissions = $derived(permissions.current);
-  let forking = $state(false);
   // The owner's shell (it holds the token) may always fork; anyone else as
   // the daemon says (`may_fork`).
   let ownerShell = $state(false);
   void getToken().then(t => { ownerShell = !!t; });
-  /** Forks version `n` into an artifact of the viewer's and opens it. */
-  function fork(n: number) {
-    forking = true;
-    void import("../view/fork").then(m => m.forkVersion(ctl.id, n, ctl.setNotice)).finally(() => { forking = false; });
-  }
 </script>
 
 {#if viewReady(s)}
@@ -87,7 +82,7 @@
     input={() => ({ versions: s.data.versions, latest, shown, now: new Date(), threads: s.threads, numbers: ctl.numbers(s), me: s.me?.public_id ?? null, live: !!live })}
     hrefFor={n => ctl.here(n === latest ? null : n, s)} onChoose={n => { ctl.closeMenu(); ctl.chooseVersion(n); }} />
   {@const forkable = !!MoreMenu && (ownerShell || !!s.data.artifact.may_fork) && !live && !s.deleted}
-  {#if forkable && Fork}<Fork {shown} disabled={forking} onFork={() => fork(shown)} />{/if}
+  {#if forkable && Fork}<Fork id={ctl.id} {shown} title={s.data.artifact.title} />{/if}
   {#if s.data.artifact.app && !s.deleted}
     {#await import("./GetInClax.svelte") then { default: GetInClax }}<GetInClax id={ctl.id} ghost={ownerShell || !!shareOpen.current} />{/await}
   {/if}
@@ -99,7 +94,7 @@
   {#if s.data.artifact.analytics && !s.deleted}{#await import("./AnalyticsPanel.svelte") then { default: AnalyticsPanel }}<AnalyticsPanel {ctl} />{/await}{/if}
   {#if feedbackMenu.current}<feedbackMenu.current />{/if}
   {#if MoreMenu}
-    <MoreMenu rawHref={s.deleted ? null : ctl.rawHref(s)} canCopy={!!navigator.clipboard && !s.deleted} onCopy={() => ctl.copyLink()} getHref={s.data.artifact.app && !s.deleted ? `/a/${encodeURIComponent(ctl.id)}/get` : null} onVersions={() => ctl.openMenu("versions")} pageHref={live?.page_url} onFork={forkable && !forking ? () => fork(shown) : undefined} onClone={live || s.deleted ? null : cloneOpen.current} onShare={s.deleted ? null : shareOpen.current} onPublish={live || s.deleted ? null : publishOpen.current} onPermissions={mayApprove ? permissionsOpen.current : null} onAnalytics={analyticsOpen.current} onPeople={Who ? () => ctl.openMenu("people") : null} onBot={botOpen.current} usage={usage.current} legal={legal.current} />
+    <MoreMenu rawHref={s.deleted ? null : ctl.rawHref(s)} canCopy={!!navigator.clipboard && !s.deleted} onCopy={() => ctl.copyLink()} getHref={s.data.artifact.app && !s.deleted ? `/a/${encodeURIComponent(ctl.id)}/get` : null} onVersions={() => ctl.openMenu("versions")} pageHref={live?.page_url} onFork={forkable ? forkOpen.current : null} onClone={live || s.deleted ? null : cloneOpen.current} onShare={s.deleted ? null : shareOpen.current} onPublish={live || s.deleted ? null : publishOpen.current} onPermissions={mayApprove ? permissionsOpen.current : null} onAnalytics={analyticsOpen.current} onPeople={Who ? () => ctl.openMenu("people") : null} onBot={botOpen.current} usage={usage.current} legal={legal.current} />
   {:else}
     <span class="more-slot"></span>
   {/if}
