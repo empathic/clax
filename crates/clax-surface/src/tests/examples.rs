@@ -686,6 +686,30 @@ fn a_run_reads_only_what_it_has() {
 }
 
 #[test]
+fn an_operations_signature_is_its_declaration_on_one_line_by_its_dotted_name() {
+    let (clax, shell) = (own(), shell());
+    let sig = |d: &Definition, op: &str| d.operation(op).unwrap().signature();
+    assert_eq!(
+        sig(&clax, "files.read"),
+        "files.read(path: string): Promise<string>"
+    );
+    // `Int` is `number`, as the model reads it.
+    assert_eq!(
+        sig(&clax, "web.search"),
+        "web.search(query: string, limit?: number): Promise<SearchResults>"
+    );
+    // A host's types are named through its surface.
+    assert_eq!(
+        sig(&shell, "shell.settings.set"),
+        "shell.settings.set(patch: shell.SettingsPatch): Promise<shell.Settings>"
+    );
+    assert_eq!(
+        sig(&shell, "shell.ask"),
+        "shell.ask(question: string, choices?: string[]): Promise<string>"
+    );
+}
+
+#[test]
 fn two_surfaces_types_of_one_name_do_not_meet() {
     let (clax, review) = (own(), review());
     // Both declare `Comment`, differently, and both are reached.
