@@ -181,6 +181,58 @@ describe("the run panel", () => {
     m.unmount();
   });
 
+  it("opens a call's operation under its row, its documentation read once a run", async () => {
+    const files_read = { op: "files.read", signature: "files.read(path: string): Promise<string>", doc: "A draft file's text.", access: "read", errors: ["invalid_path", "not_found"] };
+    const calls = daemon({
+      "GET /api/bot/runs/r5": json(run({ id: "r5", status: "finished", steps: [
+        { n: 1, kind: "script", status: "done", started_at: "x", credits_milli: 0, title: "Read", calls: [{ op: "files.read", target: "index.html", ok: true, ms: 2 }, { op: "files.list", ok: true, ms: 1 }, { op: "desk.lamps", ok: true, ms: 1 }] },
+      ] })),
+      "GET /api/bot/runs/r5/operations": json({ operations: [files_read, { op: "files.list", signature: "files.list(): Promise<FileInfo[]>", doc: "The draft's files.", access: "read", errors: [] }] }),
+    });
+    const m = mount(RunPanel, { aid: "7q3k9mzx2b4t", runs: [] });
+    botView.open("r5");
+    flush();
+    await settle();
+    const panel = document.querySelector<HTMLElement>("#bot-run-panel")!;
+    const ops = () => [...panel.querySelectorAll<HTMLButtonElement>(".calls button.op")];
+    expect(ops().map(b => [b.textContent, b.getAttribute("aria-expanded")])).toEqual([["files.read", "false"], ["files.list", "false"], ["desk.lamps", "false"]]);
+    expect(panel.querySelector(".opdoc")).toBeNull();
+    click(ops()[0]);
+    await settle();
+    expect(ops()[0].getAttribute("aria-expanded")).toBe("true");
+    const doc = panel.querySelector(".calls li:first-child .opdoc")!;
+    expect(doc.querySelector("code")!.textContent).toBe("files.read(path: string): Promise<string>");
+    expect(doc.textContent).toContain("A draft file's text.");
+    expect(doc.querySelector(".facts")!.textContent).toBe("Reads · Errors: invalid_path, not_found");
+    // Another opens in its place, from what was read; one with no documentation says so.
+    click(ops()[1]);
+    await settle();
+    expect(ops().map(b => b.getAttribute("aria-expanded"))).toEqual(["false", "true", "false"]);
+    expect(panel.querySelector(".calls li:nth-child(2) .opdoc .facts")!.textContent).toBe("Reads");
+    click(ops()[2]);
+    await settle();
+    expect(panel.querySelector(".calls li:nth-child(3) .opdoc")!.textContent).toBe("No documentation for this operation.");
+    click(ops()[2]);
+    await settle();
+    expect(panel.querySelector(".opdoc")).toBeNull();
+    expect(calls.filter(c => c.url === "/api/bot/runs/r5/operations")).toHaveLength(1);
+    m.unmount();
+  });
+
+  it("says plainly when an operation's documentation cannot be loaded", async () => {
+    daemon({ "GET /api/bot/runs/r6": json(run({ id: "r6", status: "finished", steps: [
+      { n: 1, kind: "script", status: "done", started_at: "x", credits_milli: 0, title: "Read", calls: [{ op: "files.read", ok: true, ms: 2 }] },
+    ] })) });
+    const m = mount(RunPanel, { aid: "7q3k9mzx2b4t", runs: [] });
+    botView.open("r6");
+    flush();
+    await settle();
+    click(document.querySelector("#bot-run-panel .calls button.op")!);
+    await settle();
+    expect(document.querySelector("#bot-run-panel .opdoc")!.textContent).toBe("Could not load its documentation.");
+    m.unmount();
+  });
+
   it("collapses a finished script, opens one that failed, and closes on Escape", async () => {
     daemon({ "GET /api/bot/runs/r2": json(run({ id: "r2", status: "finished", steps: [
       { n: 1, kind: "script", status: "done", started_at: "x", credits_milli: 0, title: "Look", calls: [], code: "return 1" },
