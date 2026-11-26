@@ -10,12 +10,22 @@ use std::time::Duration;
 
 /// Runs the daemon for `home` until it stops.
 pub fn run(home: &Home, a: ServeArgs) -> anyhow::Result<()> {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    use tracing_subscriber::util::SubscriberInitExt as _;
     close_inherited_fds();
+    let (otlp, _otlp) = clax_http::otel::from_env();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::from_default_env().add_directive("info".parse()?),
         )
+        .finish()
+        .with(otlp)
         .init();
+    let inherited = if a.listen_stdin {
+        Some(take_stdin_listener()?)
+    } else {
+        None
+    };
     let web: Arc<dyn FileTree> = match a.web_dist {
         Some(dir) => Arc::new(DiskTree::new(dir)),
         None => crate::bundle::web_ui(),
@@ -37,6 +47,8 @@ pub fn run(home: &Home, a: ServeArgs) -> anyhow::Result<()> {
         })),
         web,
         hosted: hosted(home)?,
+        trusted_hosts: trusted_hosts(home)?,
+        tailscale_identity: tailscale_identity(home)?,
         require_credential: a.require_credential,
         embed: a
             .embed
@@ -44,7 +56,12 @@ pub fn run(home: &Home, a: ServeArgs) -> anyhow::Result<()> {
         quickstart: clax_core::config::HomeConfig::load(home.root())
             .map(|c| c.gallery_quickstart())
             .unwrap_or(true),
+        inherited,
+        auto_started: std::env::var_os(clax_core::daemon::AUTO_STARTED_ENV)
+            .is_some_and(|v| v == "1"),
         stop: clax_server::serve::StopOn::Signals,
+        owner_tailscale_login: owner_tailscale_login(home)?,
+        trusted_host_frames: trusted_host_frames(home)?,
     };
     let r = rt.block_on(serve(cfg, None));
     // Dropping the runtime would wait without limit for its blocking tasks:
@@ -52,6 +69,28 @@ pub fn run(home: &Home, a: ServeArgs) -> anyhow::Result<()> {
     // every signal. Leave them to the process exit instead.
     rt.shutdown_background();
     r
+}
+
+/// The listening socket on standard input (`--listen-stdin`), as the
+/// daemon's own, and `/dev/null` as standard input in its place, so no
+/// program the daemon starts inherits the socket as its input. An error
+/// when standard input is not a listening TCP socket.
+fn take_stdin_listener() -> anyhow::Result<std::net::TcpListener> {
+    use std::os::fd::AsFd;
+    let fd = std::io::stdin().as_fd().try_clone_to_owned()?;
+    let l = std::net::TcpListener::from(fd);
+    let addr = l
+        .local_addr()
+        .map_err(|e| anyhow::anyhow!("--listen-stdin: standard input is not a TCP socket: {e}"))?;
+    // A connection (inetd's `Wait = false`) has a peer; a listener has none.
+    let probe = std::net::TcpStream::from(std::os::fd::OwnedFd::from(l.try_clone()?));
+    if let Ok(peer) = probe.peer_addr() {
+        anyhow::bail!(
+            "--listen-stdin: standard input is a connection from {peer} on {addr}, not a listening socket"
+        );
+    }
+    nix::unistd::dup2_stdin(std::fs::File::open("/dev/null")?)?;
+    Ok(l)
 }
 
 /// Hosted mode as the home's `[hosted]` sets it, or `None` without one. A
@@ -72,6 +111,46 @@ fn hosted(home: &Home) -> anyhow::Result<Option<Arc<clax_http::hosted::Hosted>>>
     }
     tracing::info!(origin = %h.origin, "hosted mode");
     Ok(Some(Arc::new(h)))
+}
+
+/// The home's `[serve] trusted_hosts`. A bad list stops the daemon: it
+/// trusts none of a list it cannot read.
+fn trusted_hosts(home: &Home) -> anyhow::Result<Vec<String>> {
+    let hosts = clax_core::config::HomeConfig::load(home.root())?.serve_trusted_hosts()?;
+    if !hosts.is_empty() {
+        tracing::info!(hosts = ?hosts, "the API also answers to [serve] trusted_hosts");
+    }
+    Ok(hosts)
+}
+
+/// The home's `[serve] tailscale_identity`. A bad value, or `true` with no
+/// trusted hosts, stops the daemon rather than read the headers from anyone.
+fn tailscale_identity(home: &Home) -> anyhow::Result<bool> {
+    let on = clax_core::config::HomeConfig::load(home.root())?.serve_tailscale_identity()?;
+    if on {
+        tracing::info!("viewers through [serve] trusted_hosts are named by their tailnet login");
+    }
+    Ok(on)
+}
+
+/// The home's `[serve] owner_tailscale_login`. A bad value, or one without
+/// `tailscale_identity = true`, stops the daemon.
+fn owner_tailscale_login(home: &Home) -> anyhow::Result<Option<String>> {
+    let login = clax_core::config::HomeConfig::load(home.root())?.serve_owner_tailscale_login()?;
+    if let Some(l) = &login {
+        tracing::info!(login = %l, "the tailnet login's browser through [serve] trusted_hosts is the owner's");
+    }
+    Ok(login)
+}
+
+/// The home's `[serve] trusted_host_frames`. A bad value, or `true` with
+/// no trusted hosts, stops the daemon.
+fn trusted_host_frames(home: &Home) -> anyhow::Result<bool> {
+    let on = clax_core::config::HomeConfig::load(home.root())?.serve_trusted_host_frames()?;
+    if on {
+        tracing::info!("artifacts are framed from a path of [serve] trusted_hosts, sandboxed");
+    }
+    Ok(on)
 }
 
 /// The daemon outlives whoever started it, so any descriptor it inherits stays

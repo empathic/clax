@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { approvalCard, item, view } from "./fixtures";
 import { inboxQuery } from "./api";
 import { filterFromUrl, filterToUrl } from "./inbox-filter";
-import { itemText, itemTitle, newestSeq } from "./inbox-model";
+import { itemText, itemTitle, newestSeq, nothingWaitsText } from "./inbox-model";
 import { notificationText } from "./notify";
 
 describe("inbox model", () => {
@@ -15,6 +15,16 @@ describe("inbox model", () => {
     expect(itemTitle(item("question"))).toBe("claude asks: Layout, Sidebars, Notes");
     expect(itemTitle(item("question", { question: view({ status: "withdrawn" }) }))).toBe("claude withdrew its question: Layout, Sidebars, Notes");
     expect(itemTitle(item("finished"))).toBe("claude finished on Quarterly Review");
+  });
+
+  it("titles being added to a queue by who added them, the queue and the role", () => {
+    expect(itemTitle(item("access"))).toBe("Sam added you to App reports as triage");
+    expect(itemText(item("access"))).toBe("You can triage its reports");
+    const admin = { queue_id: "q", queue_name: null, role: "admin" as const, by: null };
+    expect(itemTitle(item("access", { access: admin, gone: true }))).toBe("Someone added you to a deleted queue as admin");
+    expect(itemText(item("access", { access: admin }))).toBe("You can manage the queue and its members");
+    expect(itemTitle(item("access", { access: undefined }))).toBe("You were added to a report queue");
+    expect(item("access").url).toBe("/queues");
   });
 
   it("titles a refused automatic push by its public Clax and version", () => {
@@ -98,6 +108,14 @@ describe("inbox model", () => {
     const t = notificationText(item("published", { artifact: { id: "x", title: "Sales\u202e\u0000 board", kind: "html", page_url: null } }));
     expect(t.title).toBe("claude published Sales board");
     expect(notificationText(item("published", { published: { description: "y".repeat(180) } })).body).toBe("y".repeat(180));
+  });
+});
+
+describe("nothingWaitsText", () => {
+  it("names how many unread items are under All items, and only that nothing waits when none is", () => {
+    expect(nothingWaitsText(0)).toBe("Nothing waits on you.");
+    expect(nothingWaitsText(1)).toBe("Nothing waits on you. 1 unread item is under All items.");
+    expect(nothingWaitsText(1200)).toBe("Nothing waits on you. 1,200 unread items are under All items.");
   });
 });
 

@@ -158,7 +158,8 @@ clax comments reply <ID>#2 "Thanks"  # reply as you (- reads stdin); also resolv
 clax comments name "Alex"            # your name, in the CLI and every browser of yours
 clax versions <ID>                   # versions: label, publisher, time, threads addressed
 clax db get <ID> tasks t1            # the page database: get, list, query, set, update, delete, str-replace, batch
-clax queue create <name> --origin <ORIGIN> --write-env .env  # make a queue and its service grant; run by an agent, ask its person for one and wait
+clax queue create <name> --origin <ORIGIN> --write-env .env  # make a queue and its service grant; run by an agent, ask its person for one and wait (stderr names the request and its inbox address at once; exits 3 denied, 4 expired)
+clax queue create <name> --origin <ORIGIN> --note "why" --no-wait  # an agent: file the request and exit; --request <ID> [--no-wait] waits on it (or looks once) and takes the grant
 clax queue ls --queue <QID>          # a report queue's active reports (CLAX_QUEUE sets the queue; --state all for every state)
 clax queue show <report>             # one report: context, conversation, fixes; also clip, diagnostics
 clax queue claim <report> --session <SID>  # also renew, release, reply, fix --summary …, resolve --reason …
@@ -232,6 +233,88 @@ Tags sort the gallery. The owner keeps one list of them, each a name, a colour (
 
 To serve connected people on the LAN, stop a running daemon first, then run `clax serve --bind 0.0.0.0`. A local daemon serves this machine: from another machine it answers only connected people's machines and browsers (People, below), and refuses anyone else (403 `forbidden_host`). Each artifact's page is served on its own site, `http://<artifact ID>.localhost:<port>`, which resolves on this machine alone, so the pages themselves open only here; a connected person's browser on another machine has the inbox, People and the comments, not the pages.
 
+To reach the daemon through a reverse proxy on this machine that keeps its own name in the `Host` header, such as `tailscale serve` (which serves `https://<machine>.<tailnet>.ts.net/` from `http://127.0.0.1:7480`), list that name in `config.toml`:
+
+```toml
+[serve]
+trusted_hosts = ["phobos.tail556f5b.ts.net"]   # exact names: no scheme, port, path or wildcard
+```
+
+The API then answers to that name as it does to `localhost`. Each entry is matched exactly, ignoring case and any port, never as a suffix or a pattern, so every other name is still refused; a list with an entry that is not a bare DNS name (`*`, a URL, a port, an IP address, `localhost`) stops the daemon from starting, and `clax doctor` shows the list or the error on its `config` line. A browser on a trusted name reads and comments as a viewer: the comment routes accept its own origin (`https://` or `http://` with that name), and it is never served the token, so it cannot publish or change anything, nor see live pages. Artifact sites stay `<id>.localhost`, so, as for a connected person's browser, the pages themselves open on this machine alone. Restart the daemon after changing the list.
+
+To have `tailscale serve` name each tailnet viewer, so a phone on the tailnet comments as you without typing "Your name", turn on `tailscale_identity` beside the trusted name:
+
+```toml
+[serve]
+trusted_hosts = ["phobos.tail556f5b.ts.net"]
+tailscale_identity = true   # off by default; needs trusted_hosts
+```
+
+`tailscale serve` adds `Tailscale-User-Login` (such as `bdelanghe@github`) and `Tailscale-User-Name` to each request of a tailnet user, and removes any copy the client sent. Clax reads them only from a request that came through it: a loopback peer naming a trusted host. Every other request (a LAN client, or a local process naming `localhost`) has them ignored, since anyone could send them there. Such a request is the viewer its login names, one per login, with Tailscale's name (the login when Tailscale gives no name, or one that looks like the owner's or a connected person's), shown on its comments and in the People list with its `tailscale_login`. "Your name" cannot change it (409 `name_from_tailscale`); change the name in the tailnet. It is a name, not a credential: a tailnet viewer is a viewer like any other, never the owner, never served the token, and cannot publish. `tailscale_identity = true` without `trusted_hosts`, or a value that is not `true` or `false`, stops the daemon from starting; `clax doctor` shows the setting on its `config` line.
+
+To be the owner from your own devices on the tailnet (the inbox, approvals, People, publishing from the shell), name your tailnet login as the owner's:
+
+```toml
+[serve]
+trusted_hosts = ["phobos.tail556f5b.ts.net"]
+tailscale_identity = true
+owner_tailscale_login = "bdelanghe@github"   # exact; no wildcard
+```
+
+A request that came through `tailscale serve` (a loopback peer naming a trusted host) whose `Tailscale-User-Login` is exactly that login is then the owner's browser, as one on this machine is: it is served the token and the owner's cookies. Any other login, a request on any other host, a request from any other peer, and a request the browser marks as made by another site (`Sec-Fetch-Site: cross-site` or `same-site`: `tailscale serve` adds the login to every request of your device, another site's too) are never the owner, whatever headers they carry. It is off unless set; set without `tailscale_identity = true`, or to a value that is not one login, it stops the daemon from starting; `clax doctor` shows it on its `config` line. Anyone who can sign in to the tailnet as that login can do whatever the owner can, so name only a login only you hold.
+
+To be the owner only from your own devices, name them too:
+
+```toml
+[serve]
+owner_tailscale_login = "bdelanghe@github"
+owner_tailscale_nodes = ["nikWRyfT1721CNTRL", "orthrus.tail556f5b.ts.net"]   # node stable IDs or MagicDNS names
+tailscale_cli = "/run/current-system/sw/bin/tailscale"                     # default: tailscale on PATH
+```
+
+The login's request is then the owner's only when the one address `tailscale serve` puts in `X-Forwarded-For` belongs, by `tailscale whois --json <ip>` (at most 2 s, its answer kept a minute), to a listed node whose user is that login. A loopback address there is a process of this machine that went through a local proxy, and counts as this machine. From any other device, with no `X-Forwarded-For`, a repeated one, or an address `whois` does not name in time, the login is the tailnet viewer it names. `tailscale status` lists the node names; `tailscale whois --json <ip>` shows a node's `StableID`. Set without `owner_tailscale_login`, empty, or naming something that is neither, it stops the daemon from starting.
+
+To sign chitin messages as yourself from a browser of yours, with a passkey, point Clax at chitin:
+
+```toml
+[sign]
+chitin = "/path/to/chitin"
+as = "bobby"                               # the chitin title; default bobby
+state_dir = "/Users/you/.local/state/chitin"   # CHITIN_STATE_DIR; default chitin's own
+```
+
+`/sign` (`?to=<seat>&text=<text>` fills it in) then lets the owner's browser write a message, an approval of a pull request (`approve <repo>#<n> at <sha>`) or of a contract change, or pick one a seat queued, and approve it with a passkey. Clax queues it unsigned (`chitin say --as <title> --queue <to> <text>`) and the page approves it through chitin's passkey gateway on the same origin (`/approve/v1/challenge/<id>` and `/approve/v1/assertion/<id>`, chitin's `chitin-approve`); every seat that receives it verifies the passkey's signature itself. Clax holds no key and signs nothing. The page and its routes (`GET /api/sign`, `POST /api/sign/queue`) answer only the owner's browser, and 404 without `[sign]`.
+
+Through a trusted host, the shell loads but its artifact frames do not: each artifact's page lives on its own site, `<id>.localhost:<port>`, which only a browser on this machine can open. To see artifacts from your other devices through `tailscale serve`, turn on path frames:
+
+```toml
+[serve]
+trusted_hosts = ["phobos.tail556f5b.ts.net"]
+tailscale_identity = true
+owner_tailscale_login = "bdelanghe@github"
+trusted_host_frames = true   # off by default; needs trusted_hosts
+```
+
+A shell on a trusted host then frames artifact `<id>` from `/_clax/frame/<id>/…` of that same host (`/_clax/frame/<id>/_clax/v/<n>/` for version `n`) instead of from its site, and every other host, `localhost` among them, frames as before. Off (the default), the path is the public host's 404 and nothing changes.
+
+How it stays isolated, without a site origin of its own:
+
+- **An opaque origin.** The frame is `<iframe sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals">`, with no `allow-same-origin`, and every response under the path carries the same `sandbox` in its `Content-Security-Policy`, so the page is sandboxed even when opened in a tab. Its origin is opaque (`null`): it shares no cookie, storage or DOM with the shell or with any other artifact, although all of them are on one host name. Its responses carry `Cross-Origin-Resource-Policy: cross-origin` (the frame is another origin than the host), and the bridge's lazy parts under `/_clax/bridge/` carry `Access-Control-Allow-Origin: *` there (they are the UI's own public files).
+- **The runtime goes through the shell.** The page's bridge names the shell on the trusted host as the one origin it takes orders from (`https://<host>` or `http://<host>`, as the proxy terminates TLS) and sends every call of its `db`, `user` and `artifact` capabilities, reads included, to the shell by `postMessage` (`data-api="frame"`). The shell accepts messages only from its frame's window (its origin is `null`, so the window is the check) and relays each, under `/_clax/api/` of that artifact alone, as a same-origin request to `/_clax/frame/<id>/_clax/api/…` (`site.fetch`). `db.onSnapshot` and the shell's change notices work as in any frame; the `room` capability (a WebSocket of the site's own) does not.
+- **Owner only.** A local daemon's sites are the owner's alone, and so are path frames: the site API under the path answers only a request that is the owner's as any API request is (the token, the owner cookie, or `owner_tailscale_login` on a request the browser marks as same-origin, which only the shell's relay is: the opaque page's own requests are `cross-site` and get 403). The page's other files, which the opaque frame loads as another origin, are answered when `tailscale serve` names the owner's login, whatever made the request: a `GET` of a file changes nothing. Another login, or no login, gets 403.
+- **What it trades.** Every artifact's files share the host's name, so a page another site shows you can still include one of your artifacts' scripts or images by URL (it cannot read a page, a document or the API). An artifact page that navigates its frame elsewhere takes its sandbox with it, and the shell keeps answering a document in that frame with the artifact's own capabilities: what the page could already do. A draft's page shows, but its runtime is not relayed.
+
+When another daemon carries an artifact's comments (an adapter that reads them over the API and hands each to one chosen agent over its own transport), name the artifact so Clax sends its comments to no agent session and no agent owns its threads:
+
+```toml
+[serve]
+routed_artifacts = ["f4s6pxhbs8bg"]   # artifact IDs, or ["*"] for every artifact; unset by default
+```
+
+`["*"]` routes every artifact, live pages included, and any made later: no agent session is sent a comment.
+
+Agents may still reply on such a thread; none becomes its owner, and none can be sent or handed it. At each start the daemon releases the threads of those artifacts that an agent owns.
+
 To serve the internet (hosted mode), put the daemon behind a proxy that terminates TLS and keeps the `Host` header, and name its public origin in `config.toml`:
 
 ```toml
@@ -263,6 +346,26 @@ A new person's gallery on a hosted Clax starts with the Clax Quickstart, a pinne
 The same page is a hosted Clax's landing page: a visitor who is not signed in and opens the site's root (`https://clax.dev/`) is sent to `/start/`, where the site shows the shell's minimal chrome (its header, with Sign in, or Your gallery once signed in; no threads or comments) around the quickstart this release carries, served as it ships at `/start/index.html`. Its Sign in with GitHub signs in on that site, in the same window. The page's reel (`/start/reel.mp4` and `reel-poster.jpg`) is served from wherever the Worker's `REEL_URL` and `REEL_POSTER_URL` name: Cloudflare Stream on clax.dev, the dev server itself under `just clax-dev-local`; without them the page shows no player. The quickstart seeded into a person's gallery plays the same reel: its site sends a request for `reel.mp4` or `reel-poster.jpg`, which the shipped copy does not carry, to the same place. The gallery's other pages (`/inbox`, `/settings`, …) still send such a visitor to `/signin`. A build without the quickstart, or a daemon with `[gallery] quickstart = false`, has no landing page: the root sends a signed-out visitor to `/signin`, and `/start/` is 404.
 
 `app_links` and `stores` concern the Clax app, and every key is optional. `apple_team_id` (10 uppercase letters and digits, the team that signs the app) serves `/.well-known/apple-app-site-association` for `<team>.dev.empathic.clax`; `android_package` and `android_sha256` (the signing certificate's SHA-256 fingerprint, 32 hex bytes joined by `:`), given together, serve `/.well-known/assetlinks.json`. With them, a Get in Clax link (`/a/<id>/get`) opens in the Clax app on iPhone, iPad and Android; without them those files are 404 and the link opens the get page in the browser. `stores.ios` and `stores.android`, `https://` URLs, are offered on that page to someone without the app. App links work only for the domains the app's build declares, clax.dev alone; any other hosted Clax's get page offers Open in Clax (`clax:get?url=…`, on every platform) and Download .clax. The Cloudflare Worker reads the same settings from `APPLE_TEAM_ID`, `ANDROID_PACKAGE`, `ANDROID_SHA256`, `IOS_STORE_URL` and `ANDROID_STORE_URL` (`crates/clax-worker/README.md`).
+
+### GitHub sign-in on a local Clax
+
+A queue admin can add a teammate by GitHub login (Queues, Manage, "Add @login"). The login becomes a member at that person's first GitHub sign-in here, so on a local Clax the Manage panel offers it, and `PUT /api/queues/<qid>/members {github_login}` accepts it, only with GitHub sign-in on (409 `github_sign_in_off` otherwise, and nothing is kept). To turn it on, make a GitHub OAuth App (GitHub, Settings, Developer settings, OAuth Apps, New OAuth App) whose Authorization callback URL is the origin people open Clax on plus `/auth/github/callback`:
+
+- this machine: `http://localhost:7480/auth/github/callback` (your `[serve] port`);
+- through `tailscale serve`: `https://<machine>.<tailnet>.ts.net/auth/github/callback`, with that name in `[serve] trusted_hosts`.
+
+Then name the app in `config.toml` (file only; a `CLAX_GITHUB__*` variable is ignored) and give the daemon its client secret in an environment variable, never in a file:
+
+```toml
+[github]
+client_id = "Ov23li..."                     # the OAuth App's Client ID
+client_secret_env = "GITHUB_CLIENT_SECRET"   # the variable holding its secret; this is the default
+origins = ["http://localhost:7480"]          # the callback URL's origin; default http://localhost:<port>
+```
+
+Start the daemon with the secret in that variable (for example `GITHUB_CLIENT_SECRET="$(op read op://...)" clax serve`). Unset or empty, sign-in stays off and the log says so; a mistyped table, an origin that is neither `https://` nor `http://` on localhost, or `[github]` beside `[hosted]` stops the daemon. `/auth/github` then signs a browser in: it answers only on a host one of `origins` names (400 elsewhere, so the redirect never names an address GitHub was not told about), keeps the OAuth `state` and PKCE verifier in a short-lived, MACed, host-only cookie, and the callback refuses a `state` that is not that cookie's (400). An OAuth App allows one callback URL, so use one app per origin.
+
+What it grants: the browser becomes the account's person, by its `clax_viewer` cookie, and nothing more. Only a login someone added (a pending queue invite) can sign up; any other account is refused (403) and nothing is made. A new person has no rights of their own: they reach the queues they are members of and what is shared with them (and, like any connected person, may make queues of their own while the queues' "members create" switch is on, as it is by default on a local Clax), and are not the owner, whatever their login (an account linked to the owner, from a home that was once hosted, is refused). The owner keeps signing in on this machine. With `[serve] tailscale_identity = true`, a request through `tailscale serve` is the viewer its tailnet login names, whatever cookie it holds, so a GitHub sign-in on the tailnet name changes nothing there: use it on a tailnet name only with `tailscale_identity` off.
 
 ### Settings
 
@@ -2028,7 +2131,7 @@ assembled from in `BUILD_COMMIT`, so `clax --version` names it.
 
 Clax traffic on the LAN is not encrypted: serve on the LAN (`clax serve --bind 0.0.0.0`) only on a network you trust. A local daemon answers another machine only for a connected person (a signed request of their machine, or their browser's cookie); anyone else is refused with 403 `forbidden_host`.
 
-Writes, and reads of the session list (working directories, process IDs, harness session IDs), need the token in `~/.clax/daemon.json` (mode 0600, served only to a browser holding an owner browser session, which only a one-use login link opens), or a connected person's machine key. A connected person's agents publish, reply, resolve and write page data with that person's rights, as the owner set them. They sign every request with their machine's key, which never leaves that machine, so a request seen on the network cannot be replayed. Connecting machines, approvals, rights and raises change only in the owner's or the person's own browser: no agent, tool or CLI command can change them. What another person wrote reaches an agent only once that agent's person approves its author. An agent of the owner's that has a shell runs as the owner's OS user, and is trusted as the owner. Every `/api` route answers only to a `Host` of `localhost`, `127.0.0.1`, `[::1]`, or the exact IP and port the connection arrived on (403 `forbidden_host` otherwise), which defeats DNS rebinding. The comment routes need no token, but they need a credential (an owner browser session, or a viewer cookie the daemon minted) and refuse requests from another origin, including published pages: a request with no credential is refused before any route. The viewer cookie never leaves the daemon; viewers are named by a public ID, comment threads carry no session IDs, and the daemon's `codex` path is served only with the token. Each artifact's content is served on a site of its own, `<id>.localhost`, never on the daemon's own host: a page runs on that origin alone, and only the owner's shell and the artifact's own pages may frame it. The site answers only a site session (made through the shell, `/_clax/session/start` and a one-use code), so a page reached under any other name, a rebound one among them, reads nothing.
+Writes, and reads of the session list (working directories, process IDs, harness session IDs), need the token in `~/.clax/daemon.json` (mode 0600, served only to a browser holding an owner browser session, which only a one-use login link opens, or to the browser of the home's `[serve] owner_tailscale_login` through `tailscale serve`), or a connected person's machine key. A connected person's agents publish, reply, resolve and write page data with that person's rights, as the owner set them. They sign every request with their machine's key, which never leaves that machine, so a request seen on the network cannot be replayed. Connecting machines, approvals, rights and raises change only in the owner's or the person's own browser: no agent, tool or CLI command can change them. What another person wrote reaches an agent only once that agent's person approves its author. An agent of the owner's that has a shell runs as the owner's OS user, and is trusted as the owner. Every `/api` route answers only to a `Host` of `localhost`, `127.0.0.1`, `[::1]`, the exact IP and port the connection arrived on, or a name the home's `[serve] trusted_hosts` lists exactly (403 `forbidden_host` otherwise; empty by default), which defeats DNS rebinding for every name you have not listed. With `[serve] tailscale_identity` on, the Tailscale identity headers name a viewer only on a request that came through `tailscale serve` on a trusted name, and never grant anything; the owner's tailnet login (`[serve] owner_tailscale_login`) is a browser of the owner's that answers no confirmation. The comment routes need no token, but they need a credential (an owner browser session, a viewer cookie the daemon minted, or a tailnet user `tailscale serve` named) and refuse requests from another origin, including published pages: a request with no credential is refused before any route. The viewer cookie never leaves the daemon; viewers are named by a public ID, comment threads carry no session IDs, and the daemon's `codex` path is served only with the token. Each artifact's content is served on a site of its own, `<id>.localhost`, never on the daemon's own host: a page runs on that origin alone, and only the owner's shell and the artifact's own pages may frame it. The site answers only a site session (made through the shell, `/_clax/session/start` and a one-use code), so a page reached under any other name, a rebound one among them, reads nothing.
 
 
 While an agent of yours is running, the decisions that matter made with the daemon token (answering an agent's question, pushing, connecting a public Clax, widening who may open a page, pairing the extension) wait for your click in a browser of yours; `docs/contract.md`, "Browser confirmations", lists them. Any of your browser sessions may confirm. An agent running as you can open a browser session too, so you may also require a passkey to confirm (offered on the first confirmation, and in Settings, Confirmations); Settings lists each passkey with when it was added, from which browser, and which agents were running then. A passkey you did not add, or one you can no longer use (a lost authenticator, Clax now served at a LAN address, where passkeys do not work), can lock you out of confirming. To recover, stop Clax (`clax stop`) and run `clax passkeys reset`: it refuses while the daemon for the home runs, then removes every passkey, stops requiring one, and prints what it removed. An agent that runs as you could do the same, as it could stop Clax; the passkey keeps a running Clax's confirmations to your presence.

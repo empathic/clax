@@ -743,6 +743,11 @@ impl TestServer {
             terminal_after_s: clax_core::config::TERMINAL_AFTER_S,
             bind,
             port,
+            // None; tests of trusted hosts set them with `spawn_with`.
+            trusted_hosts: Vec::new(),
+            tailscale_identity: false,
+            owner_tailscale_login: None,
+            trusted_host_frames: false,
             hosted: None,
             // The checkout's web UI; tests of the shell serve their own
             // with `spawn_with_web`.
@@ -788,6 +793,7 @@ impl TestServer {
         clax_http::git_remotes::listen(&state);
         clax_server::linked::listen(&state);
         clax_server::routes::remote_requests::resume(&state);
+        clax_server::confirm_chitin::listen(&state);
         let events = state.events.clone();
         let store = state.store.clone();
         let working = state.working.clone();
@@ -1325,6 +1331,7 @@ impl TestServer {
             stream: Box::pin(stream),
             buf: String::new(),
             keep_ready: false,
+            cause: None,
         }
     }
 }

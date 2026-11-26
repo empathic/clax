@@ -31,8 +31,9 @@ export type SharedLink = { artifact_id: string; title: string; access: LinkAcces
 export type ShareAccess = "viewer" | "commenter" | "editor";
 /** Who may open an artifact beyond its people: only them, anyone with its link, or the public gallery too. */
 export type GeneralAccess = "restricted" | "link" | "public";
-/** One person an artifact is shared with; `pending` until their GitHub login first signs in. */
-export type Share = { id: string; access: ShareAccess; github_login: string | null; person: string | null; name: string | null; pending: boolean };
+/** One person an artifact is shared with; `pending` until the GitHub account the login named first
+ * signs in. `legacy`: a pending share given by login alone, before shares named the account. */
+export type Share = { id: string; access: ShareAccess; github_login: string | null; person: string | null; name: string | null; pending: boolean; legacy?: boolean };
 /** A person the owner's sharing dialog suggests. */
 export type ShareCandidate = { person: string; name: string | null; github_login: string | null };
 /** Whether an artifact's site is open to anyone, without signing in, or only to those it is shared with. */
@@ -86,8 +87,9 @@ export const setSiteAccess = (aid: string, access: SiteAccess) =>
 /** Serves `aid`'s site without Clax's Content Security Policy (`unrestricted`), or holds it to its own site again (`self`). */
 export const setContentSecurityPolicy = (aid: string, policy: ContentSecurityPolicy) =>
   call<{ artifact?: { content_security_policy?: ContentSecurityPolicy } }>(`/api/artifacts/${e(aid)}`, "PATCH", { content_security_policy: policy });
-/** Shares `aid` with a GitHub login or a person (by public ID), or changes their access. */
-export const share = (aid: string, to: { github_login: string } | { person: string }, access: ShareAccess) =>
+/** Shares `aid` with a GitHub login or a person (by public ID), or changes their access; `{ id }`
+ * changes the access of that share alone, never asking GitHub about its login again. */
+export const share = (aid: string, to: { github_login: string } | { person: string } | { id: string }, access: ShareAccess) =>
   call<{ share: Share }>(`/api/hosted/artifacts/${e(aid)}/shares`, "PUT", { ...to, access });
 /** Turns `aid`'s Comments switch on or off. */
 /** Sets the artifact's Comments switch; the answer is what the daemon now holds. */

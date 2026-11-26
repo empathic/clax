@@ -24,13 +24,16 @@
 //! A service request is server to server: one carrying an `Origin` or a
 //! cookie is 403 `forbidden_origin`. A reporter request must carry exactly
 //! one `Origin`, equal to the token's exact origin, which the queue still
-//! allows ([`clax_core::queue::queue_allows_origin`]: lists, or matches by
-//! one of its patterns; 403 `wrong_origin` otherwise, a missing `Origin`
-//! included), or, a browser's same-origin read carrying none, come from
-//! that origin's own pages (a `GET` or `HEAD` with `Sec-Fetch-Site:
-//! same-origin`, the token origin's `Host`, and the instance's own
-//! scheme). [`cors`] answers a reporter route's cross-origin reads for the
-//! origins the queue allows alone.
+//! allows ([`clax_core::queue::queue_allows_origin`], over its origins as
+//! the declared apps expand them: lists, or matches by one of its patterns;
+//! 403 `wrong_origin` otherwise, a missing `Origin` included), or, a
+//! browser's same-origin read carrying none, come from that origin's own
+//! pages (a `GET` or `HEAD` with `Sec-Fetch-Site: same-origin`, the token
+//! origin's `Host`, and the scheme the instance serves at that `Host`:
+//! `https` on a `[serve] trusted_hosts` name behind its TLS front, else its
+//! public origin's). Each `wrong_origin` is logged at debug with its reason
+//! and queue, never the token. [`cors`] answers a reporter route's
+//! cross-origin reads for the origins the queue allows alone.
 
 use crate::agent;
 use crate::error::ApiError;
@@ -68,7 +71,7 @@ pub const REPORT_BODY_LIMIT: usize = clax_store::threads::MAX_CLIP_BYTES
     + 4 * clax_core::report::MAX_CONTEXT_BYTES
     + 256 * 1024;
 /// The request headers a reporter's page may send cross-origin.
-pub const ALLOW_HEADERS: &str = "authorization, clax-signature, content-type";
+pub const ALLOW_HEADERS: &str = "authorization, clax-signature, content-type, traceparent";
 /// The methods of the reporter routes.
 pub const ALLOW_METHODS: &str = "GET, POST";
 /// Seconds a browser may keep a preflight's answer.
@@ -120,9 +123,9 @@ fn wrong_origin() -> Refusal {
 /// same-origin `GET` or `HEAD`, and says so in the one
 /// `Sec-Fetch-Site: same-origin` (a header no page can set); the request's
 /// one `Host`, which the signature covers, must then be `origin`'s host and
-/// port, and `origin`'s scheme the one the instance serves (`own`, its
-/// public origin). This is the instance's own pages reading from it (an
-/// instance that is its own integrating product, `docs/prod.md`).
+/// port, and `origin`'s scheme the one the instance serves at that `Host`
+/// (`own`, [`own_scheme`]). This is the instance's own pages reading from
+/// it (an instance that is its own integrating product, `docs/prod.md`).
 fn same_origin_as(method: &Method, headers: &HeaderMap, origin: &str, own: &str) -> bool {
     if method != Method::GET && method != Method::HEAD {
         return false;
@@ -145,6 +148,40 @@ fn same_origin_as(method: &Method, headers: &HeaderMap, origin: &str, own: &str)
     scheme_of == own_scheme
         && one("sec-fetch-site") == Some("same-origin")
         && one(header::HOST.as_str()).is_some_and(|h| h.eq_ignore_ascii_case(&authority))
+}
+
+/// The origin, as `<scheme>://`, the instance serves its pages under at
+/// the request's `Host`: on a `[serve] trusted_hosts` name (not an
+/// artifact's), `https://`, as a TLS front such as `tailscale serve` ends
+/// TLS before a local daemon and proxies it plain (`Host` kept); else the
+/// scheme of its public origin ([`crate::site_access::public_origin`], a
+/// hosted daemon's, or a local one's loopback `browser_base`).
+///
+/// A local daemon cannot see the browser's scheme behind a front, and its
+/// `browser_base` is loopback `http://`, so taking that scheme for a
+/// trusted host refused every same-origin read of a page served beside
+/// Clax on it (Basis at `https://<trusted host>/fold/`).
+fn own_scheme(s: &AppState, headers: &HeaderMap) -> String {
+    let mut hosts = headers.get_all(header::HOST).iter();
+    if s.hosted.is_none()
+        && let (Some(Ok(host)), None) = (hosts.next().map(HeaderValue::to_str), hosts.next())
+        && crate::auth::trusted_host(host, &s.trusted_hosts)
+        && crate::host::artifact_host(host).is_none()
+    {
+        return "https://".to_string();
+    }
+    crate::site_access::public_origin(s)
+}
+
+/// Says a reporter request's `wrong_origin` refusal at debug, with its
+/// reason and the queue (never the token).
+fn refused_origin(qid: &str, reason: &'static str) -> Refusal {
+    tracing::debug!(
+        queue = qid,
+        reason,
+        "reporter request refused: wrong_origin"
+    );
+    wrong_origin()
 }
 
 /// The one `Authorization` value of the request, when its scheme is
@@ -368,24 +405,34 @@ impl<const LIMIT: usize> FromRequest<AppState> for ReporterCaller<LIMIT> {
                 if t.queue_id != qid {
                     return Ok(None);
                 }
-                let origins = st.queue(&qid)?.map(|q| q.origins).unwrap_or_default();
+                let origins = st
+                    .queue(&qid)?
+                    .map(|q| st.admitted_origins(&q.origins))
+                    .unwrap_or_default();
                 Ok(Some((t, origins)))
             })
             .await?;
         let (t, origins) = found.ok_or_else(invalid_token)?;
         let mut sent = parts.headers.get_all(header::ORIGIN).iter();
         let from_origin = match (sent.next(), sent.next()) {
-            (Some(o), None) => o.to_str().ok() == Some(t.origin.as_str()),
+            (Some(o), None) => (o.to_str().ok() == Some(t.origin.as_str()))
+                .then_some(())
+                .ok_or("origin_not_tokens"),
             (None, _) => same_origin_as(
                 &parts.method,
                 &parts.headers,
                 &t.origin,
-                &crate::site_access::public_origin(s),
-            ),
-            _ => false,
+                &own_scheme(s, &parts.headers),
+            )
+            .then_some(())
+            .ok_or("no_origin_not_same_origin"),
+            _ => Err("origin_repeated"),
         };
-        if !from_origin || !queue_allows_origin(&origins, &t.origin) {
-            return Err(wrong_origin());
+        if let Err(reason) = from_origin {
+            return Err(refused_origin(&t.queue_id, reason));
+        }
+        if !queue_allows_origin(&origins, &t.origin) {
+            return Err(refused_origin(&t.queue_id, "origin_not_listed"));
         }
         let key = sig::decode_public(&t.public_key).map_err(|e| grant_auth::refuse(e, &s.store))?;
         let head = grant_auth::head(&parts, &s.store)?;
@@ -410,8 +457,9 @@ fn reporter_qid(path: &str) -> Option<&str> {
 
 /// Route layer of the reporter routes: CORS (spec §5.3). Every answer
 /// varies on `Origin`. When the request's one `Origin` is one the path's
-/// queue allows ([`queue_allows_origin`]: listed, or matched by one of its
-/// patterns), the answer names that exact origin in
+/// queue allows ([`queue_allows_origin`], over its origins as the declared
+/// apps expand them, `clax_core::apps::Apps::expand`: listed, or matched by
+/// one of its patterns), the answer names that exact origin in
 /// `Access-Control-Allow-Origin` (never a pattern or `*`, and no
 /// credentials mode) and [`EXPOSE_HEADERS`], and a preflight's answer
 /// also names [`ALLOW_METHODS`] and [`ALLOW_HEADERS`];
@@ -432,7 +480,12 @@ pub async fn cors(State(s): State<AppState>, req: Request, next: Next) -> Respon
         return res;
     };
     let listed = s
-        .store_call(move |st| Ok(st.queue(&qid)?.map(|q| q.origins).unwrap_or_default()))
+        .store_call(move |st| {
+            Ok(st
+                .queue(&qid)?
+                .map(|q| st.admitted_origins(&q.origins))
+                .unwrap_or_default())
+        })
         .await
         .is_ok_and(|origins| queue_allows_origin(&origins, &origin));
     if !listed {

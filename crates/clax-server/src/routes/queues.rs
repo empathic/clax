@@ -6,8 +6,13 @@
 //!   (also an agent's, for `queue_list`).
 //! - `POST /api/queues {name, origins, reporters_see}` → `{queue}`;
 //!   `PATCH /api/queues/<qid>`, `DELETE /api/queues/<qid>`.
-//! - `GET /api/queues/<qid>/members` → `{members}`, its maker first; `PUT
-//!   /api/queues/<qid>/members/<public_id> {role}`, `DELETE` the same.
+//! - `GET /api/queues/<qid>/members` → `{members, pending}`, its maker
+//!   first; `PUT /api/queues/<qid>/members/<public_id> {role}`, `DELETE`
+//!   the same; `PUT /api/queues/<qid>/members {github_login, role}` → 201
+//!   `{member}` or `{invite}`, `DELETE
+//!   /api/queues/<qid>/members/pending/<id>`.
+//! - `GET /api/queues/<qid>/responders` → `{responders}`; `PUT` the same
+//!   `{responders}` replaces who answers the queue, in order.
 //! - `GET /api/queues/<qid>/people?q=` → `{people}`: the people an admin
 //!   may add, found by name or public ID.
 //! - `GET /api/queues/<qid>/service-grants` → `{grants}`; `POST
@@ -40,7 +45,9 @@ use axum::http::StatusCode;
 use base64::Engine as _;
 use clax_core::CoreError;
 use clax_core::audit::AuditCtx;
+use clax_core::model::Viewer;
 use clax_core::queue::{ReportersSee, Role};
+use clax_core::rights::RightType;
 use clax_http::agent::{Agent, DeniedToGrants, QueuesList};
 use clax_http::audit::DeferredAudit;
 use clax_http::auth::Caller;
@@ -49,7 +56,7 @@ use clax_http::state::AppState;
 use clax_http::viewer::SameOrigin;
 use clax_store::Store;
 use clax_store::bot_settings::Setting;
-use clax_store::queues::{NewQueue, OWNER_MEMBER, QueuePatch};
+use clax_store::queues::{AddedByLogin, NewQueue, OWNER_MEMBER, QueuePatch, member_key};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -60,7 +67,7 @@ pub const MAX_PEOPLE: usize = 20;
 /// a connected person's public ID), and whether they oversee every queue
 /// ([`oversees`]).
 #[derive(Clone)]
-struct Admin {
+pub(super) struct Admin {
     person: Option<String>,
     oversees: bool,
 }
@@ -79,7 +86,7 @@ pub(crate) fn oversees(st: &Store, c: &Caller) -> bool {
 /// 401 without a credential; 403 `not_for_agents` for an agent (each
 /// handler has refused the owner's first, `refuse_agents`); 403
 /// `not_a_person` for a viewer who is no connected person.
-async fn admin_person(s: &AppState, d: &DeniedToGrants) -> Result<Admin, ApiError> {
+pub(super) async fn admin_person(s: &AppState, d: &DeniedToGrants) -> Result<Admin, ApiError> {
     let caller = d.caller(s).await?;
     let person = match &caller {
         Caller::Owner { .. } => None,
@@ -113,7 +120,7 @@ fn not_queue_admin() -> ApiError {
 ///
 /// # Errors
 /// The store's.
-fn role_on(st: &Store, qid: &str, a: &Admin) -> clax_core::Result<Option<Role>> {
+pub(super) fn role_on(st: &Store, qid: &str, a: &Admin) -> clax_core::Result<Option<Role>> {
     if let Some(r) = st.queue_role(qid, a.person.as_deref())? {
         return Ok(Some(r));
     }
@@ -125,7 +132,7 @@ fn role_on(st: &Store, qid: &str, a: &Admin) -> clax_core::Result<Option<Role>> 
 /// # Errors
 /// 404 `not_a_member` for a non-member or no such queue; 403
 /// `not_queue_admin` for a triage member.
-fn require_admin(st: &Store, qid: &str, a: &Admin) -> Result<(), ApiError> {
+pub(super) fn require_admin(st: &Store, qid: &str, a: &Admin) -> Result<(), ApiError> {
     match role_on(st, qid, a)? {
         Some(Role::Admin) => Ok(()),
         Some(Role::Triage) => Err(not_queue_admin()),
@@ -376,12 +383,81 @@ pub async fn delete(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Whether member key `p` reads the queue's reports by their rights here:
+/// on a hosted Clax a person's browser is held to their rights (Settings ›
+/// People) before their queue role is asked, as their agents are, and the
+/// triage routes ask Comments `read` somewhere (`QueueReportsList`,
+/// `QueueReportGet`); the owner, and anyone on a local Clax, whose
+/// browser is not held to them, reads. Membership does not stand in for
+/// that right: the owner's narrowing of a person's rights holds on every
+/// queue, whoever administers it.
+///
+/// # Errors
+/// The store's.
+fn reads_reports(st: &Store, p: &str, hosted: bool) -> clax_core::Result<bool> {
+    if !hosted || p == OWNER_MEMBER {
+        return Ok(true);
+    }
+    match st.person_rights(p) {
+        Ok(r) => Ok(r.allows_somewhere(RightType::Comments, "read")),
+        Err(CoreError::NotFound) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// One member of a queue as its listing shows them: `{public_id, name,
+/// role, maker, owner, reads_reports}` for member key `p`
+/// ([`clax_store::queues::member_key`]), `maker` the queue maker's key,
+/// `owner` the owner's viewer and `viewers` the people's, to name them by;
+/// `reads` whether their rights read its reports ([`reads_reports`]).
+fn member_view(
+    p: &str,
+    role: Role,
+    maker: &str,
+    owner: Option<&Viewer>,
+    viewers: &[Viewer],
+    reads: bool,
+) -> Value {
+    let is_maker = p == maker;
+    if p == OWNER_MEMBER {
+        let id = owner.map_or(OWNER_MEMBER, |o| o.public_id.as_str());
+        let name = owner.and_then(|o| o.display_name.clone());
+        return json!({"public_id": id, "name": name, "role": role,
+                      "maker": is_maker, "owner": true, "reads_reports": reads});
+    }
+    let name = viewers
+        .iter()
+        .find(|v| v.public_id == p)
+        .and_then(|v| v.display_name.clone());
+    json!({"public_id": p, "name": name, "role": role,
+           "maker": is_maker, "owner": false, "reads_reports": reads})
+}
+
+/// The member key of queue `qid`'s maker.
+fn maker_of(st: &Store, qid: &str) -> clax_core::Result<String> {
+    Ok(st
+        .queue(qid)?
+        .ok_or(CoreError::NotAMember)?
+        .person
+        .unwrap_or_else(|| OWNER_MEMBER.to_string()))
+}
+
 /// `GET /api/queues/<qid>/members` → `{members: [{public_id, name, role,
-/// maker, owner}]}`: an admin reads the queue's members, its maker first
+/// maker, owner, reads_reports}], pending: [{id, github_login, role,
+/// created_at, legacy}]}`: an admin reads the queue's members, its maker first
 /// (`maker` true, always `admin`), then in the order they were added.
-/// `name` is the person's display name, or `null`; `owner` marks the
-/// owner, whose `public_id` is their viewer's (`*owner` before they have
-/// one).
+/// `name` is the person's display name, or `null`; `owner` marks the owner,
+/// whose `public_id` is their viewer's (`*owner` before they have one).
+/// `reads_reports` is false for a member whose rights here do not read
+/// comments, who is refused the queue's reports (403 `not_permitted`)
+/// until the owner gives them that right ([`reads_reports`]). `pending` are the
+/// GitHub logins added who have not signed in here yet, oldest first, each
+/// as GitHub spells it, `legacy` for one added before invites named the
+/// GitHub account (it binds to whoever first signs in with the login;
+/// adding it again ties it to the account);
+/// `github_logins` says whether people sign in here with GitHub (a hosted
+/// Clax with GitHub sign-in, or a local one with `[github]`:
+/// [`AppState::github_sign_in_on`]), so whether adding by login is offered.
 pub async fn members(
     State(s): State<AppState>,
     d: DeniedToGrants,
@@ -392,40 +468,126 @@ pub async fn members(
     let a = admin_person(&s, &d).await?;
     let qid = path(qid)?;
     admin_of(&s, &qid, a).await?;
-    let members = s
+    let hosted = s.hosted.is_some();
+    let (members, pending) = s
         .store_call(move |st| {
-            let maker = st
-                .queue(&qid)?
-                .ok_or(CoreError::NotAMember)?
-                .person
-                .unwrap_or_else(|| OWNER_MEMBER.to_string());
+            let maker = maker_of(st, &qid)?;
             let rows = st.queue_members(&qid)?;
             let owner = st.owner()?;
             let ids: Vec<String> = rows.iter().map(|(p, _)| p.clone()).collect();
             let viewers = st.viewers_by_public_ids(&ids)?;
-            Ok(rows
+            let members = rows
                 .into_iter()
                 .map(|(p, role)| {
-                    let is_maker = p == maker;
-                    if p == OWNER_MEMBER {
-                        let id = owner
-                            .as_ref()
-                            .map_or(OWNER_MEMBER, |o| o.public_id.as_str());
-                        let name = owner.as_ref().and_then(|o| o.display_name.clone());
-                        return json!({"public_id": id, "name": name, "role": role,
-                                      "maker": is_maker, "owner": true});
-                    }
-                    let name = viewers
-                        .iter()
-                        .find(|v| v.public_id == p)
-                        .and_then(|v| v.display_name.clone());
-                    json!({"public_id": p, "name": name, "role": role,
-                           "maker": is_maker, "owner": false})
+                    let reads = reads_reports(st, &p, hosted)?;
+                    Ok(member_view(
+                        &p,
+                        role,
+                        &maker,
+                        owner.as_ref(),
+                        &viewers,
+                        reads,
+                    ))
                 })
-                .collect::<Vec<_>>())
+                .collect::<clax_core::Result<Vec<_>>>()?;
+            Ok((members, st.queue_invites(&qid)?))
         })
         .await?;
-    Ok(Json(json!({ "members": members })))
+    let github_logins = s.github_sign_in_on();
+    Ok(Json(
+        json!({ "members": members, "pending": pending, "github_logins": github_logins }),
+    ))
+}
+
+/// `PUT /api/queues/<qid>/members` body.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddMemberBody {
+    github_login: String,
+    role: Role,
+}
+
+/// `PUT /api/queues/<qid>/members {github_login, role}` → 201 `{member}`
+/// or `{invite}`: an admin adds a teammate by GitHub login (a leading `@`
+/// dropped, any case). The daemon first asks GitHub which account the
+/// login names now ([`crate::github::resolve_login`]), and the grant is
+/// that account's, by its numeric ID. An account that has signed in here
+/// names its person, the owner included, who is a member at once at
+/// `role` (or takes it): `{member}`, as `GET …/members` lists one. Any
+/// other waits for that account's first GitHub sign-in here, under
+/// whatever login it has then, which makes it a membership: `{invite:
+/// {id, github_login, role, created_at, legacy}}`, as `pending` lists one
+/// (adding it again changes its role); a later holder of the login gets
+/// nothing. A person newly a member gets an `access` inbox item, at once
+/// or at that sign-in. 400 `invalid_login` (not 1 to 39 letters, digits
+/// or hyphens, or starting with a hyphen; nothing is asked of GitHub); 400
+/// `unknown_github_login` for a login no GitHub user holds; 503
+/// `github_unavailable` when GitHub does not answer; 429 `rate_limited`
+/// past a person's lookups on a hosted Clax; 400 `queue_maker` for the
+/// maker's login; 404 `not_found` for a blocked account's or a revoked
+/// person's; 400 `limit_reached` past 100 waiting; 409
+/// `github_sign_in_off` where no one signs in with GitHub
+/// ([`AppState::github_sign_in_on`]), whose invite could never bind. On
+/// any error nothing is kept.
+pub async fn add_member(
+    State(s): State<AppState>,
+    d: DeniedToGrants,
+    _o: SameOrigin,
+    ctx: AuditCtx,
+    qid: Result<Path<String>, PathRejection>,
+    req: Result<Json<AddMemberBody>, JsonRejection>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    d.refuse_agents()?;
+    let a = admin_person(&s, &d).await?;
+    let by = member_key(a.person.as_deref()).to_string();
+    let qid = path(qid)?;
+    let b = body(req)?;
+    admin_of(&s, &qid, a).await?;
+    if !s.github_sign_in_on() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "github_sign_in_off",
+            "no one signs in to this Clax with GitHub, so a GitHub login added here would never become a member: turn on GitHub sign-in ([github] in config.toml), or add a connected person by name",
+        ));
+    }
+    let account = crate::github::resolve_login(&s, &b.github_login, &by).await?;
+    let hosted = s.hosted.is_some();
+    let v = s
+        .store_call(move |st| {
+            Ok(
+                match st.add_member_by_login(&ctx, &qid, &account, b.role, &by)? {
+                    AddedByLogin::Member(key, role) => {
+                        let maker = maker_of(st, &qid)?;
+                        let owner = st.owner()?;
+                        let viewers = st.viewers_by_public_ids(std::slice::from_ref(&key))?;
+                        let reads = reads_reports(st, &key, hosted)?;
+                        json!({"member": member_view(&key, role, &maker, owner.as_ref(), &viewers, reads)})
+                    }
+                    AddedByLogin::Invite(i) => json!({ "invite": i }),
+                },
+            )
+        })
+        .await?;
+    Ok((StatusCode::CREATED, Json(v)))
+}
+
+/// `DELETE /api/queues/<qid>/members/pending/<id>` → 204: an admin removes
+/// a GitHub login still waiting for its sign-in (`pending`'s `id`); one
+/// that is none changes nothing.
+pub async fn delete_invite(
+    State(s): State<AppState>,
+    d: DeniedToGrants,
+    _o: SameOrigin,
+    ctx: AuditCtx,
+    p: Result<Path<(String, String)>, PathRejection>,
+) -> Result<StatusCode, ApiError> {
+    d.refuse_agents()?;
+    let a = admin_person(&s, &d).await?;
+    let (qid, id) = path(p)?;
+    admin_of(&s, &qid, a).await?;
+    s.store_call(move |st| st.delete_queue_invite(&ctx, &qid, &id))
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// The member key ([`clax_store::queues::member_key`]) of `public_id`: the
@@ -487,7 +649,8 @@ pub struct MemberBody {
 
 /// `PUT /api/queues/<qid>/members/<public_id> {role}` → 204: an admin adds
 /// a connected person, or the owner (`*owner` or the owner's public ID),
-/// at `role` (`admin` or `triage`), or changes their role. 404 `not_found`
+/// at `role` (`admin` or `triage`), or changes their role; one newly a
+/// member gets an `access` inbox item. 404 `not_found`
 /// for a public ID that is neither the owner's nor a connected, unrevoked
 /// person's; 400 `queue_maker` for the queue's maker, who stays its admin.
 pub async fn put_member(
@@ -500,6 +663,7 @@ pub async fn put_member(
 ) -> Result<StatusCode, ApiError> {
     d.refuse_agents()?;
     let a = admin_person(&s, &d).await?;
+    let by = member_key(a.person.as_deref()).to_string();
     let (qid, member) = path(p)?;
     let b = body(req)?;
     admin_of(&s, &qid, a).await?;
@@ -511,7 +675,7 @@ pub async fn put_member(
                 _ => return Err(CoreError::NotFound),
             }
         }
-        st.set_member(&ctx, &qid, &key, Some(b.role))
+        st.add_member(&ctx, &qid, &key, b.role, &by).map(drop)
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -624,6 +788,59 @@ pub async fn revoke_grant(
     s.store_call(move |st| st.revoke_service_grant(&ctx, &qid, &gid))
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /api/queues/<qid>/responders` → `{responders: [...]}`: an admin
+/// reads who answers the queue's reports, first responder first
+/// ([`clax_core::queue::Responder`]: `{kind: "agent", name,
+/// service_grant_id?, escalate_after_secs?}` or `{kind: "bot", profile:
+/// {instructions, tier, max_runs_per_day?, tools}, escalate_after_secs?}`).
+pub async fn responders(
+    State(s): State<AppState>,
+    d: DeniedToGrants,
+    _o: SameOrigin,
+    qid: Result<Path<String>, PathRejection>,
+) -> Result<Json<Value>, ApiError> {
+    d.refuse_agents()?;
+    let person = admin_person(&s, &d).await?;
+    let qid = path(qid)?;
+    admin_of(&s, &qid, person).await?;
+    let rs = s.store_call(move |st| st.responders(&qid)).await?;
+    Ok(Json(json!({ "responders": rs })))
+}
+
+/// `PUT /api/queues/<qid>/responders` body.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RespondersBody {
+    responders: Vec<clax_core::queue::Responder>,
+}
+
+/// `PUT /api/queues/<qid>/responders {responders}` → `{responders}`: an
+/// admin replaces the queue's responders, in order. 400
+/// `invalid_responders` says which entry is refused (too many, a name
+/// twice, a grant not the queue's, an unknown tier, an escalation out of
+/// 60 s to 30 days).
+pub async fn put_responders(
+    State(s): State<AppState>,
+    d: DeniedToGrants,
+    _o: SameOrigin,
+    ctx: AuditCtx,
+    qid: Result<Path<String>, PathRejection>,
+    req: Result<Json<RespondersBody>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    d.refuse_agents()?;
+    let person = admin_person(&s, &d).await?;
+    let qid = path(qid)?;
+    let b = body(req)?;
+    admin_of(&s, &qid, person).await?;
+    let rs = s
+        .store_call(move |st| {
+            st.set_responders(&ctx, &qid, &b.responders)?;
+            st.responders(&qid)
+        })
+        .await?;
+    Ok(Json(json!({ "responders": rs })))
 }
 
 /// `GET /api/admin/queues` and `PUT /api/admin/queues`'s answer: whether a

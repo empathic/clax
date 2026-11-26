@@ -517,6 +517,27 @@ fn render(
             v["queue_request"] = json!(r);
             r.is_none()
         }
+        // Its reader was added to a report queue
+        // (`clax_store::inbox::note_queue_access`): the queue's name as it
+        // is now, the role and who added them, by name (`null`: no name);
+        // `gone` once the queue is.
+        Kind::Access => {
+            let d = i.detail.clone().unwrap_or(Value::Null);
+            let qid = d["queue_id"].as_str().unwrap_or_default();
+            let q = st.queue(qid)?;
+            let by = match d["by"].as_str() {
+                None => st.owner()?.and_then(|o| o.display_name),
+                Some(pid) => st.viewer_by_public_id(pid)?.and_then(|v| v.display_name),
+            };
+            v["url"] = json!("/queues");
+            v["access"] = json!({
+                "queue_id": qid,
+                "queue_name": q.as_ref().map(|q| q.name.clone()),
+                "role": d["role"],
+                "by": by,
+            });
+            q.is_none()
+        }
     };
     v["gone"] = json!(gone);
     Ok(v)
@@ -627,10 +648,29 @@ fn announcement(
 /// It also ends a person's streams once the person is no longer connected
 /// (revoked), at the visibility generation's bump that the revocation makes
 /// (spec M17): their browser is then no one's inbox (§6.4). Returns the
-/// two tasks' handles.
+/// tasks' handles.
+///
+/// On a local daemon the same changes go to [`crate::web_push::announce`],
+/// which pushes what waits on the owner to the owner's subscribed devices,
+/// whether or not a stream holds the topic.
 pub fn listen(s: &AppState) -> Vec<clax_rt::JoinHandle<()>> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<InboxChange>>();
+    #[cfg(not(target_arch = "wasm32"))]
+    let (push_tx, pusher) = {
+        let (push_tx, mut push_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<InboxChange>>();
+        let st = s.clone();
+        let pusher = clax_rt::spawn(async move {
+            while let Some(changes) = push_rx.recv().await {
+                crate::web_push::announce(&st, changes).await;
+            }
+        });
+        (push_tx, pusher)
+    };
     s.store.set_inbox_listener(Box::new(move |c| {
+        #[cfg(not(target_arch = "wasm32"))]
+        if c.iter().any(|x| x.made) {
+            let _ = push_tx.send(c.clone());
+        }
         let _ = tx.send(c);
     }));
     let st = s.clone();
@@ -693,6 +733,9 @@ pub fn listen(s: &AppState) -> Vec<clax_rt::JoinHandle<()>> {
             }
         }
     });
+    #[cfg(not(target_arch = "wasm32"))]
+    return vec![announcer, revoker, pusher];
+    #[cfg(target_arch = "wasm32")]
     vec![announcer, revoker]
 }
 

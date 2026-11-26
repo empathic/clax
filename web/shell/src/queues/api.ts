@@ -4,7 +4,7 @@
 // change is the browser's own session (`SameOrigin`), never the token. A
 // refusal throws `Refused` with the daemon's message and code.
 import type { QueueRequest } from "../api";
-import type { DiagLine, Queue, QueueRole, Report, ReportPage, ReportState, ReportersSee, ResolveReason, ServiceGrantCreated } from "../../../sdk/src/types";
+import type { DiagLine, Install, InstallConfig, Queue, QueueRole, Report, ReportPage, ReportState, ReportersSee, ResolveReason, ServiceGrantCreated } from "../../../sdk/src/types";
 
 /** What a listing of reports filters by: a state, or `active` (`open` or `claimed`). */
 export type StateFilter = ReportState | "active";
@@ -17,12 +17,14 @@ export class Refused extends Error {
   }
 }
 
-export type { DiagLine, Queue, QueueRole, Report, ReportState, ReportersSee, ResolveReason, ServiceGrantCreated };
+export type { DiagLine, Install, InstallConfig, Queue, QueueRole, Report, ReportState, ReportersSee, ResolveReason, ServiceGrantCreated };
 /** What a queue's form sets. */
 export type QueueFields = { name: string; origins: string[]; reporters_see: ReportersSee };
 /** A queue's member, by public ID, with the name the daemon knows them by:
  * its maker (always admin) first, and the owner marked. */
-export type QueueMember = { public_id: string; name?: string | null; role: QueueRole; maker?: boolean; owner?: boolean };
+export type QueueMember = { public_id: string; name?: string | null; role: QueueRole; maker?: boolean; owner?: boolean;
+  /** False for a member whose rights here do not read comments: refused the queue's reports until the owner gives them that right. */
+  reads_reports?: boolean };
 /** Someone a queue's admin may add, as the people search finds them. */
 export type PersonMatch = { public_id: string; name?: string | null; avatar_url?: string | null; owner?: boolean };
 /** Whether members who administer nothing make report queues, and where that comes from (`default`, `db`). */
@@ -93,7 +95,26 @@ export const releaseClaim = (qid: string, tid: string, note?: string) => call<{ 
 export const verify = (qid: string, tid: string, note?: string) => call<{ report: Report }>(`${r(qid, tid)}/verify`, "POST", note ? { note } : {});
 /** Says, on the reporter's behalf, that the report is still broken, with `body` as their comment. */
 export const reopen = (qid: string, tid: string, body: string) => call<{ report: Report }>(`${r(qid, tid)}/reopen`, "POST", { body });
-export const listMembers = (qid: string) => call<{ members: QueueMember[] }>(`${q(qid)}/members`);
+/** A teammate added by GitHub login who has not signed in here yet: their membership waits for that
+ * GitHub account's sign-in (`github_login` as GitHub spells it). `legacy`: added by login alone,
+ * before invites named the account, so it goes to whoever first signs in with the login. */
+export type PendingMember = { id: string; github_login: string; role: QueueRole; created_at: string; legacy?: boolean };
+/** The queue's members, the logins waiting for their sign-in, and whether
+ * people sign in here with GitHub (a hosted Clax), so whether adding by
+ * login is offered. */
+export const listMembers = (qid: string) => call<{ members: QueueMember[]; pending?: PendingMember[]; github_logins?: boolean }>(`${q(qid)}/members`);
+/** `text` as a GitHub login (a leading `@` dropped, lowercased), or null
+ * when it is not one: 1 to 39 letters, digits or hyphens, not starting with
+ * a hyphen. */
+export function githubLogin(text: string): string | null {
+  const t = text.trim().replace(/^@/, "");
+  return /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(t) ? t.toLowerCase() : null;
+}
+/** Adds GitHub login `login` at `role`: `member` when someone signed in here with it (a member now), else `invite`, waiting for their sign-in. */
+export const addMemberByLogin = (qid: string, login: string, role: QueueRole) =>
+  call<{ member?: QueueMember; invite?: PendingMember }>(`${q(qid)}/members`, "PUT", { github_login: login, role });
+/** Removes a GitHub login still waiting for its sign-in. */
+export const removePending = (qid: string, id: string) => call<unknown>(`${q(qid)}/members/pending/${e(id)}`, "DELETE");
 /** Adds person `pid` to the queue at `role`, or changes their role. */
 export const setMember = (qid: string, pid: string, role: QueueRole) => call<unknown>(`${q(qid)}/members/${e(pid)}`, "PUT", { role });
 export const removeMember = (qid: string, pid: string) => call<unknown>(`${q(qid)}/members/${e(pid)}`, "DELETE");
@@ -105,3 +126,21 @@ export const listGrants = (qid: string) => call<{ grants: ServiceGrant[] }>(`${q
 export const createGrant = (qid: string, name: string, origins?: string[]) => call<ServiceGrantCreated>(`${q(qid)}/service-grants`, "POST", origins ? { name, origins } : { name });
 /** Revokes a service grant, which ends every reporter token it minted. */
 export const revokeGrant = (qid: string, gid: string) => call<unknown>(`${q(qid)}/service-grants/${e(gid)}`, "DELETE");
+
+/** One who answers a queue's reports (Addendum 9): an outside agent by its chitin title, or a ClaxBot profile; the first is the first responder. */
+export type Responder =
+  | { kind: "agent"; name: string; service_grant_id?: string; escalate_after_secs?: number }
+  | { kind: "bot"; profile: { instructions: string; tier: "default" | "quick" | "complex"; max_runs_per_day?: number; tools: string[] }; escalate_after_secs?: number };
+/** Who answers the queue, first responder first. */
+export const listResponders = (qid: string) => call<{ responders: Responder[] }>(`${q(qid)}/responders`);
+/** Replaces who answers the queue, in order. */
+export const setResponders = (qid: string, responders: Responder[]) => call<{ responders: Responder[] }>(`${q(qid)}/responders`, "PUT", { responders });
+
+/** What an install's form sets; `config` is set whole. */
+export type InstallFields = { name: string; origins: string[]; config: InstallConfig };
+/** The queue's installs, oldest first: any member's read. */
+export const listInstalls = (qid: string) => call<{ installs: Install[] }>(`${q(qid)}/installs`);
+export const createInstall = (qid: string, f: InstallFields) => call<{ install: Install }>(`${q(qid)}/installs`, "POST", f);
+export const updateInstall = (qid: string, iid: string, f: Partial<InstallFields>) => call<{ install: Install }>(`${q(qid)}/installs/${e(iid)}`, "PATCH", f);
+/** Deletes an install: its config answers 404 from then on. */
+export const deleteInstall = (qid: string, iid: string) => call<unknown>(`${q(qid)}/installs/${e(iid)}`, "DELETE");

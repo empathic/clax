@@ -39,6 +39,14 @@ test("a site's user files a report through the overlay; an agent claims, replies
     await expect(card.getByRole("list", { name: "Origins of Leave app reports" })).toHaveText(site.origin);
     const qid = (await card.getAttribute("data-id"))!;
     expect(qid).toBeTruthy();
+    // The page holds the one stream, as every page does (streams.spec.ts).
+    const streams = await fetch(`${d.base}/api/_test/stream/open`, { headers: { authorization: `Bearer ${d.token}` } });
+    expect(((await streams.json()) as { open: number }).open).toBe(1);
+    // From here the page is never reloaded: its counts follow the reports
+    // as they change, and its status line says what rose.
+    const counts = card.locator(".counts");
+    const heard = owner.locator(".qheard");
+    await expect(counts).toHaveText("0 open · 0 claimed · 0 fix proposed · 0 verified · 0 resolved");
 
     // A service grant: its token and private key, shown once.
     await card.getByRole("button", { name: "Manage" }).click();
@@ -84,6 +92,8 @@ test("a site's user files a report through the overlay; an agent claims, replies
     await expect(composer).toHaveCount(0);
     await expect(filedNote.getByRole("button", { name: "View in Your reports" })).toBeFocused();
     expect(site.minted).toContain("emp-1");
+    await expect(counts).toHaveText("1 open · 0 claimed · 0 fix proposed · 0 verified · 0 resolved");
+    await expect(heard).toHaveText("1 report filed in Leave app reports.");
 
     // The owner's agent, with an agent token made in the owner's browser.
     const agentToken = await agentTokenOf(owner);
@@ -115,6 +125,8 @@ test("a site's user files a report through the overlay; an agent claims, replies
     expect(Date.parse(lease.expires_at)).toBeGreaterThan(Date.parse(lease.report.created_at));
     expect(lease.report).toMatchObject({ id: report.id, state: "claimed" });
     expect(lease.report.claim).not.toBeNull();
+    await expect(counts).toHaveText("0 open · 1 claimed · 0 fix proposed · 0 verified · 0 resolved");
+    await expect(heard).toHaveText("1 report claimed in Leave app reports.");
     const reply = "The request is for 3 to 6 November; the end date is fixed in the next deploy.";
     await agent.ok("POST", `/api/queues/${qid}/reports/${report.id}/comments`, { body: reply });
 
@@ -150,14 +162,13 @@ test("a site's user files a report through the overlay; an agent claims, replies
     await resolvedRow.getByRole("button", { name: /The dates read/ }).click();
     await expect(resolvedRow.getByRole("button", { name: "Reply", exact: true })).toHaveCount(0);
 
-    // The Queues page counts it resolved.
-    await owner.reload();
-    const counted = owner.locator("li.qcard", { has: owner.getByRole("heading", { name: "Leave app reports" }) });
-    await expect(counted.locator(".counts")).toHaveText("0 open · 0 claimed · 0 fix proposed · 0 verified · 1 resolved");
+    // The Queues page counts it resolved, still with no reload.
+    await expect(counts).toHaveText("0 open · 0 claimed · 0 fix proposed · 0 verified · 1 resolved");
+    await expect(heard).toHaveText("1 report resolved in Leave app reports.");
     await owner.screenshot({ path: shotPath(info, "queues-page"), fullPage: true });
 
     // The queue's view lists it under Resolved, and its report view shows the conversation.
-    await counted.getByRole("link", { name: "Leave app reports" }).click();
+    await card.getByRole("link", { name: "Leave app reports", exact: true }).click();
     await expect(owner).toHaveURL(new RegExp(`/queues/${qid}$`));
     await expect(owner.getByText("No active reports.")).toBeVisible();
     await owner.getByRole("tab", { name: "Resolved" }).click();
@@ -196,10 +207,10 @@ test("the overlay's host has no style attribute, and the page's !important rules
     // The page's own rules, through a constructed sheet its policy allows.
     const host = await emp1.evaluate(() => {
       const sheet = new CSSStyleSheet();
-      sheet.replaceSync(`clax-overlay { display: none !important; position: static !important; visibility: hidden !important; opacity: 0 !important; z-index: 0 !important; width: 50vw !important; }
+      sheet.replaceSync(`feedback-overlay { display: none !important; position: static !important; visibility: hidden !important; opacity: 0 !important; z-index: 0 !important; width: 50vw !important; }
         * { letter-spacing: 0.5em !important; pointer-events: auto !important; }`);
       document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
-      const el = [...document.querySelectorAll("clax-overlay")].find(h => h.shadowRoot?.querySelector(".launcher"))!;
+      const el = [...document.querySelectorAll("feedback-overlay")].find(h => h.shadowRoot?.querySelector(".launcher"))!;
       const cs = getComputedStyle(el);
       return {
         style: el.getAttribute("style"),
@@ -420,7 +431,7 @@ test("the triage views stay current: a filing, an agent's claim and a person's r
     // The owner frees the claim, after confirming, with a note for triage.
     await owner.getByRole("button", { name: "Release claim" }).click();
     const confirm = owner.locator("form.af");
-    await expect(confirm).toContainText("claim now");
+    await expect(confirm).toContainText("Ends the claim of");
     await confirm.locator("textarea[name=note]").fill("Stuck since Monday");
     await confirm.getByRole("button", { name: "Release claim" }).click();
     await expect(owner.locator(".rh .state")).toHaveText("Open");
@@ -462,14 +473,37 @@ test("a member added to a queue by name gets the Queues link; while members may 
     await card.getByRole("list", { name: "People found" }).getByRole("button", { name: /Mia/ }).click();
     await card.getByRole("button", { name: "Add member" }).click();
     await expect(card.locator("li.line[data-member]")).toHaveCount(2);
-    await expect(card.locator("li.line[data-member]").nth(1)).toContainText("Mia");
+    const miaRow = card.locator("li.line[data-member]").nth(1);
+    await expect(miaRow).toContainText("Mia");
+    // Mia's rights here read no comments, so the panel says she cannot read the reports yet.
+    const cannot = "Mia cannot read this queue's reports until the owner lets them read comments, in Settings › People.";
+    await expect(card.getByRole("status").filter({ hasText: "Added Mia." })).toContainText(cannot);
+    await expect(miaRow.locator(".cant")).toHaveText(cannot);
+    await expect(miaRow.getByRole("button", { name: "Remove Mia" })).toBeVisible();
 
     await mia.reload();
-    await mia.locator("a.queues-link").click();
+    // The Queues link, beside Reports (same gate, same class).
+    await mia.locator('a.queues-link[href="/queues"]').click();
     await expect(mia.getByRole("heading", { name: "Team reports" })).toBeVisible();
     await expect(mia.locator(".qcard .role").first()).toHaveText("Triage");
     await expect(mia.getByRole("button", { name: "New queue" })).toHaveCount(0);
     await expect(mia.getByText("An administrator makes new queues on this Clax.")).toBeVisible();
+    // Her reports are refused until the owner lets her read comments; then she opens them.
+    await mia.getByRole("link", { name: "Reports in Team reports" }).click();
+    await expect(mia.getByRole("alert")).toContainText("do not let you read (clax-comments)");
+    const miaId = await miaRow.getAttribute("data-member");
+    await owner.evaluate(async pid => {
+      const r = await fetch(`/api/people/${pid}/rights`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ rights: [{ type: "clax-comments", actions: ["read", "reply"], locations: ["*"] }] }) });
+      if (!r.ok) throw new Error(`rights: ${r.status} ${await r.text()}`);
+    }, miaId);
+    await mia.reload();
+    await expect(mia.getByRole("tablist", { name: "Reports by state" })).toBeVisible();
+    await expect(mia.getByRole("tabpanel")).toContainText("No active reports.");
+    await expect(mia.getByRole("alert")).toHaveCount(0);
+    await mia.goto(`${origin}/queues`);
+    await owner.reload();
+    await owner.locator("li.qcard", { has: owner.getByRole("heading", { name: "Team reports" }) }).getByRole("button", { name: "Manage" }).click();
+    await expect(owner.locator('li.line[data-member] .cant')).toHaveCount(0);
 
     // The owner lets members make queues in Settings; Mia then may.
     await owner.goto(`${origin}/settings/report-queues`);

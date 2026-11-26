@@ -21,6 +21,7 @@ pub mod bot_surfaces;
 pub mod client_imports;
 pub mod confirmations;
 pub mod connect;
+pub mod containers;
 pub mod content;
 pub mod content_security_policy;
 pub mod discovery;
@@ -34,6 +35,7 @@ pub mod git_token;
 pub mod grants;
 pub mod health;
 pub mod inbox;
+pub mod installs;
 pub mod jobs;
 pub mod live;
 pub mod live_layers;
@@ -50,6 +52,7 @@ pub mod permissions;
 pub mod questions;
 pub mod queue_agent;
 pub mod queue_reporter;
+pub mod queue_reporter_view;
 pub mod queue_requests;
 pub mod queues;
 pub mod remote_apps;
@@ -62,6 +65,8 @@ pub mod sample;
 pub mod sessions;
 pub mod setting_change;
 pub mod settings;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod sign;
 pub mod site;
 pub mod site_api;
 pub mod site_signin;
@@ -75,6 +80,9 @@ pub mod token;
 pub mod toolpath;
 pub mod viewers;
 pub mod watches;
+/// Web Push subscriptions: the daemon's alone.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod web_push;
 pub mod working;
 pub mod world;
 

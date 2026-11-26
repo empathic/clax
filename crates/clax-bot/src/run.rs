@@ -2236,10 +2236,15 @@ impl Tick<'_> {
             }
             // The call ends with the tick's budget, the run's time and
             // the policy's bound on one call, whichever is first.
-            let client = self.deps.client.clone().with_timeouts(Timeouts {
-                total: policy::least(total, self.limits.model_call_timeout),
-                ..self.deps.client.timeouts()
-            });
+            let client = self
+                .deps
+                .client
+                .clone()
+                .with_timeouts(Timeouts {
+                    total: policy::least(total, self.limits.model_call_timeout),
+                    ..self.deps.client.timeouts()
+                })
+                .with_session_label(format!("claxbot:{}", self.run.id));
             // The policy's bound, when it is the first of them.
             let timeout = self
                 .limits

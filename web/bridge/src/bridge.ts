@@ -176,10 +176,14 @@ type PartName = keyof Parts;
   // shell's load the `caps` part, framed only: unframed they are null at once.
   // A page the Clax app serves sends its site API writes by the shell
   // (`data-api="shell"`, read now, before any page script runs).
-  const relay = framed && script?.dataset.api === "shell";
+  // A trusted host's frame (`data-api="frame"`: sandboxed on a path of the
+  // shell's host, its origin opaque, so it keeps no site cookie) sends
+  // every site API call by the shell, reads included.
+  const relayAll = framed && script?.dataset.api === "frame";
+  const relay = framed && (script?.dataset.api === "shell" || relayAll);
   const noCookie = () => post({ type: "clax:no-cookie" });
   const resolveUse = (name: string) => ORIGIN_CAPABILITIES.includes(name)
-    ? parts.origin().then(o => o.originUse(name, framed && rpc, parts.room, relay ? o.relayedSite(rpc, noCookie) : undefined, noCookie))
+    ? parts.origin().then(o => o.originUse(name, framed && rpc, parts.room, relay ? o.relayedSite(rpc, noCookie, relayAll) : undefined, noCookie))
     : framed ? parts.caps().then(c => c.resolveUse(name, { rpc, sample: parts.sample, env: { ctx: commentsContext, clip: clips } })) : null;
   // The page's claude.use() calls not yet answered: the inspect view's tests
   // start once they have (`usesSettled`), as a page that wires its controls
@@ -391,12 +395,22 @@ type PartName = keyof Parts;
   // The shell keeps its address bar's fragment in step with the page's.
   addEventListener("hashchange", () => { if (welcomed) post(hashFor(location.hash)); });
 
+  // The shell's light/dark choice on the page's root (the page contract's
+  // `:root[data-theme]`); the system again removes only a theme the shell set,
+  // never one the page set itself.
+  let themed = false;
+  const theme = (t: "light" | "dark" | null) => {
+    const root = document.documentElement;
+    if (t) { root.dataset.theme = t; themed = true; } else if (themed) { delete root.dataset.theme; themed = false; }
+  };
+
   addEventListener("message", e => {
     const m = acceptFromShell(e, shellWin, origins);
     if (!m) return;
     shellOrigin = e.origin;
     switch (m.type) {
       case "clax:welcome":
+        theme(m.theme ?? null);
         welcomed = true; appShell = m.app === true; shellMode = m.mode === "comment"; followMode(); rpc.connect(); post(hashFor(location.hash));
         for (const b of blocked.all) tell(b);
         prefetch();
@@ -404,6 +418,7 @@ type PartName = keyof Parts;
         break;
       case "clax:use-result": case "clax:call-result": case "clax:event": rpc.accept(m); break;
       case "clax:comment-mode": shellMode = m.on; followMode(); break;
+      case "clax:theme": theme(m.theme); break;
       // In place, with no entry of its own, and only ever its fragment: the
       // URL up to `#` is the page's own (absolute, so no <base> moves it).
       case "clax:hash": location.replace(location.href.split("#")[0] + "#" + m.hash.slice(1)); break;

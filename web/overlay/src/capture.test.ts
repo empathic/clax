@@ -83,12 +83,12 @@ describe("capture", () => {
   it("an exact capture of a pick is cropped to the pick, with the overlay stepped aside", async () => {
     // The overlay's host keeps its opacity by its own `:host` rule, so what
     // its root holds is stepped aside, and the host's style is left alone.
-    const host = document.createElement("clax-overlay");
+    const host = document.createElement("feedback-overlay");
     const held = document.createElement("div");
     host.attachShadow({ mode: "open" }).append(held);
     // Another Clax overlay (the extension's) guards its host's style: it is
     // never touched.
-    const other = document.createElement("clax-overlay");
+    const other = document.createElement("feedback-overlay");
     document.documentElement.append(host, other);
     document.body.innerHTML = `<aside id="chat" data-clax-ignore style="opacity: 0.5">chat</aside><div id="sh"></div>`;
     const shadow = document.getElementById("sh")!.attachShadow({ mode: "open" });

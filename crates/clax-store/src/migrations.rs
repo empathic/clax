@@ -2621,6 +2621,138 @@ pub const MIGRATIONS: &[&str] = &[
         SELECT id, COALESCE(person, '*owner'), 'admin', created_at FROM queues WHERE true
         ON CONFLICT (queue_id, person) DO UPDATE SET role = 'admin';
     CREATE INDEX queue_members_in_order ON queue_members(queue_id, created_at, person);",
+    // 72: the tailnet login that names a viewer coming through `tailscale
+    // serve` (`[serve] tailscale_identity`; `crate::viewers`), one viewer
+    // per login. `NULL` for every other viewer. (wip/bdelanghe builds made
+    // it as their 40, then 55, then 60, then 63, then 69:
+    // `crate::migrations::adopt_wip_tailscale` and
+    // `crate::migrations::adopt_wip_queues` renumber such a database.)
+    "ALTER TABLE viewers ADD COLUMN tailscale_login TEXT;
+    CREATE UNIQUE INDEX viewers_tailscale_login ON viewers(tailscale_login)
+        WHERE tailscale_login IS NOT NULL;",
+    // 73: a queue's reporters' names, as their app gave them at a token's
+    // minting, and a reporter's view of the queue in Clax: the single-use
+    // codes a view link carries and the sessions a code becomes
+    // (`crate::queues`). Codes and sessions are kept only as SHA-256.
+    "CREATE TABLE queue_reporters (
+        queue_id TEXT NOT NULL REFERENCES queues(id) ON DELETE CASCADE,
+        reporter_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        PRIMARY KEY (queue_id, reporter_id)
+    ) WITHOUT ROWID;
+    CREATE TABLE queue_view_codes (
+        code_sha256 TEXT PRIMARY KEY,
+        queue_id TEXT NOT NULL REFERENCES queues(id) ON DELETE CASCADE,
+        service_grant_id TEXT NOT NULL REFERENCES queue_service_grants(id) ON DELETE CASCADE,
+        reporter_id TEXT NOT NULL,
+        report_id TEXT,
+        expires_at TEXT NOT NULL
+    ) WITHOUT ROWID;
+    CREATE TABLE queue_view_sessions (
+        token_sha256 TEXT PRIMARY KEY,
+        queue_id TEXT NOT NULL REFERENCES queues(id) ON DELETE CASCADE,
+        service_grant_id TEXT NOT NULL REFERENCES queue_service_grants(id) ON DELETE CASCADE,
+        reporter_id TEXT NOT NULL,
+        expires_at TEXT NOT NULL
+    ) WITHOUT ROWID;
+    CREATE INDEX queue_view_codes_by_expiry ON queue_view_codes(expires_at);
+    CREATE INDEX queue_view_sessions_by_expiry ON queue_view_sessions(expires_at);",
+    // 74: a queue's installs, one per site that embeds the overlay and
+    // files into it, with the config its overlay fetches
+    // (`clax_core::install`). A deleted install keeps its row.
+    "CREATE TABLE installs (
+        id TEXT PRIMARY KEY,
+        queue_id TEXT NOT NULL REFERENCES queues(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        origins_json TEXT NOT NULL CHECK (json_valid(origins_json)),
+        config_json TEXT NOT NULL CHECK (json_valid(config_json)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        deleted_at TEXT
+    );
+    CREATE INDEX installs_by_queue ON installs(queue_id) WHERE deleted_at IS NULL;",
+    // 75: who answers a report queue (`crate::queues::responders`): its
+    // ordered responders, the first the first responder, as one JSON list
+    // per queue (`clax_core::queue::Responder`, checked when written).
+    "CREATE TABLE queue_responders (
+        queue_id TEXT PRIMARY KEY REFERENCES queues(id) ON DELETE CASCADE,
+        responders_json TEXT NOT NULL CHECK (json_valid(responders_json) AND json_type(responders_json) = 'array'),
+        updated_at TEXT NOT NULL
+    ) WITHOUT ROWID;",
+    // 76: a queue's members added by GitHub login before anyone here has
+    // signed in with it (`crate::queues`): one invite per queue and login
+    // (lowercased, as `crate::shares::github_login` gives it), with the
+    // role it gives and who added it (a member key), until that account's
+    // first GitHub sign-in makes it a `queue_members` row. The inbox gains
+    // the kind that tells a person they were added to a queue, `access`,
+    // rebuilt as migration 70 rebuilt it, keeping every `seq`.
+    //
+    // `queue_member_invites` is the migration's mark (`MARKS_AFTER_APP`).
+    "CREATE TABLE queue_member_invites (
+        id TEXT PRIMARY KEY,
+        queue_id TEXT NOT NULL REFERENCES queues(id) ON DELETE CASCADE,
+        github_login TEXT NOT NULL CHECK (github_login <> '' AND github_login = lower(github_login)),
+        role TEXT NOT NULL CHECK (role IN ('admin', 'triage')),
+        invited_by TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE (queue_id, github_login)
+    );
+    CREATE INDEX queue_member_invites_by_login ON queue_member_invites(github_login);
+    CREATE TABLE inbox_items_76 (
+        seq INTEGER PRIMARY KEY,
+        id TEXT NOT NULL UNIQUE,
+        kind TEXT NOT NULL CHECK (kind IN ('reply', 'version', 'published', 'question', 'finished',
+                                           'approval', 'connection', 'ended', 'push', 'remote_request',
+                                           'queue_request', 'access')),
+        key TEXT NOT NULL UNIQUE,
+        recipient TEXT,
+        artifact_id TEXT,
+        thread_id TEXT,
+        comment_id TEXT,
+        version_n INTEGER,
+        question_id TEXT,
+        session_id TEXT,
+        harness TEXT,
+        request_id TEXT,
+        grant_id TEXT,
+        detail_json TEXT,
+        created_at TEXT NOT NULL,
+        read_at TEXT
+    );
+    INSERT INTO inbox_items_76 SELECT seq, id, kind, key, recipient, artifact_id, thread_id,
+        comment_id, version_n, question_id, session_id, harness, request_id, grant_id, detail_json,
+        created_at, read_at FROM inbox_items;
+    DROP TABLE inbox_items;
+    ALTER TABLE inbox_items_76 RENAME TO inbox_items;
+    CREATE INDEX inbox_unread ON inbox_items(COALESCE(recipient, ''), seq) WHERE read_at IS NULL;
+    CREATE INDEX inbox_by_recipient ON inbox_items(COALESCE(recipient, ''), seq);
+    CREATE INDEX inbox_by_artifact ON inbox_items(COALESCE(recipient, ''), artifact_id, seq);
+    CREATE INDEX inbox_by_kind ON inbox_items(COALESCE(recipient, ''), kind, seq);
+    CREATE INDEX inbox_by_harness ON inbox_items(COALESCE(recipient, ''), harness, seq);
+    CREATE INDEX inbox_by_session ON inbox_items(COALESCE(recipient, ''), session_id, seq);
+    CREATE INDEX inbox_by_created ON inbox_items(created_at, seq);
+    CREATE INDEX inbox_by_thread ON inbox_items(thread_id) WHERE thread_id IS NOT NULL;
+    CREATE INDEX inbox_by_question ON inbox_items(question_id) WHERE question_id IS NOT NULL;
+    CREATE INDEX inbox_by_request ON inbox_items(request_id) WHERE request_id IS NOT NULL;",
+    // 77: a pending share (`artifact_shares` with no `viewer_id`) and a
+    // queue invite (`queue_member_invites`) name the GitHub account the
+    // login named when access was given, by GitHub's numeric user ID
+    // (`github_id`), and keep the login as GitHub spelled it
+    // (`github_login_shown`); a sign-in binds them by that ID, not the
+    // login (`crate::shares`, `crate::queues`). Rows made before this
+    // migration keep both NULL: they still bind by login, and are listed
+    // as such (`legacy`).
+    //
+    // `queue_member_invites.github_id` is the migration's mark
+    // (`MARKS_AFTER_APP`).
+    "ALTER TABLE artifact_shares ADD COLUMN github_id INTEGER;
+    ALTER TABLE artifact_shares ADD COLUMN github_login_shown TEXT;
+    CREATE INDEX artifact_shares_of_github_id ON artifact_shares(github_id)
+        WHERE viewer_id IS NULL AND github_id IS NOT NULL;
+    ALTER TABLE queue_member_invites ADD COLUMN github_id INTEGER;
+    ALTER TABLE queue_member_invites ADD COLUMN github_login_shown TEXT;
+    CREATE INDEX queue_member_invites_by_github_id ON queue_member_invites(github_id)
+        WHERE github_id IS NOT NULL;",
 ];
 
 /// The ClaxBot migration, as a schema version (spec
@@ -2722,8 +2854,34 @@ pub const PREVIEW_FIXES_MIGRATION: u32 = ANALYTICS_MIGRATION + 1;
 pub const QUEUE_REQUESTS_MIGRATION: u32 = PREVIEW_FIXES_MIGRATION + 1;
 
 /// The migration that lists each queue's maker among its members and lets
-/// the owner be one, as a schema version, and this build's last.
+/// the owner be one, as a schema version.
 pub const QUEUE_MAKERS_MIGRATION: u32 = QUEUE_REQUESTS_MIGRATION + 1;
+
+/// The migration that adds `viewers.tailscale_login`, as a schema version.
+pub const TAILSCALE_LOGIN_MIGRATION: u32 = QUEUE_MAKERS_MIGRATION + 1;
+
+/// The migration that adds reporters' names and their view of a queue
+/// (`queue_reporters`, `queue_view_codes`, `queue_view_sessions`), as a
+/// schema version.
+pub const REPORTER_VIEW_MIGRATION: u32 = TAILSCALE_LOGIN_MIGRATION + 1;
+
+/// The migration that adds a queue's installs (`installs`), as a schema
+/// version.
+pub const INSTALLS_MIGRATION: u32 = REPORTER_VIEW_MIGRATION + 1;
+
+/// The migration that adds who answers a queue (`queue_responders`), as
+/// a schema version.
+pub const RESPONDERS_MIGRATION: u32 = INSTALLS_MIGRATION + 1;
+
+/// The migration that adds queue members waiting for their GitHub
+/// sign-in (`queue_member_invites`) and the inbox's `access` kind, as a
+/// schema version.
+pub const QUEUE_ACCESS_MIGRATION: u32 = RESPONDERS_MIGRATION + 1;
+
+/// The migration that binds a pending share and a queue invite by the
+/// GitHub account's numeric ID (`github_id`), as a schema version, and
+/// this build's last.
+pub const GITHUB_ID_MIGRATION: u32 = QUEUE_ACCESS_MIGRATION + 1;
 
 /// The audit journal's migration, as a schema version (the
 /// `user_version` it leaves).
@@ -2883,11 +3041,11 @@ const APP_MIGRATION_MARKS: [Mark<'static>; 8] = [
 
 /// What each migration after the app's leaves in the schema, in order:
 /// ClaxBot's ([`CLAXBOT_MIGRATION`]), then [`LEGACY_PATHS_MIGRATION`] to
-/// [`QUEUE_MAKERS_MIGRATION`]. They follow the app's in every
+/// [`GITHUB_ID_MIGRATION`]. They follow the app's in every
 /// numbering, so a later numbering that takes a main migration below the
 /// app's moves them with the app's, and adoption tells how many of them a
 /// database holds by these marks, as it does the app's.
-const MARKS_AFTER_APP: [Mark<'static>; 22] = [
+const MARKS_AFTER_APP: [Mark<'static>; 28] = [
     Mark::Table("person_roles"),
     Mark::Column("artifacts", "legacy_paths"),
     Mark::Table("app_data_moved"),
@@ -2910,6 +3068,12 @@ const MARKS_AFTER_APP: [Mark<'static>; 22] = [
     Mark::Table("queue_fix_tickets"),
     Mark::Table("queue_requests"),
     Mark::Index("queue_members_in_order"),
+    Mark::Column("viewers", "tailscale_login"),
+    Mark::Table("queue_reporters"),
+    Mark::Table("installs"),
+    Mark::Table("queue_responders"),
+    Mark::Table("queue_member_invites"),
+    Mark::Column("queue_member_invites", "github_id"),
 ];
 
 /// Brings a database written by an earlier `flutter-app` build, which
@@ -3604,6 +3768,158 @@ const REPAIR_INDEXES: &str = "CREATE INDEX IF NOT EXISTS viewer_cookies_by_viewe
     CREATE INDEX IF NOT EXISTS questions_closed_by_person ON questions(COALESCE(person, ''), closed_at, id)
         WHERE status <> 'open';
     CREATE INDEX IF NOT EXISTS question_keys_by_question ON question_keys(question_id, grant_id);";
+
+/// Where a wip/bdelanghe build's database stands: the first of those
+/// builds numbered `viewers.tailscale_login` ([`TAILSCALE_LOGIN_MIGRATION`])
+/// 40, where main's 40 makes `briefs`, so such a database is at 40 with
+/// that column and without `briefs`.
+const WIP_TAILSCALE_VERSION: u32 = WHERE_TO_ASK_MIGRATION + 2;
+
+/// Where a later wip/bdelanghe build's database stands: those builds
+/// numbered the column 55, where main's 55 adds `device_codes.return_to`
+/// ([`RETURN_TO_MIGRATION`]), so such a database is at 55 with the login
+/// column and without `return_to`.
+const WIP_TAILSCALE_VERSION_55: u32 = RETURN_TO_MIGRATION;
+
+/// Where a still later wip/bdelanghe build's database stands: those builds
+/// numbered the column 60, where main's 60 makes `owner_browser_sessions`
+/// ([`BROWSER_LOGIN_MIGRATION`]), so such a database is at 60 with the
+/// login column and without that table.
+const WIP_TAILSCALE_VERSION_60: u32 = BROWSER_LOGIN_MIGRATION;
+
+/// Brings a database a wip/bdelanghe build migrated (see
+/// [`WIP_TAILSCALE_VERSION`], [`WIP_TAILSCALE_VERSION_55`],
+/// [`WIP_TAILSCALE_VERSION_60`]) back onto this
+/// numbering, in `tx`: its logins are kept in the TEMP table
+/// `wip_tailscale_logins` of `tx`'s connection, the column and its index
+/// dropped, and its version set to the one before, so main's migrations
+/// from there run and [`TAILSCALE_LOGIN_MIGRATION`] makes the column again;
+/// [`restore_wip_tailscale`] then puts the logins back. `Ok(false)` for any
+/// other database, left untouched.
+pub(crate) fn adopt_wip_tailscale(tx: &rusqlite::Transaction<'_>) -> clax_core::Result<bool> {
+    let version: u32 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let wip = match version {
+        WIP_TAILSCALE_VERSION => !has_table(tx, "briefs")?,
+        WIP_TAILSCALE_VERSION_55 => !has_column(tx, "device_codes", "return_to")?,
+        WIP_TAILSCALE_VERSION_60 => !has_table(tx, "owner_browser_sessions")?,
+        _ => false,
+    };
+    if !wip || !has_column(tx, "viewers", "tailscale_login")? {
+        return Ok(false);
+    }
+    tx.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS wip_tailscale_logins (id TEXT PRIMARY KEY, login TEXT NOT NULL);
+         INSERT OR REPLACE INTO temp.wip_tailscale_logins (id, login)
+             SELECT id, tailscale_login FROM main.viewers WHERE tailscale_login IS NOT NULL;
+         DROP INDEX IF EXISTS main.viewers_tailscale_login;
+         ALTER TABLE main.viewers DROP COLUMN tailscale_login;",
+    )?;
+    tx.pragma_update(None, "user_version", version - 1)?;
+    Ok(true)
+}
+
+/// The logins [`adopt_wip_tailscale`] kept, put back on their viewers once
+/// the column is there again, and the TEMP table dropped; nothing without
+/// that table.
+pub(crate) fn restore_wip_tailscale(conn: &rusqlite::Connection) -> clax_core::Result<()> {
+    let kept: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM temp.sqlite_master WHERE name = 'wip_tailscale_logins')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !kept || !has_column(conn, "viewers", "tailscale_login")? {
+        return Ok(());
+    }
+    conn.execute_batch(
+        "UPDATE main.viewers SET tailscale_login =
+             (SELECT w.login FROM temp.wip_tailscale_logins w WHERE w.id = viewers.id)
+             WHERE id IN (SELECT id FROM temp.wip_tailscale_logins);
+         DROP TABLE temp.wip_tailscale_logins;",
+    )?;
+    Ok(())
+}
+
+/// What each migration a wip/bdelanghe build of 2026-11 numbered 63 to 66
+/// leaves in the schema, in order: the tailnet login, the reporter view,
+/// the installs and the responders, which this build numbers
+/// [`TAILSCALE_LOGIN_MIGRATION`] to [`RESPONDERS_MIGRATION`], after main's
+/// [`WEB_MIGRATION`] to [`ANALYTICS_MIGRATION`].
+const WIP_QUEUES_MARKS: [Mark<'static>; 4] = [
+    Mark::Column("viewers", "tailscale_login"),
+    Mark::Table("queue_reporters"),
+    Mark::Table("installs"),
+    Mark::Table("queue_responders"),
+];
+
+/// Brings a database a wip/bdelanghe build of 2026-11 migrated onto this
+/// numbering, in `tx`; `Ok(None)` for any other database, left untouched.
+/// Returns the `user_version` it had and the one it has now.
+///
+/// Those builds numbered the tailnet login 63 and the reporter view, the
+/// installs and the responders 64 to 66 ([`WIP_QUEUES_MARKS`]), where
+/// main's 63 to 68 are [`WEB_MIGRATION`] to [`ANALYTICS_MIGRATION`]. Such a
+/// database is at 63 to 66 with `viewers.tailscale_login`, which no
+/// database of this numbering holds below [`TAILSCALE_LOGIN_MIGRATION`].
+/// It must hold exactly the first of those marks its version names and
+/// none of main's 63 (`bot_person_prefs`), or it is refused
+/// ([`clax_core::CoreError::MigrationFailed`]) and left as it was. The
+/// builds of 2026-11-24 numbered the four 69 to 72, after main's 63 to 68:
+/// such a database is at 69 to 72 with the tailnet login and without
+/// main's 69 (`queue_fix_tickets`). Main's migrations from where the four
+/// sat to [`QUEUE_MAKERS_MIGRATION`] then run on it, SQL and Rust step
+/// each (none touches what the wip's four made), and its version becomes
+/// the one this numbering gives
+/// the last of the four it holds: every row is kept, and nothing of the
+/// four runs again.
+pub(crate) fn adopt_wip_queues(
+    tx: &rusqlite::Transaction<'_>,
+) -> clax_core::Result<Option<(u32, u32)>> {
+    let version: u32 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if !has_mark(tx, &WIP_QUEUES_MARKS[0])? {
+        return Ok(None);
+    }
+    let span = WIP_QUEUES_MARKS.len() as u32 - 1;
+    // Where that build put the four: at main's 63 (builds before
+    // 2026-11-24), or at main's 69 (the builds of 2026-11-24, which had
+    // main's 63 to 68). A database of this numbering at 72 has the tailnet
+    // login too, with main's 69 (`queue_fix_tickets`) under it.
+    let first = if (WEB_MIGRATION..=WEB_MIGRATION + span).contains(&version) {
+        WEB_MIGRATION
+    } else if (PREVIEW_FIXES_MIGRATION..=PREVIEW_FIXES_MIGRATION + span).contains(&version)
+        && !has_table(tx, "queue_fix_tickets")?
+    {
+        PREVIEW_FIXES_MIGRATION
+    } else {
+        return Ok(None);
+    };
+    let refuse = |why: String| clax_core::CoreError::MigrationFailed {
+        at: version,
+        detail: format!(
+            "a database from a wip/bdelanghe build at version {version} {why}; it was left unchanged"
+        ),
+    };
+    if first == WEB_MIGRATION && has_table(tx, "bot_person_prefs")? {
+        return Err(refuse(
+            "holds the table bot_person_prefs of a migration that build did not have".to_string(),
+        ));
+    }
+    let held = (version - first + 1) as usize;
+    for (i, mark) in WIP_QUEUES_MARKS.iter().enumerate() {
+        if has_mark(tx, mark)? != (i < held) {
+            return Err(refuse(format!(
+                "{} the {mark}",
+                if i < held { "lacks" } else { "already has" }
+            )));
+        }
+    }
+    for v in first..=QUEUE_MAKERS_MIGRATION {
+        tx.execute_batch(MIGRATIONS[v as usize - 1])?;
+        rust_step_of(tx, MIGRATIONS, v)?;
+    }
+    let now = QUEUE_MAKERS_MIGRATION + held as u32;
+    tx.pragma_update(None, "user_version", now)?;
+    Ok(Some((version, now)))
+}
 
 fn has_table(tx: &rusqlite::Connection, table: &str) -> clax_core::Result<bool> {
     Ok(tx.query_row(
@@ -5996,7 +6312,37 @@ mod tests {
             super::QUEUE_REQUESTS_MIGRATION + 1
         );
         assert!(MIGRATIONS[first + 29].contains("CREATE INDEX queue_members_in_order"));
-        assert_eq!(MIGRATIONS.len() as u32, super::QUEUE_MAKERS_MIGRATION);
+        assert_eq!(
+            super::TAILSCALE_LOGIN_MIGRATION,
+            super::QUEUE_MAKERS_MIGRATION + 1
+        );
+        assert!(MIGRATIONS[first + 30].contains("ADD COLUMN tailscale_login"));
+        assert_eq!(
+            super::REPORTER_VIEW_MIGRATION,
+            super::TAILSCALE_LOGIN_MIGRATION + 1
+        );
+        assert!(MIGRATIONS[first + 31].contains("CREATE TABLE queue_reporters ("));
+        assert_eq!(
+            super::INSTALLS_MIGRATION,
+            super::REPORTER_VIEW_MIGRATION + 1
+        );
+        assert!(MIGRATIONS[first + 32].contains("CREATE TABLE installs ("));
+        assert_eq!(super::RESPONDERS_MIGRATION, super::INSTALLS_MIGRATION + 1);
+        assert!(MIGRATIONS[first + 33].contains("CREATE TABLE queue_responders ("));
+        assert_eq!(
+            super::QUEUE_ACCESS_MIGRATION,
+            super::RESPONDERS_MIGRATION + 1
+        );
+        assert!(MIGRATIONS[first + 34].contains("CREATE TABLE queue_member_invites ("));
+        assert_eq!(
+            super::GITHUB_ID_MIGRATION,
+            super::QUEUE_ACCESS_MIGRATION + 1
+        );
+        assert!(
+            MIGRATIONS[first + 35]
+                .contains("ALTER TABLE queue_member_invites ADD COLUMN github_id INTEGER")
+        );
+        assert_eq!(MIGRATIONS.len() as u32, super::GITHUB_ID_MIGRATION);
     }
 
     #[test]
@@ -6163,10 +6509,21 @@ mod tests {
         drop(Store::open(&home).unwrap());
         {
             let c = Connection::open(home.db_path()).unwrap();
-            // The schema as it was at 67 (without 68's analytics and 69's
-            // queue requests), with an artifact.
+            // The schema as it was at 67 (nothing of the migrations after
+            // 68 either), with an artifact.
             c.execute_batch(
-                "DROP INDEX queue_members_in_order;
+                "DROP INDEX artifact_shares_of_github_id;
+                 ALTER TABLE artifact_shares DROP COLUMN github_id;
+                 ALTER TABLE artifact_shares DROP COLUMN github_login_shown;
+                 DROP TABLE queue_member_invites;
+                 DROP TABLE queue_responders;
+                 DROP TABLE installs;
+                 DROP TABLE queue_view_sessions;
+                 DROP TABLE queue_view_codes;
+                 DROP TABLE queue_reporters;
+                 DROP INDEX viewers_tailscale_login;
+                 ALTER TABLE viewers DROP COLUMN tailscale_login;
+                 DROP INDEX queue_members_in_order;
                  ALTER TABLE queue_service_grants DROP COLUMN origins_json;
                  ALTER TABLE report_fixes DROP COLUMN verified_origin;
                  DROP TABLE queue_fix_tickets;
@@ -6188,7 +6545,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::QUEUE_MAKERS_MIGRATION);
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         let setting: String = c
             .query_row("SELECT analytics FROM artifacts", [], |r| r.get(0))
             .unwrap();
@@ -6235,7 +6592,18 @@ mod tests {
             // The schema as it was at 70: the owner's queue, a person's
             // with a triage member, and a row the person's maker had.
             c.execute_batch(
-                "DROP INDEX queue_members_in_order;
+                "DROP INDEX artifact_shares_of_github_id;
+                 ALTER TABLE artifact_shares DROP COLUMN github_id;
+                 ALTER TABLE artifact_shares DROP COLUMN github_login_shown;
+                 DROP TABLE queue_member_invites;
+                 DROP TABLE queue_responders;
+                 DROP TABLE installs;
+                 DROP TABLE queue_view_sessions;
+                 DROP TABLE queue_view_codes;
+                 DROP TABLE queue_reporters;
+                 DROP INDEX viewers_tailscale_login;
+                 ALTER TABLE viewers DROP COLUMN tailscale_login;
+                 DROP INDEX queue_members_in_order;
                  INSERT INTO queues (id, name, person, origins_json, created_at)
                  VALUES ('q_owner', 'Mine', NULL, '[]', '2026-11-01'),
                         ('q_sam', 'Sam''s', 'u_sam', '[]', '2026-11-02');
@@ -6248,7 +6616,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::QUEUE_MAKERS_MIGRATION);
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         let rows: Vec<(String, String, String, String)> = c
             .prepare(
                 "SELECT queue_id, person, role, created_at FROM queue_members
@@ -6273,7 +6641,226 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_database_reaches_64() {
+    fn migration_76_keeps_every_inbox_item_and_member_and_takes_access_and_invites() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path().join("ax"));
+        drop(Store::open(&home).unwrap());
+        {
+            let c = Connection::open(home.db_path()).unwrap();
+            // The schema as it was at 75 (the inbox as migration 70 made
+            // it), with an inbox item of each kind it took and a queue with
+            // members.
+            c.execute_batch(
+                "DROP INDEX artifact_shares_of_github_id;
+                 ALTER TABLE artifact_shares DROP COLUMN github_id;
+                 ALTER TABLE artifact_shares DROP COLUMN github_login_shown;
+                 DROP TABLE queue_member_invites;
+                 PRAGMA user_version = 75;",
+            )
+            .unwrap();
+            c.execute_batch(
+                &MIGRATIONS[super::QUEUE_REQUESTS_MIGRATION as usize - 1][MIGRATIONS
+                    [super::QUEUE_REQUESTS_MIGRATION as usize - 1]
+                    .find("CREATE TABLE inbox_items_70")
+                    .unwrap()..],
+            )
+            .unwrap();
+            for (n, kind) in [
+                "reply",
+                "version",
+                "published",
+                "question",
+                "finished",
+                "approval",
+                "connection",
+                "ended",
+                "push",
+                "remote_request",
+                "queue_request",
+            ]
+            .iter()
+            .enumerate()
+            {
+                c.execute(
+                    "INSERT INTO inbox_items (seq, id, kind, key, recipient, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 'x')",
+                    rusqlite::params![
+                        n as i64 + 10,
+                        format!("i{n}"),
+                        kind,
+                        format!("k{n}"),
+                        (n % 2 == 0).then_some("u_sam")
+                    ],
+                )
+                .unwrap();
+            }
+            assert!(
+                c.execute(
+                    "INSERT INTO inbox_items (id, kind, key, created_at) VALUES ('ia', 'access', 'ka', 'x')",
+                    [],
+                )
+                .is_err(),
+                "75 takes no access item"
+            );
+            c.execute_batch(
+                "INSERT INTO queues (id, name, person, origins_json, created_at)
+                 VALUES ('q_sam', 'Sam''s', 'u_sam', '[]', '2026-11-02');
+                 INSERT INTO queue_members (queue_id, person, role, created_at)
+                 VALUES ('q_sam', 'u_sam', 'admin', '2026-11-02'),
+                        ('q_sam', 'u_ana', 'triage', '2026-11-03'),
+                        ('q_sam', '*owner', 'triage', '2026-11-04');",
+            )
+            .unwrap();
+        }
+        /// An inbox item's `seq`, `kind`, `key` and `recipient`.
+        type Item = (i64, String, String, Option<String>);
+        let before = |c: &Connection| -> (Vec<Item>, Vec<(String, String)>) {
+            let items = c
+                .prepare("SELECT seq, kind, key, recipient FROM inbox_items ORDER BY seq")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            let members = c
+                .prepare("SELECT person, role FROM queue_members ORDER BY created_at")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            (items, members)
+        };
+        let was = before(&Connection::open(home.db_path()).unwrap());
+        assert_eq!(was.0.len(), 11);
+        drop(Store::open(&home).unwrap());
+        let c = Connection::open(home.db_path()).unwrap();
+        assert_eq!(super::QUEUE_ACCESS_MIGRATION, 76);
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
+        assert_eq!(before(&c), was, "every item and member kept");
+        c.execute(
+            "INSERT INTO inbox_items (id, kind, key, recipient, created_at)
+             VALUES ('ia', 'access', 'access:queue:q_sam@u_ana', 'u_ana', 'x')",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO queue_member_invites (id, queue_id, github_login, role, invited_by, created_at)
+             VALUES ('inv1', 'q_sam', 'octo-cat', 'triage', 'u_sam', 'x')",
+            [],
+        )
+        .unwrap();
+        assert!(
+            c.execute(
+                "INSERT INTO queue_member_invites (id, queue_id, github_login, role, created_at)
+                 VALUES ('inv2', 'q_sam', 'octo-cat', 'admin', 'x')",
+                [],
+            )
+            .is_err(),
+            "one invite per queue and login"
+        );
+        assert!(
+            c.execute(
+                "INSERT INTO queue_member_invites (id, queue_id, github_login, role, created_at)
+                 VALUES ('inv3', 'q_sam', 'Octo', 'triage', 'x')",
+                [],
+            )
+            .is_err(),
+            "a login is lowercased"
+        );
+        assert!(
+            c.execute(
+                "INSERT INTO queue_member_invites (id, queue_id, github_login, role, created_at)
+                 VALUES ('inv4', 'q_sam', 'octo', 'viewer', 'x')",
+                [],
+            )
+            .is_err(),
+            "the role is admin or triage"
+        );
+    }
+
+    #[test]
+    fn migration_77_keeps_every_share_and_invite_and_leaves_the_old_ones_bound_by_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path().join("ax"));
+        drop(Store::open(&home).unwrap());
+        {
+            let c = Connection::open(home.db_path()).unwrap();
+            // The schema as it was at 76, with a person's share, a pending
+            // share and a queue invite, each by login.
+            c.execute_batch(
+                "DROP INDEX artifact_shares_of_github_id;
+                 ALTER TABLE artifact_shares DROP COLUMN github_id;
+                 ALTER TABLE artifact_shares DROP COLUMN github_login_shown;
+                 DROP INDEX queue_member_invites_by_github_id;
+                 ALTER TABLE queue_member_invites DROP COLUMN github_id;
+                 ALTER TABLE queue_member_invites DROP COLUMN github_login_shown;
+                 PRAGMA user_version = 76;
+                 INSERT INTO artifacts (id, title, created_at, updated_at, current_version, contract_version)
+                 VALUES ('8r4m2nzy3c5v', 'Notes', 'x', 'x', 1, '1');
+                 INSERT INTO artifact_shares (id, artifact_id, viewer_id, github_login, access, created_at)
+                 VALUES ('s1', '8r4m2nzy3c5v', 'v_sam', 'sam-lee', 'editor', '2026-11-01'),
+                        ('s2', '8r4m2nzy3c5v', NULL, 'octo-cat', 'viewer', '2026-11-02');
+                 INSERT INTO queues (id, name, person, origins_json, created_at)
+                 VALUES ('q_sam', 'Sam''s', 'u_sam', '[]', '2026-11-02');
+                 INSERT INTO queue_member_invites (id, queue_id, github_login, role, invited_by, created_at)
+                 VALUES ('inv1', 'q_sam', 'octo-cat', 'triage', 'u_sam', '2026-11-03');",
+            )
+            .unwrap();
+        }
+        type Rows = (
+            Vec<(String, Option<String>, String, String)>,
+            Vec<(String, String, String)>,
+        );
+        let rows = |c: &Connection| -> Rows {
+            let shares = c
+                .prepare(
+                    "SELECT id, viewer_id, github_login, access FROM artifact_shares ORDER BY id",
+                )
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            let invites = c
+                .prepare("SELECT id, github_login, role FROM queue_member_invites ORDER BY id")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            (shares, invites)
+        };
+        let was = rows(&Connection::open(home.db_path()).unwrap());
+        assert_eq!((was.0.len(), was.1.len()), (2, 1));
+        drop(Store::open(&home).unwrap());
+        let c = Connection::open(home.db_path()).unwrap();
+        assert_eq!(super::GITHUB_ID_MIGRATION, 77);
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
+        assert_eq!(rows(&c), was, "every share and invite kept");
+        // Neither is given an account: they still wait by login (legacy).
+        let unbound: i64 = c
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM artifact_shares WHERE github_id IS NULL
+                                                          AND github_login_shown IS NULL)
+                      + (SELECT COUNT(*) FROM queue_member_invites WHERE github_id IS NULL
+                                                          AND github_login_shown IS NULL)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(unbound, 3);
+        c.execute(
+            "INSERT INTO queue_member_invites (id, queue_id, github_login, role, created_at,
+                 github_id, github_login_shown)
+             VALUES ('inv2', 'q_sam', 'mona', 'admin', 'x', 583231, 'Mona')",
+            [],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_fresh_database_reaches_77() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at(dir.path().join("ax"));
         drop(Store::open(&home).unwrap());
@@ -6303,7 +6890,13 @@ mod tests {
         assert_eq!(super::PREVIEW_FIXES_MIGRATION, 69);
         assert_eq!(super::QUEUE_REQUESTS_MIGRATION, 70);
         assert_eq!(super::QUEUE_MAKERS_MIGRATION, 71);
-        assert_eq!(user_version(&c), super::QUEUE_MAKERS_MIGRATION);
+        assert_eq!(super::TAILSCALE_LOGIN_MIGRATION, 72);
+        assert_eq!(super::REPORTER_VIEW_MIGRATION, 73);
+        assert_eq!(super::INSTALLS_MIGRATION, 74);
+        assert_eq!(super::RESPONDERS_MIGRATION, 75);
+        assert_eq!(super::QUEUE_ACCESS_MIGRATION, 76);
+        assert_eq!(super::GITHUB_ID_MIGRATION, 77);
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         assert!(super::JOBS_TABLES.contains(&"job_step_marks"));
         for table in super::JOBS_TABLES {
             assert_eq!(table_count(&c, table), 1, "{table}");
@@ -7083,7 +7676,7 @@ mod tests {
 
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::QUEUE_MAKERS_MIGRATION);
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         for table in [
             "legal_agreements",
@@ -7581,14 +8174,17 @@ mod tests {
         // the feedback loop's to 61, the price catalog's to 62, the web lines' to 63,
         // the run bindings' to 64, the surfaces' to 65, the key problem's
         // to 66, the Content Security Policy's to 67, analytics' to 68, the
-        // preview fixes' to 69, the queue requests' to 70 and the queue makers' to 71.
+        // preview fixes' to 69, the queue requests' to 70, the queue makers' to
+        // 71, the tailnet login's to 72, the reporter view's to 73, the
+        // installs' to 74, the responders' to 75 and the queue access's to
+        // 76.
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at(dir.path().join("ax"));
         installed_at_43(&home);
         drop(Store::open(&home).unwrap());
         let (cols, before) = {
             let c = Connection::open(home.db_path()).unwrap();
-            assert_eq!(user_version(&c), super::QUEUE_MAKERS_MIGRATION);
+            assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
             (columns_of(&c), every_row(&c))
         };
 
@@ -7596,8 +8192,8 @@ mod tests {
         let c = Connection::open(home.db_path()).unwrap();
         assert_eq!(
             user_version(&c),
-            super::QUEUE_MAKERS_MIGRATION + 1,
-            "ClaxBot's 50 and the migrations 51 to 71 after it are one later now"
+            MIGRATIONS.len() as u32 + 1,
+            "ClaxBot's 50 and the migrations 51 to 76 after it are one later now"
         );
         assert_eq!(shape_of(&c), fresh, "the later build's schema");
         assert_eq!(rows_in(&c, &cols), before, "every row kept");
@@ -7616,7 +8212,7 @@ mod tests {
             "ok"
         );
         let copied = Connection::open(&copy).unwrap();
-        assert_eq!(user_version(&copied), super::QUEUE_MAKERS_MIGRATION);
+        assert_eq!(user_version(&copied), MIGRATIONS.len() as u32);
         assert_eq!(
             every_row(&copied),
             before,
@@ -7630,7 +8226,7 @@ mod tests {
         crate::migrate_with(&mut c, &later).unwrap();
         assert_eq!(
             (user_version(&c), schema_of(&c), every_row(&c)),
-            (super::QUEUE_MAKERS_MIGRATION + 1, schema, rows)
+            (MIGRATIONS.len() as u32 + 1, schema, rows)
         );
     }
 
@@ -7904,7 +8500,7 @@ mod tests {
     fn every_installed_home_opens_at_the_last_migration_keeping_every_table_and_row() {
         let fresh = fresh_shape();
         let last = MIGRATIONS.len() as u32;
-        assert_eq!(last, super::QUEUE_MAKERS_MIGRATION);
+        assert_eq!(last, super::GITHUB_ID_MIGRATION);
         for (name, fixtures) in installed_homes() {
             let dir = tempfile::tempdir().unwrap();
             let home = Home::at(dir.path().join("ax"));
@@ -8249,6 +8845,322 @@ mod tests {
         }
     }
 
+    /// A database a wip/bdelanghe build left: main's 1 to 39, then
+    /// `viewers.tailscale_login` as its 40. Opened, it gets main's 40 on
+    /// (`briefs`) and keeps each viewer's login.
+    #[test]
+    fn a_wip_tailscale_database_is_renumbered_and_keeps_its_logins() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path().join("ax"));
+        home.ensure_dirs().unwrap();
+        {
+            let mut c = Connection::open(home.db_path()).unwrap();
+            for v in 0..super::WIP_TAILSCALE_VERSION - 1 {
+                let tx = c.transaction().unwrap();
+                tx.execute_batch(MIGRATIONS[v as usize]).unwrap();
+                super::rust_step(&tx, v + 1).unwrap();
+                tx.pragma_update(None, "user_version", v + 1).unwrap();
+                tx.commit().unwrap();
+            }
+            c.execute_batch(MIGRATIONS[super::TAILSCALE_LOGIN_MIGRATION as usize - 1])
+                .unwrap();
+            c.pragma_update(None, "user_version", super::WIP_TAILSCALE_VERSION)
+                .unwrap();
+        }
+        // A wip database with no logins migrates; one names a viewer here.
+        let st = Store::open(&home).unwrap();
+        let v = st.tailscale_viewer("alex@github", Some("Alex")).unwrap();
+        drop(st);
+        {
+            let c = Connection::open(home.db_path()).unwrap();
+            assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
+            assert_eq!(table_count(&c, "briefs"), 1);
+        }
+        // Another wip database already holding that viewer and its login.
+        let dir2 = tempfile::tempdir().unwrap();
+        let home2 = Home::at(dir2.path().join("ax"));
+        home2.ensure_dirs().unwrap();
+        {
+            let mut c = Connection::open(home2.db_path()).unwrap();
+            for v in 0..super::WIP_TAILSCALE_VERSION - 1 {
+                let tx = c.transaction().unwrap();
+                tx.execute_batch(MIGRATIONS[v as usize]).unwrap();
+                super::rust_step(&tx, v + 1).unwrap();
+                tx.pragma_update(None, "user_version", v + 1).unwrap();
+                tx.commit().unwrap();
+            }
+            c.execute_batch(MIGRATIONS[super::TAILSCALE_LOGIN_MIGRATION as usize - 1])
+                .unwrap();
+            c.execute(
+                "INSERT INTO viewers (id, public_id, created_at, minted_local, tailscale_login)
+                 VALUES (?1, ?2, '2026-10-25T00:00:00Z', 0, 'alex@github')",
+                rusqlite::params![v.id, v.public_id],
+            )
+            .unwrap();
+            c.pragma_update(None, "user_version", super::WIP_TAILSCALE_VERSION)
+                .unwrap();
+        }
+        let st = Store::open(&home2).unwrap();
+        let again = st.tailscale_viewer("alex@github", Some("Alex")).unwrap();
+        assert_eq!(
+            (again.id.as_str(), again.public_id.as_str()),
+            (v.id.as_str(), v.public_id.as_str()),
+            "the login names the same viewer"
+        );
+        drop(st);
+        let c = Connection::open(home2.db_path()).unwrap();
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
+        assert_eq!(table_count(&c, "briefs"), 1, "main's 40 ran");
+        assert_eq!(table_count(&c, "tags"), 1);
+    }
+
+    /// A database a later wip/bdelanghe build left: main's 1 to 54, then
+    /// `viewers.tailscale_login` as its 55. Opened, it gets main's 55 on
+    /// (`device_codes.return_to` to the queues) and keeps each viewer's
+    /// login.
+    #[test]
+    fn a_wip_tailscale_database_at_55_is_renumbered_and_keeps_its_logins() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path().join("ax"));
+        home.ensure_dirs().unwrap();
+        {
+            let mut c = Connection::open(home.db_path()).unwrap();
+            for v in 0..super::WIP_TAILSCALE_VERSION_55 - 1 {
+                let tx = c.transaction().unwrap();
+                tx.execute_batch(MIGRATIONS[v as usize]).unwrap();
+                super::rust_step(&tx, v + 1).unwrap();
+                tx.pragma_update(None, "user_version", v + 1).unwrap();
+                tx.commit().unwrap();
+            }
+            c.execute_batch(MIGRATIONS[super::TAILSCALE_LOGIN_MIGRATION as usize - 1])
+                .unwrap();
+            c.execute(
+                "INSERT INTO viewers (id, public_id, created_at, minted_local, tailscale_login)
+                 VALUES ('v1', 'p1', '2026-10-25T00:00:00Z', 0, 'alex@github')",
+                [],
+            )
+            .unwrap();
+            c.pragma_update(None, "user_version", super::WIP_TAILSCALE_VERSION_55)
+                .unwrap();
+        }
+        let st = Store::open(&home).unwrap();
+        let again = st.tailscale_viewer("alex@github", Some("Alex")).unwrap();
+        assert_eq!(
+            (again.id.as_str(), again.public_id.as_str()),
+            ("v1", "p1"),
+            "the login names the same viewer"
+        );
+        drop(st);
+        let c = Connection::open(home.db_path()).unwrap();
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
+        assert!(super::has_column(&c, "device_codes", "return_to").unwrap());
+        assert_eq!(table_count(&c, "queues"), 1, "main's 59 ran");
+    }
+
+    /// A database a wip/bdelanghe build of 2026-11 left: main's 1 to 59,
+    /// then `viewers.tailscale_login` as its 60. Opened, it gets main's 60
+    /// on (the browser login, the feedback loop, the price catalog) and
+    /// keeps each viewer's login.
+    #[test]
+    fn a_wip_tailscale_database_at_60_is_renumbered_and_keeps_its_logins() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path().join("ax"));
+        home.ensure_dirs().unwrap();
+        {
+            let mut c = Connection::open(home.db_path()).unwrap();
+            for v in 0..super::WIP_TAILSCALE_VERSION_60 - 1 {
+                let tx = c.transaction().unwrap();
+                tx.execute_batch(MIGRATIONS[v as usize]).unwrap();
+                super::rust_step(&tx, v + 1).unwrap();
+                tx.pragma_update(None, "user_version", v + 1).unwrap();
+                tx.commit().unwrap();
+            }
+            c.execute_batch(MIGRATIONS[super::TAILSCALE_LOGIN_MIGRATION as usize - 1])
+                .unwrap();
+            c.execute(
+                "INSERT INTO viewers (id, public_id, created_at, minted_local, tailscale_login)
+                 VALUES ('v1', 'p1', '2026-11-01T00:00:00Z', 0, 'alex@github')",
+                [],
+            )
+            .unwrap();
+            c.pragma_update(None, "user_version", super::WIP_TAILSCALE_VERSION_60)
+                .unwrap();
+        }
+        let st = Store::open(&home).unwrap();
+        let again = st.tailscale_viewer("alex@github", Some("Alex")).unwrap();
+        assert_eq!(
+            (again.id.as_str(), again.public_id.as_str()),
+            ("v1", "p1"),
+            "the login names the same viewer"
+        );
+        drop(st);
+        let c = Connection::open(home.db_path()).unwrap();
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
+        for table in [
+            "owner_browser_sessions",
+            "report_fixes",
+            "price_catalog",
+            "queue_reporters",
+        ] {
+            assert_eq!(
+                table_count(&c, table),
+                1,
+                "main's 60 to 62 and 64 ran: {table}"
+            );
+        }
+    }
+
+    /// A database as a wip/bdelanghe build of 2026-11 left it at `at` (63
+    /// to 66): main's 1 to 62, then the first `at - 62` of the tailnet
+    /// login, the reporter view, the installs and the responders, with a
+    /// viewer's login.
+    fn wip_queues_database(home: &Home, at: u32) {
+        wip_queues_database_over(home, super::PRICE_CATALOG_MIGRATION, at);
+    }
+
+    /// As [`wip_queues_database`], the four following main's 1 to `under`:
+    /// 62 for the builds before 2026-11-24, 68 for those of that day.
+    fn wip_queues_database_over(home: &Home, under: u32, at: u32) {
+        home.ensure_dirs().unwrap();
+        let mut c = Connection::open(home.db_path()).unwrap();
+        for v in 0..under {
+            let tx = c.transaction().unwrap();
+            tx.execute_batch(MIGRATIONS[v as usize]).unwrap();
+            super::rust_step(&tx, v + 1).unwrap();
+            tx.pragma_update(None, "user_version", v + 1).unwrap();
+            tx.commit().unwrap();
+        }
+        for i in 0..at - under {
+            c.execute_batch(MIGRATIONS[(super::TAILSCALE_LOGIN_MIGRATION + i) as usize - 1])
+                .unwrap();
+        }
+        c.execute(
+            "INSERT INTO viewers (id, public_id, created_at, minted_local, tailscale_login)
+             VALUES ('v1', 'p1', '2026-11-01T00:00:00Z', 0, 'alex@github')",
+            [],
+        )
+        .unwrap();
+        c.pragma_update(None, "user_version", at).unwrap();
+    }
+
+    /// A database a wip/bdelanghe build left at 63 to 66 (the tailnet
+    /// login, the reporter view, the installs and the responders where
+    /// main's 63 to 66 are other migrations) opens at this build's last
+    /// migration with a fresh database's schema and every row it had.
+    #[test]
+    fn a_wip_queues_database_is_renumbered_and_keeps_its_rows() {
+        let fresh = fresh_shape();
+        for at in super::WEB_MIGRATION..=super::KEY_PROBLEM_MIGRATION {
+            let dir = tempfile::tempdir().unwrap();
+            let home = Home::at(dir.path().join("ax"));
+            wip_queues_database(&home, at);
+            let before: i64 = {
+                let c = Connection::open(home.db_path()).unwrap();
+                c.query_row("SELECT COUNT(*) FROM viewers", [], |r| r.get(0))
+                    .unwrap()
+            };
+            let st = Store::open(&home).unwrap();
+            let again = st.tailscale_viewer("alex@github", Some("Alex")).unwrap();
+            assert_eq!(
+                (again.id.as_str(), again.public_id.as_str()),
+                ("v1", "p1"),
+                "at {at}: the login names the same viewer"
+            );
+            drop(st);
+            let mut c = Connection::open(home.db_path()).unwrap();
+            assert_eq!(user_version(&c), MIGRATIONS.len() as u32, "at {at}");
+            assert_eq!(shape_of(&c), fresh, "at {at}: a fresh database's schema");
+            // Main's 63 to 68 ran (the web lines are seeded), and no viewer
+            // was made or lost.
+            let (viewers, web_lines): (i64, i64) = c
+                .query_row(
+                    "SELECT (SELECT COUNT(*) FROM viewers),
+                            (SELECT COUNT(*) FROM cost_lines WHERE unit = 'kreq')",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(viewers, before, "at {at}: every viewer kept");
+            assert!(web_lines > 0, "at {at}: main's 63 seeded the web lines");
+            assert_eq!(
+                c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
+                    .unwrap(),
+                "ok"
+            );
+            // Opened again, nothing changes.
+            let (schema, rows) = (schema_of(&c), every_row(&c));
+            crate::migrate_with(&mut c, &super::NUMBERING).unwrap();
+            assert_eq!((schema_of(&c), every_row(&c)), (schema, rows), "at {at}");
+        }
+    }
+
+    /// A database a wip/bdelanghe build of 2026-11-24 left at 69 to 72
+    /// (main's 63 to 68, then the four) opens at this build's last
+    /// migration with a fresh database's schema and its viewer.
+    #[test]
+    fn a_wip_queues_database_of_2026_11_24_is_renumbered_too() {
+        let fresh = fresh_shape();
+        for at in super::PREVIEW_FIXES_MIGRATION..=super::PREVIEW_FIXES_MIGRATION + 3 {
+            let dir = tempfile::tempdir().unwrap();
+            let home = Home::at(dir.path().join("ax"));
+            wip_queues_database_over(&home, super::ANALYTICS_MIGRATION, at);
+            let st = Store::open(&home).unwrap();
+            let again = st.tailscale_viewer("alex@github", Some("Alex")).unwrap();
+            assert_eq!(
+                (again.id.as_str(), again.public_id.as_str()),
+                ("v1", "p1"),
+                "at {at}: the login names the same viewer"
+            );
+            drop(st);
+            let mut c = Connection::open(home.db_path()).unwrap();
+            assert_eq!(user_version(&c), MIGRATIONS.len() as u32, "at {at}");
+            assert_eq!(shape_of(&c), fresh, "at {at}: a fresh database's schema");
+            assert_eq!(
+                c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
+                    .unwrap(),
+                "ok"
+            );
+            let (schema, rows) = (schema_of(&c), every_row(&c));
+            crate::migrate_with(&mut c, &super::NUMBERING).unwrap();
+            assert_eq!((schema_of(&c), every_row(&c)), (schema, rows), "at {at}");
+        }
+    }
+
+    /// A database at 63 to 66 with the tailnet login but not exactly the
+    /// marks its version names, or with main's 63, was made by no build:
+    /// it is refused and left as it was.
+    #[test]
+    fn a_wip_queues_database_no_build_made_is_refused_unchanged() {
+        for (at, damage) in [
+            (super::WEB_MIGRATION + 1, "DROP TABLE queue_reporters;"),
+            (
+                super::WEB_MIGRATION,
+                "CREATE TABLE installs (id TEXT PRIMARY KEY);",
+            ),
+            (
+                super::WEB_MIGRATION + 3,
+                "CREATE TABLE bot_person_prefs (id TEXT PRIMARY KEY);",
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let home = Home::at(dir.path().join("ax"));
+            wip_queues_database(&home, at);
+            let mut c = Connection::open(home.db_path()).unwrap();
+            c.execute_batch(damage).unwrap();
+            let (schema, rows) = (schema_of(&c), every_row(&c));
+            let err = crate::migrate_with(&mut c, &super::NUMBERING).unwrap_err();
+            assert!(
+                matches!(err, clax_core::CoreError::MigrationFailed { at: v, .. } if v == at),
+                "{damage}: {err}"
+            );
+            assert_eq!(
+                (user_version(&c), schema_of(&c), every_row(&c)),
+                (at, schema, rows),
+                "{damage}"
+            );
+        }
+    }
+
     /// The runs of [`at_63_with_runs`], by what each is.
     const RUN_QUEUED: &str = "01JC0000000000000000000001";
     const RUN_MID: &str = "01JC0000000000000000000002";
@@ -8525,7 +9437,7 @@ mod tests {
 
         let st = opened_after_the_runs(&home);
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::QUEUE_MAKERS_MIGRATION);
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         assert_eq!(shape_of(&c), fresh_shape(), "a fresh database's schema");
         assert_eq!(
             run_indexes(&c),
@@ -8801,7 +9713,7 @@ mod tests {
         );
         drop(opened_after_the_runs(&home));
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::QUEUE_MAKERS_MIGRATION);
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         let before = every_row(&c);
         let set = |sql: &str| {
             c.execute(
@@ -8891,7 +9803,7 @@ mod tests {
             .query_row([], |r| r.get::<_, i64>(0))
             .unwrap();
         crate::migrate_with(&mut c, &super::NUMBERING).unwrap();
-        assert_eq!(user_version(&c), super::QUEUE_MAKERS_MIGRATION);
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         let finished: i64 = c
             .prepare_cached("SELECT count(*) FROM bot_runs WHERE status = 'finished'")
             .unwrap()
@@ -9213,7 +10125,7 @@ mod tests {
 
         let st = opened_after_the_runs(&home);
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::QUEUE_MAKERS_MIGRATION);
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         assert_eq!(shape_of(&c), fresh_shape(), "a fresh database's schema");
         assert_eq!(
             rows_in(&c, &cols),
@@ -9473,7 +10385,7 @@ mod tests {
         drop(at_64_with_runs(&home));
         drop(opened_after_the_runs(&home));
         let mut c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::QUEUE_MAKERS_MIGRATION);
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         let (schema, rows) = (schema_of(&c), every_row(&c));
         let before = super::Numbering {
             migrations: &MIGRATIONS[..super::RUN_BINDINGS_MIGRATION as usize],
@@ -9484,7 +10396,7 @@ mod tests {
             matches!(
                 refused,
                 Err(clax_core::CoreError::SchemaNewer { found, known })
-                    if found == super::QUEUE_MAKERS_MIGRATION
+                    if found == MIGRATIONS.len() as u32
                         && known == super::RUN_BINDINGS_MIGRATION
             ),
             "{refused:?}"

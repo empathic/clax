@@ -39,6 +39,10 @@
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h7" /></svg>
       <span class="word">Queues</span>
     </a>
+    <a class="queues-link" href="/reports" aria-label="Reports" aria-current={p.current === "reports" ? "page" : undefined}>
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h6l2.5 2.5v8.5h-8.5zM6 7.5h4.5M6 10h4.5" /></svg>
+      <span class="word">Reports</span>
+    </a>
   {/if}
   {#if p.feedback}<span class="fb-slot">{#if p.Menu}<p.Menu />{/if}</span>{/if}
   {#if p.member}

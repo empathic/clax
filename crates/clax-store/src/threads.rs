@@ -346,6 +346,11 @@ pub(crate) fn take_in(
     else {
         return Err(CoreError::NotFound);
     };
+    // A routed artifact's threads have no agent owner
+    // ([`Store::set_routed_artifacts`]).
+    if st.routed(&aid) {
+        return Ok(false);
+    }
     tx.execute(
         "UPDATE threads SET target_session_id = ?2 WHERE id = ?1",
         params![tid, sid],
@@ -2019,6 +2024,8 @@ impl Store {
                 params![thread_id],
             )?;
             let linked = then(tx, &t)?;
+            // Nothing on it waits on anyone now: its replies are read.
+            super::inbox::read_by_resolve(tx, thread_id, &now)?;
             if t.status != "resolved" {
                 let mut rec = resolve_record(&now, &t.artifact_id, thread_id, Some(by), linked);
                 if let Some(r) = reason {

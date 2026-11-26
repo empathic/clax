@@ -58,6 +58,8 @@ mod api_claxbot;
 mod api_claxbot_run;
 #[cfg(any(not(clax_split), clax_split = "api_client_imports"))]
 mod api_client_imports;
+#[cfg(any(not(clax_split), clax_split = "api_confirm_chitin"))]
+mod api_confirm_chitin;
 #[cfg(any(not(clax_split), clax_split = "api_confirmations"))]
 mod api_confirmations;
 #[cfg(any(not(clax_split), clax_split = "api_content"))]
@@ -98,6 +100,8 @@ mod api_hosted_content;
 mod api_hosted_github;
 #[cfg(any(not(clax_split), clax_split = "api_inbox"))]
 mod api_inbox;
+#[cfg(any(not(clax_split), clax_split = "api_installs"))]
+mod api_installs;
 #[cfg(any(not(clax_split), clax_split = "api_jobs"))]
 mod api_jobs;
 #[cfg(any(not(clax_split), clax_split = "api_linked"))]
@@ -112,6 +116,8 @@ mod api_live_site;
 mod api_live_sites;
 #[cfg(any(not(clax_split), clax_split = "api_live_watch"))]
 mod api_live_watch;
+#[cfg(any(not(clax_split), clax_split = "api_local_github"))]
+mod api_local_github;
 #[cfg(any(not(clax_split), clax_split = "api_local_trust"))]
 mod api_local_trust;
 #[cfg(any(not(clax_split), clax_split = "api_locked"))]
@@ -162,6 +168,8 @@ mod api_remote_watch;
 mod api_remotes;
 #[cfg(any(not(clax_split), clax_split = "api_remotes_app"))]
 mod api_remotes_app;
+#[cfg(any(not(clax_split), clax_split = "api_request_cause"))]
+mod api_request_cause;
 #[cfg(any(not(clax_split), clax_split = "api_resolve"))]
 mod api_resolve;
 #[cfg(any(not(clax_split), clax_split = "api_restore"))]
@@ -176,6 +184,8 @@ mod api_seats;
 mod api_sessions;
 #[cfg(any(not(clax_split), clax_split = "api_settings"))]
 mod api_settings;
+#[cfg(any(not(clax_split), clax_split = "api_sign"))]
+mod api_sign;
 #[cfg(any(not(clax_split), clax_split = "api_site"))]
 mod api_site;
 #[cfg(any(not(clax_split), clax_split = "api_site_access"))]
@@ -188,6 +198,8 @@ mod api_site_api;
 mod api_stream;
 #[cfg(any(not(clax_split), clax_split = "api_tags"))]
 mod api_tags;
+#[cfg(any(not(clax_split), clax_split = "api_tailscale"))]
+mod api_tailscale;
 #[cfg(any(not(clax_split), clax_split = "api_threads"))]
 mod api_threads;
 #[cfg(any(not(clax_split), clax_split = "api_timeout"))]
@@ -196,12 +208,15 @@ mod api_timeout;
 mod api_tool_call_ids;
 #[cfg(any(not(clax_split), clax_split = "api_toolpath"))]
 mod api_toolpath;
+mod api_trusted_frames;
 #[cfg(any(not(clax_split), clax_split = "api_viewers"))]
 mod api_viewers;
 #[cfg(any(not(clax_split), clax_split = "api_visibility"))]
 mod api_visibility;
 #[cfg(any(not(clax_split), clax_split = "api_watches"))]
 mod api_watches;
+#[cfg(any(not(clax_split), clax_split = "api_web_push"))]
+mod api_web_push;
 #[cfg(any(not(clax_split), clax_split = "api_where_to_ask"))]
 mod api_where_to_ask;
 #[cfg(any(not(clax_split), clax_split = "api_working"))]

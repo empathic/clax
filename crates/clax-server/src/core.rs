@@ -68,6 +68,22 @@ pub struct CoreConfig {
     pub web: Arc<dyn clax_core::embedded::FileTree>,
     /// Hosted mode ([`clax_http::hosted`]), or `None` for the local daemon.
     pub hosted: Option<Arc<clax_http::hosted::Hosted>>,
+    /// The DNS names the API answers to beside this machine's own (the
+    /// home's `[serve] trusted_hosts`, which `clax serve` reads); empty for
+    /// none.
+    pub trusted_hosts: Vec<String>,
+    /// Whether a request through `tailscale serve` on one of
+    /// `trusted_hosts` is the viewer its tailnet login names (the home's
+    /// `[serve] tailscale_identity`).
+    pub tailscale_identity: bool,
+    /// The tailnet login whose browser, through `tailscale serve` on one of
+    /// `trusted_hosts`, is the owner's (the home's `[serve]
+    /// owner_tailscale_login`); `None` for none.
+    pub owner_tailscale_login: Option<String>,
+    /// Whether a shell on one of `trusted_hosts` frames each artifact from
+    /// a path of that host, sandboxed (the home's `[serve]
+    /// trusted_host_frames`).
+    pub trusted_host_frames: bool,
     /// Serve nothing but `/healthz`, static files and content by ID without
     /// a credential ([`AppState::require_credential`]).
     pub require_credential: bool,
@@ -198,6 +214,10 @@ impl Core {
             terminal_after_s,
             bind: cfg.bind,
             port,
+            trusted_hosts: cfg.trusted_hosts,
+            tailscale_identity: cfg.tailscale_identity,
+            owner_tailscale_login: cfg.owner_tailscale_login,
+            trusted_host_frames: cfg.trusted_host_frames,
             hosted: cfg.hosted,
             web: cfg.web,
             embed: cfg.embed,
@@ -210,6 +230,61 @@ impl Core {
         if cfg.quickstart {
             state.quickstart = clax_core::quickstart::Release::from_tree(&*state.web).map(Arc::new);
         }
+        state.owner_devices = owner_devices(&state.owner_tailscale_login, &config)?;
+        // `[serve] routed_artifacts`: a bad list stops the daemon. Their
+        // threads' owners are released here, once per start.
+        if let (None, Ok(c)) = (&state.hosted, &config) {
+            let routed = c.serve_routed_artifacts()?;
+            if !routed.is_empty() {
+                let touched = state
+                    .store
+                    .set_routed_artifacts(&clax_core::audit::AuditCtx::DAEMON, &routed)?;
+                let artifacts = match &routed {
+                    clax_core::config::RoutedArtifacts::All => vec!["*"],
+                    clax_core::config::RoutedArtifacts::Listed(ids) => {
+                        ids.iter().map(|a| a.as_str()).collect()
+                    }
+                };
+                tracing::info!(artifacts = ?artifacts, released = touched.threads.len(), "comments of these artifacts go to no agent session");
+            }
+        }
+        // `[serve] apps_file`: the apps home declares, which queue and
+        // install origins and Clax's own origin follow. A bad file stops the
+        // daemon rather than admit by a table it cannot read.
+        if let (None, Ok(c)) = (&state.hosted, &config) {
+            let apps = c.serve_apps()?;
+            if !apps.is_empty() {
+                tracing::info!(own = ?apps.service_origin(clax_core::apps::SELF), "queue origins follow the apps home declares");
+            }
+            state.store.set_apps(apps);
+        }
+        // `[sign]`: a bad table stops the daemon, as `[serve]`'s owner keys do.
+        state.sign = match (&state.hosted, &config) {
+            (None, Ok(c)) => c.sign()?.map(Arc::new),
+            _ => None,
+        };
+        // `[github]`: GitHub sign-in on a local daemon, its client secret
+        // read from the variable it names. A bad table stops the daemon; a
+        // secret that is unset leaves sign-in off, logged.
+        state.local_github = match (&state.hosted, &config) {
+            (None, Ok(c)) => match c.github()? {
+                Some(g) => {
+                    let l = clax_http::github::LocalGitHub::from_config(&g, port, &|var| {
+                        std::env::var(var).ok()
+                    });
+                    match &l {
+                        Some(l) => tracing::info!(origins = ?l.origins, "GitHub sign-in is on"),
+                        None => tracing::warn!(
+                            variable = %g.client_secret_env,
+                            "[github] is set but its client secret variable is unset or empty: GitHub sign-in stays off"
+                        ),
+                    }
+                    l.map(Arc::new)
+                }
+                None => None,
+            },
+            _ => None,
+        };
         // The core's `net` keeps a shared disk cache in the home.
         state.net = Arc::new(clax_http::net_cache::daemon_net(cfg.home.root()));
         state.bot = Arc::new(local_bot(&state, cfg.catalog_url));
@@ -772,6 +847,35 @@ fn background_tasks(state: &AppState, reap_interval: Duration) -> Vec<tokio::tas
         sweeper,
         catalog,
     ]
+}
+
+/// The owner's tailnet devices (`[serve] owner_tailscale_nodes`), named by
+/// the home's `tailscale` CLI, when the home has an owner tailnet login and
+/// lists them; `None` otherwise (an embedded core has no login, and a home
+/// whose config does not load keeps the login on any device, as `clax serve`
+/// refuses to start on one).
+///
+/// # Errors
+/// When the list or the CLI is invalid: the daemon does not start.
+fn owner_devices(
+    login: &Option<Arc<str>>,
+    config: &clax_core::Result<clax_core::config::HomeConfig>,
+) -> anyhow::Result<Option<Arc<clax_http::tailnet::OwnerDevices>>> {
+    let (Some(login), Ok(config)) = (login, config) else {
+        return Ok(None);
+    };
+    let Some(d) = config.serve_owner_tailscale_devices()? else {
+        return Ok(None);
+    };
+    tracing::info!(login = %login, nodes = ?d.nodes, tailscale = %d.tailscale, "the owner's tailnet login is the owner only from these devices");
+    Ok(Some(Arc::new(clax_http::tailnet::OwnerDevices::new(
+        d.nodes,
+        Arc::new(clax_http::tailnet::CliWhois {
+            tailscale: d.tailscale.into(),
+            timeout: Duration::from_secs(2),
+        }),
+        Arc::new(clax_core::working::SystemClock),
+    ))))
 }
 
 #[cfg(test)]

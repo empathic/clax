@@ -15,6 +15,9 @@ export type Mode = "element" | "area" | "screen";
 /** A value, or a function that gives it (perhaps later). */
 export type Given<T> = T | (() => T | Promise<T>);
 
+/** Where "Your reports" shows: `OverlayOptions.reports`. */
+export type ReportsMode = "button" | "off";
+
 /** A reporter token: `cxr_…`, bound to a key, an origin and a reporter ID. */
 export interface ReporterToken {
   token: string;
@@ -23,7 +26,7 @@ export interface ReporterToken {
 
 /** Gets a reporter token for the key `publicKey` (unpadded base64url) from
  * the deployer's own backend, which mints it with the queue's service grant. */
-export type ReporterAuth = (publicKey: string) => Promise<ReporterToken>;
+export type ReporterAuth = (publicKey: string, trace?: { traceparent: string }) => Promise<ReporterToken>;
 
 /** The release of the host app the reporter ran, as the host names it. */
 export interface Release {
@@ -186,14 +189,18 @@ export interface OverlayOptions {
    * served at the root of its own host, so a URL with a path, query or
    * fragment is refused with a `TypeError`. */
   instance: string;
-  /** The queue's ID. */
-  queue: string;
+  /** The queue's ID. Optional with an install, whose config names it. */
+  queue?: string;
+  /** The install's ID, whose config Clax serves (its queue, wording, and whether it shows "Your reports" and the element picker). Default `<meta name="clax-install">`'s content. The overlay starts once the config is fetched, else on this page's own options. */
+  install?: string;
   /** Gets a reporter token for the reporter's public key, from the deployer's backend. */
   auth: ReporterAuth;
   /** `"corner"` (the default): Report and "Your reports" in the bottom right corner; `false`: none. */
   launcher?: "corner" | false;
   /** Whether this reporter may file reports (default true). */
   canFile?: boolean;
+  /** `"button"` (the default): "Your reports" beside Report; `"off"`: no "Your reports", panel or polling. Default `<meta name="clax-reports">`'s content. */
+  reports?: ReportsMode;
   /** The host's `release`, `flags` and `app`, or a function giving them, called when a capture starts. */
   context?: Given<HostContext>;
   /** JSON attached to each report, or a function giving it, called once per report. */
@@ -218,6 +225,14 @@ export interface OverlayOptions {
    * minutes per user rather than on every page load. Without it, every
    * page load asks `auth` for a token. */
   user?: string;
+  /** The plugins (`@empathic/clax-client-sdk/plugins`); default the classic set. */
+  plugins?: ClaxPlugin[];
+  /** How the composer is shown: a presentation plugin's id. */
+  presentation?: string;
+  /** `--clax-*` custom properties: the site's look. */
+  theme?: Record<string, string>;
+  /** Filters and attachments turned on or off (by id), over each plugin's own default. */
+  defaults?: Record<string, boolean>;
   /** Your own page of the reporter's reports: called, in place of opening
    * "Your reports", by the Filed notice's "View in …" (with the report just
    * filed) and the corner launcher's "Your reports" (with none). The notice
@@ -229,19 +244,107 @@ export interface OverlayOptions {
   reportsLabel?: string;
 }
 
+/** The plugin contract (web/sdk/src/plugin.ts), version 1. */
+export type Capability = "dom:read" | "dom:render" | "media:display" | "storage:local" | "net:host";
+export interface SentRow { id: string; label: string; preview: string; bytes?: number; optIn: boolean; default: boolean; privacyNote?: string }
+export interface Box { x: number; y: number; w: number; h: number }
+export interface CaptureContribution { id: string; label: string; method: "dom" | "display"; supported?(win: Window): boolean; take(req: unknown): Promise<unknown> }
+export interface AnnotateTool { id: string; label: string; key?: string }
+export interface AnnotateContribution { tools: AnnotateTool[]; ui?: unknown }
+export interface FilterInput { png: Blob; at: Box; scale: number; doc: Document }
+export interface FilterOutput { png: Blob; note: string | null }
+export interface FilterContribution { id: string; label: string; default: boolean; apply(input: FilterInput): Promise<FilterOutput> }
+export interface AttachmentData { diagnostics?: DiagLine[]; release?: Release; environment?: Partial<Environment>; app?: Record<string, unknown> }
+export interface Collected { data: AttachmentData; row: SentRow | null }
+export interface AttachmentContribution { id: string; label: string; default: boolean; collect(ctx: { doc: Document }): Promise<Collected> | Collected }
+export interface PickerContribution { id: string; label: string; key?: string; mode?: "element" | "area" | "screen"; refine?(target: Element | Range | null, doc: Document): Record<string, unknown> | null }
+export type Layout = "dock" | "dialog" | "drawer" | "sheet" | "window";
+export interface HandoffRequest { mode: "element" | "area" | "screen" | "note"; url: string; title: string }
+export interface PresentationContribution { id: string; label: string; layout: Layout; available?(win: Window): boolean; fallback?: string; handoff?(req: HandoffRequest, win: Window): boolean }
+export interface Contributions {
+  capture?: CaptureContribution[];
+  annotate?: AnnotateContribution;
+  filters?: FilterContribution[];
+  attachments?: AttachmentContribution[];
+  pickers?: PickerContribution[];
+  presentations?: PresentationContribution[];
+  theme?: { tokens: Record<string, string> };
+  adapter?: { name: string };
+  self?: { instance: string; queue: string };
+}
+export interface BusEvents {
+  pick: { mode: string; target: Element | Range | null };
+  compose: { body: string };
+  "before-send": { body: string; rows: SentRow[] };
+  sent: { id: string };
+  reply: { id: string };
+  error: { message: string };
+}
+export type BusMessage<E extends keyof BusEvents> = BusEvents[E] & { readonly event: E; cancel(reason: string): void };
+export interface PluginContext {
+  on<E extends keyof BusEvents>(event: E, fn: (m: BusMessage<E>) => void): () => void;
+  granted: readonly Capability[];
+}
+export interface ClaxPlugin {
+  name: string;
+  version: string;
+  apiVersion: number;
+  capabilities: Capability[];
+  contributes: Contributions;
+  setup?(ctx: PluginContext): void | (() => void);
+}
+
+/** Whether reports or the badge have reached Clax: `"idle"` before either
+ * starts, `"loading"` until the first answer, `"ready"` once one has ever
+ * succeeded, `"error"` (with `authError` set) when the latest attempt
+ * failed and none before it ever did. Never a window into the reporter's
+ * own key or token. */
+export type AuthStatus = "idle" | "loading" | "ready" | "error";
+
+/** The reporter lifecycle's state (`@empathic/clax-client-sdk`'s
+ * `sdk/src/lifecycle.ts`): `OverlayHandle.subscribe`'s own. */
+export interface ReporterLifecycleState {
+  auth: AuthStatus;
+  authError: unknown;
+  /** `null` until "Your reports" has loaded once. */
+  reports: Report[] | null;
+  reportsError: unknown;
+  reportsOpen: boolean;
+  /** A report of this reporter's that waits on them (a fix proposed, or a
+   * reply they have not read) — `Badge.waiting`, not only `fix_proposed`
+   * reports. `null` before the first ask. */
+  waiting: number | null;
+  /** The badge's count rising since the ask before it: a new `seq` each
+   * time (never 0), with the reports newly waiting; `null` before the
+   * first rise. */
+  rise: { seq: number; ids: string[] } | null;
+}
+
 /** What a running overlay tells its host. */
 export interface OverlayEvents {
   badge: number;
   filed: Report;
+  /** Whether a report is under way (the mode bar, a pick, or the form open);
+   * a listener added later hears the current value at once. */
+  active: boolean;
 }
 
 /** A running overlay. */
 export interface OverlayHandle {
-  report(opts?: { mode?: Mode }): void;
+  report(opts?: { mode?: Mode | "note" }): void;
   /** Opens "Your reports", the overlay's own panel, with or without `onShowReports`. */
   showReports(): void;
+  /** What the host's command palette may offer: Send feedback, and Your reports. */
+  actions(): { id: string; label: string; run(): void }[];
   on(event: "badge", fn: (n: number) => void): () => void;
   on(event: "filed", fn: (r: Report) => void): () => void;
+  on(event: "active", fn: (on: boolean) => void): () => void;
+  /** The reporter lifecycle's state: auth, "Your reports" and the waiting
+   * count (`waiting`, the same `on("badge")` shows) — for a host with
+   * `launcher: false` to read for its own UI, such as a "needs your
+   * review" dot on its own button. A Svelte store's `subscribe`: `fn` is
+   * called at once with the current state, and again on each change. */
+  subscribe(fn: (s: ReporterLifecycleState) => void): () => void;
   close(): void;
   /** Forgets the reporter, as the host does when its user signs out:
    * deletes the key and token kept for `user` and drops them from this

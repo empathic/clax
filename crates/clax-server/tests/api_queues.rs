@@ -51,7 +51,12 @@ struct World {
 }
 
 async fn world() -> World {
-    let ts = TestServer::spawn_on("0.0.0.0".parse().unwrap(), |_| {}).await;
+    world_with(|_| {}).await
+}
+
+/// [`world`] with its daemon's state set up by `f`.
+async fn world_with(f: impl FnOnce(&mut clax_http::state::AppState)) -> World {
+    let ts = TestServer::spawn_on("0.0.0.0".parse().unwrap(), f).await;
     let sam_client = ts.connect_person("Sam", "clax:collaborator").await;
     let v = ts.store.viewer_of_grant(&sam_client.grant_id()).unwrap();
     let sam = format!("clax_viewer={}", ts.browser_cookie(&v.id));
@@ -249,11 +254,11 @@ async fn members_hold_the_role_an_admin_gives_them() {
     assert_eq!(s, 200, "{v}");
     let owner = w.ts.store.owner().unwrap().unwrap();
     let maker = json!({"public_id": owner.public_id, "name": owner.display_name,
-                       "role": "admin", "maker": true, "owner": true});
+                       "role": "admin", "maker": true, "owner": true, "reads_reports": true});
     assert_eq!(
         v["members"],
         json!([maker, {"public_id": w.sam_public, "name": "Sam", "role": "triage",
-                        "maker": false, "owner": false}]),
+                        "maker": false, "owner": false, "reads_reports": true}]),
         "the maker first, as its admin"
     );
     let (_, v) = browser(&w.ts, &w.sam, Method::GET, "/api/queues", None).await;
@@ -332,6 +337,177 @@ async fn members_hold_the_role_an_admin_gives_them() {
         let (s, v) = browser(&w.ts, &w.owner, m, &mine, body).await;
         assert_eq!((s, code(&v)), (400, "queue_maker"), "{v}");
     }
+}
+
+/// An admin adds a teammate by GitHub login: one signed in here is a
+/// member at once, anyone else is listed `pending` until removed or bound;
+/// a new member, either way or by public ID, finds an `access` item in
+/// their inbox.
+#[tokio::test]
+async fn members_are_added_by_github_login_at_once_or_pending_and_told_in_their_inbox() {
+    let gh = clax_testkit::github::FakeGitHub::start("id", "secret").await;
+    gh.account(9, "octo-cat", None);
+    gh.account(42, "Mia-Gh", None);
+    let fake = gh.clone();
+    let w = world_with(move |s| fake.turn_on(s)).await;
+    let qid = make_queue(&w, &w.owner, "Bugs").await;
+    let members = format!("/api/queues/{qid}/members");
+    let add = |login: &str, role: &str| json!({"github_login": login, "role": role});
+
+    // Nobody here signed in as octo-cat: an invite, listed as pending.
+    let (s, v) = browser(
+        &w.ts,
+        &w.owner,
+        Method::PUT,
+        &members,
+        Some(add("@Octo-Cat", "triage")),
+    )
+    .await;
+    assert_eq!(s, 201, "{v}");
+    let invite = v["invite"].clone();
+    assert_eq!(
+        (&invite["github_login"], &invite["role"], &v["member"]),
+        (&json!("octo-cat"), &json!("triage"), &Value::Null)
+    );
+    let (s, v) = browser(
+        &w.ts,
+        &w.owner,
+        Method::PUT,
+        &members,
+        Some(add("octo-cat", "admin")),
+    )
+    .await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(
+        (&v["invite"]["id"], &v["invite"]["role"]),
+        (&invite["id"], &json!("admin"))
+    );
+    let (_, v) = browser(&w.ts, &w.owner, Method::GET, &members, None).await;
+    assert_eq!(v["pending"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["pending"][0]["github_login"], "octo-cat");
+    assert_eq!(v["members"].as_array().unwrap().len(), 1, "only the maker");
+    let id = invite["id"].as_str().unwrap();
+    let (s, v) = browser(
+        &w.ts,
+        &w.owner,
+        Method::DELETE,
+        &format!("{members}/pending/{id}"),
+        None,
+    )
+    .await;
+    assert_eq!(s, 204, "{v}");
+    let (_, v) = browser(&w.ts, &w.owner, Method::GET, &members, None).await;
+    assert_eq!(v["pending"], json!([]));
+    assert_eq!(
+        v["github_logins"], true,
+        "a local Clax with [github] signs people in with GitHub"
+    );
+
+    for (login, want) in [("-nope", "invalid_login"), ("a b", "invalid_login")] {
+        let (s, v) = browser(
+            &w.ts,
+            &w.owner,
+            Method::PUT,
+            &members,
+            Some(add(login, "triage")),
+        )
+        .await;
+        assert_eq!((s, code(&v)), (400, want), "{login}: {v}");
+    }
+
+    // Someone who signed in here with GitHub: a member at once.
+    let (gh, _) =
+        w.ts.store
+            .github_sign_in(
+                &clax_core::audit::AuditCtx::DAEMON,
+                &clax_store::github::GitHubUser {
+                    id: 42,
+                    login: "Mia-Gh".into(),
+                    name: Some("Mia".into()),
+                    avatar_url: None,
+                },
+                false,
+            )
+            .unwrap();
+    let mia = gh.who.viewer.public_id;
+    let (s, v) = browser(
+        &w.ts,
+        &w.owner,
+        Method::PUT,
+        &members,
+        Some(add("mia-gh", "triage")),
+    )
+    .await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(
+        v["member"],
+        json!({"public_id": mia, "name": "Mia", "role": "triage", "maker": false, "owner": false,
+               "reads_reports": true})
+    );
+
+    // Sam, added by public ID, is told in their inbox; a role change is no
+    // second item.
+    let sams = format!("{members}/{}", w.sam_public);
+    for role in ["triage", "admin"] {
+        let (s, v) = browser(
+            &w.ts,
+            &w.owner,
+            Method::PUT,
+            &sams,
+            Some(json!({"role": role})),
+        )
+        .await;
+        assert_eq!(s, 204, "{v}");
+    }
+    let (s, v) = browser(
+        &w.ts,
+        &w.sam,
+        Method::GET,
+        "/api/inbox?kind=access&read=all",
+        None,
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    let items = v["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{v}");
+    let owner = w.ts.store.owner().unwrap().unwrap();
+    assert_eq!(
+        items[0]["access"],
+        json!({"queue_id": qid, "queue_name": "Bugs", "role": "triage", "by": owner.display_name})
+    );
+    assert_eq!(
+        (&items[0]["url"], &items[0]["gone"]),
+        (&json!("/queues"), &json!(false))
+    );
+
+    // A triage member adds no one; an agent is refused.
+    browser(
+        &w.ts,
+        &w.owner,
+        Method::PUT,
+        &sams,
+        Some(json!({"role": "triage"})),
+    )
+    .await;
+    let (s, v) = browser(
+        &w.ts,
+        &w.sam,
+        Method::PUT,
+        &members,
+        Some(add("zed", "triage")),
+    )
+    .await;
+    assert_eq!((s, code(&v)), (403, "not_queue_admin"), "{v}");
+    let (s, v) = json_of(
+        w.ts.authed(w.ts.client.put(format!("{}{members}", w.ts.base)))
+            .header("x-clax-channel", "agent")
+            .json(&add("zed", "triage"))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!((s, code(&v)), (403, "not_for_agents"), "{v}");
 }
 
 #[tokio::test]
@@ -445,7 +621,7 @@ async fn the_owner_oversees_every_queue_and_joins_one_like_anyone() {
     assert_eq!(
         v["members"][1],
         json!({"public_id": owner.public_id, "name": owner.display_name,
-               "role": "triage", "maker": false, "owner": true})
+               "role": "triage", "maker": false, "owner": true, "reads_reports": true})
     );
     let (_, v) = browser(&w.ts, &w.owner, Method::GET, "/api/queues", None).await;
     assert_eq!(
@@ -834,6 +1010,119 @@ async fn discovery_says_what_this_clax_is_without_a_credential() {
             .unwrap()
             .contains(&json!("sign_in_link"))
     );
+}
+
+/// Addendum 9: who answers a queue is the queue's own, ordered, checked,
+/// set by its admins, and audited.
+#[tokio::test]
+async fn an_admin_orders_who_answers_the_queue_and_a_triage_member_changes_nothing() {
+    let w = world().await;
+    let qid = make_queue(&w, &w.owner, "Feedback").await;
+    let rs = format!("/api/queues/{qid}/responders");
+    let (s, v) = browser(&w.ts, &w.owner, Method::GET, &rs, None).await;
+    assert_eq!((s, &v["responders"]), (200, &json!([])), "{v}");
+
+    let (s, v) = browser(
+        &w.ts,
+        &w.owner,
+        Method::POST,
+        &format!("/api/queues/{qid}/service-grants"),
+        Some(json!({"name": "changelist-clax-queue"})),
+    )
+    .await;
+    assert_eq!(s, 201, "{v}");
+    let gid = v["grant"]["id"].as_str().unwrap().to_string();
+    let list = json!([
+        {"kind": "agent", "name": "work-changeling-queue-agent", "service_grant_id": gid, "escalate_after_secs": 1800},
+        {"kind": "bot", "profile": {"instructions": "Triage UI bugs first.", "tier": "quick", "tools": ["read_report"]}}
+    ]);
+    let (s, v) = browser(
+        &w.ts,
+        &w.owner,
+        Method::PUT,
+        &rs,
+        Some(json!({"responders": list})),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    let (_, v) = browser(&w.ts, &w.owner, Method::GET, &rs, None).await;
+    assert_eq!(
+        v["responders"][0]["name"], "work-changeling-queue-agent",
+        "{v}"
+    );
+    assert_eq!(v["responders"][1]["kind"], "bot");
+    assert_eq!(
+        v["responders"][1]["profile"]["max_runs_per_day"],
+        Value::Null
+    );
+
+    for (bad, why) in [
+        (
+            json!([{"kind": "agent", "name": "a"}, {"kind": "agent", "name": "a"}]),
+            "listed twice",
+        ),
+        (
+            json!([{"kind": "agent", "name": "a", "service_grant_id": "nope"}]),
+            "no such service grant",
+        ),
+        (
+            json!([{"kind": "bot", "profile": {"instructions": "", "tier": "huge", "tools": []}}]),
+            "tier",
+        ),
+        (
+            json!([{"kind": "agent", "name": "a", "escalate_after_secs": 5}]),
+            "escalation",
+        ),
+    ] {
+        let (s, v) = browser(
+            &w.ts,
+            &w.owner,
+            Method::PUT,
+            &rs,
+            Some(json!({"responders": bad})),
+        )
+        .await;
+        assert_eq!((s, code(&v)), (400, "invalid_responders"), "{v}");
+        assert!(v["error"]["message"].as_str().unwrap().contains(why), "{v}");
+    }
+    let (s, v) = browser(
+        &w.ts,
+        &w.owner,
+        Method::PUT,
+        &rs,
+        Some(json!({"responders": [{"kind": "person", "name": "x"}]})),
+    )
+    .await;
+    assert_eq!(s, 400, "{v}");
+
+    // A triage member reads nothing of it and changes nothing.
+    let (s, _) = browser(
+        &w.ts,
+        &w.owner,
+        Method::PUT,
+        &format!("/api/queues/{qid}/members/{}", w.sam_public),
+        Some(json!({"role": "triage"})),
+    )
+    .await;
+    assert_eq!(s, 204);
+    let (s, v) = browser(
+        &w.ts,
+        &w.sam,
+        Method::PUT,
+        &rs,
+        Some(json!({"responders": []})),
+    )
+    .await;
+    assert_eq!((s, code(&v)), (403, "not_queue_admin"), "{v}");
+
+    let audited =
+        w.ts.store
+            .events_after(0, 10_000)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind == "queue.update" && e.body.contains("\"responders\""))
+            .count();
+    assert_eq!(audited, 1);
 }
 
 /// A hosted daemon on a stopped clock, as a browser on its public host

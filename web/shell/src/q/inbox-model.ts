@@ -12,6 +12,17 @@ import { queueRequestLine } from "./queue-request-line";
  * shown; 0 when none was shown, which marks nothing. */
 export const newestSeq = (items: readonly InboxItem[]): number => items.reduce((n, i) => Math.max(n, i.seq), 0);
 
+/** What Waiting on you says when nothing waits on the reader, with
+ * `unread` items still unread elsewhere: those are notices (an `access`
+ * "added you to a queue", a version, a finished agent), which wait on no
+ * one and so are not listed here, but the reader is told they are under
+ * All items rather than that the inbox is empty. */
+export function nothingWaitsText(unread: number): string {
+  if (!(unread > 0)) return "Nothing waits on you.";
+  const n = unread === 1 ? "1 unread item is" : `${unread.toLocaleString("en-US")} unread items are`;
+  return `Nothing waits on you. ${n} under All items.`;
+}
+
 const pageOf = (i: InboxItem): string => i.artifact?.title ?? "a deleted page";
 
 /** A person as an approval names them, the owner marked as such (the
@@ -86,7 +97,16 @@ export function itemTitle(i: InboxItem, others: InboxItem[] = [], { page = true 
     case "push": return `${i.push?.origin ?? "A public Clax"} refused v${i.push?.n ?? "?"}${on(" of ")}`;
     case "remote_request": return remoteRequestText(i, others);
     case "queue_request": return i.queue_request ? queueRequestLine(i.queue_request) : "A request for a report queue";
+    case "access": return accessTitle(i);
   }
+}
+
+/** An `access` item's title: "Sam added you to App reports as triage"
+ * ("Someone" for an adder with no name, "a deleted queue" once it is gone). */
+export function accessTitle(i: InboxItem): string {
+  const a = i.access;
+  if (!a) return "You were added to a report queue";
+  return `${a.by ?? "Someone"} added you to ${a.queue_name ?? "a deleted queue"} as ${a.role}`;
 }
 
 /** A connection request's line, as its card reads: "<agent> wants to
@@ -122,6 +142,7 @@ export function itemText(i: InboxItem): string {
     : i.kind === "push" ? i.push?.message
     : i.kind === "remote_request" ? i.remote_request?.reason
     : i.kind === "queue_request" ? i.queue_request?.note
+    : i.kind === "access" ? (i.access?.role === "admin" ? "You can manage the queue and its members" : i.access ? "You can triage its reports" : null)
     : null;
   return (t ?? "").replace(/\s+/g, " ").trim();
 }

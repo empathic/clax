@@ -1,3 +1,4 @@
+import { causedFetch } from "./events";
 import type { Working } from "./view/working-model";
 import { readJson as json } from "./trouble";
 
@@ -95,7 +96,9 @@ export type Participants = { people: { public_id: string; display_name: string |
   /** Clax's own agent, ClaxBot (spec 2026-10-21-claxbot §6.4), which the
    * Send menu lists first, live or not, under `line`: its availability;
    * `unavailable` says why it is not live. */
-  builtin?: boolean; line?: string; unavailable?: "no_flag" | "no_credits" | "not_configured" | "model_not_priced" | null }[] };
+  builtin?: boolean; line?: string; unavailable?: "no_flag" | "no_credits" | "not_configured" | "model_not_priced" | null;
+  /** When it last acted on the artifact: its newest version, reply or watch there, else its start. */
+  active_at?: string }[] };
 export type AttentionSummary = { addressed: string[]; addressed_v: number | null; new_replies: string[]; open_in: string[]; seen: number | null };
 export type Attention = AttentionSummary & { looked: Record<string, string> };
 /** `sha256`: the file's lowercase hex SHA-256; absent on versions written before content hashes. */
@@ -161,10 +164,10 @@ export function getToken(): Promise<string | null> {
   return tokenPromise;
 }
 export async function patchArtifact(id: string, patch: Partial<Pick<Artifact, "title" | "description" | "icon" | "pinned">>, token: string): Promise<Artifact> {
-  return (await json<{ artifact: Artifact }>(await fetch(`/api/artifacts/${id}`, { method: "PATCH", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify(patch) }))).artifact;
+  return (await json<{ artifact: Artifact }>(await causedFetch("patch artifact", `/api/artifacts/${id}`, { method: "PATCH", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify(patch) }))).artifact;
 }
 export async function deleteArtifact(id: string, token: string): Promise<void> {
-  await json<unknown>(await fetch(`/api/artifacts/${id}`, { method: "DELETE", headers: { authorization: `Bearer ${token}` } }).then(r => (r.status === 204 ? new Response("{}") : r)));
+  await json<unknown>(await causedFetch("delete artifact", `/api/artifacts/${id}`, { method: "DELETE", headers: { authorization: `Bearer ${token}` } }).then(r => (r.status === 204 ? new Response("{}") : r)));
 }
 
 export type SampleLimits = { maxPromptBytes: number; images?: { maxCount: number; maxInputBytes: number; mediaTypes: string[] }; tools?: { maxCount: number } };
@@ -221,7 +224,11 @@ export type QuestionLink = {
   answered_there: boolean; unlinked: boolean;
 };
 
-export type InboxKind = "reply" | "version" | "published" | "question" | "finished" | "approval" | "connection" | "ended" | "push" | "remote_request" | "queue_request";
+export type InboxKind = "reply" | "version" | "published" | "question" | "finished" | "approval" | "connection" | "ended" | "push" | "remote_request" | "queue_request" | "access";
+/** An `access` item's: the report queue its reader was added to (its name
+ * now, null once it is gone), at which role, and who added them (by name;
+ * null when they have none). */
+export type InboxAccess = { queue_id: string; queue_name: string | null; role: "admin" | "triage"; by: string | null };
 /** A `connection` item's grant: a request waiting for the owner, or a
  * machine that connected with an invite (`person` once it has one). */
 export type InboxConnection = {
@@ -312,6 +319,8 @@ export type InboxItem = {
   remote_request?: InboxRemoteRequest;
   /** `queue_request`: an agent asks the reader for a report queue; null once the request is gone. */
   queue_request?: QueueRequest | null;
+  /** `access`: the reader was added to a report queue. */
+  access?: InboxAccess;
   gone: boolean;
   /** Where opening the item leads (a path on the daemon). */
   url: string;
@@ -360,12 +369,15 @@ export type InboxPage = { items: InboxItem[]; next_cursor: string | null; unread
 export type InboxGroup = { artifact_id: string | null; artifact: InboxItem["artifact"]; total: number; unread: number; newest_at: string; items: InboxItem[]; next_cursor: string | null };
 /** One page of `GET /api/inbox?group=artifact`, newest group first. */
 export type InboxGroupPage = { groups: InboxGroup[]; next_cursor: string | null; unread: number; total?: number | "10000+" };
-/** `GET /api/inbox/summary`: open questions oldest first, the five newest unread other items. */
-export type InboxSummary = { unread: number; questions: QuestionView[]; latest: InboxItem[] };
+/** `GET /api/inbox/summary`: how many items wait on the caller, open
+ * questions oldest first, and the five newest unread replies, approval and
+ * connection requests. */
+export type InboxSummary = { unread: number; waiting?: number; questions: QuestionView[]; latest: InboxItem[] };
 /** The inbox page's search: text (`q`), kinds, an artifact ID, an agent
  * (harness or handle), dates (`YYYY-MM-DD` or RFC 3339), and read state. */
-/** `tag`: only items about artifacts carrying every tag named (match all). */
-export type InboxFilter = { q?: string; kind?: InboxKind[]; artifact?: string; agent?: string; since?: string; until?: string; read?: "unread" | "read" | "all"; tag?: string[] };
+/** `tag`: only items about artifacts carrying every tag named (match all).
+ * `waiting`: only what waits on the caller, oldest first. */
+export type InboxFilter = { q?: string; kind?: InboxKind[]; artifact?: string; agent?: string; since?: string; until?: string; read?: "unread" | "read" | "all"; tag?: string[]; waiting?: boolean };
 
 // People (spec 2026-10-08-multi-agent-multi-person §6, §7.4, §9, §17). The
 // owner's and a connected person's People page reads these; its fetchers
