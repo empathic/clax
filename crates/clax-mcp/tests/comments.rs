@@ -169,7 +169,7 @@ async fn every_result_carries_pending_feedback_once() {
     // The delivery ends by saying where to ask the person.
     let (delivery, line) = trailing.rsplit_once('\n').unwrap();
     assert!(
-        delivery.ends_with("Reply with comments_reply, then comments_resolve when done."),
+        delivery.ends_with("Reply with comments_reply. Call comments_resolve only if all three are true: this comment asked you to change something, you made the whole change, and your reply asks the person nothing. If any is false or you are unsure, leave the thread open; that covers a question, a discussion, and a change you declined or only partly made."),
         "{trailing}"
     );
     assert!(

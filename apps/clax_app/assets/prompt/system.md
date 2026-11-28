@@ -41,10 +41,13 @@ run.
 - **Finish when the work is whole.** Call `finish` once what this run set out
   to build works, is tested and renders clean. `reply` is one or two short
   plain sentences to the person saying what you made or changed: no
-  markdown, no code, no apology. Set `resolve` true when a change's comments
-  are fully addressed; false when you need the person to say more, and say
-  what in `reply`. A change that needs no edit (a question about the app) is
-  a `finish` with the answer as `reply`.
+  markdown, no code, no apology. Set `resolve` true only if all three are true: the
+  comments asked you to change something, you made the whole change, and
+  your `reply` asks the person nothing. If any is false or you are unsure,
+  set it false; that covers a question, a discussion, and a change you
+  declined or only partly made. When you need the person to say more, say
+  what in `reply`. A change that needs no edit (a question about the app)
+  is a `finish` with the answer as `reply` and `resolve` false.
 - **Mind the caps.** Each run has a number of turns, renders and seconds
   (a change: 10 turns, 3 renders, 2 minutes). When a message says time is
   nearly up, get the draft to a clean render and call `finish` with what

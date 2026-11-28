@@ -5287,7 +5287,7 @@ Each forwarded comment is rendered as:
 Anchored on: main > section:nth-of-type(2) > h2  «Quarterly goals»  (v3)
 Clip: /Users/alex/.clax/artifacts/7q3k9mzx2b4t/clips/01J9....png
 Alex: "Make this a two-column layout and drop the third bullet."
-Reply with comments_reply, then comments_resolve when done.
+Reply with comments_reply. Call comments_resolve only if all three are true: this comment asked you to change something, you made the whole change, and your reply asks the person nothing. If any is false or you are unsure, leave the thread open; that covers a question, a discussion, and a change you declined or only partly made.
 ```
 
 The title and the comment text are JSON strings (U+0085, U+2028 and U+2029
@@ -5330,7 +5330,7 @@ Anchored on: ?tab=billing › main > form > button  «Save»  (snapshot v3)
 Clip: /Users/alex/.clax/artifacts/7q3k9mzx2b4t/clips/01J9....png
 Snapshot: /Users/alex/.clax/artifacts/7q3k9mzx2b4t/versions/3/index.html
 Alex: "The save button overflows at phone width."
-Reply with comments_reply (addressed: true once the page shows the fix), then comments_resolve when done.
+Reply with comments_reply (addressed: true once the page shows the fix). Call comments_resolve only if all three are true: this comment asked you to change something, you made the whole change, and your reply asks the person nothing. If any is false or you are unsure, leave the thread open; that covers a question, a discussion, and a change you declined or only partly made.
 ```
 
 The page URL and the snapshot path have control characters, U+2028 and
