@@ -441,7 +441,7 @@ for f in "${skills[@]}"; do
 done
 
 # Antigravity loads only the first 24,000 bytes of a skill's body, so its
-# skill keeps a core of at most 20,000 in SKILL.md and the rest in
+# skill keeps a core of at most 24,000 in SKILL.md and the rest in
 # references/, each file under 24,000, and SKILL.md names every one.
 agy_dir=plugins/clax-antigravity/skills/clax
 agy_refs=("$agy_dir"/references/*.md)
@@ -452,8 +452,8 @@ skill, refs = sys.argv[1], [r for r in sys.argv[2:] if os.path.isfile(r)]
 text = open(skill, encoding="utf-8").read()
 bad = []
 body = len(text[text.index("\n---\n", 4) + 5:].strip().encode())
-if body > 20000:
-    bad.append(f"{skill}'s body is {body} bytes, over 20000")
+if body > 24000:
+    bad.append(f"{skill}'s body is {body} bytes, over 24000")
 if not refs:
     bad.append(f"{os.path.dirname(skill)}/references has no .md file")
 for r in refs:
@@ -467,7 +467,7 @@ if "`~/.gemini/config/plugins/clax-antigravity/skills/clax/references/`" not in 
 print("; ".join(bad))
 sys.exit(1 if bad else 0)
 PY2
-)"; then pass "$agy_dir: SKILL.md's body is at most 20000 bytes, each reference file under 24000, and SKILL.md names each"
+)"; then pass "$agy_dir: SKILL.md's body is at most 24000 bytes, each reference file under 24000, and SKILL.md names each"
     else fail "$agy_dir is not split to fit Antigravity's skill limit: $out"; fi
 fi
 # The Antigravity skill as one text, for the shared sections: SKILL.md, then

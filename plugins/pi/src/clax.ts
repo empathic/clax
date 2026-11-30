@@ -2980,7 +2980,7 @@ export function claxExtension(opts: ClaxOptions = {}): (pi: ExtensionAPI) => voi
       "Reply to a Clax comment thread that was sent to you",
       CommentsReplyArgs, (ctx, a) => tools.commentsReply(ctx, a));
     define("comments_resolve", "Clax comments resolve",
-      "Resolve a comment thread that was sent to you, once you have acted on it and replied. Threads not sent to the agent are left alone (`resolved: false` with `guidance`). A thread no version lists yet is listed as addressed in the artifact's current version.",
+      "Resolve a comment thread that was sent to you. Call comments_resolve only if all three are true: this comment asked you to change something, you made the whole change, and your reply asks the person nothing. If any is false or you are unsure, leave the thread open; that covers a question, a discussion, and a change you declined or only partly made. Threads not sent to the agent are left alone (`resolved: false` with `guidance`). A thread no version lists yet is listed as addressed in the artifact's current version.",
       "Resolve a Clax comment thread you have acted on",
       CommentsResolveArgs, (ctx, a) => tools.commentsResolve(ctx, a));
     define("comments_handoff", "Clax comments handoff",
