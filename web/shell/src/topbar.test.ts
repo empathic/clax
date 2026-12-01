@@ -77,8 +77,8 @@ describe("the version control", () => {
 });
 
 describe("Echo top bar parts", () => {
-  it("Inbox links to /inbox with the unread count, hidden at 0, and shows to the owner only", async () => {
-    let summary: [number, unknown] = [200, { unread: 3, questions: [], latest: [] }];
+  it("Inbox links to /inbox with the count of what waits on the caller, not of what is unread, hidden at 0, and shows to the owner only", async () => {
+    let summary: [number, unknown] = [200, { unread: 12, waiting: 3, questions: [], latest: [] }];
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(summary[1]), { status: summary[0] })));
     const feed = new InboxFeed();
     await feed.summary();
@@ -86,8 +86,11 @@ describe("Echo top bar parts", () => {
     const a = m.root.querySelector<HTMLAnchorElement>("a.inbox-link")!;
     expect(a.getAttribute("href")).toBe("/inbox");
     expect(a.querySelector(".count")!.textContent).toBe("3");
-    expect(a.getAttribute("aria-label")).toBe("Inbox, 3 unread");
-    flush(() => { feed.unread = 0; });
+    expect(a.getAttribute("aria-label")).toBe("Inbox, 3 waiting on you");
+    // Unread items that ask nothing leave the bubble as it is.
+    flush(() => { feed.unread = 20; });
+    expect(a.querySelector(".count")!.textContent).toBe("3");
+    flush(() => { feed.forYou = 0; });
     expect(a.querySelector(".count")).toBeNull();
     expect(a.getAttribute("aria-label")).toBe("Inbox");
     summary = [403, {}];

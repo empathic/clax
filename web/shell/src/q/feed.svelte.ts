@@ -186,8 +186,9 @@ export class QuestionFeed {
 export type InboxChange = { item: InboxItem } | { refetch: true };
 
 export class InboxFeed {
-  declare private s: { unread: number; latest: InboxItem[]; owner: boolean };
+  declare private s: { unread: number; forYou: number; latest: InboxItem[]; owner: boolean };
   declare private counted: Set<(n: number) => void>;
+  declare private asked: Set<(n: number) => void>;
   declare private unwatch: (() => void) | null;
   declare private listeners: Set<(c: InboxChange) => void>;
   declare private hearers: Set<(e: StreamEvent) => void>;
@@ -197,8 +198,9 @@ export class InboxFeed {
   declare private heard: number;
 
   constructor(opts: { after?: After } = {}) {
-    this.s = reactive({ unread: 0, latest: [], owner: false });
+    this.s = reactive({ unread: 0, forYou: 0, latest: [], owner: false });
     this.counted = new Set();
+    this.asked = new Set();
     this.unwatch = null;
     this.listeners = new Set();
     this.hearers = new Set();
@@ -219,6 +221,22 @@ export class InboxFeed {
     if (n === this.s.unread) return;
     this.s.unread = n;
     for (const f of [...this.counted]) f(n);
+  }
+  /** The items that wait on the caller, as the daemon last counted them
+   * (the summary's and the topic's events' `waiting`): an open question, an
+   * undecided approval request, an agent's reply that is its open thread's
+   * last word. The count Inbox shows in its bubble and the tab in its title:
+   * what is unread and asks nothing is not in it. Taken as `unread` is. */
+  get forYou(): number { return this.s.forYou; }
+  set forYou(n: number) {
+    if (n === this.s.forYou) return;
+    this.s.forYou = n;
+    for (const f of [...this.asked]) f(n);
+  }
+  /** Calls `f` with each new count of what waits on the caller, until the returned function runs. */
+  onForYou(f: (n: number) => void): () => void {
+    this.asked.add(f);
+    return () => { this.asked.delete(f); };
   }
   /** The five newest unread items other than questions. */
   get latest(): InboxItem[] { return this.s.latest; }
@@ -243,6 +261,7 @@ export class InboxFeed {
     if (this.unwatch) return;
     this.s.owner = true;
     this.unread = r.unread ?? 0;
+    this.forYou = r.waiting ?? 0;
     this.latest = r.latest ?? [];
   }
 
@@ -279,11 +298,13 @@ export class InboxFeed {
   /** Fetches the summary: the count and `latest`, and whether the caller has an inbox. */
   async summary(): Promise<void> {
     const count = this.counter();
+    const at = this.heard;
     const r = await inboxSummary().catch(() => null);
     if (!r) return;
     this.s.owner = r !== "forbidden";
     if (r === "forbidden") return;
     count(r.unread ?? 0);
+    if (this.heard === at) this.forYou = r.waiting ?? 0;
     this.latest = r.latest ?? [];
   }
 
@@ -348,7 +369,11 @@ export class InboxFeed {
   }
 
   private on(e: StreamEvent): void {
-    if (typeof e.unread === "number") { this.heard++; this.unread = e.unread; }
+    if (typeof e.unread === "number") {
+      this.heard++;
+      this.unread = e.unread;
+      if (typeof e.waiting === "number") this.forYou = e.waiting;
+    }
     if (e.type === "inbox_item") {
       const item = e.item as InboxItem | undefined;
       if (item?.id) this.take(item);

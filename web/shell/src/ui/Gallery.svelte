@@ -150,7 +150,8 @@
   let bannerIn = $state(false);
   let bannerLoad: Promise<void> | null = null;
   const loadBanner = (h: Header) => (bannerLoad ??= banner(h.bot as unknown as MeBot) ? import("../bot/UsageBanner.svelte").then(m => { Banner = m.default; }, () => {}) : Promise.resolve());
-  const unread = $derived(Q ? Q.inboxFeed().unread : hdr?.summary?.unread ?? 0);
+  // Inbox's count in the header: what waits on the caller, not what is unread.
+  const unread = $derived(Q ? Q.inboxFeed().forYou : hdr?.summary?.waiting ?? 0);
   // A page beside the gallery mounts into `pageHost`, shown in the
   // skeleton's place once it has its first data. Until then it is laid out
   // (so what it focuses takes focus) with no height, before the skeleton.

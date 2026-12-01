@@ -29,7 +29,7 @@
 <span class="glinks">
   {#if p.bot?.enabled}<BotMeter me={p.bot} />{/if}
   {#if p.inbox}
-    <a class="inbox-link" href="/inbox" aria-current={p.current === "inbox" ? "page" : undefined} aria-label={p.unread ? `Inbox, ${p.unread} unread` : "Inbox"}>
+    <a class="inbox-link" href="/inbox" aria-current={p.current === "inbox" ? "page" : undefined} aria-label={p.unread ? `Inbox, ${p.unread} waiting on you` : "Inbox"}>
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 9.5l1.6-6h7.8l1.6 6v3.5h-11z" /><path d="M2.5 9.5h3.2l.8 1.5h3l.8-1.5h3.2" /></svg>
       <span class="word">Inbox</span>{#if p.unread}<span class="count">{p.unread}</span>{/if}
     </a>

@@ -156,12 +156,16 @@ pub enum Event {
     },
     /// An inbox item was made, or its read state or its source changed
     /// (spec 2026-10-06-agent-questions-and-inbox §8.2); `item` is its view
-    /// and `unread` its recipient's unread count after the change. Only the
+    /// and `unread` its recipient's unread count after the change, `waiting`
+    /// how many of their items wait on them then (an open question, an
+    /// undecided approval request, an agent's reply that is its open
+    /// thread's last word). Only the
     /// `inbox` stream topic of `recipient` carries it; `/api/events` never
     /// does.
     InboxItem {
         item: serde_json::Value,
         unread: u32,
+        waiting: u32,
         /// The item's recipient (`None`: the owner); never serialised.
         #[serde(skip)]
         recipient: Option<String>,
@@ -170,11 +174,13 @@ pub enum Event {
     /// more items than the inbox listener announces one by one): clients
     /// refetch what they show. `ids` is always `None` (serialised `null`,
     /// "refetch"); `read` is always `true`, even after a bulk unread mark;
-    /// `unread` is the count after. Only the `inbox` topic carries it.
+    /// `unread` is the count after, `waiting` as an `inbox_item` gives it.
+    /// Only the `inbox` topic carries it.
     InboxRead {
         ids: Option<Vec<String>>,
         read: bool,
         unread: u32,
+        waiting: u32,
         /// Whose items changed (`None`: the owner's); never serialised.
         #[serde(skip)]
         recipient: Option<String>,
@@ -652,12 +658,14 @@ mod tests {
             Event::InboxItem {
                 item: serde_json::json!({"id": "i"}),
                 unread: 1,
+                waiting: 0,
                 recipient: None,
             },
             Event::InboxRead {
                 ids: None,
                 read: true,
                 unread: 0,
+                waiting: 0,
                 recipient: None,
             },
             Event::ApprovalRequest {

@@ -6378,9 +6378,14 @@ cursor or body) and 404 `not_found`.
   included), `working_withheld` counts the records it leaves out, and
   `unread` counts only the caller's items about artifacts in reach. A LAN
   viewer or no credential: 403.
-- **`GET /api/inbox/summary`** → `{unread, questions, latest}`: the
-  unread count, the open questions' views oldest first, and the five newest
-  unread items other than questions (connection requests among them).
+- **`GET /api/inbox/summary`** → `{unread, waiting, questions, latest}`: the
+  unread count, how many items wait on the caller (an open question, an
+  undecided approval request, an agent's reply that is its open thread's
+  newest comment, as `GET /api/inbox?waiting=1` lists them), the open
+  questions' views oldest first, and the five newest unread items other
+  than questions (connection requests among them). `waiting` is the count
+  Inbox shows in the header and the tab shows in its title; `unread` is
+  shown on the inbox page.
 - **`GET /api/inbox/<id>`** → `{item}`.
 - **`POST /api/inbox/<id>/read`** → `{item, unread}`.
 - **`POST /api/inbox/<id>/unread`** → `{item, unread}`.
@@ -6450,11 +6455,16 @@ person's surface for their agents' mirrored questions. A person's streams
 end when the person is revoked. `/api/events` never carries either
 event.
 
-- **`inbox_item`**, `{topic: "inbox", item: <view>, unread}`, is sent when
-  an item is made, or its read state or its source changes. `unread` is the
-  count after the change. The daemon sends one event per item, even for a
-  bulk mark of 50 items or fewer.
-- **`inbox_read`**, `{topic: "inbox", ids: null, read: true, unread}`, is
+- **`inbox_item`**, `{topic: "inbox", item: <view>, unread, waiting}`, is
+  sent when an item is made, or its read state or its source changes.
+  `unread` is the count after the change, and `waiting` how many items wait
+  on the recipient then (as the summary counts them). It is also sent, for
+  each recipient's newest `reply` item on a thread, with the item as it
+  was, when a person comments on the thread or the thread is resolved or
+  reopened: what waits on them may have changed though no item did. The
+  daemon sends one event per item, even for a bulk mark of 50 items or
+  fewer.
+- **`inbox_read`**, `{topic: "inbox", ids: null, read: true, unread, waiting}`, is
   sent instead when one transaction changed more than 50 items. It means
   "refetch what you show". `ids` is always null, and `read` is always true,
   even after a bulk unread mark.

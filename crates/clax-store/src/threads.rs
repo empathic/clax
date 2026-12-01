@@ -1576,6 +1576,8 @@ impl Store {
             self.record_audit(tx, ctx, comment_record(&t.artifact_id, &comment))?;
             if comment.author_kind == AUTHOR_VIEWER {
                 insert_mentions(tx, &comment.id, &comment.body)?;
+                // An agent's reply here is no longer the thread's last word.
+                super::inbox::waiting_changed(tx, thread_id)?;
             }
             // A queue's report is reopened by its reopen alone
             // (`Store::reopen_report`), never by a comment.
@@ -2026,6 +2028,7 @@ impl Store {
             let linked = then(tx, &t)?;
             // Nothing on it waits on anyone now: its replies are read.
             super::inbox::read_by_resolve(tx, thread_id, &now)?;
+            super::inbox::waiting_changed(tx, thread_id)?;
             if t.status != "resolved" {
                 let mut rec = resolve_record(&now, &t.artifact_id, thread_id, Some(by), linked);
                 if let Some(r) = reason {
@@ -2091,6 +2094,8 @@ impl Store {
             params![thread_id],
         )?;
         if t.status == "resolved" {
+            // An agent's reply that is its last word waits on its people again.
+            super::inbox::waiting_changed(tx, thread_id)?;
             let rec = thread_record(
                 AuditKind::ThreadReopen,
                 &self.now(),

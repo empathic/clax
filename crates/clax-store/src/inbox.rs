@@ -772,6 +772,11 @@ pub(super) const READ_BY_LOOK: &str = "UPDATE inbox_items SET read_at = ?3
 /// it are read, as nothing on it waits on them now.
 pub(super) const READ_BY_RESOLVE: &str = "UPDATE inbox_items SET read_at = ?2
     WHERE thread_id = ?1 AND kind = 'reply' AND read_at IS NULL";
+/// Writes each recipient's newest `reply` item on thread `?1` again,
+/// unchanged ([`waiting_changed`]).
+pub(super) const TOUCH_NEWEST_REPLY: &str = "UPDATE inbox_items SET read_at = read_at
+    WHERE seq IN (SELECT max(seq) FROM inbox_items WHERE thread_id = ?1 AND kind = 'reply'
+                  GROUP BY COALESCE(recipient, ''))";
 pub(super) const READ_BY_SEEN: &str = "UPDATE inbox_items SET read_at = ?3
     WHERE COALESCE(recipient, '') = ?4 AND artifact_id = ?1 AND read_at IS NULL AND
       ((kind = 'version' AND version_n <= ?2) OR (kind IN ('published', 'finished') AND created_at <= ?3))";
@@ -1849,6 +1854,17 @@ pub(crate) fn read_by_look(
 /// Thread `tid` resolved at `at`: its `reply` items are read, everyone's.
 pub(crate) fn read_by_resolve(c: &Connection, tid: &str, at: &str) -> Result<()> {
     c.execute(READ_BY_RESOLVE, params![tid, at])?;
+    Ok(())
+}
+
+/// What waits on the people of thread `tid` may have changed with no change
+/// to an item ([`WAITING`]): a person commented, so an agent's reply is no
+/// longer its last word, or the thread was resolved or reopened. Each
+/// recipient's newest `reply` item on it is written again as it is, so the
+/// listener announces it and their clients hear the new count of what waits
+/// on them.
+pub(crate) fn waiting_changed(c: &Connection, tid: &str) -> Result<()> {
+    c.execute(TOUCH_NEWEST_REPLY, params![tid])?;
     Ok(())
 }
 

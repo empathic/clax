@@ -3440,19 +3440,23 @@ mod tests {
         hub.dispatch(&Event::InboxItem {
             item: json!({"id": "I1"}),
             unread: 3,
+            waiting: 1,
             recipient: None,
         });
         hub.dispatch(&Event::InboxRead {
             ids: None,
             read: true,
             unread: 0,
+            waiting: 0,
             recipient: None,
         });
         let got = drain(&mut i);
         assert_eq!(got.len(), 2);
         assert!(got[0].1.starts_with("event: inbox_item\n"), "{}", got[0].1);
         assert!(
-            got[0].1.contains(r#""topic":"inbox""#) && got[0].1.contains(r#""unread":3"#),
+            got[0].1.contains(r#""topic":"inbox""#)
+                && got[0].1.contains(r#""unread":3"#)
+                && got[0].1.contains(r#""waiting":1"#),
             "{}",
             got[0].1
         );
@@ -3724,11 +3728,13 @@ mod tests {
         hub.dispatch(&Event::InboxItem {
             item: json!({"id": "IO"}),
             unread: 1,
+            waiting: 0,
             recipient: None,
         });
         hub.dispatch(&Event::InboxItem {
             item: json!({"id": "IS"}),
             unread: 1,
+            waiting: 0,
             recipient: Some("u_sam".into()),
         });
         let sams = drain(&mut s);

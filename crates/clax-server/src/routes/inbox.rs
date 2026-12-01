@@ -574,15 +574,7 @@ pub async fn summary(
                 out_of_reach: hidden.clone(),
                 ..InboxQuery::default()
             })?;
-            let waiting = db.inbox_count(
-                &InboxQuery {
-                    recipient: me.clone(),
-                    waiting: true,
-                    out_of_reach: hidden.clone(),
-                    ..InboxQuery::default()
-                },
-                TOTAL_CAP,
-            )?;
+            let waiting = clax_http::views::inbox::waiting_count(db, me.as_deref(), &hidden)?;
             Ok(json!({
                 "unread": db.inbox_unread_but(me.as_deref(), &hidden)?,
                 "waiting": waiting,
