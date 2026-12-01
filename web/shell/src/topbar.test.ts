@@ -338,6 +338,24 @@ describe("Echo top bar parts", () => {
     expect(onPage).toHaveBeenCalledOnce();
     m.unmount();
   });
+
+  it("phone tabs say the open threads' count plainly and put only the threads that need a person in the bubble", () => {
+    const props = { panel: false, open: 9, need: 0, onPage() {}, onThreads() {} };
+    const m = mount(PhoneTabs, props);
+    const threads = m.root.querySelector<HTMLButtonElement>('button[data-shell-control="threads"]')!;
+    // Nothing waits on a person: the count is plain text and there is no bubble.
+    expect(threads.textContent).toBe("Threads 9 open");
+    expect(threads.querySelector(".threads-n")!.textContent).toBe("9 open");
+    expect(threads.querySelector(".cnt")).toBeNull();
+    m.update({ ...props, need: 2 });
+    expect(threads.textContent).toBe("Threads 9 open, 2 need you");
+    m.update({ ...props, need: 1 });
+    expect(threads.textContent).toBe("Threads 9 open, 1 needs you");
+    // The bubble shows the number alone; the words around it are for a screen reader.
+    const shown = Array.from(threads.querySelector(".cnt")!.childNodes).filter(n => n.nodeType === Node.TEXT_NODE).map(n => n.textContent).join("");
+    expect(shown).toBe("1");
+    m.unmount();
+  });
 });
 
 describe("the top bar on a live page", { timeout: MOUNT_TIMEOUT_MS }, () => {

@@ -527,7 +527,7 @@ async function pickPara(page: Page, f: Frame) {
     // The page reports focus on its button only once its setup is done.
     await expect(f.locator("#t")).toHaveAttribute("data-ready", "yes");
     const threads = page.getByRole("button", { name: /^Threads/ });
-    await expect(threads).toHaveText("Threads 1");
+    await expect(threads).toHaveText(/^Threads 1 open/);
     if ((await threads.getAttribute("aria-pressed")) !== "true") await threads.click();
     await page.locator(".sidebar .card-head").first().click();
     // Step back until the shell's focus is on the artifact frame. The shell

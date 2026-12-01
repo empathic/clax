@@ -12,7 +12,11 @@
   // left or right wider than a phone, the sidebar leaves a strip on that
   // edge (`railShows`), whose code (ShellRail) comes in the same chunk;
   // until then an empty box of its size holds its place.
+  // The same chunk counts the threads that wait on a person (its
+  // `waitingCount`); this island keeps that count for the Threads controls
+  // (`view/needs.svelte.ts`), the phone's tab here and the top bar's button.
   import { fromStore } from "svelte/store";
+  import { needs } from "../view/needs.svelte";
   import { inspectQuery } from "../route";
   import { type ArtifactController, viewReady } from "../view/artifact-controller";
   import { afterPaint } from "../view/after-paint";
@@ -44,10 +48,20 @@
     if (asked || !viewReady(s) || !(s.panel || rail || (sidebarPrefetch() && !s.deleted))) return;
     asked = true;
     cancel = afterPaint(() => {
-      loadSidebar().then(m => { Sidebar = m.default; Rail = m.ShellRail; }, () => ctl.setNotice("The threads could not load. Reload to try again."));
+      loadSidebar().then(m => { Sidebar = m.default; Rail = m.ShellRail; count = m.waitingCount; }, () => ctl.setNotice("The threads could not load. Reload to try again."));
     });
   });
   $effect(() => () => cancel?.());
+  // Each input on its own, so the threads are counted again only when one
+  // of them is a new value, not on every change of the controller's state.
+  let count: ((i: Parameters<typeof import("./ShellSidebar.svelte").waitingCount>[0]) => number) | null = $state(null);
+  const threads = $derived(s.threads);
+  const versions = $derived(viewReady(s) ? s.data.versions : null);
+  const working = $derived(s.working);
+  const me = $derived(s.me);
+  const waiting = $derived(count && versions ? count({ threads, versions, working, me }) : null);
+  $effect(() => { needs.count = waiting; });
+  $effect(() => () => { needs.count = null; });
 </script>
 
 {#if viewReady(s)}
@@ -62,7 +76,7 @@
   {:else if rail}
     <aside class="rail" aria-label="Comment threads" aria-busy="true"></aside>
   {/if}
-  <PhoneTabs panel={s.panel} open={ctl.openCount(s)} onPage={() => { if (s.panel) ctl.togglePanel(); }} onThreads={() => { if (!s.panel) ctl.togglePanel(); }} />
+  <PhoneTabs panel={s.panel} open={ctl.openCount(s)} need={waiting ?? 0} onPage={() => { if (s.panel) ctl.togglePanel(); }} onThreads={() => { if (!s.panel) ctl.togglePanel(); }} />
 {/if}
 
 <!-- The drawer's box wider than a phone, with the artifact entry (not the

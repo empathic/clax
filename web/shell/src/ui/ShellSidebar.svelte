@@ -1,6 +1,12 @@
 <script lang="ts" module>
   // The strip the sidebar leaves when it is closed (ShellRail.svelte) comes in this chunk (`loadSidebar`, sidebar-chunk.ts).
   export { default as ShellRail } from "./ShellRail.svelte";
+  import { botView as bot } from "../bot/send.svelte";
+  import { type TimelineInput, timeline as line } from "../view/timeline-model";
+  /** How many threads wait on a person now, as the timeline counts them
+   * (ClaxBot's threads are with an agent): the Threads controls' count
+   * (`view/needs.svelte.ts`). */
+  export const waitingCount = (i: Omit<TimelineInput, "claimed">): number => line({ ...i, claimed: bot.claimed }).waiting.length;
 </script>
 
 <script lang="ts">
