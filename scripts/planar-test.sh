@@ -6,7 +6,8 @@
 # before it is pushed.
 #
 # Usage: scripts/planar-test.sh [--rev <commit>] [--size <size>]
-#            [--timeout <time>] [--keep-on-failure] [--dry-run] [stage...]
+#            [--timeout <time>] [--stage-timeout <time>] [--keep-on-failure]
+#            [--dry-run] [stage...]
 #
 # Stages (scripts/planar-box-test.sh runs them in the box, in the order
 # given; default: smoke queues):
@@ -38,6 +39,11 @@
 # with --rev (default HEAD). The box's own script,
 # scripts/planar-box-test.sh, is sent from the working tree, so a commit
 # from before it existed can be tested too.
+#
+# --timeout is the whole run's limit (default 60m); --stage-timeout (default
+# 40m) is how long one check may run, so that one hung test ends that check
+# (named in the result, `FAIL: <check> (ended after the stage cap ...)`)
+# and the later stages still run, instead of using the whole run's time.
 #
 # PLANAR_SSH names the ssh host that answers Planar's commands (default
 # `planar`, an alias in ~/.ssh/config for your Planar's address).
@@ -79,13 +85,14 @@ cd "$(dirname "$0")/.."
 die() { echo "planar-test: $*" >&2; exit 2; }
 
 host="${PLANAR_SSH:-planar}"
-rev=HEAD size=l timeout=60m keep=0 dry=0
+rev=HEAD size=l timeout=60m stage_timeout=40m keep=0 dry=0
 stages=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --rev) [ $# -ge 2 ] || die "--rev needs a commit"; rev="$2"; shift 2 ;;
         --size) [ $# -ge 2 ] || die "--size needs a size"; size="$2"; shift 2 ;;
         --timeout) [ $# -ge 2 ] || die "--timeout needs a time"; timeout="$2"; shift 2 ;;
+        --stage-timeout) [ $# -ge 2 ] || die "--stage-timeout needs a time"; stage_timeout="$2"; shift 2 ;;
         --keep-on-failure) keep=1; shift ;;
         --dry-run) dry=1; shift ;;
         smoke|queues|rust|scripts) stages+=("$1"); shift ;;
@@ -101,7 +108,8 @@ while [ $# -gt 0 ]; do
     esac
 done
 [ ${#stages[@]} -gt 0 ] || stages=(smoke queues)
-case "$size$timeout" in *[!A-Za-z0-9]*) die "--size and --timeout take letters and digits only" ;; esac
+case "$size$timeout$stage_timeout" in *[!A-Za-z0-9]*) die "--size, --timeout and --stage-timeout take letters and digits only" ;; esac
+[[ "$stage_timeout" =~ ^[0-9]+[smh]$ ]] || die "--stage-timeout is a number and s, m or h: $stage_timeout"
 
 sha="$(git rev-parse --verify --quiet "$rev^{commit}")" || die "no commit named $rev"
 short="$(git rev-parse --short "$sha")"
@@ -109,7 +117,7 @@ short="$(git rev-parse --short "$sha")"
 cmd=(ssh -o BatchMode=yes "$host" run --size "$size" --timeout "$timeout"
     -l task=clax-test -l "rev=$short")
 [ "$keep" = 0 ] || cmd+=(--keep-on-failure)
-cmd+=(-- "mkdir -p clax && tar -x -C clax && cd clax && bash scripts/planar-box-test.sh ${stages[*]}")
+cmd+=(-- "mkdir -p clax && tar -x -C clax && cd clax && PLANAR_STAGE_TIMEOUT=$stage_timeout bash scripts/planar-box-test.sh ${stages[*]}")
 
 if [ "$dry" = 1 ]; then
     printf '%s\n' "${cmd[@]}"

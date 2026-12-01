@@ -40,7 +40,7 @@ run() { PATH="$d/bin:$PATH" PLANAR_SSH=fake-planar "$d/repo/scripts/planar-test.
 run > "$d/out" 2>&1 || bad "a plain run exits 0: $(cat "$d/out")"
 want="$(printf '%s\n' -o BatchMode=yes fake-planar run --size l --timeout 60m \
     -l task=clax-test -l "rev=$short" -- \
-    'mkdir -p clax && tar -x -C clax && cd clax && bash scripts/planar-box-test.sh smoke queues')"
+    'mkdir -p clax && tar -x -C clax && cd clax && PLANAR_STAGE_TIMEOUT=40m bash scripts/planar-box-test.sh smoke queues')"
 if [ "$(cat "$d/args")" = "$want" ]; then ok "the default run asks PLANAR_SSH for a size-l box and both stages"
 else bad "the default command: $(tr '\n' ' ' < "$d/args")"; fi
 
@@ -54,13 +54,19 @@ else bad "the box script sent is the commit's"; fi
 rm -f "$d/args"
 run --size xl --timeout 20m --keep-on-failure rust > "$d/out" 2>&1 || bad "a run with options exits 0"
 if grep -qx -- --keep-on-failure "$d/args" && grep -qx xl "$d/args" && grep -qx 20m "$d/args" &&
-    [ "$(tail -n 1 "$d/args")" = "mkdir -p clax && tar -x -C clax && cd clax && bash scripts/planar-box-test.sh rust" ]; then
+    [ "$(tail -n 1 "$d/args")" = "mkdir -p clax && tar -x -C clax && cd clax && PLANAR_STAGE_TIMEOUT=40m bash scripts/planar-box-test.sh rust" ]; then
     ok "--size, --timeout, --keep-on-failure and a stage reach the command"
 else bad "options: $(tr '\n' ' ' < "$d/args")"; fi
 
 rm -f "$d/args"
+run --stage-timeout 15m rust > "$d/out" 2>&1 || bad "a run with --stage-timeout exits 0"
+if [ "$(tail -n 1 "$d/args")" = "mkdir -p clax && tar -x -C clax && cd clax && PLANAR_STAGE_TIMEOUT=15m bash scripts/planar-box-test.sh rust" ]; then
+    ok "--stage-timeout reaches the box's script as PLANAR_STAGE_TIMEOUT"
+else bad "--stage-timeout: $(tail -n 1 "$d/args")"; fi
+
+rm -f "$d/args"
 run scripts crates:clax-store,clax-core bazel://scripts:planar_test crates:clax-cli > "$d/out" 2>&1 || bad "a run with every kind of stage exits 0"
-if [ "$(tail -n 1 "$d/args")" = "mkdir -p clax && tar -x -C clax && cd clax && bash scripts/planar-box-test.sh scripts crates:clax-store,clax-core bazel://scripts:planar_test crates:clax-cli" ]; then
+if [ "$(tail -n 1 "$d/args")" = "mkdir -p clax && tar -x -C clax && cd clax && PLANAR_STAGE_TIMEOUT=40m bash scripts/planar-box-test.sh scripts crates:clax-store,clax-core bazel://scripts:planar_test crates:clax-cli" ]; then
     ok "scripts, crates: and bazel: stages reach the command in the order given"
 else bad "stages: $(tail -n 1 "$d/args")"; fi
 
@@ -134,7 +140,7 @@ run --dry-run > "$d/out" 2>&1 || bad "--dry-run exits 0"
 if [ ! -e "$d/args" ] && grep -qx fake-planar "$d/out"; then ok "--dry-run prints the command and runs no ssh"
 else bad "--dry-run ran ssh or printed: $(cat "$d/out")"; fi
 
-for args in "--rev nosuchrev" "--size l;x" "--timeout \$(id)" "deploy" "--rev" \
+for args in "--stage-timeout" "--stage-timeout 15" "--stage-timeout 1h;id" "--stage-timeout \$(id)" "--rev nosuchrev" "--size l;x" "--timeout \$(id)" "deploy" "--rev" \
     "crates:" "crates:a;b" "crates:a,,b" "crates:\$(id)" "bazel:" "bazel://x;id" "bazel:\$(id)"; do
     rm -f "$d/args"
     rc=0
@@ -149,6 +155,12 @@ rc=0
 if [ "$rc" = 2 ] && grep -q "unknown stage deploy" "$d/out" && [ ! -e "$d/x/.cargo" ]; then
     ok "the box script refuses an unknown stage before it installs anything"
 else bad "the box script with an unknown stage: exit $rc, $(cat "$d/out")"; fi
+
+rc=0
+(cd "$d/x" && PATH=/usr/bin:/bin HOME="$d/x" PLANAR_STAGE_TIMEOUT=soon bash scripts/planar-box-test.sh rust) > "$d/out" 2>&1 || rc=$?
+if [ "$rc" = 2 ] && grep -q "PLANAR_STAGE_TIMEOUT is a number" "$d/out" && [ ! -e "$d/x/.cargo" ]; then
+    ok "the box script refuses a stage cap that is not a time, before it installs anything"
+else bad "the box script with PLANAR_STAGE_TIMEOUT=soon: exit $rc, $(cat "$d/out")"; fi
 
 rc=0
 (cd "$d/x" && PATH=/usr/bin:/bin HOME="$d/x" bash scripts/planar-box-test.sh crates:) > "$d/out" 2>&1 || rc=$?

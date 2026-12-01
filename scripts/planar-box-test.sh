@@ -35,6 +35,14 @@ for s in "$@"; do
     esac
 done
 
+# How long one check (one stage's one command) may run: PLANAR_STAGE_TIMEOUT,
+# a number and s, m or h (scripts/planar-test.sh --stage-timeout).
+STAGE_CAP="${PLANAR_STAGE_TIMEOUT:-40m}"
+case "$STAGE_CAP" in
+    [0-9]*[smh]) ;;
+    *) echo "planar-box-test: PLANAR_STAGE_TIMEOUT is a number and s, m or h: $STAGE_CAP" >&2; exit 2 ;;
+esac
+
 t0="$(date +%s)"
 step() { echo "== [$(($(date +%s) - t0))s] $*"; }
 failed=()
@@ -151,13 +159,21 @@ ran=1
 # check <what fails> <name> <command...>: runs one check; a failure adds
 # <what fails> to the last line, once.
 check() {
-    local token="$1" name="$2"
+    local token="$1" name="$2" rc=0
     shift 2
     step "$name"
-    if "$@"; then
+    # A check that hangs is ended after STAGE_CAP (its whole process group,
+    # then killed 30 seconds later if it ignores that), so one hung test
+    # costs that long and not the run's whole time limit.
+    timeout --kill-after=30 "$STAGE_CAP" "$@" || rc=$?
+    if [ "$rc" = 0 ]; then
         echo "PASS: $name"
     else
-        echo "FAIL: $name (exit $?)"
+        if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
+            echo "FAIL: $name (ended after the stage cap of $STAGE_CAP, PLANAR_STAGE_TIMEOUT; it was hung or slow)"
+        else
+            echo "FAIL: $name (exit $rc)"
+        fi
         case " ${failed[*]:-} " in *" $token "*) ;; *) failed+=("$token") ;; esac
     fi
 }
