@@ -49,11 +49,30 @@
 # `crates:clax-store` for one crate of a crates: stage, `crates:fmt`,
 # `bazel://scripts:planar_test`), `setup` when the box could not install or
 # build what the stages need, or `timeout`, `no-box`, `box-died` or
-# `exit-<N>` when the box's script did not finish. The exit status is the
-# box command's: 0 when every stage passed, 124 when --timeout ended it,
-# 125 when no box could be made. --keep-on-failure keeps a failed run's box
-# (Planar prints its name; `ssh $PLANAR_SSH rm <box>` when done with it);
-# --dry-run prints the ssh command and sends nothing.
+# `exit-<N>` when the box's script did not finish, or `no-capacity` when
+# the run was not started (below). The exit status is the box command's: 0
+# when every stage passed, 124 when --timeout ended it, 125 when no box
+# could be made or the run was not started. --keep-on-failure keeps a
+# failed run's box (Planar prints its name; `ssh $PLANAR_SSH rm <box>` when
+# done with it); --dry-run prints the ssh command and sends nothing.
+#
+# A box that dies under its run (`box-died`, exit 123) has so far not run
+# out of anything of its own: on 2026-12-01 a 16 GiB box died 14 minutes
+# into compiling with 12 GiB of memory and 70 GiB of disk free and nothing
+# in its kernel's log, while its Planar's one host had more memory
+# allotted to running boxes than a host of the default type has. Planar
+# places a box on a host whose memory is already spoken for, so the likely
+# cause is the host ending a box when its memory runs out. When a box
+# dies the script says how much memory running boxes hold.
+#
+# The admission rule: set PLANAR_HOST_MEM_GIB to the memory, in GiB, of
+# the host your boxes run on, and no run is started that the host cannot
+# hold: when the memory of your boxes that are running or being made,
+# plus this run's box, is more than the host's, nothing is started
+# (`no-capacity`). The script counts the boxes Planar lists to you, so
+# other people's boxes on the same host are not counted; leave them room
+# in the number you set. Unset, the script says once that it does not
+# check.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -97,6 +116,47 @@ if [ "$dry" = 1 ]; then
     exit 0
 fi
 
+# allotted: the memory, in MiB, of your boxes that are running or being
+# made, as Planar lists them; nothing when it cannot be read.
+allotted() {
+    ssh -o BatchMode=yes "$host" ls --json < /dev/null 2>/dev/null | python3 -c '
+import json, sys
+try:
+    boxes = json.load(sys.stdin)
+    print(sum(b.get("mem_mib", 0) for b in boxes if b.get("state") in ("running", "creating", "starting")))
+except Exception:
+    pass
+' || true
+}
+# gib <MiB>: as GiB, to one decimal place.
+gib() { awk -v m="$1" 'BEGIN { printf "%.1f", m / 1024 }'; }
+
+# The admission rule: no run is started that the host cannot hold.
+host_gib="${PLANAR_HOST_MEM_GIB:-}"
+if [ -z "$host_gib" ]; then
+    echo "planar-test: PLANAR_HOST_MEM_GIB is not set, so whether the host can hold this box is not checked" >&2
+else
+    case "$host_gib" in *[!0-9]*) die "PLANAR_HOST_MEM_GIB takes a whole number of GiB" ;; esac
+    # Planar's named sizes (its `new --help`), in MiB.
+    case "$size" in
+        nano) box_mib=256 ;;
+        xs) box_mib=512 ;;
+        s) box_mib=2048 ;;
+        m) box_mib=4096 ;;
+        l) box_mib=8192 ;;
+        xl) box_mib=16384 ;;
+        2xl) box_mib=32768 ;;
+        *) die "PLANAR_HOST_MEM_GIB is set and the memory of a size-$size box is not known here (nano xs s m l xl 2xl)" ;;
+    esac
+    held="$(allotted)"
+    [ -n "$held" ] || die "PLANAR_HOST_MEM_GIB is set and $host's box list could not be read"
+    if [ $((held + box_mib)) -gt $((host_gib * 1024)) ]; then
+        echo "planar-test: not started: your running boxes hold $(gib "$held") GiB of memory and a size-$size box needs $(gib "$box_mib") more, over the host's $host_gib GiB (PLANAR_HOST_MEM_GIB)" >&2
+        echo "planar-test: FAIL $sha no-capacity"
+        exit 125
+    fi
+fi
+
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 git archive --format=tar -o "$tmp/src.tar" "$sha"
@@ -117,7 +177,12 @@ else
         case "$rc" in
             124) failed=timeout ;;
             125) failed=no-box ;;
-            123) failed=box-died ;;
+            123)
+                failed=box-died
+                held="$(allotted)"
+                if [ -n "$held" ]; then held="$(gib "$held")"; else held="an unknown number of"; fi
+                echo "planar-test: the box died under the run; your running boxes now hold $held GiB of memory on $host (see PLANAR_HOST_MEM_GIB in scripts/planar-test.sh)" >&2
+                ;;
             *) failed="exit-$rc" ;;
         esac
     fi

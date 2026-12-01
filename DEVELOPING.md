@@ -184,7 +184,9 @@ step passes.
   PASS <commit>` or `planar-test: FAIL <commit> <what failed>`. The box
   gets the commit's files only, with no `.git` and no credential, and
   nothing of the run touches `~/.clax` or a dev home. Set `PLANAR_SSH` to
-  the ssh host that answers your Planar's commands (default `planar`). No
+  the ssh host that answers your Planar's commands (default `planar`), and
+  `PLANAR_HOST_MEM_GIB` to its host's memory so that no run is started
+  that the host cannot hold (a box on a full host is ended mid-run). No
   check runs it; `scripts/planar-test.sh` says the rest.
 
 ## When something goes wrong

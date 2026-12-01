@@ -27,6 +27,8 @@ echo "# edited" >> "$d/repo/scripts/planar-box-test.sh"
 # The fake ssh records its arguments, one per line, and its stdin.
 cat > "$d/bin/ssh" <<EOF
 #!/bin/sh
+# \`ls --json\` answers the box list of FAKE_SSH_LS and records nothing.
+case "\$*" in *"ls --json") printf '%s\n' "\${FAKE_SSH_LS:-[]}"; exit 0 ;; esac
 for a in "\$@"; do printf '%s\n' "\$a"; done > "$d/args"
 cat > "$d/stdin.tar"
 [ -z "\${FAKE_SSH_OUT:-}" ] || printf '%s\n' "\$FAKE_SSH_OUT"
@@ -82,6 +84,50 @@ for pair in "124 timeout" "125 no-box" "123 box-died" "255 exit-255"; do
         ok "exit ${pair%% *} with nothing from the box's script: the status is kept and the last line says ${pair#* }"
     else bad "exit ${pair%% *}: exit $rc, last line: $(tail -n 1 "$d/out")"; fi
 done
+
+# Memory held by running boxes: said when a box dies. The admission rule:
+# with PLANAR_HOST_MEM_GIB no run is started that the host cannot hold.
+boxes='[{"state":"running","mem_mib":16384},{"state":"sleeping","mem_mib":8192},{"state":"creating","mem_mib":8192},{"state":"stopped","mem_mib":16384}]'
+rc=0
+FAKE_SSH_EXIT=123 FAKE_SSH_LS="$boxes" run > "$d/out" 2> "$d/err" || rc=$?
+if [ "$rc" = 123 ] && grep -q "running boxes now hold 24.0 GiB" "$d/err"; then
+    ok "a box that died: the memory of the boxes running or being made is said, sleeping and stopped ones left out"
+else bad "a box that died: exit $rc, stderr: $(cat "$d/err")"; fi
+if grep -q "PLANAR_HOST_MEM_GIB is not set" "$d/err"; then ok "without PLANAR_HOST_MEM_GIB the run says that it does not check the host"
+else bad "without PLANAR_HOST_MEM_GIB: stderr: $(cat "$d/err")"; fi
+
+# 24 GiB held and a size-l box of 8: a host of 31 cannot hold it, one of 32 can.
+rm -f "$d/args"
+rc=0
+PLANAR_HOST_MEM_GIB=31 FAKE_SSH_LS="$boxes" run > "$d/out" 2> "$d/err" || rc=$?
+if [ "$rc" = 125 ] && [ ! -e "$d/args" ] && [ "$(tail -n 1 "$d/out")" = "planar-test: FAIL $full no-capacity" ] &&
+    grep -q "hold 24.0 GiB of memory and a size-l box needs 8.0 more, over the host's 31 GiB" "$d/err"; then
+    ok "a box the host cannot hold is not started: exit 125, no-capacity, and the sum on stderr"
+else bad "over the host's memory: exit $rc, ran ssh: $([ -e "$d/args" ] && echo yes || echo no), last line: $(tail -n 1 "$d/out"), stderr: $(cat "$d/err")"; fi
+
+PLANAR_HOST_MEM_GIB=32 FAKE_SSH_LS="$boxes" run > "$d/out" 2> "$d/err" || bad "a box the host can hold: the run exits 0"
+if [ -e "$d/args" ] && [ "$(tail -n 1 "$d/out")" = "planar-test: PASS $full" ]; then
+    ok "a box the host can just hold is started"
+else bad "at the host's memory: last line: $(tail -n 1 "$d/out")"; fi
+
+rm -f "$d/args"
+rc=0
+PLANAR_HOST_MEM_GIB=32 FAKE_SSH_LS="$boxes" run --size xl > "$d/out" 2> "$d/err" || rc=$?
+if [ "$rc" = 125 ] && [ ! -e "$d/args" ]; then ok "the box's own size counts: a size-xl box is not started where a size-l one was"
+else bad "a size-xl box on a 32 GiB host with 24 held: exit $rc"; fi
+
+for pair in "8g l" "-1 l" "32 huge"; do
+    rm -f "$d/args"
+    rc=0
+    PLANAR_HOST_MEM_GIB="${pair%% *}" run --size "${pair#* }" > "$d/out" 2>&1 || rc=$?
+    if [ "$rc" = 2 ] && [ ! -e "$d/args" ]; then ok "refused, with no run: PLANAR_HOST_MEM_GIB=${pair%% *} and --size ${pair#* }"
+    else bad "PLANAR_HOST_MEM_GIB=${pair%% *} --size ${pair#* }: exit $rc"; fi
+done
+
+rc=0
+PLANAR_HOST_MEM_GIB=32 FAKE_SSH_LS="not json" run > "$d/out" 2>&1 || rc=$?
+if [ "$rc" = 2 ]; then ok "refused when the box list cannot be read: the rule is not skipped"
+else bad "an unreadable box list: exit $rc"; fi
 
 rm -f "$d/args"
 run --dry-run > "$d/out" 2>&1 || bad "--dry-run exits 0"

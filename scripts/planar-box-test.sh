@@ -17,12 +17,17 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 [ $# -gt 0 ] || { echo "planar-box-test: name a stage: smoke queues rust scripts crates:<a>,<b> bazel:<target>" >&2; exit 2; }
 
-need_rust=0 need_clax=0 need_web=0 need_lints=0 need_git=0 need_bazel=0
+need_rust=0 need_clax=0 need_web=0 need_lints=0 need_git=0 need_bazel=0 need_new_git=0
 for s in "$@"; do
     case "$s" in
-        smoke|rust) need_rust=1 need_clax=1 ;;
+        smoke) need_rust=1 need_clax=1 ;;
         queues) need_rust=1 need_clax=1 need_web=1 ;;
-        crates:?*) need_rust=1 need_clax=1 need_lints=1 ;;
+        # The Rust tests run as scripts/quality_gates.sh runs them: after
+        # the web build (a debug build serves web/dist from disk, and the
+        # server's tests ask for the shell), with a git that capture runs
+        # (clax-core's MIN_GIT; Ubuntu's is older).
+        rust) need_rust=1 need_clax=1 need_web=1 need_new_git=1 ;;
+        crates:?*) need_rust=1 need_clax=1 need_lints=1 need_web=1 need_new_git=1 ;;
         # The crate layers check reads `cargo metadata`; nothing is compiled.
         scripts) need_git=1 need_rust=1 ;;
         bazel:?*) need_bazel=1 ;;
@@ -50,6 +55,26 @@ export PATH="$HOME/.local/bin:$PATH"
 # the box's default 1024, and some tests need a deeper stack.
 ulimit -n 65536 2>/dev/null || ulimit -n "$(ulimit -Hn)"
 export RUST_MIN_STACK=16777216 CARGO_TERM_COLOR=never CARGO_INCREMENTAL=0 CI=1
+
+# git_at_least <version>: whether the box's git is that version or later.
+git_at_least() {
+    printf '%s\n' "$1" "$(git version | awk '{print $3}')" | sort -V -C
+}
+if [ "$need_new_git" = 1 ]; then
+    # `pub const MIN_GIT: (u32, u32) = (2, 44);`
+    min_git="$(awk -F'[(,]' '/const MIN_GIT:/ {gsub(/[^0-9]/, "", $4); gsub(/[^0-9]/, "", $5); print $4 "." $5}' crates/clax-core/src/gitctx.rs)"
+    case "$min_git" in [0-9]*.[0-9]*) ;; *) min_git=2.44 ;; esac
+    if ! git_at_least "$min_git"; then
+        step "installing a git of $min_git or later (the box has $(git version | awk '{print $3}'))"
+        command -v add-apt-repository >/dev/null ||
+            sudo -n apt-get install -y -qq software-properties-common >/dev/null
+        sudo -n add-apt-repository -y ppa:git-core/ppa >/dev/null 2>&1
+        sudo -n apt-get update -qq >/dev/null
+        sudo -n apt-get install -y -qq git >/dev/null
+        git_at_least "$min_git" || { echo "planar-box-test: git is still $(git version | awk '{print $3}'), older than $min_git" >&2; exit 2; }
+        git version
+    fi
+fi
 
 if [ "$need_git" = 1 ] && [ ! -e .git ]; then
     # The script gates list the repository's files with git. A repository
