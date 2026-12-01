@@ -4002,6 +4002,29 @@ mod tests {
         }
     }
 
+    /// Deleting a thread whose newest comment is an agent's reply (a waiting
+    /// item) writes that item again, so the listener announces the new count.
+    #[test]
+    fn deleting_a_waiting_thread_announces_its_reply_item() {
+        let (_d, st) = store();
+        let sid = session(&st, "claude", "h1");
+        let (_p, _aid, tid) = owner_thread(&st);
+        agent_reply(&st, &tid, &sid, "Done.");
+        let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let h = heard.clone();
+        st.set_inbox_listener(Box::new(move |c| h.lock().unwrap().extend(c)));
+        st.delete_thread(DAEMON, &tid).unwrap();
+        let seq = st.with_tx(|tx| Ok(tx.query_row("SELECT seq FROM inbox_items", [], |r| r.get::<_, i64>(0))?)).unwrap();
+        assert!(
+            heard.lock().unwrap().iter().any(|c| c.seq == seq && !c.made),
+            "the reply item was announced as changed"
+        );
+        assert_eq!(
+            st.inbox_count(&InboxQuery { waiting: true, ..Default::default() }, 100).unwrap(),
+            0
+        );
+    }
+
     #[test]
     fn listener_hears_committed_changes_only() {
         let (_d, st) = store();

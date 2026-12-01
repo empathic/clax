@@ -2219,6 +2219,9 @@ impl Store {
             tx.execute("DELETE FROM comments WHERE thread_id = ?1", params![thread_id])?;
             tx.execute("DELETE FROM bot_follow_ups WHERE thread_id = ?1", params![thread_id])?;
             self.thread_going_tx(tx, thread_id)?;
+            // An agent's reply that was this thread's last word waited on its
+            // people: it waits on no one now, so they hear the new count.
+            super::inbox::waiting_changed(tx, thread_id)?;
             tx.execute("DELETE FROM threads WHERE id = ?1", params![thread_id])?;
             let now = self.now();
             tx.execute(
