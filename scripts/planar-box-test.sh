@@ -66,9 +66,12 @@ if [ "$need_new_git" = 1 ]; then
     case "$min_git" in [0-9]*.[0-9]*) ;; *) min_git=2.44 ;; esac
     if ! git_at_least "$min_git"; then
         step "installing a git of $min_git or later (the box has $(git version | awk '{print $3}'))"
-        command -v add-apt-repository >/dev/null ||
-            sudo -n apt-get install -y -qq software-properties-common >/dev/null
-        sudo -n add-apt-repository -y ppa:git-core/ppa >/dev/null 2>&1
+        # A fresh box has no package lists yet.
+        if ! command -v add-apt-repository >/dev/null; then
+            sudo -n apt-get update -qq >/dev/null
+            sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y -qq software-properties-common >/dev/null
+        fi
+        sudo -n add-apt-repository -y ppa:git-core/ppa >/dev/null
         sudo -n apt-get update -qq >/dev/null
         sudo -n apt-get install -y -qq git >/dev/null
         git_at_least "$min_git" || { echo "planar-box-test: git is still $(git version | awk '{print $3}'), older than $min_git" >&2; exit 2; }
