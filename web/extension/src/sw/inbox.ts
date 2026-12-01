@@ -47,6 +47,8 @@ export class WorkerInbox {
   questions: QuestionView[] = [];
   /** Unread items, as the daemon last counted them. */
   unread = 0;
+  /** The items that wait on the person (an open question, an undecided approval, an agent's last word), as the daemon last counted them. */
+  waiting = 0;
   /** Whether the daemon takes the extension as the owner; null until it answered. */
   owner: boolean | null = null;
   private ports = new Set<Port>();
@@ -89,7 +91,7 @@ export class WorkerInbox {
   }
 
   private state(): WorkerToPanel {
-    return { t: "inbox", owner: this.owner, unread: this.unread, questions: this.questions };
+    return { t: "inbox", owner: this.owner, unread: this.unread, waiting: this.waiting, questions: this.questions };
   }
 
   private post(port: Port, m: WorkerToPanel): void {
@@ -149,8 +151,9 @@ export class WorkerInbox {
     this.questions = [];
   }
 
-  private take(r: { unread: number; questions: QuestionView[] }): void {
+  private take(r: { unread: number; waiting?: number; questions: QuestionView[] }): void {
     this.unread = r.unread ?? 0;
+    this.waiting = r.waiting ?? 0;
     this.questions = (r.questions ?? []).filter(q => q.status === "open").sort(byCreated);
   }
 
@@ -177,6 +180,7 @@ export class WorkerInbox {
    * panels hear each. */
   apply(name: string, data: Record<string, unknown>): void {
     if (typeof data.unread === "number" && Number.isSafeInteger(data.unread) && data.unread >= 0) this.unread = data.unread;
+    if (typeof data.waiting === "number" && Number.isSafeInteger(data.waiting) && data.waiting >= 0) this.waiting = data.waiting;
     if (name === "question") {
       const q = data.question as QuestionView | undefined;
       if (!q?.id) return;
@@ -186,7 +190,7 @@ export class WorkerInbox {
     } else if (name === "inbox_item" || name === "inbox_read") {
       const item = name === "inbox_item" ? (data.item as InboxItem | undefined) : undefined;
       // `inbox_read` (ids null): what the panels show is fetched again.
-      this.tell({ t: "inbox-event", item: item?.id ? item : null, unread: this.unread });
+      this.tell({ t: "inbox-event", item: item?.id ? item : null, unread: this.unread, waiting: this.waiting });
     }
   }
 

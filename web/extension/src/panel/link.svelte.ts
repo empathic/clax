@@ -53,8 +53,8 @@ export class PanelLink {
   /** How many of the panel's actions have failed: a failure the panel was
    * told to hide shows again when an action fails again, even the same way. */
   failures = $state(0);
-  /** Whether the daemon takes the extension as the owner (null until it answered), and the unread count. */
-  inbox = $state<{ owner: boolean | null; unread: number }>({ owner: null, unread: 0 });
+  /** Whether the daemon takes the extension as the owner (null until it answered), and the unread count and how many items wait on the person. */
+  inbox = $state<{ owner: boolean | null; unread: number; waiting: number }>({ owner: null, unread: 0, waiting: 0 });
   /** The open questions, and those closing here for a moment. */
   readonly questions = new PanelQuestions(this);
   private items = new Set<(item: InboxItem | null) => void>();
@@ -115,11 +115,11 @@ export class PanelLink {
         this.failures++;
       }
       else if (m.t === "stream-status") this.up = m.up;
-      else if (m.t === "inbox") { this.inbox = { owner: m.owner, unread: m.unread }; this.questions.list(m.questions); }
+      else if (m.t === "inbox") { this.inbox = { owner: m.owner, unread: m.unread, waiting: m.waiting }; this.questions.list(m.questions); }
       else if (m.t === "q-event") this.questions.upsert(m.question);
       else if (m.t === "queue-ping") { for (const f of [...this.queuePings]) f(); }
       else if (m.t === "inbox-event") {
-        this.inbox = { ...this.inbox, unread: m.unread };
+        this.inbox = { ...this.inbox, unread: m.unread, waiting: m.waiting };
         for (const f of [...this.items]) f(m.item);
       }
     });

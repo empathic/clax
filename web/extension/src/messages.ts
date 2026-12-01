@@ -185,14 +185,14 @@ export type WorkerToPanel =
   /** The owner's inbox (spec 2026-10-06-agent-questions-and-inbox §9.6),
    * told on a panel's connect and whenever it is fetched again: whether the
    * daemon takes the extension as the owner (null until it answered), the
-   * unread count, and every open question, oldest first (each panel shows
+   * unread count, how many items wait on the person, and every open question, oldest first (each panel shows
    * those about its page). */
-  | { t: "inbox"; owner: boolean | null; unread: number; questions: QuestionView[] }
+  | { t: "inbox"; owner: boolean | null; unread: number; waiting: number; questions: QuestionView[] }
   /** A question as it is now (a `question` event). */
   | { t: "q-event"; question: QuestionView }
   /** An inbox item as it is now (made, marked, or its source changed);
    * null: what the panel shows must be fetched again (a bulk mark). */
-  | { t: "inbox-event"; item: InboxItem | null; unread: number }
+  | { t: "inbox-event"; item: InboxItem | null; unread: number; waiting: number }
   /** The answer to `q-answer`, `q-decline`, `q-release` or `q-pull`: the question
    * after it, or (`closed`) as something else closed it first. */
   | { t: "q-done"; req: number; question: QuestionView; closed: boolean }
@@ -435,9 +435,9 @@ export function isToPanel(m: unknown): m is WorkerToPanel {
     case "far-page": return has("req", "page") && count(m.req) && (m.page === null || farPage(m.page));
     case "firsts": return has("req", "firsts") && count(m.req) && (m.firsts === null
       || (Array.isArray(m.firsts) && m.firsts.length <= MAX_FIRSTS && m.firsts.every(p => p === null || (typeof p === "string" && PUBLIC_ID.test(p)))));
-    case "inbox": return has("owner", "unread", "questions") && (m.owner === null || bool(m.owner)) && count(m.unread) && Array.isArray(m.questions) && m.questions.every(obj);
+    case "inbox": return has("owner", "unread", "waiting", "questions") && (m.owner === null || bool(m.owner)) && count(m.unread) && count(m.waiting) && Array.isArray(m.questions) && m.questions.every(obj);
     case "q-event": return has("question") && obj(m.question);
-    case "inbox-event": return has("item", "unread") && (m.item === null || obj(m.item)) && count(m.unread);
+    case "inbox-event": return has("item", "unread", "waiting") && (m.item === null || obj(m.item)) && count(m.unread) && count(m.waiting);
     case "q-done": return has("req", "question", "closed") && count(m.req) && obj(m.question) && bool(m.closed);
     case "inbox-page": return has("req", "page") && count(m.req) && obj(m.page) && Array.isArray(m.page.items);
     case "marked": return has("req", "item", "marked", "unread") && count(m.req) && (m.item === null || obj(m.item)) && count(m.marked) && count(m.unread);

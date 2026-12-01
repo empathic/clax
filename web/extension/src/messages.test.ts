@@ -262,14 +262,14 @@ describe("messages", () => {
 
   it("checks the worker's question and inbox messages to the panels", () => {
     const q = { id: ULID, status: "open" };
-    expect(isToPanel({ t: "inbox", owner: true, unread: 3, questions: [q] })).toBe(true);
-    expect(isToPanel({ t: "inbox", owner: null, unread: 0, questions: [] })).toBe(true);
-    expect(isToPanel({ t: "inbox", owner: true, unread: -1, questions: [] })).toBe(false);
-    expect(isToPanel({ t: "inbox", owner: true, unread: 1, questions: [null] })).toBe(false);
+    expect(isToPanel({ t: "inbox", owner: true, unread: 3, waiting: 1, questions: [q] })).toBe(true);
+    expect(isToPanel({ t: "inbox", owner: null, unread: 0, waiting: 0, questions: [] })).toBe(true);
+    expect(isToPanel({ t: "inbox", owner: true, unread: -1, waiting: 0, questions: [] })).toBe(false);
+    expect(isToPanel({ t: "inbox", owner: true, unread: 1, waiting: 0, questions: [null] })).toBe(false);
     expect(isToPanel({ t: "q-event", question: q })).toBe(true);
-    expect(isToPanel({ t: "inbox-event", item: null, unread: 2 })).toBe(true);
-    expect(isToPanel({ t: "inbox-event", item: { id: ULID }, unread: 2 })).toBe(true);
-    expect(isToPanel({ t: "inbox-event", item: "x", unread: 2 })).toBe(false);
+    expect(isToPanel({ t: "inbox-event", item: null, unread: 2, waiting: 1 })).toBe(true);
+    expect(isToPanel({ t: "inbox-event", item: { id: ULID }, unread: 2, waiting: 1 })).toBe(true);
+    expect(isToPanel({ t: "inbox-event", item: "x", unread: 2, waiting: 1 })).toBe(false);
     expect(isToPanel({ t: "q-done", req: 1, question: q, closed: true })).toBe(true);
     expect(isToPanel({ t: "q-done", req: 1, question: q })).toBe(false);
     expect(isToPanel({ t: "inbox-page", req: 2, page: { items: [], next_cursor: null, unread: 0 } })).toBe(true);
