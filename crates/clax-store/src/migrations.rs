@@ -2753,6 +2753,31 @@ pub const MIGRATIONS: &[&str] = &[
     ALTER TABLE queue_member_invites ADD COLUMN github_login_shown TEXT;
     CREATE INDEX queue_member_invites_by_github_id ON queue_member_invites(github_id)
         WHERE github_id IS NOT NULL;",
+    // 78: purchased credits (`crate::credits`). `credit_purchases` holds
+    // one row per purchase a payment provider confirmed, named by the
+    // provider and its own reference for the purchase (`provider_ref`: a
+    // Stripe Checkout session's ID), so a purchase reported twice is
+    // recorded once. `amount_minor` is what was paid in the currency's
+    // minor unit, as the provider reported it. A person's purchased
+    // balance is the sum of their purchases less the sum of
+    // `usage_rows.purchased_milli`, the part of each row's credits drawn
+    // from that balance once the week's allowance was spent; it does not
+    // reset with the week.
+    //
+    // `credit_purchases` is the migration's mark (`MARKS_AFTER_APP`).
+    "CREATE TABLE credit_purchases (
+        provider TEXT NOT NULL CHECK (provider <> ''),
+        provider_ref TEXT NOT NULL CHECK (provider_ref <> ''),
+        person TEXT NOT NULL,
+        credits_milli INTEGER NOT NULL CHECK (credits_milli > 0),
+        amount_minor INTEGER NOT NULL CHECK (amount_minor >= 0),
+        currency TEXT NOT NULL CHECK (currency <> ''),
+        at TEXT NOT NULL,
+        PRIMARY KEY (provider, provider_ref)
+    ) WITHOUT ROWID;
+    CREATE INDEX credit_purchases_by_person ON credit_purchases(person, at);
+    ALTER TABLE usage_rows ADD COLUMN purchased_milli INTEGER NOT NULL DEFAULT 0
+        CHECK (purchased_milli >= 0);",
 ];
 
 /// The ClaxBot migration, as a schema version (spec
@@ -2879,9 +2904,13 @@ pub const RESPONDERS_MIGRATION: u32 = INSTALLS_MIGRATION + 1;
 pub const QUEUE_ACCESS_MIGRATION: u32 = RESPONDERS_MIGRATION + 1;
 
 /// The migration that binds a pending share and a queue invite by the
-/// GitHub account's numeric ID (`github_id`), as a schema version, and
-/// this build's last.
+/// GitHub account's numeric ID (`github_id`), as a schema version.
 pub const GITHUB_ID_MIGRATION: u32 = QUEUE_ACCESS_MIGRATION + 1;
+
+/// The migration that adds purchased credits (`credit_purchases`,
+/// `usage_rows.purchased_milli`), as a schema version, and this build's
+/// last.
+pub const PURCHASES_MIGRATION: u32 = GITHUB_ID_MIGRATION + 1;
 
 /// The audit journal's migration, as a schema version (the
 /// `user_version` it leaves).
@@ -3041,11 +3070,11 @@ const APP_MIGRATION_MARKS: [Mark<'static>; 8] = [
 
 /// What each migration after the app's leaves in the schema, in order:
 /// ClaxBot's ([`CLAXBOT_MIGRATION`]), then [`LEGACY_PATHS_MIGRATION`] to
-/// [`GITHUB_ID_MIGRATION`]. They follow the app's in every
+/// [`PURCHASES_MIGRATION`]. They follow the app's in every
 /// numbering, so a later numbering that takes a main migration below the
 /// app's moves them with the app's, and adoption tells how many of them a
 /// database holds by these marks, as it does the app's.
-const MARKS_AFTER_APP: [Mark<'static>; 28] = [
+const MARKS_AFTER_APP: [Mark<'static>; 29] = [
     Mark::Table("person_roles"),
     Mark::Column("artifacts", "legacy_paths"),
     Mark::Table("app_data_moved"),
@@ -3074,6 +3103,7 @@ const MARKS_AFTER_APP: [Mark<'static>; 28] = [
     Mark::Table("queue_responders"),
     Mark::Table("queue_member_invites"),
     Mark::Column("queue_member_invites", "github_id"),
+    Mark::Table("credit_purchases"),
 ];
 
 /// Brings a database written by an earlier `flutter-app` build, which
@@ -6342,7 +6372,9 @@ mod tests {
             MIGRATIONS[first + 35]
                 .contains("ALTER TABLE queue_member_invites ADD COLUMN github_id INTEGER")
         );
-        assert_eq!(MIGRATIONS.len() as u32, super::GITHUB_ID_MIGRATION);
+        assert_eq!(super::PURCHASES_MIGRATION, super::GITHUB_ID_MIGRATION + 1);
+        assert!(MIGRATIONS[first + 36].contains("CREATE TABLE credit_purchases ("));
+        assert_eq!(MIGRATIONS.len() as u32, super::PURCHASES_MIGRATION);
     }
 
     #[test]
@@ -6512,7 +6544,9 @@ mod tests {
             // The schema as it was at 67 (nothing of the migrations after
             // 68 either), with an artifact.
             c.execute_batch(
-                "DROP INDEX artifact_shares_of_github_id;
+                "DROP TABLE credit_purchases;
+                 ALTER TABLE usage_rows DROP COLUMN purchased_milli;
+                 DROP INDEX artifact_shares_of_github_id;
                  ALTER TABLE artifact_shares DROP COLUMN github_id;
                  ALTER TABLE artifact_shares DROP COLUMN github_login_shown;
                  DROP TABLE queue_member_invites;
@@ -6592,7 +6626,9 @@ mod tests {
             // The schema as it was at 70: the owner's queue, a person's
             // with a triage member, and a row the person's maker had.
             c.execute_batch(
-                "DROP INDEX artifact_shares_of_github_id;
+                "DROP TABLE credit_purchases;
+                 ALTER TABLE usage_rows DROP COLUMN purchased_milli;
+                 DROP INDEX artifact_shares_of_github_id;
                  ALTER TABLE artifact_shares DROP COLUMN github_id;
                  ALTER TABLE artifact_shares DROP COLUMN github_login_shown;
                  DROP TABLE queue_member_invites;
@@ -6651,7 +6687,9 @@ mod tests {
             // it), with an inbox item of each kind it took and a queue with
             // members.
             c.execute_batch(
-                "DROP INDEX artifact_shares_of_github_id;
+                "DROP TABLE credit_purchases;
+                 ALTER TABLE usage_rows DROP COLUMN purchased_milli;
+                 DROP INDEX artifact_shares_of_github_id;
                  ALTER TABLE artifact_shares DROP COLUMN github_id;
                  ALTER TABLE artifact_shares DROP COLUMN github_login_shown;
                  DROP TABLE queue_member_invites;
@@ -6789,7 +6827,9 @@ mod tests {
             // The schema as it was at 76, with a person's share, a pending
             // share and a queue invite, each by login.
             c.execute_batch(
-                "DROP INDEX artifact_shares_of_github_id;
+                "DROP TABLE credit_purchases;
+                 ALTER TABLE usage_rows DROP COLUMN purchased_milli;
+                 DROP INDEX artifact_shares_of_github_id;
                  ALTER TABLE artifact_shares DROP COLUMN github_id;
                  ALTER TABLE artifact_shares DROP COLUMN github_login_shown;
                  DROP INDEX queue_member_invites_by_github_id;
@@ -6896,6 +6936,7 @@ mod tests {
         assert_eq!(super::RESPONDERS_MIGRATION, 75);
         assert_eq!(super::QUEUE_ACCESS_MIGRATION, 76);
         assert_eq!(super::GITHUB_ID_MIGRATION, 77);
+        assert_eq!(super::PURCHASES_MIGRATION, 78);
         assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         assert!(super::JOBS_TABLES.contains(&"job_step_marks"));
         for table in super::JOBS_TABLES {
@@ -8500,7 +8541,7 @@ mod tests {
     fn every_installed_home_opens_at_the_last_migration_keeping_every_table_and_row() {
         let fresh = fresh_shape();
         let last = MIGRATIONS.len() as u32;
-        assert_eq!(last, super::GITHUB_ID_MIGRATION);
+        assert_eq!(last, super::PURCHASES_MIGRATION);
         for (name, fixtures) in installed_homes() {
             let dir = tempfile::tempdir().unwrap();
             let home = Home::at(dir.path().join("ax"));

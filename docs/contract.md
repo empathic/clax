@@ -10338,6 +10338,7 @@ the body below.
 | `admin.role` | `person, role (admin), op (grant\|remove)` | the owner granted or removed admin |
 | `admin.flag` | `person, flag (claxbot\|claxbot_unenforced), value` | a flag changed |
 | `admin.credits` | `person, lift_from, lift_to, reason` | a person's weekly lift changed |
+| `credits.purchase` | `person, provider, provider_ref, credits_milli, amount_minor, currency` | a person's purchase of credits was recorded |
 | `admin.provider` | `fields[]` (the setting keys that changed), `values{key: value}` (their new values; none is a secret) | ClaxBot's provider, models or caps changed |
 | `admin.key` | `scope (instance\|own), op (set\|clear\|use_own), last4, person?` (an own key's person), `value` (with `use_own`: whether the key is now in use) | a model key set or cleared, or an own key put in or out of use; never the key |
 | `admin.cost_line` | `line, op (create\|update\|delete), fields{label?, unit?, cost_micro_usd?, margin_bp?, fixed_credits_milli?, applies?, source?, model?}`; `line` `*instance` with `fields{credit_price_micro_usd?, free_weekly_milli?}` for the price and free tier | a cost line or the instance's pricing changed |
@@ -10354,7 +10355,7 @@ and read marks, and daemon start and stop are not recorded.
 
 The audit view reads these events through kind groups: `views`
 (`view.*`), `bot` (`bot.*`), `admin` (`admin.*`), `credits`
-(`admin.credits`, `admin.cost_line`) and `changes` (every other kind).
+(`admin.credits`, `admin.cost_line`, `credits.purchase`) and `changes` (every other kind).
 An admin (the owner included) reads every event; anyone else reads the
 events they acted in (as themselves, through their agents, or through
 ClaxBot acting for them), the events on artifacts they made, the events
@@ -10764,7 +10765,14 @@ lines that apply always (compute, requests, storage, the fee) charge on
 either key. A week runs from Monday 00:00 UTC to the next; a person's
 weekly credits are `free_weekly_milli` plus their lift (`credit_lifts`,
 set by admins, recorded as `admin.credits`); a row's `free_milli` is the
-part of it that fell within them, the rest being paid. A row marked
+part of it that fell within them, the rest being paid. A purchase a
+payment provider confirmed (`credit_purchases`, one row per provider and
+its reference for the purchase, recorded once however often it is
+reported, as `credits.purchase`) adds to the person's purchased balance,
+which does not reset with the week: a charge draws on it only once the
+week's allowance is spent, a row's `purchased_milli` being the part drawn
+from it, and a person is out of credits only when the allowance and the
+balance are both spent. A row marked
 `absorbed` keeps its cost and charges no credits: a model call a step made
 again (after a crash, a lost claim or a cut stream), whose cost the
 instance bears; the usage report sums them as `absorbed_micro_usd`. Such a

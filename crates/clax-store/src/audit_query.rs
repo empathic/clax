@@ -207,7 +207,7 @@ fn group_sql(group: KindGroup) -> &'static str {
         KindGroup::Views => "(kind >= 'view.' AND kind < 'view/')",
         KindGroup::Bot => "(kind >= 'bot.' AND kind < 'bot/')",
         KindGroup::Admin => "(kind >= 'admin.' AND kind < 'admin/')",
-        KindGroup::Credits => "kind IN ('admin.credits', 'admin.cost_line')",
+        KindGroup::Credits => "kind IN ('admin.credits', 'admin.cost_line', 'credits.purchase')",
         KindGroup::Changes => {
             "NOT ((kind >= 'view.' AND kind < 'view/') OR (kind >= 'bot.' AND kind < 'bot/')
                   OR (kind >= 'admin.' AND kind < 'admin/'))"
