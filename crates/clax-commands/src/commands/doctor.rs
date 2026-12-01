@@ -785,14 +785,14 @@ fn remote_checks(home: &Home, client: Option<&Client>) -> Vec<serde_json::Value>
         .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
         .and_then(|v| v["url"].as_str().map(str::to_string));
     out.push(match raw_url {
-        Some(u) if clax_core::remote::DaemonUrl::is_ip_literal(&u) => {
+        Some(u) if clax_core::remote::DaemonUrl::is_address(&u) => {
             check("remote_ip_literal", true, u)
         }
         Some(u) => check(
             "remote_ip_literal",
             false,
             format!(
-                "{u} does not name the daemon by IP address: run `clax connect --url http://<IP>:<port>`"
+                "{u} names the daemon neither by IP address nor by an https name: run `clax connect --url http://<IP>:<port>` (or `--url https://<name>`)"
             ),
         ),
         None => check("remote_ip_literal", false, "remote.json names no URL"),

@@ -417,7 +417,11 @@ cookie acts as its person in the browser.
   and choose **Invite a person**. Give them the command it shows, `clax
   connect http://<your LAN address>:<port>/i/<code>`: it works once, within
   24 hours. They run it on their machine, with Clax installed. An invite
-  can also add another machine of yours.
+  can also add another machine of yours. When you open People under one of
+  your `[serve] trusted_hosts` names (such as the one `tailscale serve`
+  gives this machine), the command is `clax connect https://<that
+  name>/i/<code>` instead: it needs no LAN bind, travels encrypted, and
+  works for anyone who can reach that name.
 - **Asking.** Someone can instead run `clax connect http://<IP>:<port>`.
   It shows a code and waits up to 10 minutes; a connection request comes
   to your inbox, and you approve it there with the code their machine

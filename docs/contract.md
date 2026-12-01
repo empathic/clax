@@ -6540,11 +6540,15 @@ A person's machine connects in one of two ways:
   {id, command, expires_at, person}}`. `name` makes a new person, `viewer`
   makes an existing LAN viewer (by public ID) a person, and `me` invites a
   machine of the owner's own. `command` is `clax connect
-  http://<LAN address>:<port>/i/<code>`, the code twelve Crockford base32
+  http://<LAN address>:<port>/i/<code>`, or, when the owner's request
+  arrived under one of the home's `[serve] trusted_hosts` names, `clax
+  connect https://<that name>/i/<code>` (`encrypted` says which: `true`
+  for `https`), the code twelve Crockford base32
   characters in three groups, shown this once; an invite works once,
   within 24 hours, and at most 20 are live. 409 `not_on_lan` while the
-  daemon listens on loopback only (restart it with `clax serve --bind
-  0.0.0.0`). `GET /api/people/invites` lists them without codes; `DELETE
+  daemon listens on loopback only and the request named no trusted host
+  (restart it with `clax serve --bind 0.0.0.0`, or invite from Clax opened
+  under a trusted name). `GET /api/people/invites` lists them without codes; `DELETE
   /api/people/invites/<id>` revokes one. On a hosted Clax an invite makes
   a new person only, so no link the owner holds signs anyone in as a
   person, revoked person or guest who already exists: `viewer` is 403

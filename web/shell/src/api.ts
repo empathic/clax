@@ -446,8 +446,9 @@ export type PeopleInvite = {
 };
 /** A new invite: `command` carries its code, shown this once. A hosted
  * daemon's invite is a link (`url`, which `command` repeats) opened in the
- * person's browser. */
-export type NewInvite = { id: string; command: string; url?: string; expires_at: string; person: { public_id: string | null; display_name: string | null } };
+ * person's browser. A local daemon's says `encrypted`: whether the command
+ * names an `https` address (made under a trusted host) or a plain LAN one. */
+export type NewInvite = { id: string; command: string; url?: string; encrypted?: boolean; expires_at: string; person: { public_id: string | null; display_name: string | null } };
 /** An approval: `approver`'s agents may see `author`'s content at `scope`;
  * `author.owner` when the author is the owner; `artifact_title` is its
  * page's title while the page is live. */
