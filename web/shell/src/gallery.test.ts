@@ -250,7 +250,7 @@ describe("Gallery", { timeout: MOUNT_TIMEOUT_MS }, () => {
     const qs = [1, 2, 3].map(n => view({ id: `Q${n}`, created_at: `2026-10-07T09:0${n}:00.000Z` }));
     FakeWorker.all = [];
     vi.stubGlobal("SharedWorker", FakeWorker);
-    stubApi(200, "ok", { summary: { unread: 5, questions: qs, latest: [item("reply")] }, questions: qs });
+    stubApi(200, "ok", { summary: { unread: 5, waiting: 3, questions: qs, latest: [item("reply")] }, questions: qs });
     const root = await mountGallery();
     (await workerWith("inbox", "questions")).live(["inbox", "questions"]);
     const sum = await waitFor(() => root.querySelector<HTMLElement>(".inbox-sum:not([hidden]) .qcard") && root.querySelector<HTMLElement>(".inbox-sum"), "the inbox summary");
@@ -261,8 +261,8 @@ describe("Gallery", { timeout: MOUNT_TIMEOUT_MS }, () => {
     const more = [...sum.querySelectorAll<HTMLAnchorElement>("a.more")];
     expect(more.map(a => [a.textContent, a.getAttribute("href")])).toEqual([["1 more question in the inbox", "/inbox?kind=question"], ["1 more in the inbox", "/inbox"]]);
     expect([...sum.querySelectorAll(".irow")].map(r => r.getAttribute("data-item"))).toEqual([item("reply").id]);
-    // And Inbox in the header, with the count.
-    expect(root.querySelector(".gbar .inbox-link .count")!.textContent).toBe("5");
+    // And Inbox in the header, with the count of what waits on the person, not of what is unread.
+    expect(root.querySelector(".gbar .inbox-link .count")!.textContent).toBe("3");
   });
 
   it("shows no summary when nothing is unread", async () => {

@@ -10,5 +10,5 @@
 
 <div class="phone-tabs" role="group" aria-label="Page or threads">
   <button type="button" aria-pressed={!panel} onclick={onPage}>Page</button>
-  <button type="button" data-shell-control="threads" aria-pressed={panel} onclick={onThreads}>Threads <span class="threads-n">{open}<span class="sr"> open</span></span>{#if need}<span class="cnt"><span class="sr">, </span>{need}<span class="sr"> {needsYou(need)}</span></span>{/if}</button>
+  <button type="button" data-shell-control="threads" aria-pressed={panel} onclick={onThreads}>Threads <span class="threads-n">{open}<span class="sr">{" open"}</span></span>{#if need}<span class="cnt"><span class="sr">{", "}</span>{need}<span class="sr">{` ${needsYou(need)}`}</span></span>{/if}</button>
 </div>

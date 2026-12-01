@@ -54,7 +54,7 @@
   $effect(() => () => cancel?.());
   // Each input on its own, so the threads are counted again only when one
   // of them is a new value, not on every change of the controller's state.
-  let count: ((i: Parameters<typeof import("./ShellSidebar.svelte").waitingCount>[0]) => number) | null = $state(null);
+  let count = $state<typeof import("./ShellSidebar.svelte").waitingCount | null>(null);
   const threads = $derived(s.threads);
   const versions = $derived(viewReady(s) ? s.data.versions : null);
   const working = $derived(s.working);
