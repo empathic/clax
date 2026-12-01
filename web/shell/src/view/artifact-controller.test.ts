@@ -1392,6 +1392,7 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
         codes(answer);
         fromFrame(frame.contentWindow!, STATE);
         await vi.waitFor(() => expect(ctl.state.get().openInTab).toBe(`${SITE}/_clax/v/2/`));
+        expect(ctl.state.get().cookiesBlocked).toBe(false);
         expect(frame.isConnected).toBe(false);
         expect(document.querySelector("iframe")).toBeNull();
         ctl.dispose();
@@ -1469,6 +1470,7 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
       expect(asks()).toBe(2);
       fromFrame(win, { type: "clax:storage-access", granted: false });
       expect(ctl.state.get().openInTab).toBe(`${SITE}/_clax/v/2/`);
+      expect(ctl.state.get().cookiesBlocked).toBe(true);
       expect(frame.isConnected).toBe(false);
       ctl.dispose();
     });
@@ -1489,6 +1491,7 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
       fromFrame(win, { type: "clax:storage-access", granted: true });
       expect(went).toEqual([CODE, START]);
       expect(ctl.state.get().openInTab).toBe(`${SITE}/_clax/v/2/`);
+      expect(ctl.state.get().cookiesBlocked).toBe(true);
       ctl.dispose();
     });
 
