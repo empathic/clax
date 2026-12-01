@@ -279,7 +279,7 @@ perf-native:
 smoke-bot-surfaces:
     ./scripts/smoke-bot-surfaces.sh
 
-# Build and test one commit on a one-shot Planar box, deleted when the run ends, on demand (no check runs it): the no-model smokes and the Playwright queue tests by default (scripts/planar-test.sh; PLANAR_SSH names the ssh host; args: --rev <commit>, --size, --timeout, --keep-on-failure, --dry-run, stages smoke queues rust; about 8 minutes)
+# Build and test one commit on a one-shot Planar box, deleted when the run ends, on demand (no check runs it): the no-model smokes and the Playwright queue tests by default (scripts/planar-test.sh; PLANAR_SSH names the ssh host; args: --rev <commit>, --size, --timeout, --keep-on-failure, --dry-run, stages smoke queues rust scripts crates:<a>,<b> bazel:<target>; the last line of stdout is `planar-test: PASS <commit>` or `planar-test: FAIL <commit> <what failed>`; about 8 minutes for the default)
 planar-test *ARGS:
     ./scripts/planar-test.sh "$@"
 

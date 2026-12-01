@@ -29,6 +29,7 @@ cat > "$d/bin/ssh" <<EOF
 #!/bin/sh
 for a in "\$@"; do printf '%s\n' "\$a"; done > "$d/args"
 cat > "$d/stdin.tar"
+[ -z "\${FAKE_SSH_OUT:-}" ] || printf '%s\n' "\$FAKE_SSH_OUT"
 exit \${FAKE_SSH_EXIT:-0}
 EOF
 chmod +x "$d/bin/ssh"
@@ -55,16 +56,40 @@ if grep -qx -- --keep-on-failure "$d/args" && grep -qx xl "$d/args" && grep -qx 
     ok "--size, --timeout, --keep-on-failure and a stage reach the command"
 else bad "options: $(tr '\n' ' ' < "$d/args")"; fi
 
+rm -f "$d/args"
+run scripts crates:clax-store,clax-core bazel://scripts:planar_test crates:clax-cli > "$d/out" 2>&1 || bad "a run with every kind of stage exits 0"
+if [ "$(tail -n 1 "$d/args")" = "mkdir -p clax && tar -x -C clax && cd clax && bash scripts/planar-box-test.sh scripts crates:clax-store,clax-core bazel://scripts:planar_test crates:clax-cli" ]; then
+    ok "scripts, crates: and bazel: stages reach the command in the order given"
+else bad "stages: $(tail -n 1 "$d/args")"; fi
+
+# The last line of stdout is the result: the commit, and what failed.
+full="$(git -C "$d/repo" rev-parse HEAD)"
+FAKE_SSH_OUT="planar-box-test: passed" run > "$d/out" 2> /dev/null || bad "a passing run exits 0"
+if [ "$(tail -n 1 "$d/out")" = "planar-test: PASS $full" ]; then ok "a passing run ends with PASS and the commit"
+else bad "a passing run's last line: $(tail -n 1 "$d/out")"; fi
+
 rc=0
-FAKE_SSH_EXIT=124 run > "$d/out" 2>&1 || rc=$?
-if [ "$rc" = 124 ]; then ok "the exit status is the box command's"; else bad "exit $rc for a box command that exits 124"; fi
+FAKE_SSH_EXIT=1 FAKE_SSH_OUT="$(printf '%s\n' "planar-box-test: failed: setup" "noise" "planar-box-test: failed: smoke crates:clax-store")" \
+    run > "$d/out" 2> /dev/null || rc=$?
+if [ "$rc" = 1 ] && [ "$(tail -n 1 "$d/out")" = "planar-test: FAIL $full smoke crates:clax-store" ] && grep -qx noise "$d/out"; then
+    ok "a failing run shows the box's output and ends with FAIL, the commit and what the box said failed"
+else bad "a failing run: exit $rc, last line: $(tail -n 1 "$d/out")"; fi
+
+for pair in "124 timeout" "125 no-box" "123 box-died" "255 exit-255"; do
+    rc=0
+    FAKE_SSH_EXIT="${pair%% *}" run > "$d/out" 2> /dev/null || rc=$?
+    if [ "$rc" = "${pair%% *}" ] && [ "$(tail -n 1 "$d/out")" = "planar-test: FAIL $full ${pair#* }" ]; then
+        ok "exit ${pair%% *} with nothing from the box's script: the status is kept and the last line says ${pair#* }"
+    else bad "exit ${pair%% *}: exit $rc, last line: $(tail -n 1 "$d/out")"; fi
+done
 
 rm -f "$d/args"
 run --dry-run > "$d/out" 2>&1 || bad "--dry-run exits 0"
 if [ ! -e "$d/args" ] && grep -qx fake-planar "$d/out"; then ok "--dry-run prints the command and runs no ssh"
 else bad "--dry-run ran ssh or printed: $(cat "$d/out")"; fi
 
-for args in "--rev nosuchrev" "--size l;x" "--timeout \$(id)" "deploy" "--rev"; do
+for args in "--rev nosuchrev" "--size l;x" "--timeout \$(id)" "deploy" "--rev" \
+    "crates:" "crates:a;b" "crates:a,,b" "crates:\$(id)" "bazel:" "bazel://x;id" "bazel:\$(id)"; do
     rm -f "$d/args"
     rc=0
     # shellcheck disable=SC2086 # each case is words to split
@@ -78,6 +103,11 @@ rc=0
 if [ "$rc" = 2 ] && grep -q "unknown stage deploy" "$d/out" && [ ! -e "$d/x/.cargo" ]; then
     ok "the box script refuses an unknown stage before it installs anything"
 else bad "the box script with an unknown stage: exit $rc, $(cat "$d/out")"; fi
+
+rc=0
+(cd "$d/x" && PATH=/usr/bin:/bin HOME="$d/x" bash scripts/planar-box-test.sh crates:) > "$d/out" 2>&1 || rc=$?
+if [ "$rc" = 2 ] && grep -q "unknown stage crates:" "$d/out"; then ok "the box script refuses crates: with no crate"
+else bad "the box script with an empty crates: stage: exit $rc, $(cat "$d/out")"; fi
 
 cd "$REPO"
 [ "$fails" = 0 ] || exit 1

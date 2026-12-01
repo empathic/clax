@@ -176,11 +176,16 @@ step passes.
   [Planar](https://github.com/empathic/planar) box made for the run and
   deleted after it: the no-model smokes and the Playwright queue tests by
   default (`just planar-test rust` for the daemon's Rust tests, `--rev
-  <commit>` for a commit other than `HEAD`). The box gets the commit's
-  files only, with no `.git` and no credential, and nothing of the run
-  touches `~/.clax` or a dev home. Set `PLANAR_SSH` to the ssh host that
-  answers your Planar's commands (default `planar`). It gates nothing;
-  `scripts/planar-test.sh` says the rest.
+  <commit>` for a commit other than `HEAD`). To gate a commit there before
+  it is pushed, name what it touches: `scripts` (the script gates of
+  `scripts/quality_gates.sh`), `crates:clax-store,clax-core` (the format
+  check, clippy and tests of those crates) and `bazel://scripts:planar_test`
+  (one Bazel test target); the last line of its output is `planar-test:
+  PASS <commit>` or `planar-test: FAIL <commit> <what failed>`. The box
+  gets the commit's files only, with no `.git` and no credential, and
+  nothing of the run touches `~/.clax` or a dev home. Set `PLANAR_SSH` to
+  the ssh host that answers your Planar's commands (default `planar`). No
+  check runs it; `scripts/planar-test.sh` says the rest.
 
 ## When something goes wrong
 
