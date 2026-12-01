@@ -172,6 +172,15 @@ step passes.
   every gate CI runs (`just ci` runs them without formatting).
 - `just web-test`, `just pi-test`, `just worker-test` run one area.
 - `just perf` runs the perf benchmarks on demand; they gate nothing.
+- `just planar-test` builds and tests a commit away from your machine, on a
+  [Planar](https://github.com/empathic/planar) box made for the run and
+  deleted after it: the no-model smokes and the Playwright queue tests by
+  default (`just planar-test rust` for the daemon's Rust tests, `--rev
+  <commit>` for a commit other than `HEAD`). The box gets the commit's
+  files only, with no `.git` and no credential, and nothing of the run
+  touches `~/.clax` or a dev home. Set `PLANAR_SSH` to the ssh host that
+  answers your Planar's commands (default `planar`). It gates nothing;
+  `scripts/planar-test.sh` says the rest.
 
 ## When something goes wrong
 

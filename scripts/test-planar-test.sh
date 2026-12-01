@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Checks scripts/planar-test.sh with a fake `ssh` and no Planar: the command
+# it sends, the archive on its stdin (one commit's files and the working
+# tree's box script, no .git), its refusals, and that the box's script
+# refuses a stage it does not know before installing anything.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+REPO="$PWD"
+d="$(mktemp -d)"
+trap 'rm -rf "$d"' EXIT
+fails=0
+ok() { echo "PASS: $1"; }
+bad() { echo "FAIL: $1"; fails=1; }
+
+# A scratch repository with one commit, holding the two scripts.
+mkdir -p "$d/repo/scripts" "$d/bin"
+cp scripts/planar-test.sh scripts/planar-box-test.sh "$d/repo/scripts/"
+echo committed > "$d/repo/file.txt"
+git -C "$d/repo" init -q
+git -C "$d/repo" -c user.name=t -c user.email=t@example.com add -A
+git -C "$d/repo" -c user.name=t -c user.email=t@example.com commit -q -m one
+short="$(git -C "$d/repo" rev-parse --short HEAD)"
+# Uncommitted work is not sent; the box script is, from the working tree.
+echo uncommitted > "$d/repo/file.txt"
+echo "# edited" >> "$d/repo/scripts/planar-box-test.sh"
+
+# The fake ssh records its arguments, one per line, and its stdin.
+cat > "$d/bin/ssh" <<EOF
+#!/bin/sh
+for a in "\$@"; do printf '%s\n' "\$a"; done > "$d/args"
+cat > "$d/stdin.tar"
+exit \${FAKE_SSH_EXIT:-0}
+EOF
+chmod +x "$d/bin/ssh"
+run() { PATH="$d/bin:$PATH" PLANAR_SSH=fake-planar "$d/repo/scripts/planar-test.sh" "$@"; }
+
+run > "$d/out" 2>&1 || bad "a plain run exits 0: $(cat "$d/out")"
+want="$(printf '%s\n' -o BatchMode=yes fake-planar run --size l --timeout 60m \
+    -l task=clax-test -l "rev=$short" -- \
+    'mkdir -p clax && tar -x -C clax && cd clax && bash scripts/planar-box-test.sh smoke queues')"
+if [ "$(cat "$d/args")" = "$want" ]; then ok "the default run asks PLANAR_SSH for a size-l box and both stages"
+else bad "the default command: $(tr '\n' ' ' < "$d/args")"; fi
+
+mkdir "$d/x"
+tar -x -C "$d/x" -f "$d/stdin.tar"
+if [ "$(cat "$d/x/file.txt")" = committed ] && [ ! -e "$d/x/.git" ]; then ok "the archive holds the commit's files and no .git"
+else bad "the archive's file.txt reads $(cat "$d/x/file.txt" 2>&1)"; fi
+if [ "$(tail -n 1 "$d/x/scripts/planar-box-test.sh")" = "# edited" ]; then ok "the box script comes from the working tree"
+else bad "the box script sent is the commit's"; fi
+
+rm -f "$d/args"
+run --size xl --timeout 20m --keep-on-failure rust > "$d/out" 2>&1 || bad "a run with options exits 0"
+if grep -qx -- --keep-on-failure "$d/args" && grep -qx xl "$d/args" && grep -qx 20m "$d/args" &&
+    [ "$(tail -n 1 "$d/args")" = "mkdir -p clax && tar -x -C clax && cd clax && bash scripts/planar-box-test.sh rust" ]; then
+    ok "--size, --timeout, --keep-on-failure and a stage reach the command"
+else bad "options: $(tr '\n' ' ' < "$d/args")"; fi
+
+rc=0
+FAKE_SSH_EXIT=124 run > "$d/out" 2>&1 || rc=$?
+if [ "$rc" = 124 ]; then ok "the exit status is the box command's"; else bad "exit $rc for a box command that exits 124"; fi
+
+rm -f "$d/args"
+run --dry-run > "$d/out" 2>&1 || bad "--dry-run exits 0"
+if [ ! -e "$d/args" ] && grep -qx fake-planar "$d/out"; then ok "--dry-run prints the command and runs no ssh"
+else bad "--dry-run ran ssh or printed: $(cat "$d/out")"; fi
+
+for args in "--rev nosuchrev" "--size l;x" "--timeout \$(id)" "deploy" "--rev"; do
+    rm -f "$d/args"
+    rc=0
+    # shellcheck disable=SC2086 # each case is words to split
+    run $args > "$d/out" 2>&1 || rc=$?
+    if [ "$rc" = 2 ] && [ ! -e "$d/args" ]; then ok "refused, with no ssh run: $args"
+    else bad "exit $rc for: $args ($(cat "$d/out"))"; fi
+done
+
+rc=0
+(cd "$d/x" && PATH=/usr/bin:/bin HOME="$d/x" bash scripts/planar-box-test.sh smoke deploy) > "$d/out" 2>&1 || rc=$?
+if [ "$rc" = 2 ] && grep -q "unknown stage deploy" "$d/out" && [ ! -e "$d/x/.cargo" ]; then
+    ok "the box script refuses an unknown stage before it installs anything"
+else bad "the box script with an unknown stage: exit $rc, $(cat "$d/out")"; fi
+
+cd "$REPO"
+[ "$fails" = 0 ] || exit 1
+echo "planar-test checks passed"
