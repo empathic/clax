@@ -124,7 +124,15 @@ fn agent_session(st: &Store, c: &Caller) -> clax_core::Result<Session> {
     let Some(sid) = c.session().map(str::to_string) else {
         return Err(no_session());
     };
-    let sid = publishing_session(st, &Some(sid), grant)?.ok_or_else(no_session)?;
+    // A by-hand session publishes as its person and so is no publishing
+    // session, but one the daemon's own token registered (`clax queue
+    // work`, under no harness) works a queue as any agent session does.
+    // Another Clax's by-hand session, a grant's, still has none here.
+    let named = Some(sid);
+    if publishing_session(st, &named, grant)?.is_none() && grant.is_some() {
+        return Err(no_session());
+    }
+    let sid = named.ok_or_else(no_session)?;
     st.get_session(&sid)?.ok_or(CoreError::NotFound)
 }
 

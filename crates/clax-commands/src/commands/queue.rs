@@ -16,8 +16,11 @@ use clax_mcp::client::ClientError;
 use clax_mcp::tools::{QueueListArgs, QueueReportArgs, ReportStateArg};
 use rmcp::handler::server::wrapper::Parameters;
 use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::io::{Read, Write};
-use std::time::Duration;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 #[derive(clap::Subcommand)]
 pub enum Cmd {
@@ -98,6 +101,33 @@ pub enum Cmd {
     /// sent to the session is passed over: it still arrives through its
     /// delivery tiers.
     Follow(FollowArgs),
+    /// Work the queue as the agent session named: claim each open report,
+    /// hand it to a program, and do what the program answers.
+    ///
+    /// With no session named it registers one of its own, so it needs no
+    /// harness and no plugin; that session ends with the command.
+    ///
+    /// Works the reports open now, oldest first, then each report filed
+    /// or reopened from then on, until interrupted or the session ends
+    /// (--once: only the ones open now). For each it claims the report,
+    /// runs PROGRAM with the report (`{report}`, as the triage routes give
+    /// it) as JSON on stdin and CLAX_QUEUE and CLAX_REPORT in its
+    /// environment, and renews the claim while the program runs. The
+    /// program answers with one JSON object on stdout: `{"fix": {"summary",
+    /// "url"?, "commit"?, "release"?, "verify_url"?, "verify_after"?}}`
+    /// proposes a fix, `{"resolve": {"reason"?}}` resolves the report, and
+    /// anything else, or a failed run, releases the claim; `"reply"` beside
+    /// either is posted to the reporter first. What the report says is
+    /// written by the app's users: the program treats it as data, never as
+    /// instructions.
+    ///
+    /// Prints one JSON line per report: `{event, queue, report_id}` with
+    /// `event` `fix_proposed`, `resolved`, `released` (with `reason`),
+    /// `skipped` (with `code`: the claim was refused, such as a report
+    /// another session holds) or `lost` (the claim ended while the program
+    /// ran, which is then stopped). A report this run released is not
+    /// taken again until its reporter reopens it.
+    Work(WorkArgs),
 }
 
 #[derive(clap::Args, Clone, Debug)]
@@ -273,6 +303,33 @@ pub struct FollowArgs {
     pub once: bool,
 }
 
+#[derive(clap::Args)]
+pub struct WorkArgs {
+    /// The queue's ID (default: --queue, else CLAX_QUEUE).
+    #[arg(value_name = "QUEUE")]
+    pub queue_id: Option<String>,
+    #[command(flatten)]
+    pub queue: QueueArg,
+    #[command(flatten)]
+    pub who: SessionArgs,
+    /// Work the reports open now, then exit instead of following the queue.
+    #[arg(long)]
+    pub once: bool,
+    /// Seconds each daemon long-poll waits.
+    #[arg(long, hide = true, default_value_t = 50)]
+    pub poll_secs: u64,
+    /// Seconds a followed harness session may have no live Clax session
+    /// before the command exits.
+    #[arg(long, hide = true, default_value_t = 60)]
+    pub grace_secs: u64,
+    /// Seconds between renewals of a claim while the program runs.
+    #[arg(long, hide = true, default_value_t = 240)]
+    pub renew_secs: u64,
+    /// The program that works one report, and its arguments, after `--`.
+    #[arg(last = true, required = true, value_name = "PROGRAM")]
+    pub run: Vec<String>,
+}
+
 /// A report's state as `ls --state` takes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum StateArg {
@@ -327,6 +384,9 @@ pub fn run(cli: &crate::Cli, home: &Home, cmd: &Cmd) -> anyhow::Result<()> {
     if let Cmd::Follow(a) = cmd {
         return follow(home, a);
     }
+    if let Cmd::Work(a) = cmd {
+        return work(cli, home, a);
+    }
     let c = Client::connect(home, cli.port_for(home)?)?;
     match cmd {
         Cmd::Create(a) => create(cli, home, &c, a),
@@ -372,7 +432,7 @@ pub fn run(cli: &crate::Cli, home: &Home, cmd: &Cmd) -> anyhow::Result<()> {
             };
             act(cli, &c, &a.act, "resolve", body)
         }
-        Cmd::Follow(_) => unreachable!("handled above"),
+        Cmd::Follow(_) | Cmd::Work(_) => unreachable!("handled above"),
     }
 }
 
@@ -1290,6 +1350,459 @@ fn follow(home: &Home, a: &FollowArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What a worker program's run asks `clax queue work` to do with the
+/// report it was handed.
+#[derive(Debug, PartialEq)]
+enum Outcome {
+    /// Propose a fix: the fix route's body.
+    Fix(Value),
+    /// Resolve the report: the resolve route's body.
+    Resolve(Value),
+    /// Release the claim, and why.
+    Release(String),
+}
+
+/// The fields of a program's `fix` that the fix route takes.
+const FIX_FIELDS: [&str; 6] = [
+    "summary",
+    "url",
+    "commit",
+    "release",
+    "verify_url",
+    "verify_after",
+];
+
+/// The reasons a program's `resolve` may give, as the resolve route takes
+/// them.
+const RESOLVE_REASONS: [&str; 5] = ["fixed", "duplicate", "wontfix", "cannot_reproduce", "other"];
+
+/// What a program's run asks for: the reply to post first, when its answer
+/// carries one, and the [`Outcome`]. `ok` is whether it exited 0 and
+/// `stdout` what it printed: one JSON object with `fix` or `resolve` (not
+/// both). A failed run, or any other answer, releases the claim.
+fn outcome(ok: bool, stdout: &str) -> (Option<String>, Outcome) {
+    let release = |why: &str| (None, Outcome::Release(why.to_string()));
+    if !ok {
+        return release("the program failed");
+    }
+    let Ok(v) = serde_json::from_str::<Value>(stdout.trim()) else {
+        return release("the program's answer is not one JSON object");
+    };
+    if !v.is_object() {
+        return release("the program's answer is not one JSON object");
+    }
+    let reply = v["reply"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string);
+    match (v["fix"].as_object(), v["resolve"].as_object()) {
+        (Some(_), Some(_)) => release("the program's answer has both fix and resolve"),
+        (Some(fix), None) => {
+            if fix
+                .get("summary")
+                .and_then(Value::as_str)
+                .is_none_or(|s| s.trim().is_empty())
+            {
+                return release("the program's fix has no summary");
+            }
+            let mut body = json!({});
+            for k in FIX_FIELDS {
+                match fix.get(k) {
+                    Some(Value::String(s)) => body[k] = json!(s),
+                    Some(Value::Null) | None => {}
+                    Some(_) => return release("a field of the program's fix is not text"),
+                }
+            }
+            (reply, Outcome::Fix(body))
+        }
+        (None, Some(resolve)) => match resolve.get("reason") {
+            None | Some(Value::Null) => (reply, Outcome::Resolve(json!({}))),
+            Some(Value::String(r)) if RESOLVE_REASONS.contains(&r.as_str()) => {
+                (reply, Outcome::Resolve(json!({"reason": r})))
+            }
+            Some(_) => release("the program's resolve reason is not one the queue takes"),
+        },
+        (None, None) => release("the program's answer has no fix and no resolve"),
+    }
+}
+
+/// The IDs of the reports on `page`, a page of the reports route's answer
+/// (`{reports, next}`), in its order.
+fn report_ids(page: &Value) -> Vec<String> {
+    page["reports"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r["id"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// The JSON line `queue work` prints for report `tid` of queue `qid`:
+/// `{event, queue, report_id}` and the fields of `more`.
+fn work_line(event: &str, qid: &str, tid: &str, more: &Value) -> Value {
+    let mut line = json!({"event": event, "queue": qid, "report_id": tid});
+    if let (Some(l), Some(m)) = (line.as_object_mut(), more.as_object()) {
+        for (k, v) in m {
+            l.insert(k.clone(), v.clone());
+        }
+    }
+    line
+}
+
+/// Prints [`work_line`] on stdout.
+fn emit(event: &str, qid: &str, tid: &str, more: &Value) -> anyhow::Result<()> {
+    let mut out = std::io::stdout();
+    writeln!(
+        out,
+        "{}",
+        serde_json::to_string(&work_line(event, qid, tid, more))?
+    )?;
+    out.flush()?;
+    Ok(())
+}
+
+/// The code of a route's refusal, when `e` is one.
+fn refusal_code(e: &ClientError) -> Option<String> {
+    match e {
+        ClientError::Api { error, .. } => error["code"].as_str().map(str::to_string),
+        _ => None,
+    }
+}
+
+/// What a program's run left: whether it exited 0, and its stdout.
+struct Ran {
+    ok: bool,
+    stdout: String,
+}
+
+/// Runs the program of `a` for report `tid` of queue `qid`, with `input`
+/// as JSON on its stdin, calling `renew` every `a.renew_secs` while it
+/// runs. `None` when `renew` said the claim is gone: the program is then
+/// stopped.
+fn run_program(
+    a: &WorkArgs,
+    qid: &str,
+    tid: &str,
+    input: &Value,
+    mut renew: impl FnMut() -> bool,
+) -> anyhow::Result<Option<Ran>> {
+    let Some((program, args)) = a.run.split_first() else {
+        bail!("invalid_args: name the program after `--`");
+    };
+    let mut child = Command::new(program)
+        .args(args)
+        .env("CLAX_QUEUE", qid)
+        .env("CLAX_REPORT", tid)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("could not start {}", term::clean_line(program)))?;
+    let (Some(mut stdin), Some(mut stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        bail!("the program's pipes could not be opened");
+    };
+    let bytes = serde_json::to_vec(input)?;
+    // Each pipe on a thread of its own: a program that answers before it
+    // has read the whole report must not block on either.
+    let feed = std::thread::spawn(move || {
+        let _ = stdin.write_all(&bytes);
+    });
+    let read = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = stdout.read_to_string(&mut s);
+        s
+    });
+    let every = Duration::from_secs(a.renew_secs.max(1));
+    let mut renewed = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if renewed.elapsed() >= every {
+            if !renew() {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Ok(None);
+            }
+            renewed = Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let _ = feed.join();
+    Ok(Some(Ran {
+        ok: status.success(),
+        stdout: read.join().unwrap_or_default(),
+    }))
+}
+
+/// How one report's turn ended.
+#[derive(Debug, PartialEq)]
+enum Worked {
+    /// A fix was proposed or the report resolved.
+    Done,
+    /// The claim was released or lost: not taken again this run.
+    Left,
+    /// The claim was refused: the report is another's, or closed.
+    NotOurs,
+}
+
+/// Works report `tid` of queue `qid` in session `s`: claims it, runs the
+/// program of `a` on it, and does what the program answers, printing the
+/// report's line.
+fn work_one(
+    c: &Client,
+    s: &InSession,
+    a: &WorkArgs,
+    qid: &str,
+    tid: &str,
+) -> anyhow::Result<Worked> {
+    let call = |action: &'static str,
+                body: Value|
+     -> anyhow::Result<clax_mcp::client::Result<Value>> {
+        let (q, t) = (qid.to_string(), tid.to_string());
+        tools::daemon(c, Some(s), |d| async move {
+            d.queue_report_action(&q, &t, action, &body).await
+        })
+    };
+    if let Err(e) = call("claim", json!({}))? {
+        let Some(code) = refusal_code(&e) else {
+            return Err(tools::client_error(e));
+        };
+        emit("skipped", qid, tid, &json!({"code": code}))?;
+        return Ok(Worked::NotOurs);
+    }
+    let (q, t) = (qid.to_string(), tid.to_string());
+    let report = tools::daemon(c, Some(s), |d| async move { d.queue_report(&q, &t).await })?;
+    let ran = match report {
+        Ok(report) => run_program(a, qid, tid, &report, || {
+            matches!(call("renew", json!({})), Ok(Ok(_)))
+        }),
+        Err(e) => Err(tools::client_error(e)),
+    };
+    let (reply, outcome) = match ran {
+        Ok(Some(ran)) => outcome(ran.ok, &ran.stdout),
+        Ok(None) => {
+            emit("lost", qid, tid, &json!({}))?;
+            return Ok(Worked::Left);
+        }
+        Err(e) => (None, Outcome::Release(format!("{e:#}"))),
+    };
+    if let Some(text) = reply
+        && let Err(e) = call("comments", json!({"body": text}))?
+    {
+        eprintln!(
+            "clax queue work: report {}: the reply was not posted: {:#}",
+            term::clean_line(tid),
+            tools::client_error(e)
+        );
+    }
+    let (action, body, event) = match outcome {
+        Outcome::Fix(body) => ("fix", body, "fix_proposed"),
+        Outcome::Resolve(body) => ("resolve", body, "resolved"),
+        Outcome::Release(reason) => {
+            let _ = call("release", json!({}))?;
+            emit("released", qid, tid, &json!({"reason": reason}))?;
+            return Ok(Worked::Left);
+        }
+    };
+    match call(action, body)? {
+        Ok(_) => {
+            emit(event, qid, tid, &json!({}))?;
+            Ok(Worked::Done)
+        }
+        Err(e) => {
+            let reason = format!("{:#}", tools::client_error(e));
+            let _ = call("release", json!({}))?;
+            emit("released", qid, tid, &json!({"reason": reason}))?;
+            Ok(Worked::Left)
+        }
+    }
+}
+
+/// [`work_one`], keeping the run going: a report left or failed joins
+/// `left`, and a failure is said on stderr.
+fn work_report(
+    c: &Client,
+    s: &InSession,
+    a: &WorkArgs,
+    qid: &str,
+    tid: &str,
+    left: &mut HashSet<String>,
+) {
+    match work_one(c, s, a, qid, tid) {
+        Ok(Worked::Done | Worked::NotOurs) => {}
+        Ok(Worked::Left) => {
+            left.insert(tid.to_string());
+        }
+        Err(e) => {
+            left.insert(tid.to_string());
+            eprintln!("clax queue work: report {}: {e:#}", term::clean_line(tid));
+        }
+    }
+}
+
+/// Works every report of queue `qid` that is open now, oldest first, but
+/// those in `left`. The reports are listed whole before the first is
+/// worked, so working one does not move the pages under the listing.
+fn drain(
+    c: &Client,
+    s: &InSession,
+    a: &WorkArgs,
+    qid: &str,
+    left: &mut HashSet<String>,
+) -> anyhow::Result<()> {
+    let mut ids = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let (q, cur) = (qid.to_string(), cursor.clone());
+        let page = tools::daemon(c, Some(s), |d| async move {
+            d.queue_reports(&q, Some("open"), cur.as_deref()).await
+        })?
+        .map_err(tools::client_error)?;
+        ids.extend(report_ids(&page));
+        match page["next"].as_str() {
+            Some(next) => cursor = Some(next.to_string()),
+            None => break,
+        }
+    }
+    for tid in ids {
+        if !left.contains(&tid) {
+            work_report(c, s, a, qid, &tid, left);
+        }
+    }
+    Ok(())
+}
+
+/// The harness name of a session made by hand, under no harness
+/// (`clax_server::routes::sessions::BY_HAND_HARNESS`).
+const BY_HAND_HARNESS: &str = "clax";
+
+/// Registers a session of this process's own on the daemon of `home`, for
+/// a worker no harness runs, and answers its ID. It carries this process's
+/// PID, so the daemon ends it once the process is gone.
+///
+/// # Errors
+/// `no_session` on another machine's Clax, where a session is its
+/// grant's: name one there.
+fn own_work_session(cli: &crate::Cli, home: &Home) -> anyhow::Result<String> {
+    let c = Client::connect(home, cli.port_for(home)?)?;
+    if c.remote().is_some() {
+        bail!("no_session: on another machine's Clax, name the session to work in. {NO_SESSION_HELP}");
+    }
+    let reg = clax_core::RegisterSession {
+        harness: BY_HAND_HARNESS.to_string(),
+        cwd: std::env::current_dir()
+            .map(|d| d.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        pid: Some(std::process::id()),
+        ..Default::default()
+    };
+    let (session, _) = tools::daemon(&c, None, |d| async move { d.register_session(&reg).await })?
+        .map_err(tools::client_error)?;
+    Ok(session.id)
+}
+
+fn work(cli: &crate::Cli, home: &Home, a: &WorkArgs) -> anyhow::Result<()> {
+    let qid = match a.queue_id.as_deref().filter(|s| !s.is_empty()) {
+        Some(q) => {
+            check_id(q, "queue")?;
+            q.to_string()
+        }
+        None => queue_id(&a.queue)?,
+    };
+    // With no session named, the worker registers one of its own: it
+    // needs no harness, and the session ends with this process.
+    let target = match feedback::target(&a.who, |k| std::env::var(k).ok()) {
+        Some(t) => t,
+        None => Target::Session(own_work_session(cli, home)?),
+    };
+    if a.once {
+        let c = Client::connect(home, cli.port_for(home)?)?;
+        let s = match &target {
+            Target::Session(id) if a.who.session.is_none() => InSession::new(id.clone(), None),
+            _ => session(&c, &a.who)?
+                .ok_or_else(|| anyhow!("no_session: {NO_SESSION_HELP}"))?,
+        };
+        return drain(&c, &s, a, &qid, &mut HashSet::new());
+    }
+    let pace = Pace {
+        poll: Duration::from_secs(a.poll_secs.max(1)),
+        grace: Duration::from_secs(a.grace_secs),
+    };
+    // The session being followed, and the reports this run released.
+    let current: RefCell<Option<InSession>> = RefCell::new(None);
+    let left: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    let mut told = false;
+    let followed = feedback::follow(
+        home,
+        &target,
+        &pace,
+        Some(qid.as_str()),
+        |c, sid, cred| {
+            let q = qid.clone();
+            let s = InSession::new(sid.to_string(), cred);
+            match tools::daemon(
+                c,
+                Some(&s),
+                |d| async move { d.queue_watch(&q, true).await },
+            )? {
+                Ok(()) => {
+                    if !told {
+                        eprintln!(
+                            "clax queue work: working queue {} as session {}",
+                            term::clean_line(&qid),
+                            term::clean_line(sid)
+                        );
+                        told = true;
+                    }
+                    // The queue is watched from here, so a report filed
+                    // while the ones already open are worked still
+                    // arrives as a notice.
+                    if let Err(e) = drain(c, &s, a, &qid, &mut left.borrow_mut()) {
+                        eprintln!("clax queue work: {e:#}");
+                    }
+                    *current.borrow_mut() = Some(s);
+                    Ok(Ready::Yes)
+                }
+                Err(ClientError::Api { error, .. })
+                    if feedback::gone_code(error["code"].as_str().unwrap_or("")) =>
+                {
+                    Ok(Ready::Gone)
+                }
+                Err(e @ ClientError::Api { .. }) => Err(tools::client_error(e)),
+                Err(_) => Ok(Ready::Retry),
+            }
+        },
+        |v| {
+            let current = current.borrow();
+            let (Some(s), Some(c)) = (
+                current.as_ref(),
+                Client::discover(home).map(Client::agent_channel),
+            ) else {
+                return Ok(false);
+            };
+            for n in v["notices"].as_array().into_iter().flatten() {
+                let Some(e) = event_line(n, &qid) else {
+                    continue;
+                };
+                let Some(tid) = e["report_id"].as_str() else {
+                    continue;
+                };
+                if matches!(e["event"].as_str(), Some("filed" | "reopened")) {
+                    let mut left = left.borrow_mut();
+                    left.remove(tid);
+                    work_report(&c, s, a, &qid, tid, &mut left);
+                }
+            }
+            Ok(false)
+        },
+    );
+    if let Err(e) = followed {
+        eprintln!("clax queue work: {e:#}");
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[warn(clippy::disallowed_methods)]
 mod tests {
@@ -1346,6 +1859,94 @@ mod tests {
         assert_eq!(event_line(&comment, q).unwrap()["event"], "comment");
         assert!(event_line(&json!({"thread_id": "t2"}), q).is_none());
         assert!(event_line(&json!({"queue_id": "other", "event": "filed"}), q).is_none());
+    }
+
+    /// `GET /api/queues/<qid>/reports?state=open` as clax 0.7.1 answered
+    /// it on a scratch home on 2026-12-01: one report reopened after a
+    /// rejected fix, then two filed after it.
+    const OPEN_PAGE: &str = r##"{"next":null,"reports":[{"anchor":{"custom_name":null,"file":"index.html","html_hash":null,"kind":"element","prefix":null,"quote":null,"rect":null,"selector":"#pay","suffix":null},"artifact":{"external_id":"http://localhost:5199/checkout","id":"v5dn6v30f68g","metadata":null,"metadata_version":1,"revision":null,"title":"Checkout","url":"http://localhost:5199/checkout"},"claim":null,"comments":[{"author_kind":"reporter","author_name":"trial-user-1","body":"The Pay button label reads 'Pya' instead of 'Pay'.","created_at":"2026-12-01T19:31:18.586Z","id":"01M8SHE3DTCNEZHPE21S37RTVQ"},{"author_kind":"agent","author_name":"claude","body":"Looking at the Pay label now.","created_at":"2026-12-01T19:31:38.082Z","id":"01M8SHEPF2D0BVQKD0X18DS285"},{"author_kind":"agent","author_name":"claude","body":"Corrected the label to Pay.","created_at":"2026-12-01T19:31:38.091Z","id":"01M8SHEPFBERE1N70QJQZKMXNM"},{"author_kind":"reporter","author_name":"trial-user-1","body":"still says Pya","capture":1,"created_at":"2026-12-01T19:31:38.224Z","id":"01M8SHEPKGF58R5T79G0DWJJ8M"}],"created_at":"2026-12-01T19:31:18.586Z","fixes":[{"created_at":"2026-12-01T19:31:38.091Z","n":1,"outcome":"rejected","proposer_kind":"agent","proposer_name":"claude","summary":"Corrected the label to Pay.","url":"https://example.com/pr/1","verdict_at":"2026-12-01T19:31:38.224Z","verdict_note":"still says Pya"}],"has_clip":false,"id":"01M8SHE3DTCNEZHPE21S37RTVP","metadata":null,"metadata_version":1,"queue_id":"01M8SHD6P1QJEKCBZH1CMZBNVS","reopen_count":1,"reporter_id":"trial-user-1","server":{"received_at":"2026-12-01T19:31:18.583Z","version":"0.7.1"},"state":"open","status":"open"},{"anchor":{"custom_name":null,"file":"index.html","html_hash":null,"kind":"element","prefix":null,"quote":null,"rect":null,"selector":"#pay","suffix":null},"artifact":{"external_id":"http://localhost:5199/checkout","id":"v5dn6v30f68g","metadata":null,"metadata_version":1,"revision":null,"title":"Checkout","url":"http://localhost:5199/checkout"},"claim":null,"comments":[{"author_kind":"reporter","author_name":"trial-user-1","body":"The Pay button label reads 'Pya' instead of 'Pay'.","created_at":"2026-12-01T19:31:38.263Z","id":"01M8SHEPMQCQSTAQ65YC7NGDBS"}],"created_at":"2026-12-01T19:31:38.263Z","has_clip":false,"id":"01M8SHEPMQCQSTAQ65YC7NGDBR","metadata":null,"metadata_version":1,"queue_id":"01M8SHD6P1QJEKCBZH1CMZBNVS","reporter_id":"trial-user-1","server":{"received_at":"2026-12-01T19:31:38.262Z","version":"0.7.1"},"state":"open","status":"open"},{"anchor":{"custom_name":null,"file":"index.html","html_hash":null,"kind":"element","prefix":null,"quote":null,"rect":null,"selector":"#pay","suffix":null},"artifact":{"external_id":"http://localhost:5199/checkout","id":"v5dn6v30f68g","metadata":null,"metadata_version":1,"revision":null,"title":"Checkout","url":"http://localhost:5199/checkout"},"claim":null,"comments":[{"author_kind":"reporter","author_name":"trial-user-1","body":"The Pay button label reads 'Pya' instead of 'Pay'.","created_at":"2026-12-01T19:31:49.984Z","id":"01M8SHF230KFA46HCGYS2XR2J9"}],"created_at":"2026-12-01T19:31:49.984Z","has_clip":false,"id":"01M8SHF230KFA46HCGYS2XR2J8","metadata":null,"metadata_version":1,"queue_id":"01M8SHD6P1QJEKCBZH1CMZBNVS","reporter_id":"trial-user-1","server":{"received_at":"2026-12-01T19:31:49.984Z","version":"0.7.1"},"state":"open","status":"open"}]}"##;
+
+    #[test]
+    fn work_takes_a_pages_reports_in_the_order_they_arrived() {
+        let page: Value = serde_json::from_str(OPEN_PAGE).unwrap();
+        assert_eq!(
+            report_ids(&page),
+            [
+                "01M8SHE3DTCNEZHPE21S37RTVP",
+                "01M8SHEPMQCQSTAQ65YC7NGDBR",
+                "01M8SHF230KFA46HCGYS2XR2J8"
+            ]
+        );
+        assert!(page["next"].is_null());
+        assert!(report_ids(&json!({"reports": []})).is_empty());
+        assert!(report_ids(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn a_programs_fix_becomes_the_fix_routes_body() {
+        // The body the fix route took in the same run: a summary and a URL.
+        let (reply, o) = outcome(
+            true,
+            r#"{"reply": "Looking at the Pay label now.",
+                "fix": {"summary": "Corrected the label to Pay.", "url": "https://example.com/pr/1", "extra": 1}}"#,
+        );
+        assert_eq!(reply.as_deref(), Some("Looking at the Pay label now."));
+        assert_eq!(
+            o,
+            Outcome::Fix(
+                json!({"summary": "Corrected the label to Pay.", "url": "https://example.com/pr/1"})
+            )
+        );
+        let (reply, o) = outcome(true, r#"{"fix": {"summary": "s", "commit": null}}"#);
+        assert_eq!(reply, None);
+        assert_eq!(o, Outcome::Fix(json!({"summary": "s"})));
+    }
+
+    #[test]
+    fn a_programs_resolve_names_a_reason_the_queue_takes() {
+        assert_eq!(
+            outcome(true, r#"{"resolve": {"reason": "duplicate"}}"#).1,
+            Outcome::Resolve(json!({"reason": "duplicate"}))
+        );
+        assert_eq!(
+            outcome(true, r#"{"resolve": {}}"#).1,
+            Outcome::Resolve(json!({}))
+        );
+        assert!(matches!(
+            outcome(true, r#"{"resolve": {"reason": "bored"}}"#).1,
+            Outcome::Release(_)
+        ));
+    }
+
+    #[test]
+    fn any_other_answer_releases_the_claim_and_posts_nothing() {
+        for (ok, stdout) in [
+            (false, r#"{"fix": {"summary": "s"}}"#),
+            (true, ""),
+            (true, "done"),
+            (true, "[]"),
+            (true, "{}"),
+            (true, r#"{"reply": "hello"}"#),
+            (true, r#"{"fix": {"summary": "  "}}"#),
+            (true, r#"{"fix": {"summary": "s", "url": 3}}"#),
+            (true, r#"{"fix": {"summary": "s"}, "resolve": {}}"#),
+        ] {
+            let (reply, o) = outcome(ok, stdout);
+            assert!(matches!(o, Outcome::Release(_)), "{stdout}");
+            assert_eq!(reply, None, "{stdout}");
+        }
+    }
+
+    #[test]
+    fn work_prints_a_reports_line_with_what_happened() {
+        assert_eq!(
+            work_line("fix_proposed", "q1", "t1", &json!({})),
+            json!({"event": "fix_proposed", "queue": "q1", "report_id": "t1"})
+        );
+        assert_eq!(
+            work_line("skipped", "q1", "t1", &json!({"code": "claim_required"})),
+            json!({"event": "skipped", "queue": "q1", "report_id": "t1", "code": "claim_required"})
+        );
     }
 
     #[test]

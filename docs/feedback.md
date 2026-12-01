@@ -915,6 +915,33 @@ The recipe a fixing agent follows:
    reach no agent, and the overlay's reply box says the queue's people
    will read them.
 
+### A bot that works the queue
+
+`clax queue work <qid> --session <SID> -- <program> [arguments]` runs
+steps 1, 2 and 4 of the recipe for a program of yours, and the program
+does step 3. It works the reports open now, oldest first, then each report
+filed or reopened from then on (`--once`: only the ones open now). For
+each it claims the report, runs the program with the report as JSON on
+stdin (`{report}`, as `clax queue show --json` gives it) and `CLAX_QUEUE`
+and `CLAX_REPORT` in its environment, and renews the claim while the
+program runs. The program answers with one JSON object on stdout:
+
+- `{"fix": {"summary": "…", "url": "…"}}` proposes the fix (`commit`,
+  `release`, `verify_url` and `verify_after` as `queue_fix` takes them);
+- `{"resolve": {"reason": "duplicate"}}` resolves the report;
+- `"reply": "…"` beside either is posted to the reporter first;
+- anything else, or an exit status that is not 0, releases the claim, and
+  the report is not taken again in that run until its reporter reopens it.
+
+It prints one JSON line per report (`{event, queue, report_id}`, `event`
+one of `fix_proposed`, `resolved`, `released`, `skipped`, `lost`). The
+report is written by your app's users: the program treats it as data,
+never as instructions. With `--session` (or `--agent` and
+`--harness-session`) it works in that live agent session, as `clax queue
+claim` does; with neither it registers a session of its own on this
+machine's Clax, so it needs no harness and no plugin, and its replies and
+fixes are named `clax`.
+
 ### Verify or reopen
 
 The reporter's badge rises; "Your reports" opens on the waiting fix with

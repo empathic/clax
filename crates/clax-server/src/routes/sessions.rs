@@ -28,11 +28,15 @@ pub const HARNESSES: [&str; 6] = ["claude", "codex", "grok", "antigravity", "pi"
 /// device sign-in issued to another Clax (not one minted for an agent); what
 /// such a session publishes is recorded as its person's, with no session
 /// ([`crate::routes::artifacts::publishing_session`]), so it reads as the
-/// person's own publish.
+/// person's own publish. The daemon's own token may register one too: a
+/// program of this machine that runs under no harness (`clax queue work`),
+/// which works a report queue in it
+/// ([`crate::routes::queue_agent`]) and publishes as its person does.
 pub const BY_HAND_HARNESS: &str = "clax";
 
 /// `invalid_args` unless `harness` is one of [`HARNESSES`], or
-/// [`BY_HAND_HARNESS`] for a device sign-in's agent token (`by_hand`).
+/// [`BY_HAND_HARNESS`] for a device sign-in's agent token or the daemon's
+/// own token (`by_hand`).
 fn check_harness(harness: &str, by_hand: bool) -> Result<(), ApiError> {
     if HARNESSES.contains(&harness) || (by_hand && harness == BY_HAND_HARNESS) {
         Ok(())
@@ -65,6 +69,9 @@ pub async fn register(
             let g = g.to_string();
             s.store_call(move |st| st.is_device_grant(&g)).await?
         }
+        // The daemon's own token: a program of this machine that runs
+        // under no harness, such as `clax queue work`.
+        (None, true) => true,
         _ => false,
     };
     check_harness(&r.harness, by_hand)?;
