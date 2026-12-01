@@ -614,7 +614,7 @@
       {#if waitingCount}<h3 class="pinned-h" id="inbox-pinned-h">Waiting on you<span class="c">{fmt(waitingCount)}</span></h3>{/if}
       <QuestionList list={shownCards} feed={questions} now={p.now} />
       {@render decided(shownDecisions)}
-      {#if shownReplies.length}<ul class="rows waiting">{#each shownReplies as i (i.id)}<InboxRow item={i} others={listed} now={p.now} onOpen={open} onToggle={toggle} />{/each}</ul>{/if}
+      {#if shownReplies.length}<ul class="rows waiting">{#each shownReplies as i (i.id)}<InboxRow item={i} others={listed} now={p.now} asks onOpen={open} onToggle={toggle} />{/each}</ul>{/if}
       {#if hiddenCount > 0}<button type="button" class="more wmore" onclick={() => { expanded = true; }}>{fmt(hiddenCount)} more</button>{/if}
       {#if !waitingCount}<p class="note" role="status">{nothingWaitsText(inbox.unread)} <button type="button" class="ghost" onclick={() => showAll(true)}>{inbox.unread > 0 ? "Show all items" : "All items"}</button></p>{/if}
     {:else}
