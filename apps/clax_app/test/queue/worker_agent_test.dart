@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:clax_app/agent/backend.dart' show AgentError;
+import 'package:clax_app/agent/messages_api_backend.dart';
 import 'package:clax_app/agent/runner/turn.dart';
 import 'package:clax_app/agent/tools/budget.dart' show Usage;
 import 'package:clax_app/clax/fake_api.dart';
@@ -127,6 +128,53 @@ void main() {
             s.jobs.single.state == JobState.failed ||
             s.jobs.single.error == builderStoppedError),
   )).jobs.single;
+
+  test('a key saved after the worker started is the one its next turn asks '
+      'with', () async {
+    final sent = StreamController<String?>();
+    final keys = StreamIterator(sent.stream);
+    final claude = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => claude.close(force: true));
+    claude.listen((r) async {
+      sent.add(r.headers.value('x-api-key'));
+      await r.drain<void>();
+      r.response.statusCode = HttpStatus.badRequest;
+      r.response.write('{"error": {"message": "scripted"}}');
+      await r.response.close();
+    });
+    final c = coreWith();
+    final render = RenderService(inspector: FakeInspector(), origins: origins);
+    closers.add(render.dispose);
+    final h = host = QueueHost.start(
+      coreHandle: 7,
+      supportDir: support.path,
+      settings: {'model': 'claude-haiku-5-5', 'claude': claude.port},
+      apiKey: null,
+      render: render,
+      agent: workerAgent(
+        const WorkerAgentAssets(
+          system: system,
+          kit: {},
+          installId: 'install-1',
+          pid: 1,
+        ),
+        backend: localClaude,
+        probe: reachable,
+      ),
+      attach: c.server.attach,
+    );
+    h.client.send(const Make('j1', 'a todo app', title: 'Todo'));
+    expect((await ended(h)).error, 'turn_failed', reason: 'no key yet');
+
+    h.keyChanged('dummy-1');
+    h.client.send(const Retry('j1'));
+    expect(
+      await keys.moveNext().timeout(const Duration(seconds: 10)),
+      isTrue,
+    );
+    // The first request there was: without a key none was sent.
+    expect(keys.current, 'dummy-1');
+  });
 
   test('a job the core cannot read, or a change naming no app, opens as an '
       'Exception the runner answers, never an Error that ends the worker',
@@ -417,6 +465,13 @@ const diedFile = 'died';
 const unscriptedFile = 'unscripted';
 
 Future<bool> reachable() async => true;
+
+/// The Messages API at the local port the settings name, with the worker's
+/// key read at each turn, as the production backend reads it.
+TurnBackend localClaude(WorkerContext context) => MessagesApiBackend(
+  apiKey: () async => context.apiKey,
+  baseUrl: Uri.parse('http://127.0.0.1:${context.start.settings['claude']}'),
+);
 
 /// The model the worker asks, built in the worker isolate.
 TurnBackend scriptedModel(WorkerContext context) =>

@@ -51,6 +51,10 @@ abstract interface class QueueRun {
   /// Passes the app's lifecycle to the worker: [Woke] or [OutOfTime].
   void tell(Msg news);
 
+  /// The person saved another key, or removed it (null): the worker's next
+  /// turn asks Claude with it.
+  void keyChanged(String? apiKey);
+
   /// Ends the worker.
   Future<void> dispose();
 }
@@ -89,8 +93,9 @@ abstract interface class QueueRun {
 /// Lifecycle: [start] spawns the worker at once and returns; intents sent
 /// before it is up wait for it. [dispose] ends the worker (its claim on
 /// the queue goes with its event stream) and closes its render endpoint;
-/// the client then sends nothing. Settings and key changes reach only a
-/// worker spawned after them (record 68692ab6): dispose and start again.
+/// the client then sends nothing. [keyChanged] hands the worker a changed
+/// key; settings changes reach only a worker spawned after them (record
+/// 68692ab6): dispose and start again.
 final class QueueHost implements QueueRun {
   QueueHost._(this._client);
 
@@ -136,6 +141,9 @@ final class QueueHost implements QueueRun {
   /// Passes the app's lifecycle to the worker: [Woke] or [OutOfTime].
   @override
   void tell(Msg news) => _client.tell(news);
+
+  @override
+  void keyChanged(String? apiKey) => _client.keyChanged(apiKey);
 
   /// Ends the worker; nothing restarts it.
   @override

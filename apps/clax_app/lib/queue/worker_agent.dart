@@ -99,9 +99,9 @@ WorkerAgent _agentOf(
   final transport = CoreTransport(context.core);
   final api = HttpClaxApi.over(transport);
   final settings = AppSettings.fromJson(start.settings);
-  final key = start.apiKey;
   final backend =
-      backendOf?.call(context) ?? MessagesApiBackend(apiKey: () async => key);
+      backendOf?.call(context) ??
+      MessagesApiBackend(apiKey: () async => context.apiKey);
   Future<String>? sid;
   String? held;
   Future<String> session() => sid ??= () async {

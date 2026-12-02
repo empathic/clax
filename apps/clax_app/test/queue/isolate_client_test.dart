@@ -22,13 +22,17 @@ void main() {
   late CoreServer core;
   final clients = <IsolateQueueClient>[];
 
-  IsolateQueueClient start({Clock? clock, void Function(Effect e)? onEffect}) {
+  IsolateQueueClient start({
+    Clock? clock,
+    void Function(Effect e)? onEffect,
+    RunnerFactory? runner,
+  }) {
     final c = IsolateQueueClient.start(
       coreHandle: 7,
       supportDir: '/support',
       settings: const {'model': 'test'},
       apiKey: 'key',
-      runner: fakeRunner(core.port.sendPort),
+      runner: runner ?? fakeRunner(core.port.sendPort),
       clock: clock ?? const SystemClock(),
       tickEvery: null,
       attach: noCore,
@@ -96,6 +100,25 @@ void main() {
       'released t1',
       'granted t2',
     ]);
+  });
+
+  test('a worker restarted after the key changed starts with the new key',
+      () async {
+    core.deathsAtTurn2 = 1;
+    final inbox = ReceivePort();
+    addTearDown(inbox.close);
+    final keys = StreamIterator<Object?>(inbox);
+    final client = start(
+      runner: keyedRunner(core.port.sendPort, inbox.sendPort),
+    );
+    await client.ready;
+    client.keyChanged('dummy-new');
+    client.send(const Make('j1', 'a todo app'));
+    expect(await keys.moveNext(), isTrue);
+    expect(keys.current, 'key');
+    expect(await keys.moveNext(), isTrue);
+    expect(keys.current, 'dummy-new');
+    expect(client.deaths, 1);
   });
 
   test('a worker\'s death lets the app go, and the next worker holds it '
@@ -212,6 +235,7 @@ void main() {
         'the render port, and the worker\'s own messages nowhere', () async {
       final loop = <Msg>[];
       final refused = <String>[];
+      final keys = <String?>[];
       final asks = <UiRenderAsk>[];
       final port = WireRenderPort(asks.add);
       const spec = RenderSpec(draftId: 'd', revision: 1);
@@ -221,9 +245,11 @@ void main() {
         wire.readToWorker(wire.toWorker(m)),
         loop: loop.add,
         render: port,
+        key: keys.add,
         refused: refused.add,
       );
 
+      route(const WorkerKey('dummy'));
       route(const WorkerMsg(Make('j', 'a timer')));
       route(const WorkerMsg(CanRender(false)));
       route(const WorkerMsg(Woke(foreground: true)));
@@ -235,9 +261,11 @@ void main() {
         wire.readToWorker({'v': 1, 't': 'nonsense'}),
         loop: loop.add,
         render: port,
+        key: keys.add,
         refused: refused.add,
       );
 
+      expect(keys, ['dummy']);
       expect(loop.map((m) => m.runtimeType), [Make, CanRender, Woke, OutOfTime]);
       expect(await answer, const RenderGone(4, 'j'));
       expect(asks, [const UiRender(RenderRequest(4, 'j', 'r', spec))]);
@@ -476,6 +504,12 @@ TurnOutcome _script(TurnInput input) => switch (input.turn) {
 /// [core]; tools, renders and probes answer at once.
 RunnerFactory fakeRunner(SendPort core) =>
     (context) => _FakeRunner(context, core);
+
+/// [fakeRunner], telling [keys] the key each worker started with.
+RunnerFactory keyedRunner(SendPort core, SendPort keys) => (context) {
+  keys.send(context.apiKey);
+  return _FakeRunner(context, core);
+};
 
 final class _FakeRunner implements WorkerRunner {
   _FakeRunner(this.context, this.core) {

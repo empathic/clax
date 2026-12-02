@@ -2116,6 +2116,19 @@ class _AppRootState extends State<AppRoot> with WidgetsBindingObserver {
     );
   }
 
+  /// Hands the queue's worker, once it is up, the key Settings saved or
+  /// removed.
+  Future<void> _queueKeyChanged() async {
+    try {
+      await _hostStarting;
+    } on Object {
+      // Said where the start failed; there is no worker to tell.
+    }
+    if (!mounted) return;
+    final key = await _s.key.read();
+    _host?.keyChanged(key);
+  }
+
   /// Ends the queue's worker (the core failed or closed, or the app ends);
   /// the screens keep the queue's last state.
   void _stopQueue() {
@@ -2305,7 +2318,7 @@ class _AppRootState extends State<AppRoot> with WidgetsBindingObserver {
           tab: tab,
           onSaved: () => unawaited(_loadSettings()),
           store: _s.settings,
-          secureKey: _s.key,
+          secureKey: NotifyingSecureKey(_s.key, onChanged: _queueKeyChanged),
           cliSupported: _s.cliSupported,
           asksAiConsent: _s.aiConsent.required,
           notificationsAllowed:

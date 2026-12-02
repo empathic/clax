@@ -49,6 +49,7 @@ void main() {
           (w) => switch (w) {
             WorkerMsg(:final msg) => ['msg', ...msgFields(msg)],
             WorkerRender(:final result) => ['render', result],
+            WorkerKey(:final apiKey) => ['key', apiKey],
           },
         ),
       );
@@ -959,5 +960,7 @@ final toUiSamples = <(String, ToUi)>[
 
 final toWorkerSamples = <(String, ToWorker)>[
   for (final (n, m) in msgSamples) ('msg $n', WorkerMsg(m)),
+  ('key', const WorkerKey('dummy')),
+  ('no key', const WorkerKey(null)),
   for (final (n, r) in renderResultSamples) ('render $n', WorkerRender(r)),
 ];

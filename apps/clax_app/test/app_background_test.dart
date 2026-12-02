@@ -65,11 +65,13 @@ const _dns = AgentError(
 );
 
 class _Key implements SecureKey {
-  @override
-  Future<String?> read() async => 'sk-ant-x';
+  String? value = 'sk-ant-x';
 
   @override
-  Future<void> write(String? key) async {}
+  Future<String?> read() async => value;
+
+  @override
+  Future<void> write(String? key) async => value = key;
 }
 
 /// Runs each request through the next step of [steps]: what it returns is
@@ -1369,6 +1371,29 @@ void main() {
       await tester.pump();
     });
 
+    testWidgets('a key removed and saved in Settings reaches the worker', (
+      tester,
+    ) async {
+      await pumpApp(tester, startQueue: starter());
+      await started(tester);
+      await tester.tap(find.byTooltip('Settings'));
+      await settle(tester, find.text('Remove'));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.tap(find.text('Remove'));
+      await settle(tester, find.byKey(const Key('api-key-field')));
+      expect(run.keys, [null]);
+
+      await tester.enterText(
+        find.byKey(const Key('api-key-field')),
+        'sk-ant-dummy',
+      );
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.tap(find.text('Save key'));
+      await settleUntil(tester, () => run.keys.length == 2);
+      expect(run.keys, [null, 'sk-ant-dummy']);
+    });
+
     testWidgets('a failed core ends the worker', (tester) async {
       await pumpApp(tester, startQueue: starter());
       await started(tester);
@@ -1385,6 +1410,7 @@ void main() {
 final class _Run implements QueueRun {
   final queue = FakeQueueClient();
   final told = <q.Msg>[];
+  final keys = <String?>[];
   var disposed = false;
 
   @override
@@ -1392,6 +1418,9 @@ final class _Run implements QueueRun {
 
   @override
   void tell(q.Msg news) => told.add(news);
+
+  @override
+  void keyChanged(String? apiKey) => keys.add(apiKey);
 
   @override
   Future<void> dispose() async => disposed = true;

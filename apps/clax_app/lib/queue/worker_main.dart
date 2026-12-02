@@ -104,6 +104,10 @@ final class WorkerContext {
 
   final WorkerStart start;
 
+  /// The key as the person last saved it, null for none: the start's until
+  /// a [WorkerKey] brings another.
+  late String? apiKey = start.apiKey;
+
   /// Feeds a message back into the loop.
   final void Function(Msg msg) send;
 
@@ -215,6 +219,7 @@ void workerMain(WorkerStart start) {
       start.wire.readToWorker(o),
       loop: loop.dispatch,
       render: context.render,
+      key: (apiKey) => context.apiKey = apiKey,
       refused: (why) => developer.log(why, name: 'clax queue'),
     ),
   );
@@ -227,12 +232,13 @@ void workerMain(WorkerStart start) {
 
 /// Routes [m], one message from the UI isolate: an intent or the world's
 /// news ([fromUi]) to the [loop], a render's answer to the worker's
-/// [render] port. Anything else (a message only the worker makes, or one
+/// [render] port, a changed key to [key]. Anything else (a message only the worker makes, or one
 /// that did not decode) is [refused] and goes nowhere.
 void routeToWorker(
   ToWorker? m, {
   required void Function(Msg msg) loop,
   required WireRenderPort render,
+  required void Function(String? apiKey) key,
   required void Function(String why) refused,
 }) {
   switch (m) {
@@ -242,6 +248,8 @@ void routeToWorker(
       refused('the UI isolate may not send ${msg.runtimeType}');
     case WorkerRender(:final result):
       render.answer(result);
+    case WorkerKey(:final apiKey):
+      key(apiKey);
     case null:
       refused('a message that is not the codec\'s ToWorker');
   }

@@ -53,6 +53,7 @@ final class IsolateQueueClient implements QueueClient {
     this._wire,
     this._render,
     this._onEffect,
+    this._apiKey,
   );
 
   /// Spawns the worker on the open core [coreHandle], with the support
@@ -78,7 +79,7 @@ final class IsolateQueueClient implements QueueClient {
     void Function(Effect effect)? onEffect,
   }) {
     final client = IsolateQueueClient._(
-      (toUi) => WorkerStart(
+      (toUi, apiKey) => WorkerStart(
         toUi: toUi,
         coreHandle: coreHandle,
         supportDir: supportDir,
@@ -94,6 +95,7 @@ final class IsolateQueueClient implements QueueClient {
       wire,
       render,
       onEffect,
+      apiKey,
     );
     client._spawn();
     return client;
@@ -102,7 +104,10 @@ final class IsolateQueueClient implements QueueClient {
   /// How soon after a death a second one stops the queue.
   static const deathWindow = Duration(minutes: 1);
 
-  final WorkerStart Function(SendPort toUi) _start;
+  final WorkerStart Function(SendPort toUi, String? apiKey) _start;
+
+  /// The key a worker spawned now starts with.
+  String? _apiKey;
   final Clock _clock;
   final QueueWire _wire;
   final RenderServer? _render;
@@ -168,6 +173,13 @@ final class IsolateQueueClient implements QueueClient {
     _worker?.post(_wire.toWorker(WorkerMsg(news)));
   }
 
+  /// Hands the worker the key as the person saved it (null: removed).
+  void keyChanged(String? apiKey) {
+    _apiKey = apiKey;
+    if (_stopped || _disposed) return;
+    _worker?.post(_wire.toWorker(WorkerKey(apiKey)));
+  }
+
   /// Ends the worker; nothing restarts it.
   Future<void> dispose() async {
     if (_disposed) return;
@@ -190,7 +202,7 @@ final class IsolateQueueClient implements QueueClient {
       end.canRender(false);
       w.serving = _Unserved(end);
     }
-    unawaited(w.spawn(_start));
+    unawaited(w.spawn((toUi) => _start(toUi, _apiKey)));
   }
 
   void _onWorker(_Worker w, Object? message) {

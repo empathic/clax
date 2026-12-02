@@ -206,6 +206,20 @@ final class WorkerRender extends ToWorker {
   String toString() => 'WorkerRender(${result.runtimeType})';
 }
 
+/// The key as the person last saved it, null for none. Its text never
+/// shows the key.
+final class WorkerKey extends ToWorker {
+  const WorkerKey(this.apiKey);
+  final String? apiKey;
+  @override
+  bool operator ==(Object other) =>
+      other is WorkerKey && other.apiKey == apiKey;
+  @override
+  int get hashCode => Object.hash(93, apiKey);
+  @override
+  String toString() => 'WorkerKey(${apiKey == null ? 'none' : 'a key'})';
+}
+
 // ------------------------------------------------------------ decoding results
 
 enum CodecErrorKind {
@@ -311,12 +325,14 @@ Map<String, Object?> encodeToWorker(ToWorker m) => _top(switch (m) {
     't': 'render',
     'result': _renderResult(result),
   },
+  WorkerKey(:final apiKey) => {'t': 'key', 'key': apiKey},
 });
 Decoded<ToWorker> decodeToWorker(Object? wire) => _decodeTop(
   wire,
   (r) => r.variant<ToWorker>({
     'msg': (r) => WorkerMsg(r.obj('msg', _msgOf)),
     'render': (r) => WorkerRender(r.obj('result', _renderResultOf)),
+    'key': (r) => WorkerKey(r.strOrNull('key')),
   }),
 );
 
