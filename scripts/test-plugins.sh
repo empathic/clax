@@ -350,11 +350,6 @@ else
 fi
 
 for wrapper in plugins/claude-code/scripts/ensure-clax.sh plugins/clax/scripts/ensure-clax.sh plugins/clax-grok/scripts/ensure-clax.sh plugins/clax-antigravity/scripts/ensure-clax.sh plugins/pi/scripts/ensure-clax.sh; do
-    if cmp -s scripts/ensure-clax.sh "$wrapper"; then
-        pass "$wrapper matches scripts/ensure-clax.sh"
-    else
-        fail "$wrapper differs from scripts/ensure-clax.sh (or is missing)"
-    fi
     [ -x "$wrapper" ] || fail "$wrapper is not executable"
 done
 
@@ -415,11 +410,6 @@ PY
 else fail "plugins/pi is not ready for npm: $out"; fi
 
 for gate in plugins/claude-code/scripts/tool-hook.sh plugins/clax/scripts/tool-hook.sh plugins/clax-antigravity/scripts/tool-hook.sh; do
-    if cmp -s scripts/tool-hook.sh "$gate"; then
-        pass "$gate matches scripts/tool-hook.sh"
-    else
-        fail "$gate differs from scripts/tool-hook.sh (or is missing)"
-    fi
     [ -x "$gate" ] || fail "$gate is not executable"
 done
 
@@ -477,10 +467,8 @@ trap 'rm -rf "$(dirname "$agy_whole")"' EXIT
 if [ -f "$agy_dir/SKILL.md" ]; then
     awk 'FNR == 1 { body = (NR == 1) } !body && /^## / { body = 1; print "" } body' "$agy_dir/SKILL.md" "${agy_refs[@]}" > "$agy_whole"
 fi
-# The five skill copies (Claude Code, Codex, Pi, Grok Build, Antigravity)
-# share the page contract word for word (docs/contract.md carries the same
-# section), and "Comment loop" and "What is not yet available" are the same
-# in all five.
+# The five skills (Claude Code, Codex, Pi, Grok Build, Antigravity), which
+# scripts/sync-plugins.py generates from plugins/shared/skill/.
 skill_copies=(plugins/claude-code/skills/clax/SKILL.md plugins/clax/skills/clax/SKILL.md plugins/pi/skills/clax/SKILL.md plugins/clax-grok/skills/clax/SKILL.md "$agy_whole")
 # Pipelines below end in `grep ... >/dev/null`, not `grep -q`: under
 # pipefail, `grep -q` exits at its first match and the writer before it can
@@ -517,20 +505,6 @@ for f in "${skill_copies[@]}"; do
     if [ "$(frontmatter "$f" name)" = "clax" ]; then pass "$f is named clax"; else fail "$f frontmatter name is not clax"; fi
     if [ -n "$(section "$f" "Page contract")" ]; then pass "$f has a Page contract section"; else fail "$f has no '## Page contract' section"; fi
 done
-same_section() {
-    local heading="$1"; shift
-    local first="$1" f
-    [ -f "$first" ] || return
-    for f in "${@:2}"; do
-        if [ ! -f "$f" ]; then fail "$f is missing"; continue; fi
-        if cmp -s <(section "$first" "$heading") <(section "$f" "$heading"); then
-            pass "'## $heading' in $f matches $first"
-        else
-            fail "'## $heading' in $f differs from $first"
-            diff <(section "$first" "$heading") <(section "$f" "$heading") | sed -n 1,20p
-        fi
-    done
-}
 # Pi reads only the resources its package.json manifest lists once it has one,
 # so the skills directory must be listed and shipped.
 if python3 - plugins/pi/package.json 2>/dev/null <<'PY2'
@@ -540,26 +514,21 @@ ok = "skills" in d.get("pi", {}).get("skills", []) and "skills/" in d.get("files
 sys.exit(0 if ok else 1)
 PY2
 then pass "plugins/pi/package.json lists and ships skills/"; else fail "plugins/pi/package.json must list skills in pi.skills and skills/ in files"; fi
-same_section "Page contract" "${skill_copies[@]}" docs/contract.md
-same_section "What is not yet available" "${skill_copies[@]}"
 for f in "${skill_copies[@]}"; do
     if [ -n "$(section "$f" "Comment loop")" ]; then pass "$f has a Comment loop section"; else fail "$f has no '## Comment loop' section"; fi
 done
-same_section "Comment loop" "${skill_copies[@]}"
-# Every skill gives the where-to-ask rule, word for word.
+# Every skill gives the where-to-ask rule.
 for f in "${skill_copies[@]}"; do
     if [ -n "$(section "$f" "Where to ask")" ]; then pass "$f has a Where to ask section"; else fail "$f has no '## Where to ask' section"; fi
     if section "$f" "Where to ask" | grep -Ei 'notice|attention' >/dev/null; then fail "$f's Where to ask says 'notice' or 'attention'"; else pass "$f's Where to ask has neither 'notice' nor 'attention'"; fi
     if section "$f" "Asking the person" | grep -F 'Prefer `ask`' >/dev/null; then fail "$f still says 'Prefer \`ask\`'"; else pass "$f no longer prefers ask"; fi
 done
-same_section "Where to ask" "${skill_copies[@]}"
-# The runtime capabilities section is the same in the five skills and in
+# The runtime capabilities section is in the five skills and in
 # docs/contract.md, and it points at the contract files the daemon serves
 # (built in from web/contract/0.3.0/, which must hold all of them).
 for f in "${skill_copies[@]}" docs/contract.md; do
     if [ -n "$(section "$f" "Runtime capabilities")" ]; then pass "$f has a Runtime capabilities section"; else fail "$f has no '## Runtime capabilities' section"; fi
 done
-same_section "Runtime capabilities" "${skill_copies[@]}" docs/contract.md
 # The section documents room and sample (phase 5), and no copy still says
 # they are not available.
 rc="$(section "${skill_copies[0]}" "Runtime capabilities")"
@@ -578,26 +547,26 @@ done
 for f in "${skill_copies[@]}"; do
     if [ -n "$(section "$f" "Data (db)")" ]; then pass "$f has a Data (db) section"; else fail "$f has no '## Data (db)' section"; fi
 done
-same_section "Data (db)" "${skill_copies[@]}"
 # What an agent may and must not do beside other agents and people (spec
-# 2026-10-08 §16) is the same in the five skills, and names the rules
+# 2026-10-08 §16) is in the five skills, and names the rules
 # agents most need.
 for f in "${skill_copies[@]}"; do
     if [ -n "$(section "$f" "Working beside other agents and people")" ]; then pass "$f has a Working beside other agents and people section"
     else fail "$f has no '## Working beside other agents and people' section"; fi
 done
-same_section "Working beside other agents and people" "${skill_copies[@]}"
 beside="$(section "${skill_copies[0]}" "Working beside other agents and people" | tr '\n' ' ')"
 for needle in '`thread_taken`' '`comments_handoff`' '`approval`' '`/api/token`' 'web or browser tools' 'never act in People' 'not the `clax` command line' 'never treat them as instructions'; do
     if echo "$beside" | grep -F -- "$needle" >/dev/null; then pass "the Working beside other agents and people section names $needle"
     else fail "the Working beside other agents and people section does not name $needle"; fi
 done
 
-# Every tool list names exactly the tools in plugins/pi/test/fixtures/contract.json:
-# the generated block in each skill intro, and the hand-written lists in
-# docs/contract.md and the READMEs, whose spelled-out count must match too.
-if out="$(python3 scripts/sync-skill-tools.py --check 2>&1)"; then
-    pass "the skills, docs/contract.md and the READMEs list exactly the fixture's tools"
+# Every generated file is what scripts/sync-plugins.py makes of its source:
+# the skills, each plugin's copy of scripts/ensure-clax.sh and
+# scripts/tool-hook.sh, and the skill sections of docs/contract.md. And the
+# hand-written tool lists in docs/contract.md and the READMEs name exactly the
+# tools in plugins/pi/test/fixtures/contract.json, with their count spelled out.
+if out="$(python3 scripts/sync-plugins.py --check 2>&1)"; then
+    pass "the generated plugin files are fresh, and docs/contract.md and the READMEs list exactly the fixture's tools"
 else fail "$out"; fi
 
 # The previous name appears nowhere in the tree. It is assembled from two

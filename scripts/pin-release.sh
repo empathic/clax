@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Pins the plugins to a published Clax release: fetches the release's
 # SHA256SUMS and writes PINNED_VERSION and the four per-target SHA256 values
-# into scripts/ensure-clax.sh and every plugin's copy of it (the Claude Code,
-# Codex, Grok Build, Antigravity and Pi plugins), so that the plugins download
-# and run that release when neither CLAX_BIN nor the `bin` setting names a
-# binary.
+# into scripts/ensure-clax.sh, and with scripts/sync-plugins.py into every
+# plugin's copy of it (the Claude Code, Codex, Grok Build, Antigravity and Pi
+# plugins), so that the plugins download and run that release when neither
+# CLAX_BIN nor the `bin` setting names a binary.
 #
 # Usage: pin-release.sh vX.Y.Z
 #
@@ -63,18 +63,15 @@ for var, target in targets.items():
         sys.exit(f"pin-release: SHA256SUMS of v{version} does not list {name}; nothing was changed")
     values[f"SHA256_{var}"] = listed[name]
 
-files = ["scripts/ensure-clax.sh"] + [f"plugins/{p}/scripts/ensure-clax.sh" for p in ("claude-code", "clax", "clax-grok", "clax-antigravity", "pi")]
-pending = {}
-for f in files:
-    text = pathlib.Path(f).read_text()
-    for var, value in values.items():
-        text, n = re.subn(rf'^{var}="[^"]*"$', f'{var}="{value}"', text, count=1, flags=re.M)
-        if n != 1:
-            sys.exit(f"pin-release: {f} has no {var}=\"...\" line; nothing was changed")
-    pending[f] = text
-for f, text in pending.items():
-    pathlib.Path(f).write_text(text)
+wrapper = pathlib.Path("scripts/ensure-clax.sh")
+text = wrapper.read_text()
+for var, value in values.items():
+    text, n = re.subn(rf'^{var}="[^"]*"$', f'{var}="{value}"', text, count=1, flags=re.M)
+    if n != 1:
+        sys.exit(f"pin-release: {wrapper} has no {var}=\"...\" line; nothing was changed")
+wrapper.write_text(text)
 for var, value in values.items():
     print(f"{var}={value}")
 PY
+python3 scripts/sync-plugins.py
 echo "pinned clax $version in scripts/ensure-clax.sh and the plugins' copies"

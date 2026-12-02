@@ -38,6 +38,7 @@ exports_files(
             "clax/**",
             "clax-grok/**",
             "clax-antigravity/**",
+            "shared/**",
         ],
         exclude = ["**/.qual"],
     ),
