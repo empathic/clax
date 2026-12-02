@@ -126,6 +126,12 @@ def clax_ios_app(name, version_name, version_code):
     )
 
     app = dict(
+        # The Icon Composer bundle scripts/build-app-icons.sh writes for the
+        # macOS app; its squares are shared with iOS.
+        app_icons = native.glob(
+            ["macos/Runner/AppIcon.icon/**"],
+            exclude = ["**/.qual"],
+        ),
         app_intents = [":ios_intents"],
         app_name = "Clax",
         application = ":app",

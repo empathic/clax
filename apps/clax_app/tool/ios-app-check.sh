@@ -143,6 +143,8 @@ if [ -f "$bin" ]; then
         "<string>FAKETEAMID.dev.empathic.clax</string>"; do
         if grep -qF "$t" <<<"$texts"; then ok "the simulator entitlements hold $t"; else bad "the simulator entitlements hold $t"; fi
     done
+    # The icon the Home Screen shows, compiled from AppIcon.icon.
+    if [ "$(raw CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName)" = AppIcon ] && [ -f "$app/Assets.car" ]; then ok "the app icon"; else bad "the app icon"; fi
 else
     bad "executable"
 fi
