@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests scripts/dev-home.sh, scripts/dev.sh and the hand-off from a bare
 # `just dev` to scripts/watch.sh, and the install and uninstall recipes, with a
-# scratch HOME and CARGO_HOME, fake `claude`, `codex`, `grok`, `pi` and `cargo`
+# scratch HOME and CARGO_HOME, fake `claude`, `codex`, `grok`, `agy`, `pi` and `cargo`
 # commands, a fake clax, and `sleep` processes standing in for daemons. No
 # cargo build, no real harness, no real daemon, nothing on 7480 or 7481.
 set -uo pipefail
@@ -109,9 +109,20 @@ reused=$!
 mkdir -p "$T/o3"
 printf '{\n  "port": 1,\n  "pid": %s,\n  "exe": "%s"\n}\n' "$reused" "$T/gone/clax" > "$T/o3/daemon.json"
 stop_orphan_daemon "$T/o3" >/dev/null
-if kill -0 "$reused" 2>/dev/null; then pass "stop_orphan_daemon leaves a reused PID alone"
+printf '{\n  "port": 1,\n  "pid": %s,\n  "exe": "%s"\n}\n' "$reused" "/private$T/gone/clax" > "$T/o3/daemon.json"
+stop_orphan_daemon "$T/o3" >/dev/null
+if kill -0 "$reused" 2>/dev/null; then pass "stop_orphan_daemon leaves a reused PID alone, with or without /private on the recorded path"
 else fail "stop_orphan_daemon signalled a process that is not the recorded daemon"; fi
 kill "$reused" 2>/dev/null
+# As on macOS: the recorded path is the command line's under /private.
+fake_daemon "$T/gone/clax"
+linked=$!
+mkdir -p "$T/o4"
+printf '{\n  "port": 1,\n  "pid": %s,\n  "exe": "%s"\n}\n' "$linked" "/private$T/gone/clax" > "$T/o4/daemon.json"
+stop_orphan_daemon "$T/o4" >/dev/null
+if wait_for "the orphaned daemon started through a symbolic link to exit" gone "$linked" 2>&3; then
+    pass "stop_orphan_daemon stops an orphan whose recorded path is its command line's under /private"
+else fail "stop_orphan_daemon left an orphan whose recorded path is its command line's under /private"; fi
 sleep "$FOREVER" &
 agents=$!
 mkdir -p "$HOME/.clax"
@@ -151,7 +162,7 @@ stop_installed_daemon "$T/none" "$T/cargo/bin/clax" >> "$T/inst/out"
 if [ ! -s "$T/inst/calls" ] && [ ! -s "$T/inst/out" ]; then
     pass "stop_installed_daemon does nothing without a running daemon"
 else fail "stop_installed_daemon, no daemon ($(cat "$T/inst/calls" "$T/inst/out"))"; fi
-kill "$orphan" "$kept" "$agents" "$same" 2>/dev/null
+kill "$orphan" "$kept" "$agents" "$same" "$linked" 2>/dev/null
 wait 2>/dev/null
 exec 2>&3 3>&-
 rm -rf "$HOME/.clax"
@@ -161,7 +172,7 @@ rm -rf "$HOME/.clax"
 # check, before it builds anything or probes a port.
 FAKE="$T/fake"
 mkdir -p "$FAKE"
-for h in claude codex grok pi; do
+for h in claude codex grok agy pi; do
     fake_exe "$FAKE/$h" <<'SH'
 #!/bin/sh
 c="$(command -v clax)"
@@ -229,11 +240,77 @@ if [ "$(wc -l < "$T/calls" | tr -d ' ')" = 1 ] \
     pass "just dev grok runs Grok once, with the build on PATH and ~/.clax-dev, its own GROK_HOME untouched and the installed plugin"
 else fail "just dev grok ($line; $(cat "$T/err"))"; fi
 
+devrun antigravity --conversation c-1
+line="$(cat "$T/calls")"
+tmpdir="$(printf '%s' "$line" | sed -n 's#.*clax=\(.*\)/clax (.*#\1#p')"
+if [ "$(wc -l < "$T/calls" | tr -d ' ')" = 1 ] \
+    && echo "$line" | grep -F "agy --conversation c-1 | clax=$tmpdir/clax (clax 9.9.9-dev) home=$HOME/.clax-dev" >/dev/null \
+    && echo "$line" | grep -F "clax_bin=$tmpdir/clax " >/dev/null \
+    && [ -n "$tmpdir" ] && [ ! -e "$tmpdir" ] && grep -q 'clax-antigravity' "$T/out" && grep -q 'just install' "$T/out"; then
+    pass "just dev antigravity runs agy once, with the build on PATH and in CLAX_BIN, ~/.clax-dev and the installed plugin"
+else fail "just dev antigravity ($line; $(cat "$T/err"))"; fi
+
 : > "$T/calls"
 if CLAX_DEV_BIN="$T/clax-build" PATH="$FAKE:$PATH" CLAX_HOME="$T/mine" "$HERE/dev.sh" pi >/dev/null 2>&1 \
     && grep -q "home=$T/mine " "$T/calls"; then
     pass "a CLAX_HOME you set wins over ~/.clax-dev"
 else fail "CLAX_HOME override ($(cat "$T/calls"))"; fi
+
+# A clax whose serve joins the home's live daemon or starts and records a
+# stand-in, whose stop ends it, and whose agents prints $CLAX_HOME/agents.
+fake_exe "$T/clax-daemon" <<'SH'
+#!/bin/bash
+pid="$(sed -n 's/.*"pid": *\([0-9]*\).*/\1/p' "$CLAX_HOME/daemon.json" 2>/dev/null)"
+case "$1" in
+    serve)
+        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then exit 0; fi
+        (exec -a "$0 serve --foreground" sleep 2147483647) </dev/null >/dev/null 2>&1 &
+        printf '{\n  "port": 1,\n  "pid": %s,\n  "exe": "%s"\n}\n' "$!" "$(cd "${0%/*}" && pwd -P)/${0##*/}" > "$CLAX_HOME/daemon.json"
+        ;;
+    stop) echo stop >> "$CLAX_HOME/stops"; kill "$pid" ;;
+    agents) cat "$CLAX_HOME/agents" 2>/dev/null || echo '{"agents":[]}' ;;
+    *) echo "clax 9.9.9-dev" ;;
+esac
+SH
+exec 3>&2 2>/dev/null
+own="$T/own-home"
+CLAX_BUILD=native CLAX_DEV_BIN="$T/clax-daemon" CLAX_HOME="$own" PATH="$FAKE:$PATH" "$HERE/dev.sh" pi >"$T/out" 2>"$T/err"
+rc=$?
+daemon_record "$own"
+tmpdir="$(sed -n 's#^clax dev: clax 9.9.9-dev at \(.*\)/clax, .*#\1#p' "$T/out")"
+if [ "$rc" = 0 ] && [ -n "$DAEMON_PID" ] && [ -n "$tmpdir" ] && [ "$DAEMON_EXE" = "$tmpdir/clax" ] \
+    && wait_for "just dev's own daemon to exit" gone "$DAEMON_PID" 2>&3 && [ "$(cat "$own/stops")" = stop ] \
+    && grep -q "stopping this run's daemon of $own (pid $DAEMON_PID)" "$T/out" && [ ! -e "$tmpdir" ]; then
+    pass "just dev stops the daemon that runs its own binary when the harness exits"
+else
+    fail "just dev's own daemon on exit (rc=$rc; exe=$DAEMON_EXE tmpdir=$tmpdir; $(cat "$T/out" "$T/err"))"
+    if [ -n "$DAEMON_PID" ] && ps -o command= -p "$DAEMON_PID" 2>/dev/null | grep -F "$tmpdir/clax" >/dev/null; then kill "$DAEMON_PID"; fi
+fi
+echo '{"agents":[{"handle":"a_1"}]}' > "$own/agents"
+rm -f "$own/stops"
+CLAX_BUILD=native CLAX_DEV_BIN="$T/clax-daemon" CLAX_HOME="$own" PATH="$FAKE:$PATH" "$HERE/dev.sh" pi >"$T/out" 2>"$T/err"
+rc=$?
+daemon_record "$own"
+if [ "$rc" = 0 ] && [ ! -e "$own/stops" ] && kill -0 "$DAEMON_PID" 2>/dev/null \
+    && grep -F "(pid $DAEMON_PID) still has agents connected" "$T/out" >/dev/null; then
+    pass "just dev leaves its own daemon running while an agent is connected to it"
+else fail "just dev's own daemon with an agent connected (rc=$rc; $(cat "$T/out" "$T/err"))"; fi
+kill "$DAEMON_PID" 2>/dev/null
+rm -f "$own/agents"
+mkdir -p "$T/watch"
+: > "$T/watch/clax"
+fake_daemon "$T/watch/clax"
+other=$!
+printf '{\n  "port": 1,\n  "pid": %s,\n  "exe": "%s"\n}\n' "$other" "$T/watch/clax" > "$own/daemon.json"
+rm -f "$own/stops"
+CLAX_BUILD=native CLAX_DEV_BIN="$T/clax-daemon" CLAX_HOME="$own" PATH="$FAKE:$PATH" "$HERE/dev.sh" pi >"$T/out" 2>"$T/err"
+rc=$?
+if [ "$rc" = 0 ] && kill -0 "$other" 2>/dev/null && [ ! -e "$own/stops" ] && ! grep -q "stopping" "$T/out"; then
+    pass "just dev leaves the daemon it joined running when that runs another executable"
+else fail "just dev and another executable's daemon (rc=$rc; $(cat "$T/out" "$T/err"))"; fi
+kill "$other" 2>/dev/null
+wait 2>/dev/null
+exec 2>&3 3>&-
 
 : > "$T/calls"
 mkdir -p "$T/fake-fail"
@@ -300,6 +377,9 @@ else fail "an unknown harness prints usage ($(cat "$T/err"))"; fi
 if CLAX_DEV_BIN="$T/clax-build" PATH="$(PATH=/usr/bin:/bin path_without "$T/no-claude" claude)" "$HERE/dev.sh" claude >/dev/null 2>"$T/err"; then fail "a missing harness CLI fails"
 elif grep -q "claude is not on PATH" "$T/err"; then pass "a missing harness CLI fails and says so"
 else fail "a missing harness CLI ($(cat "$T/err"))"; fi
+if CLAX_DEV_BIN="$T/clax-build" PATH="$(PATH=/usr/bin:/bin path_without "$T/no-agy" agy)" "$HERE/dev.sh" antigravity >/dev/null 2>"$T/err"; then fail "a missing agy fails"
+elif grep -q "agy is not on PATH" "$T/err"; then pass "just dev antigravity without agy fails and names agy"
+else fail "a missing agy ($(cat "$T/err"))"; fi
 
 # A bare `just dev`, or one whose first argument is an option, is `just watch`.
 rm -rf "$HOME/.clax-dev"

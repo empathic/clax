@@ -78,7 +78,8 @@ class EditResult {
   /// The full capability declaration; null keeps the current one.
   final Map<String, Object?>? capabilities;
 
-  /// The comments are fully addressed.
+  /// The comments asked for a change, it is fully made and the reply
+  /// asks nothing.
   final bool resolve;
 
   /// Parses a result in the schema's JSON form. Throws [ResultInvalid]

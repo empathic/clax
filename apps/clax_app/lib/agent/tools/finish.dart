@@ -179,7 +179,11 @@ class FinishTool implements Tool {
         'latest draft first, without uncaught errors or failing tests. '
         'reply: one or two '
         'sentences saying what changed, or answering the comments. '
-        'resolve: true when the comments are fully dealt with.',
+        'resolve: true only if all three are true: the comments asked you to '
+        'change something, you made the whole change, and your reply asks the '
+        'person nothing. If any is false or you are unsure, set it false; '
+        'that covers a question, a discussion, and a change you declined or '
+        'only partly made.',
     objectSchema({
       'reply': {'type': 'string'},
       'resolve': {'type': 'boolean'},

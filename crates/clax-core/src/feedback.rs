@@ -461,6 +461,12 @@ pub(crate) fn one_line(s: &str) -> String {
     out
 }
 
+/// When to resolve: the end of a comment's last line.
+const RESOLVE: &str = "Call comments_resolve only if all three are true: this comment asked you to \
+    change something, you made the whole change, and your reply asks the person nothing. If any is \
+    false or you are unsure, leave the thread open; that covers a question, a discussion, and a \
+    change you declined or only partly made.";
+
 /// The five-line payload for one item (spec §10 "Feedback payload"); six
 /// lines for a comment on a live page, naming the page and its snapshot
 /// (spec 2026-10-05 §9.3).
@@ -497,7 +503,7 @@ pub fn render_item(i: &FeedbackItem) -> String {
              {clip}\n\
              Snapshot: {snapshot}\n\
              {author}{by_page}: {body}\n\
-             Reply with comments_reply (addressed: true once the page shows the fix), then comments_resolve when done.",
+             Reply with comments_reply (addressed: true once the page shows the fix). {RESOLVE}",
             title = quoted(&i.artifact_title),
             page = one_line(&l.page_url),
             url = i.url,
@@ -537,7 +543,7 @@ pub fn render_item(i: &FeedbackItem) -> String {
             "This thread is a report of queue {q}: reply with queue_reply, then queue_resolve when done (queue {q}, report_id {tid}).",
             tid = i.thread_id
         ),
-        (None, _) => "Reply with comments_reply, then comments_resolve when done.".to_string(),
+        (None, _) => format!("Reply with comments_reply. {RESOLVE}"),
     };
     format!(
         "[clax] Comment sent to you{resent} on {title} ({url}), thread {tid}\n\
@@ -831,7 +837,7 @@ mod tests {
             "{out}"
         );
         assert!(out.ends_with(
-            "Reply with comments_reply (addressed: true once the page shows the fix), then comments_resolve when done."
+            "Reply with comments_reply (addressed: true once the page shows the fix). Call comments_resolve only if all three are true: this comment asked you to change something, you made the whole change, and your reply asks the person nothing. If any is false or you are unsure, leave the thread open; that covers a question, a discussion, and a change you declined or only partly made."
         ));
         assert_eq!(out.lines().count(), 6);
     }
@@ -887,7 +893,7 @@ mod tests {
              Anchored on: main > section:nth-of-type(2) > h2  «Quarterly goals»  (v3)\n\
              Clip: /home/a/.clax/artifacts/7q3k9mzx2b4t/clips/01J9ZZZZZZZZZZZZZZZZZZZZZZ.png\n\
              Alex: \"Make this a two-column layout and drop the third bullet.\"\n\
-             Reply with comments_reply, then comments_resolve when done."
+             Reply with comments_reply. Call comments_resolve only if all three are true: this comment asked you to change something, you made the whole change, and your reply asks the person nothing. If any is false or you are unsure, leave the thread open; that covers a question, a discussion, and a change you declined or only partly made."
         );
     }
 

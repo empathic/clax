@@ -120,7 +120,7 @@ PASS: browser thread 01M3ZTGSAVWKFSG1VHC0QJKA4W created with a clip and sent; wa
 Anchored on: body > main > h2  «Quarterly goals»  (v1)
 Clip: $SCRATCH/tmp/clax-loop.ZEwYg3/home/artifacts/nh1xhqb0c6pd/clips/01M3ZTGSAVWKFSG1VHC0QJKA4W.png
 Viewer: "Make this a two-column layout and drop the third bullet."
-Reply with comments_reply, then comments_resolve when done.
+Reply with comments_reply. Call comments_resolve only if all three are true: this comment asked you to change something, you made the whole change, and your reply asks the person nothing. If any is false or you are unsure, leave the thread open; that covers a question, a discussion, and a change you declined or only partly made.
 PASS: tier 1: the next tool result carried the payload above, and the clip is a readable PNG
 PASS: tier 1: delivered once
 PASS: working: a record naming the thread appeared when the comment was delivered (key 01M3ZTGSAZCAJCJT8D90EQRAKT)
@@ -176,7 +176,7 @@ PASS: browser: picked the h2 in comment mode, posted with a clip, pressed "Send 
   | Anchored on: body > main > h2  «Quarterly goals»  (v1)
   | Clip: $SCRATCH/tmp/clax-verify-ioJByJ/home/artifacts/qre84y8xztw6/clips/01M3ZTJSCCDS8C6M6035FN72QH.png
   | Alex: "Make this a two-column layout and drop the third bullet."
-  | Reply with comments_reply, then comments_resolve when done.
+  | Reply with comments_reply. Call comments_resolve only if all three are true: this comment asked you to change something, you made the whole change, and your reply asks the person nothing. If any is false or you are unsure, leave the thread open; that covers a question, a discussion, and a change you declined or only partly made.
 PASS: agent session: the next tool result (list) carried thread 01M3ZTJSCCDS8C6M6035FN72QH with author Alex and a PNG clip from the browser's capture
 PASS: browser: the card shows "claude is working on it
 0:00"
