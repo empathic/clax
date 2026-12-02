@@ -767,8 +767,19 @@ everything; the same holds after a `.bazelversion` change until it is on
 main.
 
 **Bound.** Outputs are replaced in place, so the disk grows only with old
-downloads and toolchains. A run that finds more than 20 GB on it empties it
-and builds from nothing. Blacksmith evicts a disk unused for seven days.
+downloads and toolchains. A run that finds more than 100 GB on it empties it
+and builds from nothing. One run's state is 23 GB when most of it came from
+the remote cache and 46 GB when the run built it all, so the bound stays
+well over that: under it, every run empties the disk. The job summary
+names the size each run found. Blacksmith evicts a disk unused for seven
+days.
+
+**The remote cache.** Blacksmith's runners also give Bazel a remote cache
+of their own ("Enabling Blacksmith transparent cache" in a job's log;
+nothing in this repository configures it). It serves a pull request what
+main's disk does not hold, and it comes back empty after most of a day
+without a run. The disk is what a run starts from then, and what keeps the
+keyed outside checks' pass records ("Run outside Bazel").
 
 ## Disk
 
