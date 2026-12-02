@@ -36,22 +36,27 @@ runs:
         path: /home/runner/.cache/bazel-ci
         commit: ${{ inputs.commit }}
 
-    # The bound on that disk: past 20 GB it starts again, and this run
-    # builds everything. Stale outputs are replaced in place, so this is
-    # for what accumulates over months (old downloads, old Bazel versions,
-    # Chromium builds).
+    # The bound on that disk: past 100 GB it starts again, and this run
+    # builds everything. One run's state is 23 GB when most of it came from
+    # the remote cache and 46 GB when the run built it all, so a bound
+    # under that empties the disk on every run. Stale outputs are replaced
+    # in place, so the bound is for what accumulates over months (old
+    # downloads, old Bazel versions, Chromium builds). The size is the
+    # filesystem's own count: the disk holds nothing else.
     - name: Start the sticky disk again when it has grown too large
       shell: bash
+      env:
+        BOUND_GB: "100"
       run: |
-        used_kb="$(du -sk "$HOME/.cache/bazel-ci" 2>/dev/null | cut -f1)"
+        used_kb="$(df -k --output=used "$HOME/.cache/bazel-ci" | tail -n 1 | tr -d ' ')"
         {
-          echo "Bazel's sticky disk holds $((used_kb / 1024)) MB"
+          echo "Bazel's sticky disk holds $((used_kb / 1024)) MB (emptied past $BOUND_GB GB)"
           echo '```'
           df -h "$HOME/.cache/bazel-ci"
           echo '```'
         } | tee -a "$GITHUB_STEP_SUMMARY"
-        if [ "$used_kb" -gt $((20 * 1024 * 1024)) ]; then
-          echo "over 20 GB: emptying it" | tee -a "$GITHUB_STEP_SUMMARY"
+        if [ "$used_kb" -gt $((BOUND_GB * 1024 * 1024)) ]; then
+          echo "over $BOUND_GB GB: emptying it" | tee -a "$GITHUB_STEP_SUMMARY"
           sudo find "$HOME/.cache/bazel-ci" -mindepth 1 -maxdepth 1 ! -name lost+found -exec rm -rf {} +
         fi
 
