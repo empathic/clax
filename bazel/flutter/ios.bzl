@@ -27,6 +27,11 @@ IOS_BUNDLE_ID = "dev.empathic.clax"
 # core's static libraries built for a newer one.
 IOS_MINIMUM_OS = "17.0"
 
+# Merged into Runner.entitlements in the simulator apps, which have no
+# profile to take an application identifier or a keychain group from. The
+# device apps take both from bazel/apple/signing.bzl.
+_SIMULATOR_ENTITLEMENTS = ["ios/Runner/Simulator.entitlements"]
+
 def _bundle_version_impl(ctx):
     build = ctx.var.get("clax_build_number", ctx.attr.build_version)
     if not build.isdigit():
@@ -146,6 +151,7 @@ def clax_ios_app(name, version_name, version_code):
 
     flutter_ios_app(
         name = name,
+        additional_entitlements = _SIMULATOR_ENTITLEMENTS,
         tags = ["manual"],
         **app
     )
@@ -238,6 +244,7 @@ def clax_ios_integration_tests(assets, deps):
         )
         flutter_ios_app(
             name = "_integration_%s" % n,
+            additional_entitlements = _SIMULATOR_ENTITLEMENTS,
             app_name = "Clax",
             application = ":_integration_%s_app" % n,
             bundle_id = IOS_BUNDLE_ID,

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- What a simulator build needs beside Runner.entitlements: the keychain
+     refuses an app with neither of these (errSecMissingEntitlement, -34018).
+     A simulator app has no team, so the prefix is the placeholder Xcode
+     uses. Device builds take theirs from bazel/apple/signing.bzl. -->
+<plist version="1.0">
+<dict>
+	<key>application-identifier</key>
+	<string>FAKETEAMID.$(CFBundleIdentifier)</string>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>FAKETEAMID.$(CFBundleIdentifier)</string>
+	</array>
+</dict>
+</plist>

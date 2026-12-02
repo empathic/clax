@@ -137,6 +137,12 @@ if [ -f "$bin" ]; then
         dev.empathic.clax/intents; do
         if grep -qxF "$t" <<<"$texts"; then ok "the binary holds \"$t\""; else bad "the binary holds \"$t\""; fi
     done
+    # ios/Runner/Simulator.entitlements, in the binary's __entitlements: the
+    # simulator's keychain refuses an app with neither (-34018).
+    for t in "<key>application-identifier</key>" "<key>keychain-access-groups</key>" \
+        "<string>FAKETEAMID.dev.empathic.clax</string>"; do
+        if grep -qF "$t" <<<"$texts"; then ok "the simulator entitlements hold $t"; else bad "the simulator entitlements hold $t"; fi
+    done
 else
     bad "executable"
 fi
