@@ -242,7 +242,7 @@ expect = [
     "Anchored on: body > main > h2  «Quarterly goals»  (v1)",
 ]
 if lines[:4] != expect or not lines[4].startswith("Clip: /") or lines[5] != 'Viewer: "Make this a two-column layout and drop the third bullet."' \
-        or lines[6] != "Reply with comments_reply, then comments_resolve when done.":
+        or lines[6] != "Reply with comments_reply. Call comments_resolve only if all three are true: this comment asked you to change something, you made the whole change, and your reply asks the person nothing. If any is false or you are unsure, leave the thread open; that covers a question, a discussion, and a change you declined or only partly made.":
     fail("payload format:\n" + trailing)
 clip = listed["feedback"][0]["clip_path"]
 if not (os.path.isabs(clip) and open(clip, "rb").read(8) == b"\x89PNG\r\n\x1a\n"):

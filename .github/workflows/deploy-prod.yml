@@ -46,7 +46,9 @@ name: Deploy prod
 # from the same commit; the deploy puts it on Cloudflare Stream and points
 # the Worker's REEL_URL at it (CLOUDFLARE_API_TOKEN needs Stream: Edit, and
 # the account Stream). A reel that fails to build or upload never fails the
-# deploy.
+# deploy, nor skips a job after it: each runs when the job it follows
+# passed, whatever the reel job's result (the run still ends failed, naming
+# the reel).
 #
 # Hourly, the drift check compares the tree of the commit /healthz reports
 # with prod's tip's and fails when they differ. It deploys nothing and holds no deploy
@@ -297,6 +299,10 @@ jobs:
   # (a run again); one from another tree fails the job.
   publish:
     needs: [candidate, deploy]
+    # Every job after the deploy names the job it follows: with no `if`,
+    # GitHub skips a job when any job before it in the chain failed, the
+    # reel among them, and a reel that did not build holds up no release.
+    if: ${{ !cancelled() && needs.deploy.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions: { contents: write }
@@ -344,6 +350,7 @@ jobs:
   # running, is this one (a run again).
   fleet:
     needs: [candidate, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions: { contents: read, actions: write }
@@ -382,6 +389,7 @@ jobs:
   # run again).
   release:
     needs: [candidate, publish, fleet]
+    if: ${{ !cancelled() && needs.fleet.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: { contents: write }
@@ -406,6 +414,7 @@ jobs:
   # only once its CI passed.
   carry:
     needs: [candidate, release]
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     # Its branch policy admits prod only; it holds the App's ID and key.
@@ -440,6 +449,7 @@ jobs:
   # (publish-pi.yml checks both; the `npm` environment admits main).
   pi:
     needs: [candidate, carry]
+    if: ${{ !cancelled() && needs.carry.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions: { contents: read, actions: write }
@@ -476,6 +486,7 @@ jobs:
   # tears its staging instance down with the staging environment's token.
   teardown:
     needs: [candidate, deploy]
+    if: ${{ !cancelled() && needs.deploy.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: { actions: write }

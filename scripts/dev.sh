@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# `just dev [claude|codex|grok|pi] [harness arguments...]`: builds clax (with
-# Bazel when it is installed: scripts/run.sh bin), copies
-# it to a temporary directory (removed on exit) that it names in CLAX_BIN, which
-# the plugins run ahead of anything else, and puts first on PATH; it starts
+# `just dev [claude|codex|grok|antigravity|pi] [harness arguments...]`: builds
+# clax (with Bazel when it is installed: scripts/run.sh bin), copies it to a
+# temporary directory (removed on exit) that it names in CLAX_BIN, which the
+# plugins run ahead of anything else, and puts first on PATH; it starts
 # the harness on this checkout's dev home (scripts/dev-home.sh, watch_settings:
 # ~/.clax-dev on 7481 for the main checkout, ~/.clax-dev-<name> on a port of
 # its own for a linked worktree, or $CLAX_HOME and $CLAX_DEV_PORT). It starts
 # the home's daemon before the harness, and stops with what to do when the
-# build cannot open the home's database. The agents' own home, daemon and
-# installed binary are untouched.
+# build cannot open the home's database. When the harness exits it stops the
+# home's daemon if that runs this run's binary and no agent is connected to
+# it. The agents' own home, daemon and installed binary are untouched.
 #   claude  loads the Clax plugin from this checkout for this run:
 #           claude --plugin-dir plugins/claude-code, with an installed
 #           clax@clax disabled for the session (--settings)
@@ -23,6 +24,11 @@
 #           codex: Grok's TUI has no flag that loads a plugin from a
 #           directory for one run. Grok's own home and config are used as
 #           they are; to try plugin changes in Grok, run `just install`.
+#   antigravity  runs `agy` with the installed clax-antigravity plugin and the
+#           fresh build, like grok (a workspace plugin is not used: its tools
+#           are missing on the first turn). The plugin's MCP server and hooks
+#           inherit agy's environment, CLAX_BIN and CLAX_HOME among it; to try
+#           plugin changes in Antigravity, run `just install`.
 # Without a harness, or when the first argument is an option (`just dev`,
 # `just dev --shared`), it runs `just watch` with those arguments instead.
 # CLAX_DEV_BIN=<binary> uses that binary instead of building (tests).
@@ -32,7 +38,7 @@ ROOT="$(pwd -P)"
 
 case "${1:-}" in
     "" | -*)
-        echo "clax dev: no harness given, so running \`just watch\` (\`just dev claude|codex|grok|pi\` starts a harness)" >&2
+        echo "clax dev: no harness given, so running \`just watch\` (\`just dev claude|codex|grok|antigravity|pi\` starts a harness)" >&2
         exec scripts/watch.sh "$@"
         ;;
 esac
@@ -41,10 +47,11 @@ esac
 harness="$1"
 shift
 case "$harness" in
-    claude | codex | grok | pi) ;;
-    *) echo "usage: just dev [claude|codex|grok|pi] [harness arguments...]" >&2; exit 2 ;;
+    claude | codex | grok | pi) cli="$harness" ;;
+    antigravity) cli=agy ;;
+    *) echo "usage: just dev [claude|codex|grok|antigravity|pi] [harness arguments...]" >&2; exit 2 ;;
 esac
-command -v "$harness" >/dev/null 2>&1 || { echo "clax dev: $harness is not on PATH" >&2; exit 1; }
+command -v "$cli" >/dev/null 2>&1 || { echo "clax dev: $cli is not on PATH" >&2; exit 1; }
 
 if [ -n "${CLAX_DEV_BIN:-}" ]; then
     bin="$CLAX_DEV_BIN"
@@ -53,8 +60,31 @@ else
     # else Cargo's (scripts/run.sh bin).
     bin="$(scripts/run.sh bin)"
 fi
-tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+# Canonical, as daemon.json records the daemon's path.
+tmp="$(cd "$(mktemp -d)" && pwd -P)"
+# True when the home's daemon lists no running agent.
+no_agents() {
+    local list
+    list="$("$tmp/clax" agents --json 2>/dev/null)" || return 1
+    ! printf '%s\n' "$list" | grep -F '"handle"' >/dev/null
+}
+# Stops this run's daemon unless an agent is still connected to it, then
+# removes the temporary directory.
+on_exit() {
+    if [ -n "${CLAX_HOME:-}" ] && ! is_agents_home "$CLAX_HOME"; then
+        daemon_record "$CLAX_HOME"
+        if [ "$DAEMON_EXE" = "$tmp/clax" ] && [ -n "$DAEMON_PID" ] && kill -0 "$DAEMON_PID" 2>/dev/null; then
+            if no_agents; then
+                echo "clax dev: stopping this run's daemon of $CLAX_HOME (pid $DAEMON_PID)"
+                "$tmp/clax" stop >/dev/null || echo "clax dev: could not stop it; the next \`just dev\` or \`just watch\` stops it" >&2
+            else
+                echo "clax dev: this run's daemon of $CLAX_HOME (pid $DAEMON_PID) still has agents connected, so it keeps running; the next \`just dev\` or \`just watch\` stops it"
+            fi
+        fi
+    fi
+    rm -rf "$tmp"
+}
+trap on_exit EXIT
 cp "$bin" "$tmp/clax"
 # The plugins run CLAX_BIN ahead of anything else; PATH serves the shell.
 export CLAX_BIN="$tmp/clax"
@@ -86,7 +116,8 @@ else
     echo "clax dev: to sign a browser in to this dev home: just clax open (or just clax login for a link)"
 fi
 
-# Not exec: the EXIT trap removes the temporary directory after the harness.
+# Not exec: the EXIT trap stops this run's daemon and removes the temporary
+# directory after the harness.
 case "$harness" in
     claude)
         claude --plugin-dir "$ROOT/plugins/claude-code" --settings '{"enabledPlugins":{"clax@clax":false}}' "$@"
@@ -101,5 +132,9 @@ case "$harness" in
     grok)
         echo "clax dev: Grok runs its installed Clax plugin (clax-grok); run \`just install\` to try plugin changes"
         grok "$@"
+        ;;
+    antigravity)
+        echo "clax dev: Antigravity runs its installed Clax plugin (clax-antigravity); run \`just install\` to try plugin changes"
+        agy "$@"
         ;;
 esac

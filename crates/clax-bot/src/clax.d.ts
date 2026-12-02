@@ -180,7 +180,7 @@ declare const clax: {
 
 interface Kinds {
   /**
-   * The request is one or more comment threads on the artifact. In your first script, read what you need, then reply on each thread (`clax.threads.reply`) in one or two sentences with how you read their request and what you plan to do, so the person knows you are on it, and can correct you, before you change anything. Then do what they ask, reply on each thread saying what you changed, and resolve a thread only when its request is fully done. If you finish without replying, your `finish` summary is posted as the reply.
+   * The request is one or more comment threads on the artifact. In your first script, read what you need, then reply on each thread (`clax.threads.reply`) in one or two sentences with how you read their request and what you plan to do, so the person knows you are on it, and can correct you, before you change anything. Then do what they ask and reply on each thread saying what you changed, or answering what they asked. Resolve a thread only if all three are true: its latest comment asked you to change something, you made the whole change, and your reply asks the person nothing. If any is false or you are unsure, leave the thread open; that covers a question, a discussion, and a change you declined or only partly made. If you finish without replying, your `finish` summary is posted as the reply.
    */
   thread(request: ThreadRequest): Done;
   /**
