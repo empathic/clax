@@ -213,6 +213,8 @@ impl Core {
         // The core's `net` keeps a shared disk cache in the home.
         state.net = Arc::new(clax_http::net_cache::daemon_net(cfg.home.root()));
         state.bot = Arc::new(local_bot(&state, cfg.catalog_url));
+        // A version that lists packs is checked before it is recorded.
+        crate::packs::install(&state.store);
         // ClaxBot's driver: the runs a previous process left, then every new one.
         let bot_driver = crate::bot::driver(&mut state);
         state.audit_wake.install(&state.store);

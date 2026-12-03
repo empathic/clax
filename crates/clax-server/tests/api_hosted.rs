@@ -2780,11 +2780,18 @@ async fn an_editors_change_of_the_packs_clax_json_names_is_admin_only() {
     let mut agent = site.token_agent(&mia, "laptop").await;
     assert_eq!(agent.initialize("claude-code").await, 200);
     let board = r#"{"capabilities": {}, "bot": {"packs": ["board"]}}"#;
+    // Each pack named, with its files, which the version check reads.
+    let pack_files = |name: &str, files: &mut Value| {
+        for (path, text) in clax_testkit::packs::plain(name) {
+            files[path] = json!({ "content": text });
+        }
+    };
+    let mut files = json!({"clax.json": {"content": board}});
+    pack_files("board", &mut files);
     let (_, r) = agent
         .call(
             "publish",
-            json!({"html": "<h1>1</h1>", "title": "Mia's",
-                "files": {"clax.json": {"content": board}}}),
+            json!({"html": "<h1>1</h1>", "title": "Mia's", "files": files}),
         )
         .await;
     assert_eq!(tool_code(&r), "", "{r}");
@@ -2852,11 +2859,15 @@ async fn an_editors_change_of_the_packs_clax_json_names_is_admin_only() {
     assert_eq!(s, 201, "{v}");
     // The maker names others.
     let notes = r#"{"capabilities": {}, "bot": {"packs": ["notes"]}}"#;
+    let mut files = json!({"clax.json": {"content": notes}});
+    pack_files("notes", &mut files);
+    for (path, _) in clax_testkit::packs::plain("board") {
+        files[path] = Value::Null;
+    }
     let (_, r) = agent
         .call(
             "publish",
-            json!({"id": id, "if_version": 4, "html": "<h1>5</h1>",
-                "files": {"clax.json": {"content": notes}}}),
+            json!({"id": id, "if_version": 4, "html": "<h1>5</h1>", "files": files}),
         )
         .await;
     assert_eq!(tool_code(&r), "", "{r}");

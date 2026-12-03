@@ -48,7 +48,17 @@ A clax lists its packs once, in `clax.json`, and each pack is the directory
 
 `bot.packs` is an array of pack names, each once. Every name listed has a
 directory `packs/<name>/`, and every directory directly under `packs/` is
-listed. The other members of `clax.json` are not part of the Pack API.
+listed. A directory that holds no file, at any depth, is not part of a
+clax's packs (a publish carries files, not directories; section 10 says the
+same of the hash): a listed pack whose directory holds no file has none
+(`missing_pack`), and an empty directory is neither refused nor listed. A
+publish checks a clax's packs only when `bot.packs` lists one: a clax whose
+`clax.json` lists none (no `bot`, or an empty `bot.packs`) has no packs, and
+its `packs/` directory, if any, is its page's own files. `clax pack check`,
+asked of a directory, checks it as written. The other members of
+`clax.json` are not part of the Pack API, but `clax.json` must be one a
+publish takes (`clax_core::manifest::read` and the capabilities'
+validator), or the check refuses it (A1).
 
 ### 1.2 Inside a pack
 
@@ -83,7 +93,9 @@ and the names and subdirectories of referenced text files.
 - **Nothing else.** A file at the pack's root other than the three fixed ones,
   a directory at the root other than the three fixed ones, and any file or
   directory whose name starts with `.` are refused (`unexpected_file`). A pack
-  holds regular files only.
+  holds regular files only: a symbolic link or any other file that is not
+  a regular file is refused (`unexpected_file`), not followed, and its pack
+  has no hash. A directory that holds no file is not part of the pack.
 - **Paths.** Every segment of every path in a pack is made of ASCII letters,
   digits, `_`, `-` and `.`, does not start with `.`, and is at most 64 bytes;
   a path has at most 8 segments below the pack's directory. Anything else is
@@ -92,7 +104,10 @@ and the names and subdirectories of referenced text files.
   carriage return (U+000D), no control character other than tab (U+0009) and
   line feed (U+000A) (`not_text`), and no character that shows nothing or
   changes the direction of text, as `clax_surface::hidden` decides
-  (`crates/clax-surface/src/lib.rs`, "The checks", the table of code points)
+  (`crates/clax-surface/src/lib.rs`, "The checks", the table of code points),
+  and no line separator or paragraph separator (U+2028, U+2029), at which
+  JavaScript ends a line though an editor may show it going on, so that a
+  `//` comment would end there and the code after it run
   (`hidden_character`). This holds for `lib.js` and the JSON files as much as
   for the text files: what a model or a library reads is what a reviewer sees.
 
@@ -101,9 +116,13 @@ and the names and subdirectories of referenced text files.
 | Name | Grammar | Longest | Other rules |
 |---|---|---|---|
 | Pack | `^[a-z][a-z0-9]*$` (one lowercase word) | 64 bytes | Equals the surface's name (`declare const <name>`). Not a reserved name: `clax`, `core`, `rules`, `runs`, `content`, or a top-level namespace of Clax's own surface (`artifact`, `artifacts`, `files`, `draft`, `db`, `threads`, `web`), as `clax_surface::Reserved::of` computes them (`crates/clax-surface/src/check.rs:71-97`), with `core` and `rules` from `PROMPT_PREFIXES` (`check.rs:27`); not a name a run's step keeps a field under (`STEP_FIELDS`, `check.rs:41`); not a JavaScript reserved or strict-mode word (`check.rs:976-986`). These are the surface crate's own rules for a host's surface name (`lib.rs`, "The checks"), applied to the directory. |
-| Skill | `^[a-z][a-z0-9]*(-[a-z0-9]+)*$` | 64 bytes | The file `skills/<name>.json`. |
-| Agent | `^[a-z][a-z0-9]*(-[a-z0-9]+)*$` | 64 bytes | The file `agents/<name>.json`. An agent is named through its pack: `board/groomer`. |
-| Case | `^[a-z][a-z0-9]*(-[a-z0-9]+)*$` | 64 bytes | The file `cases/<name>.json`. |
+| Skill | `^[a-z][a-z0-9]*(-[a-z0-9]+)*$` | 59 bytes | The file `skills/<name>.json`. |
+| Agent | `^[a-z][a-z0-9]*(-[a-z0-9]+)*$` | 59 bytes | The file `agents/<name>.json`. An agent is named through its pack: `board/groomer`. |
+| Case | `^[a-z][a-z0-9]*(-[a-z0-9]+)*$` | 59 bytes | The file `cases/<name>.json`. |
+
+A skill's, an agent's or a case's name is at most 59 bytes because its file,
+`<name>.json`, is one path segment, at most 64 bytes (1.2): 64 less the 5 of
+`.json`. A longer name is refused `invalid_name`, not `unexpected_file`.
 
 A file name that breaks its grammar is refused (`invalid_name`).
 
@@ -135,7 +154,7 @@ refused (`invalid_reference`); one that names no file of the pack is refused
 | An agent's words, inline or in their file | 16 KiB | `too_large` |
 | A variant's words (6.2) | 4 KiB | `too_large`, at write |
 | Refusals one check reports | 64 | (the report says how many files' refusals it leaves out) |
-| How deep the arrays and objects of a JSON file of a pack nest | 128 | `invalid_json` |
+| How deep the arrays and objects of a JSON file of a pack nest | 128 (what `serde_json` reads from text by default) | `invalid_json` |
 
 ---
 
@@ -639,7 +658,9 @@ kind or code.
 
 Variants are the documents of one reserved collection of the clax,
 `clax:agents`. The document's ID is the variant's name, which follows the
-agent-name grammar of 1.3 (`triage-mine`). A variant is named, and started,
+agent-name grammar of 1.3 (`triage-mine`) and, being a document's ID and
+not a file's name, the store's segment rule (`clax_core::db::segment_ok`)
+rather than 1.3's 59-byte limit: at most 64 bytes. A variant is named, and started,
 by its path: `clax:agents/triage-mine`, as in
 `bot.start('clax:agents/triage-mine', request)`.
 
@@ -834,7 +855,7 @@ keys are document IDs and whose values are document bodies:
   (`invalid_path`).
 - A body is what Clax's store accepts as a document: a JSON object, at most 32
   levels deep and 256 KiB as JSON, with no `{"__delete__": true}` marker
-  (`clax_store::docs::check_body`, `crates/clax-store/src/docs.rs:351-400`)
+  (`clax_core::db::check_body`, which the store calls before a write)
   (`invalid_document`).
 - Each seeded document is at version 1. Collections not listed hold nothing.
   The seed may hold collections outside `needs`.
@@ -844,7 +865,7 @@ keys are document IDs and whose values are document bodies:
 | Member | Type | Rules |
 |---|---|---|
 | `result` | any JSON value | The value the call must answer. It must itself be a value of the operation's result type (`Operation::check_result`, `value.rs:262`) (`invalid_result`). |
-| `error` | string | The code the call must fail with: one of the operation's `@throws` codes, `conflict`, `forbidden` (8.8), `invalid_result` or `provider_error` (`undeclared_error`). |
+| `error` | string | The code the call must fail with: one of the operation's `@throws` codes, `conflict`, `forbidden` (8.8), `invalid_result` or `provider_error` (`undeclared_error`). `provider_error` is matched only for a cause other than running out of CPU or memory, which leaves the test inconclusive (7.4). |
 | `documents` | `"unchanged"`, or an object | What the whole store must hold after the call. `"unchanged"` means exactly the seed. An object has the seed's shape (7.2) and is the whole store after: every collection that holds a document, every document, every body. |
 
 Exactly one of `result` and `error` is given (`missing_field` when neither,
@@ -877,9 +898,14 @@ checked.
   compared with `expect.documents` (or with the seed, for `"unchanged"`) by
   the same equality. Versions are not compared.
 - **Where and when.** `clax pack test` runs a pack's cases from the command
-  line. A publish that carries a pack runs that pack's tests, and a version
-  is published only when they pass (9.2). A test that runs out of compute is
-  inconclusive, never failed (9.2).
+  line: one line a case (`ok`, `FAIL` with what was expected and what came
+  back and the documents' difference, or `INCONCLUSIVE` with why), the
+  counts last, and exit status 0 only when every case passed (an
+  inconclusive case is not a pass; `--json` tells the two apart). A publish that carries a pack runs that pack's tests, and a version
+  is published only when they pass (9.2). A test that runs out of CPU or
+  memory, or that the sandbox could not take, is run once more on a fresh
+  store; if it still cannot be decided it is inconclusive, never failed
+  (9.2) (`clax_pack_run::run_case`, `clax_pack::judge_case`).
 
 ### 7.5 Reserved for later minor versions
 
@@ -1017,10 +1043,13 @@ judged.
 
 ### 8.3 Module syntax that is refused
 
-`lib.js` is first parsed as a module (strict mode, top-level `await`
-allowed). Text that does not parse as a module is refused
+`lib.js` is parsed as a module (strict mode, top-level `await` allowed).
+The parser recurses once for each level of nesting, so a validator runs it
+on a stack sized from the text's bytes, enough for any nesting the text
+could hold (`clax_stack`); where that stack cannot be had the file is
+refused `too_large`, and no text is refused for its shape or length. Text that does not parse as a module is refused
 (`library_syntax`), which refuses a top-level `return`, `new.target`
-at the top level, HTML-like comments and a name exported twice. These early
+at the top level and a name exported twice. These early
 errors of strict code are refused `library_syntax` too, though the parser
 leaves them to later analysis: `with`, `delete` of a plain name, a number
 with a leading zero (`010`, `08`), an octal escape in a string (`"\01"`,
@@ -1043,11 +1072,18 @@ each call of the library ends `provider_error` (8.8). Then these are refused
 - an export clause that names a binding which is not a top-level
   `async function` declaration (not a variable holding an async arrow
   function, not a class, not a generator);
-- a top-level binding named `JSON` (the call line of 8.4 uses the global)
-  or `clax` (a library is given `clax`; the page passes it as a parameter of
+- a top-level binding named `JSON` (the call line of 8.4 uses `JSON`; a
+  library that replaces it, as `JSON = …` without a binding may, only
+  changes its own arguments) or `clax` (a library is given `clax`; the page passes it as a parameter of
   the function it makes of S′, 8.11): a declaration at the top level, or a
   `var` anywhere outside a function, which binds there;
-- a hashbang line (`#!…`) at the start.
+- a hashbang line (`#!…`) at the start;
+- `<!--` anywhere outside a string, a template, a regular expression and a
+  comment: a module reads it as operators (`a <!--b` is `a < !(--b)`) and
+  the script the sandbox runs (8.4) as the start of a comment, so the two
+  would run different code. (`-->` at the start of a line, which the
+  script also reads as a comment, is a syntax error in a module:
+  `library_syntax`.)
 
 ### 8.4 The transform: from module to the body the sandbox runs
 
@@ -1079,8 +1115,10 @@ makes the script's code `B` from `lib.js`'s text `S` so:
 (`clax-pack` does not depend on the sandbox): it parses the module only, and
 a test of `clax-pack` holds that the bodies of the example and of each export
 form of 8.1 pass `check_body`. The script is run with `B` as its code,
-`Script::ops` set to the five `db.*` operations of 8.5, and its
-determinism set as 8.9 says.
+titled `<pack>/lib.js`, `Script::ops` set to the five `db.*` operations of
+8.5 and `Script::clax_error` set, which gives its `clax` the function
+`error` (14.1 item 4), and its determinism set as 8.9 says
+(`clax_pack_run::call_library`).
 
 What this keeps and why:
 
@@ -1128,22 +1166,24 @@ isolate) is not part of the Pack API; a library relies on ECMAScript 2022's
 built-ins, `clax` and `console.log` only.
 
 The library's `clax` holds the four read operations of Clax's own `db`,
-quoted from `crates/clax-bot/src/clax.d.ts:144-152` (with the interfaces they
-use, `:48-56`), one write operation, `db.batch`, and the function
-`clax.error`:
+quoted from `crates/clax-bot/src/clax.d.ts` (`db.collections`, `db.list`,
+`db.get` and `db.query`, with the interfaces they use), one write
+operation, `db.batch`, and the function `clax.error`. The declaration
+without `clax.error` is `crates/clax-pack-run/src/library.d.ts`, which a
+test holds equal to this text, and its four reads to Clax's:
 
 ```ts
 declare const clax: {
   db: {
     /** The artifact's document collections. @read @throws forbidden */
     collections(): Promise<string[]>;
-    /** A page of a collection's documents. @read @throws forbidden @throws not_found */
+    /** A page of a collection's documents. @read @throws forbidden @throws not_found @throws invalid */
     list(collection: string, opts?: { limit?: Int; cursor?: string }): Promise<DocPage>;
-    /** One document, or null. @read @throws forbidden */
+    /** One document, or null. @read @throws forbidden @throws invalid */
     get(collection: string, id: string): Promise<Doc | null>;
-    /** The documents matching a query (field equality: {field: value}). @read @throws forbidden @throws invalid */
+    /** Every document matching a query (field equality: {field: value}), however many pages they take; `too_large` past the store's bound on an unlimited query. @read @throws forbidden @throws invalid @throws too_large */
     query(collection: string, q: Record<string, unknown>): Promise<Doc[]>;
-    /** Writes up to 50 documents at once: all land or none do. Each update and delete pins `if_version`, and so does a set of a document this call read. A library makes at most one batch a call. @write @throws forbidden @throws conflict @throws not_found @throws too_large @throws invalid @throws one_write */
+    /** Writes up to 50 documents at once: all land or none do. Each update and delete pins `if_version`, and so does a set of a document this call read. A library makes at most one batch a call. @write @throws forbidden @throws conflict @throws not_found @throws too_large @throws quota_exceeded @throws invalid @throws one_write */
     batch(writes: DocWrite[]): Promise<DocRef[]>;
   };
   /** Pack API: an error that ends the operation with `code` (8.7). Not a host call. */
@@ -1174,31 +1214,47 @@ interface DocRef {
 
 `db.set`, `db.update` and `db.delete` are not offered to a library: its
 `clax.db` has no such properties, so calling one is a `TypeError`, and the
-call ends `provider_error` (8.8). Clax's own `db.batch` is not yet on
-ClaxBot's surface (`clax.d.ts:144-159` has `set`, `update` and `delete`
-only); the declaration above is what Pack API 1.0 gives a library, and adding
-`db.batch` to Clax's surface for the model's scripts is separate work.
+call ends `provider_error` (8.8). Clax's own `db.batch`, which the model's
+scripts have, takes the same writes; a library's differs in its rules
+(one a call, each entry pinned to the version read: 8.6) and its code
+`one_write`.
 
 Each call is checked, in this order, and a call that fails a check rejects
 with a host error and never reaches the store:
 
-1. Its arguments against the declaration above (`Operation::check_args`), as
-   a model's script call is: `invalid_args`.
+1. Its arguments against the declarations of the five `db` operations
+   above (`Operation::check_args`), as a model's script call is:
+   `invalid_args`.
 2. For `db.batch`: that the call has made no earlier `db.batch`, whatever
-   that one's outcome: `one_write` (8.6).
+   that one's outcome (a batch refused for its arguments counts): `one_write`
+   (8.6).
 3. Each collection the call names against `needs` (3.2): a read operation
    needs a `read` pattern that covers its collection, and every entry of a
-   batch a `write` pattern; no path under `data/users` or a `{self}` prefix
-   is covered: `forbidden`, with a message naming the collection and saying it
-   is outside the pack's `needs`. `db.collections()` is not checked; its
-   answer is filtered (3.4).
-4. That the hash the run is pinned to is in force or serving (9.1):
-   `forbidden`. For `db.batch`, also that the hash may write (9.4):
-   `forbidden`, with the reason `pack_data_changed` at the start of the
-   message.
+   batch a `write` pattern; a document's collection is that of the path
+   `<collection>/<id>`, so an ID that holds `/` names a collection below;
+   no path under `data/users` or a `{self}` prefix is covered
+   (`Rules::private_to`, `crates/clax-core/src/db.rs`, under the clax's own
+   db rules; with none, only `data/users`): `forbidden`, with a message
+   naming the collection and saying it is outside the pack's `needs`, or
+   that it is private to each viewer for a private path.
+   `db.collections()` is not checked; its answer is filtered (3.4).
+4. For a read: that the hash the run is pinned to is in force or serving
+   (9.1): `forbidden`.
 5. For `db.batch`: the pinning rule of 8.6: `invalid`.
 6. The store's own checks, as the run's person at that person's level:
-   `forbidden` and the codes each operation declares.
+   `forbidden` and the codes each operation declares. A `db.batch` made
+   again under its operation ID (8.6) is answered first with what it
+   answered, before anything that could refuse it; otherwise the check of
+   4 is made for it inside the write's own transaction, where the store
+   allows it, with that the hash may write (9.4): `forbidden`, with the
+   reason `pack_data_changed` at the start of the message. A hash
+   withdrawn before the batch lands writes nothing.
+
+`db.query` answers every document that matches, paging through the store
+as long as it takes, up to the store's bound on a query without a limit
+(`MAX_UNLIMITED_QUERY_BYTES`, `crates/clax-store/src/docs.rs`, 32 MiB of
+the documents' JSON): past it the call rejects with `too_large`, never with
+part of the answer. `db.list` answers one page and the cursor of the next.
 
 The library acts as the run's person (the scratch store's owner in a test).
 
@@ -1218,11 +1274,16 @@ and deletes, and returns.
   `:742-800`). A failure leaves every document as it was.
 - **Pinned to the version read.** Every `update` and `delete` entry carries
   `if_version`. A `set` of a document that this library call read and found
-  (through `get`, `list` or `query`) carries `if_version`, and every pin
-  equals the version this call read of that document. An entry that breaks
-  this rejects the whole batch with `invalid`, naming the entry's index. A
-  `set` of a document this call did not read, or read as absent, carries no
-  pin.
+  (through `get`, `list` or `query`) carries `if_version`, and the pin of
+  every entry on a document this call read equals the version of this
+  call's last read of that document. An `update` or `delete` of a document
+  this call did not read keeps the pin it carries (taken from the
+  arguments, say); one of a document this call read as absent has no
+  version to pin. An entry that breaks this rejects the whole batch with
+  `invalid`, naming the entry's index. A `set` of a document this call did
+  not read, or read as absent, carries no pin and creates the document: if
+  it exists when the batch lands, the batch rejects with `conflict`, naming
+  the entry.
 - **A batch guards only the documents it writes.** A pin is checked for an
   entry of the batch and for nothing else, so a document the call read and
   did not write may change before the batch lands, and a document another
@@ -1248,7 +1309,8 @@ and deletes, and returns.
   call, at places of their own outside the model script's range. The batch is
   one entry: the hash of its whole argument list, and on success the store's
   answer for every entry; on failure the outcome, `{code, message, op,
-  path}`, with the failing entry's index and path. The batch is made under
+  path}`, with the failing entry's index and path (`op` and `path` are left
+  out of a refusal that names no entry). The batch is made under
   that entry's operation ID, so the same batch made again (a step attempted
   again after a crash) answers what it answered and writes nothing. A replay
   can therefore never apply part of a batch, and never apply one twice.
@@ -1267,9 +1329,10 @@ throw clax.error("not_found", `there is no card ${id}`);
 ```
 
 `code` is lowercase letters, digits and `_`, starting with a letter, at most
-64 bytes: the error-code grammar of the surface (`lib.rs`, "The checks");
-any other `code` makes `clax.error` throw a `TypeError`. The message is cut to
-4 KiB, as a host's is (`HubLimits::message_bytes`,
+64 bytes: the error-code grammar of the surface
+(`crates/clax-surface/src/lib.rs:641`, "The checks"); any other `code`
+makes `clax.error` throw a `TypeError`. The message the operation settles
+with is cut to 4 KiB, as a host's is (`HubLimits::message_bytes`,
 `crates/clax-bot/src/bot_surfaces.rs:962`).
 
 ### 8.8 How a library call ends
@@ -1282,14 +1345,16 @@ declares; 9.1). Then the library runs, and its call settles so:
 
 | The library | The model's call settles as |
 |---|---|
-| Returns a value that the operation's result type accepts (`Operation::check_result`, `value.rs:262`). A return of `undefined` (or no `return`) is `null`. | That value |
+| Returns a value that the operation's result type accepts (`Operation::check_result`, `value.rs:262`). A return of `undefined`, a function or a symbol (no JSON), or no `return`, is `null`. | That value |
 | Returns a value the result type refuses, or one whose JSON is over the result limit | `invalid_result` (`CODE_INVALID_RESULT`, `crates/clax-surface/src/wire.rs:152`) |
-| Throws a host error with the code `conflict` or `forbidden` (its batch's or a read's, uncaught or rethrown) | That code and its message, whatever the operation declares: the library passes these on |
+| Throws a host error with the code `conflict` or `forbidden`, from wherever it came: a batch's or a read's, uncaught or rethrown, or the library's own `clax.error("forbidden", …)` (host errors are known by identity, and one cannot be told from another by its origin) | That code and its message, whatever the operation declares: the library passes these on |
 | Throws any other host error (its own `clax.error`, or an inner call's rejection it did not catch) whose code the operation declares with `@throws` | That code and its message, not retryable |
 | Throws a host error whose code the operation does not declare (such as an uncaught `one_write` or `invalid`), a code only Clax's core gives (`CORE_CODES`, `wire.rs:170-189`), or `unavailable`, which a library is never | `invalid_result`, the message naming the code: as `judge` settles a host's answer (`bot_surfaces.rs:1725-1789`) |
 | Throws anything else (a `TypeError`, such as from calling `clax.db.set`; a value made to look like a host error), returns a value `JSON.stringify` cannot write (a `BigInt`, a cycle), fails to compile, or runs out of CPU, memory or calls | `provider_error` (`CODE_PROVIDER_ERROR`, `crates/clax-bot/src/surface.rs:1093`), the message naming the cause and, where there is one, the line of `lib.js` |
-| Is not run because the sandbox could take no script (`ErrorKind::Unavailable`, `lib.rs:669-671`) | `unavailable`, retryable |
-| Runs again after a crash and makes a call that differs from the one journaled at its place | `replay_diverged` |
+| Is not run because the sandbox could take no script (`ErrorKind::Unavailable`, `lib.rs:669-671`); or, before its `db.batch` reached the store, is stopped because the documents, the journal or the check of 9.1 could not be reached (not a refusal: the inner call rejects with `unavailable`, its row is not kept, and nothing was written), whatever the library did then | `unavailable`, retryable |
+| Is stopped so after its `db.batch` reached the store (whatever the store answered it, or with no answer), or after a row of an earlier attempt answered the batch, whatever the library did then | Interrupted: the call's outcome is not known to be recorded. Clax runs the same call again over the same journal and place (safe: the batch is under its operation ID, 8.6) before the script is answered; where it cannot, `unknown_outcome`, not retryable, as for a write whose host did not answer (`CODE_UNKNOWN_OUTCOME`, `wire.rs`) |
+| Is cancelled (the run is stopped) | `cancelled`, not retryable |
+| Runs again after a crash and makes a call that differs from the one journaled at its place, whatever the library did then | `replay_diverged` |
 
 Whatever the ending, the call's batch either landed whole or not at all, so
 no ending leaves half a change.
@@ -1305,6 +1370,22 @@ A library must be a deterministic function of its arguments, the documents its
 calls read, the clock and the seed, because a crash partway through a call
 runs the library again from the start, each inner call answered from its own
 journal row.
+
+- **Every inner call has a row, but those that fail.** Every inner call
+  that reaches Clax has a journal row, a refusal included. An inner call
+  that the documents, the journal or the check of 9.1 could not answer (a
+  failure, not a refusal) has none, and stops the library call: as
+  `unavailable`, retryable, before its `db.batch` reached the store, and
+  interrupted after (8.8). A call whose place holds a row is answered from
+  it, before any check of 8.5; a replayed `db.batch` still counts as the
+  call's one write, and a replayed read as a read for the pins of 8.6. A
+  call that differs from the row at its place (another operation, or
+  other arguments) ends the library call `replay_diverged` (8.8). A run
+  keeps the rows at places `2^52 + outer_seq * 2^32 + i * 2^24` of its call
+  journal, `i` the inner call's number from 1: above every place a
+  script's call or an `ending` notice takes, on purpose, so no reader of a
+  script's calls takes one for the model's, and a run that is stopped
+  gives them no call event of their own (their outer call has one).
 
 - **Nothing kept between calls.** Every call is a fresh sandbox: the module's
   top-level code runs again on every call, and no global, closure or cache
@@ -1322,8 +1403,10 @@ journal row.
   never parks.
 - **Limits.** Each call runs under the environment's library limits, apart
   from the model script's. Defaults are the sandbox's: 2 s of CPU, 64 MiB,
-  200 inner calls, 32 KiB of logs, 64 KiB of result, 256 KiB of arguments a
-  call (`lib.rs:275-287`). Running past one is `provider_error`.
+  200 inner calls (at most 255, since an inner call's number is one byte
+  of its journal place), 32 KiB of logs, 64 KiB of result, 256 KiB of
+  arguments a call (`lib.rs:275-287`). Running past one is
+  `provider_error`.
 
 ### 8.10 Dependencies on other packs
 
@@ -1553,14 +1636,14 @@ refuse `pack.json`, E3 to E8 `lib.js` and E9 `surface.d.ts`.
 | # | Code | Refused when | The message names |
 |---|---|---|---|
 | **A** | | **The clax** | |
-| A1 | `invalid_field` | `clax.json`'s `bot.packs` is not an array of strings | The member |
+| A1 | `invalid_field` | `clax.json`'s `bot.packs` is not an array of strings, or a publish refuses `clax.json` (`clax_core::manifest::read`, `clax_core::capabilities::validate`: a member it does not have, a `bot` without `packs`, a declaration it refuses). A key given twice is refused here `invalid_json`, though Clax's reader takes the last | The member, or the reader's message |
 | A2 | `duplicate_entry` | A name is listed twice in `bot.packs` | The name |
 | A3 | `invalid_name` | A listed name breaks the pack grammar (1.3) | The name, the grammar |
-| A4 | `missing_pack` | A listed name has no directory `packs/<name>/` | The name |
+| A4 | `missing_pack` | A listed name has no directory `packs/<name>/` holding a file | The name |
 | A5 | `unlisted_pack` | A directory under `packs/` is not listed | The directory |
 | A6 | `too_many_packs` | More packs than the environment allows (default 7) | The count, the limit |
 | **B** | | **A pack's files** | |
-| B1 | `unexpected_file` | A path breaks 1.2's path rules (a segment starting with `.`, a character outside the set, too deep), or a file or directory is in no place the layout has, or a `.json` file outside `skills/`, `agents/`, `cases/` and the root's `pack.json` | The path |
+| B1 | `unexpected_file` | A path breaks 1.2's path rules (a segment starting with `.`, a character outside the set, too deep), or a file or directory is in no place the layout has, or a `.json` file outside `skills/`, `agents/`, `cases/` and the root's `pack.json`, or a path is not a regular file (a symbolic link) | The path |
 | B2 | `missing_file` | `pack.json` or `surface.d.ts` is missing | The file |
 | B3 | `invalid_name` | An entry's file name breaks the skill, agent or case grammar | The path, the grammar |
 | B4 | `too_large` | A file is over its size limit (1.5) | The path, its size, the limit |
@@ -1582,7 +1665,8 @@ refuse `pack.json`, E3 to E8 `lib.js` and E9 `surface.d.ts`.
 | C13 | `dependency_cycle` | A pack names itself in `needs.packs`, or the dependencies form a cycle | The packs of the cycle, in order |
 | C14 | `unknown_operation` | `needs.packs` names an operation the other pack does not have | The pointer, the name |
 | C15 | `not_library_operation` | `needs.packs` names an operation the other pack's page answers | The pointer, the operation |
-| C16 | `missing_capability` | `needs.db` names a pattern and `clax.json` declares no `db` capability (2.1) | The pointer `/needs/db`, the capability |
+| C16 | `missing_capability` | `needs.db` names a pattern and `clax.json` declares no `db` capability (2.1), as the capabilities' validator reads it (`{"db": null}` declares none) | The pointer `/needs/db`, the capability |
+| C17 | `dependency_refused` | A pack that passed its own checks depends on a pack that is refused, or that is in a cycle of others | The pointer `/needs/packs/<pack>`, the pack |
 | **D** | | **`surface.d.ts`** | |
 | D1 | `reserved_name` | The pack's name is reserved (1.3). Checked on the directory's name before the file is read: the surface crate refuses a surface of a reserved name itself, as `invalid_definition` | The name, why it is reserved |
 | D2 | `invalid_definition` | It does not read as a host's surface (`clax_surface::parse` and its checks, as `Author::Host`). Reuses `CODE_INVALID_DEFINITION`, `wire.rs:68` | The surface crate's message and line |
@@ -1592,8 +1676,8 @@ refuse `pack.json`, E3 to E8 `lib.js` and E9 `surface.d.ts`.
 | E2 | `page_lists_waits` | A `page` entry names an operation tagged `@waits` | The pointer, the operation |
 | E3 | `missing_file` | The library answers an operation and there is no `lib.js` | The operations |
 | E4 | `unexpected_file` | There is a `lib.js` and the library answers no operation | `lib.js` |
-| E5 | `library_syntax` | `lib.js` does not parse as a module, or holds an early error of strict code 8.3 lists | The parser's message, the line |
-| E6 | `library_module` | `lib.js` uses module syntax 8.3 refuses | The construct, the line |
+| E5 | `library_syntax` | `lib.js` does not parse as a module, or holds an early error of strict code 8.3 lists. `too_large` at this step when the system will not give the stack its parse needs (8.3) | The parser's message, the line |
+| E6 | `library_module` | `lib.js` uses module syntax 8.3 refuses, HTML-like comments included | The construct, the line |
 | E7 | `missing_export` | A library operation has no export of its name below the surface | The operation |
 | E8 | `unexpected_export` | An export names no library operation (or one the page answers) | The export name, the line |
 | E9 | `library_content` | A library operation's result type holds `Content` or `Image`, written there or in an interface it reaches, which a library cannot make. A refusal of `surface.d.ts` | The operation |
@@ -2268,10 +2352,10 @@ Each item is the choice this document made, then the alternative.
    any write attempt counts, failed or not. Alternative: end the library at
    once, uncatchable.
 8. **Pinning in a batch.** Entries on documents the call read and found pin
-   that exact version, else `invalid`; a `set` of a document not read, or read
-   as absent, carries no pin. Such a `set` replaces whatever is there when the
-   batch lands; a create-only `set` (`conflict` when the document now exists)
-   would need the store to offer one.
+   the version of the last read, else `invalid`; a `set` of a document not
+   read, or read as absent, carries no pin and creates the document
+   (`conflict` when it exists when the batch lands); an `update` or `delete`
+   of a document not read keeps the pin it carries.
 9. **`data`** defaults to `0`; a write refused for it is `forbidden` with the
    reason `pack_data_changed`, not a code of its own, because `forbidden` is
    what `db.batch` declares.
@@ -2358,6 +2442,45 @@ Each item is the choice this document made, then the alternative.
     an export is bound to declared twice) are refused by the validator
     (8.3); the rest of a module's early errors are the engine's, at each
     call. Alternative: a full semantic analysis in the validator.
+39. **`lib.js` is parsed on a stack sized from its bytes** (8.3), on a
+    thread of its own, as a ClaxBot script is: no text is refused for how
+    deep it nests, and one the system cannot reserve the stack for is
+    refused `too_large`. Alternative: a bound on nesting checked by a scan
+    before the parser, which would have to read JavaScript as the parser
+    does and refuses texts the parser takes. On wasm32, which has no
+    threads, the parse runs where it is.
+40. **HTML-like comments are refused in `lib.js`** (8.3), since a module
+    and the script of 8.4 read them differently. Alternative: refuse only
+    those the module and the script read differently.
+41. **A top-level binding named `clax` is refused** (8.3), beside `JSON`,
+    since the page passes `clax` to the function it makes of S′ (8.11)
+    and a library is given it. Alternative: let a library shadow `clax`,
+    and call the library's copy, not Clax's.
+42. **A JSON file of a pack nests at most 128 deep** (1.5), what
+    `serde_json` reads by default. Alternative: 32, the depth of a stored
+    document.
+43. **The count a report gives beyond its refusals is of files** (11), the
+    files with a refusal it leaves out, one refusal at most for each.
+    Alternative: the count of refusals left out, which one refusal a file
+    makes the same number.
+44. **A reference to an empty file is refused `invalid_field`** at F9 or
+    G10 (11), since a skill's text and an agent's words are not empty.
+    Alternative: `missing_reference`.
+45. **`clax.json` is read as a publish reads it**, and more strictly: a key
+    given twice is refused (A1). Alternative: read only `bot.packs`, which
+    passes a file a publish refuses.
+46. **U+2028 and U+2029 are refused in every file of a pack** (1.2).
+    Alternative: refuse them in `lib.js` only.
+47. **A pack is refused for a refused pack it depends on** (C17), with a
+    refusal of its own naming that pack. Alternative: withhold its hash
+    and say nothing of it.
+48. **A skill's, an agent's or a case's name is at most 59 bytes** (1.3),
+    so that its file is one segment of 1.2. Alternative: let a segment be
+    69 bytes for an entry's file.
+49. **A path that is not a regular file is refused inside the check**
+    (1.2, B1), so its pack has no hash, and a directory holding no file is
+    not part of a clax's packs (1.1). Alternative: refuse an empty
+    directory.
 
 ### 14.2 Left open by the design
 

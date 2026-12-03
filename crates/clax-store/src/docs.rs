@@ -14,10 +14,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::cmp::Ordering;
 
-/// Largest serialised document body.
-pub const MAX_DOC_BYTES: usize = 256 * 1024;
-/// Deepest nesting of a document body.
-pub const MAX_DEPTH: usize = 32;
+/// Largest serialised document body ([`clax_core::db::MAX_DOC_BYTES`]).
+pub const MAX_DOC_BYTES: usize = clax_core::db::MAX_DOC_BYTES;
+/// Deepest nesting of a document body ([`clax_core::db::MAX_DOC_DEPTH`]).
+pub const MAX_DEPTH: usize = clax_core::db::MAX_DOC_DEPTH;
 /// Most documents in one artifact's database.
 pub const MAX_DOCS: i64 = 5000;
 /// Most `where` filters in one query.
@@ -43,8 +43,9 @@ pub const MIN_LEASE_MS: u64 = 1_000;
 pub const MAX_LEASE_MS: u64 = 600_000;
 /// Most leases in force at once in one artifact.
 pub const MAX_LEASES: i64 = 100;
-/// `{"__delete__": true}` in an update removes its field.
-pub const DELETE_MARKER: &str = "__delete__";
+/// `{"__delete__": true}` in an update removes its field
+/// ([`clax_core::db::DELETE_MARKER`]).
+pub const DELETE_MARKER: &str = clax_core::db::DELETE_MARKER;
 
 /// One stored document.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -345,57 +346,12 @@ impl Filter {
 }
 
 fn is_delete_marker(v: &Value) -> bool {
-    matches!(v, Value::Object(m) if m.len() == 1 && m.get(DELETE_MARKER) == Some(&Value::Bool(true)))
+    clax_core::db::is_delete_marker(v)
 }
 
-/// Checks a body: a JSON object at most [`MAX_DEPTH`] deep and
-/// [`MAX_DOC_BYTES`] serialised; delete markers only when `allow_markers`, and
-/// never inside arrays.
-///
-/// # Errors
-/// `invalid_argument` naming the problem.
-pub fn check_body(data: &Value, allow_markers: bool) -> Result<()> {
-    fn walk(v: &Value, depth: usize, allow: bool, in_array: bool) -> Result<()> {
-        if depth > MAX_DEPTH {
-            return Err(invalid_argument(format!(
-                "a document is at most {MAX_DEPTH} levels deep"
-            )));
-        }
-        match v {
-            _ if is_delete_marker(v) => {
-                if allow && !in_array {
-                    Ok(())
-                } else {
-                    Err(invalid_argument(
-                        "{\"__delete__\": true} removes a field only in an update, and never inside an array",
-                    ))
-                }
-            }
-            Value::Object(m) => m
-                .values()
-                .try_for_each(|x| walk(x, depth + 1, allow, false)),
-            Value::Array(a) => a.iter().try_for_each(|x| walk(x, depth + 1, allow, true)),
-            _ => Ok(()),
-        }
-    }
-    if !data.is_object() {
-        return Err(invalid_argument("a document body is a JSON object"));
-    }
-    if is_delete_marker(data) {
-        return Err(invalid_argument(
-            "{\"__delete__\": true} as the whole body would remove every field; use delete to remove the document",
-        ));
-    }
-    walk(data, 1, allow_markers, false)?;
-    if serde_json::to_vec(data)
-        .expect("JSON values serialise")
-        .len()
-        > MAX_DOC_BYTES
-    {
-        return Err(CoreError::DocTooLarge { max: MAX_DOC_BYTES });
-    }
-    Ok(())
-}
+/// Checks a body: [`clax_core::db::check_body`], which this crate's
+/// writes and a pack's cases share.
+pub use clax_core::db::check_body;
 
 /// The vocabulary a script sees for a document operation: the code and
 /// message it is thrown for the store's error `e`, `None` for an error
@@ -470,6 +426,88 @@ pub fn script_failure(e: &CoreError) -> Option<(&'static str, String)> {
         }
         _ => return None,
     })
+}
+
+/// The writes of a script's `db.batch` call (`args[0]`, an array of
+/// `{op, collection, id, data?, if_version?}` already checked against the
+/// operation's declaration) as the store takes them: each at
+/// `collection/id`, with its op and pin. Each update and delete pins
+/// `if_version`, and a set may; a set and an update carry `data`, a
+/// delete none. The checks of a batch that need no store
+/// ([`crate::app_data::check_batch`]: 1 to [`MAX_BATCH`] writes, each
+/// document once, each body one the store takes) are made here too, so a
+/// batch they refuse is refused before anything is written, as the store
+/// would refuse it. ClaxBot's own `db.batch` and a pack library's take
+/// their writes through this one reading.
+///
+/// # Errors
+/// `invalid_argument` (or [`CoreError::DocTooLarge`] for a body), in
+/// [`CoreError::InBatch`] naming the write by its index and path, as the
+/// store's batch fails ([`script_failure`] gives a script its code).
+pub fn batch_writes(args: &[Value]) -> Result<Vec<BatchWrite>> {
+    let list = args
+        .first()
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let mut writes = Vec::with_capacity(list.len());
+    for (i, w) in list.iter().enumerate() {
+        let s = |k: &str| w.get(k).and_then(Value::as_str).unwrap_or("");
+        let path = format!("{}/{}", s("collection"), s("id"));
+        let refuse = |m: String| CoreError::InBatch {
+            op: i,
+            path: path.clone(),
+            error: Box::new(invalid_argument(m)),
+        };
+        let if_version = w.get("if_version").and_then(Value::as_u64);
+        let op = match (s("op"), w.get("data").cloned()) {
+            ("set", Some(d)) => BatchOp::Set(d),
+            ("update", Some(d)) => BatchOp::Update(d),
+            ("delete", None) => BatchOp::Delete,
+            ("set" | "update", None) => {
+                return Err(refuse("a set or an update carries data".into()));
+            }
+            ("delete", Some(_)) => return Err(refuse("a delete carries no data".into())),
+            (other, _) => {
+                return Err(refuse(format!(
+                    "op is set, update or delete, not {other:?}"
+                )));
+            }
+        };
+        if if_version.is_none() && !matches!(op, BatchOp::Set(_)) {
+            return Err(refuse(
+                "an update or a delete pins if_version to the version you read".into(),
+            ));
+        }
+        writes.push(BatchWrite {
+            path,
+            op,
+            if_version,
+        });
+    }
+    crate::app_data::check_batch(&writes, true)?;
+    Ok(writes)
+}
+
+/// What a script's `db.batch` of `writes` answers once the store wrote
+/// them (`written`, in the same order): `{id, version}` for each write, a
+/// set's and an update's the version written, a delete's the version it
+/// deleted, which is its pin (a delete lands only at the version it
+/// pins).
+#[must_use]
+pub fn batch_answer(writes: &[BatchWrite], written: &[Written]) -> Value {
+    Value::Array(
+        writes
+            .iter()
+            .zip(written)
+            .map(|(w, d)| match &d.doc {
+                Some(doc) => serde_json::json!({"id": doc.id, "version": doc.version}),
+                None => serde_json::json!({
+                    "id": w.path.rsplit('/').next().unwrap_or_default(),
+                    "version": w.if_version,
+                }),
+            })
+            .collect(),
+    )
 }
 
 fn strip_markers(v: Value) -> Value {

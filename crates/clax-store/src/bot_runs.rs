@@ -3344,6 +3344,46 @@ impl Journaled {
 /// ([`Store::set_journal_fault`]).
 pub type JournalFault = std::sync::Arc<dyn Fn(&CallEntry) -> bool + Send + Sync>;
 
+/// The SHA-256 (hex) of `args` as canonical JSON (object keys sorted, no
+/// white space), the journal's check that a call made again is the one
+/// recorded at its place ([`CallEntry::args_hash`]): a run's script calls
+/// and a pack library's inner calls alike.
+#[must_use]
+pub fn args_hash(args: &Value) -> String {
+    fn canon(v: &Value, out: &mut String) {
+        match v {
+            Value::Object(o) => {
+                let mut keys: Vec<&String> = o.keys().collect();
+                keys.sort();
+                out.push('{');
+                for (i, k) in keys.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(&Value::String((*k).clone()).to_string());
+                    out.push(':');
+                    canon(&o[*k], out);
+                }
+                out.push('}');
+            }
+            Value::Array(a) => {
+                out.push('[');
+                for (i, x) in a.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    canon(x, out);
+                }
+                out.push(']');
+            }
+            other => out.push_str(&other.to_string()),
+        }
+    }
+    let mut s = String::new();
+    canon(args, &mut s);
+    clax_core::audit::sha256_hex(s.as_bytes())
+}
+
 /// One entry of a step's call journal: a script's call `seq` (from 0)
 /// made in attempt `attempt`, its op and the SHA-256 of its arguments, and
 /// what it answered.

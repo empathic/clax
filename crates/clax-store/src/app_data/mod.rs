@@ -350,6 +350,13 @@ impl AppData {
         Ok(AppData { conn, clock })
     }
 
+    /// A store of no artifact in memory, migrated and empty, gone when it
+    /// is dropped: a scratch store, such as a pack's test seeds
+    /// ([`AppData::seed`]) and reads back ([`AppData::copy_out`]).
+    pub fn open_in_memory(clock: Arc<dyn Clock>) -> Result<AppData> {
+        AppData::open_on(Connection::open_in_memory()?, clock)
+    }
+
     fn now(&self) -> String {
         stamp(self.clock.now())
     }
@@ -381,28 +388,10 @@ impl AppData {
         f: impl FnOnce(&Transaction<'_>) -> Result<T>,
     ) -> Result<T> {
         self.with_tx(|tx| {
-            if let Some(op) = &w.op {
-                let held: Option<(String, String)> = tx
-                    .query_row(
-                        "SELECT digest, reply FROM applied_ops WHERE op_id = ?1",
-                        params![op.id],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
-                    )
-                    .optional()?;
-                if let Some((digest, reply)) = held {
-                    if digest != op.digest {
-                        return Err(CoreError::invalid(
-                            "key_reused",
-                            format!("operation {} was made with other arguments", op.id),
-                        ));
-                    }
-                    let artifact_id = AppData::artifact_in(tx)?.unwrap_or_default();
-                    return serde_json::from_str(&reply).map_err(|_| CoreError::Corrupt {
-                        artifact_id,
-                        column: "applied_ops.reply",
-                        version: None,
-                    });
-                }
+            if let Some(op) = &w.op
+                && let Some(reply) = AppData::applied_in(tx, op)?
+            {
+                return Ok(reply);
             }
             let out = f(tx)?;
             if let Some(op) = &w.op {
@@ -418,6 +407,50 @@ impl AppData {
             }
             Ok(out)
         })
+    }
+
+    /// What the write made under `op` answered, when the store holds it:
+    /// the answer [`AppData::with_write_tx`] gives a write made again
+    /// under its operation ID. `key_reused` when `op`'s ID was used with
+    /// another digest.
+    fn applied_in<T: serde::de::DeserializeOwned>(c: &Connection, op: &OpId) -> Result<Option<T>> {
+        let held: Option<(String, String)> = c
+            .query_row(
+                "SELECT digest, reply FROM applied_ops WHERE op_id = ?1",
+                params![op.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((digest, reply)) = held else {
+            return Ok(None);
+        };
+        if digest != op.digest {
+            return Err(CoreError::invalid(
+                "key_reused",
+                format!("operation {} was made with other arguments", op.id),
+            ));
+        }
+        let artifact_id = AppData::artifact_in(c)?.unwrap_or_default();
+        serde_json::from_str(&reply)
+            .map(Some)
+            .map_err(|_| CoreError::Corrupt {
+                artifact_id,
+                column: "applied_ops.reply",
+                version: None,
+            })
+    }
+
+    /// What the batch made under `op` answered, when this store holds it
+    /// ([`OpId`]): a caller that must answer a batch made again before any
+    /// check of its own could refuse it (a pack library's, whose journal
+    /// row was lost) asks this first. `None` when no write was made under
+    /// `op`'s ID.
+    ///
+    /// # Errors
+    /// `key_reused` when `op`'s ID was used with another digest; the
+    /// store's.
+    pub fn applied_batch(&self, op: &OpId) -> Result<Option<Vec<Written>>> {
+        self.with_read(|c| AppData::applied_in(c, op))
     }
 
     /// The artifact this store is, once an import named it.

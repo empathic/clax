@@ -18,19 +18,22 @@ impl ClaxSession<'_> {
     pub(super) async fn draft_op(&self, call: &Call<'_>) -> Answer {
         if call.op == "draft.rebase" {
             Answer::of(self.rebase(call).await)
+        } else if call.op == "draft.check" {
+            // Checked on a copy, the lock let go: a page's inline scripts
+            // may wait for their turn at a large stack.
+            let draft = self.lock().draft.clone();
+            let report = check::check_async(&draft).await;
+            Answer::outcome(Ok(serde_json::to_value(report).expect("serialisable")))
         } else {
             Answer::outcome(self.edit(call))
         }
     }
 
-    /// `files.*`, `draft.check` and `draft.theirs`.
+    /// `files.*` and `draft.theirs`.
     fn edit(&self, call: &Call<'_>) -> Result<Value, HostError> {
         let s = |i: usize| call.args.get(i).and_then(Value::as_str).unwrap_or("");
         let mut st = self.lock();
         match call.op {
-            "draft.check" => {
-                Ok(serde_json::to_value(check::check(&st.draft)).expect("serialisable"))
-            }
             "files.list" => Ok(st.draft.list()),
             "files.read" => st.draft.read(s(0)).map(Value::String),
             "files.write" => st.draft.write(s(0), s(1)),

@@ -1,0 +1,9 @@
+[package]
+name = "clax-stack"
+version.workspace = true
+edition.workspace = true
+license = "GPL-2.0-only OR AGPL-3.0-only"
+description = "Runs a recursive parser of untrusted text on a thread whose stack is sized from the text, so that it cannot overflow"
+
+[lints]
+workspace = true
