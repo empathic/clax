@@ -92,4 +92,5 @@ so that a new kind of failure is not lost among them:
 |---|---|
 | `no publish that races its artifact's delete is answered 500` | a publish re-checks the version, not the deletion, under the content lock (`crates/clax-store/src/artifacts.rs`); also fails in `local.sh` |
 | `no request to an instance that is stopping is answered 500` | a request in flight when the store shuts gets `storage task failed` (`crates/clax-store/src/exec.rs`) |
+| `no request is answered 500` | one more kind is known: a document call that races its artifact's delete gets `database error` (`crates/clax-store/src/app_data/mod.rs`) |
 | `a publish is refused because a version's directory holds content no version records` | a process killed between a publish's content write and its row leaves the artifact refusing every publish (`crates/clax-store/src/artifacts.rs`) |
