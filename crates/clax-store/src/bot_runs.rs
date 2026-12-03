@@ -932,6 +932,10 @@ pub struct ClaxRequest {
 /// with as many runs that have not ended as it may have.
 pub const CODE_TOO_MANY_RUNS: &str = "too_many_runs";
 
+/// The refusal of [`Store::create_agent_run`] when the clax's current
+/// version no longer carries the run's pack at the hash it binds.
+pub const CODE_PACK_CHANGED: &str = "pack_changed";
+
 /// A run of a kind of a surface other than Clax's, to make
 /// ([`Store::create_run_of`]): it has no artifact, no base version, no
 /// threads and no web grant of its own.
@@ -1800,10 +1804,13 @@ impl Store {
     /// variant's copy is kept by its hash ([`Store::put_variant_text`]) in
     /// the same transaction. Runs of agents on one clax that have not
     /// ended are held to `max_live` for each person they act for, counted
-    /// in the transaction that makes the run.
+    /// in the transaction that makes the run, as is that the clax's current
+    /// version still carries the pack (the surface of `new.kind`) at the
+    /// hash its binding names.
     ///
     /// # Errors
-    /// [`CODE_TOO_MANY_RUNS`] at `max_live`; `NotFound` for no such
+    /// [`CODE_PACK_CHANGED`] when it does not; [`CODE_TOO_MANY_RUNS`] at
+    /// `max_live`; `NotFound` for no such
     /// artifact; `Invalid` for bindings without the kind's surface; the
     /// model's price ([`check_model_priced`]); the store's.
     pub fn create_agent_run(
@@ -1844,6 +1851,24 @@ impl Store {
                 )
                 .optional()?;
             exists.ok_or(CoreError::NotFound)?;
+            // The pack binds at the hash the clax's current version carries,
+            // read in the transaction that makes the run: a publish that
+            // changed it since the start resolved it is refused here.
+            let hash = new.bindings.of(surface).and_then(StoredBinding::hash);
+            let current: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM artifacts a JOIN pack_versions p
+                    ON p.artifact_id = a.id AND p.version_n = a.current_version
+                  WHERE a.id = ?1 AND p.name = ?2 AND p.hash = ?3)",
+                params![new.artifact_id, surface, hash],
+                |r| r.get(0),
+            )?;
+            if !current {
+                return Err(CoreError::invalid(
+                    CODE_PACK_CHANGED,
+                    "the current version's hash of the pack changed while the run started: \
+                     start it again",
+                ));
+            }
             // Counted per person, so one person's runs, queued behind
             // their own concurrency, never shut another out.
             let live: i64 = tx
@@ -3262,12 +3287,13 @@ impl Store {
     /// (no index has `op`): at worst every journal row of the run, that
     /// is its steps times the calls and notices one step journals.
     ///
-    /// # Errors
-    /// The store's.
     /// The rows of a pack library's inner calls (`seq` from
     /// [`INNER_CALLS_SEQ`]) are never counted: they are a library's own
     /// calls, journaled under the script's call that ran it, which is
     /// counted once as itself.
+    ///
+    /// # Errors
+    /// The store's.
     pub fn bot_calls_counted(&self, id: &str, ops: &[&str], not_done: &[&str]) -> Result<u64> {
         if ops.is_empty() {
             return Ok(0);

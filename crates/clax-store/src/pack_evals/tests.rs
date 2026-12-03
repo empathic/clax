@@ -151,6 +151,8 @@ fn a_pack_keeps_its_newest_evals_and_an_artifact_s_delete_removes_them() {
     for id in ["E1", "E2", "E3"] {
         st.create_eval(DAEMON, new_eval(&aid, id, 1), 16, 2)
             .unwrap();
+        st.keep_trial(id, 1, TrialVerdict::Passed, &json!({}), 0)
+            .unwrap();
         st.end_pack_eval(id, EvalStatus::Ended).unwrap();
         clock.advance(1);
     }
@@ -182,6 +184,8 @@ fn evals_are_ordered_as_they_were_made_not_by_time_or_id() {
     for id in ["E3", "E2", "E1"] {
         st.create_eval(DAEMON, new_eval(&aid, id, 1), 16, 2)
             .unwrap();
+        st.keep_trial(id, 1, TrialVerdict::Passed, &json!({}), 0)
+            .unwrap();
         st.end_pack_eval(id, EvalStatus::Ended).unwrap();
     }
     st.create_eval(DAEMON, new_eval(&aid, "E0", 1), 16, 2)
@@ -196,6 +200,40 @@ fn evals_are_ordered_as_they_were_made_not_by_time_or_id() {
         kept,
         ["E0", "E1", "E2"],
         "the running one and the newest two, newest first"
+    );
+}
+
+/// An eval stopped with a trial not yet judged is kept, however many
+/// newer evals end, until its trials are judged: it is still to be
+/// settled.
+#[test]
+fn an_eval_with_a_trial_not_judged_is_never_pruned() {
+    let clock = Arc::new(ManualClock::at("2026-12-01T00:00:00Z"));
+    let (_d, st) = store_with_clock(clock.clone());
+    let aid = artifact(&st);
+    st.create_eval(DAEMON, new_eval(&aid, "E1", 1), 16, 2)
+        .unwrap();
+    st.cancel_eval(DAEMON, "E1").unwrap();
+    for id in ["E2", "E3", "E4"] {
+        clock.advance(1);
+        st.create_eval(DAEMON, new_eval(&aid, id, 1), 16, 2)
+            .unwrap();
+        st.keep_trial(id, 1, TrialVerdict::Passed, &json!({}), 0)
+            .unwrap();
+        st.end_pack_eval(id, EvalStatus::Ended).unwrap();
+    }
+    clock.advance(1);
+    st.create_eval(DAEMON, new_eval(&aid, "E5", 1), 16, 2)
+        .unwrap();
+    assert!(st.pack_eval("E1").unwrap().is_some(), "E1 was pruned");
+    assert_eq!(st.pack_eval_trials("E1").unwrap().len(), 1);
+    assert_eq!(
+        st.pack_evals_to_settle()
+            .unwrap()
+            .into_iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>(),
+        ["E1", "E5"]
     );
 }
 

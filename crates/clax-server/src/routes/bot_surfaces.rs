@@ -323,7 +323,7 @@ pub async fn start(
             let (key_source, model) = super::bot::admit_run(
                 st,
                 &bot,
-                &ctx,
+                Some(&ctx),
                 person,
                 None,
                 clax_core::config::ModelTier::Default,

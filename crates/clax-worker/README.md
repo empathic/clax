@@ -34,8 +34,9 @@ changes), then
   same-origin reporter reads (`docs/feedback.md`, "What is clax.dev's own");
 - `node test-packs.mjs`: a clax's packs on a hosted instance: checked and
   their library tests run in the Worker Loader sandbox at a publish,
-  refused `tests_failed` for a failing case, approved by the page's maker
-  alone, and loaded by its page;
+  refused `tests_failed` for a failing case, current once the version that
+  carries it is published, read through `GET /api/artifacts/<id>/packs` by
+  its maker and an editor, and loaded by its page;
 - `node test-repos.mjs`: the repository hosts (`CLAX_TEST_JJ` names a `jj`
   for the jj clone check);
 - `node e2e.mjs`: the instance in two browsers with the owner token;
@@ -101,20 +102,29 @@ a script's host call may load the clax's library service inside it (its
 first pack library call; every later call, a dependency's among them, is
 a request to that one isolate). `src/sandbox/budget.rs` admits each load
 so that no script can wait on a load that cannot start: a script reserves
-room for itself and, when it may start one (`Script::serves`), its
-service before it loads, waiting its turn first come first served; the
-service, started inside the script's host call, takes the other slot. Its
-module docs state the invariant and why nothing deadlocks.
+room for itself, its service when it may start one (`Script::serves`) and
+a publish's case when it may publish (`Script::publishes`) before it
+loads, waiting its turn first come first served; the service and the
+case, started inside the script's host calls, take the other slots. Each
+person has a share of the ten (3 for each run `per_person_concurrency`
+lets them have at once): a load its person's share holds back waits
+without holding back anyone else's. Its module docs state the invariant
+and why nothing deadlocks.
 
 `test-sandbox.mjs` runs the conformance suite under `wrangler dev
 --local`. Two cases end otherwise here, by how V8 differs from QuickJS
-(`PLATFORM_DIFFERENCES`), and are checked to end as documented; eight need
-the CPU or memory limit only Cloudflare puts on a dynamic Worker
-(`PLATFORM_ONLY`): workerd enforces neither, so there a script that never
-yields holds the whole runtime, and they are listed, not run.
-The Worker's own cases (`src/sandbox/checks.rs`) include a chain of ten
-isolates, each loaded from inside the host call of the one above it, and
-six chains of five on a budget of ten, of which four wait their turn.
+(`PLATFORM_DIFFERENCES`), and are checked to end as documented; nine (a
+library service's memory stop among them) need the CPU or memory limit
+only Cloudflare puts on a dynamic Worker (`PLATFORM_ONLY`): workerd
+enforces neither, so there a script that never yields holds the whole
+runtime, and they are listed, not run. A library service's CPU stops are
+run: their library yields to the host between busy turns, and the
+watchdog ends them.
+The Worker's own cases (`src/sandbox/checks.rs`) include the budget's: a
+script and its one library service take two isolates; six scripts, each
+with its service, on a budget of ten, five at once and one waiting its turn;
+a script that reserved no room for a service has its first library call end
+unavailable; and a run cancelled while it waits for room loads nothing.
 
 ### ClaxBot's runs
 
@@ -594,7 +604,7 @@ its steps. Not yet run against a deployed Worker:
 - ClaxBot's sandbox on real dynamic Workers: the `cpuMs` limit and the
   isolate's memory limit (and the error messages `src/sandbox/mod.rs`
   `platform_error` reads them by), `abortIsolate` after a script's last
-  message, and the eight conformance cases `test-sandbox.mjs` cannot run
+  message, and the nine conformance cases `test-sandbox.mjs` cannot run
   locally.
 - ClaxBot's runs on a real Durable Object: an alarm driving for minutes
   (the 15-minute wall limit, and the 30 s of CPU an invocation has by

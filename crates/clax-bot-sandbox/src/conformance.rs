@@ -132,6 +132,8 @@ impl Case {
             ops: self.ops.clone(),
             kept: self.kept.map(kept_wire),
             serves: false,
+            publishes: false,
+            person: None,
         }
     }
 }
@@ -439,6 +441,13 @@ return [n, kept.p0.length, Array.isArray(kept.p1[7]), kept.p0 === kept.p0, kept.
                 true,
                 true
             ])),
+        ),
+        with_kept(
+            r#"{"x":{"y":[1]}}"#,
+            "kept_a_part_s_descriptor_does_not_carry_it",
+            r#"const d = Object.getOwnPropertyDescriptor(kept, "x");
+return [d.enumerable, d.configurable, d.value === undefined, kept.x.y[0]]"#,
+            ok(json!([true, false, true, 1])),
         ),
         Case {
             calls: vec![

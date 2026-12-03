@@ -89,6 +89,12 @@ fn each_refusal_of_a_variant_write() {
         (
             "clax:agents",
             "a",
+            json!({"base": "board/groomer", "start": "everyone"}),
+            (Step::V3, Code::InvalidField, at("/start")),
+        ),
+        (
+            "clax:agents",
+            "a",
             json!({"base": "board/groomer", "limits": {"max_steps": 0}}),
             (Step::V3, Code::InvalidField, at("/limits/max_steps")),
         ),

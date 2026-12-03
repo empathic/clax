@@ -1439,7 +1439,8 @@ impl Store {
 
     /// [`Store::create_artifact_async`] journaled as `entry` (ClaxBot's
     /// `artifacts.create`): the journal's answer when it holds `entry`'s
-    /// key, creating nothing; else the artifact, its first version and the
+    /// key, creating nothing; else the artifact, its first version (which
+    /// records the entry's run as its publisher, `versions.bot_run`) and the
     /// entry, `{id}`, recorded with the version's transaction. When that
     /// transaction fails (the guard, the journal) the artifact row made
     /// before it is removed, as for any first version that fails.
@@ -1459,8 +1460,9 @@ impl Store {
         }
         let id = ArtifactId::generate();
         let (_, _, journaled) = self
-            .create_artifact_then_async(ctx, &id, p, session_id, |tx, _| {
+            .create_artifact_then_async(ctx, &id, p, session_id, |tx, n| {
                 guard(&super::bot_runs::Tx(tx))?;
+                super::packs::published_by_run_in(tx, &id, n, entry.run_id())?;
                 self.journal_in(tx, entry, serde_json::json!({"id": id.as_str()}))
             })
             .await?;
@@ -1637,7 +1639,12 @@ impl Store {
     /// over version `n`'s, keeping that file's `bot`
     /// ([`clax_core::manifest::render_over`]). The
     /// caller validates `declaration` ([`RestoreDeclaration::validated`]);
-    /// the restored files are never checked, as history.
+    /// the restored files are not validated as a publish's are, being
+    /// history. Their packs pass the version check as any version's do
+    /// (`crate::packs`): a restore whose packs are refused, or undecided
+    /// on this build, is refused ([`CoreError::PackRefused`]), and one
+    /// that lists packs with no check installed is refused
+    /// `packs_unavailable`.
     pub async fn restore_version_declaring_async(
         &self,
         ctx: &AuditCtx,
@@ -1717,6 +1724,7 @@ impl Store {
             step: None,
             publish_key: None,
             manifest_rendered: false,
+            run: None,
         };
         let previous = self
             .get_version(id, if_version)?
@@ -1753,7 +1761,10 @@ impl Store {
     /// [`Store::publish_version_async`] journaled as `entry` in the
     /// version's own transaction (ClaxBot's `draft.publish`): the journal's
     /// answer when it holds `entry`'s key, publishing nothing; else the
-    /// version and its entry, `{version}`, together.
+    /// version and its entry, `{version}`, together, the version recording
+    /// the entry's run as its publisher (`versions.bot_run`). Its packs'
+    /// test cases are charged to `entry`'s run and step
+    /// ([`ValidatedPublish::run`]).
     ///
     /// # Errors
     /// [`Store::publish_version_async`]'s; `key_reused`.
@@ -1761,7 +1772,7 @@ impl Store {
         &self,
         ctx: &AuditCtx,
         id: &ArtifactId,
-        p: ValidatedPublish,
+        mut p: ValidatedPublish,
         session_id: Option<&str>,
         entry: &super::bot_runs::CallEntry,
         guard: super::bot_runs::Guard<'_>,
@@ -1769,6 +1780,7 @@ impl Store {
         if let Some(prev) = self.journaled(entry)? {
             return Ok(prev);
         }
+        p.run = Some((entry.run_id().to_string(), entry.step_n()));
         let current = self.get_artifact(id)?.ok_or(CoreError::NotFound)?;
         let Some(expected) = p.if_version else {
             return Err(CoreError::invalid(
@@ -1795,6 +1807,7 @@ impl Store {
             |tx, n| {
                 guard(&super::bot_runs::Tx(tx))?;
                 self.record_key_in(tx, &p, id, n)?;
+                super::packs::published_by_run_in(tx, id, n, entry.run_id())?;
                 self.journal_in(tx, entry, serde_json::json!({"version": n}))
             },
         )
@@ -2034,7 +2047,7 @@ impl Store {
             _ => false,
         };
         let packs = self
-            .version_packs_to_record(id, expected, p, &carried, prev, kept_only)
+            .version_packs_to_record(ctx, id, expected, p, &carried, prev, kept_only)
             .await?;
         self.clear_stray_locked(id, n, p.step.as_deref()).await?;
         // The step's mark as the store holds it now: a new one once its
@@ -2206,7 +2219,6 @@ impl Store {
                 &self.now(),
             )?;
             super::packs::record_in(tx, id, n, &packs, &self.now())?;
-            super::pack_tests::carry_in(self, tx, ctx, id, &packs.0, None)?;
             // Last, so it sees the artifact as the version leaves it (its
             // capabilities among them).
             let extra = then(tx, n)?;
@@ -3284,6 +3296,7 @@ mod tests {
             step: None,
             publish_key: None,
             manifest_rendered: false,
+            run: None,
         };
         let seq = store.events_after(0, 100).unwrap().last().unwrap().seq;
         let e = store

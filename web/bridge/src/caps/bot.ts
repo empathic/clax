@@ -23,8 +23,10 @@
 // - A registration's ID is kept in `sessionStorage` for each pack, so a
 //   reload goes on as it within the site's connection window; a page whose
 //   storage throws (a private window) registers anew.
-// - The loops stop on `pagehide`, on `stop()`, and for good when the site
-//   says the page may no longer serve (the capability withdrawn).
+// - The loops stop on `pagehide` (and go on when the page is restored from
+//   the back/forward cache), on `stop()`, and for good when the site says
+//   the page may no longer serve (the capability withdrawn); a later
+//   `serve` or `start` starts them again.
 import { CapabilityError, type Rpc, isCapabilityError } from "../rpc";
 import { RETRY_MS } from "./retry";
 import { type OriginClient, type SiteRelay, originClient } from "./origin-client";
@@ -151,7 +153,12 @@ export function botNamespace(client: OriginClient): Readonly<Record<string, unkn
   const pages = new Map<string, Page>();
   const runs = new Map<string, RunState>();
   let handlers: Record<string, Handler> | null = null;
-  let stopped = false;
+  /** Why the loops stopped: the page was hidden, or the site refused it. */
+  let stopped: false | "hidden" | "refused" = false;
+  /** Starts waiting for their answer, and the ends delivered meanwhile of
+   * runs not yet known: a run may end before its start is answered. */
+  let starting = 0;
+  const early = new Map<string, WireEnded>();
 
   const call = (method: string, args: unknown[]) => {
     const [path, body] = route(method, args);
@@ -180,8 +187,16 @@ export function botNamespace(client: OriginClient): Readonly<Record<string, unkn
 
   /** `p` registered under its operations now, and serving. */
   function ensure(p: Page): Promise<void> {
-    p.ready ??= register(p).then(() => { if (!p.looping) void loop(p); }, e => { p.ready = null; throw e; });
-    return p.ready;
+    p.ready ??= register(p).catch(e => { p.ready = null; throw e; });
+    return p.ready.then(() => { if (!p.looping) void loop(p); });
+  }
+
+  /** Settles run `r` as its end `e` says, once. */
+  function end(r: RunState, e: WireEnded): void {
+    if (r.ended) return;
+    r.ended = true;
+    const err = endError(e.end);
+    r.settle(!err, err ?? e.result ?? null);
   }
 
   function deliver(p: Page, deliveries: Delivery[]): void {
@@ -194,11 +209,8 @@ export function botNamespace(client: OriginClient): Readonly<Record<string, unkn
       } else if (d.call === "ended") {
         const e = d as WireEnded;
         const r = runs.get(e.run);
-        if (r && !r.ended) {
-          r.ended = true;
-          const err = endError(e.end);
-          r.settle(!err, err ?? e.result ?? null);
-        }
+        if (r) end(r, e);
+        else if (starting) early.set(e.run, e);
         // It says the page has it: the site delivers it no more.
         answer(p, { id: e.id, result: null });
       } else if (d.call === "read" || d.call === "write" || d.call === "effect") {
@@ -267,6 +279,8 @@ export function botNamespace(client: OriginClient): Readonly<Record<string, unkn
     try {
       while (!stopped && pages.get(p.pack) === p) {
         try {
+          // Registered again once the site no longer holds the registration.
+          if (!p.registration) await ensure(p);
           deliver(p, await serveOnce(p, SERVE_WAIT_MS));
           failures = 0;
         } catch (e) {
@@ -275,12 +289,10 @@ export function botNamespace(client: OriginClient): Readonly<Record<string, unkn
             p.registration = null;
             store(p.pack, null);
             p.ready = null;
-            await ensure(p).catch(() => {});
-            if (!p.registration) return;
             continue;
           }
           if (FINAL.has(code)) {
-            stopAll(true);
+            stopAll("refused");
             return;
           }
           failures++;
@@ -292,11 +304,19 @@ export function botNamespace(client: OriginClient): Readonly<Record<string, unkn
     }
   }
 
-  function stopAll(forget: boolean): void {
-    stopped = true;
-    if (forget) for (const pack of pages.keys()) store(pack, null);
+  function stopAll(why: "hidden" | "refused"): void {
+    stopped = why;
+    if (why === "refused") for (const pack of pages.keys()) store(pack, null);
   }
-  if (typeof addEventListener === "function") addEventListener("pagehide", () => stopAll(false));
+  if (typeof addEventListener === "function") {
+    addEventListener("pagehide", () => { if (stopped !== "refused") stopAll("hidden"); });
+    // Restored from the back/forward cache: each registration is served again.
+    addEventListener("pageshow", e => {
+      if (!(e as PageTransitionEvent).persisted || stopped !== "hidden") return;
+      stopped = false;
+      for (const p of pages.values()) if (p.ready) void ensure(p).catch(() => {});
+    });
+  }
 
   async function serve(given: unknown) {
     if (!given || typeof given !== "object" || Array.isArray(given)) throw new CapabilityError("invalid_argument", "serve takes an object of handlers, by dotted operation name");
@@ -357,13 +377,22 @@ export function botNamespace(client: OriginClient): Readonly<Record<string, unkn
     await ensure(p);
     const body: Record<string, unknown> = { agent, request, registration: p.registration };
     if (o.allow !== undefined) body.allow = o.allow;
-    const { run } = (await call("start", [body])) as { run: { id: string } };
+    starting++;
+    let run: { id: string };
+    let ended: WireEnded | undefined;
+    try {
+      ({ run } = (await call("start", [body])) as { run: { id: string } });
+      ended = early.get(run.id);
+    } finally {
+      if (!--starting) early.clear();
+    }
     let settle!: RunState["settle"];
     const done = new Promise<unknown>((ok, no) => { settle = (good, v) => (good ? ok(v) : no(v)); });
     // A page that never reads `done` leaves no unhandled rejection.
     done.catch(() => {});
     const state: RunState = { listeners: new Map(), settle, ended: false };
     runs.set(run.id, state);
+    if (ended) end(state, ended);
     const handle: RunHandle = {
       id: run.id,
       on(event, f) {

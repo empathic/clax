@@ -55,6 +55,18 @@
 //! [`LINE_SCRIPT_COMPUTE`] ([`fallback_line`]). No line is seeded for
 //! them, so library compute is priced as script compute until an admin
 //! makes one. Other lines resolve only as lines.
+//!
+//! # Test compute
+//!
+//! The compute of a pack's test cases, run at a publish or once in the
+//! background on a new build, is charged on its pack's own tests line,
+//! `tests.compute.<pack>` ([`tests_line`]), in the same unit and measured
+//! the same way as library compute. It resolves to the first of its own
+//! cost line, [`LINE_TESTS_COMPUTE`], [`LINE_SCRIPT_COMPUTE`]
+//! ([`fallback_line`]). A suite's charge is a row of its own: on the run
+//! that published, for a ClaxBot run's `draft.publish`, else outside any
+//! run (`run_id` null), to the person who pays for it
+//! (`Store::charge_pack_tests`).
 
 use super::Store;
 use super::bot_settings::{Overrides, Setting, bool_setting_in, int_setting_in, setting_in};
@@ -834,6 +846,25 @@ pub const LINE_WEB_FETCH: &str = "web.fetch";
 /// [`LINE_SCRIPT_COMPUTE`] when it does not exist.
 pub const LINE_LIBRARY_COMPUTE: &str = "library.compute";
 
+/// The cost line every pack's tests line resolves to when it has none of
+/// its own ([`tests_line`]); itself resolving to [`LINE_SCRIPT_COMPUTE`]
+/// when it does not exist.
+pub const LINE_TESTS_COMPUTE: &str = "tests.compute";
+
+/// The tests line of pack `pack`: `tests.compute.<pack>`, the compute of
+/// its test cases ([`tests_pack`] reads it back).
+pub fn tests_line(pack: &str) -> String {
+    format!("{LINE_TESTS_COMPUTE}.{pack}")
+}
+
+/// The pack of tests line `line` ([`tests_line`]), or `None` for a line
+/// that is not one.
+pub fn tests_pack(line: &str) -> Option<&str> {
+    line.strip_prefix(LINE_TESTS_COMPUTE)?
+        .strip_prefix('.')
+        .filter(|p| !p.is_empty() && !p.contains('.'))
+}
+
 /// The library compute line of pack `pack`: `library.compute.<pack>`. A
 /// pack's name is one lowercase word (the Pack API reference, 1.3), so
 /// [`library_pack`] reads it back.
@@ -850,13 +881,16 @@ pub fn library_pack(line: &str) -> Option<&str> {
 }
 
 /// The line `line` is priced as when it has no cost line of its own: a
-/// pack's library compute line as [`LINE_LIBRARY_COMPUTE`], and that as
+/// pack's library compute line as [`LINE_LIBRARY_COMPUTE`], a pack's
+/// tests line as [`LINE_TESTS_COMPUTE`], and each of those as
 /// [`LINE_SCRIPT_COMPUTE`]; `None` for every other line.
 pub fn fallback_line(line: &str) -> Option<&'static str> {
-    if line == LINE_LIBRARY_COMPUTE {
+    if line == LINE_LIBRARY_COMPUTE || line == LINE_TESTS_COMPUTE {
         Some(LINE_SCRIPT_COMPUTE)
     } else if library_pack(line).is_some() {
         Some(LINE_LIBRARY_COMPUTE)
+    } else if tests_pack(line).is_some() {
+        Some(LINE_TESTS_COMPUTE)
     } else {
         None
     }
@@ -3126,6 +3160,41 @@ mod tests {
         );
         assert_eq!(fallback_line(LINE_SCRIPT_COMPUTE), None);
         assert_eq!(compute_qty(2_000_000, 64), 128_000, "unchanged by its move");
+    }
+
+    /// A pack's tests line names its pack, is no library line, and is
+    /// priced as script compute until an admin makes a line for it.
+    #[test]
+    fn tests_lines_name_their_pack_and_fall_back_to_script_compute() {
+        assert_eq!(tests_line("board"), "tests.compute.board");
+        assert_eq!(tests_pack("tests.compute.board"), Some("board"));
+        assert_eq!(library_pack("tests.compute.board"), None);
+        assert_eq!(tests_pack("library.compute.board"), None);
+        for not in ["tests.compute", "tests.compute.", "tests.computer.x"] {
+            assert_eq!(tests_pack(not), None, "{not}");
+        }
+        assert_eq!(
+            fallback_line("tests.compute.board"),
+            Some(LINE_TESTS_COMPUTE)
+        );
+        assert_eq!(fallback_line(LINE_TESTS_COMPUTE), Some(LINE_SCRIPT_COMPUTE));
+        let (_d, st) = store();
+        let rows = st
+            .charge(
+                OWNER,
+                None,
+                &[Metered::new(tests_line("board"), 128_000, KeySource::Own)],
+            )
+            .unwrap();
+        let script = st
+            .charge(
+                OWNER,
+                None,
+                &[Metered::new(LINE_SCRIPT_COMPUTE, 128_000, KeySource::Own)],
+            )
+            .unwrap();
+        assert_eq!(rows[0].credits_milli, script[0].credits_milli);
+        assert_eq!(rows[0].unit, Unit::CpuGbS);
     }
 
     /// The same run charged as before library compute had a line of its

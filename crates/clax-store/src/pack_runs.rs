@@ -261,11 +261,12 @@ fn pinned_in(c: &Connection, id: &ArtifactId) -> Result<BTreeMap<(String, String
             _ => {}
         }
     }
-    let mut stmt = c.prepare_cached(
+    let mut stmt = c.prepare_cached(&format!(
         "SELECT bindings_json FROM bot_runs
-         WHERE artifact_id = ?1 AND status IN ('queued', 'running', 'stopping')
+         WHERE artifact_id = ?1 AND status IN {}
            AND bindings_json IS NOT NULL",
-    )?;
+        super::bot_runs::LIVE
+    ))?;
     let mut rows = stmt.query(params![id.as_str()])?;
     let mut out: BTreeMap<(String, String), u32> = BTreeMap::new();
     while let Some(r) = rows.next()? {

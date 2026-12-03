@@ -77,6 +77,9 @@ pub struct ResolvedAgent {
     pub ops: Vec<String>,
     pub tier: ModelTier,
     pub limits: Limits,
+    /// The lowest db level whose caller may start it: its agent file's
+    /// `start`, or its variant's (`crate::bot::may_start` compares them).
+    pub start: clax_core::db::Level,
     /// The base agent's words.
     pub words: String,
     /// The SHA-256 of the base agent's file at the pack's hash, which
@@ -84,6 +87,9 @@ pub struct ResolvedAgent {
     /// hash of the block as sent (`clax_bot::prompt::agent_block`).
     pub agent_sha256: String,
     pub variant: Option<PinnedVariant>,
+    /// The files that hold the base agent's words, from the clax's root
+    /// ([`words_paths`]).
+    pub words_paths: Vec<String>,
 }
 
 impl ResolvedAgent {
@@ -169,16 +175,17 @@ pub fn no_pack(name: &str) -> String {
 }
 
 /// Why the pack `name` at `hash` binds into no new run on this build, as a
-/// refusal says it (`binds` is not [`Bindable::Binds`]): failed, publish a
-/// version whose tests pass; no result yet, they are being run, so `again`
-/// (`start it again`, `register again`) once they pass; kept inconclusive,
-/// nothing runs them again, so fix the cases and publish the pack again.
+/// refusal says it (`binds` is not [`Bindable::Binds`]): failed (its tests,
+/// or this build's static checks), publish a version that passes them; no
+/// result yet, they are being run, so `again` (`start it again`,
+/// `register again`) once they pass; kept inconclusive, no request runs
+/// them again, so fix the cases and publish the pack again.
 #[must_use]
 pub fn not_bound(name: &str, hash: &str, binds: Bindable, again: &str) -> String {
     match binds {
         Bindable::Failed => format!(
-            "the pack `{name}` at {hash} failed its tests on this build, so no new run binds it; \
-             publish a version whose tests pass"
+            "the pack `{name}` at {hash} failed its tests or this build's checks of it, so no new \
+             run binds it; publish a version whose pack passes them"
         ),
         Bindable::Undecided | Bindable::Binds => format!(
             "the tests of the pack `{name}` at {hash} have not passed on this build of Clax, so \
@@ -187,8 +194,8 @@ pub fn not_bound(name: &str, hash: &str, binds: Bindable, again: &str) -> String
         Bindable::Inconclusive => format!(
             "the tests of the pack `{name}` at {hash} could not be decided on this build of Clax \
              (a case ran out of CPU or memory, or was not reached in the suite's time), so no new \
-             run binds it, and nothing runs them again here: fix its cases so they pass and \
-             publish the pack again"
+             run binds it, and no request runs them again, only a publish of the clax: fix its \
+             cases so they pass and publish the pack again"
         ),
     }
 }
@@ -307,6 +314,7 @@ pub async fn resolve_agent(
         &environment(&settings),
     )
     .map_err(StartRefusal::Refused)?;
+    let words_paths = words_paths(&pack, &agent, &base.agent.words);
     Ok(ResolvedAgent {
         kind: format!("{pack}.{}", r.kind),
         surface: base.surface.clone(),
@@ -316,10 +324,46 @@ pub async fn resolve_agent(
         ops: r.ops,
         tier: r.tier,
         limits: r.limits,
+        words_paths,
+        start: r.start,
         words: base.words,
         agent_sha256: base.sha256,
         variant: variant.map(|(p, _)| p),
     })
+}
+
+/// The files of a clax that hold the words of the agent `agent` of the
+/// pack `pack`, from the clax's root: its agent file
+/// (`packs/<pack>/agents/<agent>.json`) and, when `words` names a file,
+/// that file.
+#[must_use]
+pub fn words_paths(pack: &str, agent: &str, words: &clax_pack::Text) -> Vec<String> {
+    let mut paths = vec![format!("packs/{pack}/agents/{agent}.json")];
+    if let clax_pack::Text::File { path, .. } = words {
+        paths.push(format!("packs/{pack}/{path}"));
+    }
+    paths
+}
+
+/// `words_by` for each group of [`words_paths`] in `groups`: the version
+/// of `id` at or below `n` that last wrote the agent's words, and who
+/// published it, `{version, kind: "person" | "agent" | "claxbot", run?}`
+/// (`clax_store::Store::files_written_by`, which says how far it reads);
+/// `null` when that is not known (a file with no recorded hash).
+///
+/// # Errors
+/// The store's.
+pub fn words_by(
+    st: &Store,
+    id: &ArtifactId,
+    n: u32,
+    groups: &[Vec<String>],
+) -> clax_core::Result<Vec<serde_json::Value>> {
+    Ok(st
+        .files_written_by(id, n, groups)?
+        .into_iter()
+        .map(|w| serde_json::to_value(w).unwrap_or(serde_json::Value::Null))
+        .collect())
 }
 
 /// The variant `id` of `aid`, as `caller` reads it, at `version` when one

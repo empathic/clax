@@ -142,6 +142,62 @@ fn every_way_of_making_a_version_asks_the_check_once() {
     // a live page's snapshot is its page alone, which lists no pack.
 }
 
+/// The check is told who pays for a version's cases: the person a publish
+/// acts for (the owner, a person's agent), the ClaxBot run that made it
+/// (its run and step), or no one for Clax's own.
+#[test]
+fn the_check_is_told_who_pays_for_the_cases() {
+    use clax_core::audit::{Actor, AgentActor, AuditCtx};
+    use clax_core::packs::Payer;
+    let (_d, st) = store();
+    let check = fake::accept(&st);
+    let as_actor = |actor: Actor| AuditCtx {
+        actor,
+        ..AuditCtx::DAEMON
+    };
+    let owner = as_actor(Actor::Owner {
+        public_id: "o".into(),
+    });
+    let (a, _) = st.create_artifact(&owner, with_board(), None).unwrap();
+    let id = ArtifactId::parse(&a.id).unwrap();
+    let last = || check.seen().last().unwrap().payer.clone();
+    assert_eq!(last(), Some(Payer::Person("*owner".into())));
+    let agent = as_actor(Actor::Agent(AgentActor {
+        person: Some("p_ana".into()),
+        ..AgentActor::default()
+    }));
+    st.publish_version(
+        &agent,
+        &id,
+        publish(&[("index.html", Some("<p>2"))], Some(1)),
+        None,
+    )
+    .unwrap();
+    assert_eq!(last(), Some(Payer::Person("p_ana".into())));
+    let bot = as_actor(Actor::Bot {
+        on_behalf_of: "p_bo".into(),
+    });
+    let mut p = publish(&[("index.html", Some("<p>3"))], Some(2));
+    p.run = Some(("r1".into(), 4));
+    st.publish_version(&bot, &id, p, None).unwrap();
+    assert_eq!(
+        last(),
+        Some(Payer::Run {
+            person: "p_bo".into(),
+            run: "r1".into(),
+            step: 4
+        })
+    );
+    st.publish_version(
+        DAEMON,
+        &id,
+        publish(&[("index.html", Some("<p>4"))], Some(3)),
+        None,
+    )
+    .unwrap();
+    assert_eq!(last(), None);
+}
+
 #[test]
 fn a_refused_version_writes_no_content_and_no_row() {
     let (_d, st) = store();
@@ -368,6 +424,36 @@ fn a_version_that_lists_no_packs_reads_no_file_for_the_check() {
 /// A version that lists packs is checked whether or not the version below
 /// recorded rows: with v1's rows gone, a carried broken pack is still
 /// refused, and so is a fork of v1.
+/// A version that carries a `clax.json` listing packs and removes every
+/// file under `packs/` still lists them: the check is asked, and refuses
+/// it as the real one refuses a missing pack.
+#[test]
+fn removing_every_pack_file_under_a_carried_listing_is_checked() {
+    let (_d, st) = store();
+    let check = fake::accept(&st);
+    let id = create(&st, with_board());
+    check.refuse(true);
+    let e = st
+        .publish_version(
+            DAEMON,
+            &id,
+            publish(
+                &[
+                    ("index.html", Some("<p>2")),
+                    ("packs/board/pack.json", None),
+                ],
+                Some(1),
+            ),
+            None,
+        )
+        .unwrap_err();
+    assert!(matches!(e, CoreError::PackRefused(_)), "{e:?}");
+    let seen = check.seen();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[1].packs, ["board"]);
+    assert_eq!(seen[1].paths, ["clax.json", "index.html"]);
+}
+
 #[test]
 fn a_version_that_lists_packs_is_checked_whatever_the_rows_below() {
     let (_d, st) = store();
@@ -457,4 +543,143 @@ fn a_wrong_answer_from_the_check_writes_nothing() {
         ),
         "{e:?}"
     );
+}
+
+/// The version that last wrote a group of files: a version that changes
+/// another file keeps it, a file changed back is written again, a path the
+/// version lacks is not known, and a run's version is ClaxBot's.
+#[test]
+fn files_written_by_names_the_version_that_last_changed_a_group() {
+    use super::{PublisherKind, WrittenBy};
+    let (_d, st) = store();
+    let id = create(
+        &st,
+        publish(
+            &[
+                ("index.html", Some("<p>1")),
+                ("a.txt", Some("1")),
+                ("b.txt", Some("1")),
+            ],
+            None,
+        ),
+    );
+    for (n, files) in [
+        (1, [("index.html", Some("<p>2")), ("a.txt", Some("1"))]),
+        (2, [("index.html", Some("<p>3")), ("a.txt", Some("2"))]),
+        (3, [("index.html", Some("<p>4")), ("a.txt", Some("1"))]),
+    ] {
+        st.publish_version(DAEMON, &id, publish(&files, Some(n)), None)
+            .unwrap();
+    }
+    let groups = |gs: &[&[&str]]| -> Vec<Vec<String>> {
+        gs.iter()
+            .map(|g| g.iter().map(|p| (*p).to_string()).collect())
+            .collect()
+    };
+    let by = |version, kind, run: Option<&str>| {
+        Some(WrittenBy {
+            version,
+            kind,
+            run: run.map(str::to_string),
+        })
+    };
+    let ab = groups(&[&["a.txt", "b.txt"], &["b.txt"], &["a.txt", "gone.txt"]]);
+    assert_eq!(
+        st.files_written_by(&id, 4, &ab).unwrap(),
+        [
+            by(4, PublisherKind::Person, None),
+            by(1, PublisherKind::Person, None),
+            None
+        ]
+    );
+    assert_eq!(
+        st.files_written_by(&id, 2, &ab).unwrap(),
+        [
+            by(1, PublisherKind::Person, None),
+            by(1, PublisherKind::Person, None),
+            None
+        ]
+    );
+    assert_eq!(
+        st.files_written_by(&id, 9, &ab).unwrap(),
+        [None, None, None]
+    );
+    st.with_write(|c| super::published_by_run_in(c, &id, 4, "01JRUN"))
+        .unwrap();
+    assert_eq!(
+        st.files_written_by(&id, 4, &groups(&[&["a.txt"]])).unwrap(),
+        [by(4, PublisherKind::Claxbot, Some("01JRUN"))]
+    );
+}
+
+/// A run of the board's agent, binding the pack at `hash`, on version
+/// `base` of `id`.
+fn agent_run(id: &ArtifactId, base: u32, hash: &str) -> crate::bot_runs::NewAgentRun {
+    use crate::bot_runs::{Bindings, StoredBinding};
+    let pack = StoredBinding::bound(
+        "board",
+        Some(hash.to_string()),
+        None,
+        None,
+        json!({"artifact": id.as_str()}),
+        vec!["board.cards".into()],
+    );
+    crate::bot_runs::NewAgentRun {
+        artifact_id: id.as_str().to_string(),
+        base_version: base,
+        kind: "board.task".into(),
+        request: json!({"ask": "Tidy"}),
+        bindings: Bindings::bound(vec![pack]).unwrap(),
+        person: crate::roles::OWNER.into(),
+        model: "a-model".into(),
+        key_source: crate::credits::KeySource::Own,
+        agent_grant: None,
+        parent_run: None,
+        variant: None,
+    }
+}
+
+/// The run of a pack's agent is made only while the clax's current version
+/// carries the pack at the hash it binds, checked in the transaction that
+/// makes it: a publish that keeps the pack leaves the hash current, one
+/// that changes it refuses the run `pack_changed` and makes none.
+#[test]
+fn an_agent_run_is_made_only_at_the_hash_the_current_version_carries() {
+    let (_d, st) = store();
+    let _check = fake::accept(&st);
+    let id = create(&st, with_board());
+    let hash = board_pack().hash;
+    st.publish_version(
+        DAEMON,
+        &id,
+        publish(&[("index.html", Some("<p>2"))], Some(1)),
+        None,
+    )
+    .unwrap();
+    st.create_agent_run(DAEMON, agent_run(&id, 1, &hash), 16)
+        .unwrap();
+    st.publish_version(
+        DAEMON,
+        &id,
+        publish(
+            &[
+                ("index.html", Some("<p>3")),
+                (
+                    "packs/board/pack.json",
+                    Some(r#"{"clax_pack": "1.0", "data": 1}"#),
+                ),
+            ],
+            Some(2),
+        ),
+        None,
+    )
+    .unwrap();
+    let e = st
+        .create_agent_run(DAEMON, agent_run(&id, 2, &hash), 16)
+        .unwrap_err();
+    assert!(
+        matches!(&e, CoreError::Invalid { code, .. } if *code == crate::bot_runs::CODE_PACK_CHANGED),
+        "{e:?}"
+    );
+    assert_eq!(st.runs_for_artifact(id.as_str(), 10).unwrap().len(), 1);
 }

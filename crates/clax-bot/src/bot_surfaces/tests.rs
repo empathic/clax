@@ -1302,12 +1302,57 @@ fn owner(artifact: &str, viewer: &str) -> OwnerKey {
 }
 
 #[test]
-fn the_pages_limits_are_the_daemons_figures() {
+fn the_pages_limits_are_the_daemons_figures_with_a_share_per_person_and_none_in_all() {
     let (pages, hosts) = (HubLimits::pages(), HubLimits::default());
-    assert_eq!(pages.registrations_per_owner, hosts.registrations_per_name);
-    assert_eq!(pages.registrations, hosts.registrations);
+    assert_eq!(pages.registrations_per_person, 8);
+    assert_eq!(pages.registrations, usize::MAX, "each person's share binds");
     assert_eq!(pages.runs_per_registration, hosts.runs_per_registration);
     assert_eq!(pages.connected_ms, 15_000);
+}
+
+#[test]
+fn a_person_at_their_share_across_two_artifacts_is_refused_and_another_registers() {
+    let (mut hub, _) = hub(HubLimits::pages());
+    let mut store = MemoryPending::new();
+    let desk = request(&desk_dts());
+    let (a1, a2) = (owner("a1", "person:a"), owner("a2", "person:a"));
+    for n in 1..=4 {
+        hub.register_for(&mut store, &a1, "desk", &desk, &rid(n), Millis(n))
+            .unwrap();
+        hub.register_for(&mut store, &a2, "desk", &desk, &rid(10 + n), Millis(n))
+            .unwrap();
+    }
+    // Eight of A's, every one connected: a ninth, on either artifact or a
+    // third, is refused.
+    for (artifact, n) in [(&a1, 9), (&owner("a3", "person:a"), 19)] {
+        assert_eq!(
+            hub.register_for(&mut store, artifact, "desk", &desk, &rid(n), Millis(9)),
+            Err(RegisterError::TooManyOfPerson { limit: 8 })
+        );
+    }
+    // B, on one of the same artifacts and beyond the hosts' 32 in all,
+    // registers.
+    for n in 0..30 {
+        let b = owner(&format!("b{n}"), &format!("person:b{n}"));
+        hub.register_for(&mut store, &b, "desk", &desk, &rid(100 + n), Millis(9))
+            .unwrap();
+    }
+    hub.register_for(
+        &mut store,
+        &owner("a1", "person:b"),
+        "desk",
+        &desk,
+        &rid(200),
+        Millis(9),
+    )
+    .unwrap();
+    assert_eq!(hub.held().registrations, 39);
+    // Once one of A's is not connected, A's ninth drops A's oldest, of
+    // either artifact: here the first made, on a1.
+    hub.register_for(&mut store, &a2, "desk", &desk, &rid(9), Millis(20_000))
+        .unwrap();
+    assert!(hub.registration(&rid(1)).is_none());
+    assert!(hub.registration(&rid(200)).is_some());
 }
 
 #[test]
@@ -1327,9 +1372,9 @@ fn one_more_registration_of_an_owner_drops_only_its_own_oldest_that_is_not_conne
     // Every one connected: a ninth is refused.
     assert_eq!(
         hub.register_for(&mut store, &mine, "desk", &desk, &rid(9), Millis(9)),
-        Err(RegisterError::TooManyOfOwner { limit: 8 })
+        Err(RegisterError::TooManyOfPerson { limit: 8 })
     );
-    let full = RegisterError::TooManyOfOwner { limit: 8 }.body();
+    let full = RegisterError::TooManyOfPerson { limit: 8 }.body();
     assert_eq!(
         (full.code.as_str(), wire::status(&full.code)),
         (wire::CODE_TOO_MANY_REGISTRATIONS, 429)
@@ -1359,7 +1404,7 @@ fn one_more_registration_of_an_owner_drops_only_its_own_oldest_that_is_not_conne
 }
 
 #[test]
-fn a_page_never_drops_a_host_or_another_owners_registration() {
+fn a_page_never_drops_a_host_or_another_persons_registration() {
     let limits = HubLimits {
         registrations: 3,
         ..HubLimits::pages()
@@ -1367,12 +1412,12 @@ fn a_page_never_drops_a_host_or_another_owners_registration() {
     let (mut hub, _) = hub(limits);
     let mut store = MemoryPending::new();
     let desk = request(&desk_dts());
-    // A host's and another artifact's page, neither connected by 20 s.
+    // A host's and another person's page, neither connected by 20 s.
     hub.register(&mut store, "desk", &desk, &rid(1), Millis(0))
         .unwrap();
     hub.register_for(
         &mut store,
-        &owner("a2", "owner"),
+        &owner("a2", "person:p2"),
         "desk",
         &desk,
         &rid(2),
@@ -1386,7 +1431,7 @@ fn a_page_never_drops_a_host_or_another_owners_registration() {
     // nothing of anyone else's goes.
     assert_eq!(
         hub.register_for(&mut store, &mine, "desk", &desk, &rid(4), Millis(20_000)),
-        Err(RegisterError::TooManyOfOwner { limit: 3 })
+        Err(RegisterError::TooManyOfPerson { limit: 3 })
     );
     assert_eq!(hub.held().registrations, 3);
     // Once its own is not connected, it makes the room.
@@ -1395,6 +1440,44 @@ fn a_page_never_drops_a_host_or_another_owners_registration() {
     assert!(hub.registration(&rid(3)).is_none());
     assert!(hub.registration(&rid(1)).is_some());
     assert!(hub.registration(&rid(2)).is_some());
+}
+
+/// Other owners' page registrations that fill the hub in all hold their
+/// places only while their lease lasts: once their pages have not served
+/// for the hub's connected time and lease, they are dropped, and a new
+/// owner's page registers.
+#[test]
+fn other_owners_stale_page_registrations_give_up_their_places_at_their_lease() {
+    let limits = HubLimits {
+        registrations: 3,
+        ..HubLimits::pages()
+    };
+    let (mut hub, _) = hub(limits.clone());
+    let mut store = MemoryPending::new();
+    let desk = request(&desk_dts());
+    for n in 1..=3 {
+        hub.register_for(
+            &mut store,
+            &owner(&format!("a{n}"), "owner"),
+            "desk",
+            &desk,
+            &rid(n),
+            Millis(0),
+        )
+        .unwrap();
+    }
+    let new = owner("a9", "person:p9");
+    // Closed but within their lease, they keep their places.
+    let within = limits.connected_ms + 1;
+    assert_eq!(
+        hub.register_for(&mut store, &new, "desk", &desk, &rid(9), Millis(within)),
+        Err(RegisterError::TooManyOfPerson { limit: 3 })
+    );
+    // Past it they are dropped, and the new owner's page registers.
+    let gone = limits.connected_ms + limits.lease_ms + 1;
+    hub.register_for(&mut store, &new, "desk", &desk, &rid(9), Millis(gone))
+        .unwrap();
+    assert_eq!(hub.held().registrations, 1);
 }
 
 #[test]

@@ -585,8 +585,9 @@ declare namespace ClaxExtensions {
    * and whose page operations it answers. Declare `{"bot": {}}` (or
    * `{"bot": {"pays": "viewer"}}`, the same) and obtain it with
    * `await claude.use("bot")`: it resolves `null` until the owner approves
-   * `bot` in Clax, for every viewer but the owner, and on a hosted Clax's
-   * pages (which run no pack), so render without it first. The owner's
+   * `bot` in Clax, and for every viewer but the one who answers for the
+   * clax (on a person's own Clax its owner, on a hosted Clax the page's
+   * maker), so render without it first. The owner's
    * approval says that runs the page starts spend the owner's ClaxBot
    * credits. `{"bot": {"pays": "author"}}` (the author's budget pays for
    * every viewer's runs) asks for approval too, and its `start` is refused
@@ -642,8 +643,16 @@ declare namespace ClaxExtensions {
      *   pack of the current version gives the page.
      * - `unknown_agent`, `agent_stale`, `agent_widens`, `invalid_settings`,
      *   `invalid_request`, `invalid_name`, `forbidden`,
-     *   `credits_exhausted`, `no_flag`, `not_configured`, `too_many_runs`:
-     *   the start's refusals.
+     *   `credits_exhausted`, `no_flag`, `not_configured`,
+     *   `model_not_priced`, `too_many_runs`: the start's refusals.
+     * - `tests_failed`: the pack failed its tests on this build of Clax
+     *   (a registration for it, or a start of its agents); a version with
+     *   passing tests must be published.
+     * - `tests_inconclusive`: the pack's tests have not passed on this
+     *   build yet. With no result kept, they are started, and the same
+     *   registration or start passes once they pass: try again later.
+     *   Kept inconclusive, nothing runs them again until the pack's cases
+     *   are fixed and it is published again, as the message says.
      * - `author_pays_unavailable`: the author pays, which Clax cannot bound yet.
      * - `kept_not_for_pages`: a start from a page names no long-lived state.
      * - `too_many_registrations`: the viewer's open pages of this clax are
@@ -651,7 +660,7 @@ declare namespace ClaxExtensions {
      * - `unavailable`, `not_yet`: Clax could not be reached, or runs no pack here.
      * - `invalid_argument`: a malformed handler, name or option.
      */
-    type ErrorCode = "not_declared" | "not_approved" | "owner_only" | "not_page_operation" | "unknown_pack" | "unknown_agent" | "agent_stale" | "agent_widens" | "invalid_settings" | "invalid_request" | "invalid_name" | "forbidden" | "credits_exhausted" | "no_flag" | "not_configured" | "too_many_runs" | "author_pays_unavailable" | "kept_not_for_pages" | "too_many_registrations" | "unavailable" | "not_yet" | "invalid_argument";
+    type ErrorCode = "not_declared" | "not_approved" | "owner_only" | "not_page_operation" | "unknown_pack" | "unknown_agent" | "agent_stale" | "agent_widens" | "invalid_settings" | "invalid_request" | "invalid_name" | "forbidden" | "credits_exhausted" | "no_flag" | "not_configured" | "model_not_priced" | "too_many_runs" | "tests_failed" | "tests_inconclusive" | "author_pays_unavailable" | "kept_not_for_pages" | "too_many_registrations" | "unavailable" | "not_yet" | "invalid_argument";
 
     interface Serving {
       /** The operations this page answers. */

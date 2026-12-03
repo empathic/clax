@@ -27,12 +27,14 @@
 /// service serves every call of a clax's libraries while its owner holds
 /// it (8.4): a module's top level runs once per service, what it keeps is
 /// seen by later calls, and a call of another pack's library runs in the
-/// same realm.
-pub const LIBRARY_RUNTIME: u32 = 6;
+/// same realm. 7: a dependency's call draws `Math.random` from a seed of
+/// its own (8.9); a batch refused (by the gate or the store) leaves the
+/// tree not landed, so later reads still ask the gate.
+pub const LIBRARY_RUNTIME: u32 = 7;
 
 /// The build key of this build on the engine named `engine`:
 /// `<Clax version>+lib.<LIBRARY_RUNTIME>+<engine>`, such as
-/// `0.7.1+lib.6+quickjs`. Results kept under one key are never read under
+/// `0.7.1+lib.7+quickjs`. Results kept under one key are never read under
 /// another.
 ///
 /// It does not tell apart two builds of one Clax version whose host Rust

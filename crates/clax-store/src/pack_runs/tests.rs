@@ -215,3 +215,51 @@ fn both_packs_of_a_version_are_bound_together() {
         ]
     );
 }
+
+/// A run pins a pack's hash for as long as it has not ended, a parked
+/// run included: each unended status counts, an ended one does not.
+#[test]
+fn every_unended_run_counts_as_pinning_its_packs() {
+    use crate::bot_runs::{NewRun, RequestKind};
+    use crate::credits::KeySource;
+    let (_d, st) = store();
+    fake::accept(&st);
+    let id = put(&st, None, &board_files(1), None);
+    let h1 = hash("board", 1);
+    let run = st
+        .create_run(
+            DAEMON,
+            NewRun {
+                artifact_id: id.to_string(),
+                person: crate::roles::OWNER.into(),
+                request: RequestKind::Thread,
+                thread_ids: vec!["t1".into()],
+                model: "claude-sonnet-5-5".into(),
+                key_source: KeySource::Instance,
+                base_version: 1,
+                agent_grant: None,
+                web: String::new(),
+            },
+        )
+        .unwrap();
+    let bindings = json!([{"pack": {"artifact": id.as_str(), "name": "board", "hash": h1}}]);
+    let pinned = |status: &str| {
+        st.with_write(|c| {
+            c.execute(
+                "UPDATE bot_runs SET status = ?2, bindings_json = ?3 WHERE id = ?1",
+                params![run.id, status, bindings.to_string()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        st.pinned_packs(&id)
+            .unwrap()
+            .get(&("board".to_string(), h1.clone()))
+            .copied()
+            .unwrap_or(0)
+    };
+    for status in ["queued", "running", "stopping", "parked"] {
+        assert_eq!(pinned(status), 1, "a {status} run");
+    }
+    assert_eq!(pinned("finished"), 0, "an ended run");
+}

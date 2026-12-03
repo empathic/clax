@@ -1,7 +1,7 @@
 //! A pack's cases, each run on a scratch store of its own (the Pack API
 //! reference, sections 7.4 and 9.2).
 
-use crate::call::{LibraryCall, LibraryEnd, LibraryLimits, call_library_at};
+use crate::call::{LibraryCall, LibraryEnd, LibraryLimits, LibraryUsage, call_library_at};
 use crate::deps::{Deps, MemoryLevel, Tree, service_spec};
 use crate::docs::ScratchDocs;
 use crate::host::Nest;
@@ -33,6 +33,8 @@ pub const ATTEMPTS: u32 = 2;
 /// cannot be decided, the observation says why
 /// ([`Observed::inconclusive`]). So does a store that could not be made
 /// or read.
+///
+/// Its service is run for no one ([`run_case_for`]).
 pub async fn run_case(
     sandbox: &dyn Sandbox,
     pack: &ValidPack,
@@ -40,6 +42,42 @@ pub async fn run_case(
     case: &LibraryTest,
     limits: LibraryLimits,
 ) -> Observed {
+    run_case_metered(sandbox, pack, packs, case, limits, None)
+        .await
+        .0
+}
+
+/// [`run_case`], its service run for `person`, by their person key
+/// ([`Sandbox::serve_for`]: whose share of a bounded sandbox's isolates
+/// it draws on).
+pub async fn run_case_for(
+    sandbox: &dyn Sandbox,
+    pack: &ValidPack,
+    packs: &[ValidPack],
+    case: &LibraryTest,
+    limits: LibraryLimits,
+    person: Option<&str>,
+) -> Observed {
+    run_case_metered(sandbox, pack, packs, case, limits, person)
+        .await
+        .0
+}
+
+/// [`run_case_for`], with what its attempts used together: their CPU
+/// added up, the largest memory peak and the service's memory limit,
+/// what a suite is charged ([`LibraryUsage::compute`]).
+pub async fn run_case_metered(
+    sandbox: &dyn Sandbox,
+    pack: &ValidPack,
+    packs: &[ValidPack],
+    case: &LibraryTest,
+    limits: LibraryLimits,
+    person: Option<&str>,
+) -> (Observed, LibraryUsage) {
+    let mut used = LibraryUsage {
+        memory_bytes: limits.0.memory_bytes,
+        ..LibraryUsage::default()
+    };
     let undecided = |why: String| Observed {
         outcome: Err(("unavailable".to_string(), why.clone())),
         documents: case.documents.clone(),
@@ -54,12 +92,13 @@ pub async fn run_case(
         Some(operation) => match operation.check_args(&case.args) {
             Ok(args) => args,
             Err(e) => {
-                return Observed {
+                let observed = Observed {
                     outcome: Err((clax_bot_sandbox::CODE_INVALID_ARGS.to_string(), e.message)),
                     documents: case.documents.clone(),
                     logs: Vec::new(),
                     inconclusive: None,
                 };
+                return (observed, used);
             }
         },
         None => case.args.clone(),
@@ -69,7 +108,10 @@ pub async fn run_case(
         attempt += 1;
         let docs = match ScratchDocs::new(&case.documents) {
             Ok(docs) => docs,
-            Err(e) => return undecided(format!("the scratch store could not be made: {e}")),
+            Err(e) => {
+                let why = format!("the scratch store could not be made: {e}");
+                return (undecided(why), used);
+            }
         };
         let call = LibraryCall {
             pack,
@@ -88,7 +130,7 @@ pub async fn run_case(
         let held: Vec<clax_pack::ValidPack> = std::iter::once(pack.clone())
             .chain(packs.iter().filter(|p| p.name != pack.name).cloned())
             .collect();
-        let service = sandbox.serve(service_spec(&held, limits));
+        let service = sandbox.serve_for(service_spec(&held, limits), person);
         let deps = Deps {
             packs,
             service: &*service,
@@ -96,9 +138,16 @@ pub async fn run_case(
         };
         let nest = Nest::new(deps, &level, 0, 0, &tree);
         let out = call_library_at(&call, nest).await;
+        used.cpu_us = used.cpu_us.saturating_add(out.usage.cpu_us);
+        used.busy_us = used.busy_us.saturating_add(out.usage.busy_us);
+        used.wall_us = used.wall_us.saturating_add(out.usage.wall_us);
+        used.mem_peak_bytes = used.mem_peak_bytes.max(out.usage.mem_peak_bytes);
         let documents = match docs.documents() {
             Ok(documents) => documents,
-            Err(e) => return undecided(format!("the scratch store could not be read: {e}")),
+            Err(e) => {
+                let why = format!("the scratch store could not be read: {e}");
+                return (undecided(why), used);
+            }
         };
         let why = match out.end {
             LibraryEnd::OutOfCompute(ErrorKind::CpuLimit) => {
@@ -120,12 +169,13 @@ pub async fn run_case(
         if why.is_some() && attempt < ATTEMPTS {
             continue;
         }
-        return Observed {
+        let observed = Observed {
             outcome: out.settled.map_err(|e| (e.code, e.message)),
             documents,
             logs: out.logs,
             inconclusive: why.map(|w| format!("{w} twice")),
         };
+        return (observed, used);
     }
 }
 
@@ -135,20 +185,52 @@ pub async fn run_case(
 /// and judges each ([`judge_case`]): by case name, in name order. A name
 /// that is no library test of the pack, an eval's among them (an eval
 /// runs a model, section 7.7), is left out.
+///
+/// Their services are run for no one ([`run_cases_for`]).
 pub async fn run_cases(
     sandbox: &dyn Sandbox,
     pack: &ValidPack,
     packs: &[ValidPack],
     names: &[String],
 ) -> Vec<(String, Verdict, Observed)> {
+    run_cases_metered(sandbox, pack, packs, names, None).await.0
+}
+
+/// [`run_cases`], each case's service run for `person` ([`run_case_for`]):
+/// the person who pays for the suite.
+pub async fn run_cases_for(
+    sandbox: &dyn Sandbox,
+    pack: &ValidPack,
+    packs: &[ValidPack],
+    names: &[String],
+    person: Option<&str>,
+) -> Vec<(String, Verdict, Observed)> {
+    run_cases_metered(sandbox, pack, packs, names, person)
+        .await
+        .0
+}
+
+/// [`run_cases_for`], with the compute its cases used together, in script
+/// compute's base (MiB·ms): each case's [`LibraryUsage::compute`], added
+/// up. What a suite is charged.
+pub async fn run_cases_metered(
+    sandbox: &dyn Sandbox,
+    pack: &ValidPack,
+    packs: &[ValidPack],
+    names: &[String],
+    person: Option<&str>,
+) -> (Vec<(String, Verdict, Observed)>, i64) {
     let mut out = Vec::new();
+    let mut compute = 0i64;
     for (name, case) in &pack.cases {
         let Some(case) = case.test() else { continue };
         if !names.is_empty() && !names.contains(name) {
             continue;
         }
-        let observed = run_case(sandbox, pack, packs, case, LibraryLimits::default()).await;
+        let (observed, used) =
+            run_case_metered(sandbox, pack, packs, case, LibraryLimits::default(), person).await;
+        compute = compute.saturating_add(used.compute());
         out.push((name.clone(), judge_case(case, &observed), observed));
     }
-    out
+    (out, compute)
 }

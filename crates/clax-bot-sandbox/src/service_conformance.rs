@@ -80,10 +80,27 @@ impl Host for Echo {
 }
 
 /// A host that answers a call `<pack>.<op>` by invoking it on `service`
-/// with `determinism`, as a library's host answers a dependency's call.
+/// with `determinism`, under `limits` and `cancel`, as a library's host
+/// answers a dependency's call. A call `db.<op>` it answers as [`Echo`]
+/// does, or, with `hold` set, cancels that token and never answers.
 struct Nesting<'a> {
     service: &'a dyn Service,
     determinism: Determinism,
+    limits: Limits,
+    cancel: CancelToken,
+    hold: Option<CancelToken>,
+}
+
+impl<'a> Nesting<'a> {
+    fn new(service: &'a dyn Service, determinism: Determinism) -> Nesting<'a> {
+        Nesting {
+            service,
+            determinism,
+            limits: Limits::default(),
+            cancel: CancelToken::new(),
+            hold: None,
+        }
+    }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
@@ -91,6 +108,14 @@ struct Nesting<'a> {
 impl Host for Nesting<'_> {
     async fn call(&self, op: &str, args: Value) -> Result<Value, HostError> {
         let (pack, name) = op.split_once('.').unwrap_or((op, ""));
+        if pack == "db" {
+            return Cancelling {
+                token: self.hold.clone(),
+                hold: self.hold.is_some(),
+            }
+            .call(op, args)
+            .await;
+        }
         let inv = Invocation {
             pack: pack.into(),
             op: name.into(),
@@ -99,7 +124,7 @@ impl Host for Nesting<'_> {
         };
         let out = self
             .service
-            .invoke(&inv, self, &Limits::default(), &CancelToken::new())
+            .invoke(&inv, self, &self.limits, &self.cancel)
             .await;
         match (out.value, out.error) {
             (_, Some(e)) => Err(HostError::new("provider_error", e.message)),
@@ -286,13 +311,13 @@ pub fn a_dependency_call_is_answered_by_the_same_service() -> ServiceCase {
                     module("a", &["b.f", "b.back"], a),
                     module("b", &["a.g"], b),
                 ]));
-                let host = Nesting {
-                    service: &*service,
-                    determinism: Determinism {
+                let host = Nesting::new(
+                    &*service,
+                    Determinism {
                         now_ms: 20,
                         seed: 2,
                     },
-                };
+                );
                 let outer = Invocation {
                     determinism: Determinism {
                         now_ms: 10,
@@ -371,6 +396,247 @@ pub fn a_module_that_does_not_compile_fails_its_calls() -> ServiceCase {
     }
 }
 
+/// A host that answers every call as [`Echo`] does, first cancelling
+/// `token` when it has one; with `hold`, it never answers.
+struct Cancelling {
+    token: Option<CancelToken>,
+    hold: bool,
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+impl Host for Cancelling {
+    async fn call(&self, op: &str, args: Value) -> Result<Value, HostError> {
+        if let Some(token) = &self.token {
+            token.cancel();
+        }
+        if self.hold {
+            std::future::pending::<()>().await;
+        }
+        Ok(json!({"op": op, "args": args}))
+    }
+}
+
+/// A library busy between host calls, a turn at a time: past a CPU budget
+/// of tens of milliseconds within its first turns, and past a watchdog's
+/// half-second floor within its hundred, while each turn yields to the
+/// host (so workerd, which enforces no CPU limit, runs on).
+const SPINNER: &str = "async function spin() {\n  for (let i = 0; i < 100; i++) { let n = 0; while (n < 3e7) n++; await clax.db.get(i); }\n  return \"escaped\";\n}\nasync function inc() { return 1; }\nexport default { __proto__: null, spin, inc };\n";
+
+/// The limits the CPU cases give their busy invocation: 50 ms of CPU, a
+/// budget whose watchdog deadline is the default watchdog's floor.
+fn small_cpu() -> Limits {
+    Limits {
+        cpu_ms: 50,
+        ..Limits::default()
+    }
+}
+
+/// That the service is up again: a call of `pack`'s `inc` answers 1 and
+/// the service has started `want` times.
+async fn up_again(service: &dyn Service, pack: &str, want: u32) -> Result<(), String> {
+    value(
+        &invoke(service, &call(pack, "inc", json!([])), &Echo::default()).await,
+        &json!(1),
+    )?;
+    starts(service, want)
+}
+
+/// A dependency busy past its CPU (stopped by the engine's own check, or
+/// by a watchdog where the engine enforces none) takes the service down
+/// under its caller: the outer invocation in progress ends with the
+/// inner's [`ErrorKind::CpuLimit`], and the next call starts the service
+/// again.
+pub fn a_nested_cpu_stop_ends_its_caller() -> ServiceCase {
+    ServiceCase {
+        name: "a_nested_cpu_stop_ends_its_caller",
+        run: |sandbox| {
+            Box::pin(async move {
+                let a = "async function g() { return await clax.b.spin(); }\nasync function inc() { return 1; }\nexport default { __proto__: null, g, inc };\n";
+                let service = sandbox.serve(spec(vec![
+                    module("a", &["b.spin"], a),
+                    module("b", &["db.get"], SPINNER),
+                ]));
+                let host = Nesting {
+                    limits: small_cpu(),
+                    ..Nesting::new(&*service, Determinism { now_ms: 0, seed: 0 })
+                };
+                let out = invoke(&*service, &call("a", "g", json!([])), &host).await;
+                error(&out, ErrorKind::CpuLimit, "50 ms")?;
+                starts(&*service, 1)?;
+                up_again(&*service, "a", 2).await
+            })
+        },
+    }
+}
+
+/// An invocation is held to its service's CPU budget
+/// ([`ServiceSpec::limits`]) though its own limits give it more.
+pub fn an_invocation_gets_no_more_cpu_than_its_service() -> ServiceCase {
+    ServiceCase {
+        name: "an_invocation_gets_no_more_cpu_than_its_service",
+        run: |sandbox| {
+            Box::pin(async move {
+                let service = sandbox.serve(ServiceSpec {
+                    modules: vec![module("b", &["db.get"], SPINNER)],
+                    limits: small_cpu(),
+                });
+                let out = invoke(&*service, &call("b", "spin", json!([])), &Echo::default()).await;
+                error(&out, ErrorKind::CpuLimit, "50 ms")?;
+                up_again(&*service, "b", 2).await
+            })
+        },
+    }
+}
+
+/// A cancel while a dependency waits on its host ends the invocations in
+/// progress [`ErrorKind::Cancelled`] and takes the service down.
+pub fn a_cancel_while_waiting_on_the_host_ends_the_stack() -> ServiceCase {
+    ServiceCase {
+        name: "a_cancel_while_waiting_on_the_host_ends_the_stack",
+        run: |sandbox| {
+            Box::pin(async move {
+                let a = "async function g() { return await clax.b.hold(); }\nasync function inc() { return 1; }\nexport default { __proto__: null, g, inc };\n";
+                let b = "async function hold() { await clax.db.get(1); return \"escaped\"; }\nexport default { __proto__: null, hold };\n";
+                let service = sandbox.serve(spec(vec![
+                    module("a", &["b.hold"], a),
+                    module("b", &["db.get"], b),
+                ]));
+                let token = CancelToken::new();
+                // b's host call cancels the run and is never answered.
+                let host = Nesting {
+                    cancel: token.clone(),
+                    hold: Some(token.clone()),
+                    ..Nesting::new(&*service, Determinism { now_ms: 0, seed: 0 })
+                };
+                let out = service
+                    .invoke(
+                        &call("a", "g", json!([])),
+                        &host,
+                        &Limits::default(),
+                        &token,
+                    )
+                    .await;
+                error(&out, ErrorKind::Cancelled, "")?;
+                up_again(&*service, "a", 2).await
+            })
+        },
+    }
+}
+
+/// A cancel that lands while the invocation waits on the engine (its host
+/// call answered, its library busy) ends it [`ErrorKind::Cancelled`] and
+/// takes the service down.
+pub fn a_cancel_while_waiting_on_the_engine_takes_the_service_down() -> ServiceCase {
+    ServiceCase {
+        name: "a_cancel_while_waiting_on_the_engine_takes_the_service_down",
+        run: |sandbox| {
+            Box::pin(async move {
+                let b = "async function work() {\n  await clax.db.get(1);\n  let n = 0; while (n < 1e6) n++;\n  await clax.db.get(2);\n  return \"escaped\";\n}\nasync function inc() { return 1; }\nexport default { __proto__: null, work, inc };\n";
+                let service = sandbox.serve(spec(vec![module("b", &["db.get"], b)]));
+                let token = CancelToken::new();
+                let host = Cancelling {
+                    token: Some(token.clone()),
+                    hold: false,
+                };
+                let out = service
+                    .invoke(
+                        &call("b", "work", json!([])),
+                        &host,
+                        &Limits::default(),
+                        &token,
+                    )
+                    .await;
+                error(&out, ErrorKind::Cancelled, "")?;
+                up_again(&*service, "b", 2).await
+            })
+        },
+    }
+}
+
+/// An allocation past the service's memory takes it down
+/// [`ErrorKind::MemoryLimit`].
+pub fn the_memory_limit_takes_the_service_down() -> ServiceCase {
+    ServiceCase {
+        name: "the_memory_limit_takes_the_service_down",
+        run: |sandbox| {
+            Box::pin(async move {
+                let b = "async function bomb() { const a = []; for (;;) a.push(new Array(10000).fill(a.length)); }\nasync function inc() { return 1; }\nexport default { __proto__: null, bomb, inc };\n";
+                let service = sandbox.serve(ServiceSpec {
+                    modules: vec![module("b", &[], b)],
+                    limits: Limits {
+                        memory_bytes: super::MIN_MEMORY_BYTES,
+                        ..Limits::default()
+                    },
+                });
+                let out = invoke(&*service, &call("b", "bomb", json!([])), &Echo::default()).await;
+                error(&out, ErrorKind::MemoryLimit, "")?;
+                up_again(&*service, "b", 2).await
+            })
+        },
+    }
+}
+
+/// An invocation dropped before it ended takes its service down: the next
+/// call starts the service again.
+pub fn a_dropped_invocation_takes_the_service_down() -> ServiceCase {
+    ServiceCase {
+        name: "a_dropped_invocation_takes_the_service_down",
+        run: |sandbox| {
+            Box::pin(async move {
+                let b = "async function hold() { await clax.db.get(1); return \"escaped\"; }\nasync function inc() { return 1; }\nexport default { __proto__: null, hold, inc };\n";
+                let service = sandbox.serve(spec(vec![module("b", &["db.get"], b)]));
+                // The host's call cancels `asked` (not the invocation's
+                // token) and is never answered; the invocation is dropped
+                // once its call is made.
+                let asked = CancelToken::new();
+                let host = Cancelling {
+                    token: Some(asked.clone()),
+                    hold: true,
+                };
+                let (inv, limits, never) = (
+                    call("b", "hold", json!([])),
+                    Limits::default(),
+                    CancelToken::new(),
+                );
+                if let Some(out) = first(
+                    service.invoke(&inv, &host, &limits, &never),
+                    asked.cancelled(),
+                )
+                .await
+                {
+                    return Err(format!(
+                        "the invocation ended: {:?} {:?}",
+                        out.value, out.error
+                    ));
+                }
+                up_again(&*service, "b", 2).await
+            })
+        },
+    }
+}
+
+/// `Some` of `fut`'s output if it ends first, `None` once `other` does;
+/// `fut` is dropped either way.
+async fn first<F, G>(fut: F, other: G) -> Option<F::Output>
+where
+    F: std::future::Future,
+    G: std::future::Future<Output = ()>,
+{
+    let mut fut = std::pin::pin!(fut);
+    let mut other = std::pin::pin!(other);
+    std::future::poll_fn(|cx| {
+        if let std::task::Poll::Ready(v) = fut.as_mut().poll(cx) {
+            return std::task::Poll::Ready(Some(v));
+        }
+        if other.as_mut().poll(cx).is_ready() {
+            return std::task::Poll::Ready(None);
+        }
+        std::task::Poll::Pending
+    })
+    .await
+}
+
 /// Every case.
 #[must_use]
 pub fn cases() -> Vec<ServiceCase> {
@@ -382,6 +648,12 @@ pub fn cases() -> Vec<ServiceCase> {
         a_dependency_call_is_answered_by_the_same_service(),
         left_behind_code_reaches_no_host(),
         a_module_that_does_not_compile_fails_its_calls(),
+        a_nested_cpu_stop_ends_its_caller(),
+        an_invocation_gets_no_more_cpu_than_its_service(),
+        a_cancel_while_waiting_on_the_host_ends_the_stack(),
+        a_cancel_while_waiting_on_the_engine_takes_the_service_down(),
+        the_memory_limit_takes_the_service_down(),
+        a_dropped_invocation_takes_the_service_down(),
     ]
 }
 

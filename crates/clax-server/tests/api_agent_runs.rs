@@ -108,7 +108,17 @@ impl Daemon {
 
     /// The board clax with its cards and columns: its ID.
     async fn board(&self) -> String {
-        let mut files = board_files(&[]);
+        self.board_at(None).await
+    }
+
+    /// [`Daemon::board`], its groomer started at `start` (its file's
+    /// `start`; left out for `None`).
+    async fn board_at(&self, start: Option<&str>) -> String {
+        let groomer = start.map(groomer_starting_at);
+        let mut files = match &groomer {
+            Some(g) => board_files(&[(GROOMER, Some(g.as_str()))]),
+            None => board_files(&[]),
+        };
         files["index.html"] = json!({"content": "<p>board</p>"});
         let (s, v) = self
             .send(
@@ -186,6 +196,21 @@ impl Daemon {
             .unwrap_or_default();
         step["value"].clone()
     }
+}
+
+const GROOMER: &str = "packs/board/agents/groomer.json";
+
+/// The board's groomer file with `start` set to `level`: a copy of the
+/// reference's, which leaves it out.
+fn groomer_starting_at(level: &str) -> String {
+    let text = clax_testkit::packs::BOARD
+        .iter()
+        .find(|(p, _)| *p == GROOMER)
+        .unwrap()
+        .1;
+    let mut v: Value = serde_json::from_str(text).unwrap();
+    v["start"] = json!(level);
+    v.to_string()
 }
 
 /// The reference's variant `triage-mine` (section 12).
@@ -636,7 +661,8 @@ async fn a_person_s_agent_starts_a_run_as_its_person() {
     ])
     .await;
     let d = daemon_on_lan(&fake).await;
-    let aid = d.board().await;
+    // Pat's grant gives no document right: `view`, which the groomer takes.
+    let aid = d.board_at(Some("view")).await;
     let v1 = d.variant(&aid, "triage-mine", triage(), None).await;
     let c = d.ts.connect_person("Pat", "clax:full").await;
     let grant = c.grant_id();
@@ -734,7 +760,7 @@ async fn bea_and_cid(
 async fn another_reader_of_the_clax_never_sees_a_person_s_agent_run() {
     let fake = FakeMessages::start(vec![]).await;
     let d = daemon_on_lan(&fake).await;
-    let aid = d.board().await;
+    let aid = d.board_at(Some("interact")).await;
     let ((bea, bea_sid), (cid, cid_sid)) = bea_and_cid(&d).await;
     let (s, v) = json_of(
         bea.agent(
@@ -806,7 +832,7 @@ async fn another_reader_of_the_clax_never_sees_a_person_s_agent_run() {
 async fn one_person_at_the_cap_does_not_stop_another() {
     let fake = FakeMessages::start(vec![]).await;
     let d = daemon_on_lan(&fake).await;
-    let aid = d.board().await;
+    let aid = d.board_at(Some("interact")).await;
     let ((bea, bea_sid), _) = bea_and_cid(&d).await;
     let cap = clax_bot::bot_surfaces::HubLimits::default().runs_per_registration;
     let url = format!("/api/artifacts/{aid}/agent-runs");
@@ -1230,7 +1256,9 @@ async fn on_a_hosted_clax_the_maker_may_omit_a_variant_s_version_and_runs_stay_t
     for b in [&mia, &bo] {
         h.claxbot_for(&admin, b).await;
     }
-    let mut files = board_files(&[]);
+    // An editor writes the clax's documents at `interact`.
+    let groomer = groomer_starting_at("interact");
+    let mut files = board_files(&[(GROOMER, Some(groomer.as_str()))]);
     files["index.html"] = json!({"content": "<p>board</p>"});
     let aid = h.made_by(&mia, "Board", files).await.unwrap();
     h.share(&mia, &aid, &bo, "editor").await;
@@ -1280,4 +1308,405 @@ async fn on_a_hosted_clax_the_maker_may_omit_a_variant_s_version_and_runs_stay_t
         s == 404 || (s == 200 && v["run"]["agent"].is_null() && v["run"]["result"].is_null()),
         "{s}: {v}"
     );
+}
+
+impl Daemon {
+    /// The board's groomer's `words_by`, as `GET /api/artifacts/<aid>/packs`
+    /// says it.
+    async fn groomer_words_by(&self, aid: &str) -> Value {
+        let (s, v) = self
+            .send(Method::GET, &format!("/api/artifacts/{aid}/packs"), None)
+            .await;
+        assert_eq!(s, 200, "{v}");
+        assert_eq!(v["packs"][0]["agents"][0]["name"], "groomer", "{v}");
+        v["packs"][0]["agents"][0]["words_by"].clone()
+    }
+
+    /// The `words_by` of a start of the groomer, which is stopped before
+    /// the driver runs it.
+    async fn started_words_by(&self, aid: &str) -> Value {
+        let (s, v) = self
+            .start(
+                aid,
+                json!({"agent": "board/groomer", "request": {"ask": "Tidy"}}),
+            )
+            .await;
+        assert_eq!(s, 201, "{v}");
+        let rid = v["run"]["id"].as_str().unwrap();
+        let (s, c) = self
+            .send(
+                Method::POST,
+                &format!("/api/artifacts/{aid}/agent-runs/{rid}/cancel"),
+                None,
+            )
+            .await;
+        assert_eq!(s, 200, "{c}");
+        v["run"]["words_by"].clone()
+    }
+}
+
+/// `words_by` is information for the starter, never a condition of the
+/// start: a version whose file map cannot be read leaves it `null`, and
+/// the start makes exactly one run, handed to the driver.
+#[tokio::test]
+async fn a_start_whose_words_by_cannot_be_read_makes_one_run_and_starts_it() {
+    let fake = FakeMessages::start(vec![Turn::finish_with(outcome())]).await;
+    let d = daemon(&fake).await;
+    let aid = d.board().await;
+    // A later version that changes only the page: the walk for the words
+    // goes down to version 1, whose file map is then made unreadable.
+    let mut files = board_files(&[]);
+    files["index.html"] = json!({"content": "<p>board 2</p>"});
+    let r =
+        d.ts.authed(
+            d.ts.client
+                .post(format!("{}/api/artifacts/{aid}/versions", d.ts.base)),
+        )
+        .json(&json!({"if_version": 1, "files": files}));
+    let (s, v) = json_of(r.send().await.unwrap()).await;
+    assert!(s == 200 || s == 201, "{s}: {v}");
+    let db = rusqlite::Connection::open(d.ts.home.db_path()).unwrap();
+    let changed = db
+        .execute(
+            "UPDATE versions SET files_json = '{' WHERE artifact_id = ?1 AND n = 1",
+            [&aid],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    let (s, v) = d
+        .start(
+            &aid,
+            json!({"agent": "board/groomer", "request": {"ask": "Tidy"}}),
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(v["run"]["words_by"], Value::Null, "{v}");
+    assert_eq!(d.ts.store.runs_for_artifact(&aid, 10).unwrap().len(), 1);
+    d.driver.run_until_idle(BUDGET).await;
+    assert_eq!(fake.requests().len(), 1, "the run was started");
+}
+
+/// Who last wrote an agent's words, as the packs read and a start say it:
+/// a person's publish, then a person's agent's (through its session), then
+/// a ClaxBot run's `draft.publish` (with the run); a later version that
+/// changes only another file keeps the version that wrote them.
+#[tokio::test]
+async fn whoever_starts_an_agent_is_told_who_last_wrote_its_words() {
+    let edit = "await clax.files.replace('packs/board/agents/groomer.txt', \
+                'You groom the board.', 'You groom the board gently.');\n\
+                const p = await clax.draft.publish({note: 'Gentler'});\n\
+                return p.version;";
+    let fake = FakeMessages::start(vec![
+        Turn::script("tu_1", "Make the groomer gentler", edit),
+        Turn::finish("Made the groomer gentler."),
+    ])
+    .await;
+    let d = daemon(&fake).await;
+    let aid = d.board().await;
+    // Published by a person, with no agent session.
+    let person = json!({"version": 1, "kind": "person"});
+    assert_eq!(d.groomer_words_by(&aid).await, person);
+    assert_eq!(d.started_words_by(&aid).await, person);
+    // A person's agent rewrites the words through its session.
+    let sid = d.ts.register_session("claude", "words-1").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut files = board_files(&[(
+        "packs/board/agents/groomer.txt",
+        Some("You groom the board. Read the cards and the columns.\n"),
+    )]);
+    files["index.html"] = json!({"content": "<p>board 2</p>"});
+    let r =
+        d.ts.authed(
+            d.ts.client
+                .post(format!("{}/api/artifacts/{aid}/versions", d.ts.base)),
+        )
+        .header("x-clax-session", &sid)
+        .json(&json!({"if_version": 1, "files": files}));
+    let (s, v) = json_of(r.send().await.unwrap()).await;
+    assert!(s == 200 || s == 201, "{s}: {v}");
+    let agent = json!({"version": 2, "kind": "agent"});
+    assert_eq!(d.groomer_words_by(&aid).await, agent);
+    assert_eq!(d.started_words_by(&aid).await, agent);
+    // A ClaxBot run, sent a thread, rewrites them with `draft.publish`.
+    let tid = d.ts.thread(&aid, 2, "Make the groomer gentler.").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let r =
+        d.ts.client
+            .post(format!(
+                "{}/api/artifacts/{aid}/threads/{tid}/send",
+                d.ts.base
+            ))
+            .header("cookie", d.ts.owner_cookie())
+            .json(&json!({"to": "claxbot"}));
+    let (s, v) = json_of(r.send().await.unwrap()).await;
+    assert_eq!(s, 200, "{v}");
+    let bot_run = v["run"]["id"].as_str().unwrap().to_string();
+    d.driver.run_until_idle(BUDGET).await;
+    assert_eq!(d.script_value(&bot_run).await, 3);
+    let claxbot = json!({"version": 3, "kind": "claxbot", "run": bot_run});
+    assert_eq!(d.groomer_words_by(&aid).await, claxbot);
+    assert_eq!(d.started_words_by(&aid).await, claxbot);
+    // A version that changes only the page keeps the version that wrote
+    // the words.
+    let (s, v) = d
+        .send(
+            Method::POST,
+            &format!("/api/artifacts/{aid}/versions"),
+            Some(json!({"if_version": 3, "files": {"index.html": {"content": "<p>board 4</p>"}}})),
+        )
+        .await;
+    assert!(s == 200 || s == 201, "{s}: {v}");
+    assert_eq!(d.groomer_words_by(&aid).await, claxbot);
+    assert_eq!(d.started_words_by(&aid).await, claxbot);
+}
+
+/// A connected person `name` with ClaxBot, their agent registered (its
+/// client and session ID), their grant narrowed to reading every artifact
+/// and sending its threads, and to `db`, a `clax-db` level for reading
+/// and writing (none for `None`, which leaves them at `view`); `clax:full`
+/// (`admin`) for `Some("full")`.
+async fn person_at(d: &Daemon, name: &str, db: Option<&str>) -> (clax_testkit::TestClient, String) {
+    use clax_store::flags::Flag;
+    let c = d.ts.connect_person(name, "clax:full").await;
+    let grant = c.grant_id();
+    let person = d.ts.store.viewer_of_grant(&grant).unwrap().public_id;
+    let st = d.ts.store.clone();
+    let db = db.map(str::to_string);
+    tokio::task::spawn_blocking(move || {
+        st.set_flags(&AuditCtx::DAEMON, &person, &[(Flag::Claxbot, true)])
+            .unwrap();
+        if db.as_deref() != Some("full") {
+            let mut rights = vec![
+                json!({"type": "clax-artifacts", "actions": ["read"], "locations": ["*"]}),
+                json!({"type": "clax-comments", "actions": ["read", "send"], "locations": ["*"]}),
+            ];
+            if let Some(level) = db {
+                rights.push(json!({"type": "clax-db", "actions": ["read", "write"], "level": level, "locations": ["*"]}));
+            }
+            let narrow = clax_core::rights::Rights::parse(&json!(rights)).unwrap();
+            st.narrow_grant(&AuditCtx::DAEMON, &grant, Some(narrow))
+                .unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    let harness = format!("{}-1", name.to_lowercase());
+    let sid = c.register("claude", &harness).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    (c, sid)
+}
+
+/// What a start on `aid` by `who` (a person's agent) answers.
+async fn start_as(
+    who: &(clax_testkit::TestClient, String),
+    aid: &str,
+    body: Value,
+) -> (u16, Value) {
+    let (c, sid) = who;
+    json_of(
+        c.agent(
+            "POST",
+            &format!("/api/artifacts/{aid}/agent-runs"),
+            Some(sid),
+            Some(body),
+        )
+        .await,
+    )
+    .await
+}
+
+const NOT_ANSWERING: &str = "`board/groomer` is started only by whoever answers for this clax \
+                             (its owner; on a hosted Clax its maker) and their agents";
+
+/// An agent whose file names no start level is started by whoever
+/// answers for the clax and their agents alone: a connected person who
+/// may send the clax's threads to ClaxBot, at `admin`, is refused, and
+/// so is a variant of it.
+#[tokio::test]
+async fn an_agent_with_no_start_level_is_started_only_by_who_answers_for_the_clax() {
+    let fake = FakeMessages::start(vec![]).await;
+    let d = daemon_on_lan(&fake).await;
+    let aid = d.board().await;
+    let body = json!({"agent": "board/groomer", "request": {"ask": "Tidy"}});
+    let (s, v) = d.start(&aid, body.clone()).await;
+    assert_eq!(s, 201, "the owner's agent: {v}");
+    let ada = person_at(&d, "Ada", Some("full")).await;
+    let (s, v) = start_as(&ada, &aid, body).await;
+    assert_eq!(
+        (
+            s,
+            v["error"]["code"].as_str(),
+            v["error"]["message"].as_str()
+        ),
+        (403, Some("not_permitted"), Some(NOT_ANSWERING)),
+        "{v}"
+    );
+    let v1 = d.variant(&aid, "triage-mine", triage(), None).await;
+    let (s, v) = start_as(
+        &ada,
+        &aid,
+        json!({"agent": "clax:agents/triage-mine", "version": v1, "request": {"ask": "x"}}),
+    )
+    .await;
+    assert_eq!(
+        (s, v["error"]["code"].as_str()),
+        (403, Some("not_permitted")),
+        "{v}"
+    );
+}
+
+/// Each start level admits exactly the callers the clax's db rules put at
+/// that level or above (the level a run of theirs writes the clax's
+/// documents at), and the owner's agent at every one; sending the clax's
+/// threads (Viv, Ian and Ada all may) counts for nothing. Two people at
+/// the same level never see each other's runs.
+#[tokio::test]
+async fn each_start_level_admits_exactly_the_callers_at_that_level_or_above() {
+    let fake = FakeMessages::start(vec![]).await;
+    let d = daemon_on_lan(&fake).await;
+    let viv = person_at(&d, "Viv", None).await;
+    let ian = person_at(&d, "Ian", Some("interact")).await;
+    let ada = person_at(&d, "Ada", Some("full")).await;
+    let body = json!({"agent": "board/groomer", "request": {"ask": "Tidy"}});
+    // Who of Viv (`view`), Ian (`interact`) and Ada (`admin`) may start.
+    for (level, may) in [
+        ("public", [true, true, true]),
+        ("view", [true, true, true]),
+        ("interact", [false, true, true]),
+        ("admin", [false, false, true]),
+        ("owner", [false, false, false]),
+    ] {
+        let aid = d.board_at(Some(level)).await;
+        let (s, v) = d.start(&aid, body.clone()).await;
+        assert_eq!(s, 201, "{level}, the owner's agent: {v}");
+        let mut runs = Vec::new();
+        for ((who, at), may) in [(&viv, "view"), (&ian, "interact"), (&ada, "admin")]
+            .into_iter()
+            .zip(may)
+        {
+            let (s, v) = start_as(who, &aid, body.clone()).await;
+            if may {
+                assert_eq!(s, 201, "{level}, {at}: {v}");
+                runs.push((at, who, v["run"]["id"].as_str().unwrap().to_string()));
+                continue;
+            }
+            let says = if level == "owner" {
+                NOT_ANSWERING.to_string()
+            } else {
+                format!(
+                    "`board/groomer` is started at level `{level}` or above, and you are at `{at}` on this clax"
+                )
+            };
+            assert_eq!(
+                (
+                    s,
+                    v["error"]["code"].as_str(),
+                    v["error"]["message"].as_str()
+                ),
+                (403, Some("not_permitted"), Some(says.as_str())),
+                "{level}, {at}: {v}"
+            );
+        }
+        // Each run is its starter's: another starter finds none of it.
+        for (at, _, rid) in &runs {
+            let route = format!("/api/artifacts/{aid}/agent-runs/{rid}");
+            for (other, (c, sid), _) in &runs {
+                let (s, v) = json_of(c.agent("GET", &route, Some(sid), None).await).await;
+                let want = if at == other { 200 } else { 404 };
+                assert_eq!(s, want, "{level}: {other} reads {at}'s run: {v}");
+            }
+        }
+    }
+}
+
+/// On a hosted Clax a member starts an agent at the level the clax's share
+/// with them gives (never above their own rights'): Bo, a collaborator it
+/// is shared with to view, is at `view`; Cy, shared with to edit, at
+/// `interact`; its maker, Mia, answers for it and meets every level.
+#[tokio::test]
+async fn on_a_hosted_clax_a_share_caps_the_level_a_member_starts_at() {
+    let fake = FakeMessages::start(vec![]).await;
+    let slot = Arc::new(Mutex::new(None));
+    let kept = slot.clone();
+    let h = clax_testkit::hosted::Hosted::new(START, move |state| {
+        *kept.lock().unwrap() = Some(clax_server::bot::driver(state));
+    })
+    .await;
+    h.ts.store
+        .set_bot_settings(
+            &AuditCtx::DAEMON,
+            &[(
+                clax_store::bot_settings::Setting::BaseUrl,
+                Some(json!(fake.base)),
+            )],
+        )
+        .unwrap();
+    let admin = h.owner().await;
+    let (s, v) = h
+        .api(
+            &admin,
+            Method::PUT,
+            "/api/admin/provider/key",
+            Some(json!({"key": KEY})),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let mia = h.person(&admin, "Mia", None).await;
+    let collaborator = Some(json!("clax:collaborator"));
+    let bo = h.person(&admin, "Bo", collaborator.clone()).await;
+    let cy = h.person(&admin, "Cy", collaborator).await;
+    for b in [&mia, &bo, &cy] {
+        h.claxbot_for(&admin, b).await;
+    }
+    let body = json!({"agent": "board/groomer", "request": {"ask": "Tidy"}});
+    for start in [None, Some("interact")] {
+        let groomer = start.map(groomer_starting_at);
+        let mut files = match &groomer {
+            Some(g) => board_files(&[(GROOMER, Some(g.as_str()))]),
+            None => board_files(&[]),
+        };
+        files["index.html"] = json!({"content": "<p>board</p>"});
+        let aid = h.made_by(&mia, "Board", files).await.unwrap();
+        h.share(&mia, &aid, &bo, "viewer").await;
+        h.share(&mia, &aid, &cy, "editor").await;
+        let path = format!("/api/artifacts/{aid}/agent-runs");
+        let start_as = |b| h.api(b, Method::POST, &path, Some(body.clone()));
+        let (s, v) = start_as(&mia).await;
+        assert_eq!(s, 201, "{start:?}, the maker: {v}");
+        let (s, v) = start_as(&cy).await;
+        match start {
+            None => assert_eq!(
+                (s, v["error"]["message"].as_str()),
+                (403, Some(NOT_ANSWERING)),
+                "{v}"
+            ),
+            Some(_) => assert_eq!(s, 201, "an editor at interact: {v}"),
+        }
+        let (s, v) = start_as(&bo).await;
+        let says = match start {
+            None => NOT_ANSWERING.to_string(),
+            Some(_) => "`board/groomer` is started at level `interact` or above, and you are at \
+                        `view` on this clax"
+                .to_string(),
+        };
+        assert_eq!(
+            (
+                s,
+                v["error"]["code"].as_str(),
+                v["error"]["message"].as_str()
+            ),
+            (403, Some("not_permitted"), Some(says.as_str())),
+            "{start:?}: {v}"
+        );
+        // The instance's admin, beyond the clax and given no share,
+        // does not read it: no start.
+        let (s, v) = start_as(&admin).await;
+        assert_eq!(s, 404, "{v}");
+    }
 }

@@ -82,7 +82,8 @@
 //! than its memory holds ends with [`ErrorKind::MemoryLimit`].
 //!
 //! **The snapshot.** `kept` is an object with no prototype holding each
-//! part as an own, enumerable member (any name [`kept_part_ok`] passes,
+//! part as an own, enumerable, non-configurable member, read through
+//! `kept` (any name [`kept_part_ok`] passes,
 //! `__proto__`, `constructor` and `toString` among them), and `update`, a
 //! method that is neither enumerable nor writable. It and every array and
 //! object inside it are read-only in sloppy-mode code (the mode a script's
@@ -95,8 +96,12 @@
 //! is a member of `kept.x`. Each is wrapped the first time the script
 //! reaches it, so a script pays for the parts it reads, and keeps its
 //! wrapper (`kept.x.y === kept.x.y`). Naming the parts (`Object.keys`,
-//! `in`) parses none of them; reading a part, or its property descriptor,
-//! parses that part. A nested array or object keeps its
+//! `in`) parses none of them, nor does reading a part's property
+//! descriptor, which does not carry the part (its `value` is `undefined`;
+//! QuickJS reports it as a data member, so the rest of it is each
+//! engine's), so
+//! a copy made by descriptors (`Object.getOwnPropertyDescriptors(kept)`)
+//! holds no part. Reading a part (`kept.x`) parses that part. A nested array or object keeps its
 //! usual prototype. A script that wants a part to change copies it with
 //! `JSON.parse(JSON.stringify(kept.x))` (`structuredClone` is not on every
 //! engine, and refuses a `Proxy` on the others). Assigning
@@ -374,6 +379,20 @@ pub struct Script {
     /// false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub serves: bool,
+    /// Whether this script's host calls may publish a version (its
+    /// `clax` has `draft.publish`), whose packs' cases the publish runs
+    /// inside that host call, one library service at a time. A sandbox
+    /// that bounds the isolates it has in flight reserves room for one
+    /// case beside the script and its service; one that bounds none
+    /// ignores it. Left out of the JSON when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub publishes: bool,
+    /// The person the script runs for, by their person key: whose share
+    /// of a bounded sandbox's isolates it draws on. `None`: no one's,
+    /// drawing on one share kept for every such load. Left out of the
+    /// JSON when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<String>,
 }
 
 /// What a script's clock and random numbers are, so a script run again
@@ -400,6 +419,8 @@ impl Script {
             ops: None,
             kept: None,
             serves: false,
+            publishes: false,
+            person: None,
         }
     }
 
@@ -409,6 +430,25 @@ impl Script {
     pub fn with_service(self) -> Self {
         Script {
             serves: true,
+            ..self
+        }
+    }
+
+    /// The same script, its host calls able to publish a version
+    /// ([`Script::publishes`]).
+    #[must_use]
+    pub fn with_publish(self) -> Self {
+        Script {
+            publishes: true,
+            ..self
+        }
+    }
+
+    /// The same script, run for `person` ([`Script::person`]).
+    #[must_use]
+    pub fn for_person(self, person: impl Into<String>) -> Self {
+        Script {
+            person: Some(person.into()),
             ..self
         }
     }
@@ -953,6 +993,59 @@ pub trait Sandbox: MaybeSendSync {
     fn serve(&self, spec: ServiceSpec) -> Box<dyn Service> {
         let _ = spec;
         Box::new(NoService)
+    }
+
+    /// [`Sandbox::serve`], for a service no script's host call starts (a
+    /// pack's publish-time case) run for `person`, by their person key
+    /// (`None`: no one): whose share of a bounded sandbox's isolates its
+    /// load draws on, as [`Script::person`]'s. A service a script's host
+    /// call starts is in the script's room, and `person` is not read. A
+    /// sandbox that bounds no isolates per person ignores it, as this
+    /// default does.
+    fn serve_for(&self, spec: ServiceSpec, person: Option<&str>) -> Box<dyn Service> {
+        let _ = person;
+        self.serve(spec)
+    }
+}
+
+std::thread_local! {
+    /// Whether the future being polled on this thread is inside [`at_once`].
+    static AT_ONCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `future`, every load it starts in a bounded sandbox taken at once or not
+/// at all: a load started outside a script's host call (a pack's
+/// publish-time case, [`Sandbox::serve_for`]) whose room is not free now
+/// ends [`ErrorKind::Unavailable`] instead of waiting its turn. For work
+/// that holds what a waiting run could need, as a publish holds its clax's
+/// content lock while its cases run. A load inside a script's host call
+/// never waits anyway. Read by the sandbox through [`loads_at_once`] on a
+/// load's first poll.
+pub fn at_once<F: Future>(future: F) -> AtOnce<F> {
+    AtOnce {
+        future: Box::pin(future),
+    }
+}
+
+/// Whether a load started now is inside [`at_once`].
+#[must_use]
+pub fn loads_at_once() -> bool {
+    AT_ONCE.with(std::cell::Cell::get)
+}
+
+/// The future of [`at_once`].
+pub struct AtOnce<F> {
+    future: Pin<Box<F>>,
+}
+
+impl<F: Future> Future for AtOnce<F> {
+    type Output = F::Output;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        let outer = AT_ONCE.with(|c| c.replace(true));
+        let polled = self.future.as_mut().poll(cx);
+        AT_ONCE.with(|c| c.set(outer));
+        polled
     }
 }
 

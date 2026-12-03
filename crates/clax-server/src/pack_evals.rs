@@ -326,8 +326,9 @@ async fn cases_at(
     {
         return Ok(hit.clone());
     }
-    let (report, _) = crate::packs::check_version(st, aid, version).await?;
-    let found = report
+    let checked = crate::packs::check_version(st, aid, version).await?;
+    let found = checked
+        .0
         .valid
         .iter()
         .find(|p| p.name == name && p.hash.to_string() == hash)
@@ -357,13 +358,16 @@ async fn cases_at(
 /// model for (naming those it has), `invalid_request` for no trial; the
 /// resolver's refusals (`unknown_agent`, `invalid_settings`); the refusals
 /// of a run's start (`no_flag`, `credits_exhausted`, `not_configured`,
-/// `model_not_priced`); 429 `too_many_runs` for more runs than a person
-/// may have live (the hub's `runs_per_registration`).
+/// `model_not_priced`), recorded as `bot.refused` under `ctx`, the start's
+/// own context (none for a dry run, which records nothing); 429
+/// `too_many_runs` for more runs than a person may have live (the hub's
+/// `runs_per_registration`).
 ///
 /// # Errors
 /// As above.
 pub async fn plan(
     s: &AppState,
+    ctx: Option<&clax_core::audit::AuditCtx>,
     aid: &ArtifactId,
     name: &str,
     person: &str,
@@ -490,6 +494,7 @@ pub async fn plan(
     }
     // Each tier's model, and whether the person may start a run on it now.
     let (person2, aid2, bot) = (person.to_string(), aid.clone(), s.bot.clone());
+    let ctx = ctx.cloned();
     let wanted: Vec<ModelTier> = planned
         .iter()
         .flat_map(|(_, _, _, t, _)| t.clone())
@@ -504,7 +509,7 @@ pub async fn plan(
                 let (key, model) = crate::routes::bot::admit_run(
                     st,
                     &bot,
-                    &clax_core::audit::AuditCtx::DAEMON,
+                    ctx.as_ref(),
                     &person2,
                     Some(aid2.as_str()),
                     t,
