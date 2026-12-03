@@ -325,7 +325,7 @@ async fn the_servers_host_passes_the_bot_host_conformance_suite() {
         }),
     };
     let results = check_host(&fixture).await;
-    assert!(results.len() >= 9, "{}", results.len());
+    assert_eq!(results.len(), 12);
     for (name, result) in results {
         result.unwrap_or_else(|e| panic!("{name}: {e}"));
     }
@@ -530,6 +530,17 @@ async fn an_agents_run_never_exceeds_the_agents_grant() {
                 &cx,
                 "db.set",
                 &[json!("notes"), json!("a"), json!({"x": 1}), json!({})]
+            )
+            .await
+        ),
+        "forbidden"
+    );
+    assert_eq!(
+        code(
+            host.plan_write(
+                &cx,
+                "db.batch",
+                &[json!([{"op": "set", "collection": "notes", "id": "a", "data": {"x": 1}}])]
             )
             .await
         ),
@@ -1421,7 +1432,7 @@ async fn a_runs_clax_json_that_changes_the_declaration_is_its_makers() {
     let host = clax_server::bot::ServerHost::new(ts.state.clone());
     let audit = clax_bot::run::bot_ctx(&vic);
     let cx = clax_bot::OpCtx::new(&run, &audit, 900_000, 1, 0);
-    let draft = |manifest: &str| clax_bot::host::PublishDraft {
+    let draft_at = |manifest: &str, if_version: u32| clax_bot::host::PublishDraft {
         files: vec![
             clax_bot::host::PublishFile {
                 path: "index.html".into(),
@@ -1434,10 +1445,11 @@ async fn a_runs_clax_json_that_changes_the_declaration_is_its_makers() {
                 content_type: "application/json".into(),
             },
         ],
-        if_version: 1,
+        if_version,
         note: None,
         addresses: vec![],
     };
+    let draft = |manifest: &str| draft_at(manifest, 1);
     let code = |r: Result<clax_bot::host::WritePlan<'_>, clax_bot_sandbox::HostError>| match r {
         Ok(_) => "planned".to_string(),
         Err(e) => e.code,
@@ -1458,6 +1470,56 @@ async fn a_runs_clax_json_that_changes_the_declaration_is_its_makers() {
         ),
         "planned"
     );
+    // The packs clax.json names are the owner's to name, beside the
+    // declaration in force or alone.
+    let board = r#"{"capabilities": {}, "bot": {"packs": ["board"]}}"#;
+    for manifest in [board, r#"{"bot": {"packs": ["board"]}}"#] {
+        assert_eq!(
+            code(host.plan_publish(&cx, draft(manifest)).await),
+            "admin_only",
+            "{manifest}"
+        );
+    }
+    let res = ts
+        .post_json(
+            &format!("/api/artifacts/{aid}/versions"),
+            json!({"if_version": 1, "files": {"index.html": {"content": "<p>hi</p>"},
+                "clax.json": {"content": board}}}),
+        )
+        .await;
+    assert_eq!(res.status(), 201, "{}", res.text().await.unwrap());
+    // Vic's publish carries them as they are.
+    let plan = host.plan_publish(&cx, draft_at(board, 2)).await.unwrap();
+    let (st, r) = (ts.store.clone(), run.id.clone());
+    let entry = tokio::task::spawn_blocking(move || {
+        let driver = clax_store::bot_runs::DriverId::mint();
+        st.claim_run(&r, &driver, 0).unwrap();
+        let hash = clax_bot::host::args_hash(&json!([]));
+        st.call_entry(&r, &driver, 900_000, 1, 0, "draft.publish", &hash)
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    clax_bot::host::run_plan(plan, entry).await.unwrap();
+    let id = clax_core::ArtifactId::parse(&aid).unwrap();
+    let (bytes, _) = ts
+        .store
+        .read_file_async(&id, 3, "clax.json")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(bytes, board.as_bytes());
+    // Taking them out, or naming others, is the owner's too.
+    for manifest in [
+        r#"{"capabilities": {}}"#,
+        r#"{"bot": {"packs": ["notes"]}}"#,
+    ] {
+        assert_eq!(
+            code(host.plan_publish(&cx, draft_at(manifest, 3)).await),
+            "admin_only",
+            "{manifest}"
+        );
+    }
 }
 
 /// A run's event stream opened by an owner browser session ends when

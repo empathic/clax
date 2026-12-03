@@ -53,6 +53,7 @@ use crate::surface::{End, Progress, SurfaceProvider};
 use crate::web::WebSource;
 use clax_bot_sandbox::{CancelToken, Limits, MaybeSendSync, Sandbox};
 use clax_core::audit::{Actor, AuditCtx, AuditRecord, Via};
+use clax_core::config::{BotModels, ModelTier};
 use clax_core::gitctx::GitField;
 use clax_core::working::Clock;
 use clax_core::{CoreError, Result};
@@ -110,8 +111,12 @@ pub struct RunSettings {
     pub max_run_minutes: u32,
     /// Runs one driver drives at once.
     pub concurrency: u32,
-    /// Runs of one person one driver drives at once.
+    /// Runs of one person one driver drives at once, within
+    /// `concurrency`: the setting `per_person_concurrency` (default 1).
     pub per_person_concurrency: u32,
+    /// The model of each tier. A run made on a tier takes the model it
+    /// names ([`RunSettings::model`]), kept with the run from then on.
+    pub models: BotModels,
     pub script_cpu_ms: u64,
     pub script_memory_mib: u32,
     pub script_max_calls: u32,
@@ -150,6 +155,7 @@ impl Default for RunSettings {
             max_run_minutes: 30,
             concurrency: 4,
             per_person_concurrency: 1,
+            models: BotModels::default(),
             script_cpu_ms: 2_000,
             script_memory_mib: 64,
             script_max_calls: 200,
@@ -172,6 +178,13 @@ impl RunSettings {
     /// The store's.
     pub fn from_store(store: &Store) -> Result<RunSettings> {
         let int = |s: Setting| -> Result<u64> { Ok(store.bot_setting(s)?.as_u64().unwrap_or(0)) };
+        let text = |s: Setting| -> Result<String> {
+            Ok(store
+                .bot_setting(s)?
+                .as_str()
+                .unwrap_or_default()
+                .to_string())
+        };
         let d = RunSettings::default();
         Ok(RunSettings {
             api: store
@@ -190,12 +203,47 @@ impl RunSettings {
             max_run_minutes: u32::try_from(int(Setting::MaxRunMinutes)?)
                 .unwrap_or(d.max_run_minutes),
             concurrency: u32::try_from(int(Setting::Concurrency)?).unwrap_or(d.concurrency),
+            per_person_concurrency: u32::try_from(int(Setting::PerPersonConcurrency)?)
+                .unwrap_or(d.per_person_concurrency),
+            models: BotModels {
+                quick: text(Setting::model(ModelTier::Quick))?,
+                default: text(Setting::model(ModelTier::Default))?,
+                complex: text(Setting::model(ModelTier::Complex))?,
+            },
             script_cpu_ms: int(Setting::ScriptCpuMs)?,
             script_memory_mib: u32::try_from(int(Setting::ScriptMemoryMib)?)
                 .unwrap_or(d.script_memory_mib),
             script_max_calls: u32::try_from(int(Setting::ScriptMaxCalls)?)
                 .unwrap_or(d.script_max_calls),
             ..d
+        })
+    }
+
+    /// The model a run made on `tier` takes: the one the tier names.
+    ///
+    /// # Errors
+    /// A tier that names no model (its setting is empty), with what to
+    /// tell whoever asked for it: a run is never made on another tier's
+    /// model in its place. No input reaches this today: the model
+    /// settings refuse an empty value, `[bot]` refuses an empty model,
+    /// and clearing one restores its default. It is kept as an invariant.
+    pub fn model(&self, tier: ModelTier) -> std::result::Result<&str, String> {
+        let model = self.models.of(tier).trim();
+        if !model.is_empty() {
+            return Ok(model);
+        }
+        let has: Vec<&str> = ModelTier::ALL
+            .into_iter()
+            .filter(|t| !self.models.of(*t).trim().is_empty())
+            .map(ModelTier::as_str)
+            .collect();
+        Err(if has.is_empty() {
+            format!("this Clax has no model for the tier `{tier}`, nor for any other")
+        } else {
+            format!(
+                "this Clax has no model for the tier `{tier}`; it has {}",
+                has.join(", ")
+            )
         })
     }
 
@@ -2607,6 +2655,29 @@ impl Tick<'_> {
 #[warn(clippy::disallowed_methods)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tier_takes_its_own_model_and_one_with_none_is_refused() {
+        let mut s = RunSettings::default();
+        assert_eq!(s.model(ModelTier::Default), Ok("claude-sonnet-5-5"));
+        assert_eq!(s.model(ModelTier::Quick), Ok("claude-haiku-5-5"));
+        assert_eq!(s.model(ModelTier::Complex), Ok("claude-opus-5-5"));
+        s.models.quick = " ".into();
+        assert_eq!(
+            s.model(ModelTier::Quick),
+            Err("this Clax has no model for the tier `quick`; it has default, complex".into())
+        );
+        assert_eq!(s.model(ModelTier::Default), Ok("claude-sonnet-5-5"));
+        s.models = BotModels {
+            quick: String::new(),
+            default: String::new(),
+            complex: String::new(),
+        };
+        assert_eq!(
+            s.model(ModelTier::Complex),
+            Err("this Clax has no model for the tier `complex`, nor for any other".into())
+        );
+    }
 
     #[test]
     fn compute_is_cpu_at_the_memory_limit_rounded_up() {

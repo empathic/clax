@@ -454,7 +454,9 @@ async fn page_view(s: &AppState, site: &SiteRequest, req: Request) -> Result<Res
 
 /// The validator of a docs read on `aid` by `caller` (`GET docs/<path>`,
 /// `GET docs`): a weak `ETag` of the artifact's document sequence, which
-/// every change to its documents advances, with the artifact's declaration
+/// every change to its documents advances (and so does a commit to its
+/// kept state, so the tag can change with no document changed), with the
+/// artifact's declaration
 /// and the caller's level and viewer, which decide what a read finds at one
 /// sequence. `None` when either could not be read: the read goes unvalidated.
 async fn docs_tag(s: &AppState, aid: &ArtifactId, caller: &SiteCaller) -> Option<String> {

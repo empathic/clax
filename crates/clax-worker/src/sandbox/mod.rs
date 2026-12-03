@@ -84,10 +84,10 @@ use std::collections::HashSet;
 
 use clax_bot_sandbox::{
     CODE_INVALID_ARGS, CODE_SCRIPT_FINISHED, CallRecord, ErrorKind, LOGS_TRUNCATED, Limits,
-    LogBuffer, PRELUDE, ScriptError, ScriptOutcome, Thrown, wrap,
+    LogBuffer, PRELUDE, Script, ScriptError, ScriptOutcome, Thrown, wrap,
 };
 #[cfg(target_arch = "wasm32")]
-use clax_bot_sandbox::{CancelToken, Host, Sandbox, Script, check_body};
+use clax_bot_sandbox::{CancelToken, Host, Sandbox, check_body};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -379,16 +379,12 @@ pub fn driver_module(name: &str) -> String {
     )
 }
 
-/// The job the driver's `run` takes, as JSON: with `determinism`, the
-/// frozen clock and the random seed the prelude takes (`nowMs`, `seed`),
-/// as the native sandbox hands them.
+/// The job the driver's `run` takes, as JSON: the prelude's options as
+/// the native sandbox hands them, from `script`: with its
+/// [`Script::determinism`], the frozen clock and the random seed (`nowMs`,
+/// `seed`); with [`Script::clax_error`], `claxError: true`.
 #[must_use]
-pub fn job_json(
-    ops: &[String],
-    limits: &Limits,
-    file: &str,
-    determinism: Option<clax_bot_sandbox::Determinism>,
-) -> String {
+pub fn job_json(ops: &[String], limits: &Limits, file: &str, script: &Script) -> String {
     let mut job = json!({
         "ops": ops,
         "maxCalls": limits.max_calls,
@@ -397,9 +393,12 @@ pub fn job_json(
         "truncated": LOGS_TRUNCATED,
         "file": file,
     });
-    if let Some(d) = determinism {
+    if let Some(d) = script.determinism {
         job["nowMs"] = json!(d.now_ms);
         job["seed"] = json!(d.seed);
+    }
+    if script.clax_error {
+        job["claxError"] = json!(true);
     }
     job.to_string()
 }

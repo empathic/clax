@@ -1,0 +1,29 @@
+{
+  "test": "board.move",
+  "documents": {
+    "cards": {
+      "c1": { "title": "Write the spec", "column": "Backlog" },
+      "c2": { "title": "Review", "column": "Doing" }
+    },
+    "columns": {
+      "Backlog": { "position": 0 },
+      "Doing": { "position": 1, "wip_limit": 2 },
+      "Done": { "position": 2 }
+    }
+  },
+  "args": ["c1", "Doing"],
+  "expect": {
+    "result": { "id": "c1", "title": "Write the spec", "column": "Doing" },
+    "documents": {
+      "cards": {
+        "c1": { "title": "Write the spec", "column": "Doing" },
+        "c2": { "title": "Review", "column": "Doing" }
+      },
+      "columns": {
+        "Backlog": { "position": 0 },
+        "Doing": { "position": 1, "wip_limit": 2, "revision": 1 },
+        "Done": { "position": 2 }
+      }
+    }
+  }
+}

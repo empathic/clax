@@ -310,6 +310,7 @@ fn a_setting_of_null_is_refused_and_not_read_as_left_out() {
         json!({"runs": null}),
         json!({"runs": {"max_steps": null}}),
         json!({"runs": {"max_run_minutes": null}}),
+        json!({"runs": {"max_run_credits": null}}),
         json!({"allow": null}),
         json!({"reader_view": null}),
     ] {

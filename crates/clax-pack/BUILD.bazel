@@ -1,0 +1,18 @@
+load("//bazel:cargo.bzl", "cargo_package")
+
+# The Pack API reference's example clax (section 12) as files: a clax.json
+# and the board pack. This crate's tests hold it equal to the reference
+# (src/tests/fixture.rs); other crates' tests check and run it.
+filegroup(
+    name = "board_fixture",
+    srcs = glob(["fixtures/board/**"]),
+    visibility = ["//visibility:public"],
+)
+
+cargo_package(
+    # The Pack API reference, whose example pack and its hash the tests
+    # read (src/tests/example.rs).
+    test_compile_data = ["//docs:pack_api"],
+    # The example as files (src/tests/fixture.rs).
+    test_data = [":board_fixture"],
+)

@@ -33,12 +33,17 @@
 //! merges data) and the SHA-256 of the stored JSON, never the content. A
 //! write that changes nothing (deleting a missing document) records nothing.
 //!
+//! The artifact's kept state lives beside its documents, apart from them
+//! ([`kept`]): no document operation reads it, and its parts count against
+//! the document quota with the documents.
+//!
 //! An artifact's rows from before it had a store of its own arrive once
 //! through [`AppData::import`] ([`Exported`]), and the viewer folds the
 //! instance made since (a claimed viewer's authorship and private
 //! documents) through [`AppData::fold`], each applied once, by its `seq`.
 
 mod instance;
+pub mod kept;
 mod migrations;
 pub mod shim;
 #[cfg(test)]
@@ -48,14 +53,14 @@ pub mod wire;
 
 pub use instance::AppDataState;
 pub(crate) use instance::log_fold;
+pub use kept::{KeptPart, KeptPin, KeptState, KeptWrite, KeptWritten};
 pub use wire::{AppDataOp, AppDataReply, WireCaller, WireError};
 
 use crate::audit::AuditRow;
 use crate::docs::{
     Acquire, Acquired, BatchOp, BatchWrite, DEFAULT_LEASE_MS, DEFAULT_LIMIT, Doc, DocChange,
-    DocPage, DocQuery, Filter, MAX_BATCH, MAX_DOCS, MAX_FILTERS, MAX_LEASE_MS, MAX_LEASES,
-    MAX_LIMIT, MAX_UNLIMITED_QUERY_BYTES, MIN_LEASE_MS, Pin, StrReplace, Written, check_body,
-    compare, merged,
+    DocPage, DocQuery, Filter, MAX_BATCH, MAX_FILTERS, MAX_LEASE_MS, MAX_LEASES, MAX_LIMIT,
+    MAX_UNLIMITED_QUERY_BYTES, MIN_LEASE_MS, Pin, StrReplace, Written, check_body, compare, merged,
 };
 use clax_core::audit::{AuditCtx, AuditIds, AuditKind, AuditRecord, sha256_hex};
 use clax_core::db::{Caller, Op, Rules, collection_path, doc_path, invalid_argument};
@@ -612,7 +617,7 @@ impl AppData {
     /// for an unordered query with more results, the cursor for the next page.
     /// An unordered query without a limit returns [`DEFAULT_LIMIT`] documents a
     /// page; an ordered one without a limit returns every match (at most
-    /// [`MAX_DOCS`], the artifact's quota), or fails `resource_exhausted`
+    /// [`MAX_DOCS`](crate::docs::MAX_DOCS), the artifact's quota), or fails `resource_exhausted`
     /// when their bodies pass [`MAX_UNLIMITED_QUERY_BYTES`].
     pub fn doc_query(
         &self,
@@ -1033,7 +1038,9 @@ impl AppData {
 
     /// The artifact's document sequence (`doc_seq.seq`): every change to its
     /// documents (a write, a delete, a fold's move) advances it, so a read
-    /// at an unchanged sequence finds what it found before.
+    /// at an unchanged sequence finds what it found before. A kept commit
+    /// that sets a part advances it too ([`AppData::kept_commit`]), so it
+    /// may also move while the documents stay as they were.
     pub fn doc_seq(&self) -> Result<i64> {
         self.with_read(|c| Ok(c.query_row("SELECT seq FROM doc_seq", [], |r| r.get(0))?))
     }
@@ -1392,15 +1399,8 @@ fn write_in(
     match next(current.as_ref())? {
         Some(body) => {
             if current.is_none() {
-                let n: i64 = c.query_row("SELECT COUNT(*) FROM docs", [], |r| r.get(0))?;
-                if n >= MAX_DOCS {
-                    return Err(CoreError::invalid(
-                        "quota_exceeded",
-                        format!(
-                            "an artifact's database holds at most {MAX_DOCS} documents; delete some before creating more"
-                        ),
-                    ));
-                }
+                // The quota counts the kept state's parts with the documents.
+                kept::check_quota(kept::held_in(c)? + 1)?;
             }
             let version = next_version(c, current.as_ref().map_or(0, |d| d.version))?;
             c.execute(

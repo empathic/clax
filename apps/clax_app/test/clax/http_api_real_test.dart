@@ -496,6 +496,49 @@ void main() {
     skip: RealCore.skip,
     timeout: const Timeout(Duration(minutes: 3)),
   );
+  test(
+    'a declaration the app sends alone keeps the packs clax.json names',
+    () async {
+      final core = await RealCore.open();
+      final api = core.api();
+      await api.registerAppSession(
+        installId: 'install-1',
+        pid: pid,
+        cwd: core.dir.path,
+      );
+      final created = await api.createArtifact(
+        PublishRequest(
+          title: 'Packs',
+          files: {
+            'index.html': '<p>one</p>',
+            'clax.json': '{"bot": {"packs": ["board"]}}',
+          },
+        ),
+      );
+      final aid = created.artifact.id;
+      // The app never sends clax.json: `capabilities` declares.
+      await api.publish(
+        aid,
+        PublishRequest(
+          ifVersion: 1,
+          capabilities: {'db': <String, Object?>{}},
+          files: {'index.html': '<p>two</p>'},
+        ),
+      );
+      await api.restoreVersion(aid, 1, ifVersion: 2, capabilities: {});
+      for (final (n, caps) in [(2, {'db': {}}), (3, {})]) {
+        final files = await api.readFiles(aid, n);
+        expect(jsonDecode(files['clax.json']!), {
+          'capabilities': caps,
+          'bot': {
+            'packs': ['board'],
+          },
+        }, reason: 'version $n');
+      }
+    },
+    skip: RealCore.skip,
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
 }
 
 void _entriesTest() => test(

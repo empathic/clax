@@ -392,11 +392,84 @@ pub fn check_body(data: &Value, allow_markers: bool) -> Result<()> {
         .len()
         > MAX_DOC_BYTES
     {
-        return Err(invalid_argument(format!(
-            "a document is at most {MAX_DOC_BYTES} bytes as JSON"
-        )));
+        return Err(CoreError::DocTooLarge { max: MAX_DOC_BYTES });
     }
     Ok(())
+}
+
+/// The vocabulary a script sees for a document operation: the code and
+/// message it is thrown for the store's error `e`, `None` for an error
+/// that is no document operation's. ClaxBot's host
+/// (`clax_bot::host::host_error`) throws its `db.*` calls' errors with
+/// it; it lives here, beside the errors it reads, so that any crate that
+/// gives scripts documents speaks the same table without depending on
+/// `clax-bot`.
+///
+/// | Error | Code | Message |
+/// |---|---|---|
+/// | `DocConflict` | `conflict` | the path and its current version, or that it does not exist |
+/// | `DocPinRequired` | `conflict` | the path and its current version |
+/// | `DocNotFound` | `not_found` | the path |
+/// | `DocWithheld` | `forbidden` | the path |
+/// | `DocTooLarge` | `too_large` | the limit |
+/// | `invalid_argument` (a path, a body, a batch's shape) | `invalid` | the store's |
+/// | `quota_exceeded` ([`MAX_DOCS`]) | `quota_exceeded` | the store's |
+/// | `InBatch` | the inner error's | `batch write <index> (<path>): ` and the inner one's |
+///
+/// A write's `DocNotFound` is one the artifact's rules refuse the caller,
+/// whether or not the document exists: the rules are checked before the
+/// document is read, so the two cannot be told apart. A pinned write to
+/// a document that is missing is a `DocConflict` instead.
+/// `DocPinRequired` comes only from a write without `if_version` to a
+/// document that exists, which with `lww` off is a create: another
+/// writer created the document first, and what to do is a conflict's,
+/// read it and write again pinned to its version.
+#[must_use]
+pub fn script_failure(e: &CoreError) -> Option<(&'static str, String)> {
+    Some(match e {
+        CoreError::DocConflict {
+            path,
+            current: Some(n),
+        } => (
+            "conflict",
+            format!("document {path} is at version {n}; read it again and redo the write"),
+        ),
+        CoreError::DocConflict {
+            path,
+            current: None,
+        } => (
+            "conflict",
+            format!("document {path} does not exist; read it again and redo the write"),
+        ),
+        CoreError::DocPinRequired { path, current } => (
+            "conflict",
+            format!(
+                "document {path} exists at version {current}: another writer created it; read it and pass its version as if_version"
+            ),
+        ),
+        CoreError::DocNotFound { path } => (
+            "not_found",
+            format!("document {path} not found, or the artifact's rules do not let you reach it"),
+        ),
+        CoreError::DocWithheld { path, .. } => (
+            "forbidden",
+            format!("document {path} is withheld until your person approves its authors"),
+        ),
+        CoreError::DocTooLarge { .. } => ("too_large", e.to_string()),
+        CoreError::Invalid {
+            code: "invalid_argument",
+            message,
+        } => ("invalid", message.clone()),
+        CoreError::Invalid {
+            code: "quota_exceeded",
+            message,
+        } => ("quota_exceeded", message.clone()),
+        CoreError::InBatch { op, path, error } => {
+            let (code, message) = script_failure(error)?;
+            (code, format!("batch write {op} ({path}): {message}"))
+        }
+        _ => return None,
+    })
 }
 
 fn strip_markers(v: Value) -> Value {

@@ -2133,6 +2133,7 @@ fn refused_for_good(e: &CoreError) -> bool {
             | CoreError::DocPinRequired { .. }
             | CoreError::DocWithheld { .. }
             | CoreError::DocNotFound { .. }
+            | CoreError::DocTooLarge { .. }
     )
 }
 
@@ -2762,6 +2763,64 @@ mod tests {
         assert_eq!((c.step, c.job), (first.step, first.job));
         assert_eq!(note_of(&st, &aid), Some((json!({"t": 1}), 1)));
         assert_eq!(versions(&st, &aid), vec![1, 2]);
+    }
+
+    /// A step's publish keeps the packs the page's `clax.json` names: a
+    /// step that sends no file carries it, and one that sends only a
+    /// declaration writes it over the file.
+    #[test]
+    fn a_publish_step_keeps_the_packs_clax_json_names() {
+        let (_d, st) = store();
+        let board = r#"{"capabilities": {}, "bot": {"packs": ["board"]}}"#;
+        let req = json!({"title": "Budget", "files": {
+            "index.html": {"content": "<p>1", "encoding": "utf8"},
+            "clax.json": {"content": board, "encoding": "utf8"}}});
+        let (a, _) = st
+            .create_artifact(
+                DAEMON,
+                clax_core::publish::validate(serde_json::from_value(req).unwrap()).unwrap(),
+                None,
+            )
+            .unwrap();
+        let aid = ArtifactId::parse(&a.id).unwrap();
+        change(&st, "j1", &aid);
+        st.commit_publish_step(
+            DAEMON,
+            "j1",
+            "publish:1",
+            publish_step(Some(&aid), 1, "<p>2", false),
+            &FileDocs::of(&st),
+        )
+        .unwrap();
+        st.commit_publish_step(
+            DAEMON,
+            "j1",
+            "publish:2",
+            PublishStep {
+                request: request_with_caps("<p>3", json!({"db": {}})),
+                ..publish_step(Some(&aid), 2, "<p>3", false)
+            },
+            &FileDocs::of(&st),
+        )
+        .unwrap();
+        assert_eq!(versions(&st, &aid), vec![1, 2, 3]);
+        let bot = |n: u32| {
+            let (bytes, _) = st.read_file(&aid, n, "clax.json").unwrap().unwrap();
+            clax_core::manifest::read(&bytes).unwrap()
+        };
+        assert_eq!(
+            st.read_file(&aid, 2, "clax.json").unwrap().unwrap().0,
+            board.as_bytes()
+        );
+        assert_eq!(
+            bot(3),
+            clax_core::manifest::Manifest {
+                capabilities: json!({"db": {}}),
+                bot: Some(clax_core::manifest::Bot {
+                    packs: vec!["board".into()]
+                }),
+            }
+        );
     }
 
     /// A step committed before a step's documents were written apart from
