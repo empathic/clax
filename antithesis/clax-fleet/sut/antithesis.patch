@@ -1,0 +1,71 @@
+diff --git a/crates/clax-fleet/Cargo.toml b/crates/clax-fleet/Cargo.toml
+index 3a5e75d7b..e1801d178 100644
+--- a/crates/clax-fleet/Cargo.toml
++++ b/crates/clax-fleet/Cargo.toml
+@@ -22,6 +22,8 @@ clax-http = { path = "../clax-http" }
+ clax-server = { path = "../clax-server" }
+ clax-embedded = { path = "../clax-embedded" }
+ anyhow.workspace = true
++antithesis-instrumentation = "0.1.1"
++antithesis_sdk = "0.4.0"
+ axum = { workspace = true, features = ["http1", "tokio", "ws"] }
+ bytes.workspace = true
+ clap.workspace = true
+diff --git a/crates/clax-fleet/src/fleet.rs b/crates/clax-fleet/src/fleet.rs
+index 5ea2101c8..45103e04c 100644
+--- a/crates/clax-fleet/src/fleet.rs
++++ b/crates/clax-fleet/src/fleet.rs
+@@ -471,6 +471,10 @@ impl Fleet {
+                     let resp = self.proxy.forward(&addr, hops + 1, &inst.name, req).await;
+                     if resp.status() == StatusCode::BAD_GATEWAY {
+                         self.metrics.forward_errors.fetch_add(1, Ordering::Relaxed);
++                        antithesis_sdk::assert_reachable!(
++                            "fleet: a forward to the owning shard fails with 502",
++                            &serde_json::json!({ "instance": inst.name, "peer": addr })
++                        );
+                     }
+                     resp
+                 }
+@@ -558,6 +562,10 @@ impl Fleet {
+             Err(e) => {
+                 self.metrics.start_failures.fetch_add(1, Ordering::Relaxed);
+                 let error = format!("{e:#}");
++                antithesis_sdk::assert_unreachable!(
++                    "fleet: an instance fails to start on its own shard",
++                    &serde_json::json!({ "instance": inst.name, "error": error })
++                );
+                 let (failures, backoff) = {
+                     let mut failed = lock(&slot.failed);
+                     let failures = failed
+@@ -647,6 +655,11 @@ impl Fleet {
+                 home.root().display()
+             );
+         }
++        antithesis_sdk::assert_sometimes!(
++            home.db_path().exists(),
++            "fleet: an instance reopens the home an earlier start left",
++            &serde_json::json!({ "instance": inst.name })
++        );
+         if !home.db_path().exists() {
+             tracing::warn!(
+                 instance = %inst.name,
+diff --git a/crates/clax-fleet/src/main.rs b/crates/clax-fleet/src/main.rs
+index 0dd6bfa89..51b54234d 100644
+--- a/crates/clax-fleet/src/main.rs
++++ b/crates/clax-fleet/src/main.rs
+@@ -11,6 +11,7 @@
+ //! - `clax-fleet status`: which process runs which instance, across the
+ //!   fleet, from each shard's `/status`.
+ 
++use antithesis_instrumentation as _;
+ use std::net::SocketAddr;
+ use std::path::PathBuf;
+ use std::sync::Arc;
+@@ -155,6 +156,7 @@ struct Status {
+ }
+ 
+ fn main() -> std::process::ExitCode {
++    antithesis_sdk::antithesis_init();
+     clax_core::set_build_commit(env!("CLAX_BUILD_COMMIT"));
+     let cli = Cli::parse();
+     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
