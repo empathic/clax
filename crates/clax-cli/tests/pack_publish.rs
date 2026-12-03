@@ -1,8 +1,8 @@
 //! `clax publish` of a clax with packs (the Pack API reference, 9.1 and
 //! 9.2), against a daemon of its own: a refusal for the packs' tests says
 //! each case as `clax pack test` does, and `--json` gives the daemon's
-//! whole error; a version whose pack waits for approval says which, at
-//! which hash, and where it is approved.
+//! whole error; a version that carries a pack says nothing waits: the
+//! pack is in force once the version is current.
 use crate::common::Env;
 use std::path::Path;
 
@@ -25,8 +25,6 @@ const BOARD: &[(&str, &str)] = fixture![
     "packs/board/cases/move-archived.json",
     "packs/board/cases/move-to-doing.json",
 ];
-
-const HASH: &str = "sha256:cf89c818baf895c740d247276018525cf23ffcdab0980aa8d245df974d017771";
 
 /// The example clax with a page, under `dir/site`, each of `edits` made
 /// (a path, the text to replace in it and its replacement, once): the
@@ -116,25 +114,16 @@ fn a_refusal_for_the_packs_tests_says_each_case() {
 }
 
 #[test]
-fn a_version_whose_pack_waits_says_which_and_where() {
+fn a_version_with_a_pack_says_nothing_waits() {
     let e = Env::new();
     let site = board(e.dir.path(), &[]);
-    let waiting = format!(
-        "Waiting for approval in Clax: the pack `board` at {HASH}. The person \
-         approves the pack on the artifact's page in Clax: Review, on the bar that names the \
-         packs that wait."
-    );
     let (code, out, err) = publish(&e, &site, false);
     assert_eq!(code, Some(0), "{out}{err}");
-    assert!(out.lines().any(|l| l == waiting), "{out}");
+    assert!(!out.contains("Waiting"), "{out}");
     let (code, out, err) = publish(&e, &site, true);
     assert_eq!(code, Some(0), "{out}{err}");
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(v["waiting"], waiting, "{v}");
-    assert_eq!(
-        v["packs_waiting"],
-        serde_json::json!([{"name": "board", "hash": HASH}]),
-        "{v}"
-    );
+    assert_eq!(v["waiting"], serde_json::Value::Null, "{v}");
+    assert_eq!(v["packs_waiting"], serde_json::json!([]), "{v}");
     e.stop();
 }

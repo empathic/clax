@@ -1,40 +1,42 @@
-//! Approvals of a clax's packs (`pack_approvals` and `pack_texts`,
-//! migration 72; the Pack API reference, section 9.1; the packs design,
-//! section 5, "Approval").
+//! A clax's packs in force, and what each hash of a pack brings with it
+//! (`pack_approvals` and `pack_texts`, migration 72; the Pack API
+//! reference, section 9.1; the packs design, section 5).
 //!
-//! One approval is one pack at one hash: the name, the hash, the version
-//! whose files the approver was shown, the manifest's `needs` and `data`,
-//! the hashes of the packs it depends on, the operations it brings to
-//! ClaxBot's thread runs, who approved it and when. Approving a hash keeps
-//! the text of its files by hash ([`PackTexts`]), so what was approved can
-//! be shown again after the version that carried it stops being current.
+//! A pack needs no approval of its own: it is part of the clax. When a
+//! version that carries packs is recorded (every way a version is made
+//! passes the store's version check, `crate::packs`), each pack of it is
+//! kept in the version's own transaction ([`keep_in`]): one row a pack at a
+//! hash naming the version that carried it last, the manifest's `needs`
+//! and `data`, the hashes of the packs it depends on and the operations it
+//! brings to ClaxBot's thread runs, as the check read them
+//! ([`clax_core::packs::PackBrought`]), and the text of its files by hash
+//! ([`PackTexts`]), so a hash can be served after the version that carried
+//! it stops being current. The row names `clax` as who kept it.
 //!
 //! The state of a hash is computed, never stored ([`HashState`]):
 //!
-//! - **Waiting**: no approval names it.
-//! - **Withdrawn**: its approval is withdrawn. Withdrawing a pack withdraws
-//!   every hash of it; approving a hash again clears that hash's alone.
-//! - **In force**: not withdrawn, its name is a pack the current version
-//!   carries, it is, among the name's approved hashes not withdrawn, the one
-//!   the newest version carried (`pack_versions`), and every pack it depends
-//!   on is in force at the hash it was approved with. A newer hash that
-//!   waits leaves the older one in force; a version that drops the pack
-//!   leaves none in force and withdraws nothing.
-//! - **Serving**: approved, not withdrawn and not in force. A run pinned to
-//!   it may still call it; no new run binds it.
+//! - **In force**: the hash the current version carries, while every pack
+//!   its row depends on is in force at the hash it names. A version that
+//!   drops the pack leaves none in force. A hidden draft has none in force
+//!   (it is held to its app).
+//! - **Serving**: a hash of the pack an earlier version of the clax
+//!   carried. A run pinned to it may still call it; no new run binds it.
+//! - **Waiting**: a hash no version of the clax carried.
 //!
-//! A call of a run pinned to a hash asks [`pack_callable_in`]: one lookup by
-//! the table's key, usable inside the transaction that writes.
+//! A call of a run pinned to a hash asks [`pack_callable_in`]: one lookup
+//! by an index, usable inside the transaction that writes.
 //!
-//! Approving and withdrawing refuse a hidden draft (held to its app) and a
-//! deleted artifact; each is recorded as `artifact.update` with
-//! `fields.pack_approval`, naming who did it. Deleting the artifact removes
-//! its approvals, and a hash's texts once no approval names it.
+//! A person's approval ([`Store::approve_pack`]) changes no hash's state:
+//! it rewrites the hash's row, the operations it brings to thread runs
+//! among it. A withdrawal ([`Store::withdraw_pack`]) marks rows and
+//! changes nothing else; the next version that carries the hash clears
+//! the mark.
 
 use super::Store;
 use super::bot_runs::Tx;
 use super::drafts::is_hidden_in;
 use clax_core::audit::{AuditCtx, AuditKind, AuditRecord};
+use clax_core::packs::{PackBrought, VersionPack};
 use clax_core::{ArtifactId, CoreError, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -176,8 +178,8 @@ fn approval_in(c: &Connection, id: &str, name: &str, hash: &str) -> Result<Optio
 }
 
 /// Whether a run pinned to `name` at `hash` on artifact `id` may call it:
-/// an approval of that hash exists and is not withdrawn. One lookup by the
-/// table's key, inside the transaction `tx` (a journaled write's guard). A
+/// a version of the live artifact carried that hash. One lookup by an
+/// index, inside the transaction `tx` (a journaled write's guard). A
 /// pinned dependency is asked the same.
 ///
 /// # Errors
@@ -189,8 +191,8 @@ pub fn pack_callable_in(tx: &Tx<'_>, id: &str, name: &str, hash: &str) -> Result
 /// Why a run pinned to `name` at `hash`, whose `data` is `data`, may not
 /// write through the pack now, inside the transaction `tx` (the guard of
 /// a library's batch, the Pack API reference 9.1 and 9.4); `None` when it
-/// may. It may not when its approval is withdrawn (or gone with the
-/// artifact), and when the hash is not the one in force on `id` and the
+/// may. It may not when no version of the artifact carried the hash (or
+/// the artifact is gone), and when the hash is not the one in force on `id` and the
 /// hash in force has a greater `data`: the stored shape changed, and only
 /// the newer library writes it (`pack_data_changed`).
 ///
@@ -215,7 +217,7 @@ fn unwritable_in(
 ) -> Result<Option<String>> {
     if !callable_in(c, id, name, hash)? {
         return Ok(Some(format!(
-            "the pack {name}'s approval at the hash this run is bound to was withdrawn"
+            "the pack {name} at the hash this run is bound to is no longer the clax's"
         )));
     }
     let Ok(aid) = ArtifactId::parse(id) else {
@@ -257,12 +259,10 @@ pub fn data_changed(
 
 fn callable_in(c: &Connection, id: &str, name: &str, hash: &str) -> Result<bool> {
     Ok(c.prepare_cached(
-        "SELECT withdrawn_at IS NULL FROM pack_approvals
-         WHERE artifact_id = ?1 AND name = ?2 AND hash = ?3",
+        "SELECT EXISTS (SELECT 1 FROM pack_versions
+         WHERE artifact_id = ?1 AND name = ?2 AND hash = ?3)",
     )?
-    .query_row(params![id, name, hash], |r| r.get(0))
-    .optional()?
-    .unwrap_or(false))
+    .query_row(params![id, name, hash], |r| r.get(0))?)
 }
 
 /// The live artifact's current version; `NotFound` when it is missing or
@@ -296,46 +296,45 @@ fn in_force_in(c: &Connection, id: &ArtifactId) -> Result<BTreeMap<String, Binda
     let Ok(current) = current_in(c, id) else {
         return Ok(BTreeMap::new());
     };
-    // For each pack the current version carries, its approved hash not
-    // withdrawn that the newest version carried.
+    if is_hidden_in(c, id.as_str())? {
+        return Ok(BTreeMap::new());
+    }
+    // Each pack the current version carries, at its hash, with what that
+    // hash brought (none when nothing was kept of it).
     let mut stmt = c.prepare_cached(
-        "SELECT a.name, a.hash, MAX(v.version_n), a.data, a.thread_ops_json, a.deps_json
-         FROM pack_approvals a
-         JOIN pack_versions v
-           ON v.artifact_id = a.artifact_id AND v.name = a.name AND v.hash = a.hash
-         WHERE a.artifact_id = ?1 AND a.withdrawn_at IS NULL
-           AND a.name IN (SELECT name FROM pack_versions WHERE artifact_id = ?1 AND version_n = ?2)
-         GROUP BY a.name, a.hash",
+        "SELECT v.name, v.hash, v.data, a.thread_ops_json, a.deps_json
+         FROM pack_versions v
+         LEFT JOIN pack_approvals a
+           ON a.artifact_id = v.artifact_id AND a.name = v.name AND a.hash = v.hash
+         WHERE v.artifact_id = ?1 AND v.version_n = ?2",
     )?;
     let mut best: BTreeMap<String, (BindablePack, Vec<Dep>)> = BTreeMap::new();
     let mut rows = stmt.query(params![id.as_str(), current])?;
     while let Some(r) = rows.next()? {
-        let ops: String = r.get(4)?;
-        let deps: String = r.get(5)?;
+        let ops: Option<String> = r.get(3)?;
+        let deps: Option<String> = r.get(4)?;
+        let thread_ops: Vec<String> = match ops {
+            Some(ops) => serde_json::from_str(&ops)
+                .map_err(|_| corrupt(id.as_str(), "pack_approvals.thread_ops_json"))?,
+            None => Vec::new(),
+        };
+        let deps: Vec<Dep> = match deps {
+            Some(deps) => serde_json::from_str(&deps)
+                .map_err(|_| corrupt(id.as_str(), "pack_approvals.deps_json"))?,
+            None => Vec::new(),
+        };
         let pack = BindablePack {
             name: r.get(0)?,
             hash: r.get(1)?,
-            version: r.get(2)?,
-            data: r.get(3)?,
-            thread_ops: serde_json::from_str(&ops)
-                .map_err(|_| corrupt(id.as_str(), "pack_approvals.thread_ops_json"))?,
-            deps: Vec::new(),
-        };
-        let deps: Vec<Dep> = serde_json::from_str(&deps)
-            .map_err(|_| corrupt(id.as_str(), "pack_approvals.deps_json"))?;
-        let pack = BindablePack {
+            version: current,
+            data: r.get(2)?,
+            thread_ops,
             deps: deps.clone(),
-            ..pack
         };
-        let newer = best
-            .get(&pack.name)
-            .is_none_or(|(b, _)| pack.version > b.version);
-        if newer {
-            best.insert(pack.name.clone(), (pack, deps));
-        }
+        best.insert(pack.name.clone(), (pack, deps));
     }
-    // A pack whose dependency is not in force at its approved hash is not
-    // in force: removed until nothing changes.
+    // A pack whose dependency is not in force at the hash it depends on is
+    // not in force: removed until nothing changes.
     loop {
         let out: Vec<String> = best
             .iter()
@@ -357,16 +356,78 @@ fn in_force_in(c: &Connection, id: &ArtifactId) -> Result<BTreeMap<String, Binda
 
 /// The state of `name` at `hash` on `id`.
 fn state_in(c: &Connection, id: &ArtifactId, name: &str, hash: &str) -> Result<HashState> {
-    let Some(a) = approval_in(c, id.as_str(), name, hash)? else {
-        return Ok(HashState::Waiting);
-    };
-    if a.withdrawn_at.is_some() {
-        return Ok(HashState::Withdrawn);
+    if in_force_in(c, id)?
+        .get(name)
+        .is_some_and(|p| p.hash == hash)
+    {
+        return Ok(HashState::InForce);
     }
-    Ok(match in_force_in(c, id)?.get(name) {
-        Some(p) if p.hash == hash => HashState::InForce,
-        _ => HashState::Serving,
+    Ok(if callable_in(c, id.as_str(), name, hash)? {
+        HashState::Serving
+    } else {
+        HashState::Waiting
     })
+}
+
+/// Keeps what each of `brought` brings with version `n` of `id`, whose
+/// packs are `packs` (see the [module docs](self)), in the version's
+/// transaction `tx` at `now`: a pack's row at its hash names version `n`
+/// and what the check read of its `needs`, dependencies and `data`. The
+/// operations a hash brings to thread runs are written once, with its
+/// first row: what [`PackBrought::thread_ops`] says (its library's reads
+/// that do not wait), or what a person's approval of that hash named
+/// before; a later version carrying the same hash keeps them.
+pub(crate) fn keep_in(
+    tx: &rusqlite::Transaction<'_>,
+    id: &ArtifactId,
+    n: u32,
+    packs: &[VersionPack],
+    brought: &[PackBrought],
+    now: &str,
+) -> Result<()> {
+    for b in brought {
+        let Some(p) = packs.iter().find(|p| p.name == b.name) else {
+            continue;
+        };
+        let deps: Vec<Dep> = b
+            .deps
+            .iter()
+            .map(|(name, hash)| Dep {
+                name: name.clone(),
+                hash: hash.clone(),
+            })
+            .collect();
+        tx.execute(
+            "INSERT INTO pack_approvals (artifact_id, name, hash, version_n, needs_json,
+                deps_json, thread_ops_json, data, approved_at, by)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'clax')
+             ON CONFLICT (artifact_id, name, hash) DO UPDATE SET
+                version_n = excluded.version_n, needs_json = excluded.needs_json,
+                deps_json = excluded.deps_json, data = excluded.data,
+                withdrawn_at = NULL, withdrawn_by = NULL",
+            params![
+                id.as_str(),
+                p.name,
+                p.hash,
+                n,
+                b.needs.to_string(),
+                serde_json::to_string(&deps).expect("serialisable"),
+                serde_json::to_string(&b.thread_ops).expect("serialisable"),
+                p.data,
+                now,
+            ],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO pack_texts (hash, name, files_json, kept_at) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                p.hash,
+                p.name,
+                serde_json::to_string(&b.texts).expect("serialisable"),
+                now
+            ],
+        )?;
+    }
+    Ok(())
 }
 
 fn refuse_draft(c: &Connection, id: &ArtifactId) -> Result<()> {
@@ -501,6 +562,62 @@ impl Store {
                 record(self, tx, audit, id, fields)?;
             }
             Ok(hashes)
+        })
+    }
+
+    /// The live artifacts whose current version carries a pack nothing was
+    /// kept of at its hash ([`keep_in`]), each with that version: those
+    /// whose version was recorded before packs were kept with it.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn packs_unkept(&self) -> Result<Vec<(ArtifactId, u32)>> {
+        self.with_read(|c| {
+            let mut stmt = c.prepare_cached(
+                "SELECT DISTINCT a.id, a.current_version FROM artifacts a
+                 JOIN pack_versions v ON v.artifact_id = a.id AND v.version_n = a.current_version
+                 WHERE a.deleted_at IS NULL AND NOT EXISTS (
+                     SELECT 1 FROM pack_approvals k
+                     WHERE k.artifact_id = v.artifact_id AND k.name = v.name AND k.hash = v.hash)
+                 ORDER BY a.id",
+            )?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, u32>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows
+                .into_iter()
+                .filter_map(|(id, n)| ArtifactId::parse(&id).ok().map(|id| (id, n)))
+                .collect())
+        })
+    }
+
+    /// Keeps what `brought` brings with version `n` of `id` ([`keep_in`])
+    /// while `n` is its current version; else nothing. What a check reads
+    /// of a version recorded before packs were kept with it.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn keep_brought(&self, id: &ArtifactId, n: u32, brought: &[PackBrought]) -> Result<()> {
+        self.with_tx(|tx| {
+            if current_in(tx, id).ok() != Some(n) {
+                return Ok(());
+            }
+            let packs = {
+                let mut stmt = tx.prepare_cached(
+                    "SELECT name, hash, clax_pack, data FROM pack_versions
+                     WHERE artifact_id = ?1 AND version_n = ?2",
+                )?;
+                stmt.query_map(params![id.as_str(), n], |r| {
+                    Ok(VersionPack {
+                        name: r.get(0)?,
+                        hash: r.get(1)?,
+                        clax_pack: r.get(2)?,
+                        data: r.get(3)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            keep_in(tx, id, n, &packs, brought, &self.now())
         })
     }
 

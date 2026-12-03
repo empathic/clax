@@ -6,7 +6,7 @@ macro_rules! codes {
     ($($(#[$doc:meta])* $v:ident = $s:literal,)*) => {
         /// The stable code of a refusal (section 11): what a program reads
         /// to tell one refusal from another. Its text never changes.
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
         pub enum Code {
             $($(#[$doc])* $v,)*
         }
@@ -98,7 +98,7 @@ impl fmt::Display for Code {
 }
 
 /// Where in its file a refusal is.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Place {
     /// The file, or the directory, as a whole: a path that breaks the
     /// layout, a file over its size, a pack with too many skills.
@@ -136,7 +136,9 @@ impl fmt::Display for Place {
 /// `F9` or `G10`. An eval (1.1) shares `H5` with `duplicate_entry` and
 /// `invalid_pattern`, and `H16` with `invalid_reference`,
 /// `missing_reference` and `invalid_document` (section 11).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum Step {
     A1,
     A2,
@@ -231,7 +233,7 @@ pub enum Step {
 }
 
 /// One refusal found in one file, before it is said where the file is.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Fail {
     pub step: Step,
     pub code: Code,

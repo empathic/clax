@@ -513,6 +513,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "clax-checker"
+version = "0.9.0"
+dependencies = [
+ "clax-bot-sandbox",
+ "clax-pack",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "clax-cli"
 version = "0.9.0"
 dependencies = [
@@ -750,6 +759,7 @@ dependencies = [
  "clax-bot",
  "clax-bot-sandbox",
  "clax-core",
+ "clax-pack-run",
  "clax-realtime",
  "clax-rt",
  "clax-sample",
@@ -817,6 +827,7 @@ dependencies = [
  "oxc_ast_visit",
  "oxc_parser",
  "oxc_span",
+ "serde",
  "serde_json",
 ]
 
@@ -965,6 +976,9 @@ dependencies = [
 [[package]]
 name = "clax-stack"
 version = "0.9.0"
+dependencies = [
+ "wasm-bindgen",
+]
 
 [[package]]
 name = "clax-store"
@@ -1043,6 +1057,7 @@ dependencies = [
  "clax-do-vfs",
  "clax-git",
  "clax-http",
+ "clax-pack-run",
  "clax-realtime",
  "clax-rt",
  "clax-sample",

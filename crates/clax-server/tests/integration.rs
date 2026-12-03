@@ -58,6 +58,8 @@ mod api_caching;
 mod api_canary;
 #[cfg(any(not(clax_split), clax_split = "api_changelog"))]
 mod api_changelog;
+#[cfg(any(not(clax_split), clax_split = "api_clax_runs"))]
+mod api_clax_runs;
 #[cfg(any(not(clax_split), clax_split = "api_claxbot"))]
 mod api_claxbot;
 #[cfg(any(not(clax_split), clax_split = "api_claxbot_packs"))]
@@ -188,6 +190,8 @@ mod api_restore;
 mod api_room;
 #[cfg(any(not(clax_split), clax_split = "api_sample"))]
 mod api_sample;
+#[cfg(any(not(clax_split), clax_split = "api_sample_keys"))]
+mod api_sample_keys;
 #[cfg(any(not(clax_split), clax_split = "api_seats"))]
 mod api_seats;
 #[cfg(any(not(clax_split), clax_split = "api_sessions"))]

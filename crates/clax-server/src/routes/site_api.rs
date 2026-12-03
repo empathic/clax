@@ -14,7 +14,7 @@
 //! | `assets/<asset ID>` | `DELETE` | `/api/artifacts/<id>/assets/<asset ID>` (an asset of `<id>`'s alone) |
 //! | `room` | `GET` (a WebSocket) | `/api/artifacts/<id>/room` |
 //! | `artifact` | `GET`, `HEAD` | `/api/artifacts/<id>`, its `capabilities` the declaration in force ([`in_force_as_declared`]; a `HEAD` answer without the `ETag` and `Content-Length` of the full one) |
-//! | `whoami` | `GET` | `{kind, id?, name?, level, can_edit}` ([`whoami`]) |
+//! | `whoami` | `GET` | `{kind, id?, name?, level, can_edit, answers_for}` ([`whoami`]) |
 //! | `analytics` | `POST` | a page view the bridge reports; 204, counted or not ([`page_view`]) |
 //! | `read/<source>/docs`, `read/<source>/docs/<path>` | `GET` | `/api/artifacts/<source>/docs…` read for this artifact (`X-Clax-Reader`, [`read_source`]) |
 //! | `docs:collections` | `GET` | the site's alone: `{collections: [path]}`, the collections holding a document the caller may read ([`docs::readable_collections`]; the public host's `docs:collections` is the owner's listing) |
@@ -134,7 +134,6 @@ fn inner(state: &AppState) -> axum::Router {
     #[cfg(not(target_arch = "wasm32"))]
     let r = r.route("/api/artifacts/{aid}/room", get(room::room));
     // The `bot` capability's routes, mounted here and nowhere else.
-    #[cfg(not(target_arch = "wasm32"))]
     let r = {
         use super::bot_pages;
         let serve_limit = state.bot_pages.limits().request_bytes;
@@ -151,21 +150,7 @@ fn inner(state: &AppState) -> axum::Router {
             )
     };
     #[cfg(target_arch = "wasm32")]
-    let r = r
-        .route("/api/artifacts/{aid}/room", get(room::room_socket))
-        // A Worker runs no clax's packs: its pages start no agent and
-        // answer no run, as a hosted daemon's do not.
-        .route(
-            "/api/artifacts/{aid}/bot/{*rest}",
-            axum::routing::any(|| async {
-                ApiError::new(
-                    axum::http::StatusCode::NOT_IMPLEMENTED,
-                    "not_yet",
-                    "a hosted Clax runs no clax's packs, so its pages start no agent and answer \
-                     no run",
-                )
-            }),
-        );
+    let r = r.route("/api/artifacts/{aid}/room", get(room::room_socket));
     r.fallback(|| async { ApiError::not_found() })
         .with_state(state.clone())
 }
@@ -628,7 +613,11 @@ pub(crate) fn site_hosted_request(
 /// caller's `db` level (`public` for a guest, a link viewer and a visitor);
 /// `can_edit` whether they may publish the artifact's versions (the owner,
 /// on a hosted daemon at an artifact the owner made or one shared with them
-/// to edit, and a person whose rights `update` it).
+/// to edit, and a person whose rights `update` it); `answers_for` whether
+/// they answer for the clax, as its page's `bot` capability is served to
+/// them (`crate::bot::pages::answers_for`: on a person's own Clax the
+/// owner, on a hosted one the page's maker), which the bridge offers
+/// `bot` by.
 async fn whoami(s: &AppState, aid: &ArtifactId, caller: &SiteCaller) -> Result<Response, ApiError> {
     let (caller, aid, hosted) = (caller.clone(), aid.clone(), s.hosted.is_some());
     let v = s
@@ -660,7 +649,21 @@ async fn whoami(s: &AppState, aid: &ArtifactId, caller: &SiteCaller) -> Result<R
                 SiteCaller::Holder(Holder::Link) => ("link", None, None, false),
                 SiteCaller::Visitor(vid) => ("visitor", Some(vid.clone()), None, false),
             };
-            let mut v = json!({"kind": kind, "level": level.as_str(), "can_edit": can_edit});
+            let person = match &caller {
+                SiteCaller::Holder(Holder::Owner) => Some(clax_store::roles::OWNER),
+                SiteCaller::Holder(Holder::Person(pid)) => Some(pid.as_str()),
+                _ => None,
+            };
+            let answers_for = match person {
+                Some(p) => crate::bot::pages::answers_for(st, hosted, p, aid.as_str())?,
+                None => false,
+            };
+            let mut v = json!({
+                "kind": kind,
+                "level": level.as_str(),
+                "can_edit": can_edit,
+                "answers_for": answers_for,
+            });
             if let Some(id) = id {
                 v["id"] = json!(id);
             }

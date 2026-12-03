@@ -4,6 +4,7 @@ load(":worker.bzl", "wasm_check_test")
 
 exports_files([
     "Cargo.lock",
+    "checker_glue.mjs",
     "worker_bundle.mjs",
 ])
 
@@ -144,12 +145,14 @@ wasm_check_test(
     libs = [
         "//crates/clax-bot:clax_bot_wasm",
         "//crates/clax-bot-sandbox:clax_bot_sandbox_wasm",
+        "//crates/clax-checker:clax_checker_wasm",
         "//crates/clax-content-git:clax_content_git_wasm",
         "//crates/clax-core:clax_core_wasm",
         "//crates/clax-http:clax_http_wasm",
         "//crates/clax-stack:clax_stack_wasm",
         "//crates/clax-mcp:clax_mcp_wasm",
         "//crates/clax-pack:clax_pack_wasm",
+        "//crates/clax-pack-run:clax_pack_run_wasm",
         "//crates/clax-realtime:clax_realtime_wasm",
         "//crates/clax-rt:clax_rt_wasm",
         "//crates/clax-sample:clax_sample_wasm",

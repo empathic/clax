@@ -27,7 +27,7 @@ describe("PublishAnywayDialog", () => {
     expect(d.dialog.getAttribute("role")).toBe("alertdialog");
     expect(d.dialog.textContent).toContain("could not be decided on this machine");
     expect(d.dialog.textContent).toContain("The version is then published");
-    expect(d.dialog.textContent).toContain("can still be approved");
+    expect(d.dialog.textContent).toContain("cannot be approved, and its library runs on nothing, until its tests pass");
     // An author's pack name is text, never markup.
     expect(d.dialog.querySelector("b")).toBeNull();
     expect(d.dialog.querySelector("[data-undecided]")!.textContent).toContain("<b>board</b>");
@@ -56,7 +56,7 @@ describe("PackApprovalDialog's tests line", () => {
     flushSync();
     const line = document.querySelector("[data-tests]")!;
     expect(line.getAttribute("data-tests")).toBe("accepted");
-    expect(line.textContent).toBe("Its tests could not be decided on this machine; it was published anyway by the owner.");
+    expect(line.textContent).toBe("Its tests could not be decided on this machine; it was published anyway by the owner. It can be approved only once its tests pass; they run again in the background.");
   });
 });
 

@@ -1212,10 +1212,11 @@ pub fn start_run(
 }
 
 /// Whether `p`, a pack in force on `aid`, binds into a new run on this
-/// build, of whatever kind: not when its tests are decided failed here;
-/// with no result here it binds, and its tests are started in the
-/// background (`clax_store::Store::pack_bindable`, the installed check's
-/// answer). The one place a new run asks it.
+/// build, of whatever kind: only when its tests passed here; decided
+/// failed, or not yet passed (no result here, or undecided: then its tests
+/// are started in the background), it does not
+/// (`clax_store::Store::pack_bindable`, the installed check's answer). The
+/// one place a new run asks it.
 ///
 /// # Errors
 /// The store's; the check's.
@@ -1223,14 +1224,14 @@ pub fn pack_binds(
     st: &Store,
     aid: &ArtifactId,
     p: &clax_store::pack_approvals::BindablePack,
-) -> clax_core::Result<bool> {
+) -> clax_core::Result<clax_core::packs::Bindable> {
     let pack = st
         .version_packs(aid, p.version)?
         .into_iter()
         .find(|v| v.name == p.name && v.hash == p.hash);
     match &pack {
         Some(pack) => st.pack_bindable(aid, p.version, pack),
-        None => Ok(true),
+        None => Ok(clax_core::packs::Bindable::Binds),
     }
 }
 
@@ -1245,7 +1246,6 @@ pub fn pack_binds(
 ///
 /// # Errors
 /// The store's.
-#[cfg(not(target_arch = "wasm32"))]
 fn pack_bindings(
     st: &Store,
     aid: &ArtifactId,
@@ -1261,22 +1261,22 @@ fn pack_bindings(
     if carried.is_empty() {
         return Ok((Vec::new(), Vec::new(), Vec::new()));
     }
-    // A pack whose tests are decided failed on this build is left out of
-    // new runs (`clax_server::pack_tests::Tests::bindable`); one with no
-    // result here binds, its tests decided in the background.
+    // A pack whose tests have not passed on this build is left out of new
+    // runs (`clax_server::pack_tests::Tests::bindable`): `tests_failed`
+    // when they failed here, `tests_inconclusive` while they are not yet
+    // decided passed (decided in the background meanwhile).
     let mut left_out = Vec::new();
     // A pack that calls another pack's library (reference 8.10) is bound
     // as any other: its provider runs its dependencies at the hashes its
     // approval recorded.
     let mut in_force = Vec::new();
     for p in st.packs_in_force(aid)? {
-        if pack_binds(st, aid, &p)? {
-            in_force.push(p);
-        } else {
-            left_out.push(clax_bot::joins::PackLeftOut {
+        match pack_binds(st, aid, &p)?.code() {
+            None => in_force.push(p),
+            Some(why) => left_out.push(clax_bot::joins::PackLeftOut {
                 name: p.name.clone(),
-                why: "tests_failed".into(),
-            });
+                why: why.into(),
+            }),
         }
     }
     let mut skills = Vec::new();
@@ -1331,20 +1331,6 @@ fn pack_bindings(
         });
     }
     Ok((packs, left_out, skills))
-}
-
-/// No run binds a pack on the Worker ([`Bot::packs`] is false there).
-#[cfg(target_arch = "wasm32")]
-fn pack_bindings(
-    _st: &Store,
-    _aid: &ArtifactId,
-    _current: u32,
-) -> clax_core::Result<(
-    Vec<clax_store::bot_runs::StoredBinding>,
-    Vec<clax_bot::joins::PackLeftOut>,
-    Vec<clax_bot::skills::Listed>,
-)> {
-    Ok((Vec::new(), Vec::new(), Vec::new()))
 }
 
 /// What a person's comment on a thread ClaxBot answered does (spec

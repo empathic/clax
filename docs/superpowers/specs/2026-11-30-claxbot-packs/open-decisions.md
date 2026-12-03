@@ -23,17 +23,26 @@ sections say where the code departs from them.
 
 1. **Hosted Clax and packs.** Does a hosted Clax refuse every version
    whose `clax.json` lists packs?
-   - Today: every hosted Clax refuses, `packs_unavailable`: the Worker,
-     and a native daemon in hosted mode, which installs no version check
-     (`crates/clax-server/src/packs.rs` `install`), so its store gives the
-     Worker's refusal (`clax_core::packs::packs_unavailable`).
-   - Options: refuse on every hosted Clax; accept on static checks and
-     never run; run cases and libraries there in a sandbox.
-   - Recommend: **refuse**, as built. A version is published only when
-     its packs pass, and a hosted Clax runs none.
-   - Evals follow it: a hosted daemon mounts none of the eval routes
-     (`crates/clax-server/src/router.rs`, beside `agent-runs`), so each
-     is 404 there, and no hosted Clax has a pack in force to evaluate.
+   - Decided by the owner, Alex, on 2026-12-02: no. A hosted Clax
+     (clax.dev) is the primary target for packs, and on it the page's
+     maker stands where the owner stands on a person's own Clax.
+   - Built for a native daemon in hosted mode: it installs the version
+     check with the packs' tests (`crates/clax-server/src/packs.rs`
+     `install`), binds packs into runs and serves the skills provider
+     (`crates/clax-server/src/bot.rs`), and mounts agent runs and evals
+     (`crates/clax-server/src/router.rs`); the outside-host protocol stays
+     a local daemon's. The page's `bot` capability, its page calls, a
+     variant started without its version and evals are its maker's
+     (`clax_http::agent::administers`; `crate::bot::pages::answers_for`).
+     Tests: `api_pack_tests::a_hosted_daemon_tests_packs_and_their_maker_approves_them`,
+     `api_bot_pages::on_a_hosted_clax_the_page_s_maker_alone_uses_its_bot`,
+     `api_agent_runs::on_a_hosted_clax_the_maker_may_omit_a_variant_s_version_and_runs_stay_their_starter_s`,
+     `api_pack_evals::on_a_hosted_clax_the_maker_alone_runs_a_pack_s_evals`,
+     `api_site_packs::on_a_hosted_clax_the_maker_s_page_loads_its_packs`.
+   - The hosted Worker checks, tests and approves packs and serves their
+     libraries to the page, and runs evals; binding them into thread runs,
+     the page's `bot` capability and agent runs there are the Worker steps
+     in progress.
    - Records: b3aa6f29, 83c0f26a, f767f0d3.
 
 2. **Who may start a clax's agents.** May anyone who may send the
@@ -124,22 +133,40 @@ sections say where the code departs from them.
 
 9. **Approving an untested hash.** May a hash published with its
    undecided tests accepted be approved and come into force?
-   - Today: yes; approval reads no test result
-     (`crates/clax-server/src/routes/pack_approvals.rs`), and the dialog
-     shows the hash's tests.
-   - Options: yes; refuse approval or binding unless the hash passed on
-     this build.
-   - Recommend: **yes**: the same person accepted it and approves it.
+   - Decided by the owner, Alex, on 2026-12-02: no. "A pack should never
+     run that fails its tests": only a pack hash that has passed its tests
+     on this build may be approved, come into force, or be bound into a
+     run or a page.
+   - Built: the approval route refuses a hash whose tests failed on this
+     build 400 `tests_failed`, and one whose tests have not passed here
+     (none run yet, or undecided, accepted or not) 409
+     `tests_inconclusive`, starting its tests in the background so the same
+     approval passes once they pass
+     (`crates/clax-server/src/routes/pack_approvals.rs` `approvable`, over
+     `Store::pack_bindable`); the approval read's `tests.refused` says
+     which. "Publish anyway" still publishes the version (its page, its
+     other packs); the hash waits until its tests pass.
+     Tests: `api_pack_tests::a_hash_published_anyway_is_approved_only_once_its_tests_pass`,
+     `api_pack_tests::a_hash_whose_tests_failed_here_is_not_approved`.
    - Records: 7714a16c.
 
 10. **After an upgrade.** May the first run on a new Clax build call a
     library whose tests have not yet run on that build?
-    - Today: yes: the hash binds and its suite runs once in the
-      background; a hash that fails is left out of later runs
-      (`Tests::bindable`).
-    - Options: accept; block binding until the result exists; gate each
-      call.
-    - Recommend: **accept**.
+    - Decided by the owner, Alex, on 2026-12-02: no. Nothing binds until
+      the hash's suite has passed on the new build.
+    - Built: `Tests::bindable` answers `Bindable::Undecided` for a hash
+      with no result (or an undecided one) on this build and starts its
+      suite in the background (`decide_later`, once per hash and build at a
+      time). Meanwhile a thread run leaves the pack out
+      (`packs_left_out` `tests_inconclusive`), and a start of its agents
+      or a page's registration for it is refused 409 `tests_inconclusive`,
+      the same request passing once the suite passes; a failing suite
+      keeps it out (`tests_failed`, 400).
+      Tests: `api_pack_tests::after_a_new_build_a_pack_binds_only_once_its_suite_passes_there`,
+      `api_pack_tests::on_a_new_build_a_pack_in_force_is_decided_once_and_left_out_when_it_fails`,
+      `api_pack_tests::an_agent_s_start_follows_its_pack_s_tests_on_this_build`,
+      `api_claxbot_packs::after_a_new_build_a_run_leaves_a_pack_out_until_its_tests_pass_there`,
+      `api_bot_pages::after_a_new_build_a_page_registers_only_once_the_pack_s_tests_pass_there`.
     - Records: 8dfb08e3.
 
 ### The contract a script and a page see
@@ -152,6 +179,10 @@ sections say where the code departs from them.
       goldens).
     - Recommend: **declare**: a script decides by code, and changing it
       later changes scripts' behaviour.
+    - Decided (Alex, 2026-12-02): **declare**. Built: `draft.publish`
+      declares `@throws tests_failed @throws tests_inconclusive` and
+      answers a test refusal with its code (`host::host_error`);
+      `invalid_pack` and `packs_unavailable` stay `invalid`.
     - Records: bfc5d2a1.
 
 12. **Skill names.** Is a skill named bare (`wip-limits`) or
@@ -161,6 +192,10 @@ sections say where the code departs from them.
     - Options: bare; qualified, which never collides.
     - Recommend: **qualified**: it reads as an agent's name does, and a
       later change breaks every script and pack that reads a skill.
+    - Decided (Alex, 2026-12-02): **qualified**. Built: a skill is
+      `<pack>/<skill>` in the run's listing, the prompt and
+      `clax.skills.read`'s answer; a bare name is `not_found`, naming the
+      qualified one; the collision rule is gone (`crates/clax-bot/src/skills.rs`).
     - Records: 015d3e79.
 
 13. **"Serving".** Does `serving` mean an older approved hash that an
@@ -183,6 +218,11 @@ sections say where the code departs from them.
     - Options: cancel in the delete's transaction (every artifact's
       runs); keep.
     - Recommend: **cancel**.
+    - Decided (Alex, 2026-12-02): **cancel**. Built: the delete's
+      transaction asks every unended ClaxBot run of the artifact to stop,
+      its evals' trials among them (`Store::stop_runs_of_artifact_in`,
+      `crates/clax-store/src/bot_runs.rs`), and the delete route tells
+      their drivers.
     - Records: 9fd18d43.
 
 ## Tier 2: decide before the feature reaches more people

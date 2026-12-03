@@ -41,6 +41,7 @@ const LEFT_OUT: Record<string, string> = {
   limit: "the run already had as many packs as a run may",
   unsupported: "this Clax cannot run it",
   tests_failed: "its tests fail on this build of Clax",
+  tests_inconclusive: "its tests have not passed on this build of Clax yet",
 };
 /** A pack left out of the run and why, in words; a reason this shell has no words for is never shown as it is. */
 export function leftOutWords(p: { name: string; why: string }): string {

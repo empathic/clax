@@ -1,6 +1,8 @@
-//! Approving a clax's packs (`clax_server::routes::pack_approvals`): the
-//! read of each pack the current version carries, approval pinned by
-//! version and hash, withdrawal, and who may.
+//! A clax's packs (`clax_server::routes::pack_approvals`): each pack the
+//! current version carries is in force with it, asking nobody; the read
+//! of them, the routes kept for their clients (an approval pinned by
+//! version and hash, a withdrawal that changes no state), and who may
+//! call them.
 
 use clax_core::ArtifactId;
 use clax_testkit::TestServer;
@@ -46,6 +48,11 @@ async fn board(
     };
     let (s, v) = send(authed(ts, Method::POST, &path).json(&body)).await;
     assert!(s == 201 || s == 200, "{s}: {v}");
+    assert_eq!(
+        v["pending_packs"],
+        json!([]),
+        "nothing waits for a pack: {v}"
+    );
     aid.map_or_else(
         || v["artifact"]["id"].as_str().unwrap().to_string(),
         str::to_string,
@@ -76,9 +83,10 @@ async fn approve(ts: &TestServer, aid: &str, body: Value) -> (u16, Value) {
 }
 
 #[tokio::test]
-async fn the_owner_reads_approves_and_withdraws_a_pack_pinned_by_hash() {
+async fn a_pack_is_in_force_at_publish_and_a_changed_one_with_its_version() {
     let ts = TestServer::spawn().await;
     let aid = board(&ts, None, 0, "<p>1", &[]).await;
+    let id = ArtifactId::parse(&aid).unwrap();
     let v = packs(&ts, &aid).await;
     assert_eq!(v["version"], 1);
     // What this Clax allows a run of any agent, which the dialog holds
@@ -94,13 +102,14 @@ async fn the_owner_reads_approves_and_withdraws_a_pack_pinned_by_hash() {
         }),
         "{v}"
     );
+    // In force with its version: nobody was asked.
     let p = &v["packs"][0];
     assert_eq!(
         (p["name"].as_str(), p["hash"].as_str(), p["state"].as_str()),
-        (Some("board"), Some(BOARD_HASH), Some("waiting")),
+        (Some("board"), Some(BOARD_HASH), Some("in_force")),
         "{v}"
     );
-    assert_eq!(p["in_force"], Value::Null);
+    assert_eq!(p["in_force"], BOARD_HASH);
     assert_eq!(p["needs"]["db"]["write"], json!(["cards", "columns"]));
     assert_eq!(
         p["thread_default"],
@@ -122,6 +131,17 @@ async fn the_owner_reads_approves_and_withdraws_a_pack_pinned_by_hash() {
             .iter()
             .any(|o| o["name"] == "board.selection" && o["answered_by"] == "page")
     );
+    // What a new run binds: the library's reads that do not wait, as the
+    // check read them, and the files kept by hash.
+    let bound = ts.store.packs_in_force(&id).unwrap();
+    assert_eq!(
+        (bound[0].hash.as_str(), bound[0].thread_ops.clone()),
+        (
+            BOARD_HASH,
+            vec!["board.cards".to_string(), "board.columns.list".to_string()]
+        )
+    );
+    assert!(ts.store.pack_text(BOARD_HASH).unwrap().is_some());
 
     // Refused: fields missing, a stale version, another hash, an
     // operation the library does not answer.
@@ -136,12 +156,6 @@ async fn the_owner_reads_approves_and_withdraws_a_pack_pinned_by_hash() {
     let other = format!("sha256:{}", "0".repeat(64));
     let (s, b) = approve(&ts, &aid, json!({"version": 1, "hash": other})).await;
     assert_eq!((s, code(&b)), (409, "stale_version"), "{b}");
-    assert_eq!(
-        b["error"]["message"],
-        "the pack to approve changed: the current version is 1; read the packs again and \
-         approve what they show",
-        "{b}"
-    );
     let (s, b) = approve(
         &ts,
         &aid,
@@ -150,26 +164,12 @@ async fn the_owner_reads_approves_and_withdraws_a_pack_pinned_by_hash() {
     .await;
     assert_eq!((s, code(&b)), (400, "invalid_args"), "{b}");
 
-    // Approved, with a write brought to thread runs.
-    let (s, b) = approve(
-        &ts,
-        &aid,
-        json!({"version": 1, "hash": BOARD_HASH, "thread_ops": ["board.move", "board.cards"]}),
-    )
-    .await;
-    assert_eq!(s, 200, "{b}");
-    assert_eq!(b["state"], "in_force");
-    assert_eq!(
-        b["approval"]["thread_ops"],
-        json!(["board.cards", "board.move"])
-    );
-    assert_eq!(b["approval"]["by"], "owner");
-
-    // The same pack republished keeps its approval.
+    // The same pack republished stays in force.
     board(&ts, Some(&aid), 1, "<p>2", &[]).await;
     assert_eq!(packs(&ts, &aid).await["packs"][0]["state"], "in_force");
 
-    // A changed pack waits; the approved hash stays in force.
+    // A changed pack is in force with its version, with no call to any
+    // approval route; the older hash serves the runs pinned to it.
     let skill = "# Work-in-progress limits\n\nKeep them low.\n";
     board(
         &ts,
@@ -185,7 +185,7 @@ async fn the_owner_reads_approves_and_withdraws_a_pack_pinned_by_hash() {
     assert_ne!(h2, BOARD_HASH);
     assert_eq!(
         (p["state"].as_str(), p["in_force"].as_str()),
-        (Some("waiting"), Some(BOARD_HASH))
+        (Some("in_force"), Some(h2.as_str()))
     );
     assert_eq!(p["changes"]["since"], BOARD_HASH);
     assert_eq!(
@@ -193,26 +193,15 @@ async fn the_owner_reads_approves_and_withdraws_a_pack_pinned_by_hash() {
         "{p}"
     );
     assert_eq!(p["changes"]["changed"][0]["after"], skill);
-    // Approving it leaves the older one serving runs pinned to it.
-    let (s, b) = approve(&ts, &aid, json!({"version": 3, "hash": h2})).await;
-    assert_eq!(s, 200, "{b}");
-    let id = ArtifactId::parse(&aid).unwrap();
+    let bound = ts.store.packs_in_force(&id).unwrap();
+    assert_eq!((bound[0].hash.as_str(), bound[0].version), (h2.as_str(), 3));
     assert_eq!(
         ts.store.pack_state(&id, "board", BOARD_HASH).unwrap(),
         clax_store::pack_approvals::HashState::Serving
     );
-    // The read shows each approval's state: the older one serving.
-    let approvals = packs(&ts, &aid).await["packs"][0]["approvals"].clone();
-    let states: Vec<(&str, &str)> = approvals
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|a| (a["hash"].as_str().unwrap(), a["state"].as_str().unwrap()))
-        .collect();
-    assert!(states.contains(&(BOARD_HASH, "serving")), "{approvals}");
-    assert!(states.contains(&(h2.as_str(), "in_force")), "{approvals}");
+    assert!(ts.store.pack_callable(&id, "board", BOARD_HASH).unwrap());
 
-    // Withdrawn: every hash; then the current one approved again.
+    // A withdrawal, still routed, takes nothing out of force.
     let (s, b) = send(authed(
         &ts,
         Method::DELETE,
@@ -220,24 +209,17 @@ async fn the_owner_reads_approves_and_withdraws_a_pack_pinned_by_hash() {
     ))
     .await;
     assert_eq!(s, 200, "{b}");
-    let mut gone: Vec<String> = serde_json::from_value(b["withdrawn"].clone()).unwrap();
-    gone.sort();
-    let mut want = vec![BOARD_HASH.to_string(), h2.clone()];
-    want.sort();
-    assert_eq!(gone, want);
-    assert_eq!(packs(&ts, &aid).await["packs"][0]["state"], "withdrawn");
-    let (s, b) = approve(&ts, &aid, json!({"version": 3, "hash": h2})).await;
-    assert_eq!((s, b["state"].as_str()), (200, Some("in_force")), "{b}");
-    assert!(!ts.store.pack_callable(&id, "board", BOARD_HASH).unwrap());
+    assert_eq!(packs(&ts, &aid).await["packs"][0]["state"], "in_force");
+    assert!(ts.store.pack_callable(&id, "board", BOARD_HASH).unwrap());
 
-    // A fork starts with none.
+    // A fork's pack is in force at once.
     let (s, f) =
         send(authed(&ts, Method::POST, &format!("/api/artifacts/{aid}/fork")).json(&json!({})))
             .await;
     assert_eq!(s, 201, "{f}");
     let fork = f["artifact"]["id"].as_str().unwrap();
-    assert_eq!(packs(&ts, fork).await["packs"][0]["state"], "waiting");
-    // Deleting the clax removes its approvals.
+    assert_eq!(packs(&ts, fork).await["packs"][0]["state"], "in_force");
+    // Deleting the clax removes what was kept of its packs.
     let (s, _) = send(authed(
         &ts,
         Method::DELETE,
@@ -246,6 +228,34 @@ async fn the_owner_reads_approves_and_withdraws_a_pack_pinned_by_hash() {
     .await;
     assert_eq!(s, 204);
     assert!(!ts.store.pack_callable(&id, "board", &h2).unwrap());
+}
+
+/// A home whose version carrying a pack was recorded before packs were
+/// kept with their version: the pack is in force by its version, and what
+/// a run binds of it is kept from its files (`clax_server::packs::keep_unkept`,
+/// which a daemon runs as it starts).
+#[tokio::test]
+async fn a_pack_recorded_before_is_kept_from_its_files() {
+    let ts = TestServer::spawn().await;
+    let aid = board(&ts, None, 0, "<p>1", &[]).await;
+    let id = ArtifactId::parse(&aid).unwrap();
+    rusqlite::Connection::open(ts.home.db_path())
+        .unwrap()
+        .execute("DELETE FROM pack_approvals", [])
+        .unwrap();
+    assert_eq!(packs(&ts, &aid).await["packs"][0]["state"], "in_force");
+    assert!(
+        ts.store.packs_in_force(&id).unwrap()[0]
+            .thread_ops
+            .is_empty()
+    );
+    clax_server::packs::keep_unkept(&ts.store).await.unwrap();
+    assert!(ts.store.packs_unkept().unwrap().is_empty());
+    assert_eq!(
+        ts.store.packs_in_force(&id).unwrap()[0].thread_ops,
+        ["board.cards", "board.columns.list"]
+    );
+    assert!(ts.store.pack_text(BOARD_HASH).unwrap().is_some());
 }
 
 #[tokio::test]
@@ -298,5 +308,12 @@ async fn no_agent_page_other_origin_or_person_approves_a_pack() {
     .await;
     assert_eq!((s, code(&b)), (403, "admin_only"), "{b}");
     let id = ArtifactId::parse(&aid).unwrap();
-    assert!(ts.store.pack_approvals(&id).unwrap().is_empty());
+    assert!(
+        ts.store
+            .pack_approvals(&id)
+            .unwrap()
+            .iter()
+            .all(|a| a.by == "clax"),
+        "no refused approval is written"
+    );
 }

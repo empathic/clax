@@ -7,7 +7,9 @@
 //! The flight ends then too, with an `upstream_error` frame, so no identical
 //! call follows it and a reader that attached as the last one left ends.
 
-use super::provider::{Block, ProviderEvent, ProviderRequest, Role, Stop, Turn, Usage};
+use super::provider::{
+    Block, ProviderEvent, ProviderRequest, Role, SampleProvider, Stop, Turn, Usage,
+};
 use super::request::{Prepared, Tier, Verb};
 use super::{Sampler, ToolOutput, json_reply};
 use clax_rt::AbortHandle;
@@ -184,14 +186,16 @@ fn fail(flight: &Flight, code: &'static str, message: impl Into<String>) {
     });
 }
 
-/// Runs call `call_id` (already registered with [`Sampler::open_call`]) and
-/// pushes its frames into `flight`. `on_usage` is awaited after each round
+/// Runs call `call_id` (already registered with [`Sampler::open_call`]) on
+/// `provider` (the one the route chose for this call: the sampler's, or one
+/// on ClaxBot's key) and pushes its frames into `flight`. `on_usage` is awaited after each round
 /// that ends, before anything else of the call goes on, with the model and
 /// the tokens the round was billed for.
 /// `on_finish` runs once: with the answer just before a successful `Done` is
 /// pushed, with `None` on any failure or when the run is aborted.
 pub async fn drive(
     sampler: Arc<Sampler>,
+    provider: Arc<dyn SampleProvider>,
     call_id: String,
     p: Prepared,
     flight: Arc<Flight>,
@@ -200,14 +204,6 @@ pub async fn drive(
 ) {
     let _forget = Forget(sampler.clone(), call_id.clone());
     let mut finish = Finish(Some(on_finish));
-    let Some(provider) = sampler.provider().cloned() else {
-        fail(
-            &flight,
-            "sampling_disabled",
-            "no sample provider is configured on this machine",
-        );
-        return;
-    };
     let rounds = if p.tools.is_empty() {
         1
     } else {

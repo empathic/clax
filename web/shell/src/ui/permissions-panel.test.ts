@@ -4,7 +4,7 @@ import { writable } from "svelte/store";
 import PermissionsPanel from "./PermissionsPanel.svelte";
 import { permissionsOpen } from "./more-menu.svelte";
 import type { PackApprovalsView } from "../caps/pack-approval";
-import { HASH1, HASH2, approval, packView, packsAnswer } from "../test/packs";
+import { HASH1, packsAnswer } from "../test/packs";
 
 let token: string | null = "tok";
 vi.mock("../api", async orig => ({ ...(await orig<typeof import("../api")>()), getToken: () => Promise.resolve(token) }));
@@ -144,66 +144,12 @@ describe("PermissionsPanel", () => {
     expect(document.querySelector(".policy")).toBeNull();
   });
 
-  it("lists each pack the current version carries with its state in plain words, and the earlier hashes that still serve runs", async () => {
-    const packs = packsAnswer([
-      packView({ hash: HASH2, state: "in_force", in_force: HASH2, approvals: [approval({ hash: HASH1 }), approval({ hash: HASH2, version: 4 })] }),
-      packView({ name: "notes", state: "withdrawn", approvals: [approval({ name: "notes", withdrawn_at: "2026-11-21T00:00:00Z" })] }),
-      packView({ name: "tasks" }),
-    ]);
-    setup(answer(), { packs: [packs] });
-    permissionsOpen.current!();
-    const board = await vi.waitFor(() => { const r = document.querySelector("[data-permission='pack:board']"); expect(r).not.toBeNull(); return r!; });
-    expect(board.textContent).toContain("ClaxBot pack “board”");
-    expect(board.textContent).toContain("In force");
-    expect(board.textContent).toContain(`An earlier hash (sha256:${"1".repeat(12)}, approved for v3) still serves runs that started on it, until they end; no new run uses it.`);
-    expect([...board.querySelectorAll("button")].map(b => b.textContent)).toEqual(["Withdraw…"]);
-    const notes = document.querySelector("[data-permission='pack:notes']")!;
-    expect(notes.textContent).toContain("Withdrawn: its calls are refused");
-    expect([...notes.querySelectorAll("button")].map(b => b.textContent)).toEqual(["Review"]);
-    const tasks = document.querySelector("[data-permission='pack:tasks']")!;
-    expect(tasks.textContent).toContain("Waiting for approval");
-    expect([...tasks.querySelectorAll("button")].map(b => b.textContent)).toEqual(["Review"]);
-  });
-
-  it("withdraw asks first, says what it does to runs in flight, and withdraws only once confirmed", async () => {
-    const inForce = packsAnswer([packView({ state: "in_force", in_force: HASH1, approvals: [approval()] })]);
-    const after = packsAnswer([packView({ state: "withdrawn", approvals: [approval({ withdrawn_at: "2026-11-22T00:00:00Z" })] })]);
-    const { calls } = setup(answer(), { packs: [inForce, after] });
-    permissionsOpen.current!();
-    const withdraw = await vi.waitFor(() => { const b = button("Withdraw…"); expect(b).toBeDefined(); return b!; });
-    flushSync(() => withdraw.click());
-    const ask = document.querySelector("[data-testid=pack-withdraw-confirm]")!;
-    expect(ask.textContent).toContain("runs already started on it are refused at their next call to it");
-    expect(document.activeElement).toBe(button("Cancel"));
-    // Cancel withdraws nothing; Escape inside the question cancels it, not the panel.
-    flushSync(() => button("Cancel")!.click());
-    expect(document.querySelector("[data-testid=pack-withdraw-confirm]")).toBeNull();
-    flushSync(() => button("Withdraw…")!.click());
-    flushSync(() => document.querySelector("[role=dialog]")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
-    expect(document.querySelector("[data-testid=pack-withdraw-confirm]")).toBeNull();
-    expect(document.querySelector("[role=dialog]")).not.toBeNull();
-    expect(calls.some(c => c.method === "DELETE")).toBe(false);
-    flushSync(() => button("Withdraw…")!.click());
-    flushSync(() => button("Withdraw")!.click());
-    await vi.waitFor(() => expect(document.querySelector("[data-permission='pack:board']")!.textContent).toContain("Withdrawn: its calls are refused"));
-    expect(calls.filter(c => c.method === "DELETE").map(c => c.url)).toEqual([`/api/artifacts/${ID}/pack-approvals/board`]);
-  });
-
-  it("Review opens the pack's dialog, whose Approve sends the version and hash shown", async () => {
-    const { calls } = setup(answer(), { packs: [packsAnswer(), packsAnswer([packView({ state: "in_force", in_force: HASH1 })])] });
-    permissionsOpen.current!();
-    const review = await vi.waitFor(() => { const b = document.querySelector<HTMLButtonElement>("[data-permission='pack:board'] button"); expect(b?.textContent).toBe("Review"); return b!; });
-    flushSync(() => review.click());
-    const dialog = await vi.waitFor(() => { const d = document.querySelector("[data-pack=board]"); expect(d).not.toBeNull(); return d!; });
-    flushSync(() => [...dialog.querySelectorAll("button")].find(b => b.textContent === "Approve")!.click());
-    await vi.waitFor(() => expect(document.querySelector("[data-pack=board]")).toBeNull());
-    expect(calls.filter(c => c.method === "PUT")).toEqual([{ method: "PUT", url: `/api/artifacts/${ID}/pack-approvals/board`, body: { version: 4, hash: HASH1, thread_ops: ["board.cards"] } }]);
-  });
-
-  it("reads no packs for a version that carries none", async () => {
-    const { calls } = setup(answer());
+  it("lists no pack and reads no packs for a version that carries packs/: a pack asks for no permission", async () => {
+    const { calls } = setup(answer(), { packs: [packsAnswer()] });
     permissionsOpen.current!();
     await vi.waitFor(() => expect(document.querySelector("[data-permission=net]")).not.toBeNull());
+    expect(document.querySelector("[data-permission^='pack:']")).toBeNull();
+    expect(document.querySelector("[data-pack]")).toBeNull();
     expect(calls.some(c => c.url.includes("pack-approvals"))).toBe(false);
   });
 });

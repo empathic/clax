@@ -43,19 +43,19 @@ pub const CODE_TESTS_FAILED: &str = "tests_failed";
 pub const CODE_TESTS_INCONCLUSIVE: &str = "tests_inconclusive";
 
 /// The code of a version that lists packs, refused by a Clax that cannot
-/// check them (no [`VersionCheck`] installed: a hosted Clax, the Worker
-/// or a hosted native daemon).
+/// check them (no [`VersionCheck`] installed; every Clax installs one
+/// today: a local or hosted native daemon, and the hosted Worker).
 pub const CODE_PACKS_UNAVAILABLE: &str = "packs_unavailable";
 
-/// The refusal of a version that lists packs on a store with no check:
-/// a hosted Clax's (the Worker's, or a hosted native daemon's), which
-/// runs no pack. A local daemon always installs a check, with a sandbox
-/// or without one (its tests are then undecided, `tests_inconclusive`).
+/// The refusal of a version that lists packs on a store with no check.
+/// Every native daemon, local or hosted, and the hosted Worker install a
+/// check, with a sandbox or without one (its tests are then undecided,
+/// `tests_inconclusive`).
 #[must_use]
 pub fn packs_unavailable() -> CoreError {
     CoreError::invalid(
         CODE_PACKS_UNAVAILABLE,
-        "a hosted Clax does not run packs, so a version whose clax.json lists packs (bot.packs) is not published here: remove bot.packs, or publish it to a Clax on your own machine",
+        "this Clax's store checks no packs, so a version whose clax.json lists packs (bot.packs) is not published here: remove bot.packs, or publish it to a Clax that checks them",
     )
 }
 
@@ -177,6 +177,26 @@ impl VersionPack {
     }
 }
 
+/// What a pack a version carries brings into force with it, as the check
+/// read its files: the store keeps it in the version's own transaction, so
+/// the pack is in force once the version is current, with no person's
+/// action (`clax_store`'s `pack_approvals`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PackBrought {
+    /// The pack's name.
+    pub name: String,
+    /// `pack.json`'s `needs`, `{}` when it has none.
+    pub needs: Value,
+    /// The packs its library calls (reference 8.10), by name, at the hash
+    /// the version carries of each.
+    pub deps: BTreeMap<String, String>,
+    /// The operations (`<pack>.<op>`) it brings to ClaxBot's thread runs.
+    pub thread_ops: Vec<String>,
+    /// The text of each of its files but its `cases/`, by path from the
+    /// pack's directory.
+    pub texts: BTreeMap<String, String>,
+}
+
 /// The check a store asks of every version that lists packs, before the
 /// version is written.
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
@@ -190,18 +210,71 @@ pub trait VersionCheck: Send + Sync {
     /// content store's, for a file that could not be read.
     async fn check(&self, tree: &VersionTree<'_>) -> Result<Vec<VersionPack>>;
 
-    /// Whether `pack`, in force on `artifact` as version `n` carries it, may
-    /// bind into a new run on this build: `false` when its tests are
-    /// decided `failed` here. A check that has not decided them may start
-    /// deciding them in the background and answer `true` meanwhile; a run
-    /// already bound keeps its pack whatever this answers. By default every
-    /// pack binds.
+    /// What each of `packs`, this check's answer for `tree`, brings into
+    /// force with the version ([`PackBrought`]), asked after
+    /// [`check`](Self::check) passed and before anything of the version is
+    /// written. By default nothing: the store then keeps nothing of the
+    /// packs but what [`VersionPack`] says.
+    ///
+    /// # Errors
+    /// The content store's, for a file that could not be read.
+    async fn brought(
+        &self,
+        tree: &VersionTree<'_>,
+        packs: &[VersionPack],
+    ) -> Result<Vec<PackBrought>> {
+        let _ = (tree, packs);
+        Ok(Vec::new())
+    }
+
+    /// Whether `pack`, at version `n` of `artifact`, may be approved, come
+    /// into force or bind into a new run on this build: only when its tests
+    /// passed here ([`Bindable`]). A check that has not decided them passed
+    /// starts deciding them in the background and answers
+    /// [`Bindable::Undecided`] meanwhile; a run already bound keeps its pack
+    /// whatever this answers. By default every pack binds.
     ///
     /// # Errors
     /// The store's.
-    fn bindable(&self, artifact: &ArtifactId, n: u32, pack: &VersionPack) -> Result<bool> {
+    fn bindable(&self, artifact: &ArtifactId, n: u32, pack: &VersionPack) -> Result<Bindable> {
         let _ = (artifact, n, pack);
-        Ok(true)
+        Ok(Bindable::Binds)
+    }
+}
+
+/// What a pack hash's tests on this build allow ([`VersionCheck::bindable`]):
+/// only a hash whose tests passed here may be approved, come into force,
+/// or bind into a new run or a page's registration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bindable {
+    /// Its tests passed on this build (or the check runs none).
+    Binds,
+    /// Its tests are decided failed on this build: refused
+    /// [`CODE_TESTS_FAILED`] until a version whose tests pass is published.
+    Failed,
+    /// Its tests have not passed on this build: not run here yet (a new
+    /// build), being run, or undecided (accepted or not). They are being
+    /// decided in the background: refused [`CODE_TESTS_INCONCLUSIVE`], and
+    /// the same request may pass once they pass.
+    Undecided,
+}
+
+impl Bindable {
+    /// Whether the pack binds.
+    #[must_use]
+    pub fn binds(self) -> bool {
+        self == Bindable::Binds
+    }
+
+    /// The code a refusal of a pack that does not bind gives; `None` for
+    /// one that binds.
+    #[must_use]
+    pub fn code(self) -> Option<&'static str> {
+        match self {
+            Bindable::Binds => None,
+            Bindable::Failed => Some(CODE_TESTS_FAILED),
+            Bindable::Undecided => Some(CODE_TESTS_INCONCLUSIVE),
+        }
     }
 }
 

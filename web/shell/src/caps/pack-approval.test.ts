@@ -120,7 +120,7 @@ describe("the packs' tests", () => {
     expect(testWords(packView({ tests: { ...t, status: "failed" } }))).toContain("fail on this build");
     expect(testWords(packView({ tests: t }))).toContain("have not run on this build");
     expect(testWords(packView({ tests: { ...t, status: "inconclusive", accepted: { by: "person:p_ana", accepted_at: "x", via: null } } })))
-      .toBe("Its tests could not be decided on this machine; it was published anyway by person p_ana.");
+      .toBe("Its tests could not be decided on this machine; it was published anyway by person p_ana. It can be approved only once its tests pass; they run again in the background.");
   });
 
   it("reads the packs to publish anyway from a refusal, only on this daemon's accept route", () => {
@@ -134,7 +134,7 @@ describe("the packs' tests", () => {
     const words = anywayWords([{ pack: "board", hash: HASH1, path }]);
     expect(words).toContain("could not be decided on this machine");
     expect(words).toContain("The version is then published");
-    expect(words).toContain("can still be approved");
+    expect(words).toContain("cannot be approved, and its library runs on nothing, until its tests pass");
   });
 
   it("publishAnyway puts each accept route with the token", async () => {

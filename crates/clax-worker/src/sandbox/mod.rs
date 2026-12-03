@@ -5,7 +5,9 @@
 //!
 //! # A run
 //!
-//! The script's code passes [`check_body`] first, as on every sandbox. The
+//! The script's code passes [`check_body`] first, as on every sandbox,
+//! unless it is known to pass already ([`Script::body_checked`], a pack
+//! library's body). The
 //! dynamic Worker is then loaded (`LOADER.load`, a fresh isolate per
 //! script, never cached) with three modules: the driver (`driver.js`, its
 //! main module), the shared prelude ([`prelude_for`] the script) as
@@ -65,6 +67,18 @@
 //!   charges the larger of that and the limit (`clax_bot_sandbox`'s crate
 //!   docs, "Cancellation and metering").
 //!
+//! # Isolates in flight
+//!
+//! Before its isolate is loaded a run is admitted by [`budget`]: one that
+//! no host call started reserves room for itself and the runs its host
+//! calls may start below it ([`clax_bot_sandbox::Script::nests`]), waiting
+//! its turn while the object has [`budget::MAX_IN_FLIGHT`] in flight or
+//! promised; one started inside a run's host call takes a slot of that
+//! run's room at once, or ends [`ErrorKind::Unavailable`] when it has
+//! none. The module docs of [`budget`] state the rule's invariant and why
+//! no chain of runs can deadlock on it. A run cancelled while it waits
+//! ends [`ErrorKind::Cancelled`] and loads nothing.
+//!
 //! # Cancellation
 //!
 //! Cancelling ends the run at once with what it did; the instance answers
@@ -92,6 +106,7 @@ use clax_bot_sandbox::{CancelToken, Host, Sandbox, check_body};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+pub mod budget;
 #[cfg(target_arch = "wasm32")]
 pub mod checks;
 #[cfg(target_arch = "wasm32")]
@@ -209,6 +224,9 @@ pub struct LoaderSandbox {
     ops: Vec<String>,
     op_set: HashSet<String>,
     watchdog: Watchdog,
+    /// The slots of dynamic Workers in flight its runs draw on: the
+    /// isolate's ([`budget::Budget::shared`]) unless given another.
+    budget: budget::Budget,
     /// The `LOADER` binding, when the Worker has one.
     loader: Option<worker::send::SendWrapper<wasm_bindgen::JsValue>>,
 }
@@ -246,6 +264,7 @@ impl LoaderSandbox {
             op_set: ops.iter().cloned().collect(),
             ops,
             watchdog: Watchdog::default(),
+            budget: budget::Budget::shared(),
             loader: binding.map(worker::send::SendWrapper::new),
         })
     }
@@ -254,6 +273,13 @@ impl LoaderSandbox {
     #[must_use]
     pub fn with_watchdog(self, watchdog: Watchdog) -> Self {
         LoaderSandbox { watchdog, ..self }
+    }
+
+    /// The same sandbox, its runs drawing on `budget` instead of the
+    /// isolate's.
+    #[must_use]
+    pub fn with_budget(self, budget: budget::Budget) -> Self {
+        LoaderSandbox { budget, ..self }
     }
 }
 
@@ -287,7 +313,12 @@ impl Sandbox for LoaderSandbox {
                 "the Worker has no LOADER binding (worker_loaders in wrangler.jsonc)",
             );
         };
-        if let Err(e) = check_body(&script.code) {
+        // A pack library's body is known to pass already
+        // (`Script::body_checked`): it is not parsed again on the
+        // instance's one thread for every call.
+        if !script.body_checked
+            && let Err(e) = check_body(&script.code)
+        {
             return ScriptOutcome {
                 error: Some(e.into_error()),
                 wall_us: micros_since(started),
@@ -297,6 +328,22 @@ impl Sandbox for LoaderSandbox {
         if cancel.is_cancelled() {
             return ScriptOutcome::failed(ErrorKind::Cancelled, "the run was cancelled");
         }
+        // Held until the run ends, however it ends.
+        let admission = match budget::admit(&self.budget, script.nests, cancel).await {
+            Ok(a) => a,
+            Err(budget::Refused::Cancelled) => {
+                return ScriptOutcome {
+                    wall_us: micros_since(started),
+                    ..ScriptOutcome::failed(ErrorKind::Cancelled, "the run was cancelled")
+                };
+            }
+            Err(budget::Refused::Unavailable(why)) => {
+                return ScriptOutcome::failed(
+                    ErrorKind::Unavailable,
+                    format!("the sandbox could not take the script: {why}"),
+                );
+            }
+        };
         // The host calls only `kept.update` makes are accepted beside the
         // operations `clax` is built from.
         let state = match (&script.ops, script.host_ops()) {
@@ -316,6 +363,7 @@ impl Sandbox for LoaderSandbox {
             limits,
             state,
             host,
+            &admission,
             cancel,
             self.watchdog.deadline_ms(limits.cpu_ms),
             started,

@@ -30,6 +30,10 @@
 //!   with what its page registered it for ([`PageTag`]: the pack, the
 //!   pack hash its page runs, the operations it answers), in memory, as
 //!   the registration itself is.
+//! - A Worker keeps the pages' broker alone: the hosts' protocol is a
+//!   native daemon's (`Which::Hosts`, `serve`, `pass`, `run_timer` and
+//!   `DaemonToken` are not built for wasm32), and the pages' timer is its
+//!   alarm's work ([`Surfaces::next_wake`], [`pass_on`]).
 //!
 //! The hub's wake hook only notifies a registration's held `serve`s: it
 //! is called under the broker's lock and never calls the broker back.
@@ -38,8 +42,10 @@
 
 use crate::error::ApiError;
 use crate::state::AppState;
+#[cfg(not(target_arch = "wasm32"))]
 use axum::extract::FromRequestParts;
 use axum::http::StatusCode;
+#[cfg(not(target_arch = "wasm32"))]
 use axum::http::request::Parts;
 use clax_bot::bot_surfaces::{
     CODE_TOO_MANY_CHANGES, CODE_TOO_MANY_RUNS, FillContent, Hub, HubLimits, Millis, Owned,
@@ -106,7 +112,8 @@ pub struct DaemonClock {
     sleeper: SharedSleeper,
 }
 
-#[async_trait::async_trait]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl BrokerClock for DaemonClock {
     fn now(&self) -> Millis {
         now(&self.store)
@@ -228,7 +235,9 @@ pub struct Surfaces {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Which {
     /// Hosts holding the daemon's token
-    /// ([`crate::state::AppState::bot_surfaces`]).
+    /// ([`crate::state::AppState::bot_surfaces`]); a native daemon's
+    /// alone.
+    #[cfg(not(target_arch = "wasm32"))]
     Hosts,
     /// Clax pages, each registration its owner's
     /// ([`crate::state::AppState::bot_pages`]).
@@ -240,6 +249,7 @@ impl Which {
     #[must_use]
     pub fn of(self, s: &AppState) -> &Arc<Surfaces> {
         match self {
+            #[cfg(not(target_arch = "wasm32"))]
             Which::Hosts => &s.bot_surfaces,
             Which::Pages => &s.bot_pages,
         }
@@ -852,6 +862,7 @@ async fn stopping(mut shutdown: tokio::sync::watch::Receiver<bool>) {
 ///
 /// # Errors
 /// [`ServeError`].
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn serve(
     s: &AppState,
     name: String,
@@ -972,6 +983,7 @@ async fn serve_woken(
 
 /// One pass of the timer now: [`Surfaces::expire`] on a store thread,
 /// the settled calls' runs told to their driver, and the pass counted.
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn pass(s: &AppState) {
     pass_on(s, Which::Hosts).await;
 }
@@ -994,7 +1006,9 @@ pub async fn pass_on(s: &AppState, which: Which) {
 /// surfaces' sleeper between, and plans again whenever a registration, a
 /// `serve`, a call or an end changes what is next ([`Surfaces::replan`]).
 /// Runs until its task is aborted; a daemon starts one
-/// (`clax_server::core`), a Worker none.
+/// (`clax_server::core`), a Worker none: its alarm makes the passes
+/// (`clax_worker::pages`).
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn run_timer(s: AppState) {
     run_timer_on(s, Which::Hosts).await;
 }
@@ -1067,8 +1081,10 @@ pub async fn run_timer_on(s: AppState, which: Which) {
 /// viewer's or a person's cookie, a `Clax-Grant` request whatever its
 /// rights, or no credential. Its person is the owner
 /// ([`DaemonToken::person`]).
+#[cfg(not(target_arch = "wasm32"))]
 pub struct DaemonToken;
 
+#[cfg(not(target_arch = "wasm32"))]
 impl DaemonToken {
     /// The person key the token's holder acts as: the owner's.
     #[must_use]
@@ -1077,6 +1093,7 @@ impl DaemonToken {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl FromRequestParts<AppState> for DaemonToken {
     type Rejection = ApiError;
 

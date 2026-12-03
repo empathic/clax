@@ -22,7 +22,10 @@
 //!   packs is checked, whatever the versions below it recorded.
 //! - **What is recorded.** The check's answer, once it names each listed
 //!   pack exactly once with a well-formed hash ([`checked`]); any other
-//!   answer refuses the version before anything is written.
+//!   answer refuses the version before anything is written. With it, what
+//!   each pack brings into force ([`VersionCheck::brought`]), kept in the
+//!   same transaction (`crate::pack_approvals::keep_in`): a pack is in
+//!   force once its version is current, with no person's action.
 //! - **With no check installed** ([`Store::set_version_check`]), a version
 //!   that lists packs is refused `packs_unavailable`: a store nobody
 //!   configured, and the hosted Worker, never record a pack nothing
@@ -33,8 +36,11 @@ use clax_core::content::ContentStore;
 use clax_core::manifest::MANIFEST_PATH;
 use clax_core::model::FileMeta;
 use clax_core::packs::{
-    TreeRead, VersionCheck, VersionPack, VersionTree, listed, packs_unavailable,
+    PackBrought, TreeRead, VersionCheck, VersionPack, VersionTree, listed, packs_unavailable,
 };
+
+/// The packs a version carries and what each brings into force with it.
+pub(super) type ToRecord = (Vec<VersionPack>, Vec<PackBrought>);
 use clax_core::publish::{DecodedFile, FileChange, ValidatedPublish};
 use clax_core::{ArtifactId, CoreError, Result};
 use rusqlite::params;
@@ -79,16 +85,21 @@ impl Store {
         })
     }
 
-    /// Whether `pack`, in force on `id` as version `n` carries it, binds
-    /// into a new run on this build: the installed check's answer
-    /// ([`VersionCheck::bindable`]); with none, it binds.
+    /// Whether `pack`, at version `n` of `id`, may be approved, come into
+    /// force or bind into a new run on this build: the installed check's
+    /// answer ([`VersionCheck::bindable`]); with none, it binds.
     ///
     /// # Errors
     /// The check's.
-    pub fn pack_bindable(&self, id: &ArtifactId, n: u32, pack: &VersionPack) -> Result<bool> {
+    pub fn pack_bindable(
+        &self,
+        id: &ArtifactId,
+        n: u32,
+        pack: &VersionPack,
+    ) -> Result<clax_core::packs::Bindable> {
         match self.version_check() {
             Some(check) => check.bindable(id, n, pack),
-            None => Ok(true),
+            None => Ok(clax_core::packs::Bindable::Binds),
         }
     }
 
@@ -120,8 +131,9 @@ impl Store {
     /// over version `expected`'s files `prev`, `carried` of them carried
     /// unchanged: none when it lists none; else the installed check's
     /// answer, given every file of the version (`carried` read from version
-    /// `expected`, the rest from `p`). Under `id`'s content lock, before
-    /// anything of the version is written.
+    /// `expected`, the rest from `p`), with what each brings into force.
+    /// Under `id`'s content lock, before anything of the version is
+    /// written.
     ///
     /// # Errors
     /// `packs_unavailable` when it lists packs and no check is installed;
@@ -135,7 +147,7 @@ impl Store {
         carried: &[&String],
         prev: &BTreeMap<String, FileMeta>,
         kept_only: bool,
-    ) -> Result<Vec<VersionPack>> {
+    ) -> Result<ToRecord> {
         let any_pack_path = carried.iter().any(|c| is_pack_path(c))
             || p.files
                 .iter()
@@ -154,7 +166,7 @@ impl Store {
             None => None,
         };
         let Some(packs) = packs else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         };
         let check = self.version_check().ok_or_else(packs_unavailable)?;
         let mut files: BTreeMap<String, FileMeta> = carried
@@ -180,10 +192,10 @@ impl Store {
             p,
         };
         let n = expected + 1;
-        let answered = check
-            .check(&VersionTree::new(id, n, &packs, &files, &reader).kept_only(kept_only))
-            .await?;
-        checked(&packs, answered)
+        let tree = VersionTree::new(id, n, &packs, &files, &reader).kept_only(kept_only);
+        let answered = checked(&packs, check.check(&tree).await?)?;
+        let brought = check.brought(&tree, &answered).await?;
+        Ok((answered, brought))
     }
 
     /// The packs a fork `to` of version `n` of `from` carries as its version
@@ -199,9 +211,9 @@ impl Store {
         n: u32,
         to: &ArtifactId,
         files: &BTreeMap<String, FileMeta>,
-    ) -> Result<Vec<VersionPack>> {
+    ) -> Result<ToRecord> {
         let Some(packs) = self.kept_listing(from, n, files).await? else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         };
         let check = self.version_check().ok_or_else(packs_unavailable)?;
         let reader = Kept {
@@ -209,10 +221,10 @@ impl Store {
             id: from,
             n,
         };
-        let answered = check
-            .check(&VersionTree::new(to, 1, &packs, files, &reader).with_source(from))
-            .await?;
-        checked(&packs, answered)
+        let tree = VersionTree::new(to, 1, &packs, files, &reader).with_source(from);
+        let answered = checked(&packs, check.check(&tree).await?)?;
+        let brought = check.brought(&tree, &answered).await?;
+        Ok((answered, brought))
     }
 
     /// Refuses a copy of version `n` of `id`, whose files are `files`, that
@@ -312,12 +324,14 @@ fn checked(listed: &[String], mut answered: Vec<VersionPack>) -> Result<Vec<Vers
     Ok(answered)
 }
 
-/// Records `packs` as version `n` of `id`'s, in the version's transaction.
+/// Records `packs` as version `n` of `id`'s, and keeps what each brings
+/// into force (`brought`), in the version's transaction at `now`.
 pub(super) fn record_in(
     tx: &rusqlite::Transaction<'_>,
     id: &ArtifactId,
     n: u32,
-    packs: &[VersionPack],
+    (packs, brought): &ToRecord,
+    now: &str,
 ) -> Result<()> {
     let mut stmt = tx.prepare_cached(
         "INSERT INTO pack_versions (artifact_id, version_n, name, hash, clax_pack, data)
@@ -326,7 +340,7 @@ pub(super) fn record_in(
     for p in packs {
         stmt.execute(params![id.as_str(), n, p.name, p.hash, p.clax_pack, p.data])?;
     }
-    Ok(())
+    super::pack_approvals::keep_in(tx, id, n, packs, brought, now)
 }
 
 /// The files of a version about to be written: those `p` puts, and the rest

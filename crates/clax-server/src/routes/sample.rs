@@ -15,6 +15,11 @@
 //! (`/api/artifacts/{aid}/sample-grant`; 403 `not_granted` without it), and
 //! within its daily cost cap (`[sample] daily_cost_cap_usd`, priced from each
 //! round's usage; 429 `rate_limited` once the day's spend reaches it).
+//!
+//! The key a call spends ([`provider_now`]): the `[sample]` sampler's when
+//! it has one (its `api_key_env` variable's, or a host app's slot), else,
+//! on a daemon that is not hosted, the key ClaxBot's runs take for the
+//! owner, read on every call.
 
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
@@ -38,6 +43,7 @@ use clax_sample::cache::AnswerCache;
 use clax_sample::flight::Done;
 use clax_sample::flight::{self, Flight, Out};
 use clax_sample::pricing;
+use clax_sample::provider::SampleProvider;
 use clax_sample::request::CachePolicy;
 use clax_sample::request::{self, MAX_TOOL_RESULT_BYTES, SampleBody};
 use clax_sample::{Deliver, ToolOutput};
@@ -45,6 +51,7 @@ use futures::{Stream, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::convert::Infallible;
+use std::sync::Arc;
 
 /// Body limit of the call route: five downsized images, base64, with room to spare.
 pub const SAMPLE_BODY_LIMIT: usize = 48 * 1024 * 1024;
@@ -141,6 +148,55 @@ fn owner_browser(who: Identity) -> Result<String, ApiError> {
     })
 }
 
+/// The provider a call from the owner's browser goes to now: the
+/// sampler's when it has one (the stub, the key in `[sample]
+/// api_key_env`'s variable, a host app's slot), which comes first so a
+/// `[sample]` set up before keeps its key and `base_url`. Else, on a daemon
+/// that is not hosted whose sampler lacks only a key (`no_key`), the key
+/// ClaxBot's next run for the owner would take ([`owner_bot_key`]), sent to
+/// ClaxBot's base URL with `[sample]`'s models and limits. Read on every
+/// call, so a key stored or removed in Settings counts at once. `None`:
+/// sampling is off.
+async fn provider_now(s: &AppState) -> Result<Option<Arc<dyn SampleProvider>>, ApiError> {
+    if let Some(p) = s.sample.provider() {
+        return Ok(Some(p.clone()));
+    }
+    if s.hosted.is_some() || s.sample.reason() != Some(clax_sample::OffReason::NoKey) {
+        return Ok(None);
+    }
+    let bot = s.bot.clone();
+    let key = s.store_call(move |st| owner_bot_key(st, &bot)).await?;
+    Ok(key.map(|(base_url, key)| {
+        Arc::new(clax_sample::anthropic::AnthropicProvider::with_api_key(
+            base_url, &key,
+        )) as Arc<dyn SampleProvider>
+    }))
+}
+
+/// ClaxBot's base URL and the key its next run for the owner would send
+/// there ([`clax_bot::run::choose_key`]: the owner's own key stored in
+/// Settings while in use, else the instance key from `[bot] api_key_env`'s
+/// variable while the base URL is the owner's, else the stored instance
+/// key); `None` without one, or when ClaxBot's model API is not Anthropic's
+/// Messages API or its base URL is refused.
+///
+/// # Errors
+/// The store's.
+fn owner_bot_key(
+    st: &clax_store::Store,
+    bot: &clax_http::bot::Bot,
+) -> clax_core::Result<Option<(String, clax_sample::messages::ApiKey)>> {
+    let settings = clax_bot::RunSettings::from_store(st)?;
+    if settings.api != clax_core::config::ModelApi::Anthropic
+        || !st.base_url_policy().allows(&settings.base_url)
+    {
+        return Ok(None);
+    }
+    let owner = clax_store::roles::OWNER;
+    let chosen = clax_bot::run::choose_key(st, &bot.keys(), owner, &settings.base_url)?;
+    Ok(chosen.map(|(key, _, _)| (settings.base_url, key)))
+}
+
 /// `GET /api/artifacts/{aid}/sample`: whether this daemon can sample for the
 /// caller, and the view's limits. Without the token: never available.
 pub async fn status(
@@ -159,11 +215,12 @@ pub async fn status(
             json!({"available": false, "provider": null, "limits": request::limits_json(false), "calls_today": 0, "daily_call_cap": null}),
         ));
     }
-    let images = s.sample.provider().is_some_and(|p| p.supports_images());
+    let provider = provider_now(&s).await?;
+    let images = provider.as_ref().is_some_and(|p| p.supports_images());
     let grant = grant_json(&s, &canonical).await?;
     Ok(Json(json!({
-        "available": s.sample.available(),
-        "provider": s.sample.provider_name(),
+        "available": provider.is_some(),
+        "provider": provider.as_ref().map(|p| p.name()),
         "limits": request::limits_json(images),
         "calls_today": s.sample.counts.today(&canonical, today()),
         "daily_call_cap": s.sample.settings.daily_call_cap,
@@ -214,7 +271,7 @@ pub async fn sample(
     // `Some` from here on: the per-viewer APIs below take the cookie as an option.
     let cookie = Some(owner_browser(who)?);
     let aid = declared(&s, &aid).await?;
-    let Some(provider) = s.sample.provider().cloned() else {
+    let Some(provider) = provider_now(&s).await? else {
         return Err(ApiError::forbidden(
             "sampling_disabled",
             "no sample provider is configured on this machine",
@@ -323,7 +380,7 @@ pub async fn sample(
     let (sampler, id, flight) = (s.sample.clone(), call_id.clone(), f.clone());
     let task = clax_rt::spawn(async move {
         let _running = permit;
-        flight::drive(sampler, id, prepared, flight, on_usage, on_finish).await;
+        flight::drive(sampler, provider, id, prepared, flight, on_usage, on_finish).await;
     });
     f.set_abort(task.abort_handle());
     Ok(stream_response(
@@ -379,28 +436,31 @@ pub async fn tool_result(
     }
 }
 
-/// `GET /api/sample` (token): whether this daemon samples, and why not.
-/// Names the key variable, never its value. `clax doctor` reads it.
+/// `GET /api/sample` (token): whether this daemon samples now
+/// ([`provider_now`]), and why not. Names the key variable, never its
+/// value. `clax doctor` reads it.
 pub async fn daemon(
     State(s): State<AppState>,
     _d: DeniedToGrants,
     _t: RequireToken,
-) -> Json<Value> {
+) -> Result<Json<Value>, ApiError> {
     use clax_sample::OffReason;
+    let provider = provider_now(&s).await?;
     let (reason, detail) = match s.sample.reason() {
+        _ if provider.is_some() => (None, None),
         None => (None, None),
         Some(OffReason::NoKey) => (Some("no_key"), None),
         Some(OffReason::BadConfig(m)) => (Some("bad_config"), Some(m)),
         Some(OffReason::Disabled) => (Some("disabled"), None),
     };
-    Json(json!({
-        "available": s.sample.available(),
-        "provider": s.sample.provider_name(),
+    Ok(Json(json!({
+        "available": provider.is_some(),
+        "provider": provider.as_ref().map(|p| p.name()),
         "reason": reason,
         "detail": detail,
         "key_env": s.sample.key_env(),
         "daily_call_cap": s.sample.settings.daily_call_cap,
-    }))
+    })))
 }
 
 /// `PUT /api/sample/key` (token): sets the key a host app's daemon samples

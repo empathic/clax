@@ -34,6 +34,8 @@ members = [
     # wasm32-unknown-unknown; natively it builds for its tests and clippy.
     "crates/clax-worker",
     "crates/clax-worker/vfs",
+    # The Worker's parsing checks, a wasm module of their own.
+    "crates/clax-checker",
 ]
 # A plain `cargo build` or `cargo test` builds the daemon's crates; the
 # Worker's builds with `--workspace` or `-p`.

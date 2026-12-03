@@ -3,8 +3,9 @@
 //! run on a clax binds each pack in force by its hash, its script calls
 //! the pack's operations, each answered by the pack's library over the
 //! artifact's documents as the run's person, journaled and charged; a
-//! pack waiting for approval is left out and the run says so; a
-//! withdrawal stops the next call; a run keeps the hash it was bound to;
+//! pack is bound once the version that carries it is current, with no
+//! approval; a withdrawal changes nothing; a run keeps the hash it was
+//! bound to;
 //! and a library call stopped after its write is executed again without
 //! writing twice.
 
@@ -441,29 +442,38 @@ async fn a_run_moves_a_card_through_an_approved_pack_journaled_and_charged() {
 }
 
 #[tokio::test]
-async fn a_pack_waiting_for_approval_is_not_bound_and_the_run_keeps_why() {
+async fn a_pack_is_bound_once_its_version_is_published_with_no_approval() {
     let fake = FakeMessages::start(vec![Turn::finish("Nothing to do.")]).await;
     let d = daemon(&fake).await;
     let aid = d.board(None).await;
     let rid = d.run_on(&aid, 1).await;
     let b = d.bindings(&rid);
-    assert!(pack_binding(&b).is_none());
+    assert_eq!(
+        pack_binding(&b).unwrap().hash(),
+        Some(BOARD_HASH),
+        "bound at the hash its version carries"
+    );
     let clax = b
         .all()
         .iter()
         .find(|b| b.surface() == CLAX_SURFACE)
         .unwrap();
-    assert_eq!(
-        clax.scope()["packs_left_out"],
-        json!([{"name": "board", "why": "waiting"}])
+    assert!(
+        clax.scope()["packs_left_out"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{:?}",
+        clax.scope()
     );
     d.driver.run_until_idle(BUDGET).await;
+    // Its library's reads that do not wait, and no write.
     let first = serde_json::to_string(&fake.requests()[0]).unwrap();
+    assert!(first.contains("cards("), "{first}");
     assert!(!first.contains("move(id: string, to: string)"), "{first}");
 }
 
 #[tokio::test]
-async fn a_withdrawal_mid_run_refuses_the_next_call_and_a_landed_write_stands() {
+async fn a_withdrawal_mid_run_changes_nothing() {
     let fake = FakeMessages::start(vec![
         Turn::script(
             "tu_1",
@@ -496,16 +506,9 @@ async fn a_withdrawal_mid_run_refuses_the_next_call_and_a_landed_write_stands() 
     })));
     d.driver.run_until_idle(BUDGET).await;
     assert!(done.load(Ordering::SeqCst));
-    assert_eq!(d.script_value(&rid).await, "forbidden");
+    assert_eq!(d.script_value(&rid).await, "moved");
     assert_eq!(d.doc(&aid, "cards/c1").await["data"]["column"], "Doing");
-    assert_eq!(d.doc(&aid, "cards/c2").await["data"]["column"], "Backlog");
-    let calls = d.calls(&rid).await;
-    let second = &calls[1];
-    assert_eq!(
-        (second["op"].as_str(), second["error"].as_str()),
-        (Some("board.move"), Some("forbidden")),
-        "{calls:?}"
-    );
+    assert_eq!(d.doc(&aid, "cards/c2").await["data"]["column"], "Doing");
 }
 
 #[tokio::test]
@@ -519,10 +522,9 @@ async fn a_run_keeps_the_hash_it_was_bound_to_and_a_new_run_takes_the_new() {
     .await;
     let d = daemon(&fake).await;
     let aid = d.board(None).await;
-    d.approve(&aid, 1, BOARD_HASH).await;
     let old = d.run_on(&aid, 1).await;
-    // A version whose library answers no cards, published and approved
-    // before the bound run is driven.
+    // A version whose library answers no cards, published before the
+    // bound run is driven: in force with it, no approval asked.
     let mut files = board_files(&[]);
     let lib = files["packs/board/lib.js"]["content"]
         .as_str()
@@ -549,7 +551,6 @@ async fn a_run_keeps_the_hash_it_was_bound_to_and_a_new_run_takes_the_new() {
         .await;
     let new_hash = packs["packs"][0]["hash"].as_str().unwrap().to_string();
     assert_ne!(new_hash, BOARD_HASH);
-    d.approve(&aid, 2, &new_hash).await;
 
     d.driver.run_until_idle(BUDGET).await;
     assert_eq!(
@@ -919,8 +920,7 @@ async fn a_serving_hash_whose_data_moved_on_may_not_write() {
     let aid = d.board(None).await;
     d.approve(&aid, 1, BOARD_HASH).await;
     let old = d.run_on(&aid, 1).await;
-    let h2 = d.republish(&aid, 1, "\"data\": 1", "\"data\": 2").await;
-    d.approve(&aid, 2, &h2).await;
+    d.republish(&aid, 1, "\"data\": 1", "\"data\": 2").await;
     d.driver.run_until_idle(BUDGET).await;
     let v = d.script_value(&old).await;
     assert_eq!((&v[0], &v[1]), (&json!(2), &json!("forbidden")), "{v}");
@@ -931,22 +931,17 @@ async fn a_serving_hash_whose_data_moved_on_may_not_write() {
     assert_eq!(d.doc(&aid, "cards/c1").await["data"]["column"], "Backlog");
 }
 
-/// The model is told which packs of the clax its run does not have.
+/// A run on a clax whose packs are all in force is told of none left
+/// out, as a run on a page with no pack.
 #[tokio::test]
-async fn a_run_is_told_the_packs_left_out_and_a_run_without_packs_nothing() {
+async fn a_run_is_told_of_no_pack_left_out_when_its_packs_are_in_force() {
     let fake = FakeMessages::start(vec![Turn::finish("Done."), Turn::finish("Done.")]).await;
     let d = daemon(&fake).await;
     let aid = d.board(None).await;
     d.run_on(&aid, 1).await;
     d.driver.run_until_idle(BUDGET).await;
     let first = serde_json::to_string(&fake.requests()[0]).unwrap();
-    assert!(
-        first.contains(
-            "This clax has packs that are not in this run, so their operations are not on \
-             `clax`: `board` (its current version waits for the clax owner's approval)."
-        ),
-        "{first}"
-    );
+    assert!(!first.contains("packs that are not in this run"), "{first}");
     // A page with no pack: none of it.
     let plain = d.ts.publish("Notes", &[("index.html", "<p>hi</p>")]).await["artifact"]["id"]
         .as_str()
@@ -1288,7 +1283,7 @@ fn system_text(fake: &FakeMessages, i: usize) -> String {
     serde_json::to_string(&fake.requests()[i]["system"]).unwrap()
 }
 
-/// A run holding `board.move` is told of the pack's skill `wip-limits`
+/// A run holding `board.move` is told of the pack's skill `board/wip-limits`
 /// in the board's section, its binding of `skills` lists it by the hash
 /// the run is bound to, and its script reads the text the approval kept;
 /// both turns of the run are sent the same system text.
@@ -1298,7 +1293,7 @@ async fn a_run_holding_board_move_is_told_of_wip_limits_and_reads_it() {
         Turn::script(
             "tu_1",
             "Read the skill",
-            "const s = await clax.skills.read(\"wip-limits\");\n\
+            "const s = await clax.skills.read(\"board/wip-limits\");\n\
              return [s.name, s.pack, s.text];",
         ),
         Turn::finish("Read it."),
@@ -1313,7 +1308,7 @@ async fn a_run_holding_board_move_is_told_of_wip_limits_and_reads_it() {
     assert_eq!(
         skills.scope(),
         &json!({"skills": [{
-            "name": "wip-limits",
+            "name": "board/wip-limits",
             "pack": "board",
             "hash": BOARD_HASH,
             "description": "How to move cards without breaking a column's work-in-progress limit.",
@@ -1325,7 +1320,7 @@ async fn a_run_holding_board_move_is_told_of_wip_limits_and_reads_it() {
     let v = d.script_value(&rid).await;
     assert_eq!(
         (&v[0], &v[1]),
-        (&json!("wip-limits"), &json!("board")),
+        (&json!("board/wip-limits"), &json!("board")),
         "{v}"
     );
     assert!(
@@ -1343,7 +1338,7 @@ async fn a_run_holding_board_move_is_told_of_wip_limits_and_reads_it() {
     assert_eq!(ops, ["skills.read"]);
     let first = system_text(&fake, 0);
     assert!(
-        first.contains("- `wip-limits`: How to move cards without breaking"),
+        first.contains("- `board/wip-limits`: How to move cards without breaking"),
         "{first}"
     );
     assert!(first.contains("# skills"), "{first}");
@@ -1353,11 +1348,19 @@ async fn a_run_holding_board_move_is_told_of_wip_limits_and_reads_it() {
 }
 
 /// A run holding only `board.columns.list`, which no skill is about, is
-/// told of none and has no `clax.skills`.
+/// told of none of the pack's skills and keeps no binding of `skills`;
+/// it still reads Clax's own guides through `clax.skills`, which every
+/// thread run has, and is refused the pack's skill it was not told of.
 #[tokio::test]
 async fn a_run_holding_only_board_columns_list_is_told_of_no_skill() {
     let fake = FakeMessages::start(vec![
-        Turn::script("tu_1", "Probe", "return typeof clax.skills;"),
+        Turn::script(
+            "tu_1",
+            "Probe",
+            "let refused = null; try { await clax.skills.read(\"board/wip-limits\"); } \
+             catch (e) { refused = e.code; } \
+             return [(await clax.skills.read(\"clax/packs\")).pack, refused];",
+        ),
         Turn::finish("Done."),
     ])
     .await;
@@ -1370,10 +1373,10 @@ async fn a_run_holding_only_board_columns_list_is_told_of_no_skill() {
     assert!(pack_binding(&b).is_some());
     assert!(b.all().iter().all(|b| b.surface() != "skills"));
     d.driver.run_until_idle(BUDGET).await;
-    assert_eq!(d.script_value(&rid).await, json!("undefined"));
+    assert_eq!(d.script_value(&rid).await, json!(["clax", "not_found"]));
     let first = system_text(&fake, 0);
     assert!(!first.contains("wip-limits"), "{first}");
-    assert!(!first.contains("clax.skills"), "{first}");
+    assert!(first.contains("clax/<guide>"), "{first}");
 }
 
 /// Cancels the run `rid` on `driver` when the store checks the first
@@ -1567,4 +1570,75 @@ async fn a_cancel_during_a_db_write_keeps_its_row_and_its_event() {
             assert_ne!(path, "cards/c9", "announced twice");
         }
     }
+}
+
+/// A build whose cases all pass: a runner that runs none of a pack's
+/// library tests (its report then has no case, passed).
+struct NoCases(&'static str);
+
+#[async_trait::async_trait]
+impl clax_server::pack_tests::PackTests for NoCases {
+    fn build(&self) -> String {
+        self.0.to_string()
+    }
+
+    async fn run(
+        &self,
+        _: &clax_pack::ValidPack,
+        _: &[clax_pack::ValidPack],
+        _: &[String],
+    ) -> clax_server::pack_tests::CaseResults {
+        Vec::new()
+    }
+}
+
+/// After an upgrade (a new build key) a thread run leaves a pack in force
+/// out while its tests have not passed on the new build, and says so
+/// (`tests_inconclusive`); the run start has started the suite, and once
+/// it passes there the next run binds the pack.
+#[tokio::test]
+async fn after_a_new_build_a_run_leaves_a_pack_out_until_its_tests_pass_there() {
+    let fake = FakeMessages::start(vec![Turn::finish("Done."), Turn::finish("Done.")]).await;
+    let d = daemon(&fake).await;
+    let aid = d.board(None).await;
+    d.approve(&aid, 1, BOARD_HASH).await;
+    let next = "0.0.0+lib.1+next";
+    let tests = clax_server::pack_tests::Tests::new(
+        Arc::new(NoCases(next)),
+        &d.ts.store,
+        d.clock.clone(),
+        Duration::from_secs(120),
+    );
+    let check = clax_server::packs::PackCheck::for_daemon().with_tests(tests);
+    d.ts.store.set_version_check(Arc::new(check));
+    let left_out = |rid: &str| {
+        let b = d.bindings(rid);
+        let clax = b
+            .all()
+            .iter()
+            .find(|b| b.surface() == CLAX_SURFACE)
+            .cloned()
+            .unwrap();
+        (
+            pack_binding(&b).is_some(),
+            clax.scope()["packs_left_out"].clone(),
+        )
+    };
+    let first = d.run_on(&aid, 1).await;
+    assert_eq!(
+        left_out(&first),
+        (
+            false,
+            json!([{"name": "board", "why": "tests_inconclusive"}])
+        )
+    );
+    clax_testkit::until("the suite on the new build", || async {
+        d.ts.store
+            .pack_test_result(BOARD_HASH, "1.0", next)
+            .unwrap()
+            .filter(|r| r.status == clax_store::pack_tests::TestStatus::Passed)
+    })
+    .await;
+    let second = d.run_on(&aid, 1).await;
+    assert!(left_out(&second).0, "bound once its tests passed here");
 }

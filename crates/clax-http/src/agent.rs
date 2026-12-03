@@ -227,40 +227,13 @@ need!(ThreadSend, Comments, "send", Filtered, DEFAULT_LIMIT);
 need!(AgentRunsStart, Comments, "send", Own, DEFAULT_LIMIT);
 need!(AgentRunsGet, Comments, "read", Own, DEFAULT_LIMIT);
 need!(AgentRunsCancel, Comments, "send", Own, DEFAULT_LIMIT);
-// A pack's evals spend the owner's credits on runs of its agents: the
-// owner's agents alone, beside the owner's browser.
-need!(
-    PackEvalsStart,
-    Comments,
-    "send",
-    Own,
-    DEFAULT_LIMIT,
-    owner_agents_only
-);
-need!(
-    PackEvalsList,
-    Comments,
-    "read",
-    Own,
-    DEFAULT_LIMIT,
-    owner_agents_only
-);
-need!(
-    PackEvalsGet,
-    Comments,
-    "read",
-    Own,
-    DEFAULT_LIMIT,
-    owner_agents_only
-);
-need!(
-    PackEvalsCancel,
-    Comments,
-    "send",
-    Own,
-    DEFAULT_LIMIT,
-    owner_agents_only
-);
+// A pack's evals spend their starter's credits on runs of its agents: who
+// answers for the clax and their agents, which the handler checks (on a
+// hosted Clax the maker's agents are a person's).
+need!(PackEvalsStart, Comments, "send", Own, DEFAULT_LIMIT);
+need!(PackEvalsList, Comments, "read", Own, DEFAULT_LIMIT);
+need!(PackEvalsGet, Comments, "read", Own, DEFAULT_LIMIT);
+need!(PackEvalsCancel, Comments, "send", Own, DEFAULT_LIMIT);
 need!(ThreadsSendBatch, Comments, "send", Filtered, DEFAULT_LIMIT);
 need!(ThreadHandoff, Comments, "reply", Filtered, DEFAULT_LIMIT);
 need!(DocsGet, Db, "read", Filtered, DEFAULT_LIMIT);

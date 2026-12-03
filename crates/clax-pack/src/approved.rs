@@ -42,6 +42,10 @@ pub enum StartCode {
     /// S6: the base's pack is left out of new runs on this build: its
     /// tests are decided failed here (reference 9.2).
     TestsFailed,
+    /// S7: the base's pack is left out of new runs on this build until its
+    /// tests pass here: not yet run on this build, or undecided. They are
+    /// being run; the same start may pass once they pass (reference 9.2).
+    TestsInconclusive,
 }
 
 impl StartCode {
@@ -53,6 +57,7 @@ impl StartCode {
             StartCode::AgentWidens => "agent_widens",
             StartCode::InvalidSettings => clax_surface::wire::CODE_INVALID_SETTINGS,
             StartCode::TestsFailed => "tests_failed",
+            StartCode::TestsInconclusive => "tests_inconclusive",
         }
     }
 }

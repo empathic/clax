@@ -722,13 +722,65 @@ impl CallPlace {
 ///
 /// A claim made for an attempt of a script step ([`Claim::counting`])
 /// also keeps the attempt's [`Unjournaled`] calls, so that a run's count
-/// of its effects holds within the attempt.
+/// of its effects holds within the attempt, and the CPU its providers'
+/// own sandboxes may use together ([`Claim::metering`], [`StepCompute`]).
 #[derive(Clone, Copy)]
 pub struct Claim<'a> {
     store: &'a Store,
     driver: &'a DriverId,
     run_id: &'a str,
     unjournaled: Option<&'a Unjournaled>,
+    compute: Option<&'a StepCompute>,
+}
+
+/// The CPU the sandboxes that one attempt of a script step's providers
+/// start may use together (a pack's library calls, each with the calls
+/// of other packs' libraries it makes): the step script's own CPU limit
+/// (`RunLimits::script`'s `cpu_ms`), shared. A provider runs each such
+/// call under no more than what is left of it ([`StepCompute::left_ms`])
+/// and adds what the call used once it ends ([`StepCompute::spend`]);
+/// with none left, a call is refused as one that ran out of CPU. What a
+/// call used is what its sandboxes measured, as it is charged: CPU time
+/// natively, busy wall time on the Worker. It is the attempt's: an
+/// attempt made again starts with the whole of it, its calls the journal
+/// answers spending none.
+#[derive(Debug)]
+pub struct StepCompute {
+    budget_us: u64,
+    spent_us: std::sync::atomic::AtomicU64,
+}
+
+impl StepCompute {
+    /// `budget_ms` of CPU, none of it spent.
+    #[must_use]
+    pub fn new(budget_ms: u64) -> StepCompute {
+        StepCompute {
+            budget_us: budget_ms.saturating_mul(1000),
+            spent_us: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    /// The whole of it, in milliseconds.
+    #[must_use]
+    pub fn budget_ms(&self) -> u64 {
+        self.budget_us / 1000
+    }
+
+    /// The whole milliseconds left: 0 once less than one is.
+    #[must_use]
+    pub fn left_ms(&self) -> u64 {
+        let spent = self.spent_us.load(std::sync::atomic::Ordering::SeqCst);
+        self.budget_us.saturating_sub(spent) / 1000
+    }
+
+    /// Adds `cpu_us` microseconds a call used.
+    pub fn spend(&self, cpu_us: u64) {
+        let _ = self.spent_us.fetch_update(
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+            |s| Some(s.saturating_add(cpu_us)),
+        );
+    }
 }
 
 /// The calls of one attempt that were performed, or may have been, and
@@ -786,7 +838,26 @@ impl<'a> Claim<'a> {
             driver,
             run_id,
             unjournaled: None,
+            compute: None,
         }
+    }
+
+    /// This claim, holding the sandboxes its providers start in one
+    /// attempt of a script step to `compute` together.
+    #[must_use]
+    pub fn metering(self, compute: &'a StepCompute) -> Claim<'a> {
+        Claim {
+            compute: Some(compute),
+            ..self
+        }
+    }
+
+    /// What the attempt's providers' sandboxes may still use, for a claim
+    /// made for one ([`Claim::metering`]); `None`: no bound but each
+    /// call's own.
+    #[must_use]
+    pub fn compute(&self) -> Option<&'a StepCompute> {
+        self.compute
     }
 
     /// This claim, keeping `unjournaled` for one attempt of a script
@@ -2490,6 +2561,17 @@ pub trait SurfaceProvider: MaybeSendSync {
     /// Asked once a tick, when the run is bound ([`Binding::as_stored`]).
     fn limits(&self) -> SurfaceLimits {
         SurfaceLimits::default()
+    }
+
+    /// How many runs a call of this surface may start in the sandbox one
+    /// inside another below the step's script (a pack's library, whose
+    /// library calls another pack's, and so on): 0, unless the provider
+    /// says otherwise. The step's script is given the largest of its
+    /// bindings' (`clax_bot_sandbox::Script::nests`), so a sandbox that
+    /// bounds the runs it has in flight reserves room for them before the
+    /// script starts.
+    fn nests(&self) -> u8 {
+        0
     }
 
     /// The provider a tick of the run whose row is `row` holds in this

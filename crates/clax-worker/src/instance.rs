@@ -138,12 +138,23 @@
 //! its budget (`crate::bot::alarm_budget`), working the timed work above as
 //! it falls due meanwhile (no other alarm runs before this one ends) and
 //! keeping the alarm `crate::bot::RESUME_AFTER` ahead, and is set
-//! afterwards for the earliest of the driver's next wake and that work. A
+//! afterwards for the earliest of the driver's next wake and that work.
+//! The pages' hub's deadlines (a run's page call, a `serve` lapsing:
+//! `crate::pages`) want the alarm as the driver's wake does, not floored
+//! at [`MIN_ALARM_MS`]; its pass is timed work, and wakes the runs whose
+//! calls it settled. A
 //! run's events (`GET /api/bot/runs/<id>/events`) stream as the router's
 //! SSE response from the object: an open stream holds the object awake,
 //! and lasts no longer than its run; after an eviction the reader
 //! reconnects with its `Last-Event-ID` and the new server replays the
 //! committed steps.
+//!
+//! A pack's evals run their trials in the driver's eval lane, and are
+//! settled with the timed work (`clax_server::pack_evals::settle_due`):
+//! at every alarm, and as it falls due while the runs tick; the alarm is
+//! wanted again, `SWEEP_INTERVAL` ahead, while the last settle left an
+//! eval to settle. Their trials' scratch stores are database files in the
+//! object's own storage (`crate::store::DoTrialStores`).
 
 use clax_http::state::InstanceFeedback;
 use std::cell::{Cell, RefCell};
@@ -318,6 +329,11 @@ pub struct InstanceDo {
     /// Whether the last prune of ended ClaxBot runs left more: the next
     /// alarm, [`MIN_ALARM_MS`] away, prunes again ([`prune_wanted`]).
     prune_more: Cell<bool>,
+    /// Whether the last settle of the packs' evals left one to settle
+    /// (`clax_server::pack_evals::settle_due`): the alarm is wanted again
+    /// while it did. `None` until the incarnation first asks, which reads
+    /// whether the storage holds an eval to settle or a trial's store.
+    evals_due: Cell<Option<bool>>,
     /// When the alarm last tried a price catalog refresh (ms), so a
     /// catalog that cannot be read is tried at most once in
     /// [`CATALOG_RETRY_MS`].
@@ -724,6 +740,7 @@ fn worker_bot(
         events: events.clone(),
         web: web.clone(),
         resume_after: resume_after(env),
+        packs: Some(app.clone()),
     });
     // A run's end may start a follow-up: it goes to the driver as the
     // routes' wakes do, and wants the alarm.
@@ -748,11 +765,39 @@ fn worker_bot(
                 as Arc<dyn clax_http::bot::AdminWebCheck>
         }),
         joins: None,
-        // The Worker binds no pack: it refuses versions that list one
-        // (`packs_unavailable`), and its build has no library runtime.
-        packs: false,
+        // Runs bind the clax's packs in force, their libraries run in the
+        // Worker Loader sandbox (`crate::bot::Parts::packs`). Publishing,
+        // testing and approving packs do not read this flag
+        // ([`install_pack_check`]).
+        packs: true,
     });
     (bot, web)
+}
+
+/// Installs the instance store's version check, as a local daemon's
+/// (`clax_server::packs::install`): a version whose `clax.json` lists
+/// packs is checked statically ([`clax_server::packs::PackCheck`]) and
+/// each pack's library tests run in the Worker Loader sandbox
+/// ([`crate::bot::pack_tests`]), on the instance's clock and under its
+/// publish deadline (`AppState::publish_timeout`); the version is recorded
+/// only when they pass. The cases run inside the publish's own future (a
+/// Worker has no blocking pool), so a publish its client drops drops its
+/// suite. When the sandbox cannot be made no check is installed and the
+/// store refuses every version that lists a pack (`packs_unavailable`).
+fn install_pack_check(env: &Env, app: &AppState) {
+    match crate::bot::pack_tests(env) {
+        Ok(runner) => {
+            let tests = clax_server::pack_tests::Tests::new(
+                Arc::new(runner),
+                &app.store,
+                app.question_clock.clone(),
+                app.publish_timeout,
+            );
+            let check = clax_server::packs::PackCheck::for_daemon().with_tests(tests);
+            app.store.set_version_check(Arc::new(check));
+        }
+        Err(e) => worker::console_error!("packs are refused: their sandbox could not be made: {e}"),
+    }
 }
 
 /// How far ahead the alarm is kept while ClaxBot drives:
@@ -894,6 +939,8 @@ impl Instance {
         .map_err(rust_err)?;
         // Each artifact's object, not the default (no stores on wasm32).
         app.app_data = app_data;
+        // Evals' trials' scratch stores in this object's storage.
+        app.trial_stores = Arc::new(crate::store::DoTrialStores::new(state.storage())?);
         if let Some(age) = analytics_batch_age(env) {
             app.analytics = Arc::new(clax_http::analytics::Analytics::with_max_age(age));
         }
@@ -918,6 +965,7 @@ impl Instance {
         app.feedback = feedback_of(env, &app);
         let test_web = test_web(state, env)?;
         let (bot, web) = worker_bot(env, state, &mut app, test_web.clone());
+        install_pack_check(env, &app);
         app.seats
             .set_limits(clax_core::seats::SeatLimits::from_env(|k| {
                 Some(var(env, k)).filter(|v| !v.is_empty())
@@ -1452,7 +1500,26 @@ impl InstanceDo {
             Ok(t) => t.map(|t| t.timestamp_millis() as f64),
             Err(_) => Some(now),
         };
-        [sweep, grants, leases, optimize, unseen]
+        // An eval to settle: at the next alarm.
+        let due = match self.evals_due.get() {
+            Some(due) => due,
+            None => {
+                let stores = inst.app.trial_stores.clone();
+                let due = inst
+                    .app
+                    .store
+                    .call(move |st| {
+                        Ok(!st.pack_evals_to_settle()?.is_empty()
+                            || !clax_pack_run::TrialStores::evals(&*stores)?.is_empty())
+                    })
+                    .await
+                    .unwrap_or(true);
+                self.evals_due.set(Some(due));
+                due
+            }
+        };
+        let evals = due.then_some(now);
+        [sweep, grants, leases, optimize, unseen, evals]
             .into_iter()
             .flatten()
             .reduce(f64::min)
@@ -1478,8 +1545,13 @@ impl InstanceDo {
             .next_due(inst)
             .await
             .map(|at| at.max(now + MIN_ALARM_MS));
-        // ClaxBot's work is wanted when it is due, now included.
+        // ClaxBot's work is wanted when it is due, now included, and the
+        // pages' hub's at its next deadline (`crate::pages`).
         let bot = inst.bot.due(now).map(|at| at.max(now));
+        let bot = [bot, crate::pages::due(&inst.app, now).await]
+            .into_iter()
+            .flatten()
+            .reduce(f64::min);
         let want = match (want, bot) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -1617,11 +1689,12 @@ impl InstanceDo {
     /// - `POST /_worker/hibernate` drops the server and builds it again on
     ///   the same storage, as a wake from hibernation does, keeping the
     ///   sockets;
-    /// - `GET /_worker/alarm[?artifact=<ID>]`: `{alarm, now, bot,
+    /// - `GET /_worker/alarm[?artifact=<ID>]`: `{alarm, now, bot, pages,
     ///   views_pending}`, the time the object's alarm is set for (ms,
     ///   `null` with none), the object's time, when ClaxBot's driver wants
-    ///   the alarm (`null`: never), and how many page views of the artifact
-    ///   are not yet written (0 without one);
+    ///   the alarm (`null`: never), when the pages' hub does
+    ///   (`crate::pages::due`; `null`: never), and how many page views of
+    ///   the artifact are not yet written (0 without one);
     /// - `GET` and `POST /_worker/sandbox`: the ClaxBot sandbox's
     ///   conformance cases against the Worker Loader sandbox, run on this
     ///   object (`crate::sandbox::checks`);
@@ -1630,8 +1703,11 @@ impl InstanceDo {
     ///   object_doc}`, the documents the instance's database still holds
     ///   for it, whether its object holds a store, and the document at
     ///   `path` there, read from the object directly (not through the move);
+    /// - `GET` and `POST /_worker/eval-stores`: the evals' trials' scratch
+    ///   stores in the object's storage (`crate::store::eval_stores_probe`);
     /// - with `CLAX_TEST_WEB` = `1` too, `POST /_worker/web-fixtures` and
-    ///   `GET /_worker/web-fixtures` ([`InstanceDo::web_fixtures`]).
+    ///   `GET /_worker/web-fixtures` ([`InstanceDo::web_fixtures`]);
+    /// - `GET /_worker/packs` (`crate::test_packs`).
     ///
     /// On a site host they are the site's paths, as every path is.
     async fn test_route(
@@ -1642,7 +1718,11 @@ impl InstanceDo {
         let path = req.uri().path();
         if !matches!(
             path,
-            "/_worker/hibernate" | "/_worker/alarm" | "/_worker/app-data" | "/_worker/sandbox"
+            "/_worker/hibernate"
+                | "/_worker/alarm"
+                | "/_worker/app-data"
+                | "/_worker/sandbox"
+                | "/_worker/eval-stores"
         ) || var(&self.env, "CLAX_TEST_ROUTES") != "1"
         {
             return None;
@@ -1663,6 +1743,15 @@ impl InstanceDo {
                 self.app_data_probe(inst, req.uri().query().unwrap_or(""))
                     .await,
             );
+        }
+        if path == "/_worker/eval-stores" {
+            let query = req.uri().query().unwrap_or_default();
+            let post = req.method() == axum::http::Method::POST;
+            return Some(crate::store::eval_stores_probe(
+                self.state.storage(),
+                &*inst.app.trial_stores,
+                post.then_some(query),
+            ));
         }
         if path == "/_worker/sandbox" {
             #[cfg(target_arch = "wasm32")]
@@ -1701,10 +1790,13 @@ impl InstanceDo {
                 .iter()
                 .map(|(_, sums)| sums.views)
                 .sum();
+            // When the pages' hub wants the alarm (ms), `null` for never.
+            let pages = crate::pages::due(&inst.app, now).await.map(|t| t as i64);
             return Some(Response::from_json(&serde_json::json!({
                 "alarm": alarm,
                 "now": now as i64,
                 "bot": bot,
+                "pages": pages,
                 "views_pending": views_pending,
             })));
         }
@@ -1777,7 +1869,7 @@ impl InstanceDo {
         if let Err(e) = kv_put(&self.state, WEB_FIXTURES_KEY, &v.to_string()) {
             return Ok(Err(e));
         }
-        web.replace(fake);
+        web.replace(fake, &v);
         Ok(Response::from_json(&serde_json::json!({ "ok": true })))
     }
 
@@ -1839,6 +1931,7 @@ impl DurableObject for InstanceDo {
             wrote: Cell::new(false),
             last_optimize: Cell::new(now_ms()),
             prune_more: Cell::new(false),
+            evals_due: Cell::new(None),
             last_catalog_try: Cell::new(f64::NEG_INFINITY),
             bodies: BodyBudget::default(),
         }
@@ -1875,6 +1968,11 @@ impl DurableObject for InstanceDo {
             Err(refused) => return Ok(refused),
         };
         let req = match self.web_fixtures(&inst, req).await {
+            Ok(res) => return res,
+            Err(req) => req,
+        };
+        let on = var(&self.env, "CLAX_TEST_ROUTES") == "1";
+        let req = match crate::test_packs::route(on, &inst.app, req).await {
             Ok(res) => return res,
             Err(req) => req,
         };
@@ -1973,6 +2071,8 @@ impl DurableObject for InstanceDo {
                         .next_due(&inst)
                         .await
                         .map(|at| at.max(now + MIN_ALARM_MS));
+                    let pages = crate::pages::due(&inst.app, now).await;
+                    let at = [at, pages].into_iter().flatten().reduce(f64::min);
                     let wait = at.map_or(beat, |at| {
                         std::time::Duration::from_millis((at - now).max(0.0) as u64).min(beat)
                     });
@@ -2022,10 +2122,15 @@ impl InstanceDo {
     }
 
     /// The instance's timed work that is due (the module docs' Alarm):
-    /// the sweep, grants expired, sessions unseen, the planner refresh and
-    /// the prune of ended ClaxBot runs.
+    /// the sweep, the pages' hub's deadlines, grants expired, sessions
+    /// unseen, the planner refresh, the prune of ended ClaxBot runs, and
+    /// the packs' evals to settle.
     async fn timed_work(&self, inst: &Instance) {
         inst.app.sweep().await;
+        // The pages' hub's timer (`crate::pages`): the runs whose page
+        // calls it settled are woken, and want the alarm's drive.
+        crate::pages::work(&inst.app).await;
+        inst.bot.take_wakes(now_ms());
         let now = now_ms();
         let grants_due = inst
             .app
@@ -2072,6 +2177,11 @@ impl InstanceDo {
                 .unwrap_or(false);
             self.prune_more.set(more);
         }
+        // The packs' evals: each trial whose run ended judged, an eval
+        // whose every trial is judged ended, and the stores no kept eval
+        // names removed.
+        let left = clax_server::pack_evals::settle_due(&inst.app).await;
+        self.evals_due.set(Some(!left.is_done()));
     }
 }
 

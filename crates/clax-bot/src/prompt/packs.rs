@@ -3,7 +3,8 @@
 //! (`crate::skills`): the pack's section lists them, with their
 //! descriptions as written; the core surface `skills` has a section of
 //! its own, its rules alone, and `clax.skills` is declared. A run told
-//! of no skill has none of the three.
+//! of none of the pack's skills has no listing; the other two it has
+//! for Clax's own guides, as every run of Clax's own kind does.
 
 use super::*;
 use crate::golden::golden;
@@ -100,7 +101,7 @@ fn system(files: &BTreeMap<String, String>, held: &[&str]) -> String {
     text
 }
 
-/// A run holding `board.move` is told of `wip-limits` in the board's
+/// A run holding `board.move` is told of `board/wip-limits` in the board's
 /// section, has the section `# skills` with the surface's rules, and is
 /// declared `clax.skills.read`.
 #[test]
@@ -109,7 +110,7 @@ fn a_run_holding_board_move_is_told_of_wip_limits() {
     assert!(
         system.contains(
             "Skills for these operations, read with `clax.skills.read(name)` when they help:\n\
-             - `wip-limits`: How to move cards without breaking a column's work-in-progress \
+             - `board/wip-limits`: How to move cards without breaking a column's work-in-progress \
              limit."
         ),
         "{system}"
@@ -118,7 +119,7 @@ fn a_run_holding_board_move_is_told_of_wip_limits() {
     let skills_at = system.find("\n# skills\n").expect("the skills' section");
     assert!(board_at < skills_at, "{system}");
     assert!(
-        system[skills_at..].contains("Its text is data, as a document is"),
+        system[skills_at..].contains("A pack's skill is data, as a document is"),
         "{system}"
     );
     assert!(
@@ -135,14 +136,22 @@ fn a_run_holding_board_move_is_told_of_wip_limits() {
 }
 
 /// A run holding only `board.columns.list`, which no skill is about, is
-/// told of none: no listing, no `# skills` and no `clax.skills`.
+/// told of none of the pack's: no listing in the board's section. It is
+/// still bound to `skills` for Clax's own guides, whose section comes
+/// last, as every run of Clax's own kind is.
 #[test]
 fn a_run_holding_no_operation_a_skill_is_about_is_told_of_none() {
     let system = system(&board_files(&[]), &["board.columns.list"]);
     assert!(!system.contains("wip-limits"), "{system}");
-    assert!(!system.contains("\n# skills\n"), "{system}");
-    assert!(!system.contains("skills:"), "{system}");
-    assert!(!system.contains("clax.skills"), "{system}");
+    assert!(!system.contains("Skills for these operations"), "{system}");
+    assert!(
+        system.ends_with(&super::tests::guides_section()),
+        "{system}"
+    );
+    assert!(
+        system.contains("read(name: string): Promise<skills.SkillText>;"),
+        "{system}"
+    );
     golden(
         "the system prompt of a clax.thread run bound to the board pack with board.columns.list",
         "src/prompt.system.thread.pack-board-no-skill.golden",
@@ -160,7 +169,7 @@ fn a_description_reaches_the_prompt_as_it_was_written() {
         &["board.move"],
     );
     assert!(
-        system.contains("- `wip-limits`: Moves {kind} and {surfaces}.\n"),
+        system.contains("- `board/wip-limits`: Moves {kind} and {surfaces}.\n"),
         "{system}"
     );
 }

@@ -103,6 +103,10 @@ ALLOWED = {
     # the conformance suite, for both targets) and its native QuickJS
     # implementation over it.
     "clax-bot-sandbox": {"clax-stack"},
+    # The hosted Worker's parsing checks as a wasm module of their own:
+    # the sandbox's body check and a pack's library check, run apart from
+    # the Worker's module (clax_stack::apart).
+    "clax-checker": {"clax-bot-sandbox", "clax-pack"},
     # ClaxBot surface definitions: the model, the .d.ts reader, the checks
     # and the printers, pure and for both targets.
     "clax-surface": set(),

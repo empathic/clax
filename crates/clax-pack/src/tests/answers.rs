@@ -117,9 +117,10 @@ fn needs_against_the_clax() {
 #[test]
 fn the_surface() {
     let mut rows = Vec::new();
-    // Clax's own, a core surface, a prompt file's prefix, a TypeScript
-    // reserved word, a reserved word in strict mode, a field of a run's
-    // step.
+    // Clax's own (also the pack name of Clax's own guides, `clax/packs`,
+    // which no pack may take: crates/clax-bot/src/skills/builtin.rs), a
+    // core surface, a prompt file's prefix, a TypeScript reserved word, a
+    // reserved word in strict mode, a field of a run's step.
     for name in ["clax", "runs", "core", "class", "static", "title"] {
         rows.push(row(
             "D1: a reserved name",
