@@ -343,7 +343,7 @@ _native() {
                 _run cargo clippy -q -p clax-worker -p clax-do-vfs --all-targets -- -D warnings -A clippy::disallowed_methods &&
                 _run "${awake[@]+"${awake[@]}"}" ./scripts/worker-checks.sh &&
                 _run bash -c 'cd web && pnpm install --frozen-lockfile && pnpm exec playwright install chromium' &&
-                _run bash -c 'cd crates/clax-worker && node e2e.mjs --no-build && node e2e-hosted.mjs --no-build'
+                _run bash -c 'cd crates/clax-worker && node e2e.mjs --no-build && node e2e-hosted.mjs --no-build && node e2e-pages.mjs --no-build'
             ;;
         check-wasm) _run ./scripts/check-wasm.sh "$@" ;;
         perf)

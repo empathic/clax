@@ -66,7 +66,9 @@ use std::sync::{Arc, Mutex};
 /// [`clax_store::docs::script_failure`] gives it (`conflict`,
 /// `not_found`, `forbidden`, `too_large`, `invalid`, `quota_exceeded`,
 /// a batch's naming its write); any other `Invalid` with its own code
-/// (`forbidden`, `key_reused`); `NotFound` and a publish's `Conflict`;
+/// (`forbidden`, `key_reused`); a version refused for its packs' tests
+/// with that code (`tests_failed`, `tests_inconclusive`), and for its
+/// packs otherwise `invalid`; `NotFound` and a publish's `Conflict`;
 /// anything else `internal`, retryable for a store's failure to do the
 /// work now ([`transient`]).
 #[must_use]
@@ -75,8 +77,17 @@ pub fn host_error(e: &CoreError) -> HostError {
         return HostError::new(code, message);
     }
     match e {
-        // A version refused for its packs: `invalid`, which `draft.publish`
-        // declares, with the code and each refusal in the message.
+        // A version refused for its packs' tests: its own code, which
+        // `draft.publish` declares; refused for anything else in its packs:
+        // `invalid`. Either with the code and each refusal in the message.
+        CoreError::PackRefused(r)
+            if matches!(
+                r.code,
+                clax_core::packs::CODE_TESTS_FAILED | clax_core::packs::CODE_TESTS_INCONCLUSIVE
+            ) =>
+        {
+            HostError::new(r.code, pack_refusal_text(r))
+        }
         CoreError::PackRefused(r) => HostError::new("invalid", pack_refusal_text(r)),
         CoreError::Invalid {
             code: code @ clax_core::packs::CODE_PACKS_UNAVAILABLE,
@@ -1302,10 +1313,11 @@ mod tests {
         (h.code, h.message)
     }
 
-    /// A version refused for its packs' tests reaches a script as
-    /// `invalid`, its code first, then a line for each case that did not
-    /// pass with what was expected, what came back and the documents'
-    /// difference; within the 4 KiB cut.
+    /// A version refused for its packs' tests reaches a script with the
+    /// refusal's own code (`tests_failed`, `tests_inconclusive`, both
+    /// declared by `draft.publish`), its text the code first, then a line
+    /// for each case that did not pass with what was expected, what came
+    /// back and the documents' difference; within the 4 KiB cut.
     #[test]
     fn a_test_refusal_names_each_case_with_what_was_expected_and_got() {
         let mut detail = serde_json::Map::new();
@@ -1338,7 +1350,7 @@ mod tests {
             detail,
         });
         let (code, text) = of(refused);
-        assert_eq!(code, "invalid");
+        assert_eq!(code, "tests_failed");
         assert_eq!(
             text,
             "tests_failed: packs/board: 4 of 5 tests did not pass (move-to-doing, slow and 2 more)\n\
@@ -1388,6 +1400,35 @@ mod tests {
         assert_eq!(
             text,
             "tests_failed: packs/board: 1 of 3 tests did not pass (a)\nboard/a: expected error x, got result 1"
+        );
+        // An undecided suite has its own declared code.
+        let mut detail = serde_json::Map::new();
+        detail.insert(
+            "packs".into(),
+            serde_json::json!([{"pack": "board", "total": 1,
+                                "cases": [{"name": "a", "status": "inconclusive",
+                                           "why": "ran out of CPU (2000 ms) twice"}]}]),
+        );
+        let (code, text) = of(CoreError::from(clax_core::packs::PackRefused {
+            code: clax_core::packs::CODE_TESTS_INCONCLUSIVE,
+            message: "m".into(),
+            detail,
+        }));
+        assert_eq!(code, "tests_inconclusive");
+        assert!(
+            text.starts_with("tests_inconclusive: packs/board: "),
+            "{text}"
+        );
+        // A pack the static checks refuse, and packs on a Clax that has
+        // none, stay `invalid`, the code first in the text.
+        let (code, text) = of(CoreError::from(clax_core::packs::PackRefused {
+            code: clax_core::packs::CODE_INVALID_PACK,
+            message: "1 refusal in packs/board".into(),
+            detail: serde_json::Map::new(),
+        }));
+        assert_eq!(
+            (code.as_str(), text.as_str()),
+            ("invalid", "invalid_pack: 1 refusal in packs/board")
         );
     }
 

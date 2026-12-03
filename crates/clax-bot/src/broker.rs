@@ -260,9 +260,15 @@ pub trait CallBroker: MaybeSendSync {
 
 /// The clock of a [`HubBroker`]: the same milliseconds its store keeps
 /// deadlines in.
+///
+/// A clock is `Send + Sync` on every target, wasm32 too: a broker is
+/// lent on a store thread ([`HubBroker::with`] inside a `Store::call`,
+/// whose job is `Send`), so the broker and its clock cross to it. Only
+/// the wait ([`BrokerClock::until`]) is not `Send` on wasm32, where it
+/// may be a JavaScript timer.
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-pub trait BrokerClock: MaybeSendSync {
+pub trait BrokerClock: Send + Sync {
     fn now(&self) -> Millis;
 
     /// Returns when the clock reads `at` or later. It may return

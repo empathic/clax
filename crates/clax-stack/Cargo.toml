@@ -7,3 +7,7 @@ description = "Runs a recursive parser of untrusted text on a thread whose stack
 
 [lints]
 workspace = true
+
+# The Worker's call to the checker module (`apart`), through its glue.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"

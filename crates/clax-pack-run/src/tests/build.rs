@@ -27,9 +27,9 @@ fn the_prelude_and_the_library_declaration_pin_the_library_runtime() {
             "b86d95870c85322ff4da1c4ceaae99185a17c0cff4adbd9168f4dac52ac0b470",
             "66263c87881a90557693bc226af754cb543b7d3a8dac49bb2748f5aa253e92d9",
             "b10099a2f81585fb3aedc659cb594e2fabfa0ca34ec23e48a5b3e4835c6df054",
-            "9cdd49a3cd485446f2895d9f7bb22e022cf98a0118a26a15b0d236bed0222b0e",
-            "21745996808ee605b4e0a919e15826e342128645e5bca001d40c1fcaa2345cb9",
-            "4b66472643e4b7dde345ce7dfb9223420a278593360113f2033e09d78c5ebff1",
+            "b4b86eddc4b11fb058887cede89d59a57699ed7023479b85505ffc26f8af2efc",
+            "264899dcd02fa62015d15de86b482a1ec6672d475b0f63ae4e123f65419edf23",
+            "2cf15e8cf946aa045e44fa3dac3b36d85628391afc299be4bf08c4fde5f3e375",
         ),
         "what a library observes changed: raise LIBRARY_RUNTIME (crates/clax-pack-run/src/build.rs) and pin the new digests"
     );

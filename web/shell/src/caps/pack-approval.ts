@@ -30,14 +30,17 @@ export type PackDependency = { name: string; hash: string | null; operations: st
 /** What this build of Clax knows of the hash's tests (Pack API reference,
  * 9.2): `status` null when they have not run on this build; `accepted`
  * when their undecided result was accepted for this clax ("publish
- * anyway"), by whom. */
+ * anyway"), by whom; `refused` the code an approval of the hash is refused
+ * with on this build, null when it may be approved (only a hash whose
+ * tests passed here). */
 export type PackTests = {
   build: string; status: "passed" | "failed" | "inconclusive" | null; passed: number | null; total: number | null;
   accepted: { by: string; accepted_at: string; via: string | null } | null;
+  refused?: "tests_failed" | "tests_inconclusive" | null;
 };
-/** One pack the current version carries. The daemon leaves out `needs` to
- * `changes` where it does not read the version's files (a hosted Clax, which
- * carries no pack), and `tests` where it runs no pack's tests. */
+/** One pack the current version carries. Every Clax that carries packs
+ * (a local or hosted native daemon, the hosted Worker) fills each member;
+ * they are optional for a Clax that answers without them. */
 export type PackView = {
   name: string; hash: string; clax_pack: string; data: number; state: PackState; in_force: string | null; approvals: PackApproval[];
   needs?: Record<string, unknown>; operations?: PackOperation[]; thread_default?: string[]; depends_on?: PackDependency[]; texts?: Record<string, string>; changes?: PackChanges;
@@ -89,13 +92,13 @@ export function testWords(p: PackView): string | null {
   if (!t) return null;
   if (t.accepted) {
     const how = t.accepted.via === "fork" ? " (carried from the clax it was forked from)" : t.accepted.via ? " (carried from its draft or app)" : "";
-    return `Its tests could not be decided on this machine; it was published anyway by ${who(t.accepted.by)}${how}.`;
+    return `Its tests could not be decided on this machine; it was published anyway by ${who(t.accepted.by)}${how}. It can be approved only once its tests pass; they run again in the background.`;
   }
   switch (t.status) {
     case "passed": return t.total === 0 ? "It has no library tests." : `Its ${t.total} library ${t.total === 1 ? "test passes" : "tests pass"} on this build of Clax.`;
-    case "failed": return "Its tests fail on this build of Clax: new ClaxBot runs leave it out until a version whose tests pass is published.";
-    case "inconclusive": return "Its tests could not be decided on this machine.";
-    default: return "Its tests have not run on this build of Clax yet; they run in the background when ClaxBot's next run starts on this clax.";
+    case "failed": return "Its tests fail on this build of Clax: it cannot be approved, and new ClaxBot runs leave it out until a version whose tests pass is published.";
+    case "inconclusive": return "Its tests could not be decided on this machine: it can be approved only once they pass; they run again in the background.";
+    default: return "Its tests have not run on this build of Clax yet: it can be approved, and ClaxBot runs bind it, only once they pass; they run in the background now.";
   }
 }
 
@@ -122,7 +125,7 @@ export function undecidedOf(error: unknown): Undecided[] {
 /** What "publish anyway" asks before it accepts `packs`' undecided tests. */
 export function anywayWords(packs: Undecided[]): string {
   const names = packs.map(p => `“${p.pack}”`).join(", ");
-  return `The tests of ${packs.length === 1 ? "the pack" : "the packs"} ${names} could not be decided on this machine (they ran out of time or computing power, or no sandbox could run them). Publish anyway? The version is then published as if its tests had passed, and later versions with the same files are too. A pack published this way can still be approved, and its library then runs on this clax's documents without its tests having been decided.`;
+  return `The tests of ${packs.length === 1 ? "the pack" : "the packs"} ${names} could not be decided on this machine (they ran out of time or computing power, or no sandbox could run them). Publish anyway? The version is then published, and later versions with the same files are too, but a pack published this way cannot be approved, and its library runs on nothing, until its tests pass on this build.`;
 }
 
 /** `PUT` each accept route of `packs`: the person's decision to publish them anyway. Rejects with the first refusal's `ApiError`. */

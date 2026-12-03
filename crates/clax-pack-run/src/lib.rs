@@ -14,7 +14,9 @@
 //!   the pins of section 8.6) and answered by the [`LibraryDocs`], and
 //!   its outcome kept as its row;
 //! - [`LibraryDocs`] are the documents as the call's person reaches them,
-//!   [`ScratchDocs`] a scratch store in memory (section 7.4);
+//!   [`ScratchDocs`] a scratch store in memory (section 7.4) or an eval's
+//!   trial's, kept where its host keeps [`TrialStores`] (section 7.7;
+//!   [`FileTrialStores`] natively);
 //! - [`InnerJournal`] is the journal of a call's inner calls,
 //!   [`MemoryJournal`] one in memory; [`inner_seq`] is the place a run
 //!   keeps an inner call's row at, and [`seed_of`] a call's seed;
@@ -65,6 +67,7 @@ mod docs;
 mod host;
 mod journal;
 mod settle;
+mod trials;
 mod usage;
 
 #[cfg(test)]
@@ -77,7 +80,7 @@ pub use call::{
     call_library_at,
 };
 pub use case::{ATTEMPTS, run_case, run_cases};
-pub use deps::{Deps, Flat, Level, MemoryLevel, Tree};
+pub use deps::{Deps, Flat, Level, MemoryLevel, Tree, chain_levels};
 pub use docs::{InnerWrite, LibraryDocs, ScratchDocs, gate_error};
 pub use host::{
     AllowAll, CODE_ONE_WRITE, CODE_REPLAY_DIVERGED, Gate, LIBRARY_OPS, LibraryHost, Nest,
@@ -88,3 +91,4 @@ pub use journal::{
     args_hash, inner_seq, seed_of,
 };
 pub use settle::{CODE_PROVIDER_ERROR, MESSAGE_BYTES, cut};
+pub use trials::{FileTrialStores, Seed, TrialStores};

@@ -17,11 +17,13 @@
 //! those routes refuse (`crate::routes::permissions`: 403
 //! `not_for_agents`/`forbidden`, `not_for_pages`, `admin_only`; on the two
 //! writes 403 `forbidden_origin`); 404 for an unknown artifact. A change
-//! publishes [`Event::Permissions`]. On the hosted Worker no version
-//! carries a pack (its store refuses them, `packs_unavailable`), so the
-//! read lists none and an approval is 409 `stale_version`.
+//! publishes [`Event::Permissions`]. Where the store has no version check
+//! (`crate::packs::install`), no version carries a pack (its store
+//! refuses them, `packs_unavailable`), so the read lists none and an
+//! approval is 409 `stale_version`.
 
 use super::permissions::{aid_of, approver, by};
+use crate::packs::{needs_of, thread_default};
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, PathRejection};
 use axum::extract::{Path, State};
@@ -55,7 +57,7 @@ use serde_json::{Value, json};
 /// against the hash approved last (`since`, `null` with none), each text
 /// whole, as `texts` shows them (each a file of a pack, held to its
 /// limit, `clax_pack::file_limit`); `tests` what this build knows of the hash's
-/// tests (`tests_of`; natively only). `environment` (natively only) is
+/// tests (`tests_of`). `environment` is
 /// what this Clax allows a run of any agent, which a start holds each
 /// agent to (`invalid_settings` past it): `{tiers, max_steps,
 /// max_run_credits, max_run_minutes}`, `tiers` those it has a model for.
@@ -81,7 +83,6 @@ async fn view(st: &Store, id: &ArtifactId) -> clax_core::Result<Value> {
     let approvals = st.pack_approvals(id)?;
     let in_force = st.packs_in_force(id)?;
     let mut packs = Vec::new();
-    #[cfg(not(target_arch = "wasm32"))]
     let checked = if carried.is_empty() {
         None
     } else {
@@ -94,42 +95,32 @@ async fn view(st: &Store, id: &ArtifactId) -> clax_core::Result<Value> {
             v["state"] = json!(st.pack_state(id, &a.name, &a.hash)?);
             each.push(v);
         }
-        // Filled in natively from the version's files (`details`).
-        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+        // Filled in from the version's files (`details`).
         let mut v = json!({
             "name": p.name, "hash": p.hash, "clax_pack": p.clax_pack, "data": p.data,
             "state": st.pack_state(id, &p.name, &p.hash)?,
             "in_force": in_force.iter().find(|f| f.name == p.name).map(|f| f.hash.clone()),
             "approvals": each,
         });
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some((report, files)) = &checked {
             details(st, &mut v, p, &approvals, report, files)?;
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            v["tests"] = tests_of(st, id, p)?;
-        }
+        v["tests"] = tests_of(st, id, p)?;
         packs.push(v);
     }
-    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
     let mut out = json!({"version": n, "packs": packs});
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let env = crate::agent_runs::environment(&clax_bot::RunSettings::from_store(st)?);
-        out["environment"] = json!({
-            "tiers": env.tiers.iter().map(|t| t.as_str()).collect::<Vec<_>>(),
-            "max_steps": env.max_steps,
-            "max_run_credits": env.max_run_credits,
-            "max_run_minutes": env.max_run_minutes,
-        });
-    }
+    let env = crate::agent_runs::environment(&clax_bot::RunSettings::from_store(st)?);
+    out["environment"] = json!({
+        "tiers": env.tiers.iter().map(|t| t.as_str()).collect::<Vec<_>>(),
+        "max_steps": env.max_steps,
+        "max_run_credits": env.max_run_credits,
+        "max_run_minutes": env.max_run_minutes,
+    });
     Ok(out)
 }
 
 /// What a pack's view shows of its files: `needs`, `operations`,
 /// `thread_default`, `depends_on`, `texts` and `changes`.
-#[cfg(not(target_arch = "wasm32"))]
 fn details(
     st: &Store,
     v: &mut Value,
@@ -161,7 +152,6 @@ fn details(
 /// The packs `pack`'s library calls, each at the hash `report` reads for
 /// it (`null` when the version carries none valid: the pack is then not
 /// valid either), with the operations `needs.packs` names.
-#[cfg(not(target_arch = "wasm32"))]
 fn depends_on(pack: &clax_pack::ValidPack, report: &clax_pack::Report) -> Value {
     pack.manifest
         .packs
@@ -178,11 +168,12 @@ fn depends_on(pack: &clax_pack::ValidPack, report: &clax_pack::Report) -> Value 
 }
 
 /// What this build of Clax knows of `p`'s tests (`clax_store::pack_tests`):
-/// `{build, status, passed, total, accepted}`, `status` `passed`, `failed`,
-/// `inconclusive` or `null` (not run on this build), `accepted` `{by,
-/// accepted_at, via}` when its undecided tests were accepted for this clax,
-/// else `null`.
-#[cfg(not(target_arch = "wasm32"))]
+/// `{build, status, passed, total, accepted, refused}`, `status` `passed`,
+/// `failed`, `inconclusive` or `null` (not run on this build), `accepted`
+/// `{by, accepted_at, via}` when its undecided tests were accepted for this
+/// clax, else `null`, and `refused` the code an approval of the hash is
+/// refused with on this build (`tests_failed`, or `tests_inconclusive`
+/// until its tests pass), `null` when it may be approved.
 fn tests_of(
     st: &Store,
     id: &ArtifactId,
@@ -199,20 +190,16 @@ fn tests_of(
         "passed": result.as_ref().map(|r| r.report["passed"].clone()),
         "total": result.as_ref().map(|r| r.report["total"].clone()),
         "accepted": accepted,
+        "refused": match result.as_ref().map(|r| r.status) {
+            Some(clax_store::pack_tests::TestStatus::Passed) => None,
+            Some(clax_store::pack_tests::TestStatus::Failed) => {
+                Some(clax_core::packs::CODE_TESTS_FAILED)
+            }
+            _ => Some(clax_core::packs::CODE_TESTS_INCONCLUSIVE),
+        },
     }))
 }
 
-/// `pack.json`'s `needs`, `{}` when it has none.
-#[cfg(not(target_arch = "wasm32"))]
-fn needs_of(texts: &std::collections::BTreeMap<String, String>) -> Value {
-    texts
-        .get("pack.json")
-        .and_then(|t| serde_json::from_str::<Value>(t).ok())
-        .and_then(|m| m.get("needs").cloned())
-        .unwrap_or_else(|| json!({}))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 fn operations(pack: &clax_pack::ValidPack) -> Vec<Value> {
     pack.surface
         .operations()
@@ -229,23 +216,6 @@ fn operations(pack: &clax_pack::ValidPack) -> Vec<Value> {
         .collect()
 }
 
-/// The library's operations tagged `@read` that do not wait, by their
-/// names below `clax`.
-#[cfg(not(target_arch = "wasm32"))]
-fn thread_default(pack: &clax_pack::ValidPack) -> Vec<String> {
-    pack.answerers
-        .library
-        .iter()
-        .map(|op| format!("{}.{op}", pack.name))
-        .filter(|full| {
-            pack.surface
-                .operation(full)
-                .is_some_and(|o| o.op.access == clax_surface::Access::Read && !o.op.waits)
-        })
-        .collect()
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 fn changes(
     since: Option<&str>,
     before: &std::collections::BTreeMap<String, String>,
@@ -280,7 +250,13 @@ pub struct ApproveBody {
 /// brings to ClaxBot's thread runs; without it, `thread_default`. 400
 /// `invalid_args` for a field missing or an operation the library does not
 /// answer; 409 `stale_version` with `current` when the version is not
-/// current or does not carry `name` at `hash`; 403 `draft` for a draft.
+/// current or does not carry `name` at `hash`; 403 `draft` for a draft;
+/// 400 `tests_failed` for a hash whose tests failed on this build, and 409
+/// `tests_inconclusive` for one whose tests have not passed here yet (none
+/// run on this build, or undecided, a hash published with its undecided
+/// tests accepted included), whose tests are then run in the background so
+/// the same approval may pass once they do: only a hash that passed its
+/// tests on this build comes into force.
 pub async fn approve(
     State(s): State<AppState>,
     d: DeniedToGrants,
@@ -354,7 +330,6 @@ fn stale(current: u32) -> ApiError {
 /// The approval of `name` at `hash`, which version `n` of `id` carries, as
 /// its files say: checked again, its hash taken again, `thread_ops`
 /// checked against the library's operations.
-#[cfg(not(target_arch = "wasm32"))]
 async fn new_approval(
     st: &Store,
     id: &ArtifactId,
@@ -375,6 +350,7 @@ async fn new_approval(
     if pack.hash.to_string() != hash {
         return Err(changed());
     }
+    approvable(st, id, n, name, hash)?;
     let library: Vec<String> = pack
         .answerers
         .library
@@ -420,19 +396,45 @@ async fn new_approval(
     })
 }
 
-/// No version carries a pack on the hosted Worker, which checks none: an
-/// approval there is stale, as one of a hash no version carries is.
-#[cfg(target_arch = "wasm32")]
-async fn new_approval(
-    _st: &Store,
-    _id: &ArtifactId,
-    n: u32,
-    _name: &str,
-    _hash: &str,
-    _thread_ops: Option<Vec<String>>,
-    _by: String,
-) -> Result<clax_store::pack_approvals::NewApproval, ApiError> {
-    Err(stale(n))
+/// That `name` at `hash`, which version `n` of `id` carries, may be
+/// approved on this build: only once its tests passed here
+/// (`clax_store::Store::pack_bindable`). Not yet passed (no result here,
+/// or undecided, accepted or not), its tests are started in the
+/// background.
+///
+/// # Errors
+/// 400 `tests_failed` for a hash whose tests failed on this build; 409
+/// `tests_inconclusive` for one whose tests have not passed here yet, which
+/// the same approval may pass once they do; the store's.
+fn approvable(st: &Store, id: &ArtifactId, n: u32, name: &str, hash: &str) -> Result<(), ApiError> {
+    use clax_core::packs::Bindable;
+    let Some(p) = st
+        .version_packs(id, n)?
+        .into_iter()
+        .find(|p| p.name == name && p.hash == hash)
+    else {
+        return Err(stale(n));
+    };
+    match st.pack_bindable(id, n, &p)? {
+        Bindable::Binds => Ok(()),
+        Bindable::Failed => Err(ApiError::bad_request(
+            clax_core::packs::CODE_TESTS_FAILED,
+            format!(
+                "the pack `{name}` at {hash} failed its tests on this build of Clax, so it \
+                 cannot be approved; publish a version whose tests pass"
+            ),
+        )),
+        Bindable::Undecided => Err(ApiError::new(
+            axum::http::StatusCode::CONFLICT,
+            clax_core::packs::CODE_TESTS_INCONCLUSIVE,
+            format!(
+                "the tests of the pack `{name}` at {hash} have not passed on this build of \
+                 Clax, so it cannot be approved yet (a pack published with its undecided \
+                 tests accepted is approved only once they pass); they are being run now: \
+                 approve it again once they pass"
+            ),
+        )),
+    }
 }
 
 /// `DELETE /api/artifacts/<id>/pack-approvals/<name>`: withdraws every

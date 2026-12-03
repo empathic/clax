@@ -9,7 +9,8 @@ use clax_bot::library::Fixture;
 use clax_core::audit::AuditCtx;
 use clax_core::working::ManualClock;
 use clax_pack_run::ScratchDocs;
-use clax_store::bot_runs::Bindings;
+use clax_store::bot_runs::{Bindings, RunStatus, StepKind};
+use clax_store::pack_evals::{EvalStatus, TrialVerdict};
 use clax_testkit::TestServer;
 use clax_testkit::fake_messages::{FakeMessages, Turn};
 use clax_testkit::packs::{board_evals_files, groom_eval};
@@ -603,10 +604,11 @@ async fn page_calls_are_answered_by_the_case_s_script() {
     );
 }
 
-/// The pack's approval withdrawn while an eval waits: the trial's next
-/// call is `forbidden`, and a new start is refused.
+/// The pack's approval withdrawn while an eval waits changes nothing:
+/// a pack is in force with the version that carries it, so the trial's
+/// next call is answered.
 #[tokio::test]
-async fn withdrawing_the_pack_makes_a_trial_s_next_call_forbidden() {
+async fn withdrawing_the_pack_leaves_a_trial_s_next_call_answered() {
     const TRY: &str = "try { await clax.board.move(\"c1\", \"Done\"); return \"moved\"; } \
         catch (e) { return e.code ?? e.name; }";
     let fake = FakeMessages::start(vec![
@@ -618,7 +620,6 @@ async fn withdrawing_the_pack_makes_a_trial_s_next_call_forbidden() {
     let aid = d.board(&[("groom", &groom_eval(1, &["quick"]))]).await;
     let (s, v) = d.go(&aid, json!({})).await;
     assert_eq!(s, 201, "{v}");
-    let eval = v["eval"]["eval"].as_str().unwrap().to_string();
     let rid = v["eval"]["trials"][0]["run"].as_str().unwrap().to_string();
     let (s, _) = d
         .send(
@@ -629,22 +630,7 @@ async fn withdrawing_the_pack_makes_a_trial_s_next_call_forbidden() {
         .await;
     assert_eq!(s, 200);
     d.driver.run_until_idle(BUDGET).await;
-    assert_eq!(d.script_value(&rid).await, "forbidden");
-    let state = d.state(&aid, &eval).await;
-    assert_eq!(state["trials"][0]["verdict"], "failed", "{state}");
-    let (s, v) = d.start(&aid, json!({})).await;
-    assert_eq!(
-        (s, v["error"]["code"].as_str()),
-        (409, Some("not_in_force")),
-        "{v}"
-    );
-    assert!(
-        v["error"]["message"]
-            .as_str()
-            .unwrap()
-            .starts_with("the approval of the pack `board` at sha256:"),
-        "{v}"
-    );
+    assert_eq!(d.script_value(&rid).await, "moved");
 }
 
 /// A trial's library call whose batch landed in its scratch store and
@@ -762,8 +748,9 @@ async fn a_cancelled_or_lost_trial_is_inconclusive_never_passed() {
     );
 }
 
-/// Deleting the clax stops its evals' runs at once, and a daemon that
-/// starts removes the scratch stores no kept eval names.
+/// Deleting the clax stops its evals' runs at once, and the next settle
+/// of the evals (`settle_due`: a daemon that starts, the Worker's alarm)
+/// removes the scratch stores no kept eval names.
 #[tokio::test]
 async fn deleting_the_clax_stops_its_evals_and_their_stores_go() {
     let fake = FakeMessages::start(vec![]).await;
@@ -784,15 +771,156 @@ async fn deleting_the_clax_stops_its_evals_and_their_stores_go() {
         clax_store::bot_runs::RunStatus::Stopping
     );
     assert_eq!(d.ts.store.pack_eval(&eval).unwrap(), None);
-    clax_server::pack_evals::follow_running(&d.state)
-        .await
-        .unwrap();
+    assert!(store.exists(), "nothing follows the eval to remove it");
+    let left = clax_server::pack_evals::settle_due(&d.state).await;
+    assert!(left.is_done(), "{left:?}");
     assert!(!store.exists(), "no kept eval names it");
+    assert!(
+        d.state.trial_stores.evals().unwrap().is_empty(),
+        "the stores list no eval"
+    );
 }
 
-/// A person's agent and a person's browser are refused on every eval
-/// route: the agent by the routes' need (403 `forbidden`), the browser as
-/// not the owner (403 `not_permitted`); neither starts or reads an eval.
+/// No task follows an eval: once its trials' runs have ended it is still
+/// running, unjudged, with its scratch stores, until the one settle of
+/// every eval to settle (`settle_due`, which the native daemon's drive and
+/// the Worker's alarm call) judges each trial, ends it and removes its
+/// stores; a settle after it has nothing left to do.
+#[tokio::test]
+async fn an_eval_is_settled_by_settle_due_alone() {
+    let fake = FakeMessages::start(vec![
+        Turn::finish_with(nothing()),
+        Turn::finish_with(nothing()),
+    ])
+    .await;
+    let d = daemon(&fake).await;
+    let aid = d.board(&[("groom", &groom_eval(2, &["quick"]))]).await;
+    let (s, v) = d.go(&aid, json!({})).await;
+    assert_eq!(s, 201, "{v}");
+    let eval = v["eval"]["eval"].as_str().unwrap().to_string();
+    let store =
+        |n: u32| clax_server::pack_evals::scratch_path(&d.ts.home, &format!("{eval}/{n}")).unwrap();
+    assert!(store(1).exists() && store(2).exists(), "made at the start");
+    assert_eq!(
+        d.state.trial_stores.evals().unwrap(),
+        std::slice::from_ref(&eval)
+    );
+    d.driver.run_until_idle(BUDGET).await;
+    for t in d.ts.store.pack_eval_trials(&eval).unwrap() {
+        let run =
+            d.ts.store
+                .run(t.run_id.as_deref().unwrap())
+                .unwrap()
+                .unwrap();
+        assert!(run.status.is_terminal(), "{run:?}");
+        assert_eq!(t.verdict, None, "nothing judged it: {t:?}");
+    }
+    let row = d.ts.store.pack_eval(&eval).unwrap().unwrap();
+    assert_eq!(row.status, EvalStatus::Running);
+    assert!(store(1).exists() && store(2).exists());
+    let left = clax_server::pack_evals::settle_due(&d.state).await;
+    assert!(left.is_done(), "{left:?}");
+    let trials = d.ts.store.pack_eval_trials(&eval).unwrap();
+    assert!(
+        trials
+            .iter()
+            .all(|t| t.verdict == Some(TrialVerdict::Failed)),
+        "{trials:?}"
+    );
+    let row = d.ts.store.pack_eval(&eval).unwrap().unwrap();
+    assert_eq!(row.status, EvalStatus::Ended);
+    assert!(!store(1).exists() && !store(2).exists(), "removed");
+    assert!(d.state.trial_stores.evals().unwrap().is_empty());
+    assert!(
+        clax_server::pack_evals::settle_due(&d.state)
+            .await
+            .is_done()
+    );
+}
+
+/// An eval cancelled while a trial's run is in a model call, after its
+/// trials' runs have each committed steps: it is `cancelled` at once, its
+/// stores kept while a run has not ended; the runs stop, and the next
+/// settle judges every trial (inconclusive: a stop the agent did not
+/// make), keeps it `cancelled`, and removes its stores.
+#[tokio::test]
+async fn an_eval_cancelled_mid_run_is_judged_to_the_end() {
+    let (held, hold) = Turn::held(Turn::finish_with(moved()));
+    let fake = FakeMessages::start(vec![
+        Turn::script("tu_1", "Move", MOVE_BOTH),
+        Turn::script("tu_2", "Move", MOVE_BOTH),
+        held,
+    ])
+    .await;
+    let d = daemon(&fake).await;
+    let aid = d.board(&[("groom", &groom_eval(2, &["quick"]))]).await;
+    let (s, v) = d.go(&aid, json!({})).await;
+    assert_eq!(s, 201, "{v}");
+    let eval = v["eval"]["eval"].as_str().unwrap().to_string();
+    let runs: Vec<String> = v["eval"]["trials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t.as_object().unwrap()["run"].as_str().unwrap().to_string())
+        .collect();
+    let driver = d.driver.clone();
+    let driving = tokio::spawn(async move { driver.run_until_idle(BUDGET).await });
+    // Both runs scripted their moves; one is in its next model call.
+    hold.arrived().await;
+    for rid in &runs {
+        let (run, steps) = d.ts.store.run_with_steps(rid).unwrap().unwrap();
+        assert!(!run.status.is_terminal(), "{run:?}");
+        assert!(
+            steps
+                .iter()
+                .any(|s| s.kind == StepKind::Script && s.committed_at.is_some()),
+            "mid-run: {steps:?}"
+        );
+    }
+    // Cancelled as the route cancels it, read by no one until it is
+    // settled.
+    let row = clax_server::pack_evals::cancel(&d.state, AuditCtx::DAEMON, &eval)
+        .await
+        .unwrap();
+    assert_eq!(row.status, EvalStatus::Cancelled);
+    let store =
+        |n: u32| clax_server::pack_evals::scratch_path(&d.ts.home, &format!("{eval}/{n}")).unwrap();
+    assert!(
+        store(1).exists() && store(2).exists(),
+        "kept while runs live"
+    );
+    driving.await.unwrap();
+    hold.release();
+    let trials = d.ts.store.pack_eval_trials(&eval).unwrap();
+    assert!(trials.iter().all(|t| t.verdict.is_none()), "{trials:?}");
+    for rid in &runs {
+        let run = d.ts.store.run(rid).unwrap().unwrap();
+        assert_eq!(run.status, RunStatus::Stopped, "{run:?}");
+    }
+    let left = clax_server::pack_evals::settle_due(&d.state).await;
+    assert!(left.is_done(), "{left:?}");
+    let trials = d.ts.store.pack_eval_trials(&eval).unwrap();
+    assert!(
+        trials
+            .iter()
+            .all(|t| t.verdict == Some(TrialVerdict::Inconclusive)),
+        "{trials:?}"
+    );
+    let state = d.state(&aid, &eval).await;
+    assert_eq!(state["status"], "cancelled", "{state}");
+    assert!(
+        state["trials"][0]["why"]
+            .as_str()
+            .unwrap()
+            .contains("its run was stopped"),
+        "{state}"
+    );
+    assert!(!store(1).exists() && !store(2).exists(), "removed");
+}
+
+/// On a person's own Clax, a person's agent and a person's browser are
+/// refused on every eval route as not who answers for the clax (403
+/// `not_permitted`); neither starts or reads an eval.
 #[tokio::test]
 async fn a_person_and_their_agent_run_no_evals() {
     let fake = FakeMessages::start(vec![]).await;
@@ -816,7 +944,7 @@ async fn a_person_and_their_agent_run_no_evals() {
         let (s, v) = json_of(c.agent(method, path, Some(&sid), body.clone()).await).await;
         assert_eq!(
             (s, v["error"]["code"].as_str()),
-            (403, Some("forbidden")),
+            (403, Some("not_permitted")),
             "the agent: {method} {path}: {v}"
         );
         let r = d.ts.client.request(
@@ -1043,4 +1171,153 @@ fn a_trial_s_store_is_made_once_and_found_again() {
     assert_eq!(held["cards"].len(), 2);
     let found = ScratchDocs::existing(&path).unwrap().documents().unwrap();
     assert_eq!(found, held);
+}
+
+/// On a hosted Clax the clax's maker stands where the owner stands on a
+/// person's own Clax: Mia, who made the board, plans, starts and reads its
+/// evals, her agent too; the instance's admin and Bo, to whom she shared
+/// it, are refused `not_permitted`, and an admin it was not shared with
+/// finds no such clax. Bo's own board's evals are his: Mia's eval is not
+/// found there.
+#[tokio::test]
+async fn on_a_hosted_clax_the_maker_alone_runs_a_pack_s_evals() {
+    let fake = FakeMessages::start(vec![]).await;
+    let slot = Arc::new(Mutex::new(None));
+    let kept = slot.clone();
+    let h = clax_testkit::hosted::Hosted::new(START, move |state| {
+        *kept.lock().unwrap() = Some(clax_server::bot::driver(state));
+    })
+    .await;
+    h.ts.store
+        .set_bot_settings(
+            &AuditCtx::DAEMON,
+            &[(
+                clax_store::bot_settings::Setting::BaseUrl,
+                Some(json!(fake.base)),
+            )],
+        )
+        .unwrap();
+    let admin = h.owner().await;
+    let (s, v) = h
+        .api(
+            &admin,
+            Method::PUT,
+            "/api/admin/provider/key",
+            Some(json!({"key": KEY})),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let mia = h.person(&admin, "Mia", None).await;
+    let bo = h
+        .person(&admin, "Bo", Some(json!("clax:collaborator")))
+        .await;
+    for b in [&mia, &bo] {
+        h.claxbot_for(&admin, b).await;
+    }
+    let board = |maker: &clax_testkit::hosted::Browser| {
+        let (h, maker) = (&h, maker.clone());
+        async move {
+            let mut files = board_evals_files(&[("groom", &groom_eval(1, &["quick"]))]);
+            files["index.html"] = json!({"content": "<p>board</p>"});
+            let aid = h.made_by(&maker, "Board", files).await.unwrap();
+            let (_, packs) = h
+                .api(
+                    &maker,
+                    Method::GET,
+                    &format!("/api/artifacts/{aid}/pack-approvals"),
+                    None,
+                )
+                .await;
+            let hash = packs["packs"][0]["hash"].as_str().unwrap().to_string();
+            let (s, v) = h
+                .api(
+                    &maker,
+                    Method::PUT,
+                    &format!("/api/artifacts/{aid}/pack-approvals/board"),
+                    Some(json!({"version": 1, "hash": hash})),
+                )
+                .await;
+            assert_eq!(s, 200, "{v}");
+            aid
+        }
+    };
+    let aid = board(&mia).await;
+    let evals = format!("/api/artifacts/{aid}/packs/board/evals");
+    // An admin it was not shared with: no such clax.
+    let (s, v) = h.api(&admin, Method::GET, &evals, None).await;
+    assert_eq!(s, 404, "{v}");
+    h.share(&mia, &aid, &admin, "editor").await;
+    h.share(&mia, &aid, &bo, "editor").await;
+    let dry = json!({"dry_run": true});
+    let (s, v) = h.api(&mia, Method::POST, &evals, Some(dry.clone())).await;
+    assert_eq!(s, 200, "{v}");
+    let mut go = json!({});
+    go["hash"] = v["plan"]["hash"].clone();
+    go["max_credits"] = v["plan"]["max_credits"].clone();
+    let (s, v) = h.api(&mia, Method::POST, &evals, Some(go)).await;
+    assert_eq!(s, 201, "{v}");
+    let eval = v["eval"]["eval"].as_str().unwrap().to_string();
+    let one = format!("{evals}/{eval}");
+    let (s, v) = h.api(&mia, Method::GET, &evals, None).await;
+    assert_eq!(
+        (s, v["evals"][0]["eval"].as_str()),
+        (200, Some(eval.as_str())),
+        "{v}"
+    );
+    assert_eq!(h.api(&mia, Method::GET, &one, None).await.0, 200);
+    // Her agent, as her.
+    let (s, v) = h
+        .api(
+            &mia,
+            Method::POST,
+            "/api/hosted/agent-tokens",
+            Some(json!({"label": "laptop"})),
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    let token = v["token"].as_str().unwrap().to_string();
+    let r =
+        h.ts.client
+            .get(format!("{}{evals}", h.ts.base))
+            .header(
+                reqwest::header::HOST,
+                format!("localhost:{}", h.ts.addr.port()),
+            )
+            .bearer_auth(&token);
+    let (s, v) = json_of(r.send().await.unwrap()).await;
+    assert_eq!(s, 200, "her agent: {v}");
+    for (who, b) in [("the admin", &admin), ("Bo", &bo)] {
+        for (m, path, body) in [
+            (Method::POST, &evals, Some(dry.clone())),
+            (Method::GET, &evals, None),
+            (Method::GET, &one, None),
+            (Method::DELETE, &one, None),
+        ] {
+            let (s, v) = h.api(b, m.clone(), path, body).await;
+            assert_eq!(
+                (s, v["error"]["code"].as_str()),
+                (403, Some("not_permitted")),
+                "{who}: {m} {path}: {v}"
+            );
+        }
+    }
+    let bos = board(&bo).await;
+    let (s, v) = h
+        .api(
+            &bo,
+            Method::GET,
+            &format!("/api/artifacts/{bos}/packs/board/evals"),
+            None,
+        )
+        .await;
+    assert_eq!((s, &v["evals"]), (200, &json!([])), "{v}");
+    let (s, v) = h
+        .api(
+            &bo,
+            Method::GET,
+            &format!("/api/artifacts/{bos}/packs/board/evals/{eval}"),
+            None,
+        )
+        .await;
+    assert_eq!(s, 404, "{v}");
 }

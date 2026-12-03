@@ -35,8 +35,8 @@ use crate::run::Observed;
 use crate::run::{CANCELLED, Next, Tick, TickOutcome, Wait, compute_qty, step_usage, watched};
 use crate::surface::{
     Answer, Binding, Bound, CallNote, CallPlace, Claim, End, FieldClash, Fields, Progress, RunInfo,
-    StepCx, StepEnd, StepJoin, StepSession, SurfaceProvider, Unjournaled, dispatch, no_place,
-    route,
+    StepCompute, StepCx, StepEnd, StepJoin, StepSession, SurfaceProvider, Unjournaled, dispatch,
+    no_place, route,
 };
 use clax_bot_sandbox::{ErrorKind, Host, HostError, HostReply, Script, ScriptError, ScriptOutcome};
 use clax_core::audit::AuditRecord;
@@ -480,7 +480,12 @@ impl Tick<'_> {
         // The attempt's calls the journal could not be given, which the
         // limit on effects counts beside it.
         let unjournaled = Unjournaled::default();
-        let claim = Claim::new(self.store, self.driver, &self.run.id).counting(&unjournaled);
+        // The sandboxes the providers start (pack libraries) share the
+        // script's own CPU limit across the attempt (`StepCompute`).
+        let compute = StepCompute::new(self.limits.script.cpu_ms);
+        let claim = Claim::new(self.store, self.driver, &self.run.id)
+            .counting(&unjournaled)
+            .metering(&compute);
         let mut sessions: Vec<Box<dyn StepSession + '_>> = Vec::with_capacity(surfaces.len());
         for surface in &surfaces {
             let cx = StepCx::new(
@@ -553,9 +558,17 @@ impl Tick<'_> {
         let now_ms = chrono::DateTime::parse_from_rfc3339(&s.started_at)
             .map(|t| t.timestamp_millis())
             .unwrap_or(0);
+        // Room for the runs its calls may start below it: the deepest of
+        // its bindings' (`SurfaceProvider::nests`), 0 with none.
+        let nests = surfaces
+            .iter()
+            .map(|s| s.provider.nests())
+            .max()
+            .unwrap_or(0);
         let script = Script::new(title, code)
             .with_ops(ops.iter().cloned())
-            .with_determinism(now_ms, seed_of(&self.run.id, self.n));
+            .with_determinism(now_ms, seed_of(&self.run.id, self.n))
+            .with_nests(nests);
         let script = match kept {
             Some(snapshot) => script.with_kept(snapshot),
             None => script,

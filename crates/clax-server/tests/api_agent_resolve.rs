@@ -76,10 +76,10 @@ async fn an_agent_and_a_variant_resolve_against_the_hash_in_force() {
         let (state, id, owner) = (&ts.state, id.clone(), owner.clone());
         async move { resolve_agent(state, &id, name, None, &owner).await }
     };
-    // Waiting for approval: no agent of it resolves.
+    // In force with its version: its agent resolves at once.
     assert_eq!(
-        code_of(resolve("board/groomer").await.unwrap_err()),
-        StartCode::UnknownAgent
+        resolve("board/groomer").await.unwrap().pack.hash,
+        BOARD_HASH
     );
     approve(&ts, &aid).await;
     let g = resolve("board/groomer").await.unwrap();
@@ -193,7 +193,7 @@ async fn an_agent_and_a_variant_resolve_against_the_hash_in_force() {
         StartCode::AgentWidens
     );
 
-    // Withdrawn: nothing of it resolves.
+    // A withdrawal takes nothing out of force: both still resolve.
     let (s, v) = send(authed(
         &ts,
         Method::DELETE,
@@ -202,9 +202,7 @@ async fn an_agent_and_a_variant_resolve_against_the_hash_in_force() {
     .await;
     assert_eq!(s, 200, "{v}");
     for name in ["board/groomer", "clax:agents/triage-mine"] {
-        let r = resolve_agent(&ts.state, &id, name, None, &owner)
-            .await
-            .unwrap_err();
-        assert_eq!(code_of(r), StartCode::UnknownAgent, "{name}");
+        let r = resolve_agent(&ts.state, &id, name, None, &owner).await;
+        assert!(r.is_ok(), "{name}");
     }
 }

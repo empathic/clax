@@ -88,6 +88,31 @@ fn deep_libraries_are_answered_without_overflowing() {
     }
 }
 
+/// The checker module's answer (`read_library_json`, which the Worker
+/// reads back with `library_answer_from_json`) is `read_library`'s: a
+/// library with its exports and stripped text, a syntax refusal at its
+/// line, a module syntax refusal; and text that is not an answer reads as
+/// a `lib.js` that could not be read, `too_large` at `E5`.
+#[test]
+fn the_checkers_answer_reads_back_as_read_librarys() {
+    for text in [
+        "async function a() { return 1; }\nexport { a as \"columns.list\" };\nexport async function cards() { return []; }\n",
+        "export async function cards() { return (; }\n",
+        "import x from \"y\";\nexport async function cards() { return []; }\n",
+    ] {
+        assert_eq!(
+            crate::library::library_answer_from_json(&crate::library::read_library_json(text)),
+            read_library(text),
+            "{text}"
+        );
+    }
+    let garbage = crate::library::library_answer_from_json("not an answer").unwrap_err();
+    assert_eq!(
+        (garbage.step, garbage.code, garbage.at),
+        (crate::Step::E5, crate::Code::TooLarge, Place::Whole)
+    );
+}
+
 /// A deterministic stream of numbers: no clock, no randomness of the
 /// system's.
 struct Seq(u64);

@@ -12,6 +12,9 @@ workspace = true
 clax-core = { path = "../clax-core" }
 clax-surface = { path = "../clax-surface" }
 clax-stack = { path = "../clax-stack" }
+# A library's reading as JSON, the checker module's answer on wasm32
+# (`read_library_json`).
+serde.workspace = true
 serde_json.workspace = true
 # `lib.js` is parsed as a module, never run (src/library.rs): oxc's parser,
 # the one the sandbox's body check uses, at its version, pure Rust and

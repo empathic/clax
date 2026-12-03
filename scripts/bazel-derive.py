@@ -45,8 +45,9 @@ HOSTS = [
 # The packages the Worker's wasm build starts from (crates/clax-worker), and
 # the target it builds them for. clax-pack is one of them before the Worker
 # depends on it: the Worker will check a clax's packs, so its wasm32 build is
-# held now (bazel/wasm/BUILD.bazel's check).
-WASM_ROOTS = ["clax-worker", "clax-do-vfs", "clax-pack"]
+# held now (bazel/wasm/BUILD.bazel's check). clax-checker is the module the
+# Worker's bundle carries beside its own (bazel/wasm/worker.bzl).
+WASM_ROOTS = ["clax-worker", "clax-do-vfs", "clax-pack", "clax-checker"]
 WASM_TRIPLE = "wasm32-unknown-unknown"
 
 

@@ -318,6 +318,7 @@ input, select { line-height: 1.2; }
 .prompt p { margin: 0 0 16px; line-height: 1.6; overflow-wrap: anywhere; }
 .prompt #prompt-body { max-height: min(50vh, 320px); overflow-y: auto; }
 .prompt .actions { display: flex; gap: 8px; justify-content: flex-end; }
+.prompt .close { float: right; margin: -8px -8px 0 8px; }
 .file-label { flex: 0 1 auto; min-width: 0; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer .file-label { margin: 0; }
 .composer button[aria-disabled="true"] { opacity: .55; cursor: progress; }

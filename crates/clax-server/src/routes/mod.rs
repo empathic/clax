@@ -3,7 +3,6 @@
 //! a handler's signature must show.
 
 pub mod admin;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod agent_runs;
 pub mod analytics;
 pub mod app_bundles;
@@ -19,7 +18,6 @@ pub mod bot_joins;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod bot_messages;
 /// The `bot` capability's routes, which a clax's site serves its page.
-#[cfg(not(target_arch = "wasm32"))]
 pub mod bot_pages;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod bot_surfaces;
@@ -49,7 +47,6 @@ pub mod mcp_http;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod net;
 pub mod pack_approvals;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod pack_evals;
 pub mod pack_tests;
 pub mod packs;

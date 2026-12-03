@@ -202,7 +202,7 @@
           "summary": ""
         },
         "stop_reason": "tool_use",
-        "system": "<14079 bytes, sha256 31e934ff09673cd7cc271c65d2c8601c6a369a08033309a639280fb8372cf876, from \"You are ClaxBot, the agent built into Clax, a place where pe\">",
+        "system": "<17134 bytes, sha256 6927569d3aa6bc2254ae667a149a4d2e789a0408cf03cfa536d7981388948e01, from \"You are ClaxBot, the agent built into Clax, a place where pe\">",
         "usage": {
           "cache_creation_input_tokens": 500,
           "cache_read_input_tokens": 2000,

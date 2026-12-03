@@ -86,8 +86,8 @@ pub use eval_case::{
 };
 pub use hash::{PackHash, pack_hash};
 pub use library::{
-    BODY_PREFIX, Export, Library, MODULE_PREFIX, SHADOWED, library_body, page_module, read_library,
-    strip_exports,
+    BODY_PREFIX, Export, Library, MODULE_PREFIX, SHADOWED, library_answer_from_json, library_body,
+    page_module, read_library, read_library_json, strip_exports,
 };
 pub use manifest::{Manifest, PLACE_LEVELS};
 pub use refusal::{Code, Fail, Place, Refusal, Step};

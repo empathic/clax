@@ -1,0 +1,5 @@
+load("//bazel:cargo.bzl", "cargo_package")
+
+# The checker module the Worker's bundle carries beside its own
+# (bazel/wasm/worker.bzl, `checker`).
+cargo_package(cdylib = True)

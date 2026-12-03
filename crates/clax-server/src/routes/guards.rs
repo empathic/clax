@@ -1570,7 +1570,8 @@ mod agents {
                 Own,
                 Some((Comments, "send")),
             ),
-            // A pack's evals: the owner's agents alone.
+            // A pack's evals: who answers for the clax and their agents,
+            // which the handler checks.
             (
                 "POST",
                 "/api/artifacts/{aid}/packs/{name}/evals",
@@ -1893,15 +1894,8 @@ mod agents {
     };
 
     /// The routes that serve the owner's agents and are Denied to a
-    /// person's (spec §7.5: `GET /api/threads`; a pack's evals, which spend
-    /// the owner's credits).
-    const OWNER_AGENTS_ONLY: &[(&str, &str)] = &[
-        ("GET", "/api/threads"),
-        ("POST", "/api/artifacts/{aid}/packs/{name}/evals"),
-        ("GET", "/api/artifacts/{aid}/packs/{name}/evals"),
-        ("GET", "/api/artifacts/{aid}/packs/{name}/evals/{eval}"),
-        ("DELETE", "/api/artifacts/{aid}/packs/{name}/evals/{eval}"),
-    ];
+    /// person's (spec §7.5: `GET /api/threads`).
+    const OWNER_AGENTS_ONLY: &[(&str, &str)] = &[("GET", "/api/threads")];
 
     /// The grant flow's handlers (spec §7.5 `Grant`).
     const GRANT_FLOW: &[&str] = &[

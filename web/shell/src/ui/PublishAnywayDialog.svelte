@@ -4,7 +4,7 @@
   // made was refused `tests_inconclusive`, and the viewer may approve the
   // clax's packs. It says plainly what accepting means (the tests could
   // not be decided on this machine; the version is published; a pack
-  // published this way can still be approved) and asks to confirm. Pack
+  // published this way is approved only once its tests pass) and asks to confirm. Pack
   // names are their author's text, shown as text. A modal as
   // PackApprovalDialog is: Cancel focused first, Escape or a click outside
   // closes, Tab kept inside.

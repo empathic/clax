@@ -26,6 +26,7 @@ clax-core = { path = "../clax-core" }
 clax-do-vfs = { path = "vfs" }
 clax-git = { path = "../clax-git" }
 clax-http = { path = "../clax-http" }
+clax-pack-run = { path = "../clax-pack-run" }
 clax-realtime = { path = "../clax-realtime" }
 clax-rt = { path = "../clax-rt" }
 clax-sample = { path = "../clax-sample" }

@@ -2773,13 +2773,9 @@ async fn an_editors_clax_json_that_changes_the_declaration_is_admin_only() {
 
 #[tokio::test]
 async fn an_editors_change_of_the_packs_clax_json_names_is_admin_only() {
+    // A hosted daemon checks and tests a version's packs as a local one
+    // does; who may name them is checked before that.
     let site = Site::new().await;
-    // A hosted Clax refuses packs (`packs_unavailable`); who may name them
-    // is checked before that, and is checked here under a local daemon's
-    // static check.
-    site.ts
-        .store
-        .set_version_check(Arc::new(clax_server::packs::PackCheck::for_daemon()));
     let owner = site.owner().await;
     let owner_pid = site.pid(&owner).await;
     let mia = site.person(&owner, "Mia").await;

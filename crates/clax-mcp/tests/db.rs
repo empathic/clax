@@ -689,7 +689,7 @@ async fn a_doc_id_is_one_path_segment() {
 /// refusal on as the route gave it.
 #[tokio::test]
 async fn the_agent_tools_start_read_and_stop_a_run_of_a_clax_s_agent() {
-    use clax_testkit::packs::{BOARD_HASH, board_files};
+    use clax_testkit::packs::board_files;
     let ts = TestServer::spawn().await;
     let t = tools_for(&ts);
     let mut files = board_files(&[]);
@@ -710,18 +710,8 @@ async fn the_agent_tools_start_read_and_stop_a_run_of_a_clax_s_agent() {
         allow: None,
         kept: None,
     };
-    let e = err(t.agent_start(Parameters(start("board/groomer"))).await);
-    assert_eq!(e["code"], "unknown_agent", "waiting for approval: {e}");
-    let r = ts
-        .authed(ts.client.put(format!(
-            "{}/api/artifacts/{aid}/pack-approvals/board",
-            ts.base
-        )))
-        .json(&json!({"version": 1, "hash": BOARD_HASH}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), 200);
+    let e = err(t.agent_start(Parameters(start("board/nobody"))).await);
+    assert_eq!(e["code"], "unknown_agent", "no such agent: {e}");
     let r = ts
         .client
         .put(format!("{}/api/admin/provider/key", ts.base))
