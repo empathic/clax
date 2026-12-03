@@ -1,5 +1,4 @@
 use super::*;
-use clax_core::ArtifactId;
 use clax_pack::{Differ, DocsDiff, Settings};
 use clax_surface::Reserved;
 use std::collections::BTreeMap;
@@ -135,7 +134,7 @@ fn a_report_is_bounded_however_large_what_the_cases_hold() {
 }
 
 #[test]
-fn a_refusal_of_undecided_tests_carries_the_route_that_accepts_each() {
+fn a_refusal_of_undecided_tests_names_each_case_and_no_way_to_accept_it() {
     let pack = board();
     let why = "ran out of CPU (2000 ms) twice";
     let results: CaseResults = pack
@@ -155,14 +154,7 @@ fn a_refusal_of_undecided_tests_carries_the_route_that_accepts_each() {
     let (status, report) = report_of(&pack, "b", &results);
     assert_eq!(status, TestStatus::Inconclusive);
     assert_eq!(report["cases"][0]["why"], why);
-    let id = ArtifactId::generate();
-    // A new clax: nothing to accept on, and the message says how to go on.
-    let CoreError::PackRefused(r) = refusal(None, vec![(status, report.clone())]) else {
-        panic!("a pack refusal");
-    };
-    assert!(r.detail["packs"][0].get("accept").is_none());
-    assert!(r.message.ends_with(NEW_CLAX), "{}", r.message);
-    let CoreError::PackRefused(r) = refusal(Some(&id), vec![(status, report)]) else {
+    let CoreError::PackRefused(r) = refusal(vec![(status, report)]) else {
         panic!("a pack refusal");
     };
     assert_eq!(r.code, CODE_TESTS_INCONCLUSIVE);
@@ -170,20 +162,14 @@ fn a_refusal_of_undecided_tests_carries_the_route_that_accepts_each() {
         r.message,
         "packs/board: 2 of 2 tests could not be decided (move-archived, move-to-doing)"
     );
-    assert_eq!(
-        r.detail["packs"][0]["accept"],
-        json!({"method": "PUT", "path": format!("/api/artifacts/{id}/pack-tests/{}", pack.hash)})
-    );
+    assert!(r.detail["packs"][0].get("accept").is_none());
     // A failed pack beside it makes the refusal tests_failed.
     let (v, o) = failed(json!(1), 0, &json!({}), &[]);
     let (fs, fr) = report_of(&pack, "b", &[("move-to-doing".into(), v, o)]);
-    let CoreError::PackRefused(r) = refusal(
-        Some(&id),
-        vec![
-            (fs, fr),
-            (TestStatus::Inconclusive, r.detail["packs"][0].clone()),
-        ],
-    ) else {
+    let CoreError::PackRefused(r) = refusal(vec![
+        (fs, fr),
+        (TestStatus::Inconclusive, r.detail["packs"][0].clone()),
+    ]) else {
         panic!("a pack refusal");
     };
     assert_eq!(r.code, CODE_TESTS_FAILED);

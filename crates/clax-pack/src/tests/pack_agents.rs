@@ -148,6 +148,86 @@ fn triage_mine_narrows_its_base() {
     assert_eq!((r.tier, r.limits.max_steps), (ModelTier::Quick, Some(4)));
 }
 
+/// The groomer with `start` set to `level` in its file (left out for
+/// `None`).
+fn groomer_starting_at(level: Option<&str>) -> crate::pack_agents::ApprovedAgent {
+    let mut file: Value = serde_json::from_str(&kept(&[])["agents/groomer.json"]).unwrap();
+    match level {
+        Some(l) => file["start"] = json!(l),
+        None => {
+            file.as_object_mut().unwrap().remove("start");
+        }
+    }
+    groomer(&kept(&[("agents/groomer.json", file.to_string())]))
+}
+
+#[test]
+fn an_agent_s_start_level_is_its_file_s_and_owner_when_left_out() {
+    use clax_core::db::Level;
+    assert_eq!(groomer_starting_at(None).agent.start, Level::Owner);
+    let r = resolve("board/groomer", &groomer_starting_at(None), None, &env()).unwrap();
+    assert_eq!(r.start, Level::Owner);
+    for (name, level) in [
+        ("public", Level::Public),
+        ("view", Level::View),
+        ("interact", Level::Interact),
+        ("admin", Level::Admin),
+        ("owner", Level::Owner),
+    ] {
+        let g = groomer_starting_at(Some(name));
+        assert_eq!(g.agent.start, level, "{name}");
+        assert_eq!(
+            resolve("board/groomer", &g, None, &env()).unwrap().start,
+            level
+        );
+    }
+}
+
+/// A variant may raise the level that starts it and never lower it: a
+/// variant's `start` at or above its base's is the run's; below it,
+/// `agent_widens`; left out, the base's.
+#[test]
+fn a_variant_may_raise_its_start_level_and_never_lower_it() {
+    use clax_core::db::Level;
+    let g = groomer_starting_at(Some("interact"));
+    let start = |body: Value| resolve("board/groomer", &g, Some((TRIAGE, &variant(body))), &env());
+    assert_eq!(
+        start(json!({"base": "board/groomer"})).unwrap().start,
+        Level::Interact
+    );
+    for (raised, level) in [
+        ("interact", Level::Interact),
+        ("admin", Level::Admin),
+        ("owner", Level::Owner),
+    ] {
+        let r = start(json!({"base": "board/groomer", "start": raised})).unwrap();
+        assert_eq!(r.start, level, "{raised}");
+    }
+    for lowered in ["view", "public"] {
+        let e = start(json!({"base": "board/groomer", "start": lowered})).unwrap_err();
+        assert_eq!(e.code, StartCode::AgentWidens, "{lowered}");
+        assert_eq!(
+            e.message,
+            format!(
+                "{TRIAGE}: /start: `{lowered}` is below its base's level, `interact`; a variant may raise who starts it, never lower it"
+            )
+        );
+    }
+    // A base left at its default, `owner`: no variant lowers it.
+    let owner_only = groomer_starting_at(None);
+    let e = resolve(
+        "board/groomer",
+        &owner_only,
+        Some((
+            TRIAGE,
+            &variant(json!({"base": "board/groomer", "start": "admin"})),
+        )),
+        &env(),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, StartCode::AgentWidens);
+}
+
 /// Each refusal of a start, in the reference's rules' order.
 #[test]
 fn each_refusal_of_a_start() {

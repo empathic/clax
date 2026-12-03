@@ -206,12 +206,12 @@
 //!   holds it: an ID of another owner's, of a host's, or of one the hub
 //!   no longer holds is refused, and the page registers anew. The owner
 //!   is kept in the hub alone, which ends with the process.
-//! - **Room** is made only among the owner's own: one more than
-//!   [`HubLimits::registrations_per_owner`] of an owner, or than
-//!   [`HubLimits::registrations`] in all, drops the oldest of that
-//!   owner's registrations that is not connected, and is refused when
-//!   there is none. A page never drops another viewer's tab, another
-//!   artifact's page or a host.
+//! - **Room** is made only among the person's own: one more than
+//!   [`HubLimits::registrations_per_person`] of the viewing person's,
+//!   across their artifacts, or than [`HubLimits::registrations`] in all
+//!   (no bound in the pages' hub), drops the oldest of that person's
+//!   registrations that is not connected, and is refused when there is
+//!   none. A page never drops another person's tab or a host.
 //! - [`Hub::owned`] lists an owner's registrations of a name, the one
 //!   served last first: where a run's call to the page is sent.
 
@@ -830,17 +830,19 @@ pub struct HubLimits {
     /// The limits a registered definition is read under, and its values
     /// checked under.
     pub definition: Limits,
-    /// The registrations held at once. Default 32. A definition keeps
+    /// The registrations held at once. Default 32; none in the pages'
+    /// hub ([`HubLimits::pages`]). A definition keeps
     /// what its limits let it (megabytes at the most under the default
     /// ones: `clax_surface`, "Input from outside"), so this bounds the
     /// memory registering can take.
     pub registrations: usize,
     /// The registrations of one name held at once. Default 8.
     pub registrations_per_name: usize,
-    /// The registrations of one [`OwnerKey`] held at once, of any name
+    /// The registrations of one person ([`OwnerKey::viewer`]) held at
+    /// once, of any name and across their artifacts
     /// ([`Hub::register_for`]); a host's registration has no owner and
-    /// is not counted. Default 8, as [`HubLimits::registrations_per_name`].
-    pub registrations_per_owner: usize,
+    /// is not counted. Default 8.
+    pub registrations_per_person: usize,
     /// The definitions of no held registration that are kept ready to
     /// check answers by; one more is read from the store when an
     /// answer needs it. Default 16.
@@ -967,24 +969,31 @@ pub struct HubLimits {
     pub writes_taken_once: bool,
 }
 
-/// [`HubLimits::registrations_per_name`] by default, and
-/// [`HubLimits::registrations_per_owner`] with it.
+/// [`HubLimits::registrations_per_name`] by default.
 const REGISTRATIONS_PER_NAME: usize = 8;
+
+/// [`HubLimits::registrations_per_person`] by default: each person's
+/// share of the pages' hub.
+const REGISTRATIONS_PER_PERSON: usize = 8;
 
 impl HubLimits {
     /// The limits of the hub of pages' registrations ("A page's
-    /// registrations"): the daemon's ([`HubLimits::default`]), each
-    /// figure borrowed from a host's. An owner holds as many
-    /// registrations as a host's surface name may
-    /// ([`HubLimits::registrations_per_owner`]); the hub holds as many in
-    /// all as the hosts' does ([`HubLimits::registrations`]); and
-    /// whoever starts a run for a page counts the owner's runs that have
-    /// not ended against [`HubLimits::runs_per_registration`], as a
-    /// host's registration's are. A page's write or effect is taken by
-    /// one page once ([`HubLimits::writes_taken_once`]).
+    /// registrations"): the daemon's ([`HubLimits::default`]), but that
+    /// each person holds their share
+    /// ([`HubLimits::registrations_per_person`]) across their artifacts,
+    /// and nothing bounds the registrations in all
+    /// ([`HubLimits::registrations`] `usize::MAX`): a bound in all would
+    /// let the people who reach it first refuse the share of everyone
+    /// after them, and no figure of the instance says how many people
+    /// view pages at once. Whoever starts a run for a page counts the
+    /// owner's runs that have not ended against
+    /// [`HubLimits::runs_per_registration`], as a host's registration's
+    /// are. A page's write or effect is taken by one page once
+    /// ([`HubLimits::writes_taken_once`]).
     #[must_use]
     pub fn pages() -> HubLimits {
         HubLimits {
+            registrations: usize::MAX,
             writes_taken_once: true,
             ..HubLimits::default()
         }
@@ -1007,7 +1016,7 @@ impl Default for HubLimits {
             definition: Limits::default(),
             registrations: 32,
             registrations_per_name: REGISTRATIONS_PER_NAME,
-            registrations_per_owner: REGISTRATIONS_PER_NAME,
+            registrations_per_person: REGISTRATIONS_PER_PERSON,
             definitions: 16,
             prompt_bytes: clax_surface::wire::PROMPT_BYTES,
             settings_bytes: 16 * 1024,
@@ -1074,11 +1083,11 @@ pub enum RegisterError {
     /// or [`HubLimits::registrations_per_name`] allows, and every one
     /// that could make room is connected.
     TooManyRegistrations { limit: usize, of_name: bool },
-    /// As many registrations of the owner are held as
-    /// [`HubLimits::registrations_per_owner`] allows, or as many in all
+    /// As many registrations of the viewing person's are held as
+    /// [`HubLimits::registrations_per_person`] allows, or as many in all
     /// as [`HubLimits::registrations`] does, and every one of the
-    /// owner's that could make room is connected ([`Hub::register_for`]).
-    TooManyOfOwner { limit: usize },
+    /// person's that could make room is connected ([`Hub::register_for`]).
+    TooManyOfPerson { limit: usize },
     /// The registration was gone on with, with something changed, as
     /// often as [`HubLimits::changes`] allows in
     /// [`HubLimits::changes_ms`].
@@ -1117,7 +1126,7 @@ impl RegisterError {
             RegisterError::InvalidPrompt(_) => CODE_INVALID_PROMPT,
             RegisterError::InvalidSettings(_) => CODE_INVALID_SETTINGS,
             RegisterError::NameMismatch { .. } => CODE_NAME_MISMATCH,
-            RegisterError::TooManyRegistrations { .. } | RegisterError::TooManyOfOwner { .. } => {
+            RegisterError::TooManyRegistrations { .. } | RegisterError::TooManyOfPerson { .. } => {
                 CODE_TOO_MANY_REGISTRATIONS
             }
             RegisterError::TooManyChanges { .. } => CODE_TOO_MANY_CHANGES,
@@ -1168,9 +1177,9 @@ impl fmt::Display for RegisterError {
                 f,
                 "{limit} registrations are connected, which is the limit: one makes room when its host stops serving it"
             ),
-            RegisterError::TooManyOfOwner { limit } => write!(
+            RegisterError::TooManyOfPerson { limit } => write!(
                 f,
-                "{limit} registrations are connected and none of this page's can make room, which is the limit: one makes room when its page stops serving it"
+                "{limit} of your pages' registrations are connected, which is the limit: one makes room when its page stops serving it"
             ),
             RegisterError::TooManyChanges { limit, window_ms } => write!(
                 f,
@@ -2497,8 +2506,8 @@ impl Hub {
     /// # Errors
     /// [`RegisterError`]: nothing was registered, replaced or dropped;
     /// [`RegisterError::UnknownRegistration`] for an ID the hub does not
-    /// hold for `owner` and this name; [`RegisterError::TooManyOfOwner`]
-    /// when no registration of `owner`'s can make room.
+    /// hold for `owner` and this name; [`RegisterError::TooManyOfPerson`]
+    /// when no registration of the viewing person's can make room.
     pub fn register_for<P: Pending>(
         &mut self,
         store: &mut P,
@@ -2645,16 +2654,17 @@ impl Hub {
         // What must go to make room, when the registration is one more.
         let mut evicted: Vec<String> = Vec::new();
         if let (false, Some(owner)) = (held, owner) {
-            // A page makes room among its owner's own alone.
+            // A page makes room among its viewing person's own alone,
+            // of any of their artifacts.
             let mine: Vec<String> = self
                 .registrations
                 .iter()
-                .filter(|(_, r)| r.owner.as_ref() == Some(owner))
+                .filter(|(_, r)| r.owner.as_ref().map(|o| &o.viewer) == Some(&owner.viewer))
                 .map(|(id, _)| id.clone())
                 .collect();
-            let full = |limit: usize| RegisterError::TooManyOfOwner { limit };
-            if mine.len() >= self.limits.registrations_per_owner {
-                let limit = self.limits.registrations_per_owner;
+            let full = |limit: usize| RegisterError::TooManyOfPerson { limit };
+            if mine.len() >= self.limits.registrations_per_person {
+                let limit = self.limits.registrations_per_person;
                 evicted.push(self.oldest_unconnected(mine.iter()).ok_or(full(limit))?);
             }
             if self.registrations.len() - evicted.len() >= self.limits.registrations {

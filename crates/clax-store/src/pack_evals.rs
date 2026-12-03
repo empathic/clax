@@ -479,13 +479,17 @@ impl Store {
     }
 }
 
-/// Of `artifact`'s pack `pack`, removes the evals that are not running but
-/// the newest `keep`.
+/// Of `artifact`'s pack `pack`, removes the evals that are settled (not
+/// running, every trial judged: none [`Store::pack_evals_to_settle`]
+/// follows) but the newest `keep`.
 fn prune_in(c: &Connection, artifact: &ArtifactId, pack: &str, keep: usize) -> Result<()> {
     c.execute(
         "DELETE FROM pack_evals WHERE id IN (
             SELECT id FROM pack_evals
              WHERE artifact_id = ?1 AND pack = ?2 AND status <> 'running'
+               AND NOT EXISTS (
+                 SELECT 1 FROM pack_eval_trials t
+                  WHERE t.eval_id = pack_evals.id AND t.verdict IS NULL)
              ORDER BY seq DESC LIMIT -1 OFFSET ?3)",
         params![
             artifact.as_str(),

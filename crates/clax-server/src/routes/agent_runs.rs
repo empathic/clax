@@ -4,17 +4,26 @@
 //!
 //! - `POST /api/artifacts/<id>/agent-runs` with `{agent, request,
 //!   version?, allow?, kept?}` starts one and answers 201 `{run}` (the run
-//!   as `GET /api/bot/runs/<id>` shows it, with `agent`).
+//!   as `GET /api/bot/runs/<id>` shows it, with `agent`, and `words_by`:
+//!   who last wrote the base agent's words, `{version, kind: "person" |
+//!   "agent" | "claxbot", run?}`, as `GET /api/artifacts/<id>/packs` says
+//!   it, or `null` when not known).
 //! - `GET /api/artifacts/<id>/agent-runs/<run>` answers `{run}`, with the
 //!   kind's `result` once it finished.
 //! - `POST /api/artifacts/<id>/agent-runs/<run>/cancel` stops it.
 //!
-//! **Who may.** Whoever may send the clax's threads to ClaxBot
-//! (`people::may_send_at`, the `comments`/`send` right, no new one): the
-//! owner, a connected person, and their agents (an agent by the same
-//! right on its grant). The run acts for its starter's person, under the
-//! clax's db rules as that person, and is paid for as a thread run they
-//! sent is (`bot::admit_run`: their credits, their key or the instance's).
+//! **Who may.** Whoever reads the clax and meets the agent's start level
+//! (its agent file's `start`, or its variant's; `owner` when left out):
+//! `crate::bot::may_start`, the one rule a start through the API, an
+//! agent's MCP tool and the page's `bot` capability is held to. Whoever
+//! answers for the clax (its owner; on a hosted Clax its maker) and their
+//! agents meet every level; anyone else (a connected person, a hosted
+//! member, their agents) meets it when the level the run writes the
+//! clax's documents at is that level or above. Sending the clax's threads
+//! to ClaxBot has nothing to do with it. The run acts for its starter's
+//! person, under the clax's db rules as that person, and is paid for as a
+//! thread run they sent is (`bot::admit_run`: their credits, their key or
+//! the instance's).
 //! A run starts at zero: it holds the pack's operations that the agent
 //! (and a variant) allow, of the current version's hash, narrowed by the
 //! starter's `allow`; no `clax` binding, so no
@@ -36,18 +45,21 @@
 //! its maker, who stands there where the owner stands on their own Clax).
 //!
 //! **Refusals**, in order: 404 (no such clax, or one the caller does not
-//! read); 403 `not_permitted`; 400 `invalid_request` (the body, an
+//! read); 403 `not_permitted` (no person to act for); 400 `invalid_request` (the body, an
 //! `allow` pattern, a request not of the kind's type); 400
 //! `version_required`; the resolver's 400 `unknown_agent`,
 //! `agent_stale`, `agent_widens`, `invalid_settings`, `tests_failed` and
 //! 409 `stale_version`, `tests_inconclusive` (the pack's tests have not
 //! passed on this build yet: with no result kept, they are being run and
 //! the same start may pass once they pass; kept inconclusive, the pack must
-//! be fixed and published again); 400 `agent_stale` for a pattern of the starter's
+//! be fixed and published again); 403 `not_permitted` below the agent's
+//! start level; 400 `agent_stale` for a pattern of the starter's
 //! `allow` that matches no operation the agent holds; 400
 //! `invalid_name`/403 `forbidden` for `kept`; the
 //! refusals of a start (403 `no_flag`, `credits_exhausted`,
-//! `not_configured`, `model_not_priced`); 429 `too_many_runs`.
+//! `not_configured`, `model_not_priced`); 409 `pack_changed` when a
+//! publish changed the pack's hash between resolving the agent and making
+//! the run; 429 `too_many_runs`.
 
 use super::artifacts::path;
 use crate::agent_runs::bindings_of;
@@ -70,6 +82,12 @@ use clax_store::bot_runs::{NewAgentRun, Run, StepKind, VariantText};
 use clax_surface::Pattern;
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+/// A start's refusal when the current version's hash of the agent's pack
+/// is no longer the one it resolved (409, as an eval's start says it):
+/// checked in the transaction that makes the run
+/// (`Store::create_agent_run`).
+pub const PACK_CHANGED: &str = clax_store::bot_runs::CODE_PACK_CHANGED;
 
 /// The body of a start.
 #[derive(Deserialize)]
@@ -242,12 +260,6 @@ pub(crate) async fn start_run(
             if !reads {
                 return Err(CoreError::NotFound);
             }
-            if !super::people::may_send_at(st, &who, &id2)? {
-                return Err(CoreError::invalid(
-                    "not_permitted",
-                    "you may not start this clax's agents",
-                ));
-            }
             // Who answers for the clax may leave a variant's version out.
             let answers = if hosted {
                 clax_http::agent::administers(st, &who, id2.as_str(), true)?
@@ -275,6 +287,25 @@ pub(crate) async fn start_run(
     let resolved = resolve_agent(s, &id, &b.agent, b.version, &reads)
         .await
         .map_err(refused)?;
+    // Who may start it: the agent's own start level (`crate::bot::may_start`).
+    let (id3, sender3, label, start) = (
+        id.clone(),
+        sender.clone(),
+        agent_label(&resolved),
+        resolved.start,
+    );
+    s.store_call(move |st| {
+        crate::bot::may_start(
+            st,
+            hosted,
+            &sender3.person,
+            sender3.agent_grant.as_deref(),
+            id3.as_str(),
+            &label,
+            start,
+        )
+    })
+    .await?;
     let kind_name = resolved
         .kind
         .split_once('.')
@@ -309,7 +340,7 @@ pub(crate) async fn start_run(
             let (key_source, model) = super::bot::admit_run(
                 st,
                 &bot,
-                &ctx,
+                Some(&ctx),
                 &sender.person,
                 Some(id.as_str()),
                 resolved.tier,
@@ -332,6 +363,15 @@ pub(crate) async fn start_run(
                 page.as_ref().map(|p| p.registration.as_str()),
                 None,
             )?;
+            // Who last wrote the base agent's words, at the version that
+            // carries the hash the run binds: information for the starter,
+            // read before the run is made and `null` when it cannot be
+            // read, so nothing after the run is made fails the start.
+            let words = std::slice::from_ref(&resolved.words_paths);
+            let words_by = crate::agent_runs::words_by(st, &id, resolved.pack.version, words)
+                .ok()
+                .and_then(|mut w| w.pop())
+                .unwrap_or(Value::Null);
             let run = st.create_agent_run(
                 &ctx,
                 NewAgentRun {
@@ -354,13 +394,19 @@ pub(crate) async fn start_run(
                 },
                 max_live,
             )?;
-            agent_run_view(st, &run)
+            let mut view = agent_run_view(st, &run)?;
+            view["words_by"] = words_by;
+            Ok(view)
         })
         .await
         .map_err(|mut e| {
             // A cap on live runs is a 429, as the hub's is.
             if e.code == clax_store::bot_runs::CODE_TOO_MANY_RUNS {
                 e.status = StatusCode::TOO_MANY_REQUESTS;
+            }
+            // A pack changed under the start is a conflict, as an eval's.
+            if e.code == PACK_CHANGED {
+                e.status = StatusCode::CONFLICT;
             }
             e
         })?;

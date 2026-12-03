@@ -140,9 +140,9 @@ impl Store {
     }
 
     /// Tells the store how to learn whether the instance serves the
-    /// `sample` capability to pages now: whether its sample provider is
-    /// configured (`clax_sample::Sampler::available`), which a key set
-    /// while it runs changes. What ClaxBot tells a run of where it is
+    /// `sample` capability to pages now: whether a call would find a
+    /// provider, its own key's or the owner's ClaxBot key's, which a key
+    /// set while it runs changes. What ClaxBot tells a run of where it is
     /// (`clax_bot::prompt::Here`).
     pub fn set_sample_served(&self, served: impl Fn() -> bool + Send + Sync + 'static) {
         *self.sample_served.write().unwrap() = Some(std::sync::Arc::new(served));
@@ -354,8 +354,6 @@ impl Store {
         }
     }
 
-    /// Records `version.push_refused` for `commit` of `id`, pushed by
-    /// `pusher`, unless an earlier one names it.
     /// Whether pushed commit `commit` of `id` was refused before for its
     /// packs' tests (`version.push_refused` with `tests_failed` or
     /// `tests_inconclusive`): a reconcile then answers its packs from what
@@ -378,6 +376,8 @@ impl Store {
         })
     }
 
+    /// Records `version.push_refused` for `commit` of `id`, pushed by
+    /// `pusher`, unless an earlier one names it.
     fn record_push_refused(
         &self,
         ctx: &AuditCtx,
@@ -607,6 +607,7 @@ impl Store {
             step: None,
             publish_key: None,
             manifest_rendered: false,
+            run: None,
         };
         self.record_version_locked(
             ctx,

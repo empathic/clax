@@ -60,7 +60,9 @@
 //! registration is 404 `unknown_registration`.
 //!
 //! **Starting** is the one start agent runs have
-//! (`super::agent_runs::start_run`): the run acts for the viewer, holds at
+//! (`super::agent_runs::start_run`), held to the agent's start level
+//! (`crate::bot::may_start`), which who answers for the clax always
+//! meets: the run acts for the viewer, holds at
 //! most what the agent (and a variant) allow,
 //! narrowed by `allow`, and never Clax's own surface, so it cannot edit
 //! the clax. `registration` must be the page's own of the agent's pack:
@@ -242,7 +244,7 @@ async fn adopt(s: &AppState, owner: &OwnerKey, to: &str, tag: &PageTag, wake: bo
         .collect();
     // On a registration, the open calls of registrations no hub holds any
     // more (the daemon started again since they were made) are taken over.
-    let orphaned: Vec<String> = if wake {
+    let orphaned: Vec<(String, String)> = if wake {
         let (aid, person, def) = (
             owner.artifact_id.clone(),
             owner.viewer.clone(),
@@ -256,7 +258,6 @@ async fn adopt(s: &AppState, owner: &OwnerKey, to: &str, tag: &PageTag, wake: bo
             .filter(|(_, reg)| {
                 reg != to && pages.registration(reg, |_| ()).is_none() && !held_by_hosts(s, reg)
             })
-            .map(|(id, _)| id)
             .collect()
     } else {
         Vec::new()

@@ -12,7 +12,8 @@
   // its files (each a link to Files at that version); of a current pack
   // also what its cases did on this build and, when new runs leave it out,
   // why, what its library reaches, its operations, its agents (model tier,
-  // what each may call, its limits against this Clax's, its words), its
+  // what each may call, its limits against this Clax's, who last wrote its
+  // words, a ClaxBot run said apart from a person, and its words), its
   // skills and the packs it calls. Each route answers whoever may read it;
   // to anyone else it answers a refusal and its part shows nothing.
   // Read-only. Everything a pack's files say is its author's text, shown
@@ -20,7 +21,7 @@
   import { shortHash, shownText } from "../caps/shown-text";
   import { packs, permissions } from "./api";
   import { capabilityLines } from "./model";
-  import { accessWords, bindWords, dependsOnLines, fileOrder, limitWords, needsLines, packAgents, packSkills, refusedWords, testWords, useWords } from "./packs";
+  import { accessWords, bindWords, dependsOnLines, fileOrder, limitWords, needsLines, packAgents, packSkills, refusedWords, testWords, useWords, wordsByOf, wordsByWords } from "./packs";
 
   let { id, onOpen }: { id: string; onOpen(version: number, path: string): void } = $props();
   let loaded = $state(false);
@@ -72,7 +73,7 @@
             <span class="imuted">v{p.version}</span>
             <span class="ist" data-use>{useWords(p)}</span>
           </p>
-          {#if tests}<p class="imuted" data-tests={p.tests?.accepted ? "accepted" : (p.tests?.status ?? "none")}>{tests}</p>{/if}
+          {#if tests}<p class="imuted" data-tests={p.tests?.status ?? "none"}>{tests}</p>{/if}
           {#if binds}<p class="ibind" data-binds={p.tests?.why ?? ""}>{binds}</p>{/if}
 
           {#if p.current}
@@ -100,7 +101,13 @@
               <div class="iagent" data-agent={a.name}>
                 <p><strong>{shownText(a.name)}</strong> <span class="imuted">{a.model === null ? "tier not known" : `${shownText(a.model)} tier`}; may call {a.allow.length ? shownText(a.allow.join(", ")) : "nothing"}</span></p>
                 {#if a.model !== null}<p class="imuted" data-limits>{limitWords(a.limits)}</p>{/if}
+                {#if a.start !== null}<p class="imuted" data-start>{a.start === "owner" ? "Started only by whoever answers for this clax" : `Started by anyone at level ${shownText(a.start)} or above`}</p>{/if}
                 {#if p.current}{#each refusedWords(a, pv?.environment) as r, i (i)}<p class="irefused" data-refused>{shownText(r)}</p>{/each}{/if}
+                {#if p.current}
+                  {@const wb = wordsByOf(p, a.name)}
+                  {@const said = wordsByWords(wb)}
+                  {#if said}<p class={wb?.kind === "claxbot" ? "ibind" : "imuted"} data-words-by={wb?.kind}>{shownText(said)}</p>{/if}
+                {/if}
                 {#if a.words !== null}
                   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
                   <pre class="itext" tabindex="0" aria-label={`${a.name}'s words`}>{shownText(a.words)}</pre>

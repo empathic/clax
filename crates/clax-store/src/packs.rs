@@ -16,10 +16,12 @@
 //!   ([`clax_core::packs::listed`]). Whether it does is read from the
 //!   `clax.json` the version is sent; when its `clax.json` is carried from
 //!   the version below, from that file, read only when the version holds a
-//!   path under `packs/` (a clax that lists a pack holds its directory, or
-//!   is refused `missing_pack`). So a version of an artifact with no
-//!   `packs/` path reads no file for this, and every version that lists
-//!   packs is checked, whatever the versions below it recorded.
+//!   path under `packs/` or removes one (a clax that lists a pack holds its
+//!   directory, or is refused `missing_pack`; one that removes its last
+//!   pack file and keeps the listing is checked, and so refused). So a
+//!   version of an artifact with no `packs/` path reads no file for this,
+//!   and every version that lists packs is checked, whatever the versions
+//!   below it recorded.
 //! - **What is recorded.** The check's answer, once it names each listed
 //!   pack exactly once with a well-formed hash ([`checked`]); any other
 //!   answer refuses the version before anything is written. With it, what
@@ -31,11 +33,12 @@
 //!   checked.
 
 use super::Store;
+use clax_core::audit::AuditCtx;
 use clax_core::content::ContentStore;
 use clax_core::manifest::MANIFEST_PATH;
 use clax_core::model::FileMeta;
 use clax_core::packs::{
-    PackForRuns, TreeRead, VersionCheck, VersionPack, VersionTree, listed, packs_unavailable,
+    PackForRuns, Payer, TreeRead, VersionCheck, VersionPack, VersionTree, listed, packs_unavailable,
 };
 
 /// The packs a version carries and what a run needs of each.
@@ -45,6 +48,26 @@ use clax_core::{ArtifactId, CoreError, Result};
 use rusqlite::params;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+
+/// Who pays for the test cases of a version made under `ctx` (the Pack API
+/// reference, 9.2, "Who pays"): the ClaxBot run `run` (its run and step)
+/// when it made it; else the publisher's person the caller named
+/// (`person`, `ValidatedPublish::person`), else the person `ctx` acts as
+/// ([`crate::roles::actor_person`]: an agent's person, ClaxBot's person);
+/// `None` for Clax itself.
+fn payer(ctx: &AuditCtx, run: Option<&(String, i64)>, person: Option<&str>) -> Option<Payer> {
+    let person = person
+        .map(str::to_string)
+        .or_else(|| crate::roles::actor_person(&ctx.actor))?;
+    Some(match run {
+        Some((run, step)) => Payer::Run {
+            person,
+            run: run.clone(),
+            step: *step,
+        },
+        None => Payer::Person(person),
+    })
+}
 
 /// Whether `path` is under `packs/`.
 fn is_pack_path(path: &str) -> bool {
@@ -146,8 +169,10 @@ impl Store {
     /// `packs_unavailable` when it lists packs and no check is installed;
     /// the check's refusal ([`CoreError::PackRefused`]), or `internal` for
     /// an answer [`checked`] refuses; the content store's.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn version_packs_to_record(
         &self,
+        ctx: &AuditCtx,
         id: &ArtifactId,
         expected: u32,
         p: &ValidatedPublish,
@@ -155,10 +180,10 @@ impl Store {
         prev: &BTreeMap<String, FileMeta>,
         kept_only: bool,
     ) -> Result<ToRecord> {
+        // A version that holds a path under `packs/`, or removes one, may
+        // list packs: a carried `clax.json` is read for it.
         let any_pack_path = carried.iter().any(|c| is_pack_path(c))
-            || p.files
-                .iter()
-                .any(|(path, c)| matches!(c, FileChange::Put(_)) && is_pack_path(path));
+            || p.files.keys().any(|path| is_pack_path(path));
         let packs = match p.files.get(MANIFEST_PATH) {
             Some(FileChange::Put(f)) => listed(&f.bytes),
             Some(FileChange::Remove) => None,
@@ -199,7 +224,9 @@ impl Store {
             p,
         };
         let n = expected + 1;
-        let tree = VersionTree::new(id, n, &packs, &files, &reader).kept_only(kept_only);
+        let tree = VersionTree::new(id, n, &packs, &files, &reader)
+            .kept_only(kept_only)
+            .paid_by(payer(ctx, p.run.as_ref(), p.person.as_deref()));
         let answered = checked(&packs, check.check(&tree).await?)?;
         let for_runs = check.for_runs(&tree, &answered).await?;
         Ok((answered, for_runs))
@@ -214,6 +241,8 @@ impl Store {
     /// As [`Store::version_packs_to_record`].
     pub(super) async fn fork_packs_to_record(
         &self,
+        ctx: &AuditCtx,
+        person: Option<&str>,
         from: &ArtifactId,
         n: u32,
         to: &ArtifactId,
@@ -228,7 +257,9 @@ impl Store {
             id: from,
             n,
         };
-        let tree = VersionTree::new(to, 1, &packs, files, &reader).with_source(from);
+        let tree = VersionTree::new(to, 1, &packs, files, &reader)
+            .with_source(from)
+            .paid_by(payer(ctx, None, person));
         let answered = checked(&packs, check.check(&tree).await?)?;
         let for_runs = check.for_runs(&tree, &answered).await?;
         Ok((answered, for_runs))
@@ -402,6 +433,130 @@ struct Kept<'a> {
 impl TreeRead for Kept<'_> {
     async fn read(&self, path: &str) -> Result<Option<Vec<u8>>> {
         self.content.read_file(self.id, self.n, path).await
+    }
+}
+
+/// Who published a version: a person (with no agent session: the shell,
+/// the command line on a token, a page), a person's agent (through its
+/// session, `versions.session_id`), or a ClaxBot run (`versions.bot_run`,
+/// which [`published_by_run_in`] writes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PublisherKind {
+    Person,
+    Agent,
+    Claxbot,
+}
+
+/// The version that last wrote a set of files, and who published it
+/// ([`Store::files_written_by`]).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct WrittenBy {
+    pub version: u32,
+    pub kind: PublisherKind,
+    /// The ClaxBot run, for [`PublisherKind::Claxbot`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+}
+
+/// Records, in `tx` (version `n`'s own transaction), that ClaxBot's run
+/// `run` published version `n` of `id`.
+///
+/// # Errors
+/// The database's.
+pub(crate) fn published_by_run_in(
+    tx: &rusqlite::Connection,
+    id: &ArtifactId,
+    n: u32,
+    run: &str,
+) -> Result<()> {
+    tx.prepare_cached("UPDATE versions SET bot_run = ?3 WHERE artifact_id = ?1 AND n = ?2")?
+        .execute(params![id.as_str(), n, run])?;
+    Ok(())
+}
+
+impl Store {
+    /// For each group of paths in `groups`, the earliest version of `id` at
+    /// or below `n` from which every file of the group has had, in every
+    /// version up to `n`, the SHA-256 it has at `n` (its files' metadata,
+    /// `FileMeta::sha256`), and who published that version: the version
+    /// that last wrote the group's files. A file absent from a version
+    /// differs from one present. `None` for a group with a path that
+    /// version `n` does not hold or holds with no hash (a version written
+    /// before content hashes), and for every group when `n` is no version
+    /// of `id`.
+    ///
+    /// The walk reads the versions from `n` downward, one row at a time,
+    /// and stops at the first version at which every group has changed;
+    /// it is bounded by the clax's own versions, and reads them all only
+    /// when some group's files are unchanged since version 1.
+    ///
+    /// # Errors
+    /// `Corrupt` for a version whose `files_json` is malformed; the
+    /// database's.
+    pub fn files_written_by(
+        &self,
+        id: &ArtifactId,
+        n: u32,
+        groups: &[Vec<String>],
+    ) -> Result<Vec<Option<WrittenBy>>> {
+        self.with_read(|c| {
+            let mut found: Vec<Option<WrittenBy>> = vec![None; groups.len()];
+            let mut target: Vec<Option<Vec<String>>> = vec![None; groups.len()];
+            let mut open = vec![true; groups.len()];
+            let mut stmt = c.prepare_cached(
+                "SELECT n, session_id, bot_run, files_json FROM versions
+                 WHERE artifact_id = ?1 AND n <= ?2 ORDER BY n DESC",
+            )?;
+            let mut rows = stmt.query(params![id.as_str(), n])?;
+            let mut first = true;
+            while let Some(r) = rows.next()? {
+                let at: u32 = r.get(0)?;
+                if first && at != n {
+                    break;
+                }
+                let session: Option<String> = r.get(1)?;
+                let run: Option<String> = r.get(2)?;
+                let text: String = r.get(3)?;
+                let files: BTreeMap<String, FileMeta> =
+                    serde_json::from_str(&text).map_err(|_| CoreError::Corrupt {
+                        artifact_id: id.as_str().to_string(),
+                        column: "files_json",
+                        version: Some(at),
+                    })?;
+                let by = WrittenBy {
+                    version: at,
+                    kind: match (&run, &session) {
+                        (Some(_), _) => PublisherKind::Claxbot,
+                        (None, Some(_)) => PublisherKind::Agent,
+                        (None, None) => PublisherKind::Person,
+                    },
+                    run,
+                };
+                for (g, paths) in groups.iter().enumerate() {
+                    if !open[g] {
+                        continue;
+                    }
+                    let hashes: Option<Vec<String>> = paths
+                        .iter()
+                        .map(|p| files.get(p).and_then(|f| f.sha256.clone()))
+                        .collect();
+                    if first {
+                        target[g].clone_from(&hashes);
+                    }
+                    if hashes.is_some() && hashes == target[g] {
+                        found[g] = Some(by.clone());
+                    } else {
+                        open[g] = false;
+                    }
+                }
+                first = false;
+                if !open.iter().any(|o| *o) {
+                    break;
+                }
+            }
+            Ok(found)
+        })
     }
 }
 

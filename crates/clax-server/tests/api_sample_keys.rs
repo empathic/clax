@@ -192,8 +192,11 @@ async fn a_key_stored_in_settings_turns_sample_on_without_an_env_key() {
     let aid = artifact(&ts).await;
     assert_eq!(status(&ts, &aid).await["available"], false);
     disabled(call(&ts, &aid, "q").await);
+    // What ClaxBot tells a run (`clax_bot::prompt::Here`) follows the route.
+    assert!(!ts.store.sample_served());
 
     store_key(&ts).await;
+    assert!(ts.store.sample_served());
     let text = status_text(&ts, &aid).await;
     assert!(!text.contains(STORED), "{text}");
     let v: Value = serde_json::from_str(&text).unwrap();
@@ -345,6 +348,7 @@ async fn a_hosted_daemon_never_samples_on_a_stored_key() {
     ts.store
         .set_secret(&AuditCtx::DAEMON, kek, &SecretSlot::Instance, STORED)
         .unwrap();
+    assert!(!ts.store.sample_served());
     let v: Value = ts.get_authed("/api/sample").await.json().await.unwrap();
     assert_eq!(
         (v["available"].clone(), v["reason"].clone()),

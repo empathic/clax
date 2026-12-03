@@ -178,10 +178,10 @@ T1 comes first; then T2 ∥ T3; then T4.
 
 T1 to T4 are built (ac3c5c72d, aebe20551). Where the code departs from sections 1 to 7:
 
-- **Names are bare** (`wip-limits`, `clax.skills.read("wip-limits")`), as the reference's 4.4 says, not `<pack>/<skill>` (Q2 and section 5, item 1, not taken). A name two bound packs both list is listed for neither, and is logged, so a run is never told of a name it cannot read unambiguously (record 015d3e79, for decision; reference 14.1 item 55).
+- **Names were bare** (`wip-limits`), and a name two bound packs both listed was listed for neither (record 015d3e79). Since 196a42758 a skill is named `<pack>/<skill>` (`board/wip-limits`) in the listing, the prompt and the read's answer, as Q2 proposed; the collision rule is gone, and a bare name is `not_found`, its message naming the qualified one.
 - **`skills` is a core surface** (Q1, option A), a reserved surface name, its listing kept in the binding's scope (Q3): `{"skills": [{name, pack, hash, description}]}`, packs then skills in name order.
-- **A skill read passes the library's gate** (`RunGate::check(false)`): `forbidden` once the pack's approval at the run's hash is withdrawn or the run's person no longer reaches the clax (record dd81389c, for decision; reference 14.1 item 56). The plan did not say.
+- **A skill read passes the library's gate** (`RunGate::check(false)`): `forbidden` once the run's person no longer reaches the clax (record dd81389c, for decision; reference 14.1 item 56), or, since 07aee21c7 removed approval, when no version of the clax carried the run's hash (`pack_callable_in`). The plan did not say.
 - **No limit on the listing's bytes** (Q4 not built): the listing is bounded only by `Settings::packs`, `Settings::skills` and `Settings::description_bytes` (record cc5da5c0, for decision; reference 14.1 item 57).
-- **Native only**, and off where packs are off: the Worker binds none.
+- **Off where packs are off.** It was native only; since 5c4ff80d7 the Worker binds packs and serves skills through the same `clax_server::bot::pack_libraries`.
 - **Runs of a pack's agent** (step 7) get the `skills` binding for the operations they hold.
 - **Left out:** nothing else of the plan.

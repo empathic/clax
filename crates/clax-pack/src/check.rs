@@ -150,7 +150,8 @@ pub struct Report {
     /// [`Settings::refusals`].
     pub unread: usize,
     /// The packs `clax.json` lists whose directory there is, in its
-    /// order, as far as each was read.
+    /// order, as far as each was read: the first `Settings::packs` it
+    /// lists, the others not being checked.
     pub packs: Vec<Pack>,
     /// The packs that passed every check, in the same order.
     pub valid: Vec<ValidPack>,
@@ -380,8 +381,8 @@ fn listing(bytes: Option<&Vec<u8>>, settings: &Settings) -> Result<Listing, Fail
 }
 
 /// The refusal of `clax.json`'s listing, beyond its reading (steps `A2`,
-/// `A3`, `A6`), and the packs to check: the names that keep the grammar,
-/// each once, in the listing's order.
+/// `A3`, `A6`), and the names that keep the grammar, each once, in the
+/// listing's order: the first `Settings::packs` of them are checked.
 fn listed(names: &[String], settings: &Settings) -> (Option<Fail>, Vec<String>) {
     let mut seen = BTreeSet::new();
     let mut dup = None;
@@ -468,7 +469,9 @@ impl Work {
 /// named: `clax_surface::Reserved::of` Clax's own surface definitions,
 /// which the caller has (`Reserved::of(&[])` stands for a Clax whose own
 /// surface has no namespace). A pack whose `pack.json` or surface is
-/// refused has none of its skills, agents or cases checked.
+/// refused has none of its skills, agents or cases checked, and a pack
+/// listed past `Settings::packs` (refused `too_many_packs`) is not
+/// checked at all.
 #[must_use]
 pub fn check(
     files: &BTreeMap<String, Vec<u8>>,
@@ -611,9 +614,10 @@ pub fn check_read(
         }
     }
 
-    // B and C1 to C12, pack by pack.
+    // B and C1 to C12, pack by pack: only the packs within the limit,
+    // the rest being refused at A6 and left unchecked.
     let mut work: Vec<Work> = Vec::new();
-    for name in keep {
+    for name in keep.into_iter().take(settings.packs) {
         let Some(pack_files) = dirs.remove(&name) else {
             continue;
         };
@@ -1296,21 +1300,30 @@ fn entries_stage(w: &mut Work, version: Version, settings: &Settings, surface: &
     }
 }
 
-/// The longest chain of `deps` from `start`, `start` first: the first
-/// found, taking each pack's dependencies in the byte order of their
-/// names. A pack already on the chain (a cycle, refused on its own) is
-/// not walked again, so the walk ends.
+/// The longest chain of `deps` from `start`, `start` first, cut at one
+/// pack more than a run places ([`crate::PLACE_LEVELS`]), all that step
+/// `C13` needs to know: the first found, taking each pack's dependencies
+/// in the byte order of their names. A pack already on the chain (a
+/// cycle, refused on its own) is not walked again, and no path is walked
+/// past the cut, so the walk visits at most `n` to the power of the cut
+/// paths over `n` packs.
 fn longest_chain(start: &str, deps: &BTreeMap<String, Vec<String>>) -> Vec<String> {
+    const CUT: usize = crate::PLACE_LEVELS + 1;
     fn walk(at: &str, deps: &BTreeMap<String, Vec<String>>, on: &mut Vec<String>) -> Vec<String> {
         let mut best = Vec::new();
         on.push(at.to_string());
-        for next in deps.get(at).into_iter().flatten() {
-            if on.contains(next) {
-                continue;
-            }
-            let below = walk(next, deps, on);
-            if below.len() > best.len() {
-                best = below;
+        if on.len() < CUT {
+            for next in deps.get(at).into_iter().flatten() {
+                if on.contains(next) {
+                    continue;
+                }
+                let below = walk(next, deps, on);
+                if below.len() > best.len() {
+                    best = below;
+                    if on.len() + best.len() >= CUT {
+                        break;
+                    }
+                }
             }
         }
         on.pop();

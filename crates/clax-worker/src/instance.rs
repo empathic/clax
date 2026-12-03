@@ -717,7 +717,12 @@ fn worker_bot(
             None
         }
     };
-    let sandbox = crate::bot::sandbox(env).map_err(|e| {
+    // The instance setting a person's share of the isolates in flight is
+    // made of, kept current by each read of the run settings.
+    let per_person = Arc::new(std::sync::atomic::AtomicU32::new(
+        clax_bot::RunSettings::default().per_person_concurrency,
+    ));
+    let sandbox = crate::bot::sandbox(env, per_person.clone()).map_err(|e| {
         worker::console_error!("ClaxBot is off: its sandbox could not be made: {e}");
     });
     let enabled = sandbox.is_ok();
@@ -741,6 +746,7 @@ fn worker_bot(
         web: web.clone(),
         resume_after: resume_after(env),
         packs: Some(app.clone()),
+        per_person,
     });
     // A run's end may start a follow-up: it goes to the driver as the
     // routes' wakes do, and wants the alarm.
@@ -784,15 +790,18 @@ fn worker_bot(
 /// Worker has no blocking pool), so a publish its client drops drops its
 /// suite. When the sandbox cannot be made no check is installed and the
 /// store refuses every version that lists a pack (`packs_unavailable`).
-fn install_pack_check(env: &Env, app: &AppState) {
-    match crate::bot::pack_tests(env) {
+/// A person's share of its isolates is made of `per_person`, as the
+/// runs' is ([`crate::bot::WorkerBot::per_person`]).
+fn install_pack_check(env: &Env, app: &AppState, per_person: Arc<std::sync::atomic::AtomicU32>) {
+    match crate::bot::pack_tests(env, per_person) {
         Ok(runner) => {
             let tests = clax_server::pack_tests::Tests::new(
                 Arc::new(runner),
                 &app.store,
                 app.question_clock.clone(),
                 app.publish_timeout,
-            );
+            )
+            .hosted(app.hosted.is_some());
             let check = clax_server::packs::PackCheck::for_daemon().with_tests(tests);
             app.store.set_version_check(Arc::new(check));
         }
@@ -965,7 +974,7 @@ impl Instance {
         app.feedback = feedback_of(env, &app);
         let test_web = test_web(state, env)?;
         let (bot, web) = worker_bot(env, state, &mut app, test_web.clone());
-        install_pack_check(env, &app);
+        install_pack_check(env, &app, bot.per_person());
         app.seats
             .set_limits(clax_core::seats::SeatLimits::from_env(|k| {
                 Some(var(env, k)).filter(|v| !v.is_empty())
@@ -1703,7 +1712,7 @@ impl InstanceDo {
     ///   object_doc}`, the documents the instance's database still holds
     ///   for it, whether its object holds a store, and the document at
     ///   `path` there, read from the object directly (not through the move);
-    /// - `GET` and `POST /_worker/eval-stores`: the evals' trials' scratch
+    /// - `GET /_worker/eval-stores`: the evals' trials' scratch
     ///   stores in the object's storage (`crate::store::eval_stores_probe`);
     /// - with `CLAX_TEST_WEB` = `1` too, `POST /_worker/web-fixtures` and
     ///   `GET /_worker/web-fixtures` ([`InstanceDo::web_fixtures`]);
@@ -1745,12 +1754,12 @@ impl InstanceDo {
             );
         }
         if path == "/_worker/eval-stores" {
-            let query = req.uri().query().unwrap_or_default();
-            let post = req.method() == axum::http::Method::POST;
+            if req.method() != axum::http::Method::GET {
+                return Some(Response::error("GET only", 405));
+            }
             return Some(crate::store::eval_stores_probe(
                 self.state.storage(),
                 &*inst.app.trial_stores,
-                post.then_some(query),
             ));
         }
         if path == "/_worker/sandbox" {

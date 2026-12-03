@@ -223,10 +223,13 @@ need!(ThreadResolve, Comments, "resolve", Filtered, DEFAULT_LIMIT);
 need!(ThreadReopen, Comments, "resolve", Filtered, DEFAULT_LIMIT);
 need!(ThreadDelete, Comments, "resolve", Own, DEFAULT_LIMIT);
 need!(ThreadSend, Comments, "send", Filtered, DEFAULT_LIMIT);
-// A run of a clax's own agent is sent work, as a thread to ClaxBot is.
-need!(AgentRunsStart, Comments, "send", Own, DEFAULT_LIMIT);
-need!(AgentRunsGet, Comments, "read", Own, DEFAULT_LIMIT);
-need!(AgentRunsCancel, Comments, "send", Own, DEFAULT_LIMIT);
+// A run of a clax's own agent needs reading the clax; who may start one is
+// the agent's own start level, which the handler checks
+// (`crate::bot::may_start` in clax-server), never a right of the comment
+// threads'.
+need!(AgentRunsStart, Artifacts, "read", Own, DEFAULT_LIMIT);
+need!(AgentRunsGet, Artifacts, "read", Own, DEFAULT_LIMIT);
+need!(AgentRunsCancel, Artifacts, "read", Own, DEFAULT_LIMIT);
 // A pack's evals spend their starter's credits on runs of its agents: who
 // answers for the clax and their agents, which the handler checks (on a
 // hosted Clax the maker's agents are a person's).

@@ -45,14 +45,15 @@ SAMPLE = CORE | {"clax-sample"}
 # ClaxBot's run loop, its sandbox contract and its surface definitions
 # (clax-surface, which the run loop depends on), which the routes and the
 # daemon wire in, and a clax's packs with their library runtime
-# (clax-pack, clax-pack-run), which the run loop and the commands use. A
-# crate that names a type of clax-surface depends on it directly, not
-# through clax-bot.
+# (clax-pack, clax-pack-run), which the run loop and the commands use; so
+# every crate over BOT (clax-http, clax-server and up) may reach the pack
+# crates. A crate that names a type of clax-surface depends on it directly,
+# not through clax-bot.
 BOT = STORE | SAMPLE | {"clax-bot", "clax-bot-sandbox", "clax-surface", "clax-pack", "clax-pack-run"}
 HTTP = REALTIME | SAMPLE | BOT | {"clax-http"}
 MCP = CORE | {"clax-mcp"}
 HOOKS = CORE | {"clax-hooks"}
-SERVER = HTTP | MCP | {"clax-server", "clax-bot-js", "clax-pack"}
+SERVER = HTTP | MCP | {"clax-server", "clax-bot-js"}
 COMMANDS = STORE | MCP | HOOKS | {"clax-commands"}
 
 # What each crate may depend on (outside its tests).
@@ -71,9 +72,9 @@ ALLOWED = {
     "clax-hooks": CORE,
     "clax-realtime": STORE,
     "clax-http": REALTIME | SAMPLE | BOT,
-    # The native sandbox, optional (`native-sandbox`), and a native
-    # daemon's version check, which checks a clax's packs (src/packs.rs).
-    "clax-server": HTTP | MCP | {"clax-bot-js", "clax-pack"},
+    # The native sandbox, optional (`native-sandbox`). A daemon's version
+    # check (src/packs.rs) reaches clax-pack through BOT, inside HTTP.
+    "clax-server": HTTP | MCP | {"clax-bot-js"},
     # The commands read surface definitions themselves (`clax bot surface`)
     # and check a clax's packs (`clax pack check`), which need no daemon:
     # clax-surface depends on no workspace crate, clax-pack on the core

@@ -32,7 +32,9 @@
 //!   from the store's record of its operation ID, so nothing is written
 //!   twice.
 //! - **Landed, once for the tree.** Once a batch anywhere in the tree
-//!   reached the store (or a row says a write of it may have: a batch's,
+//!   reached the store and was not refused (a refusal, of the gate or
+//!   the store, wrote nothing), or a row says a write of it may have (a
+//!   batch's,
 //!   or a call of a dependency operation not tagged `@read`), the whole
 //!   tree counts as landed ([`Tree::landed`]): no level asks its gate
 //!   again, and every call of the tree still running ends with its answer
@@ -271,6 +273,12 @@ impl Tree {
 
     pub(crate) fn land(&self) {
         self.state().landed = true;
+    }
+
+    /// Puts back whether the tree had landed before a write the store
+    /// refused, which wrote nothing.
+    pub(crate) fn unland_to(&self, was: bool) {
+        self.state().landed = was;
     }
 
     /// Marks the tree as an earlier attempt's, made again (its rows, or

@@ -24,7 +24,6 @@
 //   (`GET /api/artifacts/<id>/packs`) with the pack's needs, operations,
 //   files, its tests passed on the Worker's build, and the environment;
 //   Ada, to whom Sam shares it as an editor, reads them too;
-// - "publish anyway" for the passed hash is 409 `not_inconclusive`;
 // - the page's site, opened to the world, serves `packs/board` and its
 //   `lib.mjs`, the module at the address the descriptor names;
 // - a later version whose case fails is refused `tests_failed`, and the
@@ -198,8 +197,6 @@ async function main() {
     check(shared.status === 200, "Sam shares the page with Ada as an editor", shared.body);
     const adaView = await ada("GET", `/api/artifacts/${aid}/packs`);
     check(adaView.status === 200 && adaView.body.packs?.[0]?.hash === pack.hash, "Ada, who may read the page's files, reads its packs too", adaView.body);
-    const anyway = await sam("PUT", `/api/artifacts/${aid}/pack-tests/${pack.hash}`);
-    check(anyway.status === 409 && anyway.body.error.code === "not_inconclusive", "publish anyway for a passed hash is not_inconclusive", anyway.body);
 
     // The page loads the pack from its site.
     const opened = await sam("PATCH", `/api/artifacts/${aid}`, { site_access: "world" });

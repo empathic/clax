@@ -37,7 +37,10 @@ test("both entries name the Echo mark as their icon, and it is served", async ({
   const { artifact } = await publishWith(d.base, d.token, "Icon", PAGE, {});
   for (const path of ["/", `/a/${artifact.id}`]) {
     await page.goto(`${d.base}${path}`);
-    await expect(page.locator('link[rel="icon"]')).toHaveAttribute("href", "/_clax/mark.svg");
+    // The icon the page names: the shell swaps in the dotted mark while the inbox has unread
+    // items (the daemon is shared by the specs on this worker) and keeps the page's own beside it.
+    const named = () => page.locator('link[rel="icon"]').evaluate((l: HTMLLinkElement) => l.dataset.plain ?? l.getAttribute("href"));
+    await expect.poll(named).toBe("/_clax/mark.svg");
   }
   const res = await page.request.get(`${d.base}/_clax/mark.svg`);
   expect(res.status()).toBe(200);

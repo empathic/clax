@@ -155,7 +155,9 @@ impl Store {
         }
         // The packs the version carries, checked again for the fork before
         // anything is copied (`crate::packs`).
-        let packs = self.fork_packs_to_record(from, n, &id, &files).await?;
+        let packs = self
+            .fork_packs_to_record(ctx, person, from, n, &id, &files)
+            .await?;
         let note = fork_note(from.as_str(), n);
         let meta = self.publisher_meta(person, session_id, None)?;
         let paths: Vec<&str> = files.keys().map(String::as_str).collect();
@@ -252,7 +254,6 @@ impl Store {
                 ],
             )?;
             super::packs::record_in(tx, &id, 1, &packs, &now)?;
-            super::pack_tests::carry_in(self, tx, ctx, &id, &packs.0, Some(from))?;
             super::inbox::note_version(tx, id.as_str(), 1, session_id, Some(&note), &now)?;
             let a = tx.query_row(
                 &format!("{SELECT} WHERE id = ?1"),

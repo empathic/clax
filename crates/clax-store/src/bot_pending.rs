@@ -1788,31 +1788,36 @@ impl Store {
         })
     }
 
-    /// Takes over, for the page registration `to`, the open calls `ids`,
-    /// whose registrations no hub holds any more (the daemon started again
-    /// since they were made): a read, or a call never sent, waits for `to`
-    /// from now; a write or an effect that was sent (its page may have run
-    /// it) is never sent again, and is journaled at its place at `now` as
-    /// a call left unanswered is ([`unanswered`]: `unknown_outcome`), its
-    /// run made due. Answers the calls moved and the runs whose calls were
-    /// settled.
+    /// Takes over, for the page registration `to`, the open calls named in
+    /// `calls`, each with the registration it was read waiting for, one no
+    /// hub holds any more (the daemon started again since they were made):
+    /// a read, or a call never sent, waits for `to` from now; a write or an
+    /// effect that was sent (its page may have run it) is never sent again,
+    /// and is journaled at its place at `now` as a call left unanswered is
+    /// ([`unanswered`]: `unknown_outcome`), its run made due. A call that,
+    /// in this transaction, no longer waits for the registration it was
+    /// read on (another page took it over meanwhile) is left as it is.
+    /// Answers the calls moved and the runs whose calls were settled.
     ///
     /// # Errors
     /// The store's.
     pub fn take_over_page_calls(
         &self,
         to: &str,
-        ids: &[String],
+        calls: &[(String, String)],
         now: DateTime<Utc>,
     ) -> Result<(Vec<String>, Vec<String>)> {
         let at = stamp(now);
         self.with_tx(|tx| {
             let (mut moved, mut settled) = (Vec::new(), Vec::new());
-            for id in ids {
+            for (id, from) in calls {
                 let Some(call) = pending_in(tx, id)? else {
                     continue;
                 };
-                if call.answered_at.is_some() || call.registration_id == to {
+                if call.answered_at.is_some()
+                    || call.registration_id == to
+                    || call.registration_id != *from
+                {
                     continue;
                 }
                 let sent = call.sent_at.is_some() || call.accepted_at.is_some();
@@ -3261,6 +3266,65 @@ mod tests {
         assert_eq!(env.journal(&unsent)[0].5["code"], "unavailable");
         assert_eq!(env.journal(&sent)[0].5["code"], "unknown_outcome");
         assert_eq!(env.parked_ms(&unsent), 21_000);
+    }
+
+    /// Two pages that register after a restart both read a call on the
+    /// orphaned registration; the first takes it over and is sent it. The
+    /// second's take-over, made of what it read before, finds the call no
+    /// longer waits for the orphaned registration and leaves it with the
+    /// live page: a read is not moved, an effect is not settled.
+    #[test]
+    fn a_take_over_leaves_a_call_that_moved_since_it_was_read() {
+        let env = Env::new();
+        let b = env
+            .st
+            .register_surface(
+                DAEMON,
+                NewRegistration {
+                    name: "shell".into(),
+                    def_hash: HASH.into(),
+                    prompt: None,
+                    settings: json!({}),
+                    registered_by: OWNER.into(),
+                    replaces: None,
+                },
+                env.now(),
+            )
+            .unwrap()
+            .id;
+        let run = env.run();
+        let read = env.open_as(&run, "d1", env.ask(&run, 0));
+        let effect = env.open_as(
+            &run,
+            "d1",
+            NewCall {
+                access: CallAccess::Effect,
+                ..env.ask(&run, 1)
+            },
+        );
+        let seen: Vec<(String, String)> = [&read, &effect]
+            .iter()
+            .map(|c| (c.id.clone(), env.shell.clone()))
+            .collect();
+        // Page A takes over both, and is sent them.
+        let (moved, settled) = env
+            .st
+            .take_over_page_calls(&env.other, &seen, env.now())
+            .unwrap();
+        assert_eq!(moved, [read.id.clone(), effect.id.clone()]);
+        assert!(settled.is_empty());
+        env.st
+            .mark_sent(&[read.id.clone(), effect.id.clone()], env.now())
+            .unwrap();
+        // Page B's take-over of what it read on the orphaned registration.
+        let (moved, settled) = env.st.take_over_page_calls(&b, &seen, env.now()).unwrap();
+        assert!(moved.is_empty(), "moved from the live page: {moved:?}");
+        assert!(settled.is_empty(), "settled on the live page: {settled:?}");
+        for call in [&read, &effect] {
+            let now = env.st.pending_call(&call.id).unwrap().unwrap();
+            assert_eq!(now.registration_id, env.other);
+            assert_eq!(now.answered_at, None);
+        }
     }
 
     /// A pending call left when its step commits without it cannot be

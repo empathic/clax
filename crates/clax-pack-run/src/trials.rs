@@ -19,7 +19,9 @@ use std::sync::Arc;
 /// then document ID.
 pub type Seed = clax_pack::Store;
 
-/// Where a host keeps the scratch stores of evals' trials.
+/// Where a host keeps the scratch stores of evals' trials. An eval's ID is
+/// a ULID (`clax_core::ids::is_ulid`): anything else names no eval, so it
+/// has no store, `make` refuses it, and `remove` removes nothing.
 pub trait TrialStores: Send + Sync {
     /// Makes trial `n`'s store of eval `eval`, seeded from `seed` (each
     /// document at version 1), when there is none; one that was written
@@ -71,24 +73,42 @@ impl FileTrialStores {
         FileTrialStores::new(home.root().join("evals"))
     }
 
-    /// The file of trial `n`'s store of eval `eval`.
+    /// The file of trial `n`'s store of eval `eval`. The path is joined
+    /// as given: the trait's methods first refuse an ID that is not a
+    /// ULID.
     #[must_use]
     pub fn path(&self, eval: &str, n: u32) -> PathBuf {
         self.dir.join(eval).join(format!("{n}.sqlite"))
+    }
+
+    /// The directory of eval `eval`'s stores, when `eval` is an eval's ID:
+    /// a ULID, so one path segment of letters and digits.
+    fn eval_dir(&self, eval: &str) -> Option<PathBuf> {
+        clax_core::ids::is_ulid(eval).then(|| self.dir.join(eval))
     }
 }
 
 impl TrialStores for FileTrialStores {
     fn make(&self, eval: &str, n: u32, seed: &Seed) -> Result<()> {
+        if self.eval_dir(eval).is_none() {
+            return Err(CoreError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("{eval:?} is not an eval's ID"),
+            )));
+        }
         ScratchDocs::at(&self.path(eval, n), seed).map(drop)
     }
 
     fn open(&self, eval: &str, n: u32) -> Result<Arc<ScratchDocs>> {
+        self.eval_dir(eval).ok_or(CoreError::NotFound)?;
         ScratchDocs::existing(&self.path(eval, n)).map(Arc::new)
     }
 
     fn remove(&self, eval: &str) -> Result<()> {
-        match std::fs::remove_dir_all(self.dir.join(eval)) {
+        let Some(dir) = self.eval_dir(eval) else {
+            return Ok(());
+        };
+        match std::fs::remove_dir_all(dir) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(CoreError::Io(e)),
             _ => Ok(()),
         }
@@ -98,6 +118,7 @@ impl TrialStores for FileTrialStores {
         match std::fs::read_dir(&self.dir) {
             Ok(entries) => Ok(entries
                 .filter_map(|e| e.ok()?.file_name().into_string().ok())
+                .filter(|name| clax_core::ids::is_ulid(name))
                 .collect()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(e) => Err(CoreError::Io(e)),

@@ -1102,6 +1102,42 @@ async fn only_the_tiers_a_start_runs_are_checked() {
     }
 }
 
+/// A start ClaxBot refuses (no model key) is recorded `bot.refused` as its
+/// starter, as a run's start is; a dry run is refused alike and records
+/// nothing.
+#[tokio::test]
+async fn a_refused_start_is_recorded_as_its_starter_and_a_dry_run_records_nothing() {
+    let fake = FakeMessages::start(vec![]).await;
+    let d = daemon(&fake).await;
+    let aid = d.board(&[("groom", &groom_eval(1, &["quick"]))]).await;
+    let r =
+        d.ts.client
+            .delete(format!("{}/api/admin/provider/key", d.ts.base))
+            .header("cookie", d.ts.owner_cookie());
+    assert_eq!(r.send().await.unwrap().status(), 200);
+    let refused = || -> Vec<Value> {
+        d.ts.store
+            .events_after(0, 10_000)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind == "bot.refused")
+            .map(|e| serde_json::from_str(&e.actor).unwrap())
+            .collect()
+    };
+    let (s, dry) = d.start(&aid, json!({"dry_run": true})).await;
+    assert_eq!(s, 403, "{dry}");
+    assert_eq!(refused(), Vec::<Value>::new());
+    let (s, v) = d.start(&aid, json!({})).await;
+    assert_eq!(
+        (s, v["error"]["code"].as_str()),
+        (403, dry["error"]["code"].as_str()),
+        "{v}"
+    );
+    let actors = refused();
+    assert_eq!(actors.len(), 1, "{actors:?}");
+    assert_eq!(actors[0]["type"], json!("owner"), "{actors:?}");
+}
+
 /// A trial's scratch store is a file: made and seeded once, it keeps what
 /// was written when it is opened again, as a parked or restarted trial
 /// opens it, and none is made where none was.

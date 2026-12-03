@@ -36,7 +36,10 @@
 // one write are checks on the author, not walls; the library shares the
 // page's globals (state may outlive a call; `fetch`, `document` and `window`
 // exist). The run's limits on CPU, memory and logs are not kept; its limits
-// on calls, arguments and the result are.
+// on calls, arguments and the result are. As in a run, the engine's turn
+// (`turn`) comes once the library has run what the page queued: a library
+// awaiting a promise the page settles in a later task (`fetch`, a timer)
+// with no clax call queued or out ends `provider_error`, never waited for.
 //
 // A dependency (8.10): `clax.<dep>.<op>` for each operation `needs.packs`
 // declares is an inner call like the others, answered by the dependency's

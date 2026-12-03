@@ -5,8 +5,8 @@
 // the clax's source, as its `lib.js` is: it asks nobody for anything. Pure
 // functions over the read: what its tests did on this build and why new
 // runs leave it out, what `needs` lets its library reach, its operations,
-// its agents and skills (read from its files), and its files in the order
-// they are shown. Everything a pack's files say is its author's text: the
+// its agents and skills (read from its files) and who last wrote each
+// agent's words, and its files in the order they are shown. Everything a pack's files say is its author's text: the
 // page shows it as text, never as HTML or Markdown.
 import { shortHash } from "../caps/shown-text";
 
@@ -16,14 +16,19 @@ export type PackOperation = { name: string; access: string; waits: boolean; answ
 export type PackDependency = { name: string; hash: string | null; operations: string[] };
 /** What this build of Clax knows of the pack's tests (the Pack API
  * reference, 9.2): `status` null when they have not run on this build;
- * `accepted` when their undecided result was accepted for this clax
- * ("publish anyway"), by whom; `binds` whether new ClaxBot runs bind the
+ * `binds` whether new ClaxBot runs bind the
  * pack on this build, and `why` not when they do not. */
 export type PackTests = {
   build: string; status: "passed" | "failed" | "inconclusive" | null; passed: number | null; total: number | null;
-  accepted: { by: string; accepted_at: string; via: string | null } | null;
   binds: boolean; why: "tests_failed" | "tests_inconclusive" | null;
 };
+/** Who last wrote an agent's words (its agent file, and the words file it
+ * names): the version that last changed either, and who published it: a
+ * person (with no agent session), a person's agent (through its session), or
+ * a ClaxBot run (`run`, its ID). */
+export type WordsBy = { version: number; kind: "person" | "agent" | "claxbot"; run?: string };
+/** One agent of a current pack as the read names it, with who last wrote its words (`null` when not known). */
+export type PackAgentWriter = { name: string; words_by: WordsBy | null };
 /** What this Clax allows a run of any agent: the model tiers it has, and its own limits. */
 export type PackEnvironment = { tiers: string[]; max_steps: number; max_run_credits: number; max_run_minutes: number };
 /** One pack: its name, its hash, the version that carries it, whether that
@@ -35,6 +40,7 @@ export type PackEntry = {
   name: string; hash: string; version: number; current: boolean; runs: number;
   clax_pack?: string; data?: number; tests?: PackTests; needs?: Record<string, unknown>;
   operations?: PackOperation[]; depends_on?: PackDependency[]; files?: Record<string, string>;
+  agents?: PackAgentWriter[];
 };
 /** The answer to `GET /api/artifacts/<id>/packs`: the current packs first, by name, then older ones still used by running runs. */
 export type PacksView = { version: number; environment?: PackEnvironment; packs: PackEntry[] };
@@ -50,22 +56,13 @@ export function useWords(p: Pick<PackEntry, "current" | "runs">): string {
   return `Still used by ${p.runs} running ${p.runs === 1 ? "run" : "runs"}`;
 }
 
-/** Who took a decision, as the screens say it: `owner` is the clax's owner; anyone else by their ID. */
-function who(by: string): string {
-  return by === "owner" ? "the owner" : by.startsWith("person:") ? `person ${by.slice("person:".length)}` : by;
-}
-
 /** What the pack's cases did on this build of Clax, or null when the read says nothing of them. */
 export function testWords(t: PackTests | undefined): string | null {
   if (!t) return null;
-  if (t.accepted) {
-    const how = t.accepted.via === "fork" ? " (carried from the clax it was forked from)" : t.accepted.via ? " (carried from its draft or app)" : "";
-    return `Its tests could not be decided on this machine; it was published anyway by ${who(t.accepted.by)}${how}. They run again in the background.`;
-  }
   switch (t.status) {
     case "passed": return t.total === 0 ? "It has no library tests." : `Its ${t.total} library ${t.total === 1 ? "test passes" : "tests pass"} on this build of Clax.`;
     case "failed": return `Its tests fail on this build of Clax${t.total ? ` (${t.passed ?? 0} of ${t.total} pass)` : ""}.`;
-    case "inconclusive": return "Its tests could not be decided on this machine; they run again in the background.";
+    case "inconclusive": return "Its tests could not be decided on this machine and are not run again on this build: new ClaxBot runs leave it out until its cases are fixed and it is published again.";
     default: return "Its tests have not run on this build of Clax yet; they run in the background now.";
   }
 }
@@ -109,8 +106,8 @@ export function accessWords(op: PackOperation): string {
 
 /** An agent's own bounds on a run (the Pack API reference, 5.1), each left out when it gives none. */
 export type AgentLimits = { max_steps?: number; max_run_credits?: number; max_run_minutes?: number };
-/** One agent the pack defines, as its file under `agents/` says: its model tier (`model`, "default" when its file names none; null when the file does not parse), the operations it may call, its limits and its words. */
-export type PackAgent = { name: string; model: string | null; allow: string[]; limits: AgentLimits; words: string | null };
+/** One agent the pack defines, as its file under `agents/` says: its model tier (`model`, "default" when its file names none; null when the file does not parse), the operations it may call, its limits, its words, and the lowest db level that may start it (`start`, "owner" when its file names none; null when the file does not parse). */
+export type PackAgent = { name: string; model: string | null; allow: string[]; limits: AgentLimits; words: string | null; start: string | null };
 /** One skill the pack defines, as its file under `skills/` says: its description, the operations it is about, and its text (null when the file does not parse, or names a text file the pack lacks). */
 export type PackSkill = { name: string; description: string | null; about: string[]; text: string | null };
 
@@ -137,6 +134,23 @@ export function refusedWords(a: PackAgent, env: PackEnvironment | null | undefin
   return out;
 }
 
+/** Who last wrote the words of `agent` of `p`, as the read says it; null for an older pack or one the read says nothing of. */
+export function wordsByOf(p: Pick<PackEntry, "agents">, agent: string): WordsBy | null {
+  return p.agents?.find(a => a.name === agent)?.words_by ?? null;
+}
+
+/** Who last wrote an agent's words, as Declares says it beside the agent: a
+ * ClaxBot run's words are said to be no person's; null when not known. */
+export function wordsByWords(w: WordsBy | null | undefined): string | null {
+  if (!w) return null;
+  switch (w.kind) {
+    case "claxbot": return `Its words were last written by a ClaxBot run${w.run ? ` (${w.run})` : ""} in v${w.version}, not published by a person.`;
+    case "agent": return `Its words were last written in v${w.version}, published by a person's agent.`;
+    case "person": return `Its words were last written in v${w.version}, published by a person.`;
+  }
+  return null;
+}
+
 /** A definition file's JSON object, or null when it does not parse to one. */
 function parsed(text: string): Record<string, unknown> | null {
   try {
@@ -161,7 +175,7 @@ export function packAgents(files: Record<string, string> | undefined): PackAgent
   if (!files) return [];
   return defs(files, "agents").map(({ path, name }) => {
     const m = parsed(files[path]);
-    if (!m) return { name, model: null, allow: [], limits: {}, words: null };
+    if (!m) return { name, model: null, allow: [], limits: {}, words: null, start: null };
     const given = (m.limits && typeof m.limits === "object" ? m.limits : {}) as Record<string, unknown>;
     const limits: AgentLimits = {};
     for (const k of ["max_steps", "max_run_credits", "max_run_minutes"] as const) if (typeof given[k] === "number") limits[k] = given[k];
@@ -171,6 +185,7 @@ export function packAgents(files: Record<string, string> | undefined): PackAgent
       allow: Array.isArray(m.allow) ? m.allow.map(String) : [],
       limits,
       words: textOf(m.words, "agents", files),
+      start: typeof m.start === "string" ? m.start : "owner",
     };
   });
 }

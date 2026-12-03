@@ -68,13 +68,20 @@
 //! # Isolates in flight
 //!
 //! Before its isolate is loaded a run is admitted by [`budget`]: a script
-//! reserves room for itself and, when it may start one
-//! ([`clax_bot_sandbox::Script::serves`]), its library service, waiting
-//! its turn while the object has [`budget::MAX_IN_FLIGHT`] in flight or
-//! promised; a service started inside the script's host call takes the
-//! script's other slot at once, or ends [`ErrorKind::Unavailable`] when it
-//! has none. The module docs of [`budget`] state the rule's invariant and
-//! why no script can deadlock on it. A run cancelled while it waits ends
+//! reserves room for itself, its library service when it may start one
+//! ([`clax_bot_sandbox::Script::serves`]), and a publish's case when it
+//! may publish ([`clax_bot_sandbox::Script::publishes`]), waiting its turn
+//! while the object has [`budget::MAX_IN_FLIGHT`] in flight or promised,
+//! or while the person it runs for ([`clax_bot_sandbox::Script::person`])
+//! holds their share ([`budget::share`] of the instance setting
+//! `per_person_concurrency`, [`LoaderSandbox::with_per_person`]); a
+//! service started inside the script's host call takes one of the
+//! script's other slots at once, or ends [`ErrorKind::Unavailable`] when
+//! it has none. A service no script started (a publish's case) is
+//! admitted as a script is, for the person it is served for
+//! ([`clax_bot_sandbox::Sandbox::serve_for`]).
+//! The module docs of [`budget`] state the rule's invariant and why no
+//! script can deadlock on it. A run cancelled while it waits ends
 //! [`ErrorKind::Cancelled`] and loads nothing.
 //!
 //! # Library services
@@ -180,6 +187,10 @@ pub const PLATFORM_ONLY: &[(&str, &str)] = &[
         "the_memory_limit_cannot_be_caught",
         "workerd enforces no memory limit",
     ),
+    (
+        "the_memory_limit_takes_the_service_down",
+        "workerd enforces no memory limit",
+    ),
 ];
 
 /// The memory limit Cloudflare puts on every isolate, a dynamic Worker's
@@ -250,6 +261,12 @@ pub struct LoaderSandbox {
     /// The slots of dynamic Workers in flight its runs draw on: the
     /// isolate's ([`budget::Budget::shared`]) unless given another.
     budget: budget::Budget,
+    /// The instance setting `per_person_concurrency` a person's share of
+    /// the budget is made of ([`budget::share`]), as whoever reads the
+    /// instance's settings last stored it
+    /// ([`LoaderSandbox::with_per_person`]); the setting's default until
+    /// then.
+    per_person: std::sync::Arc<std::sync::atomic::AtomicU32>,
     /// The `LOADER` binding, when the Worker has one.
     loader: Option<worker::send::SendWrapper<wasm_bindgen::JsValue>>,
 }
@@ -288,8 +305,25 @@ impl LoaderSandbox {
             ops,
             watchdog: Watchdog::default(),
             budget: budget::Budget::shared(),
+            per_person: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(
+                clax_bot::RunSettings::default().per_person_concurrency,
+            )),
             loader: binding.map(worker::send::SendWrapper::new),
         })
+    }
+
+    /// The same sandbox, a person's share made of the value in
+    /// `per_person`, which whoever reads the instance setting
+    /// `per_person_concurrency` keeps current.
+    #[must_use]
+    pub fn with_per_person(self, per_person: std::sync::Arc<std::sync::atomic::AtomicU32>) -> Self {
+        LoaderSandbox { per_person, ..self }
+    }
+
+    /// A person's share of the budget now ([`budget::share`]).
+    #[cfg(target_arch = "wasm32")]
+    fn share(&self) -> u32 {
+        budget::share(self.per_person.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     /// The same sandbox, bounded by `watchdog`.
@@ -347,7 +381,12 @@ impl Sandbox for LoaderSandbox {
             return ScriptOutcome::failed(ErrorKind::Cancelled, "the run was cancelled");
         }
         // Held until the run ends, however it ends.
-        let admission = match budget::admit(&self.budget, script.serves, cancel).await {
+        let ask = budget::Ask {
+            room: budget::room(script.serves, script.publishes),
+            person: script.person.as_deref(),
+            share: self.share(),
+        };
+        let admission = match budget::admit(&self.budget, ask, cancel).await {
             Ok(a) => a,
             Err(budget::Refused::Cancelled) => {
                 return ScriptOutcome {
@@ -390,11 +429,17 @@ impl Sandbox for LoaderSandbox {
     }
 
     fn serve(&self, spec: ServiceSpec) -> Box<dyn Service> {
+        self.serve_for(spec, None)
+    }
+
+    fn serve_for(&self, spec: ServiceSpec, person: Option<&str>) -> Box<dyn Service> {
         Box::new(LoaderService {
             valid: spec.validate(),
             spec,
             watchdog: self.watchdog,
             budget: self.budget.clone(),
+            person: person.map(str::to_string),
+            share: self.share(),
             loader: self.loader.clone(),
             state: std::cell::RefCell::new(Svc::default()),
         })
@@ -409,6 +454,10 @@ pub struct LoaderService {
     valid: Result<(), String>,
     watchdog: Watchdog,
     budget: budget::Budget,
+    /// The person it is run for ([`Sandbox::serve_for`]), and their share
+    /// as it was when it was made.
+    person: Option<String>,
+    share: u32,
     loader: Option<worker::send::SendWrapper<wasm_bindgen::JsValue>>,
     state: std::cell::RefCell<Svc>,
 }
@@ -452,6 +501,39 @@ impl Loaded {
     }
 }
 
+/// Counts an invocation in progress on a load while it lives; dropped
+/// before the invocation ended, it takes the load down, as the native
+/// service's guard does.
+#[cfg(target_arch = "wasm32")]
+struct InProgress {
+    loaded: std::rc::Rc<Loaded>,
+    ended: bool,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl InProgress {
+    fn new(loaded: std::rc::Rc<Loaded>) -> InProgress {
+        loaded.depth.set(loaded.depth.get() + 1);
+        InProgress {
+            loaded,
+            ended: false,
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for InProgress {
+    fn drop(&mut self) {
+        self.loaded.depth.set(self.loaded.depth.get() - 1);
+        if !self.ended {
+            self.loaded.take_down(&ScriptError::new(
+                ErrorKind::Cancelled,
+                "the library call was dropped before it ended",
+            ));
+        }
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 impl Drop for Loaded {
     fn drop(&mut self) {
@@ -462,11 +544,18 @@ impl Drop for Loaded {
     }
 }
 
-/// A token no module's text but its own holds.
+/// A token no module's text but its own holds: 128 bits from the
+/// platform's cryptographic source (`crypto.getRandomValues`), in hex.
 #[cfg(target_arch = "wasm32")]
-fn token() -> String {
-    let n = || (js_sys::Math::random() * 4_294_967_296.0) as u64;
-    format!("{:08x}{:08x}{:08x}{:08x}", n(), n(), n(), n())
+fn token() -> Result<String, ScriptError> {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).map_err(|e| {
+        ScriptError::new(
+            ErrorKind::Unavailable,
+            format!("the sandbox could not draw a library token: {e}"),
+        )
+    })?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -490,7 +579,14 @@ impl LoaderService {
                 "the Worker has no LOADER binding (worker_loaders in wrangler.jsonc)",
             ));
         };
-        let admission = match budget::admit(&self.budget, false, cancel).await {
+        // A service a script's host call starts takes a slot of the
+        // script's chain, and `ask` is not read.
+        let ask = budget::Ask {
+            room: budget::room(false, false),
+            person: self.person.as_deref(),
+            share: self.share,
+        };
+        let admission = match budget::admit(&self.budget, ask, cancel).await {
             Ok(a) => a,
             Err(budget::Refused::Cancelled) => {
                 return Err(ScriptError::new(
@@ -505,7 +601,12 @@ impl LoaderService {
                 ));
             }
         };
-        let tokens: Vec<String> = self.spec.modules.iter().map(|_| token()).collect();
+        let tokens = self
+            .spec
+            .modules
+            .iter()
+            .map(|_| token())
+            .collect::<Result<Vec<String>, _>>()?;
         let entrypoint = loader::service_code(&self.spec, &tokens).and_then(|code| {
             let stub = loader::call(binding, "load", &[code.into()])?;
             loader::call(
@@ -544,6 +645,11 @@ impl Service for LoaderService {
         if let Err(e) = limits.validate() {
             return ScriptOutcome::failed(ErrorKind::InvalidLimits, e);
         }
+        // No invocation is given more CPU than its service's.
+        let limits = &Limits {
+            cpu_ms: limits.cpu_ms.min(self.spec.limits.cpu_ms),
+            ..*limits
+        };
         if let Err(e) = &self.valid {
             return ScriptOutcome::failed(
                 ErrorKind::InvalidOps,
@@ -569,7 +675,7 @@ impl Service for LoaderService {
                 };
             }
         };
-        loaded.depth.set(loaded.depth.get() + 1);
+        let mut in_progress = InProgress::new(loaded.clone());
         let state = RunState::new(&module.ops.iter().cloned().collect(), *limits);
         let inbox = std::rc::Rc::new(std::cell::RefCell::new(loader::Inbox::default()));
         let job = invocation_json(call, &module.ops, limits);
@@ -581,7 +687,7 @@ impl Service for LoaderService {
                 loader::host_function(&inbox),
             ],
         );
-        let outcome = loader::drive(
+        let mut outcome = loader::drive(
             returned,
             &inbox,
             state,
@@ -592,7 +698,8 @@ impl Service for LoaderService {
             started,
         )
         .await;
-        loaded.depth.set(loaded.depth.get() - 1);
+        in_progress.ended = true;
+        drop(in_progress);
         match &outcome.error {
             Some(e)
                 if matches!(
@@ -607,6 +714,13 @@ impl Service for LoaderService {
                 loaded.take_down(e);
             }
             _ => {}
+        }
+        // An invocation in progress when the service went down ends with
+        // the stop that took it down, as every other one does.
+        if outcome.error.is_some()
+            && let Some(first) = loaded.down.borrow().clone()
+        {
+            outcome.error = Some(first);
         }
         outcome
     }
@@ -652,6 +766,36 @@ pub fn service_driver_module(spec: &ServiceSpec, tokens: &[String]) -> String {
 {SERVICE_DRIVER_JS}",
         Value::Object(packs)
     )
+}
+
+/// The `WorkerCode` a library service over `spec` is loaded with, as
+/// JSON: the compatibility date, the service's driver as its main module,
+/// the service's JavaScript as a CommonJS module, each pack's module at
+/// its path as an ES module written with its token (`tokens`, in the order
+/// of `spec.modules`), no environment, no outbound network, and the
+/// service's CPU limit.
+#[must_use]
+pub fn service_code_json(spec: &ServiceSpec, tokens: &[String]) -> Value {
+    let mut modules = serde_json::Map::new();
+    modules.insert(
+        SERVICE_DRIVER_MODULE.into(),
+        Value::String(service_driver_module(spec, tokens)),
+    );
+    modules.insert(
+        SERVICE_MODULE.into(),
+        json!({"cjs": format!("module.exports = {}", clax_bot_sandbox::SERVICE)}),
+    );
+    for (m, token) in spec.modules.iter().zip(tokens) {
+        modules.insert(m.path(), json!({"js": m.text(token)}));
+    }
+    json!({
+        "compatibilityDate": COMPATIBILITY_DATE,
+        "mainModule": SERVICE_DRIVER_MODULE,
+        "modules": modules,
+        "env": {},
+        "globalOutbound": null,
+        "limits": {"cpuMs": spec.limits.cpu_ms},
+    })
 }
 
 #[cfg(target_arch = "wasm32")]

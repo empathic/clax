@@ -435,3 +435,72 @@ async fn a_dependency_call_uses_the_one_service() {
     assert_eq!(sandbox.services(), 1);
     assert_eq!(service.starts(), 1);
 }
+
+/// Each invocation of a tree draws `Math.random` from a seed of its own,
+/// derived from its caller's and its place: a call of `r.roll` and the
+/// call of `q.roll` it makes draw different numbers, and the same call
+/// made afresh draws the same ones.
+#[tokio::test]
+async fn a_dependency_call_draws_from_a_seed_of_its_own() {
+    let surface = |name: &str| {
+        format!(
+            "/** Tests. */\ndeclare const {name}: {{\n  /** An operation. @read */\n  roll(): Promise<unknown>;\n}};\n"
+        )
+    };
+    let files: BTreeMap<String, Vec<u8>> = [
+        ("clax.json", r#"{"bot": {"packs": ["r", "q"]}}"#.to_string()),
+        ("packs/r/pack.json", r#"{"clax_pack": "1.0", "needs": {"packs": {"q": ["roll"]}}}"#.to_string()),
+        ("packs/r/surface.d.ts", surface("r")),
+        ("packs/r/lib.js", "export async function roll() {\n  const theirs = await clax.q.roll();\n  return [[Math.random(), Math.random()], theirs];\n}\n".to_string()),
+        ("packs/q/pack.json", r#"{"clax_pack": "1.0"}"#.to_string()),
+        ("packs/q/surface.d.ts", surface("q")),
+        ("packs/q/lib.js", "export async function roll() {\n  return [Math.random(), Math.random()];\n}\n".to_string()),
+    ]
+    .into_iter()
+    .map(|(p, t)| (p.to_string(), t.into_bytes()))
+    .collect();
+    let report = clax_pack::check(
+        &files,
+        &clax_pack::Settings::default(),
+        &clax_surface::Reserved::of(&[]),
+    );
+    assert!(report.ok(), "{:#?}", report.refusals);
+    let packs = report.valid;
+    let docs = store();
+    let sandbox = sandbox();
+    let cancel = CancelToken::new();
+    let pack = packs.iter().find(|p| p.name == "r").unwrap();
+    let roll = |seed: u32| {
+        let (packs, docs, sandbox, cancel) = (&packs, &docs, &sandbox, &cancel);
+        async move {
+            let level = clax_pack_run::MemoryLevel {
+                journal: MemoryJournal::new(),
+                docs,
+            };
+            let call = LibraryCall {
+                pack,
+                op: "roll",
+                args: vec![],
+                now_ms: 0,
+                seed,
+                limits: LibraryLimits::default(),
+            };
+            let tree = Tree::new(LibraryLimits::default());
+            let service = sandbox.serve(service_spec(packs, LibraryLimits::default()));
+            let deps = Deps {
+                packs,
+                service: &*service,
+                cancel,
+            };
+            let out = call_library_at(&call, Nest::new(deps, &level, 0, seed, &tree)).await;
+            out.settled.unwrap()
+        }
+    };
+    let first = roll(7).await;
+    assert_ne!(
+        first[0], first[1],
+        "the two packs drew the same numbers: {first}"
+    );
+    assert_eq!(roll(7).await, first, "the same call drew other numbers");
+    assert_ne!(roll(8).await, first, "another call drew the same numbers");
+}

@@ -10,7 +10,7 @@ use crate::settings::Settings;
 use crate::surface::PackSurface;
 use crate::text::{hidden_in, resolve};
 use crate::version::{Member, Version, known, members};
-use clax_core::db::{MAX_PATH_BYTES, segment_ok};
+use clax_core::db::{Level, MAX_PATH_BYTES, segment_ok};
 use clax_surface::Pattern;
 use clax_surface::json::{Node, quoted};
 use serde_json::{Map, Value};
@@ -70,6 +70,10 @@ pub struct Agent {
     pub model: Option<String>,
     pub limits: Limits,
     pub words: Text,
+    /// `start`: the lowest of a clax's db levels whose caller may start
+    /// the agent; [`Level::Owner`] when left out, which only whoever
+    /// answers for the clax (and their agents) meets.
+    pub start: Level,
 }
 
 /// A seeded or expected store (section 7.2): collection path, then
@@ -410,6 +414,23 @@ pub(crate) fn limits(node: &Node, here: &str, step: Step) -> Result<Limits, Fail
     Ok(out)
 }
 
+/// Reads a start level (step `G4` or `V3`): one of the levels a db rule
+/// names (`public`, `view`, `interact`, `admin`, `owner`).
+pub(crate) fn start_level(node: &Node, here: &str, step: Step) -> Result<Level, Fail> {
+    let s = string(node, here, step)?;
+    Level::parse(s).ok_or_else(|| {
+        at(
+            step,
+            Code::InvalidField,
+            here,
+            format!(
+                "`{}` is not a level: `public`, `view`, `interact`, `admin` or `owner`, as a db rule names one",
+                quoted(s)
+            ),
+        )
+    })
+}
+
 /// Reads a model tier (step `G4` or `V3`).
 pub(crate) fn model(node: &Node, here: &str, step: Step) -> Result<String, Fail> {
     let s = string(node, here, step)?;
@@ -486,6 +507,10 @@ pub fn read_agent(
         .map(|l| limits(l, "/limits", Step::G4))
         .transpose()?
         .unwrap_or_default();
+    let start = get(pairs, "start")
+        .map(|s| start_level(s, "/start", Step::G4))
+        .transpose()?
+        .unwrap_or(Level::Owner);
     let written = written(field("words"), "/words", Step::G4)?;
     if let Written::Inline(s) = written {
         readable(s, "/words", Step::G4)?;
@@ -521,6 +546,7 @@ pub fn read_agent(
         model,
         limits: agent_limits,
         words,
+        start,
     })
 }
 

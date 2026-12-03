@@ -122,8 +122,9 @@ const CLAX_OWN: &[Own] = &[
 /// from the instance's hosted configuration, `clax_http::hosted`), which
 /// decides who approves a page's capabilities and who pays for
 /// a page's agent; and whether it serves `sample` to pages now
-/// (`clax_store::Store::sample_served`, whether its sample provider is
-/// configured: the Worker's never is). The prompt says both in one line
+/// (`clax_store::Store::sample_served`, whether the sample route would find
+/// a provider now, the owner's ClaxBot key included: the Worker's never
+/// does). The prompt says both in one line
 /// (`{clax.here}`), so the model does not guess.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Here {

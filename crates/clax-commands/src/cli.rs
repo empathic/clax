@@ -359,6 +359,19 @@ fn agent_arg() -> String {
         .unwrap_or_else(|| "-".into())
 }
 
+/// The home `cmd` runs against, given the one the environment names (or
+/// why it names none). `clax bot` and `clax pack` read the files they are
+/// given and nothing else: they run where no Clax home can be named, with
+/// one that names nothing, and never look at it. `clax pack eval` asks the
+/// daemon, as other commands do.
+fn home_for(cmd: &Cmd, env: Result<clax_core::Home, String>) -> Result<clax_core::Home, String> {
+    match (cmd, env) {
+        (Cmd::Pack(commands::pack::Cmd::Eval(_)), env) => env,
+        (Cmd::Bot(_) | Cmd::Pack(_), _) => Ok(clax_core::Home::at(std::path::PathBuf::new())),
+        (_, env) => env,
+    }
+}
+
 /// The Clax home, as an absolute path, so commands that run elsewhere (the
 /// daemon, the harness CLIs `init` runs in HOME) see the same directory.
 fn home_from_env() -> Result<clax_core::Home, String> {
@@ -395,15 +408,9 @@ pub(crate) fn main() {
             std::process::exit(code);
         }
     };
-    let home = match (&cli.cmd, home_from_env()) {
-        // `clax bot` and `clax pack` read the files they are given and
-        // nothing else: they run where no Clax home can be named, with
-        // one that names nothing, and never look at it.
-        // `clax pack eval` asks the daemon, as other commands do.
-        (Cmd::Pack(commands::pack::Cmd::Eval(_)), Ok(home)) => home,
-        (Cmd::Bot(_) | Cmd::Pack(_), _) => clax_core::Home::at(std::path::PathBuf::new()),
-        (_, Ok(home)) => home,
-        (_, Err(e)) => {
+    let home = match home_for(&cli.cmd, home_from_env()) {
+        Ok(home) => home,
+        Err(e) => {
             if matches!(cli.cmd, Cmd::NativeHost(_)) {
                 commands::native_host::run_without_home(&e);
             }
@@ -498,6 +505,38 @@ mod tests {
 
     fn cli(args: &[&str]) -> Cli {
         Cli::try_parse_from(args).unwrap()
+    }
+
+    #[test]
+    fn only_bot_and_the_pack_commands_but_eval_run_without_a_home() {
+        let unset = "neither CLAX_HOME nor HOME is set".to_string();
+        let none = || Err::<clax_core::Home, _>(unset.clone());
+        let named = || Ok(clax_core::Home::at("/h".into()));
+        let root = |r: Result<clax_core::Home, String>| r.map(|h| h.root().to_path_buf());
+        // `clax pack eval` asks a daemon: with no home it is refused, as
+        // `clax status` is.
+        for args in [
+            &["clax", "pack", "eval", "a1", "board"][..],
+            &["clax", "status"][..],
+        ] {
+            assert_eq!(
+                root(home_for(&cli(args).cmd, none())),
+                Err(unset.clone()),
+                "{args:?}"
+            );
+            assert_eq!(
+                root(home_for(&cli(args).cmd, named())),
+                Ok("/h".into()),
+                "{args:?}"
+            );
+        }
+        // `clax pack check` reads its files alone, with a home or none.
+        for env in [none(), named()] {
+            assert_eq!(
+                root(home_for(&cli(&["clax", "pack", "check"]).cmd, env)),
+                Ok("".into())
+            );
+        }
     }
 
     #[test]
