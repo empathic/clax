@@ -996,6 +996,38 @@ pub struct VariantText {
     pub json: String,
 }
 
+/// What [`Store::make_eval_run_in`] makes: a run of a pack's agent that is
+/// one trial of an eval, with no artifact.
+#[derive(Clone, Debug)]
+pub struct NewEvalRun {
+    /// `<pack>.<kind>`.
+    pub kind: String,
+    /// The case's request, a value of the kind's request type.
+    pub request: Value,
+    /// Of version 2, the pack's binding among them, its scope naming the
+    /// trial's scratch store (`fixture`).
+    pub bindings: Bindings,
+    /// The person key the run acts for: whoever started the eval.
+    pub person: String,
+    pub model: String,
+    pub key_source: KeySource,
+    /// `eval:<eval ID>` ([`EVAL_STARTED_BY`]).
+    pub started_by: String,
+}
+
+/// What starts the `started_by` of a run that is an eval's trial:
+/// `eval:<eval ID>`, by which the driver gives it a lane of its own.
+pub const EVAL_STARTED_BY: &str = "eval:";
+
+/// One call of a run's journal, as [`Store::bot_call_ops`] lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallOp {
+    pub step: i64,
+    pub seq: i64,
+    pub op: String,
+    pub args_hash: String,
+}
+
 /// Who started a run of a pack's agent on clax `artifact_id`
 /// (`bot_runs.started_by`): `agent:<artifact ID>`, never a registration's
 /// ID, by which runs of a clax's agents are counted.
@@ -1875,6 +1907,106 @@ impl Store {
             rec.ids.artifact = Some(new.artifact_id.clone());
             self.record_audit(tx, ctx, rec)?;
             Ok(run_in(tx, &id)?.expect("the run was just made"))
+        })
+    }
+
+    /// Makes, in `tx`, a run of a pack's agent that is a trial of an eval
+    /// (`crate::pack_evals`): of `new.kind`, with no artifact (its pack
+    /// binding's documents are the trial's scratch store, its `fixture`),
+    /// queued, started by `new.started_by` (`eval:<eval ID>`), audited as
+    /// any run's start. Its checks are [`Store::create_agent_run`]'s but
+    /// the artifact's and the live cap's, which the eval's start makes for
+    /// all its trials at once.
+    ///
+    /// # Errors
+    /// `Invalid` for a kind that is not `<surface>.<kind>` of a surface
+    /// other than Clax's, bindings without it, or no person; the model's
+    /// price ([`check_model_priced`]); the store's.
+    pub(crate) fn make_eval_run_in(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        ctx: &AuditCtx,
+        new: &NewEvalRun,
+    ) -> Result<Run> {
+        let surface = match new.kind.split_once('.') {
+            Some((surface, kind)) if !surface.is_empty() && !kind.is_empty() => surface,
+            _ => {
+                return Err(invalid(format!(
+                    "a run's kind is `<surface>.<kind>`, not {:?}",
+                    new.kind
+                )));
+            }
+        };
+        if surface == CLAX_SURFACE
+            || new.bindings.version() != BINDINGS_VERSION_2
+            || new.bindings.of(surface).is_none()
+        {
+            return Err(invalid(format!(
+                "a trial's run of {} is made with bindings of version {BINDINGS_VERSION_2} \
+                 holding its pack's",
+                new.kind
+            )));
+        }
+        if new.person.is_empty() || !new.started_by.starts_with(EVAL_STARTED_BY) {
+            return Err(invalid(
+                "a trial's run acts for a person and is started by its eval",
+            ));
+        }
+        check_model_priced(tx, &self.bot_overrides(), &new.model, new.key_source)?;
+        let id = clax_core::new_ulid();
+        let now = self.now();
+        tx.execute(
+            "INSERT INTO bot_runs (id, person, request, thread_ids_json, status, model,
+                key_source, created_at, updated_at, kind, bindings_json, request_json,
+                started_by)
+             VALUES (?1, ?2, 'other', '[]', 'queued', ?3, ?4, ?5, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                id,
+                new.person,
+                new.model,
+                new.key_source.as_str(),
+                now,
+                new.kind,
+                new.bindings.to_json(),
+                new.request.to_string(),
+                new.started_by,
+            ],
+        )?;
+        let rec = AuditRecord::new(AuditKind::BotRunStart, now)
+            .with("run", id.as_str())
+            .with("request", RequestKind::Other.as_str())
+            .with("kind", new.kind.as_str())
+            .with("thread_ids", Vec::<String>::new())
+            .with("model", new.model.as_str())
+            .with("key_source", new.key_source.as_str())
+            .with("started_by", new.started_by.as_str());
+        self.record_audit(tx, ctx, rec)?;
+        Ok(run_in(tx, &id)?.expect("the run was just made"))
+    }
+
+    /// The operation and arguments' hash of each call run `id`'s scripts
+    /// made, in the order they were made (by step, then place), with the
+    /// step and place of each: the journal's rows at a script's own
+    /// places, below `below` (a step's notices are at `NOTICE_SEQ` and
+    /// after, a library's inner calls at [`INNER_CALLS_SEQ`] and after).
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn bot_call_ops(&self, id: &str, below: i64) -> Result<Vec<CallOp>> {
+        self.with_read(|c| {
+            let mut q = c.prepare_cached(
+                "SELECT step_n, seq, op, args_hash FROM bot_calls
+                 WHERE run_id = ?1 AND seq < ?2 ORDER BY step_n, seq",
+            )?;
+            let rows = q.query_map(params![id, below.min(INNER_CALLS_SEQ)], |r| {
+                Ok(CallOp {
+                    step: r.get(0)?,
+                    seq: r.get(1)?,
+                    op: r.get(2)?,
+                    args_hash: r.get(3)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
 
@@ -2867,31 +2999,40 @@ impl Store {
     /// # Errors
     /// `NotFound`; the store's.
     pub fn cancel_run(&self, ctx: &AuditCtx, id: &str) -> Result<Run> {
-        self.with_tx(|tx| {
-            let now = self.now();
-            // A parked run is queued again, unclaimed, before it is asked
-            // to stop.
-            unpark_in(tx, id, &now)?;
-            let changed = tx.execute(
-                "UPDATE bot_runs SET status = 'stopping', updated_at = ?2
-                  WHERE id = ?1 AND status IN ('queued', 'running')",
+        self.with_tx(|tx| Ok(self.cancel_run_in(tx, ctx, id)?.0))
+    }
+
+    /// [`Store::cancel_run`] in the transaction `tx`: the run after, and
+    /// whether this call asked it to stop.
+    pub(crate) fn cancel_run_in(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        ctx: &AuditCtx,
+        id: &str,
+    ) -> Result<(Run, bool)> {
+        let now = self.now();
+        // A parked run is queued again, unclaimed, before it is asked
+        // to stop.
+        unpark_in(tx, id, &now)?;
+        let changed = tx.execute(
+            "UPDATE bot_runs SET status = 'stopping', updated_at = ?2
+              WHERE id = ?1 AND status IN ('queued', 'running')",
+            params![id, now],
+        )?;
+        let run = run_in(tx, id)?.ok_or(CoreError::NotFound)?;
+        if changed > 0 {
+            tx.execute(
+                "UPDATE bot_pending_calls SET answered_at = ?2
+                  WHERE run_id = ?1 AND answered_at IS NULL",
                 params![id, now],
             )?;
-            let run = run_in(tx, id)?.ok_or(CoreError::NotFound)?;
-            if changed > 0 {
-                tx.execute(
-                    "UPDATE bot_pending_calls SET answered_at = ?2
-                      WHERE run_id = ?1 AND answered_at IS NULL",
-                    params![id, now],
-                )?;
-                let mut rec = AuditRecord::new(AuditKind::BotCancel, now)
-                    .with("run", id)
-                    .with("by", set_by(ctx));
-                rec.ids.artifact = run.artifact().map(str::to_string);
-                self.record_audit(tx, ctx, rec)?;
-            }
-            Ok(run)
-        })
+            let mut rec = AuditRecord::new(AuditKind::BotCancel, now)
+                .with("run", id)
+                .with("by", set_by(ctx));
+            rec.ids.artifact = run.artifact().map(str::to_string);
+            self.record_audit(tx, ctx, rec)?;
+        }
+        Ok((run, changed > 0))
     }
 
     /// Records `entry` as what attempt `attempt` of run `id`'s open step
@@ -3215,49 +3356,25 @@ impl Store {
         })
     }
 
-    /// The first half of a write to an artifact's own store journaled as
-    /// `entry` (ClaxBot's `db.set`, `db.update`, `db.delete` and `db.batch`): the
-    /// journal's answer when it holds `entry`'s key (the caller writes
-    /// nothing), else `None` once `guard` passed in a transaction of its
-    /// own. The caller then writes under [`CallEntry::op_id`], which the
-    /// artifact's store keeps with the write, and journals it
-    /// ([`Store::journal_app_write`]). There is no transaction across the
-    /// two stores: a crash between the write and its entry leaves the
-    /// write, and the call made again writes nothing more and journals
-    /// what the write answered.
-    ///
-    /// # Errors
-    /// `key_reused`; a recorded failure; `guard`'s; the store's.
-    pub fn app_write_begin(
-        &self,
-        entry: &CallEntry,
-        guard: Guard<'_>,
-    ) -> Result<Option<Journaled>> {
-        if let Some(prev) = self.journaled(entry)? {
-            return Ok(Some(prev));
-        }
-        self.with_tx(|tx| guard(&Tx(tx)))?;
-        Ok(None)
-    }
-
-    /// The second half of [`Store::app_write_begin`]: journals `value`, the
-    /// answer of the write the artifact's store made under `entry`'s
-    /// operation ID, after `guard` passes again, in one transaction. A
-    /// person who lost the right between the write and this call is refused
-    /// here, and the write stands without its entry.
+    /// `guard`, the right of a write to an artifact's own store, decided in
+    /// a transaction of this store's: the guard step of
+    /// [`crate::landed::app_write`], before the write.
     ///
     /// # Errors
     /// `guard`'s; the store's.
-    pub fn journal_app_write(
-        &self,
-        entry: &CallEntry,
-        guard: Guard<'_>,
-        value: Value,
-    ) -> Result<Journaled> {
-        self.with_tx(|tx| {
-            guard(&Tx(tx))?;
-            self.journal_in(tx, entry, value)
-        })
+    pub fn app_write_guard(&self, guard: Guard<'_>) -> Result<()> {
+        self.with_tx(|tx| guard(&Tx(tx)))
+    }
+
+    /// Journals `value`, the answer of the write an artifact's own store
+    /// made under `entry`'s operation ID: the journal step of
+    /// [`crate::landed::app_write`]. It takes no guard: the write has
+    /// landed, and nothing may refuse its row.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn journal_app_write(&self, entry: &CallEntry, value: Value) -> Result<Journaled> {
+        self.with_tx(|tx| self.journal_in(tx, entry, value))
     }
 
     /// The journal's answer for `entry`'s key, when it holds one: what a
@@ -3265,7 +3382,7 @@ impl Store {
     ///
     /// # Errors
     /// `key_reused`; a recorded failure; the store's.
-    pub(crate) fn journaled(&self, entry: &CallEntry) -> Result<Option<Journaled>> {
+    pub fn journaled(&self, entry: &CallEntry) -> Result<Option<Journaled>> {
         let prev = self.with_read(|c| call_in(c, entry))?;
         prev.map(|p| answer_of(&p, entry).map(Journaled))
             .transpose()
@@ -3794,7 +3911,7 @@ impl CallEntry {
     }
 
     /// The operation ID a write to an artifact's own store carries for
-    /// this call ([`Store::app_write_begin`]): its place, the same on every
+    /// this call ([`crate::landed::app_write`]): its place, the same on every
     /// attempt of the step, and its op and arguments as the digest.
     #[must_use]
     pub fn op_id(&self) -> crate::app_data::OpId {

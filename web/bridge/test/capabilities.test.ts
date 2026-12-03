@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { CAPABILITY_METHODS } from "../src/capabilities";
+import { BOT_METHODS } from "../src/caps/bot";
 import { HOME_METHODS } from "../src/caps/home";
 import { ROOM_METHODS } from "../src/caps/room";
 import { SAMPLE_METHODS } from "../src/caps/sample";
@@ -67,6 +68,10 @@ describe("the namespace method lists match the 0.2.61 contract", () => {
 
   it("home (the caps part's own list, and on)", () => {
     expect([...HOME_METHODS, "on"].sort()).toEqual(members(ext, "interface Home {"));
+  });
+
+  it("bot (its part's own list)", () => {
+    expect([...BOT_METHODS].sort()).toEqual(members(ext, "interface Bot {"));
   });
 
   it("room (its part's own list)", () => {

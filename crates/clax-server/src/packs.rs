@@ -32,9 +32,9 @@
 //!   `tests_inconclusive`. A cached answer of the static checks still asks
 //!   the tests, which answer from their kept results.
 //!
-//! A hosted Worker installs no check, so its store refuses a version that
-//! lists packs (`packs_unavailable`). A hosted native daemon installs one
-//! without the tests ([`install`]).
+//! A hosted Clax, the Worker or a hosted native daemon ([`install`]),
+//! installs no check, so its store refuses a version that lists packs
+//! (`packs_unavailable`).
 
 use crate::pack_tests::Tests;
 use clax_core::model::FileMeta;
@@ -49,8 +49,15 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-/// How many checked sets of pack files [`PackCheck`] keeps the answer of.
-pub const CACHED: usize = 32;
+/// How many checked sets of pack files [`PackCheck`] keeps the answer of,
+/// and how many versions' [`PagePack`]s [`page_packs`] keeps: as many as
+/// the hub keeps checked definitions of no held registration ready
+/// (`clax_bot::bot_surfaces::HubLimits::definitions`), the same kind of
+/// memo of checked definitions.
+#[must_use]
+pub fn cached() -> usize {
+    clax_bot::bot_surfaces::HubLimits::default().definitions
+}
 
 /// The check of a version's packs against the Pack API (see the [module
 /// docs](self)).
@@ -107,25 +114,26 @@ impl PackCheck {
     fn keep(&self, key: String, packs: &[VersionPack]) {
         let mut passed = self.passed.lock().unwrap();
         passed.retain(|(k, _)| *k != key);
-        if passed.len() == CACHED {
+        if passed.len() >= cached() {
             passed.pop_front();
         }
         passed.push_back((key, packs.to_vec()));
     }
 }
 
-/// Installs a daemon's checks on `state`'s store: [`PackCheck::for_daemon`],
-/// with the packs' tests ([`Tests::for_daemon`]) on a local daemon, and the
-/// check of every document write of its artifacts' stores for the variants
-/// ([`crate::variants::check`]). A hosted daemon runs no pack's cases, which
-/// execute the clax author's code: a version that carries packs is recorded
-/// there on the static checks alone, and the refusals it may get are those.
+/// Installs a daemon's checks on `state`'s store: on a local daemon,
+/// [`PackCheck::for_daemon`] with the packs' tests ([`Tests::for_daemon`]);
+/// on every daemon, the check of every document write of its artifacts'
+/// stores for the variants ([`crate::variants::check`]). A hosted daemon
+/// installs no version check, as the Worker installs none: its store
+/// refuses a version that lists packs as the Worker's does
+/// (`clax_core::packs::packs_unavailable`), since a version is published
+/// only when its packs pass their tests and a hosted Clax runs none.
 pub fn install(state: &clax_http::state::AppState) {
-    let mut check = PackCheck::for_daemon();
     if state.hosted.is_none() {
-        check = check.with_tests(Tests::for_daemon(state));
+        let check = PackCheck::for_daemon().with_tests(Tests::for_daemon(state));
+        state.store.set_version_check(Arc::new(check));
     }
-    state.store.set_version_check(Arc::new(check));
     state.store.set_doc_check(crate::variants::check());
 }
 
@@ -372,9 +380,6 @@ impl PagePack {
     }
 }
 
-/// How many versions' [`PagePack`]s [`page_packs`] keeps.
-pub const PAGE_CACHED: usize = 32;
-
 /// [`PagePack`]s by the [`files_key`] of the files they were made of.
 type PageCache = VecDeque<(String, Arc<Vec<PagePack>>)>;
 
@@ -388,7 +393,7 @@ static PAGE_PACKS: std::sync::LazyLock<Mutex<PageCache>> =
 /// none for a version that carries none. A version's packs passed the
 /// check before it was recorded, so each pack it carries is here. Made
 /// once for each set of pack files (by their SHA-256) among the last
-/// [`PAGE_CACHED`], so a page's loads read and check nothing again; the
+/// [`cached`], so a page's loads read and check nothing again; the
 /// check runs on tokio's blocking pool.
 ///
 /// # Errors
@@ -432,7 +437,7 @@ pub async fn page_packs(
     if let Some(key) = key {
         let mut kept = PAGE_PACKS.lock().unwrap_or_else(|e| e.into_inner());
         kept.retain(|(k, _)| *k != key);
-        if kept.len() == PAGE_CACHED {
+        if kept.len() >= cached() {
             kept.pop_front();
         }
         kept.push_back((key, packs.clone()));

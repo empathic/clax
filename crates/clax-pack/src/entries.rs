@@ -135,8 +135,11 @@ pub struct LibraryTest {
     pub after: Option<Documents>,
 }
 
-/// The longest kind or model name.
-const KIND_BYTES: usize = 64;
+/// The longest kind or model name: a name of a surface's
+/// (`clax_surface::Limits::name_bytes`), as a kind is.
+fn kind_bytes() -> usize {
+    clax_surface::Limits::default().name_bytes
+}
 
 /// Whether `s` is an identifier of ASCII letters, digits, `_` and `$`.
 fn identifier(s: &str) -> bool {
@@ -150,7 +153,7 @@ fn identifier(s: &str) -> bool {
 /// bytes.
 pub(crate) fn tier(s: &str) -> bool {
     let mut b = s.bytes();
-    s.len() <= KIND_BYTES
+    s.len() <= kind_bytes()
         && b.next().is_some_and(|c| c.is_ascii_lowercase())
         && b.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
 }
@@ -464,7 +467,7 @@ pub fn read_agent(
 
     let field = |k: &str| get(pairs, k).unwrap_or(&Node::Null);
     let kind = string(field("kind"), "/kind", Step::G4)?;
-    if kind.len() > KIND_BYTES || !identifier(kind) {
+    if kind.len() > kind_bytes() || !identifier(kind) {
         return Err(at(
             Step::G4,
             Code::InvalidField,

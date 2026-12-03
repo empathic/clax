@@ -249,6 +249,18 @@ describe("why a run stopped", () => {
     expect(stopWords("key_rejected", "instance")).toBe("the model provider refused the key");
   });
 
+  it("names the cap a run stopped at, never another", () => {
+    expect(runStatus({ status: "stopped", reason: "run_cap", limit: "6 steps" })).toBe("Stopped: it reached its limit of 6 steps");
+    expect(runStatus({ status: "stopped", reason: "run_cap", limit: "1 steps" })).toBe("Stopped: it reached its limit of 1 step");
+    expect(runStatus({ status: "stopped", reason: "run_cap", limit: "50 credits" })).toBe("Stopped: it reached its limit of 50 credits");
+    expect(runStatus({ status: "stopped", reason: "run_cap", limit: "30 minutes" })).toBe("Stopped: it reached its limit of 30 minutes");
+    // A run whose stop did not keep its cap names none.
+    expect(runStatus({ status: "stopped", reason: "run_cap" })).toBe("Stopped: it reached one of its limits");
+    const capped = { key_source: "instance" } as Parameters<typeof stepLine>[1];
+    const step = { n: 3, kind: "stopped", status: "done", started_at: "", credits_milli: 0, reason: "run_cap", limit: "6 steps" } as const;
+    expect(stepLine({ event: "step_done", data: { step } } as Parameters<typeof stepLine>[0], capped)).toBe("Stopped: it reached its limit of 6 steps.");
+  });
+
   it("says a failure on the instance's key in Clax's own words, with the run to quote", () => {
     expect(instanceProblemWords({ busy: false }, "r_7k2")).toEqual({
       lead: "ClaxBot could not use this Clax's model provider.",

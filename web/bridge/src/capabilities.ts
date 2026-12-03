@@ -36,7 +36,7 @@ export const ALIASES: Readonly<Record<string, CapabilityName>> = Object.freeze({
 /** Capabilities whose page side is a lazy part of its own (parts/<name>.ts),
  * or `home`, built in the caps part (caps/home.ts): the part builds the
  * whole frozen namespace, and its member list lives there. */
-export const PART_CAPABILITIES = ["room", "sample", "home"] as const;
+export const PART_CAPABILITIES = ["room", "sample", "bot", "home"] as const;
 export type PartCapabilityName = (typeof PART_CAPABILITIES)[number];
 export type UsableName = CapabilityName | PartCapabilityName;
 

@@ -391,6 +391,7 @@ mod l10 {
         Some(match m {
             "admin" => include_str!("admin.rs"),
             "agent_runs" => include_str!("agent_runs.rs"),
+            "pack_evals" => include_str!("pack_evals.rs"),
             "analytics" => include_str!("analytics.rs"),
             "app_bundles" => include_str!("app_bundles.rs"),
             "app_drafts" => include_str!("app_drafts.rs"),
@@ -1569,6 +1570,31 @@ mod agents {
                 Own,
                 Some((Comments, "send")),
             ),
+            // A pack's evals: the owner's agents alone.
+            (
+                "POST",
+                "/api/artifacts/{aid}/packs/{name}/evals",
+                Own,
+                Some((Comments, "send")),
+            ),
+            (
+                "GET",
+                "/api/artifacts/{aid}/packs/{name}/evals",
+                Own,
+                Some((Comments, "read")),
+            ),
+            (
+                "GET",
+                "/api/artifacts/{aid}/packs/{name}/evals/{eval}",
+                Own,
+                Some((Comments, "read")),
+            ),
+            (
+                "DELETE",
+                "/api/artifacts/{aid}/packs/{name}/evals/{eval}",
+                Own,
+                Some((Comments, "send")),
+            ),
             (
                 "GET",
                 "/api/artifacts/{aid}/docs/{*path}",
@@ -1866,9 +1892,16 @@ mod agents {
         ]
     };
 
-    /// The routes that are Filtered for the owner's agents and Denied to a
-    /// person's (spec §7.5: `GET /api/threads`).
-    const OWNER_AGENTS_ONLY: &[(&str, &str)] = &[("GET", "/api/threads")];
+    /// The routes that serve the owner's agents and are Denied to a
+    /// person's (spec §7.5: `GET /api/threads`; a pack's evals, which spend
+    /// the owner's credits).
+    const OWNER_AGENTS_ONLY: &[(&str, &str)] = &[
+        ("GET", "/api/threads"),
+        ("POST", "/api/artifacts/{aid}/packs/{name}/evals"),
+        ("GET", "/api/artifacts/{aid}/packs/{name}/evals"),
+        ("GET", "/api/artifacts/{aid}/packs/{name}/evals/{eval}"),
+        ("DELETE", "/api/artifacts/{aid}/packs/{name}/evals/{eval}"),
+    ];
 
     /// The grant flow's handlers (spec §7.5 `Grant`).
     const GRANT_FLOW: &[&str] = &[

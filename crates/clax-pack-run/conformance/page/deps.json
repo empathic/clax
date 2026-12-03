@@ -1,5 +1,5 @@
 {
-  "about": "Calls of another pack's library (8.10): a nested call with the dependency's own needs and one write, the caller's one write spent by a call of an operation not tagged @read, nothing written below an operation tagged @read, the 9.4 rule for the pack writing and every pack above it, codes passed back (an entry's fields not), a failure below ending the caller unavailable or, once a batch was sent, unknown_outcome, the tree's inner calls under one limit, and a chain at most four deep (the journal's places). Run by crates/clax-pack-run/tests/conformance.rs and web/bridge/test/pack-conformance.test.ts.",
+  "about": "Calls of another pack's library (8.10): a nested call with the dependency's own needs and one write, the caller's one write spent by a call of an operation not tagged @read, nothing written below an operation tagged @read, the 9.4 rule for the pack writing and every pack above it, codes passed back (an entry's fields not), a failure below ending the caller unavailable or, once a batch was sent, unknown_outcome, the tree's inner calls under one limit, and a chain of four packs, as deep as the journal places (a longer one is refused at publish, dependency_too_deep). Run by crates/clax-pack-run/tests/conformance.rs and web/bridge/test/pack-conformance.test.ts.",
   "packs": {
     "a": {
       "needs": {
@@ -276,15 +276,15 @@
     },
     "h4": {
       "needs": {},
-      "surface": "/** Link 4 of a chain of packs. */\ndeclare const h4: {\n  /** Calls the next link. @read */\n  hop(): Promise<unknown>;\n};\n",
-      "lib": "// Link 4.\nexport async function hop() {\n  try {\n    return [4, await clax.h5.hop()];\n  } catch (e) {\n    return [4, e.code];\n  }\n}\n",
+      "surface": "/** Link 4 of a chain of packs. */\ndeclare const h4: {\n  /** The last link. @read */\n  hop(): Promise<unknown>;\n};\n",
+      "lib": "// Link 4.\nexport async function hop() {\n  return 4;\n}\n",
       "manifest": {
         "clax_surface": 1,
         "name": "h4",
         "operations": [
           {
             "access": "read",
-            "description": "Calls the next link.",
+            "description": "The last link.",
             "name": "hop",
             "params": [],
             "result": {}
@@ -292,32 +292,7 @@
         ],
         "rules": "Link 4 of a chain of packs."
       },
-      "module": "export default async function (clax) { // Link 4.\n       async function hop() {\n  try {\n    return [4, await clax.h5.hop()];\n  } catch (e) {\n    return [4, e.code];\n  }\n}\n\nswitch (arguments[1]) { case \"hop\": return await hop(...arguments[2]); }\nthrow new TypeError(\"no library operation \" + arguments[1]);\n}\n",
-      "deps": {
-        "h5": [
-          "hop"
-        ]
-      }
-    },
-    "h5": {
-      "needs": {},
-      "surface": "/** Link 5 of a chain of packs. */\ndeclare const h5: {\n  /** Calls the next link. @read */\n  hop(): Promise<unknown>;\n};\n",
-      "lib": "// The last link.\nexport async function hop() {\n  return 5;\n}\n",
-      "manifest": {
-        "clax_surface": 1,
-        "name": "h5",
-        "operations": [
-          {
-            "access": "read",
-            "description": "Calls the next link.",
-            "name": "hop",
-            "params": [],
-            "result": {}
-          }
-        ],
-        "rules": "Link 5 of a chain of packs."
-      },
-      "module": "export default async function (clax) { // The last link.\n       async function hop() {\n  return 5;\n}\n\nswitch (arguments[1]) { case \"hop\": return await hop(...arguments[2]); }\nthrow new TypeError(\"no library operation \" + arguments[1]);\n}\n"
+      "module": "export default async function (clax) { // Link 4.\n       async function hop() {\n  return 4;\n}\n\nswitch (arguments[1]) { case \"hop\": return await hop(...arguments[2]); }\nthrow new TypeError(\"no library operation \" + arguments[1]);\n}\n"
     }
   },
   "cases": [
@@ -4461,7 +4436,7 @@
       "inner": []
     },
     {
-      "name": "a chain of packs is at most four deep",
+      "name": "a chain of four packs, as deep as a run places, runs to its end",
       "pack": "h1",
       "documents": {
         "cards": {
@@ -4486,10 +4461,7 @@
             2,
             [
               3,
-              [
-                4,
-                "provider_error"
-              ]
+              4
             ]
           ]
         ]
@@ -4512,16 +4484,6 @@
             1,
             1
           ]
-        },
-        {
-          "op": "h5.hop",
-          "at": [
-            1,
-            1,
-            1,
-            1
-          ],
-          "code": "provider_error"
         }
       ]
     }

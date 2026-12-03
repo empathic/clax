@@ -238,14 +238,14 @@ pub(crate) fn duplicates<'a>(
 }
 
 /// Whether `s` is a dotted name of identifiers of ASCII letters, digits,
-/// `_` and `$`, at most 1,024 bytes: how `page` and `needs.packs` name
-/// an operation below its surface.
+/// `_` and `$`: how `page` and `needs.packs` name an operation below its
+/// surface. Its length is the surface's to bound: a name no operation of
+/// the surface has is refused (`unknown_operation`).
 pub(crate) fn dotted(s: &str) -> bool {
-    s.len() <= 1024
-        && s.split('.').all(|name| {
-            let mut c = name.bytes();
-            c.next()
-                .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_' || b == b'$')
-                && c.all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
-        })
+    s.split('.').all(|name| {
+        let mut c = name.bytes();
+        c.next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_' || b == b'$')
+            && c.all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
+    })
 }

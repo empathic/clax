@@ -2,6 +2,7 @@
   "last_step": {
     "kind": "stopped",
     "payload": {
+      "limit": "30 minutes",
       "notice": "I stopped before finishing: this run reached its limit of 30 minutes. I had not run any scripts yet.",
       "reason": "run_cap"
     }

@@ -19,6 +19,7 @@
 //! | `read/<source>/docs`, `read/<source>/docs/<path>` | `GET` | `/api/artifacts/<source>/docs…` read for this artifact (`X-Clax-Reader`, [`read_source`]) |
 //! | `docs:collections` | `GET` | the site's alone: `{collections: [path]}`, the collections holding a document the caller may read ([`docs::readable_collections`]; the public host's `docs:collections` is the owner's listing) |
 //! | `packs/<name>?version=<n>`, `packs/<name>/lib.mjs?version=<n>` | `GET` | the site's alone: a pack of version `n` as the page loads it, and its library as the page's module ([`super::packs`]) |
+//! | `bot/pages`, `bot/pages/<registration>/serve`, `bot/runs`, `bot/runs/<run>`, `bot/runs/<run>/cancel` | `POST` (`GET` for a run) | the `bot` capability's routes ([`super::bot_pages`]), which the site API alone serves: no `/api` route is their twin. A local Clax's alone |
 //!
 //! Anything else under `/_clax/api/` is 404: comments and threads are the
 //! review UI's, served on the public host alone.
@@ -132,8 +133,39 @@ fn inner(state: &AppState) -> axum::Router {
         );
     #[cfg(not(target_arch = "wasm32"))]
     let r = r.route("/api/artifacts/{aid}/room", get(room::room));
+    // The `bot` capability's routes, mounted here and nowhere else.
+    #[cfg(not(target_arch = "wasm32"))]
+    let r = {
+        use super::bot_pages;
+        let serve_limit = state.bot_pages.limits().request_bytes;
+        r.route("/api/artifacts/{aid}/bot/pages", post(bot_pages::register))
+            .route(
+                "/api/artifacts/{aid}/bot/pages/{registration}/serve",
+                post(bot_pages::serve.layer(DefaultBodyLimit::max(serve_limit))),
+            )
+            .route("/api/artifacts/{aid}/bot/runs", post(bot_pages::start))
+            .route("/api/artifacts/{aid}/bot/runs/{run}", get(bot_pages::get))
+            .route(
+                "/api/artifacts/{aid}/bot/runs/{run}/cancel",
+                post(bot_pages::cancel),
+            )
+    };
     #[cfg(target_arch = "wasm32")]
-    let r = r.route("/api/artifacts/{aid}/room", get(room::room_socket));
+    let r = r
+        .route("/api/artifacts/{aid}/room", get(room::room_socket))
+        // A Worker runs no clax's packs: its pages start no agent and
+        // answer no run, as a hosted daemon's do not.
+        .route(
+            "/api/artifacts/{aid}/bot/{*rest}",
+            axum::routing::any(|| async {
+                ApiError::new(
+                    axum::http::StatusCode::NOT_IMPLEMENTED,
+                    "not_yet",
+                    "a hosted Clax runs no clax's packs, so its pages start no agent and answer \
+                     no run",
+                )
+            }),
+        );
     r.fallback(|| async { ApiError::not_found() })
         .with_state(state.clone())
 }
@@ -162,6 +194,17 @@ fn inner_path(aid: &ArtifactId, rest: &str) -> Option<String> {
         "docs" | "docs:batch" | "docs:acquire" | "docs:str_replace" | "docs:collections"
         | "assets" | "room" => Some(format!("{base}/{rest}")),
         r if r.starts_with("docs/") => Some(format!("{base}/{r}")),
+        // The `bot` capability's routes: each segment one of an ID's
+        // characters, so no path leaves the artifact's own.
+        r if r.strip_prefix("bot/").is_some_and(|tail| {
+            !tail.is_empty()
+                && tail.split('/').all(|seg| {
+                    !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                })
+        }) =>
+        {
+            Some(format!("{base}/{r}"))
+        }
         // One segment: the asset's ID, which the route checks is this
         // artifact's.
         r if r
@@ -729,6 +772,14 @@ mod tests {
             ("room", Some("/api/artifacts/7q3k9mzx2b4t/room")),
             ("threads", None),
             ("artifact/8q3k9mzx2b4t", None),
+            ("bot/pages", Some("/api/artifacts/7q3k9mzx2b4t/bot/pages")),
+            (
+                "bot/runs/01J0000000000000000000000A/cancel",
+                Some("/api/artifacts/7q3k9mzx2b4t/bot/runs/01J0000000000000000000000A/cancel"),
+            ),
+            ("bot/", None),
+            ("bot/../docs", None),
+            ("bot//runs", None),
             ("../artifacts/8q3k9mzx2b4t", None),
             ("", None),
         ] {

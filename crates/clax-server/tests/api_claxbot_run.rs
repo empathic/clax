@@ -524,28 +524,51 @@ async fn an_agents_run_never_exceeds_the_agents_grant() {
         Err(e) => e.code,
     };
     assert_eq!(code(host.plan_publish(&cx, draft).await), "forbidden");
-    assert_eq!(
-        code(
-            host.plan_write(
-                &cx,
-                "db.set",
-                &[json!("notes"), json!("a"), json!({"x": 1}), json!({})]
-            )
-            .await
+    // A document write's right is its plan's guard, asked when it runs.
+    let driver = clax_store::bot_runs::DriverId::mint();
+    ts.store.claim_run(&run.id, &driver, 60).unwrap().unwrap();
+    for (seq, op, args) in [
+        (1, "db.set", json!(["notes", "a", {"x": 1}, {}])),
+        (
+            2,
+            "db.batch",
+            json!([[{"op": "set", "collection": "notes", "id": "a", "data": {"x": 1}}]]),
         ),
-        "forbidden"
-    );
-    assert_eq!(
-        code(
-            host.plan_write(
-                &cx,
-                "db.batch",
-                &[json!([{"op": "set", "collection": "notes", "id": "a", "data": {"x": 1}}])]
-            )
+    ] {
+        let plan = host
+            .plan_write(&cx, op, args.as_array().unwrap())
             .await
-        ),
-        "forbidden"
-    );
+            .unwrap_or_else(|e| panic!("{op}: {e:?}"));
+        let entry = ts
+            .store
+            .call_entry(
+                &run.id,
+                &driver,
+                900_000,
+                1,
+                seq,
+                op,
+                &clax_bot::host::args_hash(&args),
+            )
+            .unwrap();
+        let Err(e) = plan(entry).await else {
+            panic!("{op} wrote");
+        };
+        // Refused before its write, never a failure after one.
+        assert!(
+            matches!(e, clax_store::landed::WriteFailed::Refused(_)),
+            "{op}: {e:?}"
+        );
+        assert_eq!(clax_bot::host::host_error(e.error()).code, "forbidden");
+    }
+    let doc = clax_store::app_data::shim::Docs::of(&ts.store)
+        .doc_get(
+            &clax_core::ArtifactId::parse(&aid).unwrap(),
+            "notes/a",
+            &clax_core::db::Caller::new(clax_core::db::Level::Owner, None),
+        )
+        .unwrap();
+    assert!(doc.is_none(), "nothing written: {doc:?}");
     assert_eq!(
         code(host.plan_write(&cx, "threads.resolve", &[json!(tid)]).await),
         "forbidden"
@@ -1522,7 +1545,7 @@ async fn a_runs_clax_json_that_changes_the_declaration_is_its_makers() {
     })
     .await
     .unwrap();
-    clax_bot::host::run_plan(plan, entry).await.unwrap();
+    plan(entry).await.unwrap();
     // A draft whose pack is refused is not published: `invalid`, which
     // draft.publish declares, naming the code and each refusal.
     let mut broken = draft_at(board, 3);
@@ -1530,9 +1553,7 @@ async fn a_runs_clax_json_that_changes_the_declaration_is_its_makers() {
         .files
         .retain(|f| f.path != "packs/board/surface.d.ts");
     let plan = host.plan_publish(&cx, broken).await.unwrap();
-    let e = clax_bot::host::run_plan(plan, broken_entry)
-        .await
-        .unwrap_err();
+    let e = clax_bot::host::host_error(plan(broken_entry).await.unwrap_err().error());
     assert_eq!(e.code, "invalid", "{e:?}");
     assert!(
         e.message

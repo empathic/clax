@@ -37,16 +37,14 @@ use clax_store::Store;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-/// The most bytes of each text a view's `changes` shows.
-pub const CHANGE_BYTES: usize = 64 * 1024;
-
 /// `GET /api/artifacts/<id>/pack-approvals`: `{version, packs: [{name,
 /// hash, clax_pack, data, state, in_force, approvals, needs, operations,
 /// thread_default, depends_on, texts, changes, tests}]}`, one for each pack the current
 /// version carries, in name order. `state` is the state of `hash`
 /// (`waiting`, `in_force`, `serving` or `withdrawn`); `in_force` the hash
 /// of the pack in force, or `null`; `approvals` every approval of the
-/// pack, withdrawn ones too; `operations` `[{name, access, waits,
+/// pack, withdrawn ones too, each with the `state` of its hash (so a hash
+/// approved and not in force, `serving`, can be seen); `operations` `[{name, access, waits,
 /// answered_by}]`; `thread_default` the library's reads that do not wait,
 /// which an approval brings to thread runs when it names none;
 /// `depends_on` `[{name, hash, operations}]` the packs its library calls
@@ -55,8 +53,12 @@ pub const CHANGE_BYTES: usize = 64 * 1024;
 /// files of `hash` an approval keeps, by path from the pack's directory;
 /// `changes` `{since, added, removed, changed: [{path, before, after}]}`
 /// against the hash approved last (`since`, `null` with none), each text
-/// cut to [`CHANGE_BYTES`]; `tests` what this build knows of the hash's
-/// tests (`tests_of`; natively only).
+/// whole, as `texts` shows them (each a file of a pack, held to its
+/// limit, `clax_pack::file_limit`); `tests` what this build knows of the hash's
+/// tests (`tests_of`; natively only). `environment` (natively only) is
+/// what this Clax allows a run of any agent, which a start holds each
+/// agent to (`invalid_settings` past it): `{tiers, max_steps,
+/// max_run_credits, max_run_minutes}`, `tiers` those it has a model for.
 pub async fn list(
     State(s): State<AppState>,
     d: DeniedToGrants,
@@ -86,13 +88,19 @@ async fn view(st: &Store, id: &ArtifactId) -> clax_core::Result<Value> {
         Some(crate::packs::check_version(st, id, n).await?)
     };
     for p in &carried {
+        let mut each = Vec::new();
+        for a in approvals.iter().filter(|a| a.name == p.name) {
+            let mut v = json!(a);
+            v["state"] = json!(st.pack_state(id, &a.name, &a.hash)?);
+            each.push(v);
+        }
         // Filled in natively from the version's files (`details`).
         #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
         let mut v = json!({
             "name": p.name, "hash": p.hash, "clax_pack": p.clax_pack, "data": p.data,
             "state": st.pack_state(id, &p.name, &p.hash)?,
             "in_force": in_force.iter().find(|f| f.name == p.name).map(|f| f.hash.clone()),
-            "approvals": approvals.iter().filter(|a| a.name == p.name).collect::<Vec<_>>(),
+            "approvals": each,
         });
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((report, files)) = &checked {
@@ -104,7 +112,19 @@ async fn view(st: &Store, id: &ArtifactId) -> clax_core::Result<Value> {
         }
         packs.push(v);
     }
-    Ok(json!({"version": n, "packs": packs}))
+    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+    let mut out = json!({"version": n, "packs": packs});
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let env = crate::agent_runs::environment(&clax_bot::RunSettings::from_store(st)?);
+        out["environment"] = json!({
+            "tiers": env.tiers.iter().map(|t| t.as_str()).collect::<Vec<_>>(),
+            "max_steps": env.max_steps,
+            "max_run_credits": env.max_run_credits,
+            "max_run_minutes": env.max_run_minutes,
+        });
+    }
+    Ok(out)
 }
 
 /// What a pack's view shows of its files: `needs`, `operations`,
@@ -225,16 +245,6 @@ fn thread_default(pack: &clax_pack::ValidPack) -> Vec<String> {
         .collect()
 }
 
-/// `text` cut to [`CHANGE_BYTES`] at a character boundary.
-#[cfg(not(target_arch = "wasm32"))]
-fn cut(text: &str) -> &str {
-    let mut end = text.len().min(CHANGE_BYTES);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 fn changes(
     since: Option<&str>,
@@ -247,7 +257,7 @@ fn changes(
         .iter()
         .filter_map(|(path, now)| {
             let was = before.get(path)?;
-            (was != now).then(|| json!({"path": path, "before": cut(was), "after": cut(now)}))
+            (was != now).then(|| json!({"path": path, "before": was, "after": now}))
         })
         .collect();
     json!({"since": since, "added": added, "removed": removed, "changed": changed})
@@ -303,11 +313,16 @@ pub async fn approve(
                     .current_version;
                 let carried = st.version_packs(&id, current)?;
                 if version != current || !carried.iter().any(|p| p.name == name && p.hash == hash) {
-                    return Err(ApiError::from(CoreError::StaleVersion { current }));
+                    return Err(stale(current));
                 }
                 let approval =
                     new_approval(st, &id, current, &name, &hash, b.thread_ops, by).await?;
-                let made = st.approve_pack(&audit, &id, &approval)?;
+                let made = st
+                    .approve_pack(&audit, &id, &approval)
+                    .map_err(|e| match e {
+                        CoreError::StaleVersion { current } => stale(current),
+                        e => ApiError::from(e),
+                    })?;
                 events.publish(Event::Permissions {
                     artifact_id: id.as_str().to_string(),
                 });
@@ -318,6 +333,22 @@ pub async fn approve(
         })
         .await??;
     Ok(Json(v))
+}
+
+/// The 409 `stale_version` of an approval whose version or hash is not the
+/// current one (`current`, the current version): as an approval of
+/// capabilities is refused ([`CoreError::StaleVersion`]), in a pack's words.
+fn stale(current: u32) -> ApiError {
+    let mut e = ApiError::new(
+        axum::http::StatusCode::CONFLICT,
+        "stale_version",
+        format!(
+            "the pack to approve changed: the current version is {current}; read the packs \
+             again and approve what they show"
+        ),
+    );
+    e.extra.insert("current".into(), json!(current));
+    e
 }
 
 /// The approval of `name` at `hash`, which version `n` of `id` carries, as
@@ -335,14 +366,14 @@ async fn new_approval(
 ) -> Result<clax_store::pack_approvals::NewApproval, ApiError> {
     use clax_store::pack_approvals::{Dep, NewApproval};
     let (report, files) = crate::packs::check_version(st, id, n).await?;
-    let stale = || ApiError::from(CoreError::StaleVersion { current: n });
+    let changed = || stale(n);
     let pack = report
         .valid
         .iter()
         .find(|p| p.name == name)
-        .ok_or_else(stale)?;
+        .ok_or_else(changed)?;
     if pack.hash.to_string() != hash {
-        return Err(stale());
+        return Err(changed());
     }
     let library: Vec<String> = pack
         .answerers
@@ -401,7 +432,7 @@ async fn new_approval(
     _thread_ops: Option<Vec<String>>,
     _by: String,
 ) -> Result<clax_store::pack_approvals::NewApproval, ApiError> {
-    Err(ApiError::from(CoreError::StaleVersion { current: n }))
+    Err(stale(n))
 }
 
 /// `DELETE /api/artifacts/<id>/pack-approvals/<name>`: withdraws every

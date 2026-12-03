@@ -173,3 +173,15 @@ T1 comes first; then T2 ∥ T3; then T4.
 - **Q2. Are skills always named `<pack>/<skill>`?** Recommend yes. It never collides, it reads like `board/groomer`, and it keeps one way to name a skill.
 - **Q3. Is the listing stored in the run's binding?** Recommend yes. "Fixed when the run is made" then holds by construction, and no turn re-derives it from patterns.
 - **Q4. A limit on the listing's bytes per run** (section 5, item 5)? Recommend 16 KiB, an environment setting, with the left-out count said in the prompt.
+
+## 8. As built
+
+T1 to T4 are built (ac3c5c72d, aebe20551). Where the code departs from sections 1 to 7:
+
+- **Names are bare** (`wip-limits`, `clax.skills.read("wip-limits")`), as the reference's 4.4 says, not `<pack>/<skill>` (Q2 and section 5, item 1, not taken). A name two bound packs both list is listed for neither, and is logged, so a run is never told of a name it cannot read unambiguously (record 015d3e79, for decision; reference 14.1 item 55).
+- **`skills` is a core surface** (Q1, option A), a reserved surface name, its listing kept in the binding's scope (Q3): `{"skills": [{name, pack, hash, description}]}`, packs then skills in name order.
+- **A skill read passes the library's gate** (`RunGate::check(false)`): `forbidden` once the pack's approval at the run's hash is withdrawn or the run's person no longer reaches the clax (record dd81389c, for decision; reference 14.1 item 56). The plan did not say.
+- **No limit on the listing's bytes** (Q4 not built): the listing is bounded only by `Settings::packs`, `Settings::skills` and `Settings::description_bytes` (record cc5da5c0, for decision; reference 14.1 item 57).
+- **Native only**, and off where packs are off: the Worker binds none.
+- **Runs of a pack's agent** (step 7) get the `skills` binding for the operations they hold.
+- **Left out:** nothing else of the plan.

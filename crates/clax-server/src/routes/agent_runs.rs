@@ -18,7 +18,14 @@
 //! A run starts at zero: it holds the pack's operations that the agent
 //! (and a variant) allow, of the hash in force (whose approval names them
 //! all), narrowed by the starter's `allow`; no `clax` binding, so no
-//! `draft.*`, `files.*`, `db.*` or `threads.*` of Clax's own.
+//! `draft.*`, `files.*`, `db.*` or `threads.*` of Clax's own. The
+//! operations the open page answers are among them: an open page of the
+//! clax's, viewed by the run's person, answers them
+//! (`clax_bot::page_calls`), and with none open they are `unavailable`
+//! (a call that waits parks the run until one opens).
+//!
+//! A clax's page starts runs through its own site ([`super::bot_pages`]),
+//! by [`start_run`], the one start both share.
 //!
 //! **A variant** is a shared document (reference 6.1): a person or a
 //! person's agent names the version they chose (`version`), and a start
@@ -30,7 +37,9 @@
 //! `allow` pattern, a request not of the kind's type); 400
 //! `version_required`; the resolver's 400 `unknown_agent`,
 //! `agent_stale`, `agent_widens`, `invalid_settings` and 409
-//! `stale_version`; 400 `invalid_name`/403 `forbidden` for `kept`; the
+//! `stale_version`; 400 `agent_stale` for a pattern of the starter's
+//! `allow` that matches no operation the agent holds; 400
+//! `invalid_name`/403 `forbidden` for `kept`; the
 //! refusals of a start (403 `no_flag`, `credits_exhausted`,
 //! `not_configured`, `model_not_priced`); 429 `too_many_runs`.
 
@@ -60,19 +69,28 @@ use serde_json::{Value, json};
 #[serde(deny_unknown_fields)]
 pub struct StartBody {
     /// `<pack>/<agent>`, or `clax:agents/<name>` for a variant.
-    agent: String,
+    pub(crate) agent: String,
     /// A value of the agent's kind's request type.
-    request: Value,
+    pub(crate) request: Value,
     /// The variant's version the starter chose.
     #[serde(default)]
-    version: Option<u64>,
+    pub(crate) version: Option<u64>,
     /// Allow patterns that narrow the run's operations; none narrows
     /// nothing, `[]` leaves none.
     #[serde(default)]
-    allow: Option<Vec<String>>,
+    pub(crate) allow: Option<Vec<String>>,
     /// The clax's long-lived state to start the run on, by name.
     #[serde(default)]
-    kept: Option<String>,
+    pub(crate) kept: Option<String>,
+}
+
+/// A start made by a page of the clax ([`super::bot_pages`]): the page's
+/// registration with the pages' hub, which must be its owner's (the
+/// clax's, and the person viewing it) and of the agent's pack. The run's
+/// events and end are told to it.
+pub(crate) struct PageStart {
+    pub(crate) registration: String,
+    pub(crate) owner: clax_bot::bot_surfaces::OwnerKey,
 }
 
 fn invalid(message: impl Into<String>) -> ApiError {
@@ -98,26 +116,74 @@ fn refused(r: StartRefusal) -> ApiError {
 
 /// The operations of `resolved` that `allow` (the starter's) also
 /// matches; all of them when it is `None`.
-fn narrowed(resolved: &ResolvedAgent, allow: Option<&[Pattern]>) -> Vec<String> {
-    resolved
+///
+/// # Errors
+/// 400 `agent_stale` when a pattern of `allow` matches no operation the
+/// agent (or its variant) holds, as a variant's pattern that matches
+/// nothing its base allows is refused (Pack API reference 6.5): the
+/// starter asked for something the run would not have.
+fn narrowed(resolved: &ResolvedAgent, allow: Option<&[Pattern]>) -> Result<Vec<String>, ApiError> {
+    if let Some(ps) = allow {
+        let stale: Vec<String> = ps
+            .iter()
+            .filter(|p| !resolved.ops.iter().any(|op| p.matches(op)))
+            .map(|p| format!("`{p}`"))
+            .collect();
+        if !stale.is_empty() {
+            let holds: Vec<String> = resolved.ops.iter().map(|o| format!("`{o}`")).collect();
+            return Err(ApiError::bad_request(
+                clax_pack::approved::StartCode::AgentStale.as_str(),
+                format!(
+                    "allow: {} {} no operation `{}` holds; it holds {}",
+                    stale.join(", "),
+                    if stale.len() == 1 { "matches" } else { "match" },
+                    clax_surface::json::quoted(&agent_label(resolved)),
+                    if holds.is_empty() {
+                        "none".to_string()
+                    } else {
+                        holds.join(", ")
+                    }
+                ),
+            ));
+        }
+    }
+    Ok(resolved
         .ops
         .iter()
         .filter(|op| allow.is_none_or(|ps| ps.iter().any(|p| p.matches(op))))
         .cloned()
-        .collect()
+        .collect())
+}
+
+/// The name a start's refusal gives the agent `resolved` is of: the
+/// variant's path for a variant, else `<pack>/<agent>`.
+fn agent_label(resolved: &ResolvedAgent) -> String {
+    resolved
+        .variant
+        .as_ref()
+        .map_or_else(|| resolved.name(), |v| v.path.clone())
 }
 
 /// The run's bindings: its pack's, pinned to the hash in force with its
 /// agent ([`clax_bot::library::agent_binding`]) and the operations it
-/// holds (of `held`, those its library answers and that do not wait for
-/// a page); the skills it is told of for them, when there are any; its
-/// long-lived state, when it is started on one.
-fn bindings_of(
+/// holds (`held`: its library's, and those the open page answers), naming
+/// the page that started it when one did
+/// ([`clax_bot::library::page_scope`]); the skills it is told of for
+/// them, when there are any; its long-lived state, when it is started on
+/// one. Never Clax's own surface: no run of a clax's agent edits the clax.
+///
+/// For an eval's trial (`fixture`), the pack's binding names the trial
+/// ([`clax_bot::library::fixture_binding`]): its documents are the
+/// trial's scratch store, and the operations the open page answers are
+/// the case's script's to answer.
+pub(crate) fn bindings_of(
     st: &Store,
     aid: &ArtifactId,
     resolved: &ResolvedAgent,
     held: Vec<String>,
     kept: Option<&str>,
+    page: Option<&str>,
+    fixture: Option<&clax_bot::library::Fixture>,
 ) -> clax_core::Result<Bindings> {
     let p = &resolved.pack;
     let pin = clax_bot::library::PackPin {
@@ -157,19 +223,29 @@ fn bindings_of(
         )
     })?;
     let pack = tree.pack(&p.name).cloned().ok_or(CoreError::NotFound)?;
-    // An operation the open page answers, or one that waits for the page,
-    // is not served to a run with no page (step 8 serves them): the run
-    // does not hold it.
-    let prefix = format!("{}.", p.name);
+    // Every operation of the pack's surface is answered: by its library,
+    // or by an open page (`clax_bot::page_calls`).
     let held: Vec<String> = held
         .into_iter()
-        .filter(|op| {
-            let below = op.strip_prefix(&prefix).unwrap_or(op);
-            pack.answerers.library_answers(below)
-                && pack.surface.operation(op).is_some_and(|o| !o.op.waits)
-        })
+        .filter(|op| pack.surface.operation(op).is_some())
         .collect();
-    let mut all = vec![clax_bot::library::agent_binding(&pin, &agent, held.clone())];
+    let mut binding = match fixture {
+        Some(f) => clax_bot::library::fixture_binding(&pin, &agent, f, held.clone()),
+        None => clax_bot::library::agent_binding(&pin, &agent, held.clone()),
+    };
+    if let Some(registration) = page {
+        let mut scope = binding.scope().clone();
+        clax_bot::library::page_scope(&mut scope, registration);
+        binding = StoredBinding::bound(
+            binding.surface().to_string(),
+            binding.hash().map(str::to_string),
+            None,
+            None,
+            scope,
+            held.clone(),
+        );
+    }
+    let mut all = vec![binding];
     let told = clax_bot::skills::skills_told(&pack, &p.hash, &held);
     all.extend(clax_bot::skills::skills_binding(told));
     if let Some(name) = kept {
@@ -190,14 +266,35 @@ pub async fn start(
     let aid = path(p)?;
     let id = ArtifactId::parse(&aid).map_err(|_| ApiError::not_found())?;
     let b: StartBody = serde_json::from_slice(&raw).map_err(|e| invalid(e.to_string()))?;
-    let caller = a.caller.clone();
+    let view = start_run(&s, &a.caller, audit, id, b, None).await?;
+    Ok((StatusCode::CREATED, Json(json!({"run": view}))).into_response())
+}
+
+/// Starts a run of `b.agent` on the clax `id` for `caller` (the module
+/// docs: who may, what it holds, who pays, the refusals in order), from
+/// the page `page` names when a page starts it. Answers the run as these
+/// routes show it.
+///
+/// # Errors
+/// The module docs' refusals; for a page's start, 404
+/// `unknown_registration` for a registration that is not the page's own
+/// of the agent's pack.
+pub(crate) async fn start_run(
+    s: &AppState,
+    caller: &Caller,
+    audit: DeferredAudit,
+    id: ArtifactId,
+    b: StartBody,
+    page: Option<PageStart>,
+) -> Result<Value, ApiError> {
+    let caller = caller.clone();
     let sender = super::bot::sender_of(&caller).ok_or_else(|| {
         ApiError::forbidden(
             "not_permitted",
             "only the owner, a connected person and their agents start a clax's agents",
         )
     })?;
-    clax_http::seats::require_seat(&s, &caller, &id).await?;
+    clax_http::seats::require_seat(s, &caller, &id).await?;
     let (hosted, live) = (s.hosted.is_some(), s.live_ids.contains(id.as_str()));
     // Held to the bounds every allow list is (`allow_patterns`: so many
     // patterns, each no longer than an operation's name can be).
@@ -243,7 +340,7 @@ pub async fn start(
             "a variant is a shared document: name the version you chose (`version`)",
         ));
     }
-    let resolved = resolve_agent(&s, &id, &b.agent, b.version, &reads)
+    let resolved = resolve_agent(s, &id, &b.agent, b.version, &reads)
         .await
         .map_err(refused)?;
     let kind_name = resolved
@@ -257,7 +354,12 @@ pub async fn start(
         .ok_or_else(|| invalid(format!("the pack has no kind {kind_name}")))?;
     kind.check_request(&resolved.surface, &b.request)
         .map_err(|e| invalid(e.message))?;
-    let held = narrowed(&resolved, allow.as_deref());
+    if let Some(page) = &page {
+        s.bot_pages
+            .find_for(&page.owner, &resolved.pack.name, &page.registration)
+            .map_err(|e| clax_http::bot_surfaces::serve_refusal(&e))?;
+    }
+    let held = narrowed(&resolved, allow.as_deref())?;
     let bot = s.bot.clone();
     let max_live = s.bot_surfaces.limits().runs_per_registration;
     let view = s
@@ -289,7 +391,15 @@ pub async fn start(
                     id.as_str(),
                 )?;
             }
-            let bindings = bindings_of(st, &id, &resolved, held, b.kept.as_deref())?;
+            let bindings = bindings_of(
+                st,
+                &id,
+                &resolved,
+                held,
+                b.kept.as_deref(),
+                page.as_ref().map(|p| p.registration.as_str()),
+                None,
+            )?;
             let run = st.create_agent_run(
                 &ctx,
                 NewAgentRun {
@@ -325,7 +435,7 @@ pub async fn start(
     if let Some(rid) = view["id"].as_str() {
         s.bot.runs.started(rid);
     }
-    Ok((StatusCode::CREATED, Json(json!({"run": view}))).into_response())
+    Ok(view)
 }
 
 /// The agent a run of a pack's agent is of (`<pack>/<agent>`, or the
@@ -349,7 +459,7 @@ fn agent_of(st: &Store, run: &Run) -> clax_core::Result<Option<String>> {
 
 /// A run of a pack's agent as these routes show it: the run's view, with
 /// `agent`, its `kind` and, once it finished, the kind's `result`.
-fn agent_run_view(st: &Store, run: &Run) -> clax_core::Result<Value> {
+pub(crate) fn agent_run_view(st: &Store, run: &Run) -> clax_core::Result<Value> {
     let mut v = super::bot::run_view(st, run)?;
     v["agent"] = json!(agent_of(st, run)?);
     if let Some((_, made)) = st.run_as_made(&run.id)? {
@@ -404,7 +514,11 @@ fn agent_run_view(st: &Store, run: &Run) -> clax_core::Result<Value> {
 /// overseer (a hosted admin beyond its clax) what it cost, who it acts for
 /// and when, never its artifact, steps, agent or result, which were made
 /// under its person's db rules.
-fn shown(st: &Store, run: &Run, access: super::bot::RunAccess) -> clax_core::Result<Value> {
+pub(crate) fn shown(
+    st: &Store,
+    run: &Run,
+    access: super::bot::RunAccess,
+) -> clax_core::Result<Value> {
     let mut v = agent_run_view(st, run)?;
     if access == super::bot::RunAccess::Overseer {
         super::bot::for_overseer(&mut v);
@@ -426,7 +540,7 @@ fn shown(st: &Store, run: &Run, access: super::bot::RunAccess) -> clax_core::Res
 
 /// Run `rid` of a pack's agent on `aid`, as `caller` may see it; 404 for
 /// any other run and for one they may not see.
-fn agent_run(
+pub(crate) fn agent_run(
     st: &Store,
     hosted: bool,
     live: bool,

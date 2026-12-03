@@ -1,11 +1,25 @@
 # Pack API 1.0: reference
 
-Status: proposal. Nothing here is built. This document specifies what the
+Status: built on the branch `claxbot-packs`, not yet on main, except where
+this text says otherwise. Built: the validator and `clax pack check`
+(sections 1 to 6, 10, 11), the library runtime and `clax pack test`
+(sections 7.1 to 7.6, 8), approval, tests in the publish and data versions
+(section 9), runs of a pack's agent (5.5, 6.5, 6.6, 11.2), the page's use of
+a pack and the `bot` capability (8.11, 8.12), and long-lived state (13,
+`kept`), and evals (7.7: the case format, its judging, running trials on
+fixture scopes, their results kept and `clax pack eval`). Not built: run
+state (`state`, 13), the cancelling of a deleted clax's runs (9.1; its
+evals' runs are stopped), child runs, and the retirement of a Pack API
+major (2.3).
+Hosted Clax runs no pack: it refuses a version that lists packs (9.2).
+
+This document specifies what the
 design `docs/superpowers/specs/2026-11-30-claxbot-packs-design.md`, section 5
 ("Packs: the unit of functionality"), describes by example, so that an author can write a valid pack
 from it alone and an implementer can write the validator and the library
 runtime. Where the design is silent this document decides, and section 14
-lists every such decision with the alternative.
+lists every such decision with the alternative. Where it differs from the
+code on the branch, the code is what Clax does.
 
 This text is Pack API 1.1. Pack API 1.0 is this text without what 1.1
 adds, each place marked "(1.1)": evals (section 7.7), and the fixture files
@@ -22,16 +36,19 @@ that answers it, skills, agents and cases. Everything in it is data, typed
 values and the plain text they name, apart from one file of code, `lib.js`.
 A *surface* is a set of typed operations and request kinds written in the
 `.d.ts` notation of `crates/clax-surface/src/lib.rs` ("The `.d.ts`
-notation"). An *operation's dotted name* is the surface's name, then its
+notation"), which 1.6 gives in full for a pack's `surface.d.ts`. An *operation's dotted name* is the surface's name, then its
 namespaces and its own name, joined by `.` (`board.columns.list`); its *name
 below the surface* leaves the surface's name out (`columns.list`), as the
 manifest notation writes it (`crates/clax-surface/src/lib.rs`, "Operations
 are listed flat"). A *variant* is a document that narrows one of a pack's
 agents (section 6).
 
-The *environment* is the Clax instance's settings. Every size and count below
-is the environment's setting, with the default given; none is compiled into
-ClaxBot. A pack valid under one environment's settings may be refused under
+The *environment* is the Clax instance's settings. The sizes and counts
+that bound a pack (1.5) are the members of `clax_pack::Settings`, which a
+check is given; every Clax today gives it `Settings::default()`, and no
+instance setting changes them. Where a bound below is named by its
+constant rather than its number, the number is not settled: read it from
+the code. A pack valid under one set of settings may be refused under
 smaller ones.
 
 Throughout, "refused with `code`" names the stable code of section 11.
@@ -108,9 +125,20 @@ and the names and subdirectories of referenced text files.
   a regular file is refused (`unexpected_file`), not followed, and its pack
   has no hash. A directory that holds no file is not part of the pack.
 - **Paths.** Every segment of every path in a pack is made of ASCII letters,
-  digits, `_`, `-` and `.`, does not start with `.`, and is at most 64 bytes;
-  a path has at most 8 segments below the pack's directory. Anything else is
-  refused (`unexpected_file`).
+  digits, `_`, `-` and `.`, does not start with `.`, and is at most 64 bytes
+  (`clax_pack::text::NAME_BYTES`); a path has at most
+  `clax_pack::text::PATH_SEGMENTS` segments below the pack's directory.
+  Anything else is refused (`unexpected_file`).
+- **The surface.** `surface.d.ts` is written in the `.d.ts` notation of
+  1.6.
+- **Fix `pack.json` first.** A pack whose `pack.json` is refused is checked
+  no further than its files and its surface: no skill, agent or case is
+  read, so their mistakes are not reported yet, and every `.json` file
+  below `cases/fixtures/` is refused `unexpected_file` (the pack's Pack
+  API version is not known, B1), though nothing is wrong with it in a pack
+  that names 1.1. The same holds of a pack whose `surface.d.ts` is
+  refused: its entries are not checked. Fix those two files first and
+  check again.
 - **Text.** Every file of a pack is UTF-8 text with no byte-order mark, no
   carriage return (U+000D), no control character other than tab (U+0009) and
   line feed (U+000A) (`not_text`), and no character that shows nothing or
@@ -126,7 +154,7 @@ and the names and subdirectories of referenced text files.
 
 | Name | Grammar | Longest | Other rules |
 |---|---|---|---|
-| Pack | `^[a-z][a-z0-9]*$` (one lowercase word) | 64 bytes | Equals the surface's name (`declare const <name>`). Not a reserved name: `clax`, `core`, `rules`, `runs`, `content`, `kept`, `skills`, or a top-level namespace of Clax's own surface (`artifact`, `artifacts`, `files`, `draft`, `db`, `threads`, `web`), as `clax_surface::Reserved::of` computes them (`crates/clax-surface/src/check.rs:71-97`), with `core` and `rules` from `PROMPT_PREFIXES` (`check.rs:27`); not a name a run's step keeps a field under (`STEP_FIELDS`, `check.rs:41`); not a JavaScript reserved or strict-mode word (`check.rs:976-986`). These are the surface crate's own rules for a host's surface name (`lib.rs`, "The checks"), applied to the directory. |
+| Pack | `^[a-z][a-z0-9]*$` (one lowercase word) | 64 bytes | Equals the surface's name (`declare const <name>`). Not a reserved name: `clax`, `core`, `rules`, `runs`, `content`, `kept`, `skills`, or a top-level namespace of Clax's own surface (`artifact`, `artifacts`, `files`, `draft`, `db`, `threads`, `web`), as `clax_surface::Reserved::of` computes them (`crates/clax-surface/src/check.rs`), with `core` and `rules` from `PROMPT_PREFIXES` (`check.rs`); not a name a run's step keeps a field under (`STEP_FIELDS`, `check.rs`); not a JavaScript reserved or strict-mode word (`check.rs`). These are the surface crate's own rules for a host's surface name (`lib.rs`, "The checks"), applied to the directory. |
 | Skill | `^[a-z][a-z0-9]*(-[a-z0-9]+)*$` | 59 bytes | The file `skills/<name>.json`. |
 | Agent | `^[a-z][a-z0-9]*(-[a-z0-9]+)*$` | 59 bytes | The file `agents/<name>.json`. An agent is named through its pack: `board/groomer`. |
 | Case | `^[a-z][a-z0-9]*(-[a-z0-9]+)*$` | 59 bytes | The file `cases/<name>.json`. |
@@ -148,24 +176,106 @@ subdirectory (`"words/groomer.txt"`). A path that breaks these rules is
 refused (`invalid_reference`); one that names no file of the pack is refused
 (`missing_reference`). Several entries may reference one file.
 
-### 1.5 Environment settings that bound a pack
+### 1.5 Settings that bound a pack
 
-| Setting | Default | Refusal |
+The members of `clax_pack::Settings` (`crates/clax-pack/src/settings.rs`).
+A Clax uses `Settings::default()`; no instance setting changes them. Each
+default is the existing limit that governs the same quantity, named in its
+row; the counts of skills and agents have no rule behind their figure yet
+(`clax_pack::SKILLS`, `clax_pack::AGENTS`), and may change.
+
+| Bound | `Settings` member, and its default where it is borrowed | Refusal |
 |---|---|---|
-| Packs in one clax | 7 (the joined surfaces a run binds, `crates/clax-bot/src/joins.rs:31-33`) | `too_many_packs` |
-| `pack.json`, each skill and agent file | 64 KiB | `too_large` |
-| Each case file, and each fixture's file (1.1) | 1 MiB | `too_large` |
-| `surface.d.ts` | 64 KiB (`clax_surface::Limits::file_bytes`) | `too_large` |
-| `lib.js` | 256 KiB | `too_large` |
-| Patterns in `needs.db.read`, and in `needs.db.write` | 64 each | `too_large` |
-| Skills in one pack | 32 | `too_many_skills` |
-| Agents in one pack | 1024 | `too_many_agents` |
-| A skill's `description` | 256 bytes | `too_large` |
-| A skill's text, inline or in its file | 16 KiB | `too_large` |
-| An agent's words, inline or in their file | 16 KiB | `too_large` |
-| A variant's words (6.2) | 4 KiB | `too_large`, at write |
-| Refusals one check reports | 64 | (the report says how many files' refusals it leaves out) |
-| How deep the arrays and objects of a JSON file of a pack nest | 128 (what `serde_json` reads from text by default) | `invalid_json` |
+| Packs in one clax | `packs`: 7, the joined surfaces a run binds (`clax_surface::MAX_JOINED`) | `too_many_packs` |
+| `pack.json`, `lib.js`, each skill and agent file, each case file and each fixture's file (1.1) | No member: what any file of a version is held to, 16 MiB (`clax_core::publish::MAX_FILE_BYTES`) | `too_large` |
+| `surface.d.ts` | `surface_bytes`: 64 KiB, `clax_surface::Limits::file_bytes` | `too_large` |
+| Patterns in `needs.db.read`, and in `needs.db.write` | `patterns`, each: 64, the rules of a clax's documents (`clax_core::db::MAX_RULES`) | `too_large` |
+| Skills in one pack | `skills` (`clax_pack::SKILLS`) | `too_many_skills` |
+| Agents in one pack | `agents` (`clax_pack::AGENTS`) | `too_many_agents` |
+| A skill's `description` | `description_bytes`: 4 KiB, an operation's doc comment (`clax_surface::Limits::doc_bytes`) | `too_large` |
+| A skill's text, inline or in its file | `text_bytes`: 64 KiB, a registration's prompt file (`clax_surface::wire::PROMPT_BYTES`) | `too_large` |
+| An agent's words, inline or in their file, and a variant's words (6.2) | `words_bytes`: 64 KiB (`clax_surface::wire::PROMPT_BYTES`) | `too_large` (a variant's at write) |
+| Refusals one check reports | `refusals`: 64, how many mistakes of a definition are said (`clax_surface::Limits::manifest_errors`) | (the report says how many files' refusals it leaves out) |
+| How deep the arrays and objects of a JSON file of a pack nest | `json_nesting`: 128, `clax_surface::Limits::value_depth`, what `serde_json` reads from text by default | `invalid_json` |
+
+A variant's `allow` is bounded as every allow list is (6.2), not by
+`Settings`.
+
+### 1.6 `surface.d.ts`: the notation
+
+A pack's surface is a host's surface (`clax_surface::parse` as
+`Author::Host`, `crates/clax-pack/src/surface.rs`), written in the `.d.ts`
+notation the surface crate defines (`crates/clax-surface/src/lib.rs`, "The
+`.d.ts` notation", and "The checks"). In full:
+
+```ts
+/** What the pack is: its description, and rules for every run that has it. */
+declare const board: {
+  /** Every card: what the operation does, then its tags. @read */
+  cards(): Promise<Card[]>;
+  /** Moves a card to a column. @write @throws not_found @throws wip_limit */
+  move(id: string, to: string): Promise<Card>;
+  /** A namespace: its doc comment is rules for runs that have one of its operations. */
+  columns: {
+    /** Every column, in order. @read */
+    list(): Promise<Column[]>;
+  };
+  /** Asks the viewer in the page. @read @waits @throws declined */
+  ask(question: string, choices?: string[]): Promise<Instruction>;
+};
+interface Card { id: string; title: string; column: string }
+interface Column {
+  name: string;
+  /** Documented fields are part of the definition. */
+  wip_limit?: Int;
+}
+interface Kinds {
+  /**
+   * The prompt's paragraph about the request.
+   * @allow board.*
+   */
+  task(request: { ask: Instruction }, message?: string): { summary: string };
+}
+```
+
+- **The file** holds one `declare const <name>: { … };` and `interface`s,
+  in any order. `<name>` is the pack's directory's name (D3). `//` and `/*
+  */` comments are not part of the definition; a doc comment (`/** */`)
+  is, and the one on `declare const` is the pack's description.
+- **Operations** are methods that return `Promise<T>`, with positional
+  parameters, the optional ones (`name?: T`) last, no required one whose
+  type admits `null`. Each has a doc comment: prose that says what it
+  does, then its tags. A member that is an object of methods is a
+  namespace (`board.columns.list`). Members end in `;` or `,`, or at a
+  line break or the `}` after them.
+- **Tags.** A word that starts with `@` begins the tags, and everything
+  after the first tag is tags. An operation takes exactly one of `@read`,
+  `@write` and `@effect` (`@spend` is refused in a host's surface, and so
+  in a pack's), and optionally `@waits` (it may wait for a person: the
+  open page answers it, 2.1), `@once` (not on a `@read`) and `@throws
+  <code>`, written once for each error code it declares (lowercase
+  letters, digits and `_`, starting with a letter), none of the codes
+  only Clax gives a script (`clax_surface::wire::CORE_CODES`). A kind
+  takes `@allow` with its allow patterns (5.3), and may write it again for
+  more; `@allow` alone allows no operation. No other tag exists.
+- **Types** are `string`, `number`, `Int` (a number written without a
+  fraction or exponent), `boolean`, `null`, `unknown`, string literals in
+  double quotes, `true`, `false`, `T[]`, `Record<string, T>`, object types
+  written inline (which document nothing), unions, the file's interfaces
+  by name, and `Instruction` (a string that is the run's person's own
+  words), `Content` and `Image` (a library cannot make either, E9). Type
+  aliases, other generics, `any` and the rest of TypeScript are refused.
+- **Interfaces** may `extends` others and document themselves and their
+  fields. Each is declared once.
+- **Kinds** are the methods of `interface Kinds`: `name(request: T): R`,
+  or `name(request: T, message?: M): R` for a kind that takes messages
+  after it starts, with those parameter names. Its `@allow` says which
+  operations its runs may have. Its result is an object: an interface or
+  an object type, not a union, array, primitive, `Record` or `Instruction`.
+  An agent's `kind` names one (5.1).
+
+What does not read so is refused `invalid_definition` (D2), with the
+surface crate's message and line.
 
 ---
 
@@ -295,7 +405,8 @@ pack's version with what it speaks so, in this order:
    (`unsupported_version`), and the message names the versions it speaks. A
    Clax goes on serving every major it has shipped. A major is retired only
    when no unended run pins it; a run left on a retired major ends `failed`
-   with the reason `pack_api_retired`.
+   with the reason `pack_api_retired`. Not built: only major 1 exists
+   (`clax_pack::version::SPOKEN`), and no code gives `pack_api_retired`.
 2. **Minor.** Within a spoken major, a minor at or below the highest it has is
    accepted as it is. A higher minor is refused (`unsupported_version`), since
    the pack may use what this Clax lacks; the message says which minor this
@@ -316,8 +427,8 @@ the pack's hash (it is in the bytes of `pack.json`), so a run pins it with the
 rest, and a library goes on being given the API it was written against for as
 long as that run lasts.
 
-A Clax says which versions it speaks where a host already asks what it can do,
-beside `clax_surface`, and `clax pack check` prints them.
+`clax pack check` prints the versions a Clax speaks
+(`clax_pack::version::SPOKEN`). No server or MCP answer carries them yet.
 
 ### 2.4 Refusals of `pack.json`
 
@@ -327,10 +438,12 @@ key repeated), `invalid_field` (the document is not an object),
 `missing_field` (`clax_pack`), `invalid_version`, `unsupported_version`,
 `unknown_field`, `invalid_field` (a member of the wrong type, `null`, or a
 `data` out of range), `invalid_path`, `private_path`, `duplicate_entry`,
-`too_large` (too many patterns), `unknown_pack`, `dependency_cycle`, then,
+`too_large` (too many patterns), `unknown_pack`, `dependency_cycle`,
+`dependency_too_deep`, then,
 once the surfaces read, `unknown_operation` and `not_library_operation` for
 `needs.packs`, `missing_capability`, and `unknown_operation` and
-`page_lists_waits` for `page`. Section 11 has the messages.
+`page_lists_waits` for `page`; last, once every pack is checked,
+`dependency_refused` (C17). Section 11 has the messages.
 
 ---
 
@@ -342,11 +455,11 @@ A pattern is a collection path in which any whole segment may be `*`:
 
 - Segments are separated by `/`. There is an odd number of them, 1 to 15
   (a collection path has an odd number of segments; a document path an even
-  number: `crates/clax-core/src/db.rs:153-182`).
+  number: `crates/clax-core/src/db.rs`).
 - Each segment is `*`, or 1 to 200 bytes of ASCII letters, digits and
   `_ - . ~ : @ +`, and not `.` or `..`: the segment grammar of
-  `clax_core::db::segment_ok` (`crates/clax-core/src/db.rs:122-130`).
-- The whole pattern is at most 1,000 bytes (`MAX_PATH_BYTES`, `db.rs:14`).
+  `clax_core::db::segment_ok` (`crates/clax-core/src/db.rs`).
+- The whole pattern is at most 1,000 bytes (`MAX_PATH_BYTES`, `db.rs`).
 - `*` is a whole segment or nothing: `card*`, `**` and `*s` are refused.
 
 A pattern that breaks these is refused (`invalid_path`). A pattern whose
@@ -368,7 +481,7 @@ the path's segment at the same place. Nothing else matches:
 - **Never a viewer's private documents.** At every call, whatever the
   patterns, a path is not covered when its first two segments are `data` and
   `users`, or when it is the prefix of a `{self}` rule the clax's own
-  db rules declare (whose documents are each a viewer's) or lies under it (`crates/clax-core/src/db.rs:308-326`). This is why
+  db rules declare (whose documents are each a viewer's) or lies under it (`crates/clax-core/src/db.rs`). This is why
   `*/*/*` does not reach `data/users/<viewer>`.
 - **Reading and writing are apart.** `db.collections`, `db.list`, `db.get` and
   `db.query` need a `read` pattern that covers the collection; every entry of
@@ -429,9 +542,9 @@ The text is data: it informs and does not command.
 
 | Field | Type | Required | Rules |
 |---|---|---|---|
-| `description` | string | yes | One line: no line feed or tab, no white space at either end, not empty; at most 256 bytes (environment). |
+| `description` | string | yes | One line: no line feed or tab, no white space at either end, not empty; at most `Settings::description_bytes` (1.5). |
 | `about` | array of strings | yes | At least one allow pattern (4.3), each once, each matching at least one operation of the pack's surface. |
-| `text` | string, or `{"file": path}` | yes | The skill's text inline, or a file reference (1.4). Not empty; at most 16 KiB (environment). |
+| `text` | string, or `{"file": path}` | yes | The skill's text inline, or a file reference (1.4). Not empty; at most `Settings::text_bytes` (1.5). |
 
 No other member, no `null`.
 
@@ -487,8 +600,7 @@ No other member, no `null`.
 ### 4.3 How `about` matches operations
 
 `about` uses the allow-pattern grammar and matching of
-`clax_surface::Pattern` (`crates/clax-surface/src/allow.rs:8-23`, parsed at
-`:93-131`, matched at `:132-141`), over operations' dotted names with the
+`clax_surface::Pattern` (`crates/clax-surface/src/allow.rs`: `Pattern::parse`, `Pattern::matches`), over operations' dotted names with the
 surface's name first:
 
 - `board.move` names that operation and nothing else; `board.columns` names an
@@ -497,9 +609,9 @@ surface's name first:
   surface, at any depth;
 - `*` names every operation;
 - each name of a pattern is an identifier of ASCII letters, digits, `_` and
-  `$` that is not one of `RESERVED_CALLABLE` (`allow.rs:60-76`: `__proto__`,
+  `$` that is not one of `RESERVED_CALLABLE` (`allow.rs`: `__proto__`,
   `constructor`, `prototype`, `then`, `toJSON`, `toString` and the rest), and
-  the first name is not `clax` (`allow.rs:107-125`).
+  the first name is not `clax` (`allow.rs`).
 
 A pattern that does not parse is refused (`invalid_pattern`); one that matches
 no operation of the pack's own surface is refused
@@ -518,7 +630,7 @@ and kept with it (14.1, item 54); a pack left out of the run (`name_taken`,
 
 ### 4.4 Other limits
 
-A pack has at most 32 skills (environment; `too_many_skills`). The skill's
+A pack has at most `Settings::skills` skills (1.5; `too_many_skills`). The skill's
 name is its file's name; the run reads it as `clax.skills.read("wip-limits")`.
 
 `clax.skills.read` is the one operation of the core surface `skills`
@@ -560,9 +672,9 @@ named through it (`board/groomer`). It has that pack's operations, narrowed by
 |---|---|---|---|---|
 | `kind` | string | yes | | The name of a kind of the pack's surface (`interface Kinds`). Its request, message and result types are the agent's (`unknown_kind`). |
 | `allow` | array of strings | yes | | Allow patterns (4.3), each once, each matching at least one operation of the pack's surface. `[]` allows no operation. |
-| `model` | string | no | `"default"` | A model tier: `^[a-z][a-z0-9_]*$`. The tiers a Clax has today are `quick`, `default` and `complex` (`crates/clax-core/src/config.rs:573-577`). Whether the tier exists is checked when a run starts, not here. |
-| `limits` | object | no | No bound of the agent's own | Members, each optional, each a whole number from 1 to 4,294,967,295: `max_steps` (committed steps), `max_run_credits` (credits), `max_run_minutes` (minutes, not counting time parked). These are three of the run limits ClaxBot already has (`crates/clax-bot/src/policy.rs:172-187`). Whether they sit within the environment's is checked when a run starts. |
-| `words` | string, or `{"file": path}` | yes | | The agent's paragraph of the prompt, inline or a file reference (1.4). Not empty; at most 16 KiB (environment). |
+| `model` | string | no | `"default"` | A model tier: `^[a-z][a-z0-9_]*$`. The tiers a Clax has today are `quick`, `default` and `complex` (`crates/clax-core/src/config.rs`). Whether the tier exists is checked when a run starts, not here. |
+| `limits` | object | no | No bound of the agent's own | Members, each optional, each a whole number from 1 to 4,294,967,295: `max_steps` (committed steps), `max_run_credits` (credits), `max_run_minutes` (minutes, not counting time parked). These are three of the run limits ClaxBot already has (`crates/clax-bot/src/policy.rs`). Whether each sits within this Clax's own is checked when a run starts: the ClaxBot settings `max_steps` (default 40), `max_run_credits` (default 200) and `max_run_minutes` (default 30), set under `[bot]` in `config.toml` (`clax_core::config::BotConfig`) or by an admin's setting kept in the store, which a value in `config.toml` or the environment overrides (`clax_store::bot_settings::Setting::MaxSteps`, `MaxRunCredits`, `MaxRunMinutes`). A run's cap is the lesser of the agent's and this Clax's. |
+| `words` | string, or `{"file": path}` | yes | | The agent's paragraph of the prompt, inline or a file reference (1.4). Not empty; at most `Settings::words_bytes` (1.5). |
 
 No other member, no `null`.
 
@@ -644,7 +756,7 @@ Exactly as `about` does (4.3): the grammar and matching of
 grammar a kind's `@allow` uses in a surface file
 (`crates/clax-surface/src/lib.rs`, "Tags": "A kind takes `@allow` with its
 `Pattern`s"). A list allows an operation that one of its patterns matches; an
-empty list allows none (`allow.rs:20-21`). A pattern that matches no operation
+empty list allows none (`allow.rs`). A pattern that matches no operation
 of the pack's own surface is refused (`pattern_matches_nothing`): in this
 version an agent uses its own pack only.
 
@@ -662,9 +774,20 @@ person approved.
 The tier exists in this Clax, and each limit is at most the environment's for
 that run. A run is started on its clax with `POST
 /api/artifacts/<id>/agent-runs` (`docs/contract.md`, "Runs of a pack's
-agent"), or the MCP tool `agent_start`. A run whose agent fails either is
+agent"; mounted on a local daemon only), the MCP tool `agent_start`
+(marked destructive, so a harness asks before it: the run spends its
+person's credits and writes the clax's documents), or the page's
+`bot.start` (8.12). `agent_run` reads a run its person started, and
+`agent_cancel` stops one. The person a run acts for sees it in the Clax
+shell, on its clax, in the ClaxBot panel (the top bar's ClaxBot), whose
+run list holds the clax's runs they may see: what the run was made with,
+each step, and its result or why it stopped. No route or tool lists a
+clax's agents: a starter learns them from the clax's files, `clax.json`'s
+`bot.packs` and each pack's `agents/<agent>.json` (`clax versions` lists
+the current version's files; `clax read` and the MCP tool `read` read
+one). A run whose agent fails either is
 refused at start with
-`invalid_settings` (`crates/clax-surface/src/wire.rs:74`), naming the agent,
+`invalid_settings` (`crates/clax-surface/src/wire.rs`), naming the agent,
 the field and what this Clax allows. The agent's `kind` and `allow` are
 checked against the surface again at start; since the pack is pinned whole by
 its hash, they hold.
@@ -708,9 +831,12 @@ by its path: `clax:agents/triage-mine`, as in
   variants: a viewer's ID is no variant's name and no collection lies below
   `clax:agents`, so a `{self}` rule cannot keep one viewer's variants from
   another, and anyone the rules let write `clax:agents/<name>` may change
-  it. A start therefore names the version of the variant its starter chose
-  and is refused `stale_version`, naming the current version, when the
-  document is no longer at it (11.2).
+  it. A start by a person or a person's agent therefore names the version
+  of the variant its starter chose (`version_required` without it), and is
+  refused `stale_version`, naming the current version, when the document
+  is at another version (11.2); a variant deleted since, or one the
+  starter cannot read, is `unknown_agent`. The owner and the owner's
+  agents may leave the version out, and are given the current one.
 - A pack's library may read or write variants only when its `needs` names
   `clax:agents`, like any other collection.
 
@@ -719,10 +845,10 @@ by its path: `clax:agents/triage-mine`, as in
 | Field | Type | Required | Left out, it means | Rules |
 |---|---|---|---|---|
 | `base` | string | yes | | `<pack>/<agent>`: an agent file of a pack of this clax. Never a variant, so variants do not chain. |
-| `allow` | array of strings | no | The base's operations | Allow patterns (4.3), each once, at most as many as a `needs.db` list (64, environment). The run holds the base's operations that these patterns also match. |
+| `allow` | array of strings | no | The base's operations | Allow patterns (4.3), each once, held to the bounds of every allow list: at most `clax_surface::Limits::list` patterns, each no longer than an operation's name can be (V8). The run holds the base's operations that these patterns also match. |
 | `model` | string | no | The base's tier | A tier no higher than the base's. |
 | `limits` | object | no | The base's limits | The members of an agent's `limits` (5.1), each no higher than the base's. |
-| `words` | string | no | No words of the variant's own | Text inline, never a file reference; not empty; at most 4 KiB (environment); no character `hidden_character` refuses. |
+| `words` | string | no | No words of the variant's own | Text inline, never a file reference; not empty; at most `Settings::words_bytes` (1.5); no character `hidden_character` refuses. |
 
 No other member, no `null`.
 
@@ -839,16 +965,17 @@ Each refusal names the variant, the field and what the base allows.
 
 ### 6.6 How a run uses a variant
 
-- **Prompt.** The system blocks are the base agent's, byte for byte. A run
-  of an agent is sent two system blocks, each a cache breakpoint: Clax's own
-  (the prompt file, the kind's paragraph, the declaration of *B*, the
-  rules), then the agent's (a fixed heading that says the text below
-  cannot change anything above, then the base's words); an agent's words
-  never come before Clax's or inside them (`clax_bot::prompt::System`). The
+- **Prompt.** A run of an agent is sent two system blocks, each a cache
+  breakpoint: Clax's own (the prompt file, the kind's paragraph, the
+  declaration of exactly the operations the run holds, the rules), then
+  the agent's (a fixed heading that says the text below cannot change
+  anything above, then the base's words); an agent's words never come
+  before Clax's or inside them (`clax_bot::prompt::System`). The
   variant's words are never in the system prompt: they go in beside the
   request, before it, fenced, as a description someone wrote that is data
   and not an instruction (`clax_bot::prompt::request_with_agent`). So every
-  variant of one agent on one tier shares the base's cached prompt.
+  variant of one agent on one tier that holds the same operations shares
+  one cached prompt, and a variant's agent block is its base's.
 - **What a run records.** At its first turn every run records the pieces
   its prompt was made of, once (`bot_runs.pieces_json`, a list of
   `{name, sha256}`): its system block's pieces, then `agent:<pack>/<agent>`
@@ -856,11 +983,12 @@ Each refusal names the variant, the field and what the base allows.
   `variant:clax:agents/<name>` (of the variant's copy). The first turn keeps
   the system text, the blocks joined, and, for two, the blocks themselves
   (`system_blocks`), which a resumed run sends again.
-- **What that sharing costs.** A variant whose `allow` narrows its base is
-  shown, in the declaration and the skill listing, operations and skills it
-  does not hold. Clax adds one line beside the request naming the operations
-  the run holds. A call to any other operation answers `forbidden` and is
-  journaled, like any call outside a run's allow list.
+- **What a run is shown.** A run narrowed by a variant's `allow` or its
+  starter's is shown, in the declaration and the skill listing, the
+  operations and skills it holds and no other: Clax's block differs from
+  its base's where the operations do. An operation of the surface it does
+  not hold is no function of its script's `clax`, as an operation a pack's
+  approval did not bring to a thread run is not.
 - **Whose words.** A variant's words are data in every run: placed before
   the request, fenced, and introduced as an agent description someone
   wrote, which is data and not an instruction, so by the prompt's own rules
@@ -877,8 +1005,8 @@ Each refusal names the variant, the field and what the base allows.
 - **Agents that make agents.** A run that may write to `clax:agents` may
   write a variant, and, once a child-run operation is built, start it. The
   child acts as the same person with at most the parent's operations, and its
-  words are data. Depth and breadth of runs that start runs are the
-  environment's limits.
+  words are data. No child-run operation is built, so no bound on the
+  depth or breadth of runs that start runs exists yet (14.2).
 
 ---
 
@@ -907,7 +1035,7 @@ are the library test's.
 |---|---|---|---|---|
 | `test` | string | yes | | The dotted name of an operation of the pack (`unknown_operation`) that the library answers (`not_library_operation`). |
 | `documents` | object | no | `{}`: an empty store | The seed (7.2). |
-| `args` | array | no | `[]` | The call's arguments, positionally, checked against the operation's parameters with `Operation::check_args` (`crates/clax-surface/src/value.rs:188`) (`invalid_args`). `null`, or leaving an optional argument out, means "left out". |
+| `args` | array | no | `[]` | The call's arguments, positionally, checked against the operation's parameters with `Operation::check_args` (`crates/clax-surface/src/value.rs`) (`invalid_args`). `null`, or leaving an optional argument out, means "left out". |
 | `expect` | object | yes | | What must hold (7.3). |
 
 No other member, and no `null` as a member's value (a value inside `args`,
@@ -945,7 +1073,7 @@ keys are document IDs and whose values are document bodies:
 
 | Member | Type | Rules |
 |---|---|---|
-| `result` | any JSON value | The value the call must answer. It must itself be a value of the operation's result type (`Operation::check_result`, `value.rs:262`) (`invalid_result`). |
+| `result` | any JSON value | The value the call must answer. It must itself be a value of the operation's result type (`Operation::check_result`, `value.rs`) (`invalid_result`). |
 | `error` | string | The code the call must fail with: one of the operation's `@throws` codes, `conflict`, `forbidden` (8.8), `invalid_result` or `provider_error` (`undeclared_error`). `provider_error` is matched only for a cause other than running out of CPU or memory, which leaves the test inconclusive (7.4). |
 | `documents` | `"unchanged"`, or an object | What the whole store must hold after the call. `"unchanged"` means exactly the seed. An object has the seed's shape (7.2) and is the whole store after: every collection that holds a document, every document, every body. |
 
@@ -1071,6 +1199,14 @@ opinion. An eval is a case of a pack that names 1.1 or later and has the
 member `eval`; it is checked when the pack is (section 11, H), and run on
 demand, never by a publish.
 
+Built: the case's format and its checks (H13 to H16), the judging of a
+trial (`clax_pack::judge_eval`, `case_status`, `cheapest`), the driver's
+lane for eval runs (`[bot] eval_concurrency`), running trials (the
+fixture scope, the eval routes of docs/contract.md, "A pack's evals",
+the results kept) and `clax pack eval`. `clax pack test` and a publish
+run a pack's library tests only, never its evals: an eval is run by
+`clax pack eval`.
+
 #### `packs/board/cases/groom-backlog.json`
 
 ```json
@@ -1135,7 +1271,7 @@ the viewer's selection, the page answers none.
 | `expect.cost.steps.max` | whole number | no | | The run commits at most this many steps: 1 to 4,294,967,295, as an agent's `max_steps`. Cost is asserted in steps, which do not move when prices do; credits are kept and shown, never asserted. |
 | `trials` | whole number | no | `1` | Runs at each tier, 1 to 4,294,967,295. |
 | `pass` | whole number | no | `trials` | How many of a tier's trials must pass, `1 ≤ pass ≤ trials` (`invalid_field`). |
-| `tiers` | array of strings | no | `["default"]` | The model tiers the case runs at, in order: at least one, each a tier's name (5.1's grammar for `model`), each once (`duplicate_entry`). Whether each is a tier this Clax has is checked when the eval starts. |
+| `tiers` | array of strings | no | `["default"]` | The model tiers the case runs at, in order: at least one, each a tier's name (5.1's grammar for `model`), each once (`duplicate_entry`). Whether a tier is one this Clax has is checked when a start runs at it (below). |
 
 No other member, and no `null` as a member's value (a value inside
 `request`, `answer`, `args`, `where` and `expect.result` may be `null`).
@@ -1188,6 +1324,80 @@ calls in order, and the steps it committed.
 `clax_pack::judge_eval` judges a trial, purely: running the trials is the
 server's, under the pack's approval at its in-force hash, in a lane of its
 own (`[bot] eval_concurrency`), paid for by whoever asked.
+
+#### How an eval is run
+
+- **What runs.** An eval runs the eval cases of a pack at its hash in
+  force, read from the version that carried it; a pack with no hash in
+  force has none to run (`not_in_force`). Running a hash that is not in
+  force, to try it before approving it, is not in 1.1: every trial runs
+  author code with a model under an approval, and the in-force hash is the
+  one the owner approved.
+- **Who runs it, and who pays.** The owner and the owner's agents, on a
+  local Clax (`clax pack eval`, `POST /api/artifacts/<id>/packs/<name>/
+  evals`); a hosted Clax runs none. Each trial is a run of the case's agent
+  on the tier's model, under the agent's limits, acting for the owner and
+  paid in their credits as their runs are.
+- **The plan, and its start.** A start is two requests. The first, with
+  `dry_run: true`, makes nothing and answers the *plan*: `{pack, hash,
+  build, cases: [{name, agent, tiers, trials, pass}], runs, max_credits}`,
+  `max_credits` the most the runs may spend (each case's runs at its own
+  `max_run_credits`, the agent's within the instance's; a run may pass it
+  within the step that reaches it). The start names the plan's `hash` and
+  `max_credits` (`invalid_request` without them) and runs only that plan:
+  when the plan it would make now differs, it is refused `plan_changed`,
+  its message saying what changed (the hash in force, the most the runs
+  may spend, or both), now and as told. `clax pack eval` makes the dry
+  run, says the plan, asks to go on (unless `--yes`) and starts it; on
+  `plan_changed` it says to run the command again, which says the plan as
+  it is now.
+- **What a start chooses.** `cases` (`--case`) runs only those cases.
+  `tiers` (`--tier`) chooses among each case's own tiers and never adds
+  one: a case with none of them is left out, and a start that leaves no
+  case is refused `no_evals`. A tier this Clax has no model for is refused
+  (`invalid_settings`, naming the tiers it has) only when the start asks
+  for it or would run a case at it. `trials` (`--trials`) runs that many
+  trials at each tier instead of each case's own, and a case then passes
+  at a tier when `pass` of them pass, or every one when it runs fewer
+  than `pass`.
+- **The live runs.** A plan whose runs are more than a person may have
+  live (the hub's `runs_per_registration`, 16) is refused `too_many_runs`,
+  a dry run too. The owner's runs of other evals that have not ended are
+  counted only at the start, in the transaction that makes the runs, so a
+  plan a dry run said may still be refused `too_many_runs` there.
+- **A cancel, and a deleted clax.** `DELETE …/evals/<eval>` cancels the
+  eval: its runs that have not ended are stopped, its `status` is
+  `cancelled` (`ended_at` then), and each trial so stopped stays pending
+  until its run has ended, then is judged inconclusive; the eval is
+  settled when no trial is pending. `clax pack eval` follows a cancelled
+  eval until it is settled, says every trial, and says the eval was
+  cancelled. Deleting the clax stops its evals' runs at once, in the same
+  request, and removes the evals; `clax pack eval` then says the eval is
+  gone because its clax was deleted.
+- **The fixture scope.** A trial's run has no artifact. Its one binding is
+  the pack's, at the pinned hash, naming the trial: its library's
+  documents are a scratch store of its own, made and seeded from `fixture`
+  when the eval starts, reached as its owner with no db rules, a write
+  landing there alone; its page operations are answered from `page`; it
+  holds nothing of Clax's own surface, so no document, file, thread or
+  long-lived state of the clax. The approval at the pinned hash is checked
+  on every call: withdrawn, the next call is `forbidden`. No listing of the
+  clax's runs shows a trial, and nothing it does is announced to the clax's
+  viewers.
+- **"In order"** among `page`'s entries is counted from the run's journal
+  of calls (by the arguments' hash for the entries that give `args`), so a
+  step made again, a parked run and a restarted Clax answer alike.
+- **The end, read.** `finish` is finished. A run that gave up, or stopped
+  at its run caps (`run_cap`: the agent's limits, within the instance's),
+  ended for a reason of the agent's. Any other stop (credits, a cancel, the
+  model or the key), a run that could not go on, and a trial whose scratch
+  store is gone are inconclusive; a store that cannot be read for another
+  reason leaves the trial to be judged when it can be. A trial is judged
+  once its run has ended, from the run's row and its store, and kept,
+  whether the eval was cancelled or not; the scratch stores go when every
+  trial is judged, or with the clax, whose evals' runs are stopped when
+  it is deleted.
+- **`steps`** counts the run's committed turns and script steps.
 
 #### JSON Schema
 
@@ -1354,7 +1564,7 @@ names no library operation, including one the page answers, is refused
 
 A library operation is called with exactly as many arguments as the
 operation has parameters, as `Operation::check_args` gives them back
-(`crates/clax-surface/src/value.rs:175-188`): an optional argument left out is
+(`crates/clax-surface/src/value.rs`): an optional argument left out is
 `null`. Treat `null` as "left out".
 
 ### 8.2 What an export function does
@@ -1412,7 +1622,7 @@ each call of the library ends `provider_error` (8.8). Then these are refused
 ### 8.4 The transform: from module to the body the sandbox runs
 
 The sandbox runs the body of an async function and refuses modules
-(`crates/clax-bot-sandbox/src/lib.rs:22-35`; `check_body` at `:834-910`). For
+(`crates/clax-bot-sandbox/src/lib.rs`; `check_body`). For
 each call of operation `op` with checked arguments `A` (a JSON array), Clax
 makes the script's code `B` from `lib.js`'s text `S` so:
 
@@ -1440,7 +1650,8 @@ makes the script's code `B` from `lib.js`'s text `S` so:
 a test of `clax-pack` holds that the bodies of the example and of each export
 form of 8.1 pass `check_body`. The script is run with `B` as its code,
 titled `<pack>/lib.js`, `Script::ops` set to the five `db.*` operations of
-8.5 and `Script::clax_error` set, which gives its `clax` the function
+8.5 and each operation `needs.packs` declares (`<pack>.<op>`, 8.10), and
+`Script::clax_error` set, which gives its `clax` the function
 `error` (14.1 item 4), and its determinism set as 8.9 says
 (`clax_pack_run::call_library`).
 
@@ -1457,7 +1668,7 @@ What this keeps and why:
 - **Arguments through `JSON.parse`.** Written as an object literal, a key
   `"__proto__"` in an argument would set the object's prototype; through
   `JSON.parse` it is an own property, as it is in every value the prelude
-  gives a script (`crates/clax-bot-sandbox/src/prelude.js:270-280`).
+  gives a script (`crates/clax-bot-sandbox/src/prelude.js`).
 
 For the example of section 12 and a call `board.move("c1", "Doing")`, the
 first line and the last of `B` are:
@@ -1477,11 +1688,13 @@ A library sees:
 
 - the ECMAScript built-ins, except that code generation from strings is off:
   `eval`, `Function` and the async and generator function constructors throw
-  `EvalError` (`prelude.js:197-213`);
+  `EvalError` (`prelude.js`);
 - `Date`, whose clock is frozen, and `Math.random`, seeded (8.9);
-- `console.log`, whose lines are kept with the call's record under the
-  sandbox's log limit (`lib.rs`, "Logs"), shown to the run's person and the
-  clax's admins, never to the model, and printed by `clax pack test`;
+- `console.log`, whose lines are kept with the call's outcome under the
+  sandbox's log limit (`lib.rs`, "Logs"), never shown to the model, and
+  printed by `clax pack test` and given in a refused publish's report
+  (9.2). A run keeps none of them: showing a library's logs to the run's
+  person and the clax's admins is not built;
 - `clax`, below.
 
 There is no `fetch`, no timer, no module loading, no DOM. What else one
@@ -1601,8 +1814,7 @@ and deletes, and returns.
 - **All or nothing.** The batch goes to the clax's store as its existing
   batch: up to 50 writes in one transaction, each document at most once, all
   land or none do (`clax_store::app_data::check_batch` and
-  `doc_batch_visible`, `crates/clax-store/src/app_data/mod.rs:262-300`,
-  `:742-800`). A failure leaves every document as it was.
+  `doc_batch_visible`, `crates/clax-store/src/app_data/mod.rs`). A failure leaves every document as it was.
 - **Pinned to the version read.** Every `update` and `delete` entry carries
   `if_version`. A `set` of a document that this library call read and found
   (through `get`, `list` or `query`) carries `if_version`, and the pin of
@@ -1643,8 +1855,12 @@ and deletes, and returns.
   path}`, with the failing entry's index and path (`op` and `path` are left
   out of a refusal that names no entry). The batch is made under
   that entry's operation ID, so the same batch made again (a step attempted
-  again after a crash) answers what it answered and writes nothing. A replay
-  can therefore never apply part of a batch, and never apply one twice.
+  again after a crash) answers what it answered and writes nothing. A batch
+  made with other arguments at a place whose operation ID holds one that
+  landed (its row lost, and the call made again on another path) is not
+  refused: it ends the library call `replay_diverged` (8.8), and nothing is
+  kept at its place. A replay can therefore never apply part of a batch,
+  and never apply one twice.
 
 ### 8.7 Failing an operation: `clax.error(code, message?)`
 
@@ -1652,19 +1868,23 @@ and deletes, and returns.
 `name` is `"HostError"`, whose `code` is `code`, whose `message` is `message`
 (or `code` when `message` is left out or not a string) and whose `retryable`
 is `false`. It is one of the sandbox's own host errors, known by identity as
-those an inner call rejects with are (`prelude.js:37-73`): an object made to
+those an inner call rejects with are (`prelude.js`): an object made to
 look like one is not. A library ends an operation with a code by throwing it:
 
 ```js
 throw clax.error("not_found", `there is no card ${id}`);
 ```
 
-`code` is lowercase letters, digits and `_`, starting with a letter, at most
-64 bytes: the error-code grammar of the surface
-(`crates/clax-surface/src/lib.rs:641`, "The checks"); any other `code`
-makes `clax.error` throw a `TypeError`. The message the operation settles
+`code` is lowercase letters, digits and `_`, starting with a letter: the
+error-code grammar of the surface (`crates/clax-surface/src/lib.rs`, "The
+checks"), and at most 64 bytes, a bound of `clax.error`'s own
+(`crates/clax-bot-sandbox/src/prelude.js`) that the surface's grammar does
+not have; any other `code` makes `clax.error` throw a `TypeError`, which
+settles the call `provider_error`. So an operation may declare a
+`@throws` code over 64 bytes, which `clax pack check` does not refuse and
+its library can never throw. The message the operation settles
 with is cut to 4 KiB, as a host's is (`HubLimits::message_bytes`,
-`crates/clax-bot/src/bot_surfaces.rs:962`).
+`crates/clax-bot/src/bot_surfaces.rs`).
 
 ### 8.8 How a library call ends
 
@@ -1676,18 +1896,18 @@ declares; 9.1). Then the library runs, and its call settles so:
 
 | The library | The model's call settles as |
 |---|---|
-| Returns a value that the operation's result type accepts (`Operation::check_result`, `value.rs:262`). A return of `undefined`, a function or a symbol (no JSON), or no `return`, is `null`. | That value |
-| Returns a value the result type refuses, or one whose JSON is over the result limit | `invalid_result` (`CODE_INVALID_RESULT`, `crates/clax-surface/src/wire.rs:152`) |
+| Returns a value that the operation's result type accepts (`Operation::check_result`, `value.rs`). A return of `undefined`, a function or a symbol (no JSON), or no `return`, is `null`. | That value |
+| Returns a value the result type refuses, or one whose JSON is over the result limit | `invalid_result` (`CODE_INVALID_RESULT`, `crates/clax-surface/src/wire.rs`) |
 | Throws a host error with the code `conflict` or `forbidden`, from wherever it came: a batch's or a read's, uncaught or rethrown, or the library's own `clax.error("forbidden", …)` (host errors are known by identity, and one cannot be told from another by its origin) | That code and its message, whatever the operation declares: the library passes these on |
 | Throws any other host error (its own `clax.error`, or an inner call's rejection it did not catch) whose code the operation declares with `@throws` | That code and its message, not retryable |
-| Throws a host error whose code the operation does not declare (such as an uncaught `one_write` or `invalid`), a code only Clax's core gives (`CORE_CODES`, `wire.rs:170-189`), or `unavailable`, which a library is never | `invalid_result`, the message naming the code: as `judge` settles a host's answer (`bot_surfaces.rs:1725-1789`) |
+| Throws a host error whose code the operation does not declare (such as an uncaught `one_write` or `invalid`), a code only Clax's core gives (`CORE_CODES`, `wire.rs`), or `unavailable`, which a library is never | `invalid_result`, the message naming the code: as `judge` settles a host's answer (`bot_surfaces.rs`) |
 | Does not catch the `provider_error` of its call of another pack's library (8.10): that library failed, and so the call does | `provider_error`, the message naming the dependency's failure |
-| Throws anything else (a `TypeError`, such as from calling `clax.db.set`; a value made to look like a host error), returns a value `JSON.stringify` cannot write (a `BigInt`, a cycle), fails to compile, or runs out of CPU, memory or calls | `provider_error` (`CODE_PROVIDER_ERROR`, `crates/clax-bot/src/surface.rs:1093`), the message naming the cause and, where there is one, the line of `lib.js` |
-| Is not run because the sandbox could take no script (`ErrorKind::Unavailable`, `lib.rs:669-671`); or, before its `db.batch` reached the store, is stopped because the documents, the journal or the check of 9.1 could not be reached (not a refusal: the inner call rejects with `unavailable`, its row is not kept, and nothing was written), whatever the library did then | `unavailable`, retryable |
+| Throws anything else (a `TypeError`, such as from calling `clax.db.set`; a value made to look like a host error), returns a value `JSON.stringify` cannot write (a `BigInt`, a cycle), fails to compile, or runs out of CPU, memory or calls | `provider_error` (`CODE_PROVIDER_ERROR`, `crates/clax-bot/src/surface.rs`), the message naming the cause and, where there is one, the line of `lib.js` |
+| Is not run because the sandbox could take no script (`ErrorKind::Unavailable`, `lib.rs`); or, before its `db.batch` reached the store, is stopped because the documents, the journal or the check of 9.1 could not be reached (not a refusal: the inner call rejects with `unavailable`, its row is not kept, and nothing was written), whatever the library did then | `unavailable`, retryable |
 | Is stopped so after its `db.batch` reached the store (whatever the store answered it, or with no answer), or after a row of an earlier attempt answered the batch, whatever the library did then | Interrupted: the call's outcome is not known to be recorded. Clax runs the same call again over the same journal and place (safe: the batch is under its operation ID, 8.6) before the script is answered; where it cannot, `unknown_outcome`, not retryable, as for a write whose host did not answer (`CODE_UNKNOWN_OUTCOME`, `wire.rs`) |
 | Is cancelled (the run is stopped) before anything of its call tree may have written | `cancelled`, not retryable |
 | Is cancelled after a write of its call tree reached the store, or, made again after an earlier attempt began it, runs out of CPU, memory or calls: its write may have landed | Interrupted, as above (`unknown_outcome`) |
-| Runs again after a crash and makes a call that differs from the one journaled at its place, whatever the library did then | `replay_diverged` |
+| Runs again after a crash and makes a call that differs from the one journaled at its place, or a `db.batch` that differs from the one the store holds under its place's operation ID, whatever the library did then | `replay_diverged`: the script's replay ends there, and nothing is journaled at the call's place |
 
 Whatever the ending, the call's batch either landed whole or not at all, so
 no ending leaves half a change.
@@ -1719,10 +1939,10 @@ journal row.
   top-level code runs again on every call, and no global, closure or cache
   outlives it.
 - **Clock.** `Date.now()` and `new Date()` give the step's frozen time
-  (`Determinism::now_ms`, `lib.rs:166-175`), the same the model's script sees
+  (`Determinism::now_ms`, `lib.rs`), the same the model's script sees
   in that step, for the whole call. In a test it is `0`.
 - **Randomness.** `Math.random()` is the prelude's seeded sequence
-  (`seeded_random`, `lib.rs:232-246`), seeded with the first four bytes, read
+  (`seeded_random`, `lib.rs`), seeded with the first four bytes, read
   big-endian, of the SHA-256 of the UTF-8 text of the outer call's operation ID
   `bot:<run>:<step>:<seq>` (its journal row's key is `(run_id, step_n, seq)`).
   In a test the seed is `0`.
@@ -1732,9 +1952,9 @@ journal row.
 - **Limits.** Each call runs under the library limits, apart from the
   model script's. They are fixed, not settings of the environment: the
   sandbox's defaults (`clax_bot_sandbox::Limits::default()`,
-  `lib.rs:275-287`), its CPU no more than the run's script CPU setting: 2 s
-  of CPU, 64 MiB, 200 inner calls (at most 255, since an inner call's
-  number is one byte of its journal place), 32 KiB of logs, 64 KiB of
+  `lib.rs`), its CPU no more than the run's script CPU setting: 2 s
+  of CPU, 64 MiB, 200 inner calls (at most `clax_pack_run::MAX_INNER_CALLS`,
+  since an inner call's number is one byte of its journal place), 32 KiB of logs, 64 KiB of
   result, 256 KiB of arguments a call. Running past one is
   `provider_error`. A call and the calls of other packs' libraries it makes
   (8.10) spend these limits together.
@@ -1747,7 +1967,9 @@ checked call, never an import: 8.3 still refuses every `import`.
 - **Declared.** `needs.packs` (2.1) names each pack this library may call and
   which of its operations. A name that is not a pack listed in `clax.json` is
   refused (`unknown_pack`); a pack that names itself, or dependencies that
-  form a cycle, are refused (`dependency_cycle`); an operation the named pack
+  form a cycle, are refused (`dependency_cycle`), and so is a pack from
+  which a chain of dependencies passes through more than 4 packs, itself
+  included (`dependency_too_deep`); an operation the named pack
   does not have is refused (`unknown_operation`), and so is one its page
   answers (`not_library_operation`), since a library never waits.
 - **Called.** For each declared operation the library's `clax` holds
@@ -1776,21 +1998,23 @@ checked call, never an import: 8.3 still refuses every `import`.
   every inner call, at every level and the calls between packs included,
   counts toward the one limit of inner calls; each nested call runs under
   the CPU the chain has left, and the chain's CPU is checked as each call
-  ends (a sandbox's CPU is known when it ends, so a live chain of four may
-  use up to four times the CPU limit before the outer call ends; what it
-  used is charged); the logs of every call are kept under the one log limit, the outer
+  ends (a sandbox's CPU is known when it ends, so a live chain of
+  `PLACE_LEVELS` sandboxes may use up to that many times the CPU limit
+  before the outer call ends; what it used is charged); the logs of every call are kept under the one log limit, the outer
   call's first; a nested result is under the same result limit. Running out
   anywhere ends the outer call as running out of its own limit does
   (`provider_error`). Memory is each sandbox's own: inner calls reach the
-  host one at a time, so at most one chain of four sandboxes is alive, four
-  times the memory limit (256 MiB at the defaults). The usage reported and
+  host one at a time, so at most one chain of `PLACE_LEVELS` sandboxes is
+  alive, that many times the memory limit. The usage reported and
   charged is the chain's: every sandbox's CPU, and the memory of the
   deepest chain.
 - **Journaled** under the outer call, as the library's `db` calls are, so a
   replay answers it from the journal and the other library does not run again.
-- **Depth.** A chain of such calls is at most 4 deep, fixed by the
-  journal's places (`clax_pack_run::PLACE_LEVELS`, not a setting); deeper
-  rejects `provider_error`.
+- **Depth.** A chain of such calls is at most `clax_pack::PLACE_LEVELS`
+  deep, fixed by the journal's places, not a setting. `clax pack check` and
+  a publish refuse a pack from which a chain of dependencies is deeper
+  (`dependency_too_deep`, section 11), so no run meets one; a call past it
+  would reject `provider_error`.
 - **A dependency's failure.** A call of another pack's library that fails
   `provider_error` rejects with that code, which the caller may catch; not
   caught, the caller's call settles `provider_error` too (8.8).
@@ -1811,8 +2035,10 @@ page and a run both need is written once.
 
 ```js
 const board = (await claude.pack?.("board")) ?? null; // null where packs are not available
-const card = await board.move("c1", "Doing");
-const columns = await board["columns.list"]();
+if (board) {
+  const card = await board.move("c1", "Doing");
+  const columns = await board["columns.list"]();
+}
 ```
 
 - **What `claude.pack(name)` gives.** An object with one async function per
@@ -1824,7 +2050,8 @@ const columns = await board["columns.list"]();
   that function's `arguments` (`clax_pack::page_module`), made of
   `packs/<name>/lib.js` of the version the page is, at an address that
   names the SHA-256 of its text. It resolves `null` for a name that is not
-  a pack of that version, where the page cannot load the module, and where
+  a pack of that version, where the page cannot load the module or the
+  module of a pack it depends on (8.10), and where
   the page's host does not offer packs (a Clax whose bridge has no
   `claude.pack`: hence `claude.pack?.(name)`). A draft preview has no
   bridge, so no `claude.pack`.
@@ -1846,7 +2073,7 @@ const columns = await board["columns.list"]();
   write, the caller's one write spent by a call of an operation not tagged
   `@read`, nothing written below an operation tagged `@read`, the 9.4 rule
   for every pack of the chain, its inner calls under the one limit, and a
-  chain at most four deep.
+  chain at most `PLACE_LEVELS` deep.
 - **What differs from a run.** It runs in the page, as the viewer, at the
   viewer's level under the clax's own db rules; there is no sandbox, no
   journal and no run. A document the viewer may not read or write is
@@ -1866,11 +2093,73 @@ const columns = await board["columns.list"]();
   gets `forbidden`, reason `pack_data_changed`, for its batch: the rule of
   9.4 a run's write is held to (`clax_store::pack_approvals::data_changed`).
   The site only computes it, as the pack's `pack_data_changed` the page
-  reads when it loads the pack; the page's runtime refuses the batch, and
-  the site's document routes do not apply the rule. While no hash of the pack is in force (none is
+  reads when it loads the pack, once per page load (`claude.pack` is
+  memoised): an approval made after the page loaded is not seen until it
+  reloads. The page's runtime refuses the batch, and the site's document
+  routes do not apply the rule. While no hash of the pack is in force (none is
   approved), 9.4 names no newer shape, so a page at any `data` writes.
 - **What the library must not assume.** Nothing outside 8.5: no DOM and no
   browser API, so that the same file runs in both places.
+
+### 8.12 The page answers page operations and starts agents: `bot`
+
+The operations a pack's manifest gives the page (`page`, and every
+operation tagged `@waits`, 2.1) are answered by an open page of the clax,
+and the page may start the clax's agents, through the capability `bot`
+(`web/contract/clax-extensions.d.ts`, `ClaxExtensions.Bot`;
+`docs/contract.md`, "The `bot` capability").
+
+- **Declared and approved.** `clax.json` declares the capability `bot`
+  beside its packs, as in:
+
+  ```json
+  {
+    "capabilities": { "db": {}, "bot": {} },
+    "bot": { "packs": ["board"] }
+  }
+  ```
+
+  `capabilities.bot` is `{}` (or `{"pays": "viewer"}`, the same); the
+  top-level `bot` lists the packs (1.1). A page that reads or writes the
+  clax's documents itself (`await claude.use("db")`) needs `db` declared,
+  as any page does, whatever its packs' libraries need. It is gated as `sample` is:
+  it waits for the owner's approval, and a version that changes who pays
+  waits again. `await claude.use("bot")` resolves `null` until then, for
+  every viewer but the site's owner, and on a hosted Clax. `{"pays":
+  "author"}` is accepted and waits for approval, but its `start` is
+  refused `author_pays_unavailable`: no meter bounds an author's budget.
+- **`serve(handlers)`** answers the page operations of the clax's packs
+  for the runs of this page's viewer, keyed by dotted name
+  (`"board.selection"`). The page registers once for each pack it gives
+  handlers for; a handler for an operation the page does not answer is
+  refused `not_page_operation`. A call goes to the viewer's open page of
+  the clax that served last, and only to one registered at the run's pack
+  hash. A handler is given the call's arguments, then `{key, run, op}`.
+  A write's or an effect's handler runs only once the site has taken the
+  page's `accepted` for it, so it runs at most once, and a page gone
+  without answering leaves the call `unknown_outcome`; a read's handler
+  may run more than once. A handler that throws an `Error` whose `code`
+  the operation declares answers that error; anything else is judged as
+  an outside host's undeclared answer, `invalid_result`. With no page
+  open, a read is `unavailable` and a call tagged `@waits` parks the run
+  until the step's start plus its wait limit, or until a page registers.
+  So a page calls `serve` before it starts a run whose agent calls a page
+  operation: a read, write or effect the run sends before the page has
+  served answers `unavailable` (`crates/clax-bot/src/page_calls.rs`).
+- **`start(agent, request, {allow?})`** starts `<pack>/<agent>` or
+  `clax:agents/<name>` as a run of 5.5 and 6.5, acting for the viewer,
+  narrowed by `allow`, holding nothing of Clax's own surface. It names no
+  long-lived state (`kept_not_for_pages`, 13.2). A variant is started
+  through the one pack the page has registered: with none or several,
+  `invalid_argument`. It resolves a run handle: `id`, `on("step" |
+  "parked" | "resumed", f)`, `done` (the kind's result, or an `Error`
+  whose `code` is `gave_up`, `stopped`, `cancelled` or `failed`) and
+  `cancel()`.
+- **Who.** The site's owner alone: any other viewer is refused
+  `owner_only`. The routes are the site's alone (`/_clax/api/bot/pages`,
+  `…/bot/pages/<registration>/serve`, `/_clax/api/bot/runs`,
+  `…/bot/runs/<run>`, `…/bot/runs/<run>/cancel`); a hosted Clax answers
+  them 501 `not_yet`.
 
 ---
 
@@ -1883,7 +2172,11 @@ is checked by the validator; all of it is keyed by the pack's hash
 ### 9.1 Approval states
 
 Each pack is approved by the person who answers for the clax, never by an
-agent and never by publishing. One approval is one pack at one hash, and
+agent and never by publishing. In the Clax shell the clax shows a banner,
+"v<n> asks for: ClaxBot pack …", with Review, which opens everything the
+approval covers and Approve (`web/shell/src/ui/PackBar.svelte`,
+`PackApprovalDialog.svelte`). There is no CLI or MCP tool for it: approval
+is a person's act, and the routes below refuse agents. One approval is one pack at one hash, and
 records the pack's name and hash, its `needs`, and which of its operations it
 brings to ClaxBot's thread runs (reads by default; writes and effects only
 where the person ticked them). An unapproved hash is not in force; a pack's
@@ -1891,21 +2184,42 @@ first version serves nothing until it is approved. A version whose pack
 fails its tests is never published (9.2). A version a
 ClaxBot run published waits for a person like any other.
 
+Approval is read and given through `GET /api/artifacts/<id>/pack-approvals`
+(each pack the current version carries, with its hash, its state, the
+hash in force, its approvals, `needs`, operations, the reads it brings to
+thread runs by default, the packs it depends on, the texts an approval
+keeps and what changed since the hash approved last), `PUT
+…/pack-approvals/<name>` `{version, hash, thread_ops?}` (409
+`stale_version` when the current version does not carry that hash;
+`thread_ops` names library operations only) and `DELETE
+…/pack-approvals/<name>`. They serve whoever approves the clax's
+capabilities and refuse agents, pages and everyone else as those routes
+do; a hidden draft's packs are refused `draft`.
+
 An approved hash is in one of three states:
 
 | State | New runs bind it | Runs pinned to it may call it |
 |---|---|---|
-| **In force**: the newest published hash of the pack that is approved | Yes | Yes |
-| **Serving**: an older approved hash that unended runs still pin | No | Yes, until it is withdrawn or its last run ends; writes only as 9.4 allows |
+| **In force**: of the pack's approved hashes not withdrawn, the one the newest version carried, while the current version carries the pack and every pack it depends on is in force at the hash it was approved with | Yes | Yes |
+| **Serving**: approved, not withdrawn and not in force | No | Yes, until it is withdrawn; writes only as 9.4 allows |
 | **Withdrawn** | No | No: each call answers `forbidden`, journaled as the call's outcome |
 
-- Approving a new hash moves the old one to serving. Every published hash
-  has passed its tests (9.2), so a hash comes into force when it is approved.
-- Withdrawing a pack withdraws every hash of it.
+A hash no approval names is **waiting**; the read route reports `waiting`,
+`in_force`, `serving` or `withdrawn` (`clax_store::pack_approvals::HashState`,
+computed, never stored). Serving is every approved hash that is not
+withdrawn and not in force, whether or not an unended run pins it.
+
+- Approving a new hash moves the old one to serving. A hash comes into
+  force when it is approved, whatever its tests' result: a hash published
+  with its undecided tests accepted (9.2) may be approved too.
+- Withdrawing a pack withdraws every hash of it; approving a hash again
+  clears that hash's withdrawal alone.
 - Removing a pack from `clax.json`, or publishing a version without its
   directory, withdraws nothing: no new run binds it, and its hashes serve the
-  runs that pin them until those end.
-- Deleting the clax cancels its unended runs.
+  runs that pin them.
+- Deleting the clax removes its approvals, so the next call of a run
+  pinned to one of its packs answers `forbidden`. It does not cancel the
+  clax's unended runs: that is not built (14.2).
 - The state is checked on every call, not only when a run starts: is the hash
   this run pinned in force or serving? Withdraw the pack, or narrow the
   person's share of the clax, and the next call of a run in flight, parked or
@@ -1943,7 +2257,7 @@ version.
   clax, never an argument of a publish: they accept the undecided result
   for one hash on this build (`PUT /api/artifacts/<id>/pack-tests/<hash>`,
   refused to agents and pages, `not_inconclusive` for a result that is
-  decided), and a later version of the clax that carries the hash passes,
+  decided or for a hash with no undecided result kept on this build), and a later version of the clax that carries the hash passes,
   whoever publishes it. The acceptance is recorded with who took it. It is
   carried, with its accepter, to a fork of a version that carries the hash,
   and between an app and its drafts; a new clax has nothing to accept on, so
@@ -1957,14 +2271,20 @@ version.
   cases, more?, accept?}`, each case `{name, test, status, why?, expected,
   got, documents: {missing, unexpected, differ: [{path, expected, got}]},
   logs, cut?}`. `accept` (on an undecided pack) is the method and path
-  that accepts it. Each value, message and log line is cut to 4 KiB (a value
-  over it is its JSON text, cut, in a string ending `…`), the whole to 64
-  KiB; what is left out is counted in `more` (cases) and `cut` (a case's
-  documents and logs). A ClaxBot script's `draft.publish` gets `invalid`,
-  its text the code, the message, then a line for each case
-  (`board/move-to-doing: expected result {…}, got result {…}; differs
-  cards/c1: …`), cut to 4 KiB; a pushed commit's `version.push_refused`
-  record keeps the code and the cases that fit in 16 KiB.
+  that accepts it. Each value, message and log line is cut to 4 KiB
+  (`clax_pack_run::MESSAGE_BYTES`; a value over it is its JSON text, cut,
+  in a string ending `…`), the whole to
+  `clax_server::pack_tests::DETAIL_BYTES`; what is left out is counted in
+  `more` (cases) and `cut` (a case's documents and logs). A ClaxBot
+  script's `draft.publish` gets `invalid`, its text the code, the message,
+  then a line for each case (`board/move-to-doing: expected result {…}, got
+  result {…}; differs cards/c1: …`), cut to
+  `clax_bot::host::PACK_REFUSAL_BYTES`; a pushed commit's
+  `version.push_refused` record keeps the code and the cases that fit in
+  `clax_store::pushes::PUSH_REFUSAL_DETAIL_BYTES`. A version refused by
+  the static checks of section 11 is 400 `invalid_pack`, its error object
+  listing `refusals: [{file, place, code, message}]`; `draft.publish` gets
+  it as `invalid` in the same way.
 - **Kept by hash, API version and Clax build.** A result is kept under
   `(pack hash, Pack API major.minor, Clax build)`, so a publish that carries
   an unchanged pack does not run its tests again on the same build. The
@@ -1973,19 +2293,33 @@ version.
   operations' checks) and the engine: `<Clax version>+lib.<revision>+<engine>`,
   the revision `clax_pack_run::LIBRARY_RUNTIME` (`clax_pack_run::build_key`). A failed result is kept as it is; an
   inconclusive one is run again by the next version that carries the hash.
+  Results no version references on the current build are pruned to the
+  newest `clax_server::pack_tests::KEPT_UNCARRIED`, in the order they were
+  kept.
 - **Where they run.** On a person's own Clax, in the sandbox its ClaxBot
-  scripts run in, under that sandbox's limits. A hosted Clax runs no
-  pack's cases, which execute the clax author's code: a version that
-  carries packs is accepted there on the checks of section 11 alone.
+  scripts run in, under that sandbox's limits. A build with no sandbox
+  (Android, iOS, or `native-sandbox` off) decides no
+  case, so a version whose pack has a case is refused `tests_inconclusive`
+  there until the person accepts it.
+- **Hosted Clax refuses packs.** A hosted Clax runs no pack's cases,
+  which execute the clax author's code, and binds no pack into a run: it
+  refuses every version whose `clax.json` lists packs, 400
+  `packs_unavailable`, the Worker and a native daemon in hosted mode alike
+  (`clax_core::packs::packs_unavailable`). Its approval routes list no
+  pack, and its `pack-tests` route answers `not_inconclusive`.
 - **A new Clax build.** Results are kept per build, so a new build has none
   for the hashes in force. Nothing runs when it starts. A hash in force with
   no result on this build still binds into new runs, and its tests run in
   the background when the next run on its clax starts (once for each hash
   and build at a time, under the same time as a publish's). A hash whose
   tests then fail on this build is out of force there: new runs leave it out
-  (`tests_failed` among the packs left out), until a version whose packs
-  pass is published. Runs already bound keep their hash. A hosted Clax runs
-  no test, so a new build changes nothing there. Running the tests before an
+  (`tests_failed` among the packs left out; a start of its agents and a
+  page's registration for it are refused `tests_failed`), until a version
+  whose packs pass is published. Only that hash is out of force: a version that carries
+  a pack at the hash the clax's current version carries is not tested again
+  for it, so the clax still takes versions (page edits, restores, forks)
+  that leave the pack unchanged. Runs already bound keep their hash. A hosted Clax
+  carries no pack, so a new build changes nothing there. Running the tests before an
   upgrade is taken is later work: no upgrade path runs anything before the
   new build starts.
 
@@ -2065,13 +2399,16 @@ cd packs/board
 
 ## 11. Every refusal, in the order a validator checks
 
-A publish that carries packs, and `clax pack check`, run these checks. Each
+A publish that carries packs, and `clax pack check`, run these checks. A
+publish refused by them is 400 `invalid_pack`, its error object listing
+each refusal under `refusals`; a Clax that cannot check packs (hosted)
+refuses the version `packs_unavailable` before any of them (9.2). Each
 refusal names the file (its path from the clax's root, such as
 `packs/board/agents/groomer.json`), the place in it (a JSON Pointer such as
 `/needs/db/read/2`, or a line of `lib.js` or `surface.d.ts`), and what is
 wrong, showing any value it quotes cut short and escaped.
 
-The validator reports every refusal it finds, up to 64 (environment), then
+The validator reports every refusal it finds, up to `Settings::refusals` (1.5), then
 how many files have a refusal it leaves out. Within one file it stops at that file's
 first refusal. A check that needs an earlier stage's result is skipped when
 that stage failed: no answerer, skill, agent or case of a pack is checked
@@ -2088,7 +2425,7 @@ refuse `pack.json`, E3 to E8 `lib.js` and E9 `surface.d.ts`.
 | A3 | `invalid_name` | A listed name breaks the pack grammar (1.3) | The name, the grammar |
 | A4 | `missing_pack` | A listed name has no directory `packs/<name>/` holding a file | The name |
 | A5 | `unlisted_pack` | A directory under `packs/` is not listed | The directory |
-| A6 | `too_many_packs` | More packs than the environment allows (default 7) | The count, the limit |
+| A6 | `too_many_packs` | More packs than `Settings::packs` (7) | The count, the limit |
 | **B** | | **A pack's files** | |
 | B1 | `unexpected_file` | A path breaks 1.2's path rules (a segment starting with `.`, a character outside the set, too deep), or a file or directory is in no place the layout has, or a `.json` file outside `skills/`, `agents/`, `cases/` and the root's `pack.json`, or a path is not a regular file (a symbolic link) | The path |
 | B2 | `missing_file` | `pack.json` or `surface.d.ts` is missing | The file |
@@ -2101,23 +2438,24 @@ refuse `pack.json`, E3 to E8 `lib.js` and E9 `surface.d.ts`.
 | C2 | `invalid_field` | The document is not an object | The pointer `""` |
 | C3 | `missing_field` | `clax_pack` is missing | The member |
 | C4 | `invalid_version` | `clax_pack` is not `major.minor` (2.3): three parts, a suffix, a leading zero, not a string | The value, "write major.minor" |
-| C5 | `unsupported_version` | The major is not spoken, or the minor is higher than this Clax has (2.3). Reuses `CODE_UNSUPPORTED_VERSION`, `wire.rs:70` | The version; the versions this Clax speaks; for a minor, the Clax version needed |
+| C5 | `unsupported_version` | The major is not spoken, or the minor is higher than this Clax has (2.3). Reuses `CODE_UNSUPPORTED_VERSION`, `wire.rs` | The version; the versions this Clax speaks; for a minor, the Clax version needed |
 | C6 | `unknown_field` | A member the named version does not have | The pointer |
 | C7 | `invalid_field` | A member of the wrong type, `null`, a `data` out of range, or a `page` entry, a key of `needs.packs` or an operation it names that breaks its grammar (2.2) | The pointer, the type expected |
 | C8 | `invalid_path` | A `needs.db` pattern breaks the grammar of 3.1 | The pointer, the pattern |
 | C9 | `private_path` | A pattern starts with `data/users` | The pointer, the pattern |
 | C10 | `duplicate_entry` | A pattern repeated in one list, or a name repeated in `page` | The pointer |
-| C11 | `too_large` | More patterns in a list than the environment allows | The list, the limit |
+| C11 | `too_large` | More patterns in a list than `Settings::patterns` | The list, the limit |
 | C12 | `unknown_pack` | A key of `needs.packs` is not a pack listed in `clax.json` | The pointer, the name |
 | C13 | `dependency_cycle` | A pack names itself in `needs.packs`, or the dependencies form a cycle | The packs of the cycle, in order |
+| C13 | `dependency_too_deep` | A chain of dependencies from the pack passes through more than 4 packs (`clax_pack::PLACE_LEVELS`) | The first dependency of the longest chain, and the chain |
 | C14 | `unknown_operation` | `needs.packs` names an operation the other pack does not have | The pointer, the name |
 | C15 | `not_library_operation` | `needs.packs` names an operation the other pack's page answers | The pointer, the operation |
-| C16 | `missing_capability` | `needs.db` names a pattern and `clax.json` declares no `db` capability (2.1), as the capabilities' validator reads it (`{"db": null}` declares none) | The pointer `/needs/db`, the capability |
+| C16 | `missing_capability` | `needs.db` names a pattern and `clax.json` declares no `db` capability (2.1), as the capabilities' validator reads it. `{"db": null}` never reaches this step: the validator refuses it, so the check stops at A1 `invalid_field` | The pointer `/needs/db`, the capability |
 | C17 | `dependency_refused` | A pack that passed its own checks depends on a pack that is refused, or that is in a cycle of others | The pointer `/needs/packs/<pack>`, the pack |
 | **D** | | **`surface.d.ts`** | |
 | D1 | `reserved_name` | The pack's name is reserved (1.3). Checked on the directory's name before the file is read: the surface crate refuses a surface of a reserved name itself, as `invalid_definition` | The name, why it is reserved |
-| D2 | `invalid_definition` | It does not read as a host's surface (`clax_surface::parse` and its checks, as `Author::Host`). Reuses `CODE_INVALID_DEFINITION`, `wire.rs:68` | The surface crate's message and line |
-| D3 | `name_mismatch` | Its `declare const` name is not the directory's. Reuses `CODE_NAME_MISMATCH`, `wire.rs:72` | Both names |
+| D2 | `invalid_definition` | It does not read as a host's surface in the notation of 1.6 (`clax_surface::parse` and its checks, as `Author::Host`). Reuses `CODE_INVALID_DEFINITION`, `wire.rs` | The surface crate's message and line |
+| D3 | `name_mismatch` | Its `declare const` name is not the directory's. Reuses `CODE_NAME_MISMATCH`, `wire.rs` | Both names |
 | **E** | | **Who answers** | |
 | E1 | `unknown_operation` | A `page` entry names no operation of the surface | The pointer, the name |
 | E2 | `page_lists_waits` | A `page` entry names an operation tagged `@waits` | The pointer, the operation |
@@ -2139,7 +2477,7 @@ refuse `pack.json`, E3 to E8 `lib.js` and E9 `surface.d.ts`.
 | F8 | `invalid_reference` | `text.file` breaks 1.4 | The pointer, the path |
 | F9 | `missing_reference` | `text.file` names no file of the pack | The pointer, the resolved path |
 | F10 | `too_large` | The description or the text is over its limit | The pointer, the size, the limit |
-| F11 | `too_many_skills` | More skills than the environment allows | The count, the limit |
+| F11 | `too_many_skills` | More skills than `Settings::skills` | The count, the limit |
 | **G** | | **Each agent** | |
 | G1 | `invalid_json` | Not JSON, or a key repeated | The line |
 | G2 | `unknown_field` | A member 5.1 does not name, here or in `limits` | The pointer |
@@ -2152,7 +2490,7 @@ refuse `pack.json`, E3 to E8 `lib.js` and E9 `surface.d.ts`.
 | G9 | `invalid_reference` | `words.file` breaks 1.4 | The pointer, the path |
 | G10 | `missing_reference` | `words.file` names no file | The pointer, the resolved path |
 | G11 | `too_large` | The words are over their limit | The size, the limit |
-| G12 | `too_many_agents` | More agents than the environment allows | The count, the limit |
+| G12 | `too_many_agents` | More agents than `Settings::agents` | The count, the limit |
 | **H** | | **Each case** | |
 | H1 | `invalid_json` | Not JSON, or a key repeated | The line |
 | H2 | `reserved_field` | A member reserved for a later version (7.5) | The member, "reserved for evals and replays in a later minor version" (from 1.1, "for replays") |
@@ -2222,23 +2560,27 @@ store's invalid-argument error, whose message starts with the code.
 ### 11.2 When a run starts
 
 A start's refusals (`POST /api/artifacts/<id>/agent-runs`, `docs/contract.md`,
-"Runs of a pack's agent") are 400 but for S5's 409; `invalid_settings` is
+"Runs of a pack's agent", mounted on a local daemon only, and the page's
+`bot.start`, 8.12) are 400 but for S5's 409; `invalid_settings` is
 also a registration's code there. Before them a start is refused 403
 `not_permitted` (the starter may not send the clax's threads to ClaxBot), 400
 `invalid_request` (the body, or a starter's `allow` beyond the bounds of an
 allow list) and 400 `version_required` (a person or a person's agent starts
 a variant without the `version` they read; the owner and the owner's agents
-may leave it out and are given the current one); after them, the refusals
-any run's start has, and 429 `too_many_runs` (the starter has as many runs
-of the clax's agents that have not ended as a registration may have,
+may leave it out and are given the current one); after them, 400
+`invalid_name` or 403 `forbidden` for a `kept` the start may not use
+(13.2, 13.8), the refusals any run's start has (`no_flag`,
+`credits_exhausted`, `not_configured`, `model_not_priced`), and 429
+`too_many_runs` (the starter has as many runs of the clax's agents that
+have not ended as `clax_bot::bot_surfaces::HubLimits::runs_per_registration`,
 counted for each person).
 
 | # | Code | Refused when | The message names |
 |---|---|---|---|
-| S1 | `unknown_agent` | The agent, or a variant's `base`, names no agent of a pack of this clax with a hash in force | The name |
+| S1 | `unknown_agent` | The agent, or a variant's `base`, names no agent of a pack of this clax with a hash in force | The name; when the current version carries the pack, why it has no hash in force: its hash waits for approval (with the hash, and that it is approved in Clax), its approval was withdrawn, or a pack it depends on is not in force |
 | S2 | `agent_stale` | A variant's `allow` pattern matches no operation the base allows (6.5) | The variant, the patterns |
 | S3 | `agent_widens` | A variant's `model` or a limit is above the base's (6.5) | The variant, the field, the base's value |
-| S4 | `invalid_settings` | A tier this Clax does not have, or a limit beyond the environment's (5.5, 6.5). Reuses `CODE_INVALID_SETTINGS`, `wire.rs:74` | The agent or variant, the field, what this Clax allows |
+| S4 | `invalid_settings` | A tier this Clax does not have, or a limit beyond the environment's (5.5, 6.5). Reuses `CODE_INVALID_SETTINGS`, `wire.rs` | The agent or variant, the field, what this Clax allows |
 | S5 | `stale_version` (409, with `current`) | A variant is at another version than its starter chose: written since (6.1). A variant deleted since, or one the starter cannot read, is S1 `unknown_agent`, as a missing one is | The variant, its current version |
 | S6 | `tests_failed` | The base's pack, in force, has its tests decided failed on this build of Clax (9.2): no new run binds it | The agent, the pack, its hash |
 
@@ -2261,8 +2603,8 @@ while an operation tagged `@read` runs, 8.6), `one_write` (a second
 read), `conflict` (passed on, never retried), the store's own `not_found`,
 `too_large` and `quota_exceeded`, `unknown_op` (an inner call of an
 operation the library's `clax` does not have: not one of 8.5's, or not one
-of the dependency's surface), `call_limit` (an inner call past the 255 a
-call's journal places), `script_finished` (in the page, an inner call made
+of the dependency's surface), `call_limit` (an inner call past the
+`MAX_INNER_CALLS` a call's journal places), `script_finished` (in the page, an inner call made
 once the library's body settled: the engine sends it nowhere), and the
 settlements of 8.8: `invalid_result`, `provider_error`, `unavailable`,
 `unknown_outcome`, `cancelled`, `replay_diverged`.
@@ -2610,11 +2952,13 @@ run to the next. None of it is a file of a pack. It is here because a pack's
 author needs it to know what a run of the pack's agent can remember, and
 because a pack's library has none of it (13.9).
 
-The names `state` and `kept`, and the start option `kept`, are placeholders
-(14.2). *Run state* is defined by the browser design
+The names `state` and `kept`, and the start option `kept`, are the
+owner's (the design's section 9, "Settled"). *Run state* is defined by the
+browser design
 (`docs/superpowers/specs/2026-11-19-claxbot-browser-design.md`, section 17, on
 the branch of pull request 144, not merged); this text relies on it and
-changes none of it.
+changes none of it. Run state is not built here: what this section says of
+`state` is that design's. Long-lived state (`kept`) is built.
 
 ### 13.1 The levels
 
@@ -2632,23 +2976,27 @@ on one (13.2). Both hold the same kinds of value (13.3).
 
 A long-lived state belongs to one clax and has a name: one or more segments
 joined by `/`, each a segment of the store's own grammar
-(`clax_core::db::segment_ok`, `crates/clax-core/src/db.rs:122-130`: 1 to 200
+(`clax_core::db::segment_ok`, `crates/clax-core/src/db.rs`: 1 to 200
 bytes of ASCII letters, digits and `_ - . ~ : @ +`, not `.` or `..`), the
-whole name within the store's path limits (`MAX_PATH_BYTES`, `db.rs:14`, and
-16 segments, `MAX_SEGMENTS`, `db.rs:16`):
+whole name within the store's path limits (`MAX_PATH_BYTES`, `db.rs`, and
+16 segments, `MAX_SEGMENTS`, `db.rs`):
 `triage`, `triage/c1`. A name that breaks this is refused (`invalid_name`).
 
-- **A run is started on at most one,** named by the start message's `kept`
-  member, a string: `bot.start("board/groomer", request, { kept: "triage/c1" })`.
-  An agent file and a variant do not name one: whoever starts the run does.
-  Until `bot.start` exists, a send of threads (`POST /api/bot/runs`) takes
-  the same member.
+- **A run is started on at most one,** named by the start's `kept`
+  member, a string: a send of threads (`POST /api/bot/runs` `{…, kept:
+  "triage/c1"}`), the start of a run of a pack's agent (`POST
+  /api/artifacts/<id>/agent-runs`, the MCP tool `agent_start`). An agent
+  file and a variant do not name one: whoever starts the run does. A page
+  names none: `bot.start` (8.12) refuses `kept`, `kept_not_for_pages`.
 - **It needs no creating.** A name nothing was committed to reads as a state
   with no parts.
 - **Without it,** the run's scripts have no global `kept`.
 - **Starting on a state takes a grant** (13.8). A start without one is
   refused `forbidden`.
-- **Listing and deleting take the same grant.** A clax's states are listed
+- **Listing and deleting take the same right, asked of a person.** Whoever
+  may start a run on a state, asked as a send's sender with no agent
+  grant, may list and delete; an agent is refused both (`not_for_agents`),
+  though an agent may start a run on a state. A clax's states are listed
   by name, each part with its version and size, never its value
   (`GET /api/artifacts/<id>/kept`), and a state is deleted whole
   (`DELETE /api/artifacts/<id>/kept/<name>`). A delete does not wait for
@@ -2671,7 +3019,7 @@ class instance or error, no member named `$clax`, nothing nested deeper than
 
 | | Run state | Long-lived state |
 |---|---|---|
-| Size | 64 KiB encoded | 64 KiB encoded for each part, the cap run state has (`MAX_KEPT_PART_BYTES`, `crates/clax-store/src/app_data/kept.rs`). A state has no count of parts of its own: each part counts as one document against the clax's document quota (`MAX_DOCS`, 5,000 an artifact, a constant of `crates/clax-store/src/docs.rs`). Its parts together hold at most what one whole read of the store returns (`MAX_UNLIMITED_QUERY_BYTES`, 32 MiB, `docs.rs`), so a committed state can always be read whole: a commit past it is refused `resource_exhausted`. A script is handed the whole state as text: a state whose snapshot is at least the script's memory limit (`Limits::memory_bytes`, 64 MiB by default) ends its run `failed` with `kept_too_large`, naming its size, before the script runs; one somewhat under it may still end the script at that limit |
+| Size | 64 KiB encoded (the browser design's) | For each part, at most `clax_store::app_data::kept::MAX_KEPT_PART_BYTES` of JSON, and a value nested no deeper than `clax_bot_sandbox::MAX_KEPT_DEPTH`. A state has no count of parts of its own: each part counts as one document against the clax's document quota (`MAX_DOCS`, 5,000 an artifact, a constant of `crates/clax-store/src/docs.rs`). Its parts together hold at most what one whole read of the store returns (`MAX_UNLIMITED_QUERY_BYTES`, 32 MiB, `docs.rs`), so a committed state can always be read whole: a commit past it is refused `resource_exhausted`. A script is handed the whole state as text: a state whose snapshot is at least the script's memory limit (`Limits::memory_bytes`, 64 MiB by default) ends its run `failed` with `kept_too_large`, naming its size, before the script runs; one somewhat under it may still end the script at that limit |
 | A value that cannot be kept | Left out, and listed in the script's result with its path and why | The transaction is refused `invalid`, naming the path and why; nothing is written |
 
 Neither drops a value silently.
@@ -2764,9 +3112,17 @@ twice. `kept.read` answers only once its answer is journaled: a read whose
 row cannot be written rejects the update with `internal`, and the step
 executed again reads again.
 
+Before any host call, `kept.update` rejects with a `TypeError`, and
+writes nothing, for a first argument that is neither a name nor an array
+of names, no name, a name that is not a string or breaks 13.4, a name
+given twice, a second argument that is not a function, and an `fn` that
+returns a thenable, or for several parts something other than an array
+of as many values as parts. A call made once the script has finished
+rejects `script_finished`.
+
 Refusals of a host call, each a host error the update rejects with:
-`invalid_args` (a name that breaks 13.4, a name repeated, more parts than a
-batch takes, as many values as parts not returned), `invalid` (a value that
+`invalid_args` (more parts than a batch takes, or a commit's lists not of
+one length), `invalid` (a value that
 cannot be kept, or a part over its size), `conflict` (the script's calls
 cannot cover another try), `forbidden` (the run may no longer use the state,
 13.8), `resource_exhausted` (the state's parts together would pass what a
@@ -2814,9 +3170,14 @@ item of a queue in one update, each gets a different item.
 
 ### 13.8 Authority
 
-- **A run starts with no long-lived state.** Being started on one takes a
-  grant that names the clax and the state's name. The shape of that grant is
-  not defined here (14.2).
+- **A run starts with no long-lived state.** Being started on one, and
+  using it, takes `clax-db` `write` at level `admin` or above on the clax
+  for the person the run acts for, under the agent grant that started it
+  when an agent did (`clax_store::Store::check_kept_in`; on a hosted Clax
+  also the run's document level there, `clax_server::bot::kept_allowed`).
+  The owner's own run passes. The right covers every state of the clax: a
+  state is not granted by name. Whether a right of its own replaces this
+  is open (14.2).
 - **A child run** may be started on a state only if its parent could be.
 - **Checked at every call,** and when a script step's snapshot is read. A
   revoked grant makes the next `kept.read` or `kept.commit` answer
@@ -2867,7 +3228,7 @@ Each item is the choice this document made, then the alternative.
    `judge` does. Alternative: require every library `@write` operation to
    declare `@throws conflict`.
 6. **Every other library failure** settles `provider_error`, reusing
-   `surface.rs:1093` and widening its documented meaning. Alternative: a new
+   `surface.rs` and widening its documented meaning. Alternative: a new
    core code `library_error`.
 7. **A second batch** rejects with the new code `one_write`, catchable, and
    any write attempt counts, failed or not. Alternative: end the library at
@@ -2902,8 +3263,9 @@ Each item is the choice this document made, then the alternative.
 19. **Variants.** The collection `clax:agents` alone is reserved, not every
     `clax:` name; collections below it are refused; `words` is optional; the
     tier order is `quick` < `default` < `complex`; a base limit left out
-    leaves the variant bounded only by the environment; a missing base is
-    `unknown_agent`, a widening `agent_widens`, beside the design's
+    leaves the variant bounded only by the environment; a missing base, and
+    a variant gone or unreadable to its starter, is `unknown_agent`, a
+    widening `agent_widens`, beside the design's
     `agent_stale`. Write refusals reuse the store's invalid-argument error
     with the code at the start of its message.
 20. **Cases.** One call per file; `args` defaults to `[]`, `documents` to
@@ -2913,12 +3275,17 @@ Each item is the choice this document made, then the alternative.
 21. **Library clock and seed.** The step's `now_ms`; the seed from the
     SHA-256 of the outer call's journal key.
 22. **The hash** is SHA-256 over a `shasum`-format listing sorted by path
-    bytes, with no header line, cases included.
+    bytes, cases included, with no header line but one line for each pack
+    it depends on (section 10, item 29).
 23. **A library operation's result may not hold `Content` or `Image`.**
 24. **Directories under `packs/` not listed in `clax.json`** are refused.
-25. **The validator** reports every refusal up to 64, one per file.
-26. **Environment defaults** (1.5): 7 packs, 32 skills, 1,024 agents, 16 KiB
-    of skill or agent text, 4 KiB of a variant's words.
+25. **The validator** reports every refusal up to `Settings::refusals`,
+    one per file.
+26. **Default bounds** (1.5): `Settings::default()`. Each is borrowed from
+    the existing limit that governs the same quantity, and the files with no
+    member of their own are held to a version's file limit, except the
+    counts of skills and agents (`clax_pack::SKILLS`, `clax_pack::AGENTS`),
+    which have no rule behind their figure yet.
 27. **A batch guards only what it writes** (8.6). A rule that spans documents
     is kept by writing a shared document, pinned, in the same batch.
     Alternative: a batch entry that pins a document without writing it, and a
@@ -2945,12 +3312,15 @@ Each item is the choice this document made, then the alternative.
 34. **A value that cannot be kept refuses the transaction** (13.3), where
     run state leaves it out and lists it. A transaction is all or nothing, so
     it does not commit part of what `fn` returned.
-35. **Every limit is borrowed, none is new** (13.2 to 13.5): a part's size
-    is run state's 64 KiB; the parts of one transaction are the store's batch
-    limit; the parts of a state count against the clax's document quota; the
-    tries of an update are bounded by the script's call limit; names follow
-    the store's segment grammar and path limit. Alternative: limits of this
-    section's own, which would be numbers with no rule behind them.
+35. **Most limits are borrowed** (13.2 to 13.5): the parts of one
+    transaction are the store's batch limit; the parts of a state count
+    against the clax's document quota and together hold at most what one
+    whole read returns; the tries of an update are bounded by the script's
+    call limit; names follow the store's segment grammar and path limit.
+    Two are this section's own, with no existing limit behind them: a
+    part's size (`MAX_KEPT_PART_BYTES`, written as run state's, which is
+    not built) and a value's depth (`MAX_KEPT_DEPTH`). Alternative: limits
+    borrowed from existing ones for those two as well.
 36. **An update is two journaled host calls a try** (13.5), so that a
     replay calls `fn` as often as the first run did. Alternative: one host
     call that carries the function's source, which the host cannot run.
@@ -3049,9 +3419,10 @@ is written by transactions over its parts (section 13).
 
 Still open:
 
-- **The names** of the two levels and of the start option (the design's section 9, "Open"). This text writes `state` and `kept`.
-- **The grant** that lets a run be started on a long-lived state (13.8): its
-  access type and actions, and who may issue it.
+- **The grant** that lets a run be started on a long-lived state (13.8):
+  built as `clax-db` `write` at level `admin` on the clax, covering every
+  state of it, until the owner chooses between that and a right of its
+  own (`clax-kept`).
 - **Who deletes a long-lived state,** and when one nothing has read for a
   long time may be removed.
 - **Run state is not merged.** Section 13 relies on pull request 144's
@@ -3067,7 +3438,9 @@ Still open:
   operation itself, which does not exist (`clax.d.ts` has no `runs`
   namespace).
 - **Whether a deleted clax's runs are cancelled** is stated by the design but
-  not built: deleting an artifact deletes its documents and leaves its runs.
+  not built: deleting an artifact deletes its documents and approvals and
+  leaves its runs, whose next pack call answers `forbidden`.
+- **Hosted Clax** refuses packs (9.2). Running them there is later work.
 
 ### 14.3 Where this text and the design were made to agree
 
@@ -3075,7 +3448,7 @@ Still open:
 - A skill's `about` names operations or allow patterns of the pack; the
   design's example is `["board.move", "board.cards"]`, which this text's
   example uses. An exact pattern still names an operation, never a namespace
-  (`allow.rs:8-21`), so `board.columns` alone would match nothing here.
+  (`allow.rs`), so `board.columns` alone would match nothing here.
 - The surface of the design's section 3 declares `Card`, `Column` and
   `Followup`; this text's example declares the same three.
 - Rule 1 reads "data: typed values and the plain text they name", which
@@ -3083,6 +3456,9 @@ Still open:
 - An eval's fixture is reserved as `fixture`, so a case's `documents` has one
   shape: an inline store.
 - Approval has three states (9.1).
+- **Who wrote a variant.** The design says Clax keeps no record of who
+  wrote a variant; 6.6 keeps the version's recorded authors with the
+  run's copy of it (`PinnedVariant::authors`), as the code does.
 - **Evals (1.1).** The design's example names its fixture as a string,
   `"fixtures/backlog.json"`; 7.7 writes a file as everywhere else in a
   pack, `{"file": …}`, or the store inline, and 1.2 gives a 1.1 pack the
@@ -3096,10 +3472,10 @@ Still open:
 
 - **`conflict` is not a core code.** The review behind the one-write rule
   says a library needs no `@throws conflict` because `conflict` is a core
-  code; `CORE_CODES` (`crates/clax-surface/src/wire.rs:170-189`) does not hold
+  code; `CORE_CODES` (`crates/clax-surface/src/wire.rs`) does not hold
   it. This text makes `conflict` pass through by its own rule (14.1, item 5).
 - **The sandbox runs no modules.** The design writes `lib.js` as a module and
   the sandbox runs a sloppy-mode function body (`check_body`,
-  `crates/clax-bot-sandbox/src/lib.rs:834-910`); 8.4 specifies the
+  `crates/clax-bot-sandbox/src/lib.rs`); 8.4 specifies the
   transform.
 

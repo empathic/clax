@@ -92,9 +92,8 @@ impl ResolvedAgent {
         format!("{}/{}", self.pack.name, self.agent)
     }
 
-    /// What the run's prompt is made with (`clax_bot::prompt::System`):
-    /// the base's words, the variant's, and the operations the run holds
-    /// when they are fewer than its system prompt declares.
+    /// The agent's words a run's prompt is made with
+    /// (`clax_bot::prompt::System`): the base's, and the variant's.
     #[must_use]
     pub fn words(&self) -> clax_bot::prompt::AgentWords {
         clax_bot::prompt::AgentWords {
@@ -108,8 +107,6 @@ impl ResolvedAgent {
                     sha256: v.sha256.clone(),
                     words: v.words.clone(),
                 }),
-            holds: (self.ops.len() < self.base_ops.len()).then(|| self.ops.clone()),
-            declares: Some(self.base_ops.clone()),
         }
     }
 }
@@ -162,9 +159,48 @@ pub fn bindable_pack(
     Ok(Some((p, binds)))
 }
 
+/// Why pack `name` on `aid` has no hash in force, as a refused start of
+/// one of its agents or a page's registration for it says: the hash the
+/// current version carries waits for approval, or its approval was
+/// withdrawn, or it is approved but a pack it depends on is not in force;
+/// or the current version carries no such pack.
+///
+/// # Errors
+/// The store's.
+pub fn not_in_force(st: &Store, aid: &ArtifactId, name: &str) -> clax_core::Result<String> {
+    use clax_store::pack_approvals::HashState;
+    let carried = match st.get_artifact(aid)? {
+        Some(a) => st
+            .version_packs(aid, a.current_version)?
+            .into_iter()
+            .find(|p| p.name == name),
+        None => None,
+    };
+    let Some(p) = carried else {
+        return Ok(format!("this clax has no pack `{name}`"));
+    };
+    Ok(match st.pack_state(aid, name, &p.hash)? {
+        HashState::Waiting => format!(
+            "the pack `{name}` waits for approval at {}; approve it in Clax (Review, on the bar \
+             on the clax's page that names it)",
+            p.hash
+        ),
+        HashState::Withdrawn => format!(
+            "the approval of the pack `{name}` at {} was withdrawn; approve it again in Clax to \
+             use it",
+            p.hash
+        ),
+        HashState::Serving | HashState::InForce => format!(
+            "the pack `{name}` at {} is approved but not in force: a pack it depends on is not \
+             in force",
+            p.hash
+        ),
+    })
+}
+
 /// What this Clax allows a run: the tiers it has a model for, and its
 /// own limits.
-fn environment(s: &clax_bot::RunSettings) -> Environment {
+pub(crate) fn environment(s: &clax_bot::RunSettings) -> Environment {
     Environment {
         tiers: ModelTier::ALL
             .into_iter()
@@ -219,22 +255,21 @@ pub async fn resolve_agent(
     };
     let base_name = format!("{pack}/{agent}");
     let (aid2, pack2) = (aid.clone(), pack.clone());
-    let (bound, texts, settings) = state
+    let (bound, texts, settings, why) = state
         .store
         .call(move |st| {
             let bound = bindable_pack(st, &aid2, &pack2)?;
-            let texts = match &bound {
-                Some((b, true)) => st.pack_text(&b.hash)?,
-                _ => None,
+            let (texts, why) = match &bound {
+                Some((b, true)) => (st.pack_text(&b.hash)?, None),
+                Some(_) => (None, None),
+                None => (None, Some(not_in_force(st, &aid2, &pack2)?)),
             };
-            Ok((bound, texts, clax_bot::RunSettings::from_store(st)?))
+            Ok((bound, texts, clax_bot::RunSettings::from_store(st)?, why))
         })
         .await?;
     let bound = match bound {
         None => {
-            return Err(unknown(format!(
-                "{base_name}: this clax has no pack `{pack}` in force"
-            )));
+            return Err(unknown(format!("{base_name}: {}", why.unwrap_or_default())));
         }
         Some((b, false)) => {
             return Err(StartRefusal::Refused(StartRefused {

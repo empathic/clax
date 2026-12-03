@@ -33,6 +33,8 @@
 //!   hub;
 //! - [`outside`]: the provider of a surface a host registered
 //!   ([`outside::OutsideProvider`]), over a broker;
+//! - `page_calls`: a pack's operations the open page answers, sent to an
+//!   open page of the run's clax and person through the pages' broker;
 //! - [`skills`]: the core surface `skills`, the know-how a clax's packs
 //!   carry about their operations, which a run told of it reads by name;
 //! - [`history`]: what the run loop reads of a run's committed steps, its
@@ -84,6 +86,10 @@ pub mod kept;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod library;
 pub mod outside;
+/// The open page as the answerer of a pack's page operations: native
+/// only, as a pack's library is.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod page_calls;
 pub mod policy;
 pub mod prompt;
 pub mod provider_conformance;
@@ -93,6 +99,10 @@ pub mod script;
 #[warn(clippy::disallowed_methods)]
 #[cfg(test)]
 mod script_scenarios;
+/// Who answers a pack's page operations in a run, and an eval's script:
+/// native only, as a pack's library is.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod scripted_page;
 /// The core surface `skills`: a clax's packs' skills, which a run reads
 /// by name. Its provider is native only, as a pack's library is.
 pub mod skills;

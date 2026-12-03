@@ -3,7 +3,7 @@ import { ApiError } from "../api";
 import { HASH1, HASH2, approval, packView } from "../test/packs";
 import { carriesPacks } from "./pack-files";
 import {
-  accessWords, anywayWords, approvePack, defaultTicks, dependsOnLines, fileOrder, needsLines, packAgents, packBarText, publishAnyway, servingApprovals, shownText, stateLabel, stateWords, testWords, undecidedOf, withdrawPack, withdrawWords,
+  accessWords, anywayWords, approvePack, defaultTicks, dependsOnLines, fileOrder, limitWords, needsLines, packAgents, packBarText, publishAnyway, servingApprovals, shownText, stateLabel, stateWords, testWords, undecidedOf, withdrawPack, withdrawWords,
 } from "./pack-approval";
 
 describe("the packs' words", () => {
@@ -36,7 +36,9 @@ describe("the packs' words", () => {
 
   it("needs are said as what the library reaches", () => {
     expect(needsLines({ db: { read: ["cards"], write: ["cards/*"] }, packs: { notes: ["list"] } }))
-      .toEqual(["Reads the collections cards", "Writes the collections cards/*", "Calls the pack “notes”: list"]);
+      .toEqual(["Reads the collection cards", "Writes the collection cards/*", "Calls the pack “notes”: list"]);
+    expect(needsLines({ db: { read: ["cards", "columns"], write: ["a", "b", "c"] } }))
+      .toEqual(["Reads the collections cards and columns", "Writes the collections a, b and c"]);
     expect(needsLines({})).toEqual(["Reaches no documents and calls no other pack: it only computes."]);
     expect(dependsOnLines([{ name: "board", hash: `sha256:${"ab".repeat(32)}`, operations: ["move"] }]))
       .toEqual([`Calls “board” (move) at sha256:abababababab: approving pins that hash, and its calls run only while “board” is approved at it too.`]);
@@ -50,8 +52,14 @@ describe("the packs' words", () => {
 
   it("reads each agent's model, operations and words from its files", () => {
     const [a] = packAgents(packView().texts);
-    expect(a).toEqual({ name: "groomer", model: "quick", allow: ["board.cards", "board.move"], words: "You groom the board." });
-    expect(packAgents({ "agents/x.json": "{not json" })).toEqual([{ name: "x", model: null, allow: [], words: null }]);
+    expect(a).toEqual({ name: "groomer", model: "quick", allow: ["board.cards", "board.move"], limits: {}, words: "You groom the board." });
+    expect(packAgents({ "agents/x.json": "{not json" })).toEqual([{ name: "x", model: null, allow: [], limits: {}, words: null }]);
+    // No model is the default tier; words may be inline; limits are read as given.
+    expect(packAgents({ "agents/y.json": '{"kind":"task","allow":[],"limits":{"max_steps":6,"max_run_credits":50},"words":"Inline."}' }))
+      .toEqual([{ name: "y", model: "default", allow: [], limits: { max_steps: 6, max_run_credits: 50 }, words: "Inline." }]);
+    expect(limitWords({ max_steps: 6, max_run_credits: 50, max_run_minutes: 10 })).toBe("at most 6 steps, 50 credits and 10 minutes a run");
+    expect(limitWords({ max_steps: 1 })).toBe("at most 1 step a run");
+    expect(limitWords({})).toBe("no limits of its own: this Clax's apply");
     expect(fileOrder(["pack.json", "lib.js", "surface.d.ts", "agents/a.txt", "skills/s.md", "z.txt"])).toEqual(["agents/a.txt", "skills/s.md", "surface.d.ts", "lib.js", "pack.json", "z.txt"]);
   });
 

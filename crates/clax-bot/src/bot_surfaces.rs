@@ -845,7 +845,8 @@ pub struct HubLimits {
     /// check answers by; one more is read from the store when an
     /// answer needs it. Default 16.
     pub definitions: usize,
-    /// The bytes of a registration's prompt file. Default 64 KiB.
+    /// The bytes of a registration's prompt file. Default
+    /// [`clax_surface::wire::PROMPT_BYTES`], 64 KiB.
     pub prompt_bytes: usize,
     /// The bytes of a registration's settings, as JSON. Default 16 KiB.
     pub settings_bytes: usize,
@@ -876,7 +877,8 @@ pub struct HubLimits {
     /// (no white space between its values). Default 1 MiB.
     pub result_bytes: usize,
     /// The bytes, in UTF-8, kept of the message of an error a host
-    /// answers; the rest is cut. Default 4 KiB.
+    /// answers; the rest is cut. Default
+    /// [`clax_surface::wire::MESSAGE_BYTES`], 4 KiB.
     pub message_bytes: usize,
     /// The bytes of a call's key, of a run's ID and of the ID an
     /// answer names. Default 256.
@@ -953,6 +955,16 @@ pub struct HubLimits {
     /// it is the call's outcome. A host's `retry_after_ms` is not
     /// counted. Default 64.
     pub resends_per_run: u32,
+    /// Whether a write or an effect is taken by one host once
+    /// ([`HubLimits::pages`]): once a host has said `accepted` for it, it
+    /// is never sent again, to that registration or any other, as an
+    /// `@once` operation's is ([`Hub::once`]), and an `accepted` for it
+    /// again is not taken (it is listed in `ignored`), so that of two
+    /// tabs going on as one registration only one runs its handler. A
+    /// host that goes away with it accepted leaves it to its deadline,
+    /// which settles it `unknown_outcome`. Reads are sent again as any
+    /// call is. Default `false`.
+    pub writes_taken_once: bool,
 }
 
 /// [`HubLimits::registrations_per_name`] by default, and
@@ -968,10 +980,14 @@ impl HubLimits {
     /// all as the hosts' does ([`HubLimits::registrations`]); and
     /// whoever starts a run for a page counts the owner's runs that have
     /// not ended against [`HubLimits::runs_per_registration`], as a
-    /// host's registration's are.
+    /// host's registration's are. A page's write or effect is taken by
+    /// one page once ([`HubLimits::writes_taken_once`]).
     #[must_use]
     pub fn pages() -> HubLimits {
-        HubLimits::default()
+        HubLimits {
+            writes_taken_once: true,
+            ..HubLimits::default()
+        }
     }
 
     /// The limits on content, as the store holds an upload to them.
@@ -993,7 +1009,7 @@ impl Default for HubLimits {
             registrations_per_name: REGISTRATIONS_PER_NAME,
             registrations_per_owner: REGISTRATIONS_PER_NAME,
             definitions: 16,
-            prompt_bytes: 64 * 1024,
+            prompt_bytes: clax_surface::wire::PROMPT_BYTES,
             settings_bytes: 16 * 1024,
             changes: 8,
             changes_ms: 60_000,
@@ -1003,7 +1019,7 @@ impl Default for HubLimits {
             ended_per_registration: 256,
             args_bytes: 1024 * 1024,
             result_bytes: 1024 * 1024,
-            message_bytes: 4 * 1024,
+            message_bytes: clax_surface::wire::MESSAGE_BYTES,
             id_bytes: 256,
             answers_per_serve: 1024,
             deliveries_per_serve: 64,
@@ -1024,6 +1040,7 @@ impl Default for HubLimits {
             run_message_bytes: 64 * 1024,
             retry_kept: Retry::NONE,
             resends_per_run: 64,
+            writes_taken_once: false,
         }
     }
 }
@@ -3087,6 +3104,11 @@ impl Hub {
         let storage = |e: P::Error| ServeError::Storage(e.to_string());
         let outcome = match outcome {
             CheckedOutcome::Raw(Outcome::Accepted) => {
+                // A write or an effect another `accepted` took already is
+                // not taken again ([`HubLimits::writes_taken_once`]).
+                if self.limits.writes_taken_once && call.accepted && call.kind != CallKind::Read {
+                    return Ok(Took::Ignored);
+                }
                 // Its host has it again: it is not sent again, and the
                 // failure before is no longer what is known of it.
                 let took = store.accept_call(id, &call.id, now).map_err(storage)?;
@@ -3237,6 +3259,9 @@ impl Hub {
     /// operation is tagged `@once`, or its definition no longer reads
     /// ([`Hub::definition_of`]), so nothing says it may be.
     fn once<P: Pending>(&mut self, store: &mut P, call: &CallSummary) -> Result<bool, ServeError> {
+        if self.limits.writes_taken_once && call.kind != CallKind::Read {
+            return Ok(true);
+        }
         Ok(self.definition_of(store, call)?.is_none_or(|definition| {
             definition
                 .operation(&call.op)

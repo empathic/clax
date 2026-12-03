@@ -368,6 +368,51 @@ async fn publish_says_what_waits_for_approval() {
     );
 }
 
+/// A version that carries a pack whose hash waits says so: the pack by
+/// name and hash, after the capabilities, and where it is approved.
+#[tokio::test]
+async fn publish_names_each_pack_that_waits_for_approval() {
+    let ts = TestServer::spawn().await;
+    let t = tools_for(&ts);
+    let files: BTreeMap<String, Option<FileArg>> = clax_testkit::packs::BOARD
+        .iter()
+        .map(|(path, text)| {
+            // With `bot` declared, which waits too.
+            let text = if *path == "clax.json" {
+                r#"{"capabilities": {"db": {}, "bot": {}}, "bot": {"packs": ["board"]}}"#
+            } else {
+                text
+            };
+            let arg = FileArg {
+                content: Some(text.to_string()),
+                ..Default::default()
+            };
+            ((*path).to_string(), Some(arg))
+        })
+        .collect();
+    let waits = ok(t
+        .publish(Parameters(PublishArgs {
+            files: Some(files),
+            ..html("Board", "<p>1")
+        }))
+        .await);
+    let hash = clax_testkit::packs::BOARD_HASH;
+    assert_eq!(
+        waits["waiting"],
+        format!(
+            "Waiting for approval in Clax: ClaxBot agents, and the pack `board` at {hash}. \
+             The person approves the pack on the artifact's page in Clax: Review, on the bar \
+             that names the packs that wait."
+        ),
+        "{waits}"
+    );
+    assert_eq!(
+        waits["packs_waiting"],
+        serde_json::json!([{"name": "board", "hash": hash}]),
+        "{waits}"
+    );
+}
+
 #[tokio::test]
 async fn stale_if_version_is_an_error_result_naming_current() {
     let ts = TestServer::spawn().await;

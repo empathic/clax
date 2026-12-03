@@ -43,10 +43,10 @@
 
 use super::provider::ClaxProvider;
 use super::tally::Tally;
-use crate::host::{OpCtx, run_plan};
+use crate::host::{OpCtx, host_error, run_plan};
 use crate::policy;
 use crate::run::bot_ctx;
-use crate::surface::{End, Fields, RunInfo, StepCx};
+use crate::surface::{Answer, End, Fields, RunInfo, StepCx};
 use crate::web::page::{sources as web_sources, sources_markdown};
 use chrono::{DateTime, Utc};
 use clax_bot_sandbox::HostError;
@@ -179,7 +179,10 @@ impl ClaxProvider {
                 cx.claim.entry(&place, "reply", &json!([t, markdown])),
                 self.host.plan_reply(&op, t, markdown).await,
             ) {
-                (Ok(entry), Ok(plan)) => run_plan(plan, entry).await.map(drop),
+                (Ok(entry), Ok(plan)) => run_plan(plan, entry, |e| Answer::refused(host_error(e)))
+                    .await
+                    .into_result()
+                    .map(drop),
                 (Err(e), _) | (_, Err(e)) => Err(e),
             };
             if let Err(e) = res {

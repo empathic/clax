@@ -43,18 +43,14 @@
 //!   `<op>:<args_hash>` (`CallEntry::op_id` of the row's entry).
 //! - [`LibraryDocs`] over the clax's artifact store as the run's person
 //!   (`lww` off, the clax's db rules from [`LibraryDocs::rules`]). Its
-//!   [`LibraryDocs::batch`] first answers from the artifact store's
-//!   `AppData::applied_batch` under the call's operation ID, when it holds
-//!   one, before anything that could refuse; else calls
-//!   `clax_store::app_data::shim::Docs::doc_batch_journaled` (or the
-//!   server's host doing the same: `Store::app_write_begin`, the batch
-//!   under the entry's operation ID, `Store::journal_app_write`) with the
-//!   inner call's `CallEntry` and, as its guard, the write check of the
-//!   gate (the hash in force or serving and allowed to write, the person
-//!   still reaching the clax), and `answer` =
-//!   `clax_store::docs::batch_answer`, so the row is journaled in the
-//!   write's transaction and the host's later [`InnerJournal::keep`]
-//!   finds it there.
+//!   [`LibraryDocs::batch`] goes through `clax_store::landed::app_write`
+//!   with the inner call's `CallEntry`: the artifact store's `applied`
+//!   under the call's operation ID answered before anything that could
+//!   refuse; as its guard, the write check of the gate (the hash in force
+//!   or serving and allowed to write, the person still reaching the
+//!   clax); the batch under the operation ID; and its row
+//!   (`clax_store::docs::batch_answer`) with no guard, which the host's
+//!   later [`InnerJournal::keep`] finds.
 //! - [`Gate`] over its approvals, for reads ([`Gate::check`]`(false)`),
 //!   and for a batch as [`LibraryDocs::batch`] calls it.
 //!
@@ -80,9 +76,9 @@ pub use call::{
     LibraryCall, LibraryEnd, LibraryLimits, LibraryOutcome, LibraryUsage, call_library,
     call_library_at,
 };
-pub use case::{run_case, run_cases};
+pub use case::{ATTEMPTS, run_case, run_cases};
 pub use deps::{Deps, Flat, Level, MemoryLevel, Tree};
-pub use docs::{InnerWrite, LibraryDocs, ScratchDocs, WriteError};
+pub use docs::{InnerWrite, LibraryDocs, ScratchDocs, gate_error};
 pub use host::{
     AllowAll, CODE_ONE_WRITE, CODE_REPLAY_DIVERGED, Gate, LIBRARY_OPS, LibraryHost, Nest,
     library_definition,

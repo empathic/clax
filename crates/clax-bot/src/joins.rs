@@ -28,9 +28,9 @@ use clax_store::bot_runs::{Bindings, CLAX_SURFACE, StoredBinding};
 use clax_surface::{Access, Limits, RunScope};
 use serde_json::Value;
 
-/// The most surfaces a join binds into one run: the design's eight
-/// surfaces a run, less Clax's own.
-pub const MAX_JOINED: usize = 7;
+/// The most surfaces a join binds into one run
+/// ([`clax_surface::MAX_JOINED`]).
+pub use clax_surface::MAX_JOINED;
 
 /// The `clax` binding of a run of Clax's own kind on artifact
 /// `artifact_id` whose web grant has the shape `web` ([`clax_store::bot_runs::Run::web`]),

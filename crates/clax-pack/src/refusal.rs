@@ -48,6 +48,9 @@ codes! {
     PrivatePath = "private_path",
     UnknownPack = "unknown_pack",
     DependencyCycle = "dependency_cycle",
+    /// A chain of the packs' dependencies is longer than a run places
+    /// ([`crate::PLACE_LEVELS`]).
+    DependencyTooDeep = "dependency_too_deep",
     /// A pack's `needs.db` names collections, and `clax.json` declares
     /// no `db` capability.
     MissingCapability = "missing_capability",

@@ -227,6 +227,40 @@ need!(ThreadSend, Comments, "send", Filtered, DEFAULT_LIMIT);
 need!(AgentRunsStart, Comments, "send", Own, DEFAULT_LIMIT);
 need!(AgentRunsGet, Comments, "read", Own, DEFAULT_LIMIT);
 need!(AgentRunsCancel, Comments, "send", Own, DEFAULT_LIMIT);
+// A pack's evals spend the owner's credits on runs of its agents: the
+// owner's agents alone, beside the owner's browser.
+need!(
+    PackEvalsStart,
+    Comments,
+    "send",
+    Own,
+    DEFAULT_LIMIT,
+    owner_agents_only
+);
+need!(
+    PackEvalsList,
+    Comments,
+    "read",
+    Own,
+    DEFAULT_LIMIT,
+    owner_agents_only
+);
+need!(
+    PackEvalsGet,
+    Comments,
+    "read",
+    Own,
+    DEFAULT_LIMIT,
+    owner_agents_only
+);
+need!(
+    PackEvalsCancel,
+    Comments,
+    "send",
+    Own,
+    DEFAULT_LIMIT,
+    owner_agents_only
+);
 need!(ThreadsSendBatch, Comments, "send", Filtered, DEFAULT_LIMIT);
 need!(ThreadHandoff, Comments, "reply", Filtered, DEFAULT_LIMIT);
 need!(DocsGet, Db, "read", Filtered, DEFAULT_LIMIT);
@@ -431,6 +465,26 @@ pub const ROUTES: &[(&str, &str, NeedInfo)] = &[
         "POST",
         "/api/artifacts/{aid}/agent-runs/{run}/cancel",
         AgentRunsCancel::INFO,
+    ),
+    (
+        "POST",
+        "/api/artifacts/{aid}/packs/{name}/evals",
+        PackEvalsStart::INFO,
+    ),
+    (
+        "GET",
+        "/api/artifacts/{aid}/packs/{name}/evals",
+        PackEvalsList::INFO,
+    ),
+    (
+        "GET",
+        "/api/artifacts/{aid}/packs/{name}/evals/{eval}",
+        PackEvalsGet::INFO,
+    ),
+    (
+        "DELETE",
+        "/api/artifacts/{aid}/packs/{name}/evals/{eval}",
+        PackEvalsCancel::INFO,
     ),
     ("GET", "/api/artifacts/{aid}/docs", DocsList::INFO),
     ("GET", "/api/artifacts/{aid}/docs/{*path}", DocsGet::INFO),
@@ -674,6 +728,10 @@ pub const ROUTE_NEEDS: &[RouteNeed] = &[
     route_need!("agent_runs::start", AgentRunsStart),
     route_need!("agent_runs::get", AgentRunsGet),
     route_need!("agent_runs::cancel", AgentRunsCancel),
+    route_need!("pack_evals::start", PackEvalsStart),
+    route_need!("pack_evals::list", PackEvalsList),
+    route_need!("pack_evals::get", PackEvalsGet),
+    route_need!("pack_evals::cancel", PackEvalsCancel),
     route_need!("threads::handoff", ThreadHandoff),
     route_need!("docs::list", DocsList),
     route_need!("docs::get", DocsGet),

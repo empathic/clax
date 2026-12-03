@@ -571,6 +571,9 @@ async fn the_step(f: &ProviderFixture, out: &mut Results) {
                 Journal::Abandoned => {
                     return Err("the write succeeded and was answered as abandoned".into());
                 }
+                Journal::Diverged => {
+                    return Err("the write succeeded and was answered as diverged".into());
+                }
             };
             let row = d
                 .row(WRITE)?

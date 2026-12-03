@@ -9,6 +9,7 @@ use clax_core::audit::AuditCtx;
 use clax_core::working::ManualClock;
 use clax_store::bot_runs::Bindings;
 use clax_testkit::TestServer;
+use clax_testkit::cancel_on_data::CancelOnData;
 use clax_testkit::fake_messages::{FakeMessages, Turn};
 use clax_testkit::packs::{BOARD_HASH, board_files};
 use clax_testkit::remotes::json_of;
@@ -52,16 +53,27 @@ async fn configure(ts: &TestServer, fake: &FakeMessages) {
 }
 
 async fn daemon(fake: &FakeMessages) -> Daemon {
+    daemon_cancelling(fake, |_| false).await.0
+}
+
+/// [`daemon`], its artifact stores behind a [`CancelOnData`] that
+/// cancels the run it is armed with at the first operation `matches`
+/// takes.
+async fn daemon_cancelling(
+    fake: &FakeMessages,
+    matches: fn(&clax_store::app_data::AppDataOp) -> bool,
+) -> (Daemon, Arc<CancelOnData>) {
     let clock = Arc::new(ManualClock::at(START));
     let slot = Arc::new(Mutex::new(None));
-    let kept = slot.clone();
+    let (kept, held) = (slot.clone(), slot.clone());
     let ts = TestServer::spawn_with_clock_and(clock, move |state| {
-        *kept.lock().unwrap() = Some(clax_server::bot::driver(state));
+        let cancel = CancelOnData::wrap(state, matches);
+        *kept.lock().unwrap() = Some((clax_server::bot::driver(state), cancel));
     })
     .await;
-    let driver = slot.lock().unwrap().take().expect("a driver");
+    let (driver, cancel) = held.lock().unwrap().take().expect("a driver");
     configure(&ts, fake).await;
-    Daemon { ts, driver }
+    (Daemon { ts, driver }, cancel)
 }
 
 /// [`daemon`] on every address, so a person may be connected.
@@ -220,7 +232,7 @@ async fn the_owner_s_agent_starts_the_groomer_holding_the_pack_alone() {
     .await;
     let d = daemon(&fake).await;
     let aid = d.board().await;
-    // Waiting for approval: refused with the resolver's code.
+    // Waiting for approval: refused with the resolver's code, saying so.
     let (s, v) = d
         .start(
             &aid,
@@ -230,6 +242,34 @@ async fn the_owner_s_agent_starts_the_groomer_holding_the_pack_alone() {
     assert_eq!(
         (s, v["error"]["code"].as_str()),
         (400, Some("unknown_agent")),
+        "{v}"
+    );
+    assert_eq!(
+        v["error"]["message"],
+        format!(
+            "board/groomer: the pack `board` waits for approval at {BOARD_HASH}; approve it \
+             in Clax (Review, on the bar on the clax's page that names it)"
+        ),
+        "{v}"
+    );
+    // A pack the clax has not.
+    let (s, v) = d
+        .start(
+            &aid,
+            json!({"agent": "sprints/planner", "request": {"ask": "Plan"}}),
+        )
+        .await;
+    assert_eq!(
+        (
+            s,
+            v["error"]["code"].as_str(),
+            v["error"]["message"].as_str()
+        ),
+        (
+            400,
+            Some("unknown_agent"),
+            Some("sprints/planner: this clax has no pack `sprints`")
+        ),
         "{v}"
     );
     d.approve(&aid, 1, BOARD_HASH).await;
@@ -291,6 +331,24 @@ async fn the_owner_s_agent_starts_the_groomer_holding_the_pack_alone() {
     );
     let system = first["system"].as_array().unwrap();
     assert_eq!(system.len(), 2);
+    // Clax's block lists the skill the run is told of in the pack's
+    // section, before the section of `skills` (reference 4.3, 4.4).
+    let clax_block = system[0]["text"].as_str().unwrap();
+    let board_at = clax_block
+        .find(
+            "\n# board\n\nSkills for these operations, read with `clax.skills.read(name)` \
+             when they help:\n- `wip-limits`: How to move cards without breaking a column's \
+             work-in-progress limit.\n",
+        )
+        .unwrap_or_else(|| panic!("the board's section lists wip-limits: {clax_block}"));
+    let skills_at = clax_block
+        .find("\n# skills\n")
+        .expect("the skills' section");
+    assert!(board_at < skills_at, "{clax_block}");
+    assert!(
+        !system[1]["text"].as_str().unwrap().contains("wip-limits"),
+        "the agent's block is the author's words alone: {system:?}"
+    );
     assert!(
         system[1]["text"]
             .as_str()
@@ -321,7 +379,7 @@ async fn the_owner_s_agent_starts_the_groomer_holding_the_pack_alone() {
     );
 }
 
-/// A variant runs its base's blocks with its narrowing; its version is
+/// A variant runs its base's words with its narrowing; its version is
 /// pinned; a starter's `allow` narrows further and never widens.
 #[tokio::test]
 async fn a_variant_and_a_starter_narrow_and_a_stale_version_is_refused() {
@@ -366,11 +424,47 @@ async fn a_variant_and_a_starter_narrow_and_a_stale_version_is_refused() {
         (409, Some("stale_version"), Some(v2)),
         "{v}"
     );
-    // A starter's allow narrows, and never widens.
+    // A starter's allow narrows, and never widens: a pattern that matches
+    // nothing the agent holds is refused, as a variant's is.
     let (s, v) = d
         .start(
             &aid,
             json!({"agent": "board/groomer", "allow": ["board.cards", "board.selection"], "request": {"ask": "Look"}}),
+        )
+        .await;
+    assert_eq!(
+        (
+            s,
+            v["error"]["code"].as_str(),
+            v["error"]["message"].as_str()
+        ),
+        (
+            400,
+            Some("agent_stale"),
+            Some(
+                "allow: `board.selection` matches no operation `board/groomer` holds; it holds \
+                 `board.cards`, `board.move`, `board.columns.list`"
+            )
+        ),
+        "{v}"
+    );
+    let (s, v) = d
+        .start(
+            &aid,
+            json!({"agent": "board/groomer", "allow": ["board.selection", "board.ask"], "request": {"ask": "Look"}}),
+        )
+        .await;
+    assert_eq!(s, 400, "{v}");
+    assert!(
+        v["error"]["message"].as_str().unwrap().starts_with(
+            "allow: `board.selection`, `board.ask` match no operation `board/groomer`"
+        ),
+        "{v}"
+    );
+    let (s, v) = d
+        .start(
+            &aid,
+            json!({"agent": "board/groomer", "allow": ["board.cards"], "request": {"ask": "Look"}}),
         )
         .await;
     assert_eq!(s, 201, "{v}");
@@ -387,7 +481,7 @@ async fn a_variant_and_a_starter_narrow_and_a_stale_version_is_refused() {
         (400, Some("invalid_request")),
         "{v}"
     );
-    // The variant's run is sent the groomer's blocks and its words beside
+    // The variant's run is sent the groomer's words and its own beside
     // the request, from the copy kept when it started.
     d.driver.run_until_idle(BUDGET).await;
     let requests = fake.requests();
@@ -400,9 +494,62 @@ async fn a_variant_and_a_starter_narrow_and_a_stale_version_is_refused() {
         })
         .expect("the variant's run was sent its words");
     let user = serde_json::to_string(&sent["messages"][0]).unwrap();
-    assert!(user.contains("In this run you hold only these"), "{user}");
+    assert!(!user.contains("In this run you hold"), "{user}");
     assert!(!user.contains("Move everything."), "{user}");
     assert_eq!(sent["system"].as_array().unwrap().len(), 2);
+}
+
+/// The declaration a narrowed run is sent names exactly the operations it
+/// holds: a starter's `allow` and a variant's take the others out of the
+/// system text, as an unapproved operation is out of a thread run's, and
+/// no line beside the request lists them instead.
+#[tokio::test]
+async fn a_narrowed_run_is_declared_only_what_it_holds() {
+    let fake = FakeMessages::start(vec![
+        Turn::finish_with(outcome()),
+        Turn::finish_with(outcome()),
+        Turn::finish_with(outcome()),
+    ])
+    .await;
+    let d = daemon(&fake).await;
+    let aid = d.board().await;
+    d.approve(&aid, 1, BOARD_HASH).await;
+    let v1 = d.variant(&aid, "triage-mine", triage(), None).await;
+    for (body, holds) in [
+        (
+            json!({"agent": "board/groomer", "request": {"ask": "Tidy"}}),
+            ["cards", "move", "list"].as_slice(),
+        ),
+        (
+            json!({"agent": "board/groomer", "allow": ["board.cards"], "request": {"ask": "Look"}}),
+            ["cards"].as_slice(),
+        ),
+        (
+            json!({"agent": "clax:agents/triage-mine", "version": v1, "request": {"ask": "Triage"}}),
+            ["cards", "move"].as_slice(),
+        ),
+    ] {
+        let before = fake.requests().len();
+        let (s, v) = d.start(&aid, body.clone()).await;
+        assert_eq!(s, 201, "{v}");
+        d.driver.run_until_idle(BUDGET).await;
+        let sent = fake.requests()[before].clone();
+        let clax_block = sent["system"][0]["text"].as_str().unwrap();
+        let declaration = &clax_block[clax_block.find("declare const clax").unwrap()..];
+        for (op, signature) in [
+            ("cards", "cards(): Promise<board.Card[]>;"),
+            ("move", "move(id: string, to: string): Promise<board.Card>;"),
+            ("list", "list(): Promise<board.Column[]>;"),
+        ] {
+            assert_eq!(
+                declaration.contains(signature),
+                holds.contains(&op),
+                "{body}: `{op}` declared exactly when held:\n{declaration}"
+            );
+        }
+        let user = serde_json::to_string(&sent["messages"][0]).unwrap();
+        assert!(!user.contains("In this run you hold"), "{user}");
+    }
 }
 
 /// A run keeps the hash it was bound to and the variant's copy it was
@@ -492,6 +639,14 @@ async fn a_run_keeps_its_hash_and_its_variant_s_copy() {
     assert_eq!(
         (s, v["error"]["code"].as_str()),
         (400, Some("unknown_agent")),
+        "{v}"
+    );
+    assert_eq!(
+        v["error"]["message"],
+        format!(
+            "board/groomer: the approval of the pack `board` at {h2} was withdrawn; approve \
+             it again in Clax to use it"
+        ),
         "{v}"
     );
 }
@@ -969,4 +1124,168 @@ async fn the_owner_may_omit_the_version_and_a_deleted_variant_is_unknown() {
         (400, Some("invalid_request")),
         "{v}"
     );
+}
+
+/// A run cancelled while its `kept.commit` is in the artifact's store:
+/// the script stops waiting for it, and the commit still lands with its
+/// journal row, once.
+#[tokio::test]
+async fn a_cancel_during_a_kept_commit_keeps_its_row() {
+    let fake = FakeMessages::start(vec![
+        Turn::script(
+            "tu_1",
+            "Note it",
+            "return await kept.update(\"seen\", (s) => [...(s ?? []), \"c1\"]);",
+        ),
+        Turn::finish_with(outcome()),
+    ])
+    .await;
+    let (d, cancel) = daemon_cancelling(&fake, |op| {
+        matches!(op, clax_store::app_data::AppDataOp::KeptCommit { .. })
+    })
+    .await;
+    let aid = d.board().await;
+    d.approve(&aid, 1, BOARD_HASH).await;
+    let (s, v) = d
+        .start(
+            &aid,
+            json!({"agent": "board/groomer", "kept": "triage", "request": {"ask": "Tidy"}}),
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    let rid = v["run"]["id"].as_str().unwrap().to_string();
+    cancel.arm(d.driver.clone(), &rid);
+    d.driver.run_until_idle(BUDGET).await;
+    assert!(cancel.fired());
+    cancel.settled().await;
+    // The commit landed.
+    let data = clax_store::app_data::shim::Docs::of(&d.ts.store)
+        .data(&clax_core::ArtifactId::parse(&aid).unwrap())
+        .unwrap();
+    let parts = data.kept_read("triage", None).unwrap();
+    assert_eq!(parts.len(), 1, "{parts:?}");
+    assert_eq!(parts[0].json, r#"["c1"]"#);
+    // Its row, kept on the commit's own task, which the cancel does not
+    // stop: wait for it.
+    let commits: Vec<bool> = loop {
+        let (_, steps) = d.ts.store.run_with_steps(&rid).unwrap().unwrap();
+        let rows: Vec<bool> = steps
+            .iter()
+            .flat_map(|s| d.ts.store.bot_calls(&rid, s.n).unwrap())
+            .filter(|c| c.op() == "kept.commit")
+            .map(|c| c.ok())
+            .collect();
+        if !rows.is_empty() {
+            break rows;
+        }
+        tokio::task::yield_now().await;
+    };
+    assert_eq!(commits, [true], "the landed commit's row");
+}
+
+/// A run stopped at its agent's step cap says which cap it reached, with
+/// its value, in the agent route's run and in `GET /api/bot/runs/<id>`'s,
+/// and on its stopped step.
+#[tokio::test]
+async fn a_run_stopped_at_a_cap_says_which_cap_it_reached() {
+    let fake = FakeMessages::start(vec![
+        Turn::script("tu_1", "Look", "return 1;"),
+        Turn::finish_with(outcome()),
+    ])
+    .await;
+    let d = daemon(&fake).await;
+    let aid = d.board().await;
+    d.approve(&aid, 1, BOARD_HASH).await;
+    let mut one_step = triage();
+    one_step["limits"] = json!({"max_steps": 1});
+    let version = d.variant(&aid, "one-step", one_step, None).await;
+    let (s, v) = d
+        .start(
+            &aid,
+            json!({"agent": "clax:agents/one-step", "version": version, "request": {"ask": "Look"}}),
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    let rid = v["run"]["id"].as_str().unwrap().to_string();
+    assert!(v["run"].get("limit").is_none(), "{v}");
+    d.driver.run_until_idle(BUDGET).await;
+    let (s, v) = d
+        .send(
+            Method::GET,
+            &format!("/api/artifacts/{aid}/agent-runs/{rid}"),
+            None,
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(
+        (&v["run"]["status"], &v["run"]["reason"], &v["run"]["limit"]),
+        (&json!("stopped"), &json!("run_cap"), &json!("1 steps")),
+        "{v}"
+    );
+    let (s, v) = d
+        .send(Method::GET, &format!("/api/bot/runs/{rid}"), None)
+        .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["limit"], "1 steps", "{v}");
+    let stopped = v["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["kind"] == "stopped")
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        (&stopped["reason"], &stopped["limit"]),
+        (&json!("run_cap"), &json!("1 steps")),
+        "{v}"
+    );
+}
+
+/// A run of a clax's agent shows on its clax as the agent at work while
+/// it goes, and no longer once it ended.
+#[tokio::test]
+async fn a_run_of_an_agent_shows_the_agent_working_on_its_clax() {
+    let fake = FakeMessages::start(vec![
+        Turn::script("tu_1", "Look", "return 1;"),
+        Turn::finish_with(outcome()),
+    ])
+    .await;
+    let d = daemon(&fake).await;
+    let aid = d.board().await;
+    d.approve(&aid, 1, BOARD_HASH).await;
+    let mut bus = d.ts.events.subscribe();
+    let (s, v) = d
+        .start(
+            &aid,
+            json!({"agent": "board/groomer", "request": {"ask": "Tidy"}}),
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    d.driver.run_until_idle(BUDGET).await;
+    let mut shown = Vec::new();
+    while let Ok(ev) = bus.try_recv() {
+        if let clax_core::Event::Working {
+            artifact_id,
+            working,
+        } = ev.event
+            && artifact_id == aid
+        {
+            shown.push(
+                working
+                    .iter()
+                    .map(|w| (w.agent.clone(), w.name.clone()))
+                    .collect::<Vec<_>>(),
+            );
+        }
+    }
+    assert!(
+        shown.iter().any(|list| list
+            == &[(
+                "claxbot:board/groomer".to_string(),
+                Some("board/groomer".to_string())
+            )]),
+        "{shown:?}"
+    );
+    assert_eq!(shown.last(), Some(&Vec::new()), "{shown:?}");
+    assert!(d.ts.working.for_artifact(&aid).is_empty());
 }

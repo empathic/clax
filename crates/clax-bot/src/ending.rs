@@ -105,10 +105,18 @@ impl Ending {
         )
     }
 
-    /// The run is stopped as `end` says, an [`End::Stopped`].
+    /// The run is stopped as `end` says, an [`End::Stopped`]; a stop at a
+    /// cap keeps the cap it reached as `limit` (`6 steps`), which the
+    /// run's view shows.
     pub(crate) fn stopped(end: End) -> Ending {
         let mut core = Fields::new();
         core.insert("reason".into(), json!(end.reason()));
+        if let End::Stopped {
+            limit: Some(limit), ..
+        } = &end
+        {
+            core.insert("limit".into(), json!(limit));
+        }
         Ending::new(end, None, core)
     }
 
@@ -312,8 +320,9 @@ async fn told_ended(
 /// run's terminal step. `None` for a run that has not ended.
 ///
 /// The kind of the end, its code and its reason are the run's row's and
-/// the step's; a stop's `limit` and `credits_reset` are kept nowhere
-/// and are `None`. The kind's result is the step's `result`, which a
+/// the step's, and so is a stop's `limit` (the step's `limit`, kept
+/// since stops at a cap keep it); a stop's `credits_reset` is kept
+/// nowhere and is `None`. The kind's result is the step's `result`, which a
 /// kind of a surface other than `clax` finishes with
 /// ([`crate::finish`]), else `{summary}`.
 pub(crate) fn stored_end(run: &Run, last: Option<&Step>) -> Option<(End, Option<Value>)> {
@@ -338,7 +347,16 @@ pub(crate) fn stored_end(run: &Run, last: Option<&Step>) -> Option<(End, Option<
             },
             None,
         ),
-        RunStatus::Stopped => (End::stopped(reason), None),
+        RunStatus::Stopped => (
+            End::Stopped {
+                reason,
+                limit: payload
+                    .and_then(|p| p["limit"].as_str())
+                    .map(str::to_string),
+                credits_reset: None,
+            },
+            None,
+        ),
         RunStatus::Failed => (End::Failed { code: reason }, None),
         _ => return None,
     })
