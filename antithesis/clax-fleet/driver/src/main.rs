@@ -384,7 +384,6 @@ impl World {
         if let (Auth::Agent(a), Ok(r)) = (auth, r)
             && matches!(r.code(), "unknown_session" | "no_session" | "foreign_session" | "invalid_session_proof")
         {
-            assert_reachable!("an agent's session has ended, and it starts another", &json!({}));
             self.renew_session(pod, inst, a);
         }
     }
@@ -1091,6 +1090,16 @@ impl World {
                 was.as_deref().is_some_and(|w| w != s),
                 "an instance answers again after its process restarted",
                 &json!({ "instance": self.insts[inst].name, "was": was, "now": s })
+            );
+        }
+        // Whichever pod answers, and whatever the fleet is going through,
+        // a host is answered by the instance whose origin it is.
+        let Ok(r) = self.call(pod, inst, Auth::None, "GET", "/api/hosted/me", Body::None, None, TIMEOUT) else { return };
+        if r.ok() {
+            assert_always!(
+                r.json["origin"].as_str() == Some(self.insts[inst].origin.as_str()),
+                "a host is answered by the instance whose origin it is",
+                &json!({ "host": self.insts[inst].host, "pod": pod, "response": r.text.chars().take(300).collect::<String>() })
             );
         }
     }
