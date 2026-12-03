@@ -4,6 +4,7 @@
 //! testkit's delay middleware are here too.
 
 use crate::integrations::feedback as feedback_integration;
+use crate::routes::clax_runs;
 use crate::routes::{
     admin, agent_runs, analytics, app_bundles, app_drafts, approvals, artifacts, assets,
     audit_trail, bot, client_imports, confirmations, connect, content, discovery, docs, drafts,
@@ -642,6 +643,8 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
         .route("/api/bot/runs/{id}/draft/{*path}", get(bot::draft_file))
         // A clax's long-lived states (`bot::kept_list`, `bot::kept_delete`).
         .route("/api/artifacts/{aid}/kept", get(bot::kept_list))
+        // Every ClaxBot run on a clax the caller may see, of every kind (`clax_runs`).
+        .route("/api/artifacts/{aid}/runs", get(clax_runs::list))
         .route(
             "/api/artifacts/{aid}/kept/{*name}",
             delete(bot::kept_delete),
@@ -861,6 +864,8 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
         .route("/settings/{screen}", get(shell::gallery_page))
         .route("/me", get(shell::gallery_page))
         .route("/audit", get(shell::gallery_page))
+        // A clax's Inspect page.
+        .route("/inspect/{aid}", get(shell::gallery_page))
         .route("/a/{aid}", get(shell::artifact_page))
         .route("/a/{aid}/", get(shell::artifact_page))
         .route("/a/{aid}/v/{n}", get(shell::artifact_page))

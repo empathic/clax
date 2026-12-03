@@ -10562,3 +10562,44 @@ async fn an_ordinary_agent_token_asks_too_and_a_denial_is_read() {
     let (s, _) = site.ask_queue(&token, "Second").await;
     assert_eq!(s, 201);
 }
+
+/// `GET /api/artifacts/<id>/runs` on a hosted Clax holds each caller to
+/// their reach, as `GET /api/bot/runs?artifact=` does: Mia, who made her
+/// pages, lists the runs on them; the owner and Ana, admins who reach her
+/// shared page by its share and not her private one, list the shared
+/// page's run and get 404 for the private page, its run named nowhere.
+#[tokio::test]
+async fn a_clax_s_runs_are_listed_within_the_caller_s_reach() {
+    let w = BotWorld::new().await;
+    let site = &w.site;
+    let private = w.run(&w.mia_pid, &w.private);
+    let shared = w.run(&w.mia_pid, &w.shared);
+    let ids = |v: &Value| -> Vec<String> {
+        v["runs"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{v}"))
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    for (page, run) in [(&w.private, &private), (&w.shared, &shared)] {
+        let (s, v) = site
+            .get(&w.mia, &format!("/api/artifacts/{}/runs", page.0))
+            .await;
+        assert_eq!(s, 200, "{v}");
+        assert_eq!(ids(&v), vec![run.clone()], "{v}");
+        assert_eq!(v["runs"][0]["origin"], "thread", "{v}");
+    }
+    for (who, b) in [("owner", &w.owner), ("Ana", &w.ana)] {
+        let (s, v) = site
+            .get(b, &format!("/api/artifacts/{}/runs", w.private.0))
+            .await;
+        assert_eq!((s, code(&v)), (404, "not_found"), "{who}: {v}");
+        assert!(!v.to_string().contains(&private), "{who}: {v}");
+        let (s, v) = site
+            .get(b, &format!("/api/artifacts/{}/runs", w.shared.0))
+            .await;
+        assert_eq!(s, 200, "{who}: {v}");
+        assert_eq!(ids(&v), vec![shared.clone()], "{who}: {v}");
+    }
+}

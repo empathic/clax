@@ -26,14 +26,13 @@
   // opened it.
   import { onDestroy } from "svelte";
   import { refusal } from "../people/refusal";
-  import { type BotRun, type BotStep, type RunEvent, type RunSummary, cancelRun } from "./api";
-  import { callCost, credits, ended, meter, openByDefault, runCost, runStatus, stepLine, tail, turnActivity, webSource } from "./model";
-  import { keptLines } from "./agent-run";
+  import { type BotRun, type RunEvent, type RunSummary, cancelRun } from "./api";
+  import { credits, ended, meter, runCost, runStatus, stepLine } from "./model";
   import { shownText } from "../caps/shown-text";
   import { RunFeed } from "./run-feed.svelte";
   import { botView } from "./send.svelte";
   import Meter from "./Meter.svelte";
-  import ModelError from "./ModelError.svelte";
+  import RunSteps from "./RunSteps.svelte";
   import { isAdmin, myRole } from "./me";
 
   type Hear = (ev: RunEvent, r: BotRun) => void;
@@ -105,8 +104,6 @@
   let States = $state<typeof import("./KeptStates.svelte").default | null>(null);
   $effect(() => { if (botView.run && !States) void import("./KeptStates.svelte").then(m => { States = m.default; }, () => {}); });
   const answers = $derived(run ? quotes(run.thread_ids) : []);
-  const callsLine = (s: BotStep) => { const c = s.calls ?? []; const ms = c.reduce((n, x) => n + x.ms, 0); return s.status === "running" ? `running · ${c.length} call${c.length === 1 ? "" : "s"}` : `${c.length} call${c.length === 1 ? "" : "s"} · ${ms} ms`; };
-  const output = (s: BotStep) => (s.value === undefined ? null : typeof s.value === "string" ? s.value : JSON.stringify(s.value, null, 2));
   async function stop() {
     if (!run || stopping) return;
     stopping = true; err = null;
@@ -144,47 +141,7 @@
     <p class="bot-sr" aria-live="polite">{said}</p>
     {#if err}<p class="err" role="alert">{err}</p>{/if}
     {#if feed?.error}<p class="err" role="alert">{feed.error}</p>{/if}
-    <ol class="steps" aria-label="Steps">
-      {#each run?.steps ?? [] as s (s.n)}
-        <li class={`step ${s.kind}`}>
-          {#if s.kind === "turn"}
-            {#if s.status === "running" && s.thinking}<p class="think" aria-label="Its reasoning so far">{tail(s.thinking, 600)}</p>{/if}
-            {#if s.text}<p class="who">ClaxBot</p><p class="say">{s.text}</p>{/if}
-            {#if s.status === "running"}<p class="say muted activity"><span class="pulse" aria-hidden="true"></span>{turnActivity(s, now)}</p>{/if}
-          {:else if s.kind === "script"}
-            <details open={openByDefault(s) || !!s.error}>
-              <summary><span class="t">{s.title ?? "Script"}</span><span class="meta">{callsLine(s)}</span>{#if s.error}<span class="bad">failed</span>{/if}</summary>
-              {#if s.code}<pre class="code" aria-label="Code"><code>{s.code}</code></pre>{/if}
-              {#if s.calls?.length}
-                <ul class="calls" aria-label="Calls">
-                  {#each s.calls as c, i (i)}<li class:bad={!c.ok}><span aria-label={c.ok ? "ok" : "failed"}>{c.ok ? "✓" : "✗"}</span> <code>{c.op}</code>{#if c.web?.query ?? c.web?.url ?? c.target}{" "}<span class="tg">{c.web?.query ?? c.web?.url ?? c.target}</span>{/if}{#if webSource(c.web?.source)}{" "}<span class="src">{webSource(c.web?.source)}</span>{/if}{#if callCost(c.cost_milli)}{" "}<span class="cc">{callCost(c.cost_milli)}</span>{/if}<span class="ms">{c.ms} ms</span>{#if c.error}<span class="ce">{c.error}</span>{/if}</li>{/each}
-                </ul>
-              {/if}
-              {#if s.kept}
-                <ul class="kept-step" aria-label={`Long-lived state “${shownText(s.kept.name)}”`}>{#each keptLines(s.kept) as l, i (i)}<li>{l}</li>{/each}</ul>
-              {/if}
-              {#if s.logs?.length}<pre class="out" aria-label="Logs">{s.logs.join("\n")}</pre>{/if}
-              {#if output(s) !== null}<pre class="out" aria-label="Output">{output(s)}</pre>{/if}
-              {#if s.error}<p class="err">{s.error}</p>{/if}
-            </details>
-          {:else if s.kind === "finish"}
-            <p class="who">Done</p>{#if s.summary}<p class="say">{s.summary}</p>{/if}
-            {#if s.sources?.length}
-              <ul class="sources" aria-label="Sources">
-                {#each s.sources.filter(x => /^https?:\/\//i.test(x.url)) as x, i (i)}<li><a href={x.url} target="_blank" rel="noopener noreferrer">{x.title || x.url}</a></li>{/each}
-              </ul>
-            {/if}
-          {:else if s.kind === "give_up"}
-            <p class="who">Gave up</p>{#if s.reason}<p class="say">{s.reason}</p>{/if}
-          {:else}
-            <!-- The header says why in words; a stop code is never shown as it is. -->
-            <p class="who">Stopped</p>{#if s.instance_problem}<ModelError problem={s.instance_problem} run={run?.id ?? ""} />{:else if s.error_detail}<ModelError detail={s.error_detail} {admin} keySource={run?.key_source} />{/if}
-          {/if}
-        </li>
-      {:else}
-        {#if !feed?.error}<li class="step"><p class="say muted">{run ? "Starting…" : "Loading the run…"}</p></li>{/if}
-      {/each}
-    </ol>
+    <RunSteps {run} {now} {admin} empty={feed?.error ? null : run ? "Starting…" : "Loading the run…"} />
     {#if States}<States {aid} />{/if}
     {#if run?.draft && run.status === "stopped"}
       <p class="draft">Its changes so far are saved as a draft, not published. <a href={run.draft.url}>Open the draft</a></p>
@@ -217,38 +174,8 @@
     .runp .answers li { font-size: 13px; overflow-wrap: anywhere; }
     .runp .answers button { width: 100%; justify-content: flex-start; text-align: start; white-space: normal; min-height: 28px; padding: 4px 6px; font-weight: 400; }
     .runp .bot-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-    .runp .steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
-    .runp .who { margin: 0; font: 600 12px var(--font); color: var(--agent-ink); }
-    .runp .say { margin: 2px 0 0; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
     .runp .muted { color: var(--muted); }
-    .runp .think { margin: 0 0 4px; padding-left: 8px; border-left: 2px solid var(--border); font-size: 12.5px; font-style: italic; line-height: 1.5; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
-    .runp .activity { display: flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
-    .runp .pulse { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--agent); animation: runp-pulse 1.2s ease-in-out infinite; }
-    @keyframes runp-pulse { 50% { opacity: .25; } }
-    @media (prefers-reduced-motion: reduce) { .runp .pulse { animation: none; } }
-    .runp details { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--card); }
-    .runp summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; padding: 8px 10px; cursor: pointer; }
-    .runp summary .t { font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
-    .runp summary .meta { font-size: 12px; color: var(--muted); margin-left: auto; }
-    .runp .bad { color: var(--danger); }
-    .runp summary .bad { font-size: 12px; font-weight: 600; }
-    .runp pre { margin: 0 10px 8px; font: 12px/1.5 var(--mono); background: var(--hover); border: 1px solid var(--border); border-radius: var(--radius-xs); padding: 6px 8px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; }
-    .runp .calls { list-style: none; margin: 0 10px 8px; padding: 0; display: grid; gap: 2px; font-size: 12.5px; }
-    .runp .calls li { display: flex; flex-wrap: wrap; gap: 0 6px; align-items: baseline; }
-    .runp .calls li > span:first-child { color: var(--agent-ink); }
-    .runp .calls li.bad > span:first-child { color: var(--danger); }
-    .runp .calls code { font: 12px var(--mono); }
-    .runp .calls .tg { color: var(--muted); overflow-wrap: anywhere; min-width: 0; }
-    .runp .calls .src, .runp .calls .cc { color: var(--muted); font-size: 12px; }
-    .runp .kept-step { list-style: none; margin: 0 10px 8px; padding: 0; display: grid; gap: 2px; font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
-    .runp .sources { margin: 4px 0 0; padding-left: 18px; font-size: 12.5px; overflow-wrap: anywhere; }
-    .runp .sources a { color: var(--accent-ink); text-decoration: underline; }
-    .runp .calls .ms { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
-    .runp .calls .ce { flex-basis: 100%; color: var(--danger); }
-    .runp details .err { margin: 0 10px 8px; }
     .runp .err { margin: 0; color: var(--danger); font-size: 12.5px; }
-    .runp .merr { font-size: 13px; }
-    .runp .merr-next a { font-weight: 600; }
     .runp .draft { margin: 0; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--accent-tint); }
     .runp .draft a, .runp footer a { color: var(--accent-ink); font-weight: 600; text-decoration: underline; }
     .runp footer { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--border); display: grid; gap: 6px; }
