@@ -121,6 +121,9 @@ struct Publish {
     art: usize,
     if_version: u32,
     key: String,
+    /// The agent token that sent it: the instance keeps an idempotency key
+    /// for the token that used it, so only that token replays it.
+    agent: usize,
     acked: Option<u32>,
     outcome: Applied,
     /// A replay by its idempotency key was answered `conflict`: the first
@@ -311,12 +314,16 @@ impl World {
         let owner = inst.map(|i| i.shard);
         match sent {
             Ok((status, text)) => {
-                assert_always!(
-                    status != 500,
-                    "no request is answered 500",
-                    &json!({ "method": method, "path": path, "host": host, "pod": pod,
-                             "request": shown, "response": text.chars().take(500).collect::<String>() })
-                );
+                // The two 500s the first runs found each have an assertion of
+                // their own, so that another kind is not lost among them.
+                let d = json!({ "method": method, "path": path, "host": host, "pod": pod,
+                                "request": shown, "response": text.chars().take(500).collect::<String>() });
+                let fails = status == 500;
+                let stopping = fails && text.contains("storage task failed");
+                let deleted = fails && text.contains("storage error: NotFound");
+                assert_always!(!stopping, "no request to an instance that is stopping is answered 500", &d);
+                assert_always!(!deleted, "no publish that races its artifact's delete is answered 500", &d);
+                assert_always!(!fails || stopping || deleted, "no request is answered 500", &d);
                 assert_sometimes!(
                     status == 502,
                     "a request gets 502: the owning shard did not answer the forward",
@@ -461,8 +468,11 @@ impl World {
                 }
                 let p = m.publishes.get_mut(token).expect("the publish");
                 if p.acked.is_none() {
-                    p.outcome = outcome;
-                    if outcome == Applied::Unknown {
+                    // A replay's refusal says only that this send did
+                    // nothing, unless it is the conflict the key's own
+                    // token gets: then the first send made no version.
+                    p.outcome = if replay && code != "conflict" { Applied::Unknown } else { outcome };
+                    if p.outcome == Applied::Unknown {
                         m.arts[art].pending.push(token.to_string());
                     }
                 }
@@ -613,7 +623,7 @@ impl World {
             // fault left behind may block the artifact.
             let token = token_of(self.next());
             let key = format!("k-{token}");
-            lock(&self.model).publishes.insert(token.clone(), Publish { art, if_version: current, key: key.clone(), acked: None, outcome: Applied::Unknown, replay_conflict: false });
+            lock(&self.model).publishes.insert(token.clone(), Publish { art, if_version: current, key: key.clone(), agent: 0, acked: None, outcome: Applied::Unknown, replay_conflict: false });
             let body = json!({ "title": "workload", "if_version": current, "files": page(&token) });
             let r = self.call(pod, inst, Auth::Agent(0), "POST", &format!("/api/artifacts/{id}/versions"), Body::Json(body), Some(&key), PUBLISH_TIMEOUT * 5);
             assert_always!(
@@ -659,7 +669,7 @@ impl World {
             }
             let if_version = if stale { a.known.saturating_sub(back + 1).max(1) } else { a.known };
             let id = a.id.clone();
-            m.publishes.insert(token.clone(), Publish { art, if_version, key: key.clone(), acked: None, outcome: Applied::Unknown, replay_conflict: false });
+            m.publishes.insert(token.clone(), Publish { art, if_version, key: key.clone(), agent, acked: None, outcome: Applied::Unknown, replay_conflict: false });
             (id, if_version)
         };
         let body = json!({ "title": "workload", "if_version": if_version, "files": page(&token), "note": token });
@@ -673,10 +683,10 @@ impl World {
     /// key, as an agent's retry does.
     #[rule(groups = ["main"], weight = 3)]
     fn replay_publish(&self, tc: TestCase) {
-        let (pod, inst, which, agent) = (pick(&tc, self.pods.len()), pick(&tc, self.insts.len()), pick(&tc, 64), pick(&tc, AGENTS_PER_INSTANCE));
+        let (pod, inst, which) = (pick(&tc, self.pods.len()), pick(&tc, self.insts.len()), pick(&tc, 64));
         self.due();
         let _g = self.gate.read().unwrap_or_else(|e| e.into_inner());
-        let (id, token, key, if_version) = {
+        let (id, token, key, if_version, agent) = {
             let m = lock(&self.model);
             let pending: Vec<(usize, &String)> = m.live(inst).into_iter().flat_map(|i| m.arts[i].pending.iter().map(move |t| (i, t))).collect();
             if pending.is_empty() {
@@ -684,7 +694,7 @@ impl World {
             }
             let (art, token) = pending[which % pending.len()];
             let p = &m.publishes[token];
-            (m.arts[art].id.clone(), token.clone(), p.key.clone(), p.if_version)
+            (m.arts[art].id.clone(), token.clone(), p.key.clone(), p.if_version, p.agent)
         };
         let body = json!({ "title": "workload", "if_version": if_version, "files": page(&token), "note": token });
         let auth = Auth::Agent(agent);
@@ -1156,7 +1166,7 @@ impl World {
         let Some((id, n)) = made else { return Err(r) };
         let mut m = lock(&self.model);
         let art = m.arts.len();
-        m.publishes.insert(token.clone(), Publish { art, if_version: 0, key, acked: Some(n), outcome: Applied::Yes, replay_conflict: false });
+        m.publishes.insert(token.clone(), Publish { art, if_version: 0, key, agent: 0, acked: Some(n), outcome: Applied::Yes, replay_conflict: false });
         m.arts.push(Art {
             inst,
             id,
