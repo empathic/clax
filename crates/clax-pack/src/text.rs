@@ -5,12 +5,18 @@ use crate::refusal::{Code, Fail, Place, Step};
 use clax_surface::json::quoted;
 
 /// The longest segment of a path in a pack, and the longest name of a
-/// pack, skill, agent or case, in bytes.
-pub const NAME_BYTES: usize = 64;
+/// pack, skill, agent or case, in bytes: a pack's name in `bot.packs`
+/// ([`clax_core::manifest::MAX_PACK_NAME_BYTES`]), which is its surface's
+/// name (`clax_surface::Limits::name_bytes`). A path segment borrows it
+/// with no bound of Clax's own for a file's path segment to borrow.
+pub const NAME_BYTES: usize = clax_core::manifest::MAX_PACK_NAME_BYTES;
 /// The longest name of a skill, an agent or a case: its file,
 /// `<name>.json`, is one segment of at most [`NAME_BYTES`] bytes.
 pub const ENTRY_NAME_BYTES: usize = NAME_BYTES - ".json".len();
-/// The most segments of a path below a pack's directory.
+/// The most segments of a path below a pack's directory. No bound of
+/// Clax's governs a file path's depth (a version's paths have none); this
+/// one keeps a pack's layout, and the references between its files, to a
+/// shape a reader can follow.
 pub const PATH_SEGMENTS: usize = 8;
 
 /// The line of the byte at `index` of `bytes`, from 1.

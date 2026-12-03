@@ -26,7 +26,10 @@
 //!   ([`crate::state::AppState::bot_pages`], [`HubLimits::pages`]), each
 //!   with its own registrations, limits and timer, so that no page takes
 //!   a host's place. A page's registration is its owner's
-//!   ([`Surfaces::register_for`], [`Surfaces::find_for`]).
+//!   ([`Surfaces::register_for`], [`Surfaces::find_for`]), and is kept
+//!   with what its page registered it for ([`PageTag`]: the pack, the
+//!   pack hash its page runs, the operations it answers), in memory, as
+//!   the registration itself is.
 //!
 //! The hub's wake hook only notifies a registration's held `serve`s: it
 //! is called under the broker's lock and never calls the broker back.
@@ -215,6 +218,9 @@ pub struct Surfaces {
     passes: tokio::sync::watch::Sender<u64>,
     /// The uploads in flight, by registration ([`Surfaces::begin_upload`]).
     uploads: Arc<Mutex<HashMap<String, usize>>>,
+    /// What each page registration the hub holds was made for
+    /// ([`Surfaces::tag_page`]); none on the hosts' broker.
+    pages: Mutex<HashMap<String, PageTag>>,
 }
 
 /// Which of a daemon's two brokers: the hosts' or the pages' (the
@@ -238,6 +244,19 @@ impl Which {
             Which::Pages => &s.bot_pages,
         }
     }
+}
+
+/// What a page's registration was made for ([`Surfaces::tag_page`]): a
+/// run's page call is sent to it only for an operation it answers, of a
+/// run pinned to the pack hash its page runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageTag {
+    /// The pack, the registration's surface name.
+    pub pack: String,
+    /// The pack hash in force when the page registered.
+    pub pack_hash: String,
+    /// The operations the page gave handlers for, dotted (`board.selection`).
+    pub operations: Vec<String>,
 }
 
 /// One upload of a registration's in flight ([`Surfaces::begin_upload`]):
@@ -362,7 +381,38 @@ impl Surfaces {
             sleeper,
             passes: tokio::sync::watch::channel(0).0,
             uploads: Arc::default(),
+            pages: Mutex::default(),
         }
+    }
+
+    /// Keeps `tag` as what the page registration `id` was made for, and
+    /// forgets the tags of the registrations the hub no longer holds, so
+    /// that no more are kept than the hub holds registrations.
+    pub fn tag_page(&self, id: &str, tag: PageTag) {
+        let mut pages = self.pages.lock().unwrap_or_else(|e| e.into_inner());
+        let ids: Vec<String> = pages.keys().cloned().collect();
+        let held: Vec<String> = self.broker.with(|hub, _, _| {
+            ids.into_iter()
+                .filter(|id| hub.registration(id).is_some())
+                .collect()
+        });
+        pages.retain(|id, _| held.contains(id));
+        pages.insert(id.to_string(), tag);
+    }
+
+    /// What the page registration `id` was made for, while the hub holds
+    /// it.
+    #[must_use]
+    pub fn page_tag(&self, id: &str) -> Option<PageTag> {
+        let held = self.broker.with(|hub, _, _| hub.registration(id).is_some());
+        if !held {
+            return None;
+        }
+        self.pages
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .cloned()
     }
 
     /// Counts one more upload of the registration `registration` in

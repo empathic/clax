@@ -1709,6 +1709,160 @@ impl Store {
             )? > 0)
         })
     }
+
+    /// Offers to the page registration `to` the calls waiting for the
+    /// page registrations `from` (an open page of the same clax and
+    /// viewer that is no longer connected) that no page has taken: those
+    /// made under the definition `def_hash` by runs of `artifact_id`
+    /// acting for `person`, not answered, not accepted, and either never
+    /// sent or a read (which a page may be asked again). A sent write or
+    /// effect stays with the page it was sent to, and is settled as one
+    /// that may have happened when its deadline comes. Returns the IDs of
+    /// the calls moved, which keep their key, deadline and attempts.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn reoffer_page_calls(
+        &self,
+        to: &str,
+        from: &[String],
+        def_hash: &str,
+        artifact_id: &str,
+        person: &str,
+    ) -> Result<Vec<String>> {
+        if from.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.with_tx(|tx| {
+            let mut moved = Vec::new();
+            for old in from.iter().filter(|old| old.as_str() != to) {
+                let ids: Vec<String> = tx
+                    .prepare_cached(
+                        "SELECT c.id FROM bot_pending_calls c
+                           JOIN bot_runs r ON r.id = c.run_id
+                          WHERE c.registration_id = ?1 AND c.def_hash = ?2
+                            AND c.answered_at IS NULL AND c.accepted_at IS NULL
+                            AND (c.sent_at IS NULL OR c.access = 'read')
+                            AND r.artifact_id = ?3 AND r.person = ?4
+                          ORDER BY c.created_at, c.id",
+                    )?
+                    .query_map(params![old, def_hash, artifact_id, person], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                for id in ids {
+                    tx.execute(
+                        "UPDATE bot_pending_calls SET registration_id = ?2 WHERE id = ?1",
+                        params![id, to],
+                    )?;
+                    moved.push(id);
+                }
+            }
+            Ok(moved)
+        })
+    }
+
+    /// The open calls made under the definition `def_hash` by runs of
+    /// `artifact_id` acting for `person`, with the registration each
+    /// waits for: what a page of theirs that registers may take over from
+    /// registrations no hub holds any more ([`Store::take_over_page_calls`]).
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn open_page_calls(
+        &self,
+        def_hash: &str,
+        artifact_id: &str,
+        person: &str,
+    ) -> Result<Vec<(String, String)>> {
+        self.with_read(|c| {
+            Ok(c.prepare_cached(
+                "SELECT c.id, c.registration_id FROM bot_pending_calls c
+                   JOIN bot_runs r ON r.id = c.run_id
+                  WHERE c.def_hash = ?1 AND c.answered_at IS NULL
+                    AND r.artifact_id = ?2 AND r.person = ?3
+                  ORDER BY c.created_at, c.id",
+            )?
+            .query_map(params![def_hash, artifact_id, person], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// Takes over, for the page registration `to`, the open calls `ids`,
+    /// whose registrations no hub holds any more (the daemon started again
+    /// since they were made): a read, or a call never sent, waits for `to`
+    /// from now; a write or an effect that was sent (its page may have run
+    /// it) is never sent again, and is journaled at its place at `now` as
+    /// a call left unanswered is ([`unanswered`]: `unknown_outcome`), its
+    /// run made due. Answers the calls moved and the runs whose calls were
+    /// settled.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn take_over_page_calls(
+        &self,
+        to: &str,
+        ids: &[String],
+        now: DateTime<Utc>,
+    ) -> Result<(Vec<String>, Vec<String>)> {
+        let at = stamp(now);
+        self.with_tx(|tx| {
+            let (mut moved, mut settled) = (Vec::new(), Vec::new());
+            for id in ids {
+                let Some(call) = pending_in(tx, id)? else {
+                    continue;
+                };
+                if call.answered_at.is_some() || call.registration_id == to {
+                    continue;
+                }
+                let sent = call.sent_at.is_some() || call.accepted_at.is_some();
+                if !sent || call.access == CallAccess::Read {
+                    tx.execute(
+                        "UPDATE bot_pending_calls SET registration_id = ?2 WHERE id = ?1",
+                        params![id, to],
+                    )?;
+                    moved.push(id.clone());
+                } else {
+                    let failure = unanswered(&call);
+                    settle(tx, &Place::of(&call), false, failure_json(&failure), &at)?;
+                    settled.push(call.run_id.clone());
+                }
+            }
+            Ok((moved, settled))
+        })
+    }
+
+    /// The runs of `artifact_id` acting for `person` that are parked on a
+    /// call of the surface `surface` with no call open for it, each with
+    /// the operation it waits on (`<surface>.<name>`): a call of an
+    /// operation the open page answers, made while no page of the
+    /// viewer's was open. A page of theirs that opens and answers it wakes
+    /// them, and the step made again sends the call to it.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn runs_waiting_for_page(
+        &self,
+        artifact_id: &str,
+        person: &str,
+        surface: &str,
+    ) -> Result<Vec<(String, String)>> {
+        self.with_read(|c| {
+            Ok(c.prepare_cached(
+                "SELECT r.id, COALESCE(json_extract(r.waiting_on, '$.op'), '') FROM bot_runs r
+                  WHERE r.artifact_id = ?1 AND r.person = ?2 AND r.status = 'parked'
+                    AND json_valid(r.waiting_on)
+                    AND json_extract(r.waiting_on, '$.surface') = ?3
+                    AND NOT EXISTS (SELECT 1 FROM bot_pending_calls p
+                                     WHERE p.run_id = r.id AND p.answered_at IS NULL)
+                  ORDER BY r.id",
+            )?
+            .query_map(params![artifact_id, person, surface], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+        })
+    }
 }
 
 /// [`Store::record_end`] on `c`, for a run known to have ended (or ending

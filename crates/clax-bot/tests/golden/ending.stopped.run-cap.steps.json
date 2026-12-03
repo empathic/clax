@@ -2,6 +2,7 @@
   "last_step": {
     "kind": "stopped",
     "payload": {
+      "limit": "2 steps",
       "notice": "I stopped before finishing: this run reached its limit of 2 steps. I ran 1 script and edited extra.css. My draft is saved, unpublished: open it from the run panel.",
       "reason": "run_cap"
     }

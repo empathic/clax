@@ -35,17 +35,16 @@
 //!   step made again reads again.
 //! - **`kept.commit`** writes the parts named, each pinned to the version
 //!   read, all or none, in the artifact's own store under the call's
-//!   operation ID ([`BotHost::plan_kept_commit`]): the journal's answer or
-//!   the host's guard first, the write, then the journal entry with no
-//!   check (`Store::app_write_begin`, `Store::journal_app_write`): the
-//!   run's right is decided before the write, and once the write has
-//!   landed its answer is the call's. A commit made again after a crash
-//!   between the write and its entry writes nothing more and answers what
-//!   it answered. A refusal before the write is journaled by the run loop,
-//!   as any refusal is; a failure once the write may have landed
-//!   ([`CODE_UNJOURNALED`]) is answered to no one and journaled by no one
-//!   ([`Answer::abandoned`]): the attempt is abandoned, and the step made
-//!   again is answered from the artifact's store. A snapshot that cannot
+//!   operation ID ([`BotHost::plan_kept_commit`], through
+//!   `clax_store::landed::app_write`): the run's right is decided before
+//!   the write, and once the write has landed its answer is the call's. A
+//!   commit made again after a crash between the write and its entry
+//!   writes nothing more and answers what it answered. A refusal before
+//!   the write is journaled by the run loop, as any refusal is; a failure
+//!   once the write may have landed is answered to no one and journaled by
+//!   no one ([`crate::host::run_plan`], [`Answer::abandoned`]): the attempt
+//!   is abandoned, and the step made again is answered from the artifact's
+//!   store. A snapshot that cannot
 //!   be read for a while fails the tick; only one the run may not use, or
 //!   cannot hold ([`ends_the_run`]), ends the run.
 //!
@@ -68,7 +67,7 @@
 //! would pass [`clax_store::docs::MAX_DOCS`].
 
 use crate::api::CODE_BAD_ARGS;
-use crate::host::{BotHost, OpCtx};
+use crate::host::{BotHost, OpCtx, run_plan};
 use crate::run::bot_ctx;
 use crate::surface::{
     Answer, Call, End, Fields, Journal, RunInfo, StepCx, StepEnd, StepParts, StepSession,
@@ -227,30 +226,6 @@ pub fn snapshot_fits(text: &str, limits: &clax_bot_sandbox::Limits) -> Result<()
         ));
     }
     Ok(())
-}
-
-/// The code of a commit's failure after its write may have landed in the
-/// artifact's store: its journal row could not be written, or the store
-/// answered in a way that does not say the write did not land. A session
-/// answers it [`Answer::abandoned`]: never to the script, never journaled.
-pub const CODE_UNJOURNALED: &str = "commit_unjournaled";
-
-/// `e`, a failure of a commit's plan once its write was sent to the
-/// artifact's store, as [`CODE_UNJOURNALED`].
-#[must_use]
-pub fn after_write(e: &CoreError) -> CoreError {
-    CoreError::invalid(CODE_UNJOURNALED, e.to_string())
-}
-
-/// Whether `e`, the artifact store's answer to a commit, says the commit
-/// did not land: a refusal of the store's own (all or none, so nothing was
-/// written). Any other failure may have come after the write.
-#[must_use]
-pub fn refused_by_the_store(e: &CoreError) -> bool {
-    matches!(
-        e,
-        CoreError::InBatch { .. } | CoreError::Invalid { .. } | CoreError::NotFound
-    )
 }
 
 /// What `kept.commit` answers for `written`, a commit's outcome: each
@@ -635,19 +610,16 @@ impl KeptSession<'_> {
             Ok(p) => p,
             Err(e) => return Answer::refused(e),
         };
-        match plan(entry).await {
-            Ok(j) => Answer::written(Ok(j.into_value())),
-            // The write may have landed: the script is never told, and the
-            // step made again is answered from the artifact's store.
-            Err(CoreError::Invalid {
-                code: CODE_UNJOURNALED,
-                message,
-            }) => Answer::abandoned(HostError::new(CODE_UNJOURNALED, message)),
-            // Nothing was written: a transient failure is made again with
-            // the step, a refusal is journaled.
-            Err(e) if crate::host::transient(&e) => Answer::unwritten(kept_error(&e)),
-            Err(e) => Answer::refused(kept_error(&e)),
-        }
+        // Nothing was written: a transient failure is made again with the
+        // step, a refusal is journaled.
+        run_plan(plan, entry, |e| {
+            if crate::host::transient(e) {
+                Answer::unwritten(kept_error(e))
+            } else {
+                Answer::refused(kept_error(e))
+            }
+        })
+        .await
     }
 }
 

@@ -149,7 +149,7 @@ impl WriteCtx {
 }
 
 /// One of ClaxBot's document writes, journaled as its call
-/// ([`Store::app_write_begin`](crate::Store::app_write_begin)): `db.set`'s
+/// ([`crate::landed::app_write`]): `db.set`'s
 /// data, `db.update`'s patch, or `db.delete`, each with its pin.
 #[derive(Clone, Debug, PartialEq)]
 pub enum JournaledDoc {
@@ -483,29 +483,16 @@ impl AppData {
             })
     }
 
-    /// What the batch made under `op` answered, when this store holds it
-    /// ([`OpId`]): a caller that must answer a batch made again before any
-    /// check of its own could refuse it (a pack library's, whose journal
-    /// row was lost) asks this first. `None` when no write was made under
-    /// `op`'s ID.
+    /// What the write made under `op` answered, when this store holds it
+    /// ([`OpId`]), read as that write answers (`Vec<Written>` for a batch,
+    /// `Vec<kept::KeptWritten>` for a commit, `Value` for any): what
+    /// [`crate::landed::app_write`] asks before any check could refuse a
+    /// write that landed. `None` when no write was made under `op`'s ID.
     ///
     /// # Errors
     /// `key_reused` when `op`'s ID was used with another digest; the
     /// store's.
-    pub fn applied_batch(&self, op: &OpId) -> Result<Option<Vec<Written>>> {
-        self.with_read(|c| AppData::applied_in(c, op))
-    }
-
-    /// What the kept commit made under `op` answered, when this store
-    /// holds it ([`AppData::kept_commit`]): a ClaxBot run whose commit's
-    /// journal row was lost asks this before any check of its own could
-    /// refuse a commit that landed. `None` when no write was made under
-    /// `op`'s ID.
-    ///
-    /// # Errors
-    /// `key_reused` when `op`'s ID was used with another digest; the
-    /// store's.
-    pub fn applied_kept(&self, op: &OpId) -> Result<Option<Vec<kept::KeptWritten>>> {
+    pub fn applied<T: serde::de::DeserializeOwned>(&self, op: &OpId) -> Result<Option<T>> {
         self.with_read(|c| AppData::applied_in(c, op))
     }
 

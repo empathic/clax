@@ -270,6 +270,11 @@ describe("lineText", () => {
     expect(lineText(L({ kind: "version", v: 6, note: "Tighter header", who: "claude", agent: true }), none)).toEqual({ text: "v6 · Tighter header" });
     expect(lineText(L({ kind: "version", v: 6, note: null, who: "claude", agent: true }), none)).toEqual({ text: "v6 · published by claude" });
   });
+  it("names no agent for a version no agent's session published", () => {
+    const cli: Version = { ...version(2, AT(1)), agent: null, agent_harness: null };
+    const line = run([], [v1, cli]).lines.find(l => l.v === 2)!;
+    expect(lineText(line, none)).toEqual({ text: "v2 · published" });
+  });
   it("words a made line, and says how many of its comments are unsent now", () => {
     expect(lineText(L({ mine: true, who: "Alex" }), none).text).toBe("You commented");
     expect(lineText(L({}), none).text).toBe("Mia commented");

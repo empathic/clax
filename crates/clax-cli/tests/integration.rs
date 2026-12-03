@@ -50,6 +50,10 @@ mod mcp_preflight;
 mod native_host;
 #[cfg(any(not(clax_split), clax_split = "pack_check"))]
 mod pack_check;
+#[cfg(any(not(clax_split), clax_split = "pack_eval"))]
+mod pack_eval;
+#[cfg(any(not(clax_split), clax_split = "pack_publish"))]
+mod pack_publish;
 #[cfg(any(not(clax_split), clax_split = "pack_test"))]
 mod pack_test;
 #[cfg(any(not(clax_split), clax_split = "passkeys"))]

@@ -123,9 +123,9 @@ async fn finish(env: &Env, run: &str) -> RunStatus {
 }
 
 /// A sandbox that runs `code` in place of the script it is given.
-struct Another {
-    sandbox: Arc<dyn Sandbox>,
-    code: String,
+pub(crate) struct Another {
+    pub(crate) sandbox: Arc<dyn Sandbox>,
+    pub(crate) code: String,
 }
 
 #[async_trait::async_trait]
@@ -478,7 +478,7 @@ async fn a_commit_whose_row_fails_after_its_write_is_answered_as_committed() {
 #[tokio::test]
 async fn a_right_revoked_after_a_write_answers_the_write_and_refuses_the_next_call() {
     let env = Env::new().await;
-    env.host.lock().kept_revoke_after_write = true;
+    env.host.lock().revoke_after_write = true;
     one_script(
         &env,
         r#"

@@ -527,3 +527,114 @@ async fn eval_runs_past_eval_concurrency_wait() {
     assert_eq!(env.run_row(&e2).status, RunStatus::GaveUp);
     assert_eq!(env.api.requests().len(), 3, "its two turns came after");
 }
+
+/// A fault that fails the journal row of every `db.set` whose number,
+/// counted from 1 over all of them, `fails` accepts: the write lands,
+/// its row is not written, and the attempt is abandoned.
+fn fail_db_set_rows(env: &Env, fails: impl Fn(usize) -> bool + Send + Sync + 'static) {
+    let seen = Arc::new(AtomicUsize::new(0));
+    env.store.set_journal_fault(Some(Arc::new(
+        move |e: &clax_store::bot_runs::CallEntry| {
+            e.op() == "db.set" && fails(seen.fetch_add(1, Ordering::SeqCst) + 1)
+        },
+    )));
+}
+
+/// Drives `run` until it ends, letting each wait out by the clock; how it
+/// ended.
+async fn drive_through_waits(env: &Env, driver: &Driver, run: &str) -> RunStatus {
+    driver.wake(run);
+    for _ in 0..20 {
+        let report = driver.run_until_idle(Duration::from_secs(600)).await;
+        let r = env.run_row(run);
+        if r.status.is_terminal() {
+            assert_eq!(report.next_wake, None);
+            return r.status;
+        }
+        let wait = report.next_wake.expect("a run that has not ended waits");
+        env.clock
+            .advance(i64::try_from(wait.as_secs()).unwrap() + 1);
+    }
+    panic!("the run did not end in 20 calls");
+}
+
+/// A run each attempt of whose step fails the tick (a write landed and
+/// its row could not be written, so the attempt is abandoned) is not
+/// retried for ever: each failed tick is counted against the step, and
+/// at `max_commit_failures` the run ends `failed`, `internal_error`.
+#[tokio::test]
+async fn a_run_whose_tick_keeps_failing_ends_failed_at_the_bound() {
+    let env = Env::new().await;
+    env.api.push(env.script_turn(
+        "tu_1",
+        "Write",
+        r#"await clax.db.set("notes", "a", {n: 1}, {}); return 1;"#,
+    ));
+    let run = env.run();
+    fail_db_set_rows(&env, |_| true);
+    let limit = env.settings.0.lock().unwrap().max_commit_failures;
+    let driver = Driver::new(DriverId::mint(), Arc::new(env.deps()), env.hub.clone());
+    driver.wake(&run);
+    for failed in 1..=limit {
+        let report = driver.run_until_idle(Duration::from_secs(600)).await;
+        let open = env
+            .store
+            .open_step(&run)
+            .unwrap()
+            .expect("the step stays open");
+        assert_eq!(open.failures, failed, "each failed tick is counted");
+        assert!(!env.run_row(&run).status.is_terminal());
+        let wait = report.next_wake.expect("the run waits to be ticked again");
+        env.clock
+            .advance(i64::try_from(wait.as_secs()).unwrap() + 1);
+    }
+    let report = driver.run_until_idle(Duration::from_secs(600)).await;
+    assert_eq!(report.next_wake, None, "nothing waits: {report:?}");
+    let r = env.run_row(&run);
+    assert_eq!(
+        (r.status, r.reason.as_deref()),
+        (RunStatus::Failed, Some("internal_error"))
+    );
+    assert!(r.claimed_by.is_none());
+    assert_eq!(env.api.requests().len(), 1, "no model call after the first");
+}
+
+/// A tick that fails and then one that succeeds: the run goes on, and the
+/// failures of the step that committed are not held against the next
+/// one. Two steps each fail one tick short of `max_commit_failures` and
+/// the run still finishes.
+#[tokio::test]
+async fn a_tick_that_fails_then_succeeds_leaves_the_run_going_with_its_count_reset() {
+    let env = Env::new().await;
+    let limit = env.settings.0.lock().unwrap().max_commit_failures;
+    let per_step = usize::try_from(limit - 1).unwrap();
+    assert!(per_step >= 1, "the bound allows a failure before it");
+    for (tu, doc) in [("tu_1", "a"), ("tu_2", "b")] {
+        env.api.push(env.script_turn(
+            tu,
+            "Write",
+            &format!(r#"await clax.db.set("notes", "{doc}", {{n: 1}}, {{}}); return 1;"#),
+        ));
+    }
+    env.api.push(finish_turn("done"));
+    let run = env.run();
+    // Of each step's `limit` attempts, all but the last are abandoned.
+    let limit_n = per_step + 1;
+    fail_db_set_rows(&env, move |n| n % limit_n != 0);
+    let driver = Driver::new(DriverId::mint(), Arc::new(env.deps()), env.hub.clone());
+    let status = drive_through_waits(&env, &driver, &run).await;
+    env.store.set_journal_fault(None);
+    assert_eq!(
+        status,
+        RunStatus::Finished,
+        "{:?}",
+        env.run_row(&run).reason
+    );
+    let (_, steps) = env.store.run_with_steps(&run).unwrap().unwrap();
+    let failures: Vec<i64> = steps
+        .iter()
+        .filter(|s| s.kind == clax_store::bot_runs::StepKind::Script)
+        .map(|s| s.failures)
+        .collect();
+    assert_eq!(failures, [limit - 1, limit - 1]);
+}

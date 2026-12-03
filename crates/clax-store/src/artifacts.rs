@@ -467,15 +467,26 @@ impl Store {
     /// `NotFound` when the artifact does not exist or is already deleted.
     pub fn delete_artifact(&self, ctx: &AuditCtx, id: &ArtifactId) -> Result<()> {
         self.block_on(self.delete_artifact_async(ctx, id))
+            .map(|_| ())
     }
 
     /// [`Store::delete_artifact`], awaiting its content store: the mark's
     /// transaction commits, then the artifact's content is removed (a
     /// failure there is logged, and leaves only unreferenced content).
-    pub async fn delete_artifact_async(&self, ctx: &AuditCtx, id: &ArtifactId) -> Result<()> {
+    /// The runs of its evals the transaction asked to stop, whose drivers
+    /// the caller tells.
+    pub async fn delete_artifact_async(
+        &self,
+        ctx: &AuditCtx,
+        id: &ArtifactId,
+    ) -> Result<Vec<String>> {
         let _lock = self.lock_content(id).await?;
-        self.with_tx(|tx| {
+        let stopped = self.with_tx(|tx| {
             let now = self.now();
+            // Its evals go with it (a trigger on the mark): their runs that
+            // have not ended are asked to stop first.
+            let stopped =
+                super::pack_evals::stop_runs_of_artifact_in(self, tx, ctx, id.as_str())?;
             // An external artifact's row goes with the mark (a trigger
             // drops it): what it was is journaled first.
             let external: Option<(String, Option<String>)> = tx
@@ -576,7 +587,7 @@ impl Store {
                 "DELETE FROM live_picks WHERE artifact_id = ?1",
                 params![id.as_str()],
             )?;
-            Ok(())
+            Ok(stopped)
         })?;
         if let Err(e) = self.content.delete_artifact(id).await {
             tracing::warn!(
@@ -585,7 +596,7 @@ impl Store {
                 "could not remove deleted artifact's files"
             );
         }
-        Ok(())
+        Ok(stopped)
     }
 
     /// Every row whose `artifacts.capabilities_json` or `versions.files_json`

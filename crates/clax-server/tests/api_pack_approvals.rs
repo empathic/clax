@@ -81,6 +81,19 @@ async fn the_owner_reads_approves_and_withdraws_a_pack_pinned_by_hash() {
     let aid = board(&ts, None, 0, "<p>1", &[]).await;
     let v = packs(&ts, &aid).await;
     assert_eq!(v["version"], 1);
+    // What this Clax allows a run of any agent, which the dialog holds
+    // each agent's tier and limits to.
+    let settings = clax_bot::RunSettings::from_store(&ts.store).unwrap();
+    assert_eq!(
+        v["environment"],
+        json!({
+            "tiers": ["quick", "default", "complex"],
+            "max_steps": settings.max_steps,
+            "max_run_credits": settings.max_run_credits,
+            "max_run_minutes": settings.max_run_minutes,
+        }),
+        "{v}"
+    );
     let p = &v["packs"][0];
     assert_eq!(
         (p["name"].as_str(), p["hash"].as_str(), p["state"].as_str()),
@@ -123,6 +136,12 @@ async fn the_owner_reads_approves_and_withdraws_a_pack_pinned_by_hash() {
     let other = format!("sha256:{}", "0".repeat(64));
     let (s, b) = approve(&ts, &aid, json!({"version": 1, "hash": other})).await;
     assert_eq!((s, code(&b)), (409, "stale_version"), "{b}");
+    assert_eq!(
+        b["error"]["message"],
+        "the pack to approve changed: the current version is 1; read the packs again and \
+         approve what they show",
+        "{b}"
+    );
     let (s, b) = approve(
         &ts,
         &aid,
@@ -182,6 +201,16 @@ async fn the_owner_reads_approves_and_withdraws_a_pack_pinned_by_hash() {
         ts.store.pack_state(&id, "board", BOARD_HASH).unwrap(),
         clax_store::pack_approvals::HashState::Serving
     );
+    // The read shows each approval's state: the older one serving.
+    let approvals = packs(&ts, &aid).await["packs"][0]["approvals"].clone();
+    let states: Vec<(&str, &str)> = approvals
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| (a["hash"].as_str().unwrap(), a["state"].as_str().unwrap()))
+        .collect();
+    assert!(states.contains(&(BOARD_HASH, "serving")), "{approvals}");
+    assert!(states.contains(&(h2.as_str(), "in_force")), "{approvals}");
 
     // Withdrawn: every hash; then the current one approved again.
     let (s, b) = send(authed(

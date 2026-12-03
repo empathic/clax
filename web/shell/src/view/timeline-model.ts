@@ -159,7 +159,7 @@ export function timeline(i: TimelineInput): Timeline {
   const raw: Raw[] = [];
   const versionLine = new Map<number, Raw>();
   for (const v of [...i.versions].sort((a, b) => a.n - b.n)) {
-    const line: Raw = { key: `version:${v.n}`, at: v.created_at, kind: "version", who: agentName(v.agent_harness), agent: true, mine: false, v: v.n, note: v.note ?? null, ids: (v.addresses ?? []).filter(id => known.has(id)) };
+    const line: Raw = { key: `version:${v.n}`, at: v.created_at, kind: "version", who: v.agent_harness ? agentName(v.agent_harness) : "", agent: true, mine: false, v: v.n, note: v.note ?? null, ids: (v.addresses ?? []).filter(id => known.has(id)) };
     versionLine.set(v.n, line);
     raw.push(line);
   }
@@ -261,7 +261,10 @@ const count = (n: number, what: string) => (n === 1 ? `a ${what}` : `${n} ${what
 export function lineText(l: Line, stateOf: Map<string, ThreadState>): { text: string; sub?: string } {
   const who = l.mine ? "You" : l.who;
   switch (l.kind) {
-    case "version": return { text: `v${l.v} · ${l.note || `published by ${l.who}`}` };
+    // A version no agent's session published (from the command line on a
+    // token with no session, or by a ClaxBot run) names no one: the versions'
+    // view does not say who.
+    case "version": return { text: `v${l.v} · ${l.note || (l.who ? `published by ${l.who}` : "published")}` };
     case "made": {
       // Its comments' state now: all unsent, some, or none.
       const unsent = l.ids.filter(id => stateOf.get(id)?.kind === "unsent").length;

@@ -2,7 +2,7 @@
 //! version, once in a script.
 
 use super::session::ClaxSession;
-use crate::host::{PublishDraft, Published, run_plan};
+use crate::host::{PublishDraft, Published, host_error, run_plan};
 use crate::surface::{Answer, Call, recorded};
 use clax_bot_sandbox::HostError;
 use serde_json::Value;
@@ -65,7 +65,9 @@ impl ClaxSession<'_> {
                 )
                 .await?;
             let entry = self.cx.claim.entry(call.place, call.op, call.raw)?;
-            let got = run_plan(plan, entry).await?;
+            let got = run_plan(plan, entry, |e| Answer::refused(host_error(e)))
+                .await
+                .into_result()?;
             self.published(&got)?;
             Ok(got)
         }

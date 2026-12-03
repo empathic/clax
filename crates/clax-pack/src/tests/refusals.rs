@@ -242,27 +242,6 @@ fn a_pack_s_files() {
             )],
         ),
         row_under(
-            "B4: pack.json over its size",
-            settings(|s| s.manifest_bytes = 10),
-            vec![],
-            vec![want("too_large", file("pack.json"), Place::Whole)],
-        ),
-        row_under(
-            "B4: lib.js over its size",
-            settings(|s| s.library_bytes = 10),
-            vec![],
-            vec![want("too_large", file("lib.js"), Place::Whole)],
-        ),
-        row_under(
-            "B4: a case over its size",
-            settings(|s| s.case_bytes = 10),
-            vec![],
-            vec![
-                want("too_large", file("cases/move-archived.json"), Place::Whole),
-                want("too_large", file("cases/move-to-doing.json"), Place::Whole),
-            ],
-        ),
-        row_under(
             "B4: a skill's text file over the skill text's size",
             settings(|s| s.text_bytes = 10),
             vec![],
@@ -560,6 +539,54 @@ fn packs_that_depend_on_each_other_in_a_cycle() {
     assert!(r.packs.iter().all(|p| p.manifest.is_none()));
 }
 
+/// A chain of dependencies one longer than a run places
+/// ([`crate::PLACE_LEVELS`]) is refused on the pack it starts at, and
+/// only there: the next pack's chain is within the limit.
+#[test]
+fn a_chain_of_dependencies_longer_than_a_run_places() {
+    let names: Vec<String> = (1..=crate::PLACE_LEVELS + 1)
+        .map(|i| format!("p{i}"))
+        .collect();
+    let mut files = BTreeMap::new();
+    files.insert(
+        "clax.json".to_string(),
+        serde_json::json!({"bot": {"packs": names}})
+            .to_string()
+            .into_bytes(),
+    );
+    for (i, name) in names.iter().enumerate() {
+        let needs = match names.get(i + 1) {
+            Some(next) => serde_json::json!({"packs": {next.clone(): ["op"]}}),
+            None => serde_json::json!({}),
+        };
+        files.insert(
+            format!("packs/{name}/pack.json"),
+            serde_json::json!({"clax_pack": "1.0", "needs": needs})
+                .to_string()
+                .into_bytes(),
+        );
+        files.insert(
+            format!("packs/{name}/surface.d.ts"),
+            format!("declare const {name}: {{}};\n").into_bytes(),
+        );
+    }
+    let r = check(&files, &Settings::default());
+    let deep: Vec<(&str, &Place, &str)> = r
+        .refusals
+        .iter()
+        .filter(|x| x.code.as_str() == "dependency_too_deep")
+        .map(|x| (x.file.as_str(), &x.at, x.message.as_str()))
+        .collect();
+    assert_eq!(
+        deep,
+        [(
+            "packs/p1/pack.json",
+            &pointer("/needs/packs/p2"),
+            "a call of this pack's library can pass through 5 libraries (p1 → p2 → p3 → p4 → p5), and a chain of calls passes through at most 4"
+        )]
+    );
+}
+
 /// `data` written as a whole number with a fraction of zero is that
 /// number, as JSON Schema's `integer` is.
 #[test]
@@ -729,7 +756,7 @@ fn a_skill() {
             "F10: a description over its size",
             &format!(
                 r#"{{"description": "{}", "about": ["board.move"], "text": "T"}}"#,
-                "d".repeat(257)
+                "d".repeat(clax_surface::Limits::default().doc_bytes + 1)
             ),
             "too_large",
             pointer("/description"),

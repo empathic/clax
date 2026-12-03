@@ -36,7 +36,7 @@
 //! unoptimised (`new new … X`; 427 optimised, `a => a => …`), and the
 //! most a heavy byte then needed was 3,267 (`a => { a => { … } }`; 1,493
 //! optimised, parentheses). The constants are those, unoptimised, times
-//! four. Dropping the tree recurses on nothing: oxc's arena never drops
+//! [`MARGIN`]. Dropping the tree recurses on nothing: oxc's arena never drops
 //! its nodes one by one.
 //!
 //! A stack reserved is address space, not memory: the pages a parse does
@@ -49,15 +49,27 @@
 //! fixed: [`on_stack`] calls the function where it is, and a deep enough
 //! text overflows there as it would without this crate.
 
+/// How many times over the measured costs a byte is charged: the margin
+/// for frames the measurements did not meet (another oxc release, another
+/// build). No measurement fixes it; it is the one factor this crate
+/// chooses.
+pub const MARGIN: usize = 4;
 /// The stack charged once, for the frames below the first level of
-/// nesting.
+/// nesting: the 1 MiB stack the costs were measured on, which held every
+/// construct's frames below its first level. No measurement fixes it.
 pub const FLOOR: usize = 1024 * 1024;
-/// The stack charged for each byte that is not heavy: four times the 690
-/// bytes measured.
-pub const LIGHT_BYTE: usize = 2_800;
+/// The most stack a level of nesting took for a byte when no heavy byte
+/// was in its construct, measured unoptimised (`new new … X`).
+const LIGHT_MEASURED: usize = 690;
+/// The most stack a heavy byte's level then took, measured unoptimised
+/// (`a => { a => { … } }`).
+const HEAVY_MEASURED: usize = 3_267;
+/// The stack charged for each byte that is not heavy: [`MARGIN`] times the
+/// 690 bytes measured.
+pub const LIGHT_BYTE: usize = MARGIN * LIGHT_MEASURED;
 /// The stack charged for each heavy byte (`(`, `[`, `{`, `` ` ``, `$`):
-/// four times the 3,267 bytes measured.
-pub const HEAVY_BYTE: usize = 13_100;
+/// [`MARGIN`] times the 3,267 bytes measured.
+pub const HEAVY_BYTE: usize = MARGIN * HEAVY_MEASURED;
 /// The bytes that open the costliest levels of nesting.
 pub const HEAVY: &[u8] = b"([{`$";
 
@@ -93,18 +105,21 @@ impl std::fmt::Display for Refused {
     }
 }
 
+/// The stack Rust gives a thread it spawns by default (`std::thread`'s
+/// documented 2 MiB).
+const RUST_THREAD_STACK: usize = 2 * 1024 * 1024;
+
 /// The largest stack, as [`javascript`] sizes it, that a parse takes
-/// without the gate: 8 MiB, the stack of a process's main thread on macOS
-/// and Linux. Such a parse touches at most a quarter of it (the
-/// constants' margin), 2 MiB, Rust's own default for a thread, so any
-/// number of them at once commit no more than as many ordinary threads.
+/// without the gate: [`MARGIN`] times Rust's default thread stack, 8 MiB.
+/// Such a parse touches at most one [`MARGIN`]th of it, 2 MiB, Rust's own
+/// default for a thread, so any number of them at once commit no more
+/// than as many ordinary threads.
 /// A larger parse runs only while no other larger one does, so the
 /// memory larger parses commit at once is one parse's.
 ///
-/// Measured, optimised: a 256 KiB text (a pack's `lib.js` at its limit)
-/// of nested parentheses, the costliest per byte, commits 249 MiB at its
+/// Measured, optimised: a 256 KiB text of nested parentheses, the costliest per byte, commits 249 MiB at its
 /// peak; `(function(){return …})` 77 MiB; a 256 KiB `!!!…` 39 MiB.
-pub const SMALL: usize = 8 * 1024 * 1024;
+pub const SMALL: usize = MARGIN * RUST_THREAD_STACK;
 
 /// The gate larger parses take one at a time, process-wide.
 #[cfg(not(target_arch = "wasm32"))]

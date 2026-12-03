@@ -39,9 +39,10 @@ use clax_core::{CoreError, Result};
 use clax_pack::ValidPack;
 use clax_pack_run::{
     Deps, Gate, InnerJournal, InnerWrite, Level, LibraryCall, LibraryDocs, LibraryLimits,
-    MemoryJournal, Nest, ScratchDocs, Tree, WriteError, call_library_at,
+    MemoryJournal, Nest, ScratchDocs, Tree, call_library_at,
 };
 use clax_store::docs::{BatchWrite, Doc, DocPage, Filter, Written};
+use clax_store::landed::WriteFailed;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
@@ -159,8 +160,8 @@ impl LibraryDocs for CaseDocs<'_> {
         call: &InnerWrite,
         writes: Vec<BatchWrite>,
         gate: &dyn Gate,
-    ) -> std::result::Result<Vec<Written>, WriteError> {
-        self.fails("db.batch").map_err(WriteError::Store)?;
+    ) -> std::result::Result<Vec<Written>, WriteFailed> {
+        self.fails("db.batch").map_err(WriteFailed::Refused)?;
         self.docs.batch(call, writes, gate).await
     }
 }

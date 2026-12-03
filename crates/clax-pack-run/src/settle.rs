@@ -13,9 +13,9 @@ use serde_json::Value;
 pub const CODE_PROVIDER_ERROR: &str = "provider_error";
 
 /// The most bytes of the message a library call settles with (section
-/// 8.7), as a host's message is cut (`HubLimits::message_bytes`'s
-/// default in clax-bot).
-pub const MESSAGE_BYTES: usize = 4 << 10;
+/// 8.7), as a host's message is cut
+/// ([`clax_surface::wire::MESSAGE_BYTES`]).
+pub use clax_surface::wire::MESSAGE_BYTES;
 
 /// `message` cut to at most [`MESSAGE_BYTES`] bytes, on a character's
 /// boundary.

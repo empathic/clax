@@ -12,10 +12,11 @@ use clax_core::{CoreError, Result};
 use clax_pack::ValidPack;
 use clax_pack_run::{
     AllowAll, Gate, InnerJournal, InnerRow, InnerWrite, LibraryCall, LibraryDocs, LibraryEnd,
-    LibraryLimits, LibraryOutcome, MemoryJournal, ScratchDocs, WriteError, call_library,
+    LibraryLimits, LibraryOutcome, MemoryJournal, ScratchDocs, call_library,
 };
 use clax_store::app_data::OpId;
 use clax_store::docs::{BatchWrite, Doc, DocPage, Filter, Written};
+use clax_store::landed::WriteFailed;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -76,7 +77,7 @@ impl LibraryDocs for Faulty {
         call: &InnerWrite,
         writes: Vec<BatchWrite>,
         gate: &dyn Gate,
-    ) -> std::result::Result<Vec<Written>, WriteError> {
+    ) -> std::result::Result<Vec<Written>, WriteFailed> {
         let out = self.inner.batch(call, writes, gate).await;
         if out.is_ok() && self.fail_reads_after_batch.load(Ordering::SeqCst) {
             self.fail_reads.store(true, Ordering::SeqCst);

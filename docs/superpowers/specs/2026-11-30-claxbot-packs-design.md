@@ -1,8 +1,22 @@
 # ClaxBot for claxen: packs
 
 A design for `crates/clax-bot`, `crates/clax-surface`, the page bridge and
-the store under them, by which a clax carries its own agents. Nothing here is
-built. The exact formats are in the Pack API reference beside this file,
+the store under them, by which a clax carries its own agents.
+
+Status: steps 1 to 8 of the build order, the library's own compute line
+and long-lived state (`kept`) are built on the branch `claxbot-packs`,
+not yet on main; each plan
+(`docs/superpowers/plans/2026-12-01-claxbot-packs-*.md`) says, in its
+"As built" section, where the code departs from it. Step 9, evals, is
+built too: the eval case, its judging, the eval lane, running evals on
+fixture scopes, their results kept and `clax pack eval`. Not built: run state (`state`, pull
+request 144), the cancelling of a deleted clax's runs (its evals' runs
+are stopped), child runs,
+viewers other than the owner and author-paid runs (section 7), and packs
+on a hosted Clax, which refuses them (`packs_unavailable`). The open
+decisions are listed in `2026-11-30-claxbot-packs/open-decisions.md`.
+
+The exact formats are in the Pack API reference beside this file,
 `2026-11-30-claxbot-packs/pack-api.md`; where the two differ, this document
 holds. It builds on the surfaces design
 (`2026-11-10-claxbot-surfaces-design.md`) and, for run state, on the browser

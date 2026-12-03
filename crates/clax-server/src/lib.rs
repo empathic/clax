@@ -154,6 +154,8 @@ pub mod integrations;
 pub mod linked;
 pub mod loopback;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod pack_evals;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod pack_tests;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod packs;

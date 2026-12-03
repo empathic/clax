@@ -253,8 +253,6 @@ pub fn agent() -> clax_bot::prompt::AgentWords {
             sha256: "b".repeat(64),
             words: Some("Dismiss a case with no record.".into()),
         }),
-        holds: None,
-        declares: None,
     }
 }
 

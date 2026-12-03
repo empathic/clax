@@ -17,9 +17,9 @@ fn bad(message: impl Into<String>) -> CoreError {
 /// `comments.customAnchors` are booleans; `user.scopes` is an array of
 /// `"profile"` and `"email"`; `room.topics` must pass
 /// [`Topics::from_capabilities`](crate::room::Topics::from_capabilities); `net.hosts` must pass
-/// [`net_hosts`]; `shell` and `bot` take no options (`{}`; `bot.pays`, who
-/// pays for a run the page starts, is a later member and refused until it
-/// is built). Other names are stored as given.
+/// [`net_hosts`]; `shell` takes no options (`{}`); `bot` takes one,
+/// `pays` ([`bot_pays`]): `"viewer"` (the default) or `"author"`, who pays
+/// for a run the page starts. Other names are stored as given.
 ///
 /// # Errors
 /// `invalid_capabilities` naming the first problem.
@@ -38,15 +38,26 @@ pub fn validate(caps: &Value) -> Result<()> {
     ReadDecl::check(caps)?;
     crate::room::Topics::from_capabilities(caps)?;
     net_hosts(caps)?;
-    for name in ["shell", "bot"] {
-        if obj
-            .get(name)
-            .and_then(Value::as_object)
-            .is_some_and(|o| !o.is_empty())
-        {
+    if obj
+        .get("shell")
+        .and_then(Value::as_object)
+        .is_some_and(|o| !o.is_empty())
+    {
+        return Err(bad("capabilities.shell takes no options: declare it as {}"));
+    }
+    if let Some(bot) = obj.get("bot").and_then(Value::as_object) {
+        if let Some(other) = bot.keys().find(|k| k.as_str() != "pays") {
             return Err(bad(format!(
-                "capabilities.{name} takes no options: declare it as {{}}"
+                "capabilities.bot takes `pays` alone, not `{other}`"
             )));
+        }
+        if bot
+            .get("pays")
+            .is_some_and(|p| !matches!(p.as_str(), Some("viewer" | "author")))
+        {
+            return Err(bad(
+                "capabilities.bot.pays is \"viewer\" or \"author\": who pays for a run the page starts",
+            ));
         }
     }
     if let Some(c) = obj.get("comments") {
@@ -70,6 +81,18 @@ pub fn validate(caps: &Value) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Who pays for a run a page starts, as `caps` declares it
+/// (`capabilities.bot.pays`): the viewer, who starts it, unless the author
+/// declares `"author"`. `None` when `caps` does not declare `bot`.
+#[must_use]
+pub fn bot_pays(caps: &Value) -> Option<&str> {
+    let bot = caps.get("bot")?;
+    Some(match bot.get("pays").and_then(Value::as_str) {
+        Some("author") => "author",
+        _ => "viewer",
+    })
 }
 
 /// Most hosts one `net` declaration may list.
@@ -239,8 +262,17 @@ pub fn added(live: &Value, next: &Value) -> Added {
 #[must_use]
 pub fn pending(approved: Option<&Value>, next: &Value) -> Added {
     let empty = Value::Object(serde_json::Map::new());
-    let mut out = added(approved.unwrap_or(&empty), next);
+    let approved = approved.unwrap_or(&empty);
+    let mut out = added(approved, next);
     out.capabilities.retain(|c| GATED.contains(&c.as_str()));
+    // Who pays for a page's runs is part of what is approved: another
+    // payer asks again.
+    if let (Some(was), Some(now)) = (bot_pays(approved), bot_pays(next))
+        && was != now
+        && !out.capabilities.iter().any(|c| c == "bot")
+    {
+        out.capabilities.push("bot".to_string());
+    }
     out
 }
 
@@ -316,7 +348,8 @@ pub fn declaration_sha256(caps: &Value) -> String {
 #[warn(clippy::disallowed_methods)]
 mod tests {
     use super::{
-        Added, added, declaration_sha256, describe, in_force, narrow, net_hosts, pending, validate,
+        Added, added, bot_pays, declaration_sha256, describe, in_force, narrow, net_hosts, pending,
+        validate,
     };
     use serde_json::json;
 
@@ -370,10 +403,22 @@ mod tests {
     }
 
     #[test]
-    fn bot_takes_no_options_yet() {
-        for bad in [
+    fn bot_takes_who_pays_alone() {
+        for ok in [
             json!({"bot": {"pays": "author"}}),
             json!({"bot": {"pays": "viewer"}}),
+        ] {
+            validate(&ok).unwrap_or_else(|e| panic!("{ok}: {e}"));
+        }
+        assert_eq!(bot_pays(&json!({"bot": {}})), Some("viewer"));
+        assert_eq!(
+            bot_pays(&json!({"bot": {"pays": "author"}})),
+            Some("author")
+        );
+        assert_eq!(bot_pays(&json!({"db": {}})), None);
+        for bad in [
+            json!({"bot": {"pays": "someone"}}),
+            json!({"bot": {"pays": true}}),
             json!({"bot": {"packs": ["board"]}}),
             json!({"bot": true}),
         ] {
@@ -405,6 +450,13 @@ mod tests {
         let narrowed = narrow(&approved, &json!({"db": {}}));
         assert_eq!(narrowed, json!({"db": {}}));
         assert_eq!(pending(Some(&narrowed), &next).capabilities, vec!["bot"]);
+        // Another payer waits for approval again; the same one, spelled
+        // out or left to its default, does not.
+        let author = json!({"db": {}, "bot": {"pays": "author"}});
+        assert_eq!(pending(Some(&approved), &author).capabilities, vec!["bot"]);
+        assert_eq!(in_force(Some(&approved), &author), json!({"db": {}}));
+        let viewer = json!({"db": {}, "bot": {"pays": "viewer"}});
+        assert!(pending(Some(&approved), &viewer).is_empty());
     }
 
     #[test]

@@ -15,11 +15,32 @@
 //! }
 //! ```
 
-use crate::host::{BotHost, OpCtx, PublishDraft, PublishFile, WritePlan, args_hash, run_plan};
+use crate::host::{BotHost, OpCtx, PublishDraft, PublishFile, WritePlan, args_hash, host_error};
 use clax_store::Store;
 use clax_store::bot_runs::{CallEntry, DriverId, Run};
+use clax_store::landed::WriteFailed;
 use serde_json::{Value, json};
 use std::sync::Arc;
+
+/// Runs `plan` with `entry`: its value, or how it failed, on which side
+/// of the write.
+async fn ran(plan: WritePlan<'_>, entry: CallEntry) -> Result<Value, WriteFailed> {
+    plan(entry).await.map(clax_store::Journaled::into_value)
+}
+
+/// That `failed` left nothing written ([`WriteFailed::Refused`]): its code
+/// and message. A refusal that may have come after the write is none.
+fn nothing_written(op: &str, failed: WriteFailed) -> Result<(String, String), String> {
+    match failed {
+        WriteFailed::Refused(e) => {
+            let h = host_error(&e);
+            Ok((h.code, h.message))
+        }
+        other => Err(format!(
+            "{op} failed after its write may have landed, not refused: {other:?}"
+        )),
+    }
+}
 
 /// Revokes a person's right to write on the fixture's artifact.
 pub type Revoke = Box<dyn Fn(&str) + Send + Sync>;
@@ -110,9 +131,9 @@ impl Cases<'_> {
 
     async fn write(&self, run: &Run, seq: i64, op: &str, args: Value) -> Result<Value, String> {
         let plan = self.plan(run, seq, op, &args).await?;
-        run_plan(plan, self.entry(run, seq, op, &args)?)
+        ran(plan, self.entry(run, seq, op, &args)?)
             .await
-            .map_err(|e| e.code)
+            .map_err(|e| host_error(e.error()).code)
     }
 
     /// Write `op` at `seq` refused, planned or run: its code and message.
@@ -130,9 +151,9 @@ impl Cases<'_> {
             Ok(plan) => plan,
             Err(e) => return Ok((e.code, e.message)),
         };
-        match run_plan(plan, self.entry(run, seq, op, &args)?).await {
+        match ran(plan, self.entry(run, seq, op, &args)?).await {
             Ok(v) => Err(format!("{op} answered {v} instead of refusing")),
-            Err(e) => Ok((e.code, e.message)),
+            Err(e) => nothing_written(op, e),
         }
     }
 
@@ -193,10 +214,22 @@ impl Cases<'_> {
             .set_journal_fault(Some(Arc::new(move |e: &CallEntry| {
                 e.step_n() == step && e.seq() == at
             })));
-        let crashed = self.write(run, seq, op, args.clone()).await;
+        let crashed = match self.plan(run, seq, op, &args).await {
+            Ok(plan) => ran(plan, self.entry(run, seq, op, &args)?).await,
+            Err(code) => return Err(format!("{op}: the write was refused at its plan: {code}")),
+        };
         self.f.store.set_journal_fault(None);
-        if crashed.is_ok() {
-            return Err(format!("{op}: the injected crash did not fail the write"));
+        // A write in the artifact's own store may stand: its failure is
+        // never a refusal. One made with its row rolls back with it.
+        match crashed {
+            Ok(_) => return Err(format!("{op}: the injected crash did not fail the write")),
+            Err(WriteFailed::Unknown(_)) if stands => {}
+            Err(WriteFailed::Refused(_)) if !stands => {}
+            Err(other) => {
+                return Err(format!(
+                    "{op}: the injected crash after the write answered {other:?}"
+                ));
+            }
         }
         let crashed = state().await?;
         if !stands && crashed != before {
@@ -253,6 +286,14 @@ fn refused(op: &str, r: Result<Value, String>) -> Result<(), String> {
     match r {
         Ok(v) => Err(format!("{op} answered {v} instead of refusing")),
         Err(_) => Ok(()),
+    }
+}
+
+/// That a refusal ([`Cases::refusal`]) is `forbidden`.
+fn forbidden(r: Result<(String, String), String>) -> Result<(), String> {
+    match r? {
+        (code, _) if code == "forbidden" => Ok(()),
+        (code, message) => Err(format!("refused {code}, not forbidden: {message}")),
     }
 }
 
@@ -576,8 +617,11 @@ pub async fn check_host(f: &HostFixture) -> Vec<(&'static str, Result<(), String
                 .map_err(|e| format!("the reply was refused before the revoke: {e}"))?;
             (f.revoke)(&r.person);
             let entry = c.entry(r, 30, "threads.reply", &args)?;
-            if let Ok(v) = run_plan(plan, entry).await {
-                return Err(format!("the revoked person's reply answered {v}"));
+            match ran(plan, entry).await {
+                Ok(v) => return Err(format!("the revoked person's reply answered {v}")),
+                Err(e) => {
+                    nothing_written("threads.reply", e)?;
+                }
             }
             match comments_saying(f, &tid, body)? {
                 0 => Ok(()),
@@ -590,17 +634,17 @@ pub async fn check_host(f: &HostFixture) -> Vec<(&'static str, Result<(), String
         let thread = reader.thread_ids.first().cloned().unwrap_or_default();
         out.push((
             "a_write_without_rights_is_refused",
-            refused(
-                "threads.reply",
-                c.write(reader, 12, "threads.reply", json!([thread, "hi"]))
+            forbidden(
+                c.refusal(reader, 12, "threads.reply", json!([thread, "hi"]))
                     .await,
             ),
         ));
+        // Refused before its write ([`Cases::refusal`]), never a failure
+        // that may have come after it.
         out.push((
             "a_document_batch_without_rights_is_refused",
-            refused(
-                "db.batch",
-                c.write(
+            forbidden(
+                c.refusal(
                     reader,
                     13,
                     "db.batch",

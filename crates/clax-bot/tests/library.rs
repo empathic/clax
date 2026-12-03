@@ -17,9 +17,10 @@ use clax_core::ArtifactId;
 use clax_core::audit::AuditCtx;
 use clax_core::packs::{VersionCheck, VersionPack, VersionTree};
 use clax_core::publish::{PublishRequest, validate};
-use clax_pack_run::{Gate, InnerWrite, LibraryDocs, ScratchDocs, WriteError};
+use clax_pack_run::{Gate, InnerWrite, LibraryDocs, ScratchDocs};
 use clax_store::bot_runs::Run;
 use clax_store::docs::{BatchWrite, Doc, DocPage, Filter, Written};
+use clax_store::landed::WriteFailed;
 use clax_store::pack_approvals::NewApproval;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -105,7 +106,7 @@ impl LibraryDocs for Shared {
         call: &InnerWrite,
         writes: Vec<BatchWrite>,
         gate: &dyn Gate,
-    ) -> Result<Vec<Written>, WriteError> {
+    ) -> Result<Vec<Written>, WriteFailed> {
         self.0.batch(call, writes, gate).await
     }
 }
@@ -132,7 +133,12 @@ impl LibraryEnv for FakeEnv {
     async fn reach(&self, _row: &Run) -> Result<(), HostError> {
         Ok(())
     }
-    async fn began(&self, _row: &Run, first: &str) -> Result<bool, HostError> {
+    async fn began(
+        &self,
+        _row: &Run,
+        _fixture: Option<&str>,
+        first: &str,
+    ) -> Result<bool, HostError> {
         self.docs
             .began(first)
             .map_err(|e| HostError::new("unavailable", e.to_string()).retryable())
@@ -419,6 +425,76 @@ async fn a_replayed_call_runs_no_library_and_charges_nothing() {
     assert_eq!(again.note().cost_milli().unwrap_or(0), 0);
     assert_eq!(compute_lines(&env, &s.run.id), charged, "nothing charged");
     assert_eq!(f.env.docs.documents().unwrap(), cards, "nothing written");
+}
+
+/// A library call whose batch landed and whose row was not kept, made
+/// again at its place with other arguments (the step run again took
+/// another path): the store holds the first batch under the place's
+/// operation ID, so the call is answered `replay_diverged`, which ends
+/// the replay ([`clax_bot::surface::Answer::diverged`]). No row is kept at
+/// the call's place or its batch's (never a `key_reused` refusal beside a
+/// batch that landed), and nothing is written again.
+#[tokio::test]
+async fn a_library_batch_made_again_with_other_arguments_ends_the_replay() {
+    use clax_bot::surface::{Bound, Journal, dispatch};
+    let env = Env::new().await;
+    let f = fixture(&env);
+    let s = Stepped::new(&env, &f);
+    let cx = s.cx(&env);
+    let session = f.fixture.provider.begin(cx).await.unwrap();
+    let bound = [Bound {
+        binding: cx.binding,
+        provider: &*f.fixture.provider,
+        session: &*session,
+    }];
+    let place = cx.place(0).unwrap();
+    let fired = Arc::new(AtomicBool::new(false));
+    let once = fired.clone();
+    env.store.set_record_fault(Some(Arc::new(move |e| {
+        e.op() == "db.batch" && !once.swap(true, Ordering::SeqCst)
+    })));
+    let first = dispatch(&bound, &cx.claim, &place, "t.add", &json!(["w"]), None).await;
+    assert!(fired.load(Ordering::SeqCst));
+    assert_eq!(first.journal(), Journal::Abandoned, "{:?}", first.result());
+    env.store.set_record_fault(None);
+    let landed = f.env.docs.documents().unwrap();
+    assert_eq!(landed["cards"].len(), 1, "the batch landed");
+    // The step run again: a new attempt, the call at the same place with
+    // other arguments.
+    let again = Stepped {
+        run: s.run.clone(),
+        driver: s.driver.clone(),
+        cancel: clax_bot_sandbox::CancelToken::new(),
+    };
+    let cx = again.cx(&env);
+    let session = f.fixture.provider.begin(cx).await.unwrap();
+    let bound = [Bound {
+        binding: cx.binding,
+        provider: &*f.fixture.provider,
+        session: &*session,
+    }];
+    let other = dispatch(
+        &bound,
+        &cx.claim,
+        &cx.place(0).unwrap(),
+        "t.add",
+        &json!(["v"]),
+        None,
+    )
+    .await;
+    assert_eq!(other.journal(), Journal::Diverged, "{:?}", other.result());
+    assert_eq!(
+        other.result().as_ref().err().map(|e| e.code.as_str()),
+        Some("replay_diverged"),
+        "{:?}",
+        other.result()
+    );
+    assert_eq!(
+        env.store.bot_calls(&s.run.id, 1).unwrap().len(),
+        0,
+        "no row kept"
+    );
+    assert_eq!(f.env.docs.documents().unwrap(), landed, "nothing written");
 }
 
 /// A run cancelled while a library call runs: the call answers that

@@ -764,9 +764,11 @@ pub fn draft_url(run: &str) -> String {
 /// it waits on, since when, and when the call is settled if nothing
 /// answers it (`null` for no deadline); a reader of a run a host's
 /// surface is bound into is shown it without `surface` and `op`
-/// ([`super::bot_joins::run_for_reader_of_hosts`]). `artifact_id` is
-/// the run's artifact, and `null` for a run that has none (one of a
-/// host's kind, whose `request` is `other`).
+/// ([`super::bot_joins::run_for_reader_of_hosts`]). A run stopped
+/// `run_cap`, and no other, has `limit`: the cap it reached, with its
+/// value (`6 steps`, `50 credits`, `30 minutes`), when its stopped step
+/// keeps it. `artifact_id` is the run's artifact, and `null` for a run
+/// that has none (one of a host's kind, whose `request` is `other`).
 ///
 /// # Errors
 /// The store's.
@@ -795,6 +797,14 @@ pub fn run_view(st: &Store, run: &Run) -> clax_core::Result<Value> {
         "draft": draft,
         "last_event_id": last_event_id(st, run)?,
     });
+    // The cap a run stopped at (`run_cap`) reached, as its stopped step
+    // keeps it (`6 steps`): a member no other run has.
+    if run.status == RunStatus::Stopped
+        && run.reason.as_deref() == Some("run_cap")
+        && let Some(limit) = stopped_at_limit(st, &run.id)?
+    {
+        v["limit"] = json!(limit);
+    }
     // What a parked run waits on: a member no other run has.
     if run.status == RunStatus::Parked
         && let Some(parking) = readable_parking(st, &run.id)?
@@ -806,6 +816,21 @@ pub fn run_view(st: &Store, run: &Run) -> clax_core::Result<Value> {
         });
     }
     Ok(v)
+}
+
+/// The cap run `id`'s stopped step says the run reached (`limit`), when
+/// it keeps one: a step committed before stops kept it has none.
+fn stopped_at_limit(st: &Store, id: &str) -> clax_core::Result<Option<String>> {
+    let Some((_, steps)) = st.run_with_steps(id)? else {
+        return Ok(None);
+    };
+    Ok(steps
+        .iter()
+        .rev()
+        .find(|s| s.kind == clax_store::bot_runs::StepKind::Stopped)
+        .and_then(|s| s.payload.as_ref())
+        .and_then(|p| p["limit"].as_str())
+        .map(str::to_string))
 }
 
 /// Run `id`'s parking ([`Store::run_parking`]), `None` when its row does
@@ -827,7 +852,8 @@ fn readable_parking(
 /// What of run view `v` ([`run_view`]) an overseer
 /// ([`RunAccess::Overseer`]) sees: its status, request kind, model, key,
 /// cost, tokens, who it acts for and its times; its artifact, threads,
-/// reason, draft and event position are `null`.
+/// reason, draft and event position are `null`, and it has no
+/// `waiting_on` or `limit`.
 pub fn for_overseer(v: &mut Value) {
     for k in [
         "artifact_id",
@@ -840,6 +866,7 @@ pub fn for_overseer(v: &mut Value) {
     }
     if let Some(members) = v.as_object_mut() {
         members.remove("waiting_on");
+        members.remove("limit");
     }
 }
 
@@ -1997,6 +2024,7 @@ pub fn step_view(s: &clax_store::bot_runs::Step, credits_milli: i64) -> Value {
                 p["reason"].clone()
             };
             set("reason", reason);
+            set("limit", p["limit"].clone());
             set("error_detail", p["error_detail"].clone());
         }
     }

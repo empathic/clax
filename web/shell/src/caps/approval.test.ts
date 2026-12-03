@@ -20,7 +20,9 @@ describe("the approval bar's copy", () => {
     // Approving `bot` says who pays before any run spends, and that it grants nothing on a pack.
     const bot = pendingItems({ version: 1, capabilities: ["bot"], hosts: [], declaration_sha256: SHA })[0];
     expect(bot.label).toBe("ClaxBot agents");
-    expect(bot.detail).toContain("spend your ClaxBot credits");
+    expect(bot.detail).toContain("spends your ClaxBot credits");
+    expect(bot.detail).toContain("without asking you again");
+    expect(bot.detail).toContain("Later versions of the page keep this");
     expect(bot.detail).toContain("Each pack is approved on its own");
   });
 });

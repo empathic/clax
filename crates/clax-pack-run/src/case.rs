@@ -9,6 +9,13 @@ use crate::journal::MemoryJournal;
 use clax_bot_sandbox::{CancelToken, ErrorKind, Sandbox};
 use clax_pack::{LibraryTest, Observed, ValidPack, Verdict, judge_case};
 
+/// How many times a library test that could not be decided is run: once,
+/// and once more (the Pack API reference, 9.2). No existing bound governs
+/// it; the second attempt tells a busy machine from a test that cannot be
+/// decided, and the suite's budget (`clax_server::pack_tests::Tests::budget`)
+/// leaves room for two.
+pub const ATTEMPTS: u32 = 2;
+
 /// Runs `case` of `pack` as section 7.4 says: one call of its operation
 /// on a fresh scratch store seeded from it ([`ScratchDocs`]), as its
 /// owner with no db rules, through [`call_library`] with its arguments as
@@ -19,7 +26,8 @@ use clax_pack::{LibraryTest, Observed, ValidPack, Verdict, judge_case};
 /// packs, of the same version), on the same scratch store.
 ///
 /// A call that runs out of CPU or memory, or that the sandbox could not
-/// take, is run once more on a fresh store (section 9.2); if it still
+/// take, is run again on a fresh store, [`ATTEMPTS`] times in all
+/// (section 9.2); if it still
 /// cannot be decided, the observation says why
 /// ([`Observed::inconclusive`]). So does a store that could not be made
 /// or read.
@@ -103,7 +111,7 @@ pub async fn run_case(
             )),
             _ => None,
         };
-        if why.is_some() && attempt < 2 {
+        if why.is_some() && attempt < ATTEMPTS {
             continue;
         }
         return Observed {
