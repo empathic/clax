@@ -4277,9 +4277,18 @@ fn a_registrations_settings_are_held_to_their_bounds() {
     // Each limit: "none", or a number in its range.
     read(
         json!({"call_timeout_s": "none", "wait_limit_s": 1, "max_effects_per_run": 0,
-                "runs": {"max_steps": 1_000_000, "max_run_minutes": 525_600}}),
+                "runs": {"max_steps": 1_000_000, "max_run_minutes": 525_600,
+                         "max_run_credits": 1_000_000}}),
     )
     .unwrap();
+    refused(
+        json!({"runs": {"max_run_credits": 0}}),
+        "`runs.max_run_credits` is 0",
+    );
+    refused(
+        json!({"runs": {"max_run_credits": 1_000_001}}),
+        "from 1 to 1000000",
+    );
     refused(json!({"call_timeout_s": 0}), "`call_timeout_s` is 0");
     refused(json!({"wait_limit_s": 31_536_001}), "from 1 to 31536000");
     refused(json!({"wait_limit_s": u64::MAX}), "`wait_limit_s`");

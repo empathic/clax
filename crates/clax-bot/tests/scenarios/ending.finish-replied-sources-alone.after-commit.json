@@ -551,7 +551,7 @@
           "tool_use_id": "tu_1"
         },
         "stop_reason": "tool_use",
-        "system": "<14639 bytes, sha256 4185d131eca7bd92da74dcd0e8d382398e6bbd91f6dcc4207cd3edd96a8308ca, from \"You are ClaxBot, the agent built into Clax, a place where pe\">",
+        "system": "<15498 bytes, sha256 22a67204621244e85af47d73214829bde4f1590d360dd8ac11f4acff85c7a7f0, from \"You are ClaxBot, the agent built into Clax, a place where pe\">",
         "usage": {
           "cache_creation_input_tokens": 500,
           "cache_read_input_tokens": 2000,

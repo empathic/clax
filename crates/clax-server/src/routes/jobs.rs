@@ -731,7 +731,8 @@ fn parse_step(b: StepBody) -> Result<Step, ApiError> {
 /// `not_permitted` within it): a publish to an artifact needs
 /// `clax-artifacts` `update` there, and its document writes, made at the
 /// owner's level, an artifact the owner made, and a change of its
-/// capabilities the owner's administering it (403 `admin_only`); a reply
+/// capabilities or its `clax.json`'s `bot` the owner's administering it
+/// (403 `admin_only`); a reply
 /// needs `clax-comments` `reply` at the job's artifact, and `resolve` too
 /// when it resolves.
 pub async fn commit(
@@ -941,12 +942,16 @@ async fn step_in_reach(
             };
             let right = (RightType::Artifacts, "update");
             clax_http::hosted::require_right(s, h, right, &aid).await?;
-            // A change of its capabilities is its maker's, as a publish's.
-            if p.request.capabilities.is_some() {
+            // A change of its manifest (capabilities, bot) is its maker's,
+            // as a publish's.
+            let change = p.request.manifest_change()?;
+            if p.request.capabilities.is_some()
+                || change != clax_core::manifest::ManifestChange::Kept
+            {
                 let caller = d.caller(s).await?;
                 let id = ArtifactId::parse(&aid)?;
                 let caps = p.request.capabilities.clone();
-                super::artifacts::admin_change(s, &caller, &id, None, caps).await?;
+                super::artifacts::admin_change(s, &caller, &id, None, caps, change).await?;
             }
             let hosted = s.hosted.is_some();
             let owners = s

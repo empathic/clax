@@ -1,0 +1,28 @@
+[package]
+name = "clax-pack"
+version.workspace = true
+edition.workspace = true
+license = "GPL-2.0-only OR AGPL-3.0-only"
+description = "Packs of a clax (the Pack API): their files' model and static checks, the variant documents' check, and the pack hash"
+
+[lints]
+workspace = true
+
+[dependencies]
+clax-core = { path = "../clax-core" }
+clax-surface = { path = "../clax-surface" }
+serde_json.workspace = true
+# `lib.js` is parsed as a module, never run (src/library.rs): oxc's parser,
+# the one the sandbox's body check uses, at its version, pure Rust and
+# built for wasm32 too, without its regular-expression parser.
+oxc_allocator = "0.139"
+oxc_ast = "0.139"
+oxc_ast_visit = "0.139"
+oxc_parser = { version = "0.139", default-features = false }
+oxc_span = "0.139"
+
+[dev-dependencies]
+# A test holds that the body of section 8.4 passes the sandbox's
+# `check_body` (src/tests/library.rs). clax-pack does not depend on the
+# sandbox otherwise.
+clax-bot-sandbox = { path = "../clax-bot-sandbox" }

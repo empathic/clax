@@ -315,17 +315,20 @@ impl RunLimits {
     /// run is bound to ([`crate::surface::SurfaceProvider::limits`]):
     /// the lesser of the two where both set one, the one that is set
     /// where only one does. A surface lowers the caps and never raises
-    /// them: a host's `runs.max_steps` and `runs.max_run_minutes` are
-    /// within the instance's.
+    /// them: a host's `runs.max_steps`, `runs.max_run_minutes` and
+    /// `runs.max_run_credits` are within the instance's.
     #[must_use]
     pub fn within(self, surface: &SurfaceLimits) -> RunLimits {
-        let least = |policy: Option<u32>, own: Option<u32>| match (policy, own) {
-            (Some(p), Some(o)) => Some(p.min(o)),
-            (p, o) => p.or(o),
-        };
+        fn least<T: Ord>(policy: Option<T>, own: Option<T>) -> Option<T> {
+            match (policy, own) {
+                (Some(p), Some(o)) => Some(p.min(o)),
+                (p, o) => p.or(o),
+            }
+        }
         RunLimits {
             max_steps: least(self.max_steps, surface.max_steps),
             max_run_minutes: least(self.max_run_minutes, surface.max_run_minutes),
+            max_run_credits: least(self.max_run_credits, surface.max_run_credits),
             ..self
         }
     }
@@ -735,6 +738,32 @@ impl RunPolicy for DefaultPolicy {}
 mod tests {
     use super::*;
     use clax_sample::messages::{Answer, Block, Role};
+
+    #[test]
+    fn a_surfaces_caps_lower_the_policys_credits_steps_and_minutes_never_raise_them() {
+        let of = RunLimits::of(&RunSettings::default());
+        assert_eq!(of.max_run_credits, Some(200));
+        let low = of.clone().within(&SurfaceLimits {
+            max_run_credits: Some(50),
+            max_steps: Some(5),
+            ..SurfaceLimits::default()
+        });
+        assert_eq!(
+            (low.max_run_credits, low.max_steps, low.max_run_minutes),
+            (Some(50), Some(5), Some(30))
+        );
+        assert_eq!(low.max_run_credits_milli(), Some(50_000));
+        let high = of.clone().within(&SurfaceLimits {
+            max_run_credits: Some(500),
+            ..SurfaceLimits::default()
+        });
+        assert_eq!(high.max_run_credits, Some(200));
+        let unbounded = RunLimits::unbounded(&RunSettings::default()).within(&SurfaceLimits {
+            max_run_credits: Some(7),
+            ..SurfaceLimits::default()
+        });
+        assert_eq!(unbounded.max_run_credits, Some(7));
+    }
 
     #[test]
     fn a_size_is_said_in_kib_only_when_it_is_a_whole_number_of_them() {

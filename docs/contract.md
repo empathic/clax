@@ -261,13 +261,24 @@ given `capabilities` object is the full declaration: it replaces the stored
 one rather than merging with it, and `{}` clears it.
 
 The declaration is also a file: `clax.json` at the artifact's root,
-`{"capabilities": {...}}`, versioned, read, forked and pushed like any
-other. A publish whose `files` carry `clax.json` declares what it says;
-other top-level keys, or a file that is not such an object, are 400
-`invalid_manifest`, and a `capabilities` argument that differs from it is
-400 `manifest_mismatch` (equal, omitted or `null` agree). A publish with
-`capabilities` and no `clax.json` gets one, written by the daemon
-(two-space indented JSON with a trailing newline). Naming neither carries the
+`{"capabilities": {...}, "bot": {"packs": [...]}}`, versioned, read,
+forked and pushed like any other. `bot.packs` names the packs (directories
+under `packs/`) ClaxBot may use on the artifact: each a lowercase word, a
+letter then letters and digits, at most 64 bytes, none named twice. `bot`
+holds `packs` and nothing else; a file with `bot` may leave `capabilities`
+out, and declares `{}`. Clax checks this shape only: it neither reads the
+packs `bot` names nor gives them to ClaxBot yet. A publish whose
+`files` carry `clax.json` declares what it says; other top-level keys, a
+`bot` of another shape, a file with neither `capabilities` nor `bot`, or
+a file that is not such an object, are 400 `invalid_manifest`, and a
+`capabilities` argument that differs from it is 400 `manifest_mismatch`
+(equal, omitted or `null` agree). A publish with `capabilities` and no
+`clax.json` gets one, written by the daemon (two-space indented JSON with a
+trailing newline) over the previous version's: that file's `bot` is kept
+as it was, and only `capabilities` changes. With `"clax.json": null` and
+`capabilities`, the daemon writes a new file holding `capabilities` alone.
+A draft (`POST /api/drafts`) with `capabilities` and no `clax.json` gets
+one written the same way over its app's current `clax.json`. Naming neither carries the
 previous version's `clax.json` forward with its declaration, and
 `"clax.json": null` without `capabilities` clears the declaration to `{}`.
 A page published before `clax.json` has none until a publish declares.
@@ -278,14 +289,21 @@ A publish that sends that file again is 400 `invalid_manifest`, and one
 with `capabilities` writes the manifest over it.
 On either refusal nothing is published. A declaration that
 changes the page's needs the publisher to administer it (403
-`admin_only`, below). A commit pushed to the artifact's repository
-declares the same way: one that adds or changes `clax.json` declares what
-it says, and one that removes it clears the declaration. A commit whose
-`clax.json` is not a manifest or does not validate, or that changes the
-declaration when its pusher does not administer the page, is no version
+`admin_only`, below), and so does a change of `bot`: one that adds,
+removes or reorders a pack's name, names packs where the file named none,
+or drops `bot` (by a `clax.json` that leaves it out, or by removing the
+file). A `bot` carried, or sent as it is, is no change. This holds for
+every way a version is made: a publish, a restore, a job's publish step,
+ClaxBot's `draft.publish` and a push. A commit pushed to the artifact's
+repository declares the same way: one that adds or changes `clax.json`
+declares what it says, and one that removes it clears the declaration. A
+commit whose `clax.json` is not a manifest or does not validate, or that
+changes the declaration or its `bot` when its pusher does not administer
+the page, is no version
 (`version.push_refused`, reason `invalid_manifest`,
 `invalid_capabilities` or `admin_only`) and stays in git. A restore's
-`capabilities` is written as the restored version's `clax.json`.
+`capabilities` is written as the restored version's `clax.json`, over the
+restored file, keeping its `bot`.
 `clax.json` is in no content hash (`content_sha256`), so a version the
 daemon writes it into keeps the hash of the files it was sent.
 
@@ -330,7 +348,7 @@ are not touched. The body may also carry `title`, `icon`, `capabilities`
 sets them and checked as a publish's (400 `invalid_capabilities`,
 `label_too_long`; a longer note is cut, with `note_truncated: true`).
 A `capabilities` given is written as the new version's `clax.json`, in
-place of `n`'s. The Clax app rolls an update back to the version before it
+place of `n`'s and keeping its `bot`. The Clax app rolls an update back to the version before it
 this way, with that version's declaration. An `X-Clax-Session`, when given, must
 name a live session (400 `unknown_session` otherwise), which the version
 records. It
@@ -341,7 +359,8 @@ artifact or version; 400 `invalid_args` when `version` or `if_version` is
 missing; 400 `live_page` for a live page. On a hosted Clax it needs
 `clax-artifacts` `update` in the owner's reach (403 `not_permitted` at a
 page shared with the owner as a viewer, or open by its link), and
-`capabilities` that change the page's need the owner to administer it
+`capabilities` that change the page's, or a restored `clax.json` whose
+`bot` differs from the current one's, need the owner to administer it
 (403 `admin_only`, as a publish). Each restore stores `n`'s files
 again under the new version, so it adds their size on disk. The Clax app's
 Versions tab uses it for undo.
@@ -1867,8 +1886,8 @@ visibility filter (see "What reaches an agent") leaves them alone.
   and the owner's agents on any artifact, or on a hosted Clax only on the
   artifacts the owner made (`clax_http::agent::administers`). An editor
   (another person's `update` right, a hosted editor's share, the owner's
-  included) changes the contents, not the tags, pin or capabilities: 403
-  `admin_only`. A person's agent needs `clax-artifacts` `update` at the
+  included) changes the contents, not the tags, pin, capabilities or
+  `clax.json`'s `bot`: 403 `admin_only`. A person's agent needs `clax-artifacts` `update` at the
   artifact (403 `not_permitted`), and writes from a session (400
   `no_session`).
 - **Agents apply only.** A tag that is not on the list is refused
@@ -4026,7 +4045,7 @@ transaction with the step: either both exist, or neither does.
 | `PUT /api/jobs/<id>/threads/<tid>` | token, owner token | `{comment_id, stopped?}` | `{job}`; 400 `invalid_thread` (on a hosted Clax also for a thread of an artifact out of the caller's reach) |
 | `DELETE /api/jobs/<id>/threads/<tid>` | token, owner token | — | `{job}` |
 | `PUT /api/jobs/<id>/questions/<qid>` | token, owner token | — | `{job}`, a `running` job `waiting` while the question is open (its answer, decline or withdrawal, `job_end` when the job ends first, is stored in the job and moves it back); 400 `invalid_question` for a question not of the `ask` tool or another job's, and on a hosted Clax for one no agent of the owner's asked or about an artifact out of the caller's reach |
-| `POST /api/jobs/<id>/steps/<key>` | token, owner token | `{result?, publish?, reply?, state?}`, one of `result`, `publish` and `reply`; `state` only `"done"` | `{job, step: {key, result, version_n, created_at}, replayed, version?}`; 409 `version_moved` `{current}`, `doc_moved` `{path}`, `not_rendered_clean`, `job_moved`, `version_present`; 400 `invalid_step`; on a hosted Clax a publish needs `clax-artifacts` `update` at its artifact and a reply `clax-comments` `reply` at the job's (404 out of the caller's reach, 403 `not_permitted` within it), a publish's `docs` an artifact the owner made (403 `not_permitted`), a publish that changes the artifact's capabilities its administering it (403 `admin_only`), and a reply with `resolve` `clax-comments` `resolve` too |
+| `POST /api/jobs/<id>/steps/<key>` | token, owner token | `{result?, publish?, reply?, state?}`, one of `result`, `publish` and `reply`; `state` only `"done"` | `{job, step: {key, result, version_n, created_at}, replayed, version?}`; 409 `version_moved` `{current}`, `doc_moved` `{path}`, `not_rendered_clean`, `job_moved`, `version_present`; 400 `invalid_step`; on a hosted Clax a publish needs `clax-artifacts` `update` at its artifact and a reply `clax-comments` `reply` at the job's (404 out of the caller's reach, 403 `not_permitted` within it), a publish's `docs` an artifact the owner made (403 `not_permitted`), a publish that changes the artifact's capabilities or its `clax.json`'s `bot` its administering it (403 `admin_only`), and a reply with `resolve` `clax-comments` `resolve` too |
 | `GET /api/agent-read-consents` | token | — | `{consents: [{reader, source}]}`; on a hosted Clax those whose two artifacts are in the caller's reach |
 | `PUT /api/agent-read-consents/<reader>/<source>` | token | — | 204; 404 when either artifact is missing, or on a hosted Clax out of the caller's reach |
 | `DELETE /api/agent-read-consents/<reader>/<source>` | token | — | `{deleted}`; on a hosted Clax 404 when either artifact is out of the caller's reach |
@@ -9495,6 +9514,15 @@ a leading `<think>…</think>`) shows as thinking and is not sent back; a
 stream that carries no token usage fails the turn. A model ID may hold
 `/` (`subconscious/glm-5.3-marathon`).
 
+`[bot.models]` names the model of each tier, `quick`, `default` and
+`complex`, ordered so (`quick` the least). A run is made on a tier and
+takes that tier's model, which it keeps from then on, whatever the
+setting becomes; every run made today, of a thread, a brief or a host's
+kind, is made on `default`. No tier's model is ever empty (an empty
+one is refused in `config.toml` and by the admin pages, and clearing
+one restores its default); a run on a tier is refused as any run is,
+on that tier's model (`model_not_priced` among the rest).
+
 A `[bot]` table that is invalid (not a table, an unknown key, a mistyped
 value, an `api` other than those three, an `api` other than `anthropic`
 without a `base_url`, an empty `api_key_env` or model ID, a `base_url`
@@ -9983,7 +10011,7 @@ the body below.
 |---|---|---|
 | `artifact.create` | `title, kind (html\|live), icon, capabilities, contract_version`; `forked_from{artifact_id, n}` on a fork | first publish, a fork, or a live page's creation |
 | `version.publish` | `n, label, note, title, files{path:{sha256,size,content_type}}, content_sha256, carried[paths], addresses[thread IDs], by_page`; `source{artifact_id, n}` on a fork's version 1; `restored_from` (the version restored) for a restore | every version write, a restore (`versions:restore`) included; for a restore, `carried` names only the files (other than `index.html`) whose bytes equal the previous version's |
-| `version.push_refused` | `commit, person, session, reason (unknown_person\|person_revoked\|not_a_person\|no_right\|session_ended\|foreign_session\|grant_ended\|push_too_large\|invalid_manifest\|invalid_capabilities\|admin_only)` (`system:daemon`) | a commit pushed to an artifact's repository left unrecorded because its pusher may not publish the artifact, its trees are too large, or its `clax.json` is not a valid manifest or changes the declaration its pusher does not administer; once per commit |
+| `version.push_refused` | `commit, person, session, reason (unknown_person\|person_revoked\|not_a_person\|no_right\|session_ended\|foreign_session\|grant_ended\|push_too_large\|invalid_manifest\|invalid_capabilities\|admin_only)` (`system:daemon`) | a commit pushed to an artifact's repository left unrecorded because its pusher may not publish the artifact, its trees are too large, or its `clax.json` is not a valid manifest or changes the declaration or `bot` its pusher does not administer; once per commit |
 | `artifact.update` | `fields{title?, description?, icon?, pinned?, capabilities?, db_read_grants?, tags?, share?{op (set\|remove), id, person, github_login, access?, reason? (owner)}}`; `db_read_grants` is `{"grant": <source ID>}` or `{"revoke": <source ID>}`, with the source as `artifact2_id` | pin, unpin, metadata edits, the owner's cross-app read grants (see "Reading another app's documents"); a change to its tags (`tags`: the names it carries after); a share set or removed (`reason: owner` when a share is dropped because it reached the owner, at the owner's GitHub sign-in or a viewer folded into the owner) |
 | `artifact.delete` | `title, current_version` | delete |
 | `asset.upload` | `asset_id, path, sha256, size, content_type`; `forked_from{artifact_id, asset_id}` on a fork's copy | asset store writes, and each asset a fork copies |
@@ -10424,7 +10452,12 @@ owner's public ID is.
   change is an `admin.flag`.
 - **Settings** (`bot_settings`): `base_url`, `models.default|quick|complex`,
   `max_tokens`, `max_steps`, `max_run_credits`, `max_run_minutes`,
-  `concurrency`, `script.cpu_ms|memory_mib|max_calls`,
+  `concurrency`, `per_person_concurrency` (default 1: how many of one
+  person's runs a driver drives at once, within `concurrency`; raising
+  it to N lets N of one person's runs charge at once with no
+  reservation, so their balance can go further below zero, and lets the
+  bound on their parked runs be passed by up to N),
+  `script.cpu_ms|memory_mib|max_calls`,
   `credit_price_micro_usd` (default 10 000) and `free_weekly_milli`
   (default 2 000 000), each checked; a key with no row has its default.
 - **Sealed secrets** (`sealed_secrets`): the instance key and each
@@ -10880,6 +10913,47 @@ any unit is priced from the catalog or the default rates; and the
 milli-credits a million input and output tokens charge now (`source` and
 the credits `null` when the model resolves to no price).
 
+### ClaxBot's document writes
+
+A run's script writes the artifact's documents with `clax.db.set`,
+`clax.db.update`, `clax.db.delete` and `clax.db.batch`
+(`crates/clax-bot/src/clax.d.ts` declares each), as the run's person at the `clax-db` level the run's
+rights give, recorded as `doc.write` under ClaxBot acting for that
+person, and announced to open pages as the `docs` routes' writes are.
+A refusal is thrown to the script with one of the codes the operation
+declares:
+
+| Code | When |
+|---|---|
+| `conflict` | the document is at another version than the pinned `if_version` (the message names the path and the current version), or does not exist though a version was pinned; or a `set` without `if_version` finds that another writer created the document (the message names its version) |
+| `not_found` | the artifact's rules refuse the run's person the write, whether or not the document exists: the rules are checked before the document is read, so the two cannot be told apart (a pinned write to a missing document is `conflict`) |
+| `forbidden` | the run's person may not write documents on the artifact |
+| `too_large` | a document would be over 256 KiB as JSON (an `update`'s merge too) |
+| `quota_exceeded` | a `set` would create a document in an artifact that holds 5,000 |
+| `invalid` | a collection, an ID or a body the `docs` routes refuse `invalid_argument` |
+
+The reads `clax.db.get` and `clax.db.list` throw `invalid` for a
+collection or an ID the `docs` routes refuse, as `clax.db.query` does
+for a query too.
+
+`clax.db.batch(writes)` is `docs:batch` for a script: 1 to 50 writes,
+each `{op: "set" | "update" | "delete", collection, id, data?,
+if_version?}`, each document at most once, applied in one transaction
+with `lww` off, so all land or none do. Each update and delete pins
+`if_version` (as `db.update` and `db.delete` do) and a set may; a set
+and an update carry `data`, a delete none. It answers `[{id, version}]`,
+one for each write in order; a delete's `version` is the version it
+deleted (its pin). A refusal of one write is thrown with that write's
+code from the table above and a message that begins `batch write
+<index> (<collection>/<id>): `; a batch of no writes or of more than
+50, a document named twice, an update or a delete without
+`if_version`, or a write of the wrong shape is `invalid`. The batch is
+one call of the run's journal, carrying the call's operation ID
+(`bot:<run>:<step>:<seq>`) into the artifact's store, so a step run
+again after a crash writes nothing twice and answers what the batch
+answered. Each document it changes is recorded as `doc.write` and
+announced as a `doc` event, as a single write's is.
+
 ## ClaxBot surfaces
 
 A **surface** is what a host gives ClaxBot's runs: typed operations a
@@ -11091,6 +11165,7 @@ given them; an answer that names a longer one is ignored.
   | `max_effects_per_run` | How many calls of the surface's operations tagged `@effect` the run may make in all its steps. The call that would be one more is refused before the host is sent anything: the script is thrown `effect_limit` (not retryable), which it can catch, and the refusal is journaled. A call is counted once whatever happens to its step (run again after a crash, or after the run parked on it), by the run's journal, so a daemon that restarts counts the same; a call the daemon refused before its host was sent it (`unknown_op`, `invalid_args`, `effect_limit`) or that was `unavailable` (nothing happened) is not counted, and every other call is: one its host answered with an error of its own (a code its `@throws` declares) was performed, and so was one answered `invalid_result`, `expired` or `unknown_outcome`. A call the host was sent whose journal row could not be written is counted for the rest of that run of its step. `0` allows none. A run under a limit is told it, with the operations it counts, in its declaration |
   | `runs.max_steps` | The run's cap on steps: the lesser of this and the instance's `max_steps`. A run that reaches it stops `run_cap`, as at the instance's |
   | `runs.max_run_minutes` | The run's cap on minutes at work, parked time not counted: the lesser of this and the instance's `max_run_minutes`, stopping as above |
+  | `runs.max_run_credits` | The run's cap on credits spent, the lesser of this and the instance's `max_run_credits`, stopping as above |
   | `reader_view` | Not supported yet: a registration that gives it, `"none"` or `"names"`, is refused `invalid_settings` |
 
   `"none"` sets no limit of the registration's (the instance's stands).
@@ -11105,8 +11180,9 @@ given them; an answer that names a longer one is ignored.
   the most and no name longer than 64 bytes; a limit is `"none"` or a
   whole number, from 1 to 31,536,000 for `call_timeout_s` and
   `wait_limit_s` (a year), from 0 to 1,000,000 for
-  `max_effects_per_run`, from 1 to 1,000,000 for `runs.max_steps`, and
-  from 1 to 525,600 for `runs.max_run_minutes`. A start's `allow` is
+  `max_effects_per_run`, from 1 to 1,000,000 for `runs.max_steps` and
+  `runs.max_run_credits`, and from 1 to 525,600 for
+  `runs.max_run_minutes`. A start's `allow` is
   held to the same bounds as the setting.
 - `withheld` lists the operations a run would have and is not given
   yet, by their names below the surface, each with why. `"content"`:

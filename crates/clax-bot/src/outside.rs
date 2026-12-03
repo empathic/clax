@@ -740,9 +740,9 @@ impl SurfaceProvider for OutsideProvider {
 
     /// The run's settings' limits: `max_effects_per_run` as the
     /// surface's bound on effects, and, when the surface declared the
-    /// run's kind, `runs.max_steps` and `runs.max_run_minutes` as caps
-    /// the run loop holds the run to within its policy's; `"none"` or no
-    /// setting sets none.
+    /// run's kind, `runs.max_steps`, `runs.max_run_minutes` and
+    /// `runs.max_run_credits` as caps the run loop holds the run to
+    /// within its policy's; `"none"` or no setting sets none.
     fn limits(&self) -> SurfaceLimits {
         let at = |limit: Option<Limit>| match limit {
             Some(Limit::At(n)) => Some(n),
@@ -758,6 +758,7 @@ impl SurfaceProvider for OutsideProvider {
             max_effects: at(self.settings.max_effects_per_run),
             max_steps: cap(runs.max_steps),
             max_run_minutes: cap(runs.max_run_minutes),
+            max_run_credits: at(runs.max_run_credits),
         }
     }
 

@@ -1,0 +1,7 @@
+{
+  "kind": "task",
+  "allow": ["board.cards", "board.move", "board.columns.list"],
+  "model": "quick",
+  "limits": { "max_steps": 8 },
+  "words": { "file": "groomer.txt" }
+}

@@ -2341,9 +2341,10 @@ class FakeClaxApi implements ClaxApi {
   /// A request's files and entries (an entry wins), null for a removal.
   /// The declaration a publish makes, as the daemon decides it
   /// (`clax_core::publish`): a `clax.json` it sends is the declaration (400
-  /// `invalid_manifest` when it is not `{"capabilities": {…}}`, and
+  /// `invalid_manifest` when it is not a manifest ([_manifest]), and
   /// `manifest_mismatch` when [capabilities] differs); [capabilities]
-  /// without one writes it into [files]; a removal of it with none clears
+  /// without one writes it into [files], over the `clax.json` [files]
+  /// carries, keeping that file's `bot`; a removal of it with none clears
   /// the declaration; neither keeps it (null).
   static Map<String, Object?>? _declare(
     Map<String, _FakeFile?> sent,
@@ -2351,21 +2352,11 @@ class FakeClaxApi implements ClaxApi {
     Map<String, _FakeFile> files,
   ) {
     if (sent[manifestPath] case final file?) {
-      Map<String, Object?>? declared;
-      try {
-        final j = jsonDecode(utf8.decode(file.bytes));
-        if (j is Map<String, Object?> &&
-            j.length == 1 &&
-            j['capabilities'] is Map<String, Object?>) {
-          declared = j['capabilities'] as Map<String, Object?>;
-        }
-      } on FormatException {
-        declared = null;
-      }
+      final declared = _manifest(file.bytes)?.capabilities;
       if (declared == null) {
         throw _invalid(
           'invalid_manifest',
-          'clax.json must be {"capabilities": {...}}',
+          'clax.json must be {"capabilities": {...}, "bot": {"packs": [...]}}',
         );
       }
       if (capabilities != null &&
@@ -2378,8 +2369,12 @@ class FakeClaxApi implements ClaxApi {
       return declared;
     }
     if (capabilities != null) {
+      final previous = sent.containsKey(manifestPath)
+          ? null
+          : files[manifestPath];
+      final bot = previous == null ? null : _manifest(previous.bytes)?.bot;
       final text =
-          '${const JsonEncoder.withIndent('  ').convert({'capabilities': capabilities})}\n';
+          '${const JsonEncoder.withIndent('  ').convert({'capabilities': capabilities, 'bot': ?bot})}\n';
       files[manifestPath] = _FakeFile(
         Uint8List.fromList(utf8.encode(text)),
         'application/json',
@@ -2389,6 +2384,48 @@ class FakeClaxApi implements ClaxApi {
     }
     if (sent.containsKey(manifestPath)) return const {};
     return null;
+  }
+
+  /// A `clax.json` as the daemon reads it (`clax_core::manifest::read`),
+  /// null when it is not a manifest: an object holding `capabilities` (an
+  /// object), `bot` (`{"packs": [...]}`, each a distinct lowercase word of
+  /// at most 64 bytes) or both, and nothing else. A file with `bot` and no
+  /// `capabilities` declares `{}`.
+  static ({Map<String, Object?> capabilities, Map<String, Object?>? bot})?
+  _manifest(List<int> bytes) {
+    final Object? j;
+    try {
+      j = jsonDecode(utf8.decode(bytes));
+    } on FormatException {
+      return null;
+    }
+    if (j is! Map<String, Object?> ||
+        j.isEmpty ||
+        j.keys.any((k) => k != 'capabilities' && k != 'bot')) {
+      return null;
+    }
+    final caps = j['capabilities'];
+    if (j.containsKey('capabilities') && caps is! Map<String, Object?>) {
+      return null;
+    }
+    final bot = j['bot'];
+    if (j.containsKey('bot')) {
+      if (bot is! Map<String, Object?> ||
+          bot.length != 1 ||
+          bot['packs'] is! List<Object?>) {
+        return null;
+      }
+      final packs = bot['packs'] as List<Object?>;
+      final name = RegExp(r'^[a-z][a-z0-9]{0,63}$');
+      if (packs.any((p) => p is! String || !name.hasMatch(p)) ||
+          packs.toSet().length != packs.length) {
+        return null;
+      }
+    }
+    return (
+      capabilities: caps is Map<String, Object?> ? caps : const {},
+      bot: bot is Map<String, Object?> ? bot : null,
+    );
   }
 
   /// [v] as JSON with every object's keys sorted, for comparing

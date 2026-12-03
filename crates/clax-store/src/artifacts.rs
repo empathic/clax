@@ -1621,7 +1621,8 @@ impl Store {
     /// title, icon and capabilities (a full set) in the same version, and
     /// labels and notes it with `declaration`'s label and note when it has
     /// them; its capabilities are written as the version's `clax.json`
-    /// ([`clax_core::manifest::render`]), in place of version `n`'s. The
+    /// over version `n`'s, keeping that file's `bot`
+    /// ([`clax_core::manifest::render_over`]). The
     /// caller validates `declaration` ([`RestoreDeclaration::validated`]);
     /// the restored files are never checked, as history.
     pub async fn restore_version_declaring_async(
@@ -1657,13 +1658,18 @@ impl Store {
         }
         // A declaration given with the restore is written as its
         // `clax.json`, as a publish's `capabilities` is, so the file and
-        // the declaration agree.
+        // the declaration agree; the restored file's `bot` is kept.
         let manifest = clax_core::manifest::MANIFEST_PATH;
         if let Some(caps) = &declaration.capabilities {
+            let restored = match files.get(manifest) {
+                Some(FileChange::Put(f)) => Some(f.bytes.as_slice()),
+                _ => None,
+            };
+            let bytes = clax_core::manifest::render_over(caps, restored);
             files.insert(
                 manifest.to_string(),
                 FileChange::Put(DecodedFile {
-                    bytes: clax_core::manifest::render(caps),
+                    bytes,
                     content_type: clax_core::publish::content_type_for(manifest),
                 }),
             );
@@ -1697,6 +1703,7 @@ impl Store {
             hidden: Vec::new(),
             step: None,
             publish_key: None,
+            manifest_rendered: false,
         };
         let previous = self
             .get_version(id, if_version)?
@@ -1930,6 +1937,40 @@ impl Store {
         Ok(())
     }
 
+    /// `p` with its `clax.json` written over the one `from`'s version
+    /// `n` holds ([`clax_core::manifest::render_over`]), when `p`'s was
+    /// rendered from its `capabilities` argument alone
+    /// ([`ValidatedPublish::manifest_rendered`]) and `prev`, that version's
+    /// files, has one; `None` when there is nothing to write over.
+    pub(super) async fn manifest_over(
+        &self,
+        from: &ArtifactId,
+        n: u32,
+        p: &ValidatedPublish,
+        prev: &BTreeMap<String, FileMeta>,
+    ) -> Result<Option<ValidatedPublish>> {
+        let path = clax_core::manifest::MANIFEST_PATH;
+        let Some(caps) = p.capabilities.as_ref().filter(|_| p.manifest_rendered) else {
+            return Ok(None);
+        };
+        if n == 0 || !prev.contains_key(path) {
+            return Ok(None);
+        }
+        let Some(previous) = self.content.read_file(from, n, path).await? else {
+            return Err(clax_core::content::missing(from, n, path));
+        };
+        let mut q = p.clone();
+        q.files.insert(
+            path.to_string(),
+            FileChange::Put(DecodedFile {
+                bytes: clax_core::manifest::render_over(caps, Some(&previous)),
+                content_type: clax_core::publish::content_type_for(path),
+            }),
+        );
+        q.manifest_rendered = false;
+        Ok(Some(q))
+    }
+
     /// The rest of [`Store::write_version_then_async`], under the content
     /// lock: `step` says how version `expected + 1`'s content comes to be,
     /// written from `p` or a pushed commit adopted as it is. An adopted
@@ -1964,6 +2005,14 @@ impl Store {
         {
             return Err(CoreError::Conflict { current });
         }
+        let over;
+        let p = match self.manifest_over(id, expected, p, prev).await? {
+            Some(q) => {
+                over = q;
+                &over
+            }
+            None => p,
+        };
         self.clear_stray_locked(id, n, p.step.as_deref()).await?;
         // The step's mark as the store holds it now: a new one once its
         // own stray was removed.
@@ -2796,6 +2845,137 @@ mod tests {
         assert_eq!(store.version_capabilities(&fork.id, 1).unwrap(), v1);
     }
 
+    /// `files` published with a `capabilities` argument, as a client
+    /// sends it.
+    fn with_argument(
+        files: &[(&str, Option<&str>)],
+        if_version: Option<u32>,
+        caps: serde_json::Value,
+    ) -> clax_core::publish::ValidatedPublish {
+        let files = files
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.to_string(),
+                    v.map(|s| FileInput {
+                        content: s.to_string(),
+                        encoding: Encoding::Utf8,
+                        content_type: None,
+                    }),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        validate(PublishRequest {
+            if_version,
+            capabilities: Some(caps),
+            files,
+            ..Default::default()
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn writers_of_clax_json_keep_its_bot() {
+        use clax_core::manifest::{Bot, Manifest};
+        use serde_json::json;
+        let (_d, store) = store();
+        let manifest = |id: &clax_core::ArtifactId, n: u32| {
+            let (bytes, meta) = store.read_file(id, n, "clax.json").unwrap().unwrap();
+            assert_eq!(meta.content_type, "application/json");
+            clax_core::manifest::read(&bytes).unwrap()
+        };
+        let board = || {
+            Some(Bot {
+                packs: vec!["board".into()],
+            })
+        };
+        let (a, _) = store
+            .create_artifact(
+                DAEMON,
+                publish(
+                    &[
+                        ("index.html", Some("<p>1")),
+                        ("clax.json", Some(r#"{"bot": {"packs": ["board"]}}"#)),
+                    ],
+                    None,
+                ),
+                None,
+            )
+            .unwrap();
+        assert_eq!(a.capabilities, json!({}), "bot alone declares nothing");
+        let id = clax_core::ArtifactId::parse(&a.id).unwrap();
+        // A capabilities argument alone is written over the file.
+        store
+            .publish_version(
+                DAEMON,
+                &id,
+                with_argument(&[("index.html", Some("<p>2"))], Some(1), json!({"db": {}})),
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            manifest(&id, 2),
+            Manifest {
+                capabilities: json!({"db": {}}),
+                bot: board(),
+            }
+        );
+        assert_eq!(
+            store.version_capabilities(&a.id, 2).unwrap(),
+            json!({"db": {}})
+        );
+        // A publish that sends no declaration carries the file.
+        store
+            .publish_version(
+                DAEMON,
+                &id,
+                publish(&[("index.html", Some("<p>3"))], Some(2)),
+                None,
+            )
+            .unwrap();
+        assert_eq!(manifest(&id, 3).bot, board());
+        // A removal of the file with an argument writes a new one.
+        store
+            .publish_version(
+                DAEMON,
+                &id,
+                with_argument(
+                    &[("index.html", Some("<p>4")), ("clax.json", None)],
+                    Some(3),
+                    json!({"user": {}}),
+                ),
+                None,
+            )
+            .unwrap();
+        assert_eq!(manifest(&id, 4).bot, None);
+        // A restore with a declaration writes it over the restored file.
+        let declaration = clax_core::publish::RestoreDeclaration {
+            capabilities: Some(json!({})),
+            ..Default::default()
+        };
+        let (_, v) = store
+            .block_on(store.restore_version_declaring_async(DAEMON, &id, 2, 4, None, declaration))
+            .unwrap();
+        assert_eq!(
+            manifest(&id, v.n),
+            Manifest {
+                capabilities: json!({}),
+                bot: board(),
+            }
+        );
+        // A restore without one, and a fork, copy the file.
+        let (_, v) = store.restore_version(DAEMON, &id, 3, 5, None).unwrap();
+        assert_eq!(manifest(&id, v.n), manifest(&id, 3));
+        let (fork, _) = store
+            .fork_artifact(DAEMON, &id, Some(2), None, None)
+            .unwrap();
+        let fork = clax_core::ArtifactId::parse(&fork.id).unwrap();
+        assert_eq!(
+            store.read_file(&fork, 1, "clax.json").unwrap().unwrap().0,
+            store.read_file(&id, 2, "clax.json").unwrap().unwrap().0
+        );
+    }
+
     #[test]
     fn create_writes_version_1_and_files() {
         let (_d, store) = store();
@@ -3077,6 +3257,7 @@ mod tests {
             hidden: Vec::new(),
             step: None,
             publish_key: None,
+            manifest_rendered: false,
         };
         let seq = store.events_after(0, 100).unwrap().last().unwrap().seq;
         let e = store

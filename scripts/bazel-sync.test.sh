@@ -17,7 +17,7 @@ fail() { echo "FAIL: $1"; FAILED=1; }
 # A copy of every tracked and new (not ignored) file, as in the working tree.
 fresh() {
     rm -rf "$T/r"; mkdir -p "$T/r"
-    (cd "$HERE" && git ls-files -z --cached --others --exclude-standard | xargs -0 tar -cf - 2>/dev/null) | tar -xf - -C "$T/r"
+    (cd "$HERE" && git ls-files -z --cached --others --exclude-standard | tar --null -T - -cf - 2>/dev/null) | tar -xf - -C "$T/r"
 }
 # edit PATTERN REPLACEMENT FILE: replaces the first match of the Python
 # regular expression PATTERN (^ and $ match at each line) in FILE, in place;

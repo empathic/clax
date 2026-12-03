@@ -487,7 +487,7 @@
     {
       "data": {
         "attempt": 1,
-        "code": "internal",
+        "code": "conflict",
         "ms": "<measured>",
         "ok": false,
         "op": "db.update",
@@ -545,7 +545,7 @@
     {
       "data": {
         "attempt": 2,
-        "code": "internal",
+        "code": "conflict",
         "ms": "<measured>",
         "ok": false,
         "op": "db.update",
@@ -620,7 +620,7 @@
           "published": {
             "version": 3
           },
-          "result": "{\"calls\":[{\"code\":\"conflict\",\"ok\":false,\"op\":\"draft.publish\"},{\"code\":\"unavailable\",\"ok\":false,\"op\":\"threads.reply\"},{\"code\":\"internal\",\"ok\":false,\"op\":\"db.update\"},{\"code\":null,\"ok\":true,\"op\":\"threads.reply\"},{\"code\":null,\"ok\":true,\"op\":\"draft.rebase\"},{\"code\":null,\"ok\":true,\"op\":\"draft.theirs\"},{\"code\":null,\"ok\":true,\"op\":\"draft.publish\"}],\"logs\":[],\"published\":{\"version\":3},\"value\":[[\"conflict\",false],[\"unavailable\",true],[\"internal\",false],{\"comment_id\":\"<comment>\"},{\"changed\":[],\"conflicts\":[],\"version\":2},\"Theirs.\",{\"version\":3}]}",
+          "result": "{\"calls\":[{\"code\":\"conflict\",\"ok\":false,\"op\":\"draft.publish\"},{\"code\":\"unavailable\",\"ok\":false,\"op\":\"threads.reply\"},{\"code\":\"conflict\",\"ok\":false,\"op\":\"db.update\"},{\"code\":null,\"ok\":true,\"op\":\"threads.reply\"},{\"code\":null,\"ok\":true,\"op\":\"draft.rebase\"},{\"code\":null,\"ok\":true,\"op\":\"draft.theirs\"},{\"code\":null,\"ok\":true,\"op\":\"draft.publish\"}],\"logs\":[],\"published\":{\"version\":3},\"value\":[[\"conflict\",false],[\"unavailable\",true],[\"conflict\",false],{\"comment_id\":\"<comment>\"},{\"changed\":[],\"conflicts\":[],\"version\":2},\"Theirs.\",{\"version\":3}]}",
           "title": "Script"
         }
       },
@@ -734,8 +734,8 @@
       "ok": false,
       "op": "db.update",
       "result": {
-        "code": "internal",
-        "message": "document notes/missing changed: current version is None"
+        "code": "conflict",
+        "message": "document notes/missing does not exist; read it again and redo the write"
       },
       "same_args_as": "2:2",
       "seq": 2,
@@ -859,7 +859,7 @@
           "tool_use_id": "tu_1"
         },
         "stop_reason": "tool_use",
-        "system": "<13220 bytes, sha256 fbe12957c54edaf7dd3ff6522aae0c0f84a9ca1388b55c7b5cd713434c64ceb7, from \"You are ClaxBot, the agent built into Clax, a place where pe\">",
+        "system": "<14079 bytes, sha256 31e934ff09673cd7cc271c65d2c8601c6a369a08033309a639280fb8372cf876, from \"You are ClaxBot, the agent built into Clax, a place where pe\">",
         "usage": {
           "cache_creation_input_tokens": 500,
           "cache_read_input_tokens": 2000,
@@ -899,7 +899,7 @@
             "target": "<thread-1>"
           },
           {
-            "code": "internal",
+            "code": "conflict",
             "ms": "<measured>",
             "ok": false,
             "op": "db.update",
@@ -956,7 +956,7 @@
             },
             {
               "args_bytes": 44,
-              "code": "internal",
+              "code": "conflict",
               "ok": false,
               "op": "db.update",
               "us": "<measured>"
@@ -1004,7 +1004,7 @@
               true
             ],
             [
-              "internal",
+              "conflict",
               false
             ],
             {
@@ -1029,7 +1029,7 @@
           "<thread-1>"
         ],
         "result": {
-          "content": "{\"calls\":[{\"code\":\"conflict\",\"ok\":false,\"op\":\"draft.publish\"},{\"code\":\"unavailable\",\"ok\":false,\"op\":\"threads.reply\"},{\"code\":\"internal\",\"ok\":false,\"op\":\"db.update\"},{\"code\":null,\"ok\":true,\"op\":\"threads.reply\"},{\"code\":null,\"ok\":true,\"op\":\"draft.rebase\"},{\"code\":null,\"ok\":true,\"op\":\"draft.theirs\"},{\"code\":null,\"ok\":true,\"op\":\"draft.publish\"}],\"logs\":[],\"published\":{\"version\":3},\"value\":[[\"conflict\",false],[\"unavailable\",true],[\"internal\",false],{\"comment_id\":\"<comment>\"},{\"changed\":[],\"conflicts\":[],\"version\":2},\"Theirs.\",{\"version\":3}]}",
+          "content": "{\"calls\":[{\"code\":\"conflict\",\"ok\":false,\"op\":\"draft.publish\"},{\"code\":\"unavailable\",\"ok\":false,\"op\":\"threads.reply\"},{\"code\":\"conflict\",\"ok\":false,\"op\":\"db.update\"},{\"code\":null,\"ok\":true,\"op\":\"threads.reply\"},{\"code\":null,\"ok\":true,\"op\":\"draft.rebase\"},{\"code\":null,\"ok\":true,\"op\":\"draft.theirs\"},{\"code\":null,\"ok\":true,\"op\":\"draft.publish\"}],\"logs\":[],\"published\":{\"version\":3},\"value\":[[\"conflict\",false],[\"unavailable\",true],[\"conflict\",false],{\"comment_id\":\"<comment>\"},{\"changed\":[],\"conflicts\":[],\"version\":2},\"Theirs.\",{\"version\":3}]}",
           "tool_use_id": "tu_1",
           "type": "tool_result"
         },

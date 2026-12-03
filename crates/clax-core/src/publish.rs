@@ -123,6 +123,29 @@ pub struct ValidatedPublish {
     /// caller fills it): recorded in the transaction that records the
     /// version, so the version and its key are written together.
     pub publish_key: Option<PublishKey>,
+    /// `files`' `clax.json` was rendered from the `capabilities` argument
+    /// alone ([`declaration`]): the store writes it over the previous
+    /// version's `clax.json` instead ([`crate::manifest::render_over`]),
+    /// keeping that file's `bot`.
+    pub manifest_rendered: bool,
+}
+
+impl ValidatedPublish {
+    /// What its files do to the previous version's `clax.json`
+    /// ([`crate::manifest::changes`] says whether that, with its
+    /// `capabilities`, changes the manifest in force).
+    ///
+    /// # Errors
+    /// `invalid_manifest` for a `clax.json` put that is no manifest.
+    pub fn manifest_change(&self) -> Result<crate::manifest::ManifestChange> {
+        use crate::manifest::{MANIFEST_PATH, ManifestChange, read};
+        Ok(match self.files.get(MANIFEST_PATH) {
+            None => ManifestChange::Kept,
+            Some(FileChange::Put(_)) if self.manifest_rendered => ManifestChange::Kept,
+            Some(FileChange::Put(f)) => ManifestChange::Written(read(&f.bytes)?),
+            Some(FileChange::Remove) => ManifestChange::Removed,
+        })
+    }
 }
 
 /// An agent token's idempotency key for a publish.
@@ -634,13 +657,17 @@ pub fn check_meta_text(
 }
 
 /// The declaration a publish makes, from its `capabilities` argument
-/// (`None` when omitted or `null`, already validated) and its files:
+/// (`None` when omitted or `null`, already validated) and its files, and
+/// whether the `clax.json` it wrote is to be written over the previous
+/// version's ([`ValidatedPublish::manifest_rendered`]):
 ///
 /// - a `clax.json` among them ([`crate::manifest::MANIFEST_PATH`]) is the
 ///   declaration: its `capabilities` must parse and validate, and an
 ///   argument must equal it (else 400 `manifest_mismatch`);
 /// - an argument without one writes it ([`crate::manifest::render`]) into
-///   the files, replacing a removal of it;
+///   the files, replacing a removal of it; when the files neither carry
+///   nor remove it, it is written over the previous version's, so that
+///   file's `bot` is kept;
 /// - a removal of it with no argument clears the declaration to `{}`;
 /// - neither keeps the stored declaration (`None`), and the previous
 ///   version's `clax.json`, if any, carries forward as files do.
@@ -650,9 +677,9 @@ pub fn check_meta_text(
 fn declaration(
     argument: Option<serde_json::Value>,
     files: &mut BTreeMap<String, FileChange>,
-) -> Result<Option<serde_json::Value>> {
+) -> Result<(Option<serde_json::Value>, bool)> {
     use crate::manifest::{MANIFEST_PATH, parse, render};
-    match (files.get(MANIFEST_PATH), argument) {
+    let caps = match (files.get(MANIFEST_PATH), argument) {
         (Some(FileChange::Put(f)), argument) => {
             let caps = parse(&f.bytes)?;
             crate::capabilities::validate(&caps)?;
@@ -662,9 +689,10 @@ fn declaration(
                     "capabilities differs from clax.json's; pass one of them, or the same declaration in both",
                 ));
             }
-            Ok(Some(caps))
+            Some(caps)
         }
-        (_, Some(caps)) => {
+        (sent, Some(caps)) => {
+            let over = sent.is_none();
             files.insert(
                 MANIFEST_PATH.to_string(),
                 FileChange::Put(DecodedFile {
@@ -672,11 +700,12 @@ fn declaration(
                     content_type: content_type_for(MANIFEST_PATH),
                 }),
             );
-            Ok(Some(caps))
+            return Ok((Some(caps), over));
         }
-        (Some(FileChange::Remove), None) => Ok(Some(serde_json::json!({}))),
-        (None, None) => Ok(None),
-    }
+        (Some(FileChange::Remove), None) => Some(serde_json::json!({})),
+        (None, None) => None,
+    };
+    Ok((caps, false))
 }
 
 /// Checks a publish request: `index.html` present and not removed, every path
@@ -776,7 +805,7 @@ pub fn validate(req: PublishRequest) -> Result<ValidatedPublish> {
             }
         }
     }
-    let capabilities = declaration(req.capabilities, &mut files)?;
+    let (capabilities, manifest_rendered) = declaration(req.capabilities, &mut files)?;
     Ok(ValidatedPublish {
         title: req.title,
         description: req.description,
@@ -794,6 +823,7 @@ pub fn validate(req: PublishRequest) -> Result<ValidatedPublish> {
         hidden: Vec::new(),
         step: None,
         publish_key: None,
+        manifest_rendered,
     })
 }
 
@@ -936,7 +966,24 @@ mod tests {
             };
             assert_eq!(f.bytes, crate::manifest::render(&json!({"user": {}})));
             assert_eq!(f.content_type, "application/json");
+            // Only a file neither sent nor removed is written over the
+            // previous version's.
+            assert_eq!(p.manifest_rendered, !removal);
         }
+        let p = validate(manifest(r#"{"capabilities": {"db": {}}}"#)).unwrap();
+        assert!(!p.manifest_rendered);
+        // A clax.json with bot and no capabilities declares none.
+        let p = validate(manifest(r#"{"bot": {"packs": ["board"]}}"#)).unwrap();
+        assert_eq!(p.capabilities, Some(json!({})));
+        let mut r = manifest(r#"{"bot": {"packs": ["board"]}}"#);
+        r.capabilities = Some(json!({"db": {}}));
+        assert!(matches!(
+            validate(r).unwrap_err(),
+            CoreError::Invalid {
+                code: "manifest_mismatch",
+                ..
+            }
+        ));
         let p = validate(req(&[("index.html", utf8("<p>")), ("clax.json", None)])).unwrap();
         assert_eq!(p.capabilities, Some(json!({})), "a removal clears");
         let p = validate(req(&[("index.html", utf8("<p>"))])).unwrap();

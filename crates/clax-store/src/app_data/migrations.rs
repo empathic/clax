@@ -61,4 +61,16 @@ pub const MIGRATIONS: &[&str] = &[
         reply TEXT NOT NULL,
         at TEXT NOT NULL
     );",
+    // 3: the artifact's kept state (`super::kept`): each part of each
+    // named state, its JSON text, its version from the document sequence
+    // (`doc_seq.seq`) and the time of its last commit. No document route,
+    // query, copy or audit record reads it.
+    "CREATE TABLE kept_parts (
+        name TEXT NOT NULL,
+        part TEXT NOT NULL,
+        json TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (name, part)
+    );",
 ];
