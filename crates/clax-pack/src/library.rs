@@ -77,6 +77,59 @@ impl Library {
         self.local(op)
             .map(|local| library_body(&self.stripped, local, args))
     }
+
+    /// The module the clax's own page runs the library as (section
+    /// 8.11): [`page_module`] of S′ and the exports.
+    #[must_use]
+    pub fn page_module(&self) -> String {
+        page_module(&self.stripped, &self.exports)
+    }
+}
+
+/// What the page module's default export starts with, before S′ (its
+/// line 1): an async function whose one parameter is `clax`.
+pub const MODULE_PREFIX: &str = "export default async function (clax) { ";
+
+/// The module the clax's own page imports to run one call of the
+/// library (section 8.11), from S′ (`stripped`) and the exports: a
+/// default export, `async function (clax)`, whose body is S′ and a call
+/// line that runs the operation named by the function's second
+/// argument with the arguments its third holds:
+///
+/// ```js
+/// export default async function (clax) { <S′ line 1>
+/// <S′ lines 2…>
+/// switch (arguments[1]) { case "cards": return await cards(...arguments[2]); … }
+/// throw new TypeError("no library operation " + arguments[1]);
+/// }
+/// ```
+///
+/// - Each call runs the function anew, so the library's top level is
+///   fresh for every call, as in a sandbox, and its `clax` is the
+///   call's own parameter, which no other call shares.
+/// - The function body is the sandbox's body (section 8.4) but for the
+///   first line's prefix and the call line: line N of `lib.js` is line N
+///   of the module.
+/// - `arguments` cannot be bound in strict code, so the call line uses no
+///   name the library could shadow but the exports' own; the operation's
+///   name is compared, never looked up on an object, so no inherited
+///   property answers one.
+#[must_use]
+pub fn page_module(stripped: &str, exports: &BTreeMap<String, Export>) -> String {
+    let mut call = String::from("switch (arguments[1]) {");
+    for (name, e) in exports {
+        // An export name is an operation's name, a JSON string literal
+        // is a JavaScript one.
+        let quoted = serde_json::to_string(name).unwrap_or_default();
+        call.push_str(&format!(
+            " case {quoted}: return await {}(...arguments[2]);",
+            e.local
+        ));
+    }
+    call.push_str(" }");
+    format!(
+        "{MODULE_PREFIX}{stripped}\n{call}\nthrow new TypeError(\"no library operation \" + arguments[1]);\n}}\n"
+    )
 }
 
 /// The body `B` of section 8.4, step 3, from S′ (`stripped`), the local

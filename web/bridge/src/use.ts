@@ -4,12 +4,14 @@
 // `resolve`'s (bridge.ts: the `origin` part's `originUse` for the page's
 // own origin's capabilities, the `caps` part's `resolveUse` for the
 // shell's); a part that cannot load resolves null, as a refused capability does.
+// window.claude.pack(name) (clax-extensions.d.ts) is memoised the same way.
 import { ALIASES } from "./capabilities";
 
-export function makeUse(resolve: (name: string) => unknown): (name: string) => Promise<unknown> {
+/** A memoised, never-rejecting, later-microtask lookup by the key `keyOf` gives. */
+function memoised(resolve: (key: string) => unknown, keyOf: (name: unknown) => string): (name: string) => Promise<unknown> {
   const promises = new Map<string, Promise<unknown>>();
-  return function use(name: string): Promise<unknown> {
-    const key = typeof name !== "string" ? "" : Object.prototype.hasOwnProperty.call(ALIASES, name) ? ALIASES[name] : name;
+  return function lookup(name: string): Promise<unknown> {
+    const key = keyOf(name);
     const cached = promises.get(key);
     if (cached) return cached;
     const p = (async () => {
@@ -19,4 +21,13 @@ export function makeUse(resolve: (name: string) => unknown): (name: string) => P
     promises.set(key, p);
     return p;
   };
+}
+
+export function makeUse(resolve: (name: string) => unknown): (name: string) => Promise<unknown> {
+  return memoised(resolve, name => typeof name !== "string" ? "" : Object.prototype.hasOwnProperty.call(ALIASES, name) ? ALIASES[name] : name);
+}
+
+/** `claude.pack`: one promise per pack name, as `use` keeps one per capability. */
+export function makePack(resolve: (name: string) => unknown): (name: string) => Promise<unknown> {
+  return memoised(resolve, name => typeof name === "string" ? name : "");
 }

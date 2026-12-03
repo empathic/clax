@@ -38,7 +38,8 @@ impl<'a> Docs<'a> {
         Docs { st }
     }
 
-    /// Artifact `id`'s store, its rows moved and the folds applied.
+    /// Artifact `id`'s store, its rows moved and the folds applied, given
+    /// the store's document check when it has one ([`Store::doc_check`]).
     pub fn data(&self, id: &ArtifactId) -> Result<AppData> {
         let state = self.st.app_data_state(id)?;
         let ad = AppData::open(&self.st.home().app_data_path(id), self.st.clock())?;
@@ -47,7 +48,10 @@ impl<'a> Docs<'a> {
             self.st.forget_app_data(id)?;
         }
         ad.fold(&self.st.app_data_folds_after(ad.fold_mark()?)?)?;
-        Ok(ad)
+        Ok(match self.st.doc_check() {
+            Some(check) => ad.with_check(check),
+            None => ad,
+        })
     }
 
     fn rules(&self, id: &ArtifactId) -> Result<Rules> {

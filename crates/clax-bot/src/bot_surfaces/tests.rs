@@ -1290,6 +1290,259 @@ fn at_a_limit_the_oldest_registration_that_is_not_connected_makes_room() {
     assert_eq!(hub.held().registrations, 4);
 }
 
+// ---------------------------------------------------------------------------
+// A page's registrations
+// ---------------------------------------------------------------------------
+
+fn owner(artifact: &str, viewer: &str) -> OwnerKey {
+    OwnerKey {
+        artifact_id: artifact.to_string(),
+        viewer: viewer.to_string(),
+    }
+}
+
+#[test]
+fn the_pages_limits_are_the_daemons_figures() {
+    let (pages, hosts) = (HubLimits::pages(), HubLimits::default());
+    assert_eq!(pages.registrations_per_owner, hosts.registrations_per_name);
+    assert_eq!(pages.registrations, hosts.registrations);
+    assert_eq!(pages.runs_per_registration, hosts.runs_per_registration);
+    assert_eq!(pages.connected_ms, 15_000);
+}
+
+#[test]
+fn one_more_registration_of_an_owner_drops_only_its_own_oldest_that_is_not_connected() {
+    let (mut hub, _) = hub(HubLimits::pages());
+    let mut store = MemoryPending::new();
+    let desk = request(&desk_dts());
+    let (mine, theirs) = (owner("a1", "owner"), owner("a1", "person:p2"));
+    // Another viewer's tab, made first and never served: the oldest of
+    // all, and not connected once 15 s have passed.
+    hub.register_for(&mut store, &theirs, "desk", &desk, &rid(100), Millis(0))
+        .unwrap();
+    for n in 1..=8 {
+        hub.register_for(&mut store, &mine, "desk", &desk, &rid(n), Millis(n))
+            .unwrap();
+    }
+    // Every one connected: a ninth is refused.
+    assert_eq!(
+        hub.register_for(&mut store, &mine, "desk", &desk, &rid(9), Millis(9)),
+        Err(RegisterError::TooManyOfOwner { limit: 8 })
+    );
+    let full = RegisterError::TooManyOfOwner { limit: 8 }.body();
+    assert_eq!(
+        (full.code.as_str(), wire::status(&full.code)),
+        (wire::CODE_TOO_MANY_REGISTRATIONS, 429)
+    );
+    // Later, with none connected, the ninth drops this owner's first,
+    // not the other viewer's older one.
+    hub.register_for(&mut store, &mine, "desk", &desk, &rid(9), Millis(20_000))
+        .unwrap();
+    assert!(hub.registration(&rid(1)).is_none());
+    assert!(hub.registration(&rid(2)).is_some());
+    assert!(hub.registration(&rid(100)).is_some());
+    assert_eq!(
+        hub.registration(&rid(100)).and_then(|r| r.owner),
+        Some(&theirs)
+    );
+    // The other viewer is not held to this one's limit.
+    hub.register_for(
+        &mut store,
+        &theirs,
+        "desk",
+        &desk,
+        &rid(101),
+        Millis(20_001),
+    )
+    .unwrap();
+    assert_eq!(hub.held().registrations, 10);
+}
+
+#[test]
+fn a_page_never_drops_a_host_or_another_owners_registration() {
+    let limits = HubLimits {
+        registrations: 3,
+        ..HubLimits::pages()
+    };
+    let (mut hub, _) = hub(limits);
+    let mut store = MemoryPending::new();
+    let desk = request(&desk_dts());
+    // A host's and another artifact's page, neither connected by 20 s.
+    hub.register(&mut store, "desk", &desk, &rid(1), Millis(0))
+        .unwrap();
+    hub.register_for(
+        &mut store,
+        &owner("a2", "owner"),
+        "desk",
+        &desk,
+        &rid(2),
+        Millis(0),
+    )
+    .unwrap();
+    let mine = owner("a1", "owner");
+    hub.register_for(&mut store, &mine, "desk", &desk, &rid(3), Millis(19_000))
+        .unwrap();
+    // The hub is full and this owner's one is connected: refused, and
+    // nothing of anyone else's goes.
+    assert_eq!(
+        hub.register_for(&mut store, &mine, "desk", &desk, &rid(4), Millis(20_000)),
+        Err(RegisterError::TooManyOfOwner { limit: 3 })
+    );
+    assert_eq!(hub.held().registrations, 3);
+    // Once its own is not connected, it makes the room.
+    hub.register_for(&mut store, &mine, "desk", &desk, &rid(4), Millis(40_000))
+        .unwrap();
+    assert!(hub.registration(&rid(3)).is_none());
+    assert!(hub.registration(&rid(1)).is_some());
+    assert!(hub.registration(&rid(2)).is_some());
+}
+
+#[test]
+fn a_page_goes_on_as_its_own_registration_alone_and_keeps_its_calls_across_a_reload() {
+    let (mut hub, _) = hub(HubLimits::pages());
+    let mut store = MemoryPending::new();
+    let desk = request(&desk_dts());
+    let mine = owner("a1", "owner");
+    hub.register_for(&mut store, &mine, "desk", &desk, &rid(1), Millis(0))
+        .unwrap();
+    hub.serve(&mut store, "desk", &rid(1), Vec::new(), Millis(1_000))
+        .unwrap();
+    let call = hub
+        .enqueue(
+            &mut store,
+            &rid(1),
+            call("desk.lamps", json!([]), "k", Some(900_000)),
+            Millis(1_001),
+        )
+        .unwrap();
+    // Another viewer, another artifact and a host cannot go on as it.
+    for other in [owner("a1", "person:p2"), owner("a2", "owner")] {
+        assert_eq!(
+            hub.register_for(
+                &mut store,
+                &other,
+                "desk",
+                &again(1, &desk_dts()),
+                &rid(2),
+                Millis(2_000)
+            ),
+            Err(RegisterError::UnknownRegistration)
+        );
+        assert_eq!(
+            hub.find_for(&other, "desk", &rid(1), Millis(2_000)),
+            Err(ServeError::UnknownRegistration)
+        );
+    }
+    assert_eq!(
+        hub.register(
+            &mut store,
+            "desk",
+            &again(1, &desk_dts()),
+            &rid(2),
+            Millis(2_000)
+        ),
+        Err(RegisterError::UnknownRegistration)
+    );
+    // Its page, reloaded within 15 s of its last serve, goes on as it
+    // and is sent the call it had.
+    assert!(hub.connected(&rid(1), Millis(15_999)));
+    hub.register_for(
+        &mut store,
+        &mine,
+        "desk",
+        &again(1, &desk_dts()),
+        &rid(2),
+        Millis(15_999),
+    )
+    .unwrap();
+    hub.find_for(&mine, "desk", &rid(1), Millis(16_000))
+        .unwrap();
+    let sent = hub
+        .serve(&mut store, "desk", &rid(1), Vec::new(), Millis(16_000))
+        .unwrap();
+    assert_eq!(ids(&sent), [call.as_str()]);
+    assert_eq!(hub.held().registrations, 1);
+}
+
+#[test]
+fn a_page_registration_the_hub_no_longer_holds_is_not_gone_on_with() {
+    let (mut hub, _) = hub(HubLimits::pages());
+    let mut store = MemoryPending::new();
+    let desk = request(&desk_dts());
+    let mine = owner("a1", "owner");
+    hub.register_for(&mut store, &mine, "desk", &desk, &rid(1), Millis(0))
+        .unwrap();
+    // Past its lease it is dropped; its ID is the store's still, but a
+    // page registers anew.
+    let gone = HubLimits::pages().connected_ms + HubLimits::pages().lease_ms + 1;
+    assert!(!hub.connected(&rid(1), Millis(gone)));
+    assert!(hub.registration(&rid(1)).is_none());
+    assert_eq!(
+        hub.register_for(
+            &mut store,
+            &mine,
+            "desk",
+            &again(1, &desk_dts()),
+            &rid(2),
+            Millis(gone)
+        ),
+        Err(RegisterError::UnknownRegistration)
+    );
+}
+
+#[test]
+fn an_owners_registrations_are_listed_the_one_served_last_first() {
+    let (mut hub, _) = hub(HubLimits::pages());
+    let mut store = MemoryPending::new();
+    let (desk, shelf) = (request(&desk_dts()), request(&shelf_dts()));
+    let mine = owner("a1", "owner");
+    for n in 1..=3 {
+        hub.register_for(&mut store, &mine, "desk", &desk, &rid(n), Millis(0))
+            .unwrap();
+    }
+    hub.register_for(&mut store, &mine, "shelf", &shelf, &rid(4), Millis(0))
+        .unwrap();
+    hub.register_for(
+        &mut store,
+        &owner("a1", "person:p2"),
+        "desk",
+        &desk,
+        &rid(5),
+        Millis(0),
+    )
+    .unwrap();
+    hub.serve(&mut store, "desk", &rid(3), Vec::new(), Millis(4_000))
+        .unwrap();
+    hub.serve(&mut store, "desk", &rid(1), Vec::new(), Millis(5_000))
+        .unwrap();
+    let listed = hub.owned(&mine, "desk", Millis(6_000));
+    let order: Vec<String> = listed.iter().map(|o| o.id.clone()).collect();
+    assert_eq!(order, [rid(1), rid(3), rid(2)]);
+    assert!(listed.iter().all(|o| o.connected && !o.serving));
+    assert_eq!(listed[0].served_at, Millis(5_000));
+    // A serve held open now comes before them all.
+    let open = hub
+        .open(
+            &mut store,
+            "desk",
+            &rid(2),
+            10_000,
+            Vec::new(),
+            Millis(6_001),
+        )
+        .unwrap();
+    let listed = hub.owned(&mine, "desk", Millis(6_002));
+    assert_eq!(listed[0].id, rid(2));
+    assert!(listed[0].serving);
+    hub.close(&mut store, open.serve, Millis(6_003)).unwrap();
+    // Past being connected, they are listed and say so.
+    assert!(
+        hub.owned(&mine, "desk", Millis(60_000))
+            .iter()
+            .all(|o| !o.connected)
+    );
+}
+
 #[test]
 fn a_serve_is_answered_with_no_more_bytes_than_the_limit_and_one_delivery_at_the_least() {
     let limits = HubLimits {

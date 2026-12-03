@@ -38,17 +38,33 @@ pub trait AppDataHost: Send + Sync {
 
 /// Each artifact's store as a SQLite file in the home
 /// ([`clax_core::Home::app_data_path`]), opened for each call on a
-/// blocking thread, keeping time by `clock` (the instance store's).
+/// blocking thread, keeping time by `clock` (the instance store's), and
+/// given the document check the instance installed
+/// ([`Store::doc_check`], read at each call) when it is
+/// [`LocalAppData::checked_by`] one.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct LocalAppData {
     home: clax_core::Home,
     clock: Arc<dyn clax_core::working::Clock>,
+    checks: Option<Arc<Store>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl LocalAppData {
     pub fn new(home: clax_core::Home, clock: Arc<dyn clax_core::working::Clock>) -> LocalAppData {
-        LocalAppData { home, clock }
+        LocalAppData {
+            home,
+            clock,
+            checks: None,
+        }
+    }
+
+    /// These stores, each given `store`'s document check as each call
+    /// finds it installed ([`Store::set_doc_check`]).
+    #[must_use]
+    pub fn checked_by(mut self, store: Arc<Store>) -> LocalAppData {
+        self.checks = Some(store);
+        self
     }
 }
 
@@ -59,10 +75,15 @@ impl AppDataHost for LocalAppData {
         use clax_store::app_data::AppData;
         let path = self.home.app_data_path(aid);
         let clock = self.clock.clone();
+        let check = self.checks.as_ref().and_then(|st| st.doc_check());
         clax_rt::spawn_blocking(move || {
             let ad = match op {
                 AppDataOp::Import { .. } => AppData::open(&path, clock)?,
                 _ => AppData::open_existing(&path, clock)?,
+            };
+            let ad = match check {
+                Some(check) => ad.with_check(check),
+                None => ad,
             };
             Ok::<_, CoreError>(ad.apply(op))
         })
@@ -465,7 +486,7 @@ pub fn default_host(store: &Arc<Store>, home: &clax_core::Home) -> Arc<dyn AppDa
     #[cfg(not(target_arch = "wasm32"))]
     {
         Arc::new(MovingAppData::new(
-            LocalAppData::new(home.clone(), store.clock()),
+            LocalAppData::new(home.clone(), store.clock()).checked_by(store.clone()),
             store.clone(),
         ))
     }

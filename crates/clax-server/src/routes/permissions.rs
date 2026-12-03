@@ -92,7 +92,7 @@ pub(crate) fn may_approve(c: &Caller, administers: bool, hosted: bool) -> bool {
 /// The caller, once it may approve artifact `id`'s declaration
 /// ([`may_approve`]), not as a page. Each route has refused the owner's
 /// agents first (`refuse_agents`).
-async fn approver(
+pub(crate) async fn approver(
     s: &AppState,
     d: &DeniedToGrants,
     headers: &HeaderMap,
@@ -120,14 +120,14 @@ async fn approver(
 
 /// Who an approval records: `person:<ID>` for a person, `owner` for the
 /// owner.
-fn by(c: &Caller) -> String {
+pub(crate) fn by(c: &Caller) -> String {
     match c {
         Caller::Person { viewer } => format!("person:{}", viewer.public_id),
         _ => "owner".to_string(),
     }
 }
 
-fn aid_of(p: Result<Path<String>, PathRejection>) -> Result<ArtifactId, ApiError> {
+pub(crate) fn aid_of(p: Result<Path<String>, PathRejection>) -> Result<ArtifactId, ApiError> {
     parse_id(&p.map(|Path(a)| a).map_err(|_| ApiError::not_found())?)
 }
 

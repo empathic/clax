@@ -3,7 +3,7 @@
 //! ([`clax_http::host::SiteRequest`]). No path, query or body field names an
 //! artifact: each route is the public host's `/api/artifacts/<id>/…` route
 //! with the host's artifact as `<id>`, with the same request and response
-//! bodies.
+//! bodies, but those the table names the site's alone.
 //!
 //! | `/_clax/api/…` | Methods | The route it is |
 //! |---|---|---|
@@ -17,6 +17,8 @@
 //! | `whoami` | `GET` | `{kind, id?, name?, level, can_edit}` ([`whoami`]) |
 //! | `analytics` | `POST` | a page view the bridge reports; 204, counted or not ([`page_view`]) |
 //! | `read/<source>/docs`, `read/<source>/docs/<path>` | `GET` | `/api/artifacts/<source>/docs…` read for this artifact (`X-Clax-Reader`, [`read_source`]) |
+//! | `docs:collections` | `GET` | the site's alone: `{collections: [path]}`, the collections holding a document the caller may read ([`docs::readable_collections`]; the public host's `docs:collections` is the owner's listing) |
+//! | `packs/<name>?version=<n>`, `packs/<name>/lib.mjs?version=<n>` | `GET` | the site's alone: a pack of version `n` as the page loads it, and its library as the page's module ([`super::packs`]) |
 //!
 //! Anything else under `/_clax/api/` is 404: comments and threads are the
 //! review UI's, served on the public host alone.
@@ -112,6 +114,12 @@ fn inner(state: &AppState) -> axum::Router {
             post(docs::str_replace),
         )
         .route("/api/artifacts/{aid}/docs:acquire", post(docs::acquire))
+        // The site's own: the public host's `docs:collections` is the
+        // owner's listing, which ignores the read rules.
+        .route(
+            "/api/artifacts/{aid}/docs:collections",
+            get(docs::readable_collections),
+        )
         .route(
             "/api/artifacts/{aid}/assets",
             get(assets::list).post(
@@ -151,9 +159,8 @@ fn inner_path(aid: &ArtifactId, rest: &str) -> Option<String> {
     let base = format!("/api/artifacts/{}", aid.as_str());
     match rest {
         "artifact" => Some(base),
-        "docs" | "docs:batch" | "docs:acquire" | "docs:str_replace" | "assets" | "room" => {
-            Some(format!("{base}/{rest}"))
-        }
+        "docs" | "docs:batch" | "docs:acquire" | "docs:str_replace" | "docs:collections"
+        | "assets" | "room" => Some(format!("{base}/{rest}")),
         r if r.starts_with("docs/") => Some(format!("{base}/{r}")),
         // One segment: the asset's ID, which the route checks is this
         // artifact's.
@@ -267,6 +274,11 @@ async fn answer(s: AppState, api: axum::Router, mut req: Request) -> Result<Resp
             )));
         }
         return page_view(&s, &site, req).await.map_err(refuse);
+    }
+    if let Some(pack) = rest.strip_prefix("packs/") {
+        return super::packs::answer(&s, &site.artifact, pack, req.uri().query(), get)
+            .await
+            .map_err(refuse);
     }
     // A cross-app read: another artifact's documents, read for this one.
     let reading = read_target(&rest);

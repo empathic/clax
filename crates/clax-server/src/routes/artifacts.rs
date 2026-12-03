@@ -899,6 +899,7 @@ pub async fn create_from_brief(
                         &aid,
                         clax_store::bot_runs::RequestKind::Brief,
                         vec![thread.id.clone()],
+                        None,
                     );
                     match r {
                         Ok(r) => {
@@ -1103,7 +1104,8 @@ pub async fn get(
 /// administer it ([`clax_http::agent::administers`]): an editor changes
 /// contents alone. A value equal to the stored one is no change, so an
 /// editor's publish that sends the page's capabilities and `clax.json` as
-/// they are passes.
+/// they are passes. Whether `caller` administers it is asked first, so the
+/// stored `clax.json` is read only for a caller who does not.
 pub(crate) async fn admin_change(
     s: &AppState,
     caller: &clax_http::auth::Caller,
@@ -1124,6 +1126,11 @@ pub(crate) async fn admin_change(
             let Some(cur) = st.get_artifact(&id)? else {
                 return Ok(true);
             };
+            // Who administers it may change anything: the stored file is
+            // read only for one who does not, whose change of it is refused.
+            if clax_http::agent::administers(&st, &caller, id.as_str(), hosted)? {
+                return Ok(true);
+            }
             // Kept, the file's other members are the same before and after.
             let file = match manifest {
                 ManifestChange::Kept => None,
@@ -1139,7 +1146,7 @@ pub(crate) async fn admin_change(
                     capabilities.as_ref(),
                     &manifest,
                 );
-            Ok(same || clax_http::agent::administers(&st, &caller, id.as_str(), hosted)?)
+            Ok(same)
         })
         .await?;
     if allowed {

@@ -56,8 +56,13 @@ pub struct Env {
 }
 
 /// What [`Env::pack_test`] is.
-pub type PackTest =
-    fn(&clax_pack::ValidPack, &[String]) -> Vec<(String, clax_pack::Verdict, clax_pack::Observed)>;
+/// It takes the pack, the clax's valid packs (its dependencies among
+/// them) and the names.
+pub type PackTest = fn(
+    &clax_pack::ValidPack,
+    &[clax_pack::ValidPack],
+    &[String],
+) -> Vec<(String, clax_pack::Verdict, clax_pack::Observed)>;
 
 /// What `clax serve --foreground` asks of the daemon [`Env::serve`] runs.
 pub struct ServeArgs {

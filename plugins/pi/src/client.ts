@@ -645,6 +645,17 @@ export class DaemonClient {
     return this.json(`/api/queues/${encodeURIComponent(qid)}/reports/${encodeURIComponent(tid)}/${action}`, this.jsonBody("POST", body));
   }
 
+  /** `POST /api/artifacts/<id>/agent-runs` with `body`: `{run}`. */
+  agentRunStart(id: string, body: unknown): Promise<any> {
+    return this.json(`/api/artifacts/${id}/agent-runs`, this.jsonBody("POST", body));
+  }
+
+  /** `GET /api/artifacts/<id>/agent-runs/<run>`, or with `cancel` `POST …/cancel`: `{run}`. */
+  agentRun(id: string, run: string, cancel: boolean): Promise<any> {
+    const url = `/api/artifacts/${id}/agent-runs/${encodeURIComponent(run)}`;
+    return cancel ? this.json(`${url}/cancel`, this.jsonBody("POST", {})) : this.json(url, { method: "GET" });
+  }
+
   /** `PATCH /api/artifacts/<id>/tags` (`{add, remove}`): changes the tags it carries; `{artifact_id, tags, changed}`. */
   editTags(id: string, body: unknown): Promise<any> {
     return this.json(`/api/artifacts/${id}/tags`, this.jsonBody("PATCH", body));

@@ -67,7 +67,7 @@
   /** Forks version `n` into an artifact of the viewer's and opens it. */
   function fork(n: number) {
     forking = true;
-    void import("../view/fork").then(m => m.forkVersion(ctl.id, n, ctl.setNotice)).finally(() => { forking = false; });
+    void import("../view/fork").then(m => m.forkVersion(ctl.id, n, ctl.setNotice, s.data?.artifact.may_approve === true)).finally(() => { forking = false; });
   }
 </script>
 

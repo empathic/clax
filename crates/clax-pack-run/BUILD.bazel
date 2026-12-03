@@ -1,12 +1,32 @@
+load("@bazel_lib//lib:copy_to_bin.bzl", "copy_to_bin")
 load("//bazel:cargo.bzl", "cargo_package")
+
+# The page-side conformance fixture (conformance/page): this crate's
+# tests hold it against the library runtime (tests/conformance.rs), and
+# the bridge's tests run it through the page's
+# (web/bridge/test/pack-conformance.test.ts).
+filegroup(
+    name = "page_conformance",
+    srcs = glob(["conformance/page/**"]),
+    visibility = ["//visibility:public"],
+)
+
+# The same, in bazel-bin, for the web UI's tests (rules_js reads its
+# inputs there).
+copy_to_bin(
+    name = "page_conformance_bin",
+    srcs = [":page_conformance"],
+    visibility = ["//visibility:public"],
+)
 
 cargo_package(
     # The tests read the reference's example pack as files
     # (crates/clax-pack/fixtures/board), Clax's own surface file, whose
-    # reads the library's `clax` quotes (src/tests.rs), and the Pack API
+    # reads the library's `clax` quotes (src/tests.rs), the Pack API
     # reference, whose declaration of that `clax` they hold equal to
-    # src/library.d.ts.
+    # src/library.d.ts, and the page-side conformance fixture.
     test_compile_data = [
+        ":page_conformance",
         "//crates/clax-pack:board_fixture",
         "//crates/clax-bot:src/clax.d.ts",
         "//docs:pack_api",

@@ -25,6 +25,8 @@ export const GIT_TOOLS: ReadonlySet<string> = new Set([
   "db_delete",
   "db_str_replace",
   "db_batch",
+  "agent_start",
+  "agent_cancel",
   "delete",
   "pin",
   "unpin",

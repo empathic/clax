@@ -142,6 +142,8 @@
 /// that does not take it from the CLI (a Durable Object's `/healthz`).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod agent_runs;
 pub mod bot;
 pub mod catalog;
 #[cfg(not(target_arch = "wasm32"))]
@@ -152,6 +154,8 @@ pub mod integrations;
 pub mod linked;
 pub mod loopback;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod pack_tests;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod packs;
 pub mod public;
 mod quickstart;
@@ -161,6 +165,7 @@ pub mod routes;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod serve;
 pub mod shell;
+pub mod variants;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod web_source;
 

@@ -311,3 +311,29 @@ fn a_hashs_texts_stay_while_another_clax_approves_it() {
     st.delete_artifact(DAEMON, &a).unwrap();
     assert!(st.pack_text(&h1).unwrap().is_some());
 }
+
+#[test]
+fn a_serving_hash_may_not_write_once_the_stored_shape_moved_on() {
+    let (_d, st) = store();
+    fake::accept(&st);
+    let id = put(&st, None, &board_files(1), None);
+    let (h1, h2) = (hash("board", 1), hash("board", 2));
+    st.approve_pack(DAEMON, &id, &approval("board", &h1, 1, vec![]))
+        .unwrap();
+    assert_eq!(st.pack_unwritable(&id, "board", &h1, 1).unwrap(), None);
+    // The newer hash in force writes data version 1 (the fake check's):
+    // a run pinned to the older one with data 0 may still read and call,
+    // and not write (reference 9.4); one whose data is the same may.
+    put(&st, Some(&id), &board_files(2), Some(1));
+    st.approve_pack(DAEMON, &id, &approval("board", &h2, 2, vec![]))
+        .unwrap();
+    assert!(st.pack_callable(&id, "board", &h1).unwrap());
+    let why = st.pack_unwritable(&id, "board", &h1, 0).unwrap().unwrap();
+    assert!(why.starts_with("pack_data_changed: "), "{why}");
+    assert_eq!(st.pack_unwritable(&id, "board", &h1, 1).unwrap(), None);
+    assert_eq!(st.pack_unwritable(&id, "board", &h2, 1).unwrap(), None);
+    // Withdrawn, neither may.
+    st.withdraw_pack(DAEMON, &id, "board", "owner").unwrap();
+    let why = st.pack_unwritable(&id, "board", &h2, 1).unwrap().unwrap();
+    assert!(why.contains("withdrawn"), "{why}");
+}

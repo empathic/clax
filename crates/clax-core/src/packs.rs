@@ -31,6 +31,17 @@ use std::collections::BTreeMap;
 /// the Pack API (reference section 11).
 pub const CODE_INVALID_PACK: &str = "invalid_pack";
 
+/// The code of a version refused because a case of a pack it carries
+/// failed (the Pack API reference, 9.2). Its error object lists each pack
+/// with a case that did not pass, under `packs`.
+pub const CODE_TESTS_FAILED: &str = "tests_failed";
+
+/// The code of a version refused because no case of its packs failed and
+/// at least one could not be decided, twice (reference 9.2). A conflict:
+/// the publish may pass once the person who answers for the clax accepts
+/// the undecided result, or once the tests are decided on a later try.
+pub const CODE_TESTS_INCONCLUSIVE: &str = "tests_inconclusive";
+
 /// The code of a version that lists packs, refused by a Clax that cannot
 /// check them (no [`VersionCheck`] installed: the hosted Worker today).
 pub const CODE_PACKS_UNAVAILABLE: &str = "packs_unavailable";
@@ -77,6 +88,13 @@ pub struct VersionTree<'a> {
     /// so a check may key what it learnt of a set of files by their hashes
     /// and read nothing.
     pub files: &'a BTreeMap<String, FileMeta>,
+    /// The artifact the version is copied from, for a fork: what was
+    /// decided of its packs there may be carried ([`VersionTree::with_source`]).
+    pub source: Option<&'a ArtifactId>,
+    /// Whether this is a pushed commit checked again, one an earlier check
+    /// refused for its packs' tests: what was kept of them answers, and
+    /// nothing runs again ([`VersionTree::kept_only`]).
+    pub kept_only: bool,
     reader: &'a dyn TreeRead,
 }
 
@@ -96,8 +114,25 @@ impl<'a> VersionTree<'a> {
             n,
             packs,
             files,
+            source: None,
+            kept_only: false,
             reader,
         }
+    }
+
+    /// This tree, copied from `source` (a fork).
+    #[must_use]
+    pub fn with_source(mut self, source: &'a ArtifactId) -> VersionTree<'a> {
+        self.source = Some(source);
+        self
+    }
+
+    /// This tree, answered from what was kept of its packs' tests when
+    /// `kept` (see [`VersionTree::kept_only`](Self::kept_only)).
+    #[must_use]
+    pub fn kept_only(mut self, kept: bool) -> VersionTree<'a> {
+        self.kept_only = kept;
+        self
     }
 
     /// The bytes of the version's file `path`; `None` when [`Self::files`]
@@ -150,10 +185,25 @@ pub trait VersionCheck: Send + Sync {
     /// [`CoreError::PackRefused`] naming what refuses the version; the
     /// content store's, for a file that could not be read.
     async fn check(&self, tree: &VersionTree<'_>) -> Result<Vec<VersionPack>>;
+
+    /// Whether `pack`, in force on `artifact` as version `n` carries it, may
+    /// bind into a new run on this build: `false` when its tests are
+    /// decided `failed` here. A check that has not decided them may start
+    /// deciding them in the background and answer `true` meanwhile; a run
+    /// already bound keeps its pack whatever this answers. By default every
+    /// pack binds.
+    ///
+    /// # Errors
+    /// The store's.
+    fn bindable(&self, artifact: &ArtifactId, n: u32, pack: &VersionPack) -> Result<bool> {
+        let _ = (artifact, n, pack);
+        Ok(true)
+    }
 }
 
 /// Why a version that lists packs is refused: a code a client acts on
-/// ([`CODE_INVALID_PACK`], and the tests' codes of a later step), a
+/// ([`CODE_INVALID_PACK`], [`CODE_TESTS_FAILED`],
+/// [`CODE_TESTS_INCONCLUSIVE`]), a
 /// sentence, and the members the error object carries beside them, such as
 /// `refusals`.
 #[derive(Clone, Debug, PartialEq)]

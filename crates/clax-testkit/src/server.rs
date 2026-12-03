@@ -762,9 +762,11 @@ impl TestServer {
         // requests arrive on.
         state.lan_host = bind.is_unspecified().then_some(IpAddr::V4(LAN_LOCAL));
         state.test_daemon = true;
-        // A daemon's version check, as `clax serve` installs it.
-        clax_server::packs::install(&state.store);
         f(&mut state);
+        // A daemon's version check, as `clax serve` installs it: with the
+        // packs' tests unless `f` made the daemon hosted. A test replaces
+        // it on the served store (`Store::set_version_check`).
+        clax_server::packs::install(&state);
         state.audit_wake.install(&state.store);
         state.stream.listen(&state.events);
         clax_http::seats::install(&state);

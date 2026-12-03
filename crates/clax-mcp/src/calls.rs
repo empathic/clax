@@ -16,7 +16,7 @@ use tokio::sync::watch;
 /// tools, `open`, which only shows a page, `draft`, whose work in progress
 /// is kept in memory and never in history, and `git_remote`, which hands
 /// out a repository token, capture none.
-pub const GIT_TOOLS: [&str; 28] = [
+pub const GIT_TOOLS: [&str; 30] = [
     "publish",
     "fork",
     "comments_reply",
@@ -30,6 +30,8 @@ pub const GIT_TOOLS: [&str; 28] = [
     "db_delete",
     "db_str_replace",
     "db_batch",
+    "agent_start",
+    "agent_cancel",
     "delete",
     "pin",
     "unpin",
@@ -253,7 +255,7 @@ mod tests {
     #[test]
     fn every_tool_that_changes_history_captures_git() {
         let tools = crate::ClaxTools::tools();
-        assert_eq!(tools.len(), 43);
+        assert_eq!(tools.len(), 46);
         for t in &tools {
             let name = t.name.as_ref();
             let read_only = t

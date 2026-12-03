@@ -65,6 +65,8 @@ export type ViewState = {
   approvalHidden: string | null;
   /** An approval is in flight. */
   approving: boolean;
+  /** How many `permissions` events this view has heard: what the packs' approval reads again on (PackReview). */
+  permissionsSeen: number;
   /** The declaration in force gained something since the frame was served: the top bar offers Reload. */
   declarationStale: boolean;
   /** The artifact's site origin, undefined until the artifact is known. */
@@ -436,7 +438,7 @@ export class ArtifactController {
     this.frameHash = this.startHash;
     this.state = new Store<ViewState>({
       pinnedVersion, startFile,
-      data: null, error: null, approvalHidden: null, approving: false, declarationStale: false, origin: undefined, openInTab: null, elsewhere: false, newer: null, deleted: false, commenting: false,
+      data: null, error: null, approvalHidden: null, approving: false, permissionsSeen: 0, declarationStale: false, origin: undefined, openInTab: null, elsewhere: false, newer: null, deleted: false, commenting: false,
       panel: media("(min-width: 900px)"), narrow: media("(max-width: 480px)"),
       threads: [], resolved: {}, draft: null, selected: null, hovered: null, busy: 0,
       notice: null, hint: null, me: null, ask: null, file: startFile, sheet: null, working: [], attention: null,
@@ -1919,10 +1921,11 @@ export class ArtifactController {
     holdKeysAcrossLoad();
     nav.assign(this.here(this.pinnedVersion));
   }
-  /** Another view, or an agent's publish, changed what is approved: refetch
-   * the artifact and judge the declaration in force against the one the
-   * frame was served (`takeApproval`). */
-  permissionsChanged(): void { void this.refetchArtifact(); }
+  /** Another view, or an agent's publish, changed what is approved: count
+   * the event (`permissionsSeen`, on which the packs' approval reads again),
+   * refetch the artifact and judge the declaration in force against the one
+   * the frame was served (`takeApproval`). */
+  permissionsChanged(): void { this.set(s => ({ permissionsSeen: s.permissionsSeen + 1 })); void this.refetchArtifact(); }
   /** Reloads the shown version, so the page is served the declaration now in force. */
   reloadHere(): void { holdKeysAcrossLoad(); nav.assign(this.here(this.pinnedVersion)); }
   /** A ticket for one fetch of the artifact's approval fields; an answer older than the latest ticket is dropped (`takeApproval`). */

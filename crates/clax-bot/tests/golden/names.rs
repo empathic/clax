@@ -113,6 +113,7 @@ goldens! {
     JOURNAL_THREAD = "journal.thread.json";
     JOURNAL_WEB = "journal.web.json";
     JOURNAL_WEB_DISABLED = "journal.web-disabled.json";
+    REQUEST_AGENT_SYSTEM = "request.agent.system.json";
     REQUEST_BRIEF_1_FIRST = "request.brief.1-first.json";
     REQUEST_BRIEF_1_WIRE = "request.brief.1.wire.json";
     REQUEST_BRIEF_2_AFTER_A_SCRIPT = "request.brief.2-after-a-script.json";

@@ -33,6 +33,13 @@ tokio = { workspace = true, features = ["sync", "macros"] }
 tracing.workspace = true
 url.workspace = true
 
+# A clax's packs: a bound pack's kept files are read as a pack, and each
+# call of its library runs through the library runtime (src/library.rs).
+# Native only: the hosted Worker binds no pack, and builds without them.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+clax-pack = { path = "../clax-pack" }
+clax-pack-run = { path = "../clax-pack-run" }
+
 [dev-dependencies]
 # Rows a crash leaves, written straight to a test home's database (tests/driver.rs).
 rusqlite.workspace = true

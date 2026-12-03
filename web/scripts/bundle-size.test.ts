@@ -73,7 +73,7 @@ function run(budget: Record<string, unknown>, artifact = ENTRY, args: string[] =
     "_hd.js": { file: "_clax/shell/hd.js" },
   }));
   // The parts: clip and caps import the comment part's file.
-  for (const f of ["comment-1.js", "clip-1.js", "caps-1.js", "origin-1.js", "room-1.js", "sample-1.js", "live-1.js"]) dist(`_clax/bridge/${f}`, f.repeat(50));
+  for (const f of ["comment-1.js", "clip-1.js", "caps-1.js", "origin-1.js", "room-1.js", "sample-1.js", "live-1.js", "pack-1.js"]) dist(`_clax/bridge/${f}`, f.repeat(50));
   dist("_clax/bridge/.vite/manifest.json", JSON.stringify({
     "c.ts": { file: "comment-1.js", name: "comment", isEntry: true },
     "k.ts": { file: "clip-1.js", name: "clip", isEntry: true, imports: ["c.ts"] },
@@ -82,6 +82,7 @@ function run(budget: Record<string, unknown>, artifact = ENTRY, args: string[] =
     "r.ts": { file: "room-1.js", name: "room", isEntry: true },
     "s.ts": { file: "sample-1.js", name: "sample", isEntry: true },
     "l.ts": { file: "live-1.js", name: "live", isEntry: true },
+    "q.ts": { file: "pack-1.js", name: "pack", isEntry: true },
   }));
   // The extension: the side panel names its script and stylesheet; the composer names one script.
   mkdirSync(join(web, "dist-extension/assets"), { recursive: true });
@@ -107,7 +108,7 @@ function run(budget: Record<string, unknown>, artifact = ENTRY, args: string[] =
 }
 
 describe("bundle-size.mjs", { timeout: CHILD_TIMEOUT_MS }, () => {
-  const full = { gallery: 10_000, artifact: 10_000, bridge: 10_000, transport: 10_000, bridgeBaseline: 10_000, partComment: 10_000, partClip: 10_000, partCaps: 10_000, partOrigin: 10_000, partRoom: 10_000, partSample: 10_000, partLive: 10_000, extOverlay: 10_000, extWorker: 10_000, extComposer: 10_000, extPanel: 10_000, questions: 10_000, people: 10_000, queues: 10_000, analytics: 10_000, host: 10_000, overlay: 10_000, sdkOverlay: 10_000 };
+  const full = { gallery: 10_000, artifact: 10_000, bridge: 10_000, transport: 10_000, bridgeBaseline: 10_000, partComment: 10_000, partClip: 10_000, partCaps: 10_000, partOrigin: 10_000, partRoom: 10_000, partSample: 10_000, partLive: 10_000, partPack: 10_000, extOverlay: 10_000, extWorker: 10_000, extComposer: 10_000, extPanel: 10_000, questions: 10_000, people: 10_000, queues: 10_000, analytics: 10_000, host: 10_000, overlay: 10_000, sdkOverlay: 10_000 };
 
   it("passes within budget", () => {
     expect(run(full).status).toBe(0);
@@ -352,7 +353,7 @@ describe("bundle-size.mjs", { timeout: CHILD_TIMEOUT_MS }, () => {
     expect(r.stderr).toContain("extPanel");
   });
 
-  it.each(["gallery", "artifact", "bridge", "transport", "bridgeBaseline", "partComment", "partClip", "partCaps", "partOrigin", "partRoom", "partSample", "partLive", "extOverlay", "extWorker", "extComposer", "extPanel", "overlay", "sdkOverlay"])("fails when the %s budget is missing or not a number", k => {
+  it.each(["gallery", "artifact", "bridge", "transport", "bridgeBaseline", "partComment", "partClip", "partCaps", "partOrigin", "partRoom", "partSample", "partLive", "partPack", "extOverlay", "extWorker", "extComposer", "extPanel", "overlay", "sdkOverlay"])("fails when the %s budget is missing or not a number", k => {
     for (const budget of [Object.fromEntries(Object.entries(full).filter(([key]) => key !== k)), { ...full, [k]: "10000" }]) {
       const r = run(budget);
       expect(r.status).toBe(1);

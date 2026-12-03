@@ -242,6 +242,122 @@ async fn a_step_that_is_not_a_refused_finish_ends_the_row() {
     assert_eq!(t.env.run_row(&run).status, RunStatus::Finished);
 }
 
+/// The words of a pack agent `review/judge`, as the fake gives a run of
+/// its kinds.
+pub fn agent() -> clax_bot::prompt::AgentWords {
+    clax_bot::prompt::AgentWords {
+        name: "review/judge".into(),
+        words: "You judge each case on its record alone.".into(),
+        variant: Some(clax_bot::prompt::VariantWords {
+            path: "clax:agents/strict".into(),
+            sha256: "b".repeat(64),
+            words: Some("Dismiss a case with no record.".into()),
+        }),
+        holds: None,
+        declares: None,
+    }
+}
+
+/// Where a request sets a cache breakpoint: its system blocks' count and
+/// its messages' and tools' blocks'.
+fn breakpoints(body: &Value) -> usize {
+    let marked = |v: &Value| v.get("cache_control").is_some();
+    let system = body["system"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|b| marked(b));
+    let blocks = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|m| m["content"].as_array().cloned().unwrap_or_default())
+        .filter(marked);
+    let tools = body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|b| marked(b));
+    system.count() + blocks.count() + tools.count()
+}
+
+/// A run of a pack's agent is sent Clax's system block and then the
+/// agent's, each cached, on every turn (a later turn reads them back
+/// from the first's step), the variant's words before its request, and
+/// records its prompt's pieces once; a run of no agent is sent one block
+/// and records its own.
+#[tokio::test]
+async fn a_run_of_an_agent_sends_two_blocks_on_every_turn_and_records_its_pieces() {
+    let t = Typed::new().await;
+    let run = t.finishes(Some(VERDICT), &[valid()]).await;
+    let plain = t.env.api.requests()[0].body.clone();
+    assert_eq!(plain["system"].as_array().unwrap().len(), 1);
+    let plain_pieces = t.env.store.run_pieces(&run).unwrap().unwrap();
+    let names = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(names(&plain_pieces)[0], "prompt:standard");
+
+    let t = Typed::new().await;
+    t.fake.lock().agent = Some(agent());
+    let run = t.finishes(Some(VERDICT), &[invalid(), valid()]).await;
+    let reqs = t.env.api.requests();
+    let system = reqs[0].body["system"].as_array().unwrap().clone();
+    assert_eq!(system.len(), 2);
+    assert_eq!(
+        system[0], plain["system"][0],
+        "Clax's block, as a run of no agent's"
+    );
+    let agent_block = system[1]["text"].as_str().unwrap();
+    assert!(
+        agent_block.starts_with(clax_bot::prompt::AGENT_HEADING)
+            && agent_block.ends_with("You judge each case on its record alone."),
+        "{agent_block}"
+    );
+    assert_eq!(
+        reqs[1].body["system"], reqs[0].body["system"],
+        "the second turn's"
+    );
+    assert_eq!(
+        breakpoints(&reqs[0].body),
+        3,
+        "two system blocks and the last message"
+    );
+    assert_eq!(breakpoints(&reqs[1].body), 3);
+    let request = reqs[0].body["messages"][0]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(
+        request.contains("```\nDismiss a case with no record.\n```")
+            && !agent_block.contains("Dismiss"),
+        "the variant's words are beside the request: {request}"
+    );
+    let steps = t.steps(&run);
+    let first = steps[0].payload.as_ref().unwrap();
+    assert_eq!(
+        first["system_blocks"],
+        json!([system[0]["text"], system[1]["text"]])
+    );
+    assert_eq!(
+        first["system"].as_str().unwrap(),
+        format!("{}\n\n{agent_block}", system[0]["text"].as_str().unwrap())
+    );
+    let pieces = t.env.store.run_pieces(&run).unwrap().unwrap();
+    let mut want = names(&plain_pieces);
+    want.extend([
+        "agent:review/judge".into(),
+        "variant:clax:agents/strict".into(),
+    ]);
+    assert_eq!(names(&pieces), want);
+    // Once a turn has committed, nothing changes them.
+    assert!(!t.env.store.set_run_pieces(&run, &json!([])).unwrap());
+    assert_eq!(t.env.store.run_pieces(&run).unwrap().unwrap(), pieces);
+}
+
 /// A run of Clax's own kind is read as it always was: a string
 /// `summary` finishes it whatever else the input holds, which
 /// `Kind::check_result` would refuse.

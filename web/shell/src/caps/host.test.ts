@@ -65,6 +65,10 @@ describe("CapabilityHost", () => {
     expect(isAvailable("shell", {}, true)).toBe(false);
     expect(isAvailable("shell", { shell: {} }, true)).toBe(true);
     expect(isAvailable("net", {}, true)).toBe(false);
+    // `bot`: declared (in force) and the owner's view only.
+    expect(isAvailable("bot", { bot: {} }, true)).toBe(true);
+    expect(isAvailable("bot", { bot: {} }, false, { edits: true })).toBe(false);
+    expect(isAvailable("bot", {}, true)).toBe(false);
   });
 
   it("answers artifact declared under its legacy name self", async () => {

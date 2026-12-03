@@ -2,8 +2,8 @@
 
 use clax_core::model::Session;
 use clax_mcp::tools::{
-    DbBatchArgs, DbBatchOp, DbBatchWrite, DbDeleteArgs, DbGetArgs, DbLevel, DbOrderBy, DbQueryArgs,
-    DbQueryOpts, DbStrReplaceArgs, DbWriteArgs,
+    AgentRunArgs, AgentStartArgs, DbBatchArgs, DbBatchOp, DbBatchWrite, DbDeleteArgs, DbGetArgs,
+    DbLevel, DbOrderBy, DbQueryArgs, DbQueryOpts, DbStrReplaceArgs, DbWriteArgs,
 };
 use clax_mcp::{ClaxTools, DaemonClient};
 use clax_testkit::TestServer;
@@ -326,6 +326,51 @@ async fn str_replace_edits_one_field() {
     assert_eq!(v["version"], 2);
 }
 
+/// An agent's write to `clax:agents` is held to the packs' rule on
+/// variants (Pack API reference 6.4), as every writer's is.
+#[tokio::test]
+async fn a_variant_written_with_db_set_or_db_batch_is_checked() {
+    let ts = TestServer::spawn().await;
+    let t = tools_for(&ts);
+    let aid = artifact(&ts, json!({"db": {}})).await;
+    let variant = |data: Value| DbWriteArgs {
+        collection: "clax:agents".into(),
+        ..write(&aid, "mine", data, None)
+    };
+    let e = err(t
+        .db_set(Parameters(variant(
+            json!({"base": "board/groomer", "kind": "task"}),
+        )))
+        .await);
+    assert_eq!(e["code"], "invalid_argument", "{e}");
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("unknown_field: /kind: "),
+        "{e}"
+    );
+    let e = err(t
+        .db_batch(Parameters(DbBatchArgs {
+            url_or_id: aid.clone(),
+            writes: vec![DbBatchWrite {
+                op: DbBatchOp::Set,
+                collection: "clax:agents".into(),
+                doc_id: "mine".into(),
+                data: obj(json!({"base": "board/groomer", "words": ""})),
+                file_path: None,
+                if_version: None,
+            }],
+            as_level: None,
+        }))
+        .await);
+    assert_eq!(e["code"], "invalid_argument", "{e}");
+    ok(
+        t.db_set(Parameters(variant(json!({"base": "board/groomer"}))))
+            .await,
+    );
+}
+
 #[tokio::test]
 async fn as_level_narrows_and_me_is_refused() {
     let ts = TestServer::spawn().await;
@@ -637,4 +682,64 @@ async fn a_doc_id_is_one_path_segment() {
             as_level: None,
         }))
         .await));
+}
+
+/// The agent tools start, read and stop a run of a clax's own agent
+/// (`docs/contract.md`, "Runs of a pack's agent"), and pass a start's
+/// refusal on as the route gave it.
+#[tokio::test]
+async fn the_agent_tools_start_read_and_stop_a_run_of_a_clax_s_agent() {
+    use clax_testkit::packs::{BOARD_HASH, board_files};
+    let ts = TestServer::spawn().await;
+    let t = tools_for(&ts);
+    let mut files = board_files(&[]);
+    files["index.html"] = json!({"content": "<p>board</p>"});
+    let res = ts
+        .post_json("/api/artifacts", json!({"title": "Board", "files": files}))
+        .await;
+    assert_eq!(res.status(), 201);
+    let aid = res.json::<Value>().await.unwrap()["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let start = |agent: &str| AgentStartArgs {
+        url_or_id: aid.clone(),
+        agent: agent.into(),
+        request: json!({"ask": "Tidy the board."}),
+        version: None,
+        allow: None,
+        kept: None,
+    };
+    let e = err(t.agent_start(Parameters(start("board/groomer"))).await);
+    assert_eq!(e["code"], "unknown_agent", "waiting for approval: {e}");
+    let r = ts
+        .authed(ts.client.put(format!(
+            "{}/api/artifacts/{aid}/pack-approvals/board",
+            ts.base
+        )))
+        .json(&json!({"version": 1, "hash": BOARD_HASH}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let r = ts
+        .client
+        .put(format!("{}/api/admin/provider/key", ts.base))
+        .header("cookie", ts.owner_cookie())
+        .json(&json!({"key": "sk-ant-api03-MCPAGENTTOOLSKEY-abcd"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let v = ok(t.agent_start(Parameters(start("board/groomer"))).await);
+    assert_eq!(v["run"]["agent"], "board/groomer", "{v}");
+    let run_id = v["run"]["id"].as_str().unwrap().to_string();
+    let run = |id: &str| AgentRunArgs {
+        url_or_id: aid.clone(),
+        run_id: id.into(),
+    };
+    let v = ok(t.agent_run(Parameters(run(&run_id))).await);
+    assert_eq!(v["run"]["kind"], "board.task", "{v}");
+    let v = ok(t.agent_cancel(Parameters(run(&run_id))).await);
+    assert_ne!(v["run"]["status"], "queued", "{v}");
 }

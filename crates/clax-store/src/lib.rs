@@ -142,6 +142,7 @@ pub mod live;
 pub mod migrations;
 pub mod net_grants;
 pub mod pack_approvals;
+pub mod pack_tests;
 pub mod packs;
 pub mod passkeys;
 pub mod people;
@@ -264,6 +265,9 @@ pub struct Store {
     /// The check every version that lists packs passes before it is
     /// written ([`Store::set_version_check`]); none refuses such a version.
     version_check: RwLock<Option<Arc<dyn clax_core::packs::VersionCheck>>>,
+    /// The check every artifact store reached through this one is given
+    /// ([`Store::set_doc_check`]).
+    doc_check: RwLock<Option<Arc<dyn clax_core::db::DocCheck>>>,
     /// Whether this store is a hosted daemon's, which decides who
     /// administers an artifact for a pushed declaration
     /// ([`Store::set_hosted`]).
@@ -465,6 +469,7 @@ impl Store {
             agents_listener: RwLock::new(None),
             pushed_listener: RwLock::new(None),
             version_check: RwLock::new(None),
+            doc_check: RwLock::new(None),
             resumed_at: Mutex::new(stamp(clock.now())),
             member_caps: RwLock::new(None),
             bot_overrides: RwLock::default(),

@@ -59,6 +59,19 @@ impl Turn {
         }
     }
 
+    /// A turn that calls `finish` with `input`: a run of a kind whose
+    /// result is not Clax's `{summary}` (a pack's agent's).
+    pub fn finish_with(input: Value) -> Turn {
+        Turn {
+            blocks: vec![
+                json!({"type": "tool_use", "id": "tu_finish", "name": "finish",
+                                "input": input}),
+            ],
+            stop: "tool_use",
+            refusal: None,
+        }
+    }
+
     /// A turn that calls `give_up {reason}`.
     pub fn give_up(reason: &str) -> Turn {
         Turn {

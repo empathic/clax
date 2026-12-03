@@ -13,6 +13,8 @@ pub struct Version {
 impl Version {
     /// Pack API 1.0.
     pub const V1_0: Version = Version { major: 1, minor: 0 };
+    /// Pack API 1.1: 1.0 and evals (the reference's section 7.7).
+    pub const V1_1: Version = Version { major: 1, minor: 1 };
 
     /// Reads `major.minor`: two numbers in decimal, without leading
     /// zeros, each at most nine digits.
@@ -43,7 +45,7 @@ impl fmt::Display for Version {
 
 /// The versions this build speaks: for each major it has, the highest
 /// minor. A build goes on speaking every major it has shipped.
-pub const SPOKEN: &[Version] = &[Version::V1_0];
+pub const SPOKEN: &[Version] = &[Version::V1_1];
 
 /// Why a version this build reads is not one it takes (section 2.3).
 ///
@@ -90,12 +92,19 @@ const fn since_1_0(name: &'static str) -> Member {
     }
 }
 
+const fn since_1_1(name: &'static str) -> Member {
+    Member {
+        name,
+        since: Version::V1_1,
+    }
+}
+
 /// The members of each object a pack's files have, by version. A member
 /// is known to a pack that names a version at or above its `since`: a
 /// member a later version adds is an unknown member of a pack that names
 /// an earlier one. A later minor version adds its members here.
 pub(crate) mod members {
-    use super::{Member, since_1_0};
+    use super::{Member, since_1_0, since_1_1};
 
     pub const PACK: &[Member] = &[
         since_1_0("clax_pack"),
@@ -145,10 +154,50 @@ pub(crate) mod members {
         since_1_0("words"),
     ];
 
+    /// The members of an eval (section 7.7), added in 1.1.
+    pub const EVAL: &[Member] = &[
+        since_1_1("eval"),
+        since_1_1("request"),
+        since_1_1("fixture"),
+        since_1_1("page"),
+        since_1_1("expect"),
+        since_1_1("trials"),
+        since_1_1("pass"),
+        since_1_1("tiers"),
+    ];
+    /// The members of an eval's `expect`.
+    pub const EVAL_EXPECT: &[Member] = &[
+        since_1_1("result"),
+        since_1_1("documents"),
+        since_1_1("calls"),
+        since_1_1("cost"),
+    ];
+    /// The members of an eval's `expect.calls`.
+    pub const EVAL_CALLS: &[Member] = &[since_1_1("never"), since_1_1("always")];
+    /// The members of an eval's `expect.cost`.
+    pub const EVAL_COST: &[Member] = &[since_1_1("steps")];
+    /// The members of an eval's `expect.cost.steps`.
+    pub const EVAL_STEPS: &[Member] = &[since_1_1("max")];
+    /// The members of an assertion of an eval's `expect.documents`.
+    pub const EVAL_COUNT: &[Member] = &[
+        since_1_1("collection"),
+        since_1_1("where"),
+        since_1_1("count"),
+    ];
+    /// The members of an answer of an eval's `page`.
+    pub const PAGE_ANSWER: &[Member] = &[
+        since_1_1("op"),
+        since_1_1("args"),
+        since_1_1("answer"),
+        since_1_1("error"),
+    ];
+
     /// The members of a case reserved for a later minor version (section
     /// 7.5): refused with `reserved_field` by a pack that names a version
-    /// without them. When a version adds one, it moves to [`CASE`] with
-    /// that version.
+    /// that has none of them, in an eval ([`EVAL`]) or a library test
+    /// ([`CASE`]), and in 1.1 and later, by a library test that names a
+    /// member of an eval, an unknown member (`unknown_field`). When a
+    /// version adds one, a table of that version names it.
     pub const CASE_RESERVED: &[&str] = &[
         "eval", "request", "page", "trials", "pass", "tiers", "replay", "script", "fixture",
     ];

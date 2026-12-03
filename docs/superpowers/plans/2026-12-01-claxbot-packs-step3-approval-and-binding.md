@@ -331,6 +331,7 @@ For `(artifact, name)`:
 - **Risk:** medium. Reading every carried pack file on each publish costs. Cache `check` results by pack hash (from `FileMeta.sha256`, no reads) in a small LRU.
 
 ### T4: approval in the store, and a deleted clax's runs
+- **As built:** `crates/clax-store/src/pack_approvals.rs`, tables in migration 72. Texts keep every file but `cases/` (record 62d48f5d). Cancelling a deleted clax's runs is not built: it changes every artifact's deletion (record 9fd18d43); the soft-delete trigger already makes a pinned run's pack calls refused.
 - **Goal:** approvals, withdrawals, states and the bindable packs, kept as section 2 says. Deleting a clax cancels its runs.
 - **Files:** new `crates/clax-store/src/pack_approvals.rs`; `crates/clax-store/src/artifacts.rs` (delete); `crates/clax-store/src/bot_runs.rs` (a `cancel_runs_on_in(tx, aid)` shared with `cancel_run`).
 - **Interfaces:**
@@ -355,6 +356,7 @@ For `(artifact, name)`:
 - **Risk:** medium. The state rules are subtle; table-test them.
 
 ### T5: the approval routes and views
+- **As built:** `crates/clax-server/src/routes/pack_approvals.rs`. The view has no `agents`, `depends_on`, `shared_writes` or `serving` yet (record 7fc495bb); `pending_packs` in the shell's and publish's answers and the MCP `waiting` line are not added.
 - **Goal:** the owner (hosted: the maker) reads what a pack asks for and approves or withdraws it, and agents and pages cannot.
 - **Files:** new `crates/clax-server/src/routes/pack_approvals.rs`; `router.rs:435-442` neighbourhood; `crates/clax-http/src/agent.rs` (`ROUTES`/`ROUTE_NEEDS`); `routes/app_bundles.rs:444-467`; `routes/artifacts.rs:1724-1761`; `crates/clax-mcp/src/tools.rs:947-970`; `docs/contract.md`.
 - **Interfaces:** section 3. The PUT re-reads `packs/<name>/` of the newest version carrying `hash`, re-hashes it, refuses `stale_version` on a mismatch, and stores the run-time texts.
