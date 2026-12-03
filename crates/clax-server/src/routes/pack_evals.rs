@@ -3,7 +3,7 @@
 //!
 //! - `POST /api/artifacts/<id>/packs/<name>/evals` `{cases?, tiers?,
 //!   trials?, dry_run?, hash, max_credits}` starts an eval of the pack at
-//!   its hash in force: 201 `{eval, plan}`, the eval's state and what it
+//!   the hash the current version carries: 201 `{eval, plan}`, the eval's state and what it
 //!   made (`plan`: `{pack, hash, build, cases: [{name, agent, tiers,
 //!   trials, pass}], runs, max_credits}`), and `wait_ms`, the longest a
 //!   read of its state waits. With `dry_run`, 200 `{plan}` and

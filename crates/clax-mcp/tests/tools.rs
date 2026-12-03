@@ -368,8 +368,8 @@ async fn publish_says_what_waits_for_approval() {
     );
 }
 
-/// A version that carries a pack names no pack as waiting: the pack is in
-/// force once the version is current. The `bot` capability the page
+/// A version that carries a pack names no pack: a new run binds the pack
+/// once the version is current. The `bot` capability the page
 /// declares waits once, as any capability; a later version that changes
 /// only its pack asks for nothing.
 #[tokio::test]
@@ -432,10 +432,10 @@ async fn publish_names_no_pack_and_a_pack_change_asks_for_nothing() {
         .await);
     assert!(second["waiting"].is_null(), "{second}");
     assert!(second["packs_waiting"].is_null(), "{second}");
-    let in_force = ts.store.packs_in_force(&aid).unwrap();
-    assert_eq!(in_force.len(), 1);
-    assert_ne!(in_force[0].hash, clax_testkit::packs::BOARD_HASH);
-    assert_eq!(in_force[0].version, 2);
+    let current = ts.store.current_packs(&aid).unwrap();
+    assert_eq!(current.len(), 1);
+    assert_ne!(current[0].hash, clax_testkit::packs::BOARD_HASH);
+    assert_eq!(current[0].version, 2);
 }
 
 #[tokio::test]

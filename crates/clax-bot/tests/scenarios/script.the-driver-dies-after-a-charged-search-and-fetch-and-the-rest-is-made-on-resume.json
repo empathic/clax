@@ -1421,6 +1421,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "web.search",
+            "seq": 0,
             "target": null,
             "web": {
               "query": "clax"
@@ -1432,6 +1433,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "web.fetch",
+            "seq": 1,
             "target": null,
             "web": {
               "source": "comment",
@@ -1444,6 +1446,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "web.fetch",
+            "seq": 2,
             "target": null,
             "web": {
               "source": "comment",
@@ -1456,6 +1459,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "web.fetch",
+            "seq": 3,
             "target": null,
             "web": {
               "url": "https://example.com/unnamed"
@@ -1467,6 +1471,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "web.fetch",
+            "seq": 4,
             "target": null,
             "web": {
               "source": "comment",
@@ -1479,6 +1484,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "web.search",
+            "seq": 5,
             "target": null,
             "web": {
               "query": ""
@@ -1490,6 +1496,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "web.fetch",
+            "seq": 6,
             "target": null,
             "web": {
               "url": "not a url"
@@ -1501,6 +1508,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "web.fetch",
+            "seq": 7,
             "target": null,
             "web": {
               "source": "page #1",
@@ -1513,6 +1521,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "web.search",
+            "seq": 8,
             "target": null,
             "web": {
               "query": "nothing scripted"

@@ -889,6 +889,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "draft.publish",
+            "seq": 0,
             "target": "<artifact>"
           },
           {
@@ -896,6 +897,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "threads.reply",
+            "seq": 1,
             "target": "<thread-1>"
           },
           {
@@ -903,6 +905,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "db.update",
+            "seq": 2,
             "target": "notes/missing"
           },
           {
@@ -910,6 +913,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "threads.reply",
+            "seq": 3,
             "target": "<thread-1>"
           },
           {
@@ -917,6 +921,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "draft.rebase",
+            "seq": 4,
             "target": "<artifact>"
           },
           {
@@ -924,6 +929,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "draft.theirs",
+            "seq": 5,
             "target": "<artifact>"
           },
           {
@@ -931,6 +937,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "draft.publish",
+            "seq": 6,
             "target": "<artifact>"
           }
         ],

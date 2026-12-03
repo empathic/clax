@@ -95,8 +95,6 @@ pub struct Case {
     /// The script's own operations ([`Script::ops`]); `None` for the
     /// sandbox's, [`OPS`].
     pub ops: Option<Vec<String>>,
-    /// Whether the script has `clax.error` ([`Script::clax_error`]).
-    pub clax_error: bool,
     /// The snapshot of a long-lived state the script is given, as the JSON
     /// text of one object holding the parts (`{"seen":[1]}`); the script
     /// gets it in [`Script::kept`]'s form, [`kept_wire`] of it.
@@ -132,10 +130,8 @@ impl Case {
             code: self.code.into(),
             determinism: self.determinism,
             ops: self.ops.clone(),
-            clax_error: self.clax_error,
             kept: self.kept.map(kept_wire),
-            nests: 0,
-            body_checked: false,
+            serves: false,
         }
     }
 }
@@ -192,7 +188,6 @@ fn case(name: &'static str, code: &'static str, expect: Expect) -> Case {
         cancel_in_call: false,
         determinism: None,
         ops: None,
-        clax_error: false,
         kept: None,
         calls: Vec::new(),
         records: Records::FromCalls,
@@ -716,100 +711,13 @@ throw new Error("x")"#,
     ]
 }
 
-/// `clax.error`, for a script given it ([`Script::clax_error`]).
+/// A script's `clax` has no `clax.error`: only a library's has one.
 fn clax_error() -> Vec<Case> {
-    let given = |name, code, expect| Case {
-        clax_error: true,
-        ..case(name, code, expect)
-    };
-    vec![
-        given(
-            "clax_error_is_a_host_error_by_identity",
-            r#"throw clax.error("wip_limit", "the column is full")"#,
-            host_fails("wip_limit", "HostError wip_limit: the column is full"),
-        ),
-        given(
-            "clax_error_caught_has_code_message_retryable_false",
-            r#"const e = clax.error("wip_limit", "the column is full");
-try { throw e } catch (c) {
-  return [c === e, c instanceof Error, c.name, c.code, c.message, c.retryable]
-}"#,
-            ok(json!([
-                true,
-                true,
-                "HostError",
-                "wip_limit",
-                "the column is full",
-                false
-            ])),
-        ),
-        given(
-            "clax_error_message_defaults_to_code",
-            r#"return [clax.error("gone").message, clax.error("gone", 7).message, clax.error("gone", "").message]"#,
-            ok(json!(["gone", "gone", ""])),
-        ),
-        given(
-            "clax_error_uncaught_without_a_message_reads_as_its_code",
-            r#"throw clax.error("a1_b")"#,
-            host_fails("a1_b", "HostError a1_b: a1_b"),
-        ),
-        given(
-            "clax_error_with_a_bad_code_throws_type_error",
-            r#"const out = [];
-for (const code of ["", "Wip", "1a", "_a", "a-b", "a.b", "é", "a\n", "a".repeat(65), 7, undefined, null, {}]) {
-  try { clax.error(code, "m"); out.push("made") } catch (e) { out.push(e instanceof TypeError) }
-}
-out.push(clax.error("a".repeat(64)).code.length);
-return out"#,
-            ok(json!([
-                true, true, true, true, true, true, true, true, true, true, true, true, true, 64
-            ])),
-        ),
-        given(
-            "a_bad_clax_error_code_uncaught_is_a_thrown_type_error",
-            r#"throw clax.error("Bad")"#,
-            fails(ErrorKind::Thrown, "TypeError"),
-        ),
-        given(
-            "a_look_alike_of_clax_error_is_a_thrown_value",
-            r#"const e = new Error("the column is full");
-Object.defineProperty(e, "name", { value: "HostError" });
-e.code = "wip_limit"; e.retryable = false;
-throw e"#,
-            fails(ErrorKind::Thrown, "HostError: the column is full"),
-        ),
-        case(
-            "clax_has_no_error_unless_asked",
-            r#"return [typeof clax.error, "error" in clax]"#,
-            ok(json!(["undefined", false])),
-        ),
-        given(
-            "clax_has_error_when_asked_beside_its_operations",
-            r#"return [typeof clax.error, typeof clax.echo, typeof clax.files.read]"#,
-            ok(json!(["function", "function", "function"])),
-        ),
-        Case {
-            clax_error: true,
-            ..refused_list(
-                "an_operation_in_the_place_of_clax_error_is_refused",
-                vec!["echo".into(), "error.make".into()],
-                "clax.error",
-            )
-        },
-        Case {
-            calls: vec![call_err(
-                "files.read",
-                json!(["missing"]),
-                "not_found",
-                "no such file: missing",
-            )],
-            ..given(
-                "an_inner_host_error_uncaught_keeps_its_code_beside_clax_error",
-                r#"await clax.files.read("missing"); throw clax.error("unreached")"#,
-                host_fails("not_found", "HostError not_found: no such file: missing"),
-            )
-        },
-    ]
+    vec![case(
+        "a_script_s_clax_has_no_error",
+        r#"return [typeof clax.error, "error" in clax]"#,
+        ok(json!(["undefined", false])),
+    )]
 }
 
 /// A script given `snapshot` ([`Script::kept`]).

@@ -99,7 +99,7 @@ pub fn is_variants(collection: &str) -> bool {
 /// [`check_write`]; a delete is never refused, here or below
 /// [`VARIANTS`]. Whether the variant's base exists and
 /// whether it narrows it are not checked here (section 6.4): a run's start
-/// checks them against the base pack's hash in force (section 6.5).
+/// checks them against the base pack's hash in the current version (section 6.5).
 #[derive(Clone, Debug, Default)]
 pub struct WriteCheck {
     settings: Settings,

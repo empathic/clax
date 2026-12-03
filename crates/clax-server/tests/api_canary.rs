@@ -270,7 +270,7 @@ async fn sweep(w: &World, agent: &AgentOf<'_>, which: impl Fn(&Call) -> bool) {
 }
 
 #[tokio::test]
-async fn no_canary_reaches_an_unapproved_agent() {
+async fn no_canary_reaches_an_unagent_of_hash() {
     let w = World::two_people().await;
     sweep(&w, &w.sam_agent(), |_| true).await;
 }
@@ -281,7 +281,7 @@ async fn no_canary_reaches_an_unapproved_agent() {
 /// hers: every read route on the fork, as the agent that forked it and as
 /// the owner's agent.
 #[tokio::test]
-async fn no_canary_reaches_an_unapproved_agent_through_a_fork() {
+async fn no_canary_reaches_an_unagent_of_hash_through_a_fork() {
     let mut w = World::two_people().await;
     let res = w
         .sam

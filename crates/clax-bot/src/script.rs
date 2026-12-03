@@ -483,9 +483,14 @@ impl Tick<'_> {
         // The sandboxes the providers start (pack libraries) share the
         // script's own CPU limit across the attempt (`StepCompute`).
         let compute = StepCompute::new(self.limits.script.cpu_ms);
+        // The one library service the attempt's pack libraries run in,
+        // started by the first library call and closed when the script
+        // execution ends.
+        let services = crate::library::StepServices::default();
         let claim = Claim::new(self.store, self.driver, &self.run.id)
             .counting(&unjournaled)
-            .metering(&compute);
+            .metering(&compute)
+            .serving(&services);
         let mut sessions: Vec<Box<dyn StepSession + '_>> = Vec::with_capacity(surfaces.len());
         for surface in &surfaces {
             let cx = StepCx::new(
@@ -558,17 +563,16 @@ impl Tick<'_> {
         let now_ms = chrono::DateTime::parse_from_rfc3339(&s.started_at)
             .map(|t| t.timestamp_millis())
             .unwrap_or(0);
-        // Room for the runs its calls may start below it: the deepest of
-        // its bindings' (`SurfaceProvider::nests`), 0 with none.
-        let nests = surfaces
-            .iter()
-            .map(|s| s.provider.nests())
-            .max()
-            .unwrap_or(0);
+        // Room for the library service its calls may start, when one of
+        // its bindings may (`SurfaceProvider::serves`).
         let script = Script::new(title, code)
             .with_ops(ops.iter().cloned())
-            .with_determinism(now_ms, seed_of(&self.run.id, self.n))
-            .with_nests(nests);
+            .with_determinism(now_ms, seed_of(&self.run.id, self.n));
+        let script = if surfaces.iter().any(|s| s.provider.serves()) {
+            script.with_service()
+        } else {
+            script
+        };
         let script = match kept {
             Some(snapshot) => script.with_kept(snapshot),
             None => script,
@@ -587,6 +591,8 @@ impl Tick<'_> {
                 .run(&script, &host, &limits, &self.opts.cancel),
         )
         .await;
+        // The script execution has ended: so has its library service.
+        services.close();
         // A driver that lost its claim and a sandbox that could not take
         // the script drop the sessions: nothing of the attempt is kept.
         if lost.load(std::sync::atomic::Ordering::SeqCst) {
@@ -728,8 +734,8 @@ impl Tick<'_> {
             .log
             .iter()
             .map(|c| {
-                let mut v = json!({"op": c.op, "target": c.note.target(), "ok": c.ok,
-                                   "code": c.code, "ms": c.ms});
+                let mut v = json!({"seq": c.seq, "op": c.op, "target": c.note.target(),
+                                   "ok": c.ok, "code": c.code, "ms": c.ms});
                 c.note.add_to(&mut v);
                 v
             })

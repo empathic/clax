@@ -26,7 +26,8 @@
 //! A scripted answer is journaled by the core with the call (it writes
 //! nothing), so a call made again is answered from its row and the script
 //! is not asked twice. Before it answers, the library's gate is asked as
-//! for a library call: a pack whose approval was withdrawn is `forbidden`.
+//! for a library call: a pack hash no version of the clax carries is
+//! `forbidden`.
 
 use crate::host::NOTICE_SEQ;
 use crate::surface::{Answer, Call, StepCx};

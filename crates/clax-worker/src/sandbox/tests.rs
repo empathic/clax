@@ -295,17 +295,15 @@ fn the_job_carries_the_limits_the_driver_applies() {
     assert_eq!(job["truncated"], LOGS_TRUNCATED);
     assert_eq!(job["file"], "my script");
     assert!(job.get("nowMs").is_none() && job.get("seed").is_none());
-    assert!(job.get("claxError").is_none());
     assert!(job.get("kept").is_none() && job.get("keptOps").is_none());
     let script = script
         .with_determinism(1_700_000_000_000, 7)
-        .with_clax_error()
         .with_kept(r#"{"a":1}"#);
     let job: Value =
         serde_json::from_str(&job_json(&[], &Limits::default(), "s", &script)).unwrap();
     assert_eq!(
-        (&job["nowMs"], &job["seed"], &job["claxError"]),
-        (&json!(1_700_000_000_000i64), &json!(7), &json!(true))
+        (&job["nowMs"], &job["seed"]),
+        (&json!(1_700_000_000_000i64), &json!(7))
     );
     assert_eq!(
         (&job["kept"], &job["keptOps"], &job["ops"]),
@@ -443,4 +441,48 @@ fn a_call_the_host_has_no_answer_to_parks_the_run_with_what_it_did() {
         (3, 3, 9)
     );
     assert_eq!(outcome.mem_peak_bytes, ISOLATE_MEMORY_BYTES);
+}
+
+/// What a library observes on the Worker beside the shared service
+/// JavaScript (pinned with [`clax_pack_run::LIBRARY_RUNTIME`] in
+/// `crates/clax-pack-run/src/tests/build.rs`): the service's driver and
+/// the job it takes for each call. A change to either fails here until
+/// `LIBRARY_RUNTIME` is raised (or the change is judged not to alter what
+/// a library observes) and these digests are pinned again, so the
+/// `workers-v8` build key never reads results of the old behaviour.
+#[test]
+fn the_service_driver_and_its_job_pin_the_library_runtime() {
+    let digest = |text: &str| clax_core::audit::sha256_hex(text.as_bytes());
+    let limits = Limits::default();
+    let call = Invocation {
+        pack: "board".into(),
+        op: "move".into(),
+        args: json!({"card": "c1"}),
+        determinism: clax_bot_sandbox::Determinism { now_ms: 1, seed: 2 },
+    };
+    let spec = ServiceSpec {
+        modules: vec![clax_bot_sandbox::ServiceModule {
+            pack: "board".into(),
+            source: String::new(),
+            ops: vec!["move".into()],
+        }],
+        limits,
+    };
+    assert_eq!(
+        (
+            clax_pack_run::LIBRARY_RUNTIME,
+            digest(SERVICE_DRIVER_JS).as_str(),
+            digest(&invocation_json(&call, &["board.move".into()], &limits)).as_str(),
+            digest(&service_driver_module(&spec, &["token".into()])).as_str(),
+        ),
+        (
+            6,
+            "425dbec99162cbcfefbfeb247a2b114f23a126eec357523f4652d3d7762ab7dd",
+            "c0ed9d1f881b68ae6e8a296c0d90526f401ecef8b2d99c3f8c18383bef6f3802",
+            "bf4f4235ba96724139f9526dbd4c2fc65a0601ad9efd4abd2bdea564f2f7b41b",
+        ),
+        "what a library observes on the Worker changed: raise LIBRARY_RUNTIME \
+         (crates/clax-pack-run/src/build.rs) and pin the new digests here and in \
+         crates/clax-pack-run/src/tests/build.rs"
+    );
 }

@@ -7,7 +7,7 @@
 //
 // The Worker's instance calls `run(job, host)` once: `job` is the JSON of
 // {ops, maxCalls, maxCallArgsBytes, maxLogBytes, truncated, file, nowMs?,
-// seed?, claxError?, kept?, keptOps?} (nowMs and seed for a determined
+// seed?, kept?, keptOps?} (nowMs and seed for a determined
 // script; kept, the snapshot's text, and keptOps, the host calls only
 // kept.update makes, for a script given a snapshot), `host` a
 // function back into the instance that takes one JSON message and answers
@@ -341,8 +341,6 @@ const begin = (job, host, resolveRun) => {
   // A determined script's frozen clock and seed, as the prelude takes them.
   if (typeof job.nowMs === "number") options.nowMs = job.nowMs;
   if (typeof job.seed === "number") options.seed = job.seed;
-  // A script given clax.error (Script::clax_error).
-  if (job.claxError === true) options.claxError = true;
   api = prelude(job.ops, call, log, ended, options);
   api.lockdown();
   // Off the global object and every prototype above it (the runtime keeps

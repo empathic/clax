@@ -2,24 +2,26 @@
 //! sections 8 and 9.1; the packs design, section 3, "The library
 //! provider").
 //!
-//! A run on a clax binds, when it is made, each pack in force on the
-//! clax by its hash ([`pack_binding`]): a binding of version 2 of the
-//! pack's surface, whose scope pins the artifact, the pack's name, its
-//! hash, the version that carried it and its `data`
-//! (`{"pack": {…}}`, [`PackPin`]), and whose operations are those the
-//! approval brings to thread runs. The daemon's [`LibraryResolver`]
-//! answers the provider of such a binding: a [`LibraryProvider`] over the
-//! pack as the approval kept its files by hash (`pack_texts`), never the
+//! A run on a clax binds, when it is made, each pack of the clax's
+//! current version by its hash ([`pack_binding`]): a binding of version 2
+//! of the pack's surface, whose scope pins the artifact, the pack's name,
+//! its hash, the version that carried it and its `data`
+//! (`{"pack": {…}}`, [`PackPin`]), and whose operations, for a thread
+//! run, are every operation its library defines. The daemon's
+//! [`LibraryResolver`] answers the provider of such a binding: a
+//! [`LibraryProvider`] over the pack's files recorded by hash
+//! (`pack_texts`), never the
 //! clax's current version, so a version published while the run goes on
 //! does not change what the run executes.
 //!
 //! Each call of a pack operation is one call of the library
-//! (`clax_pack_run::call_library`) in a fresh sandbox:
+//! (`clax_pack_run::call_library_at`), invoked on the step's library
+//! service ([`StepServices`]):
 //!
 //! 1. a call whose place holds a row is answered from it, and the
 //!    library does not run;
 //! 2. the gate ([`RunGate`]): the run's person still reaches the clax,
-//!    and the pinned hash is still approved; a refusal is journaled as
+//!    and a version of the clax carried the pinned hash; a refusal is journaled as
 //!    the call's outcome;
 //! 3. the library runs with its inner calls journaled at their own
 //!    places under the call's (`clax_pack_run::inner_seq`,
@@ -40,9 +42,14 @@
 //! still runs, under its own limit: its write may have landed). So one
 //! step's library compute is bounded by the script's CPU limit, not by
 //! its call limit times a library's; see the Pack API reference, 8.9.
-//! The script's sandbox is given room for the libraries its calls may
-//! start one inside another ([`SurfaceProvider::nests`]: the bound pack's
-//! longest chain of dependencies, `clax_pack_run::chain_levels`).
+//!
+//! One execution of a step's script holds one library service for the
+//! clax (or the eval trial) its pack bindings serve ([`StepServices`]):
+//! every library their trees reach, loaded as ES modules into one
+//! sandbox, started by the first library call and closed when the
+//! script execution ends. A library's memory is a cache while it lives
+//! (the reference, 8.9); a step made again starts a cold one. The
+//! script's sandbox is given room for it ([`SurfaceProvider::serves`]).
 //!
 //! A call of an operation the pack's manifest gives the open page (`page`,
 //! and every operation tagged `@waits`, reference 2.1) is no library
@@ -52,13 +59,14 @@
 //! registration, [`page_scope`]) tells that registration how it goes and
 //! how it ended, through the same broker.
 //!
-//! A library's `clax.<dep>.<op>` call (section 8.10) runs the
-//! dependency's library in a fresh sandbox of its own, as a nested
-//! library call under the same run, person and journal
-//! (`clax_pack_run::call_library_at`): at the hash the dependent's
-//! approval recorded ([`LibraryResolver`] reads the tree of a pin's
-//! dependencies from the approvals, never the clax's current version),
-//! its own gate ([`RunGate`] over the dependency's pin: its approval at
+//! A library's `clax.<dep>.<op>` call (section 8.10) invokes the
+//! dependency's library on the same service, as a nested library call
+//! under the same run, person and journal
+//! (`clax_pack_run::call_library_at`): at the hash the version that
+//! carried the dependent's hash recorded for it ([`LibraryResolver`]
+//! reads the tree of a pin's dependencies from the versions that carried
+//! each hash, never the clax's current version), its own gate
+//! ([`RunGate`] over the dependency's pin: a version of the clax carried
 //! that hash), its documents' write guard the dependency's, and its
 //! inner calls at the places one level below the call that made it
 //! (`inner_seq(outer, [.., i, j])`, [`RunLevel`]).
@@ -82,13 +90,13 @@ use crate::surface::{
     Answer, BindingAsStored, Call, CallPlace, Claim, End, Fields, Progress, RunInfo, StepCompute,
     StepCx, StepEnd, StepParts, StepSession, SurfaceProvider, err_json, recorded,
 };
-use clax_bot_sandbox::{HostError, MaybeSendSync, Sandbox};
+use clax_bot_sandbox::{HostError, MaybeSendSync, Sandbox, Service};
 use clax_core::ArtifactId;
 use clax_core::audit::{AuditKind, AuditRecord};
 use clax_pack::{Settings, ValidPack};
 use clax_pack_run::{
     Deps, Gate, InnerJournal, InnerRow, Level, LibraryCall, LibraryDocs, LibraryEnd, LibraryLimits,
-    Nest, PLACE_LEVELS, Tree, inner_seq, seed_of,
+    Nest, PLACE_LEVELS, Tree, inner_seq, seed_of, trace_seq,
 };
 use clax_store::Store;
 use clax_store::app_data::OpId;
@@ -146,7 +154,8 @@ impl PackPin {
 }
 
 /// The binding of the pack `pin` names, with `operations` (the dotted
-/// names the approval brings to thread runs): of the pack's surface, by
+/// names the run holds; a thread run, every one its library defines): of
+/// the pack's surface, by
 /// its hash, served by no registration, its scope the pin.
 #[must_use]
 pub fn pack_binding(pin: &PackPin, operations: Vec<String>) -> StoredBinding {
@@ -455,7 +464,7 @@ pub fn surface_hash(surface: &Definition) -> String {
 
 /// One library call's context, for its documents
 /// ([`LibraryEnv::docs`]): the run's row, the pin of the pack whose
-/// library it is, what its batch's guard checks of the approvals
+/// library it is, what its batch's guard checks of the clax's versions
 /// (`guard`: that pin, the pins of the libraries above it and of the
 /// packs it depends on, section 8.10), the driver's claim, the script
 /// call's place, and the library's path under it (a dependency's), under
@@ -474,16 +483,17 @@ pub struct LibraryCallCx<'a> {
     pub fixture: Option<&'a str>,
 }
 
-/// What a library's write and its calls are held to of the approvals
-/// (reference 9.1, 9.4 and 8.10): each pin of `writers` (the library's
-/// own, then each library's above it in the call tree, nearest first)
-/// may write ([`pack_unwritable_in`](clax_store::pack_approvals::pack_unwritable_in)),
-/// and each of `callees` (the packs the library depends on, at every
-/// depth) is still approved ("in force together"): one keyed lookup
-/// each, none for a pack that depends on nothing.
+/// What a library's write and its calls are held to of the clax's
+/// versions (reference 9.1, 9.4 and 8.10): each pin of `writers` (the
+/// library's own, then each library's above it in the call tree, nearest
+/// first) may write ([`pack_unwritable_in`](clax_store::pack_runs::pack_unwritable_in)),
+/// and a version of the clax carried each of `callees` (the packs the
+/// library depends on, at every depth) at its hash
+/// ([`pack_callable_in`](clax_store::pack_runs::pack_callable_in)): one
+/// keyed lookup each, none for a pack that depends on nothing.
 /// The store's reason a pin (its name, hash and `data`) may not write.
 pub type Unwritable<'a> = dyn FnMut(&str, &str, u32) -> clax_core::Result<Option<String>> + 'a;
-/// Whether the store holds a pin (its name and hash) approved.
+/// Whether a version of the clax carried a pin (its name and hash).
 pub type Callable<'a> = dyn FnMut(&str, &str) -> clax_core::Result<bool> + 'a;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -504,9 +514,9 @@ impl PackGuard {
     }
 
     /// Why a call of the library may not go on, a write when `write`:
-    /// for a write, the first writer's reason not to; for a read, the
-    /// library's own approval withdrawn; then the first callee no longer
-    /// approved. `unwritable(name, hash, data)` and `callable(name, hash)`
+    /// for a write, the first writer's reason not to; for a read, no
+    /// version of the clax having carried the library's own hash; then the
+    /// first callee no version carried at its hash. `unwritable(name, hash, data)` and `callable(name, hash)`
     /// are the store's, in or out of a transaction.
     ///
     /// # Errors
@@ -527,7 +537,7 @@ impl PackGuard {
             && !callable(&p.name, &p.hash)?
         {
             return Ok(Some(format!(
-                "the pack {}'s approval at the hash this run is bound to was withdrawn",
+                "no version of this clax carries the pack {} at the hash this run started with",
                 p.name
             )));
         }
@@ -535,7 +545,7 @@ impl PackGuard {
         for p in &self.callees {
             if !callable(&p.name, &p.hash)? {
                 return Ok(Some(format!(
-                    "the pack {own} depends on the pack {}, whose approval at the hash this run is bound to was withdrawn: a pack is in force only while each pack it depends on is",
+                    "the pack {own} depends on the pack {}, and no version of this clax carries it at the hash this run started with",
                     p.name
                 )));
             }
@@ -549,7 +559,7 @@ impl PackGuard {
     /// # Errors
     /// The store's.
     pub fn unwritable_in(&self, tx: &clax_store::Tx<'_>) -> clax_core::Result<Option<String>> {
-        use clax_store::pack_approvals::{pack_callable_in, pack_unwritable_in};
+        use clax_store::pack_runs::{pack_callable_in, pack_unwritable_in};
         let artifact = self.writers.first().map_or("", |p| p.artifact.as_str());
         self.refusal(
             true,
@@ -601,7 +611,7 @@ pub trait LibraryEnv: MaybeSendSync {
     /// `clax_store::landed::app_write`: a batch made before under the
     /// inner call's operation ID answered from the artifact store's
     /// record, the run's write guard and the pack's
-    /// (`clax_store::pack_approvals::pack_unwritable_in`) in a journal
+    /// (`clax_store::pack_runs::pack_unwritable_in`) in a journal
     /// transaction before the write, the write under that ID, and the
     /// inner call's row with no guard.
     ///
@@ -613,7 +623,8 @@ pub trait LibraryEnv: MaybeSendSync {
     /// Whether the run's person may still reach the run's artifact:
     /// `forbidden` when not, a retryable error when it cannot be told. A
     /// run with no artifact (an eval's trial) reaches none and is refused
-    /// nothing here: its pack's approval is the gate's to check.
+    /// nothing here: whether a version carried its pack's hash is the
+    /// gate's to check.
     async fn reach(&self, row: &Run) -> Result<(), HostError>;
 
     /// Whether the run's store holds a batch written under the operation
@@ -632,9 +643,9 @@ pub trait LibraryEnv: MaybeSendSync {
 }
 
 /// The gate of a run's library calls (reference 8.5, check 4): the run's
-/// person still reaches the clax ([`LibraryEnv::reach`]), the hash the
-/// run is pinned to is still approved and so is each it depends on (8.10,
-/// "in force together"), and for a write, the hash may write (9.4), and
+/// person still reaches the clax ([`LibraryEnv::reach`]), a version of
+/// the clax carried the hash the run is pinned to and each hash it
+/// depends on (8.10), and for a write, the hash may write (9.4), and
 /// so may each library's above it in the call tree ([`PackGuard`]). Asked
 /// before the library runs, by each read and before each dependency call;
 /// a batch's documents ask its in-transaction twin
@@ -678,7 +689,7 @@ impl<'a> RunGate<'a> {
 fn unreadable(e: &clax_core::CoreError) -> HostError {
     HostError::new(
         "unavailable",
-        format!("the pack's approval could not be read: {e}"),
+        format!("the versions that carry the pack could not be read: {e}"),
     )
     .retryable()
 }
@@ -719,19 +730,84 @@ pub struct StoreJournal<'a> {
     claim: Claim<'a>,
     outer: &'a CallPlace,
     path: Path,
+    trace: &'a Trace,
 }
 
 impl<'a> StoreJournal<'a> {
+    /// The journal of the library at `path` under the script's call, the
+    /// short form of each inner call's arguments kept in `trace`.
     #[must_use]
-    pub fn new(claim: Claim<'a>, outer: &'a CallPlace) -> StoreJournal<'a> {
-        StoreJournal::at(claim, outer, Path::default())
+    pub fn at(
+        claim: Claim<'a>,
+        outer: &'a CallPlace,
+        path: Path,
+        trace: &'a Trace,
+    ) -> StoreJournal<'a> {
+        StoreJournal {
+            claim,
+            outer,
+            path,
+            trace,
+        }
+    }
+}
+
+/// What a library call's tree saw of its inner calls' arguments, for the
+/// call's trace ([`trace_seq`]): the short form [`shown_args`] makes of
+/// each, by the inner call's path under the script's call (`[i]`, and
+/// `[i, j]` for a dependency's), in path order. Made for one call.
+#[derive(Default)]
+pub struct Trace(Mutex<BTreeMap<Vec<u8>, Value>>);
+
+impl Trace {
+    fn see(&self, path: Vec<u8>, shown: Value) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(path, shown);
     }
 
-    /// The journal of the library at `path` under the script's call.
-    #[must_use]
-    pub fn at(claim: Claim<'a>, outer: &'a CallPlace, path: Path) -> StoreJournal<'a> {
-        StoreJournal { claim, outer, path }
+    /// Every short form seen, keyed by its path's indices joined by `.`
+    /// (`"1"`, `"3.2"`).
+    fn args(&self) -> serde_json::Map<String, Value> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(path, shown)| {
+                let key: Vec<String> = path.iter().map(u8::to_string).collect();
+                (key.join("."), shown.clone())
+            })
+            .collect()
     }
+}
+
+/// The short form of an inner call's arguments that the run's view shows,
+/// as it shows a script's own `db.*` call: `{target}`, the `collection/id`
+/// or `collection` the call names ([`crate::api::target`]); for a
+/// `db.batch`, which names none, `{writes}`, how many writes of each kind
+/// (`set`, `update`, `delete`, else `other`) it holds. Never a document's
+/// value, a query's filter or a dependency call's arguments: `None` for
+/// those, and for a call that names nothing.
+#[must_use]
+pub fn shown_args(op: &str, args: &Value) -> Option<Value> {
+    if op == "db.batch" {
+        let mut kinds: BTreeMap<&str, u64> = BTreeMap::new();
+        for w in args.get(0).and_then(Value::as_array).into_iter().flatten() {
+            let kind = w
+                .get("op")
+                .and_then(Value::as_str)
+                .filter(|k| matches!(*k, "set" | "update" | "delete"))
+                .unwrap_or("other");
+            *kinds.entry(kind).or_default() += 1;
+        }
+        return Some(json!({ "writes": kinds }));
+    }
+    if !op.starts_with("db.") {
+        return None;
+    }
+    let list = args.as_array().map_or(&[][..], Vec::as_slice);
+    crate::api::target(op, list, "").map(|t| json!({ "target": t }))
 }
 
 fn journal_error(e: &clax_core::CoreError) -> HostError {
@@ -777,6 +853,12 @@ impl InnerJournal for StoreJournal<'_> {
             .map_err(|e| journal_error(&e))
     }
 
+    fn saw(&self, i: u8, op: &str, args: &Value) {
+        if let Some(shown) = shown_args(op, args) {
+            self.trace.see(self.path.with(i), shown);
+        }
+    }
+
     fn op_id(&self, i: u8, op: &str, args_hash: &str) -> Option<OpId> {
         let place = inner_place(&self.claim, self.outer, &self.path.with(i)).ok()?;
         self.claim
@@ -791,7 +873,8 @@ impl InnerJournal for StoreJournal<'_> {
 /// person under its write guard, its gate, both held to its
 /// [`PackGuard`] (its own pin, the pins of the libraries above it, `above`,
 /// nearest first, and of the packs it depends on), and the level of each
-/// dependency it calls, at the hash the approvals pinned (`tree`'s pins).
+/// dependency it calls, at the hash the version that carried its
+/// dependent recorded (`tree`'s pins).
 pub struct RunLevel<'a> {
     env: &'a dyn LibraryEnv,
     store: &'a Arc<Store>,
@@ -812,7 +895,8 @@ impl<'a> RunLevel<'a> {
     /// The level of the library of the pack `pin` pins at `path` under
     /// the script's call `outer`, below the libraries whose pins are
     /// `above` (nearest first); its documents an eval's trial's scratch
-    /// store when `fixture` names the trial ([`LibraryCallCx::fixture`]).
+    /// store when `fixture` names the trial ([`LibraryCallCx::fixture`]);
+    /// the short form of its inner calls' arguments kept in `trace`.
     #[allow(clippy::too_many_arguments)]
     pub async fn new(
         env: &'a dyn LibraryEnv,
@@ -825,6 +909,7 @@ impl<'a> RunLevel<'a> {
         outer: &'a CallPlace,
         path: Path,
         fixture: Option<&'a str>,
+        trace: &'a Trace,
     ) -> RunLevel<'a> {
         let guard = tree.guard(pin, &above);
         let docs = env
@@ -849,7 +934,7 @@ impl<'a> RunLevel<'a> {
             outer,
             path,
             fixture,
-            journal: StoreJournal::at(claim, outer, path),
+            journal: StoreJournal::at(claim, outer, path, trace),
             docs,
             gate: RunGate::with(env, store, row, guard),
         }
@@ -900,6 +985,7 @@ impl Level for RunLevel<'_> {
                 self.outer,
                 path,
                 self.fixture,
+                self.journal.trace,
             )
             .await,
         )))
@@ -907,7 +993,8 @@ impl Level for RunLevel<'_> {
 }
 
 /// A pack and the packs its library calls, transitively (section 8.10),
-/// each at the hash the approvals pinned: what a pack binding serves.
+/// each at the hash the version that carried its dependent recorded:
+/// what a pack binding serves.
 pub struct PackTree {
     /// Every pack of the tree, the bound one among them.
     pub packs: Vec<ValidPack>,
@@ -957,9 +1044,118 @@ impl PackTree {
     }
 }
 
+/// The library service of one execution of a step's script (the Pack API
+/// reference, 8.4): for each clax (or eval trial) its pack bindings
+/// serve, one service holding every library their trees reach, by pack
+/// name, started by the first library call and closed when the script
+/// execution ends ([`StepServices::close`]). A pack two trees pin at two
+/// hashes is held by no service: a call that would reach it answers
+/// `unavailable`.
+#[derive(Default)]
+pub struct StepServices {
+    held: Mutex<Vec<Held>>,
+}
+
+/// One service of a [`StepServices`].
+struct Held {
+    /// The clax's artifact ID, or `trial:<trial>` for an eval's trial.
+    key: String,
+    /// Each pack it holds, with the hash it is pinned to.
+    packs: Vec<(ValidPack, String)>,
+    /// The packs two trees pin at two hashes.
+    split: Vec<String>,
+    service: Option<Arc<dyn Service>>,
+}
+
+impl StepServices {
+    fn held(&self) -> std::sync::MutexGuard<'_, Vec<Held>> {
+        self.held.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Notes the packs of `tree` among those the service of `key` holds:
+    /// each provider's session notes its tree as it begins, so the
+    /// service, started by the first call, holds every one.
+    pub(crate) fn register(&self, key: &str, tree: &PackTree) {
+        let mut held = self.held();
+        let at = match held.iter().position(|h| h.key == key) {
+            Some(at) => at,
+            None => {
+                held.push(Held {
+                    key: key.to_string(),
+                    packs: Vec::new(),
+                    split: Vec::new(),
+                    service: None,
+                });
+                held.len() - 1
+            }
+        };
+        let h = &mut held[at];
+        for pack in &tree.packs {
+            let hash = tree
+                .pins
+                .get(&pack.name)
+                .map(|p| p.hash.clone())
+                .unwrap_or_default();
+            match h.packs.iter().find(|(p, _)| p.name == pack.name) {
+                Some((_, kept)) if *kept != hash => h.split.push(pack.name.clone()),
+                Some(_) => {}
+                None => h.packs.push((pack.clone(), hash)),
+            }
+        }
+    }
+
+    /// The service of `key`, started on `sandbox` under `limits` when it
+    /// is not yet, holding `tree`'s packs among the others noted.
+    ///
+    /// # Errors
+    /// `unavailable` for a tree a pack of which is pinned at two hashes,
+    /// or which was not noted before the service started.
+    pub(crate) fn service(
+        &self,
+        key: &str,
+        tree: &PackTree,
+        sandbox: &dyn Sandbox,
+        limits: LibraryLimits,
+    ) -> Result<Arc<dyn Service>, HostError> {
+        self.register(key, tree);
+        let mut held = self.held();
+        let Some(h) = held.iter_mut().find(|h| h.key == key) else {
+            return Err(HostError::new("unavailable", "no library service was noted").retryable());
+        };
+        if let Some(split) = tree.packs.iter().find(|p| h.split.contains(&p.name)) {
+            return Err(HostError::new(
+                "unavailable",
+                format!(
+                    "the run's packs pin two versions of the pack {}, and one library service holds one",
+                    split.name
+                ),
+            ));
+        }
+        if let Some(service) = &h.service {
+            return Ok(service.clone());
+        }
+        let packs: Vec<ValidPack> = h.packs.iter().map(|(p, _)| p.clone()).collect();
+        let service: Arc<dyn Service> =
+            Arc::from(sandbox.serve(clax_pack_run::service_spec(&packs, limits)));
+        h.service = Some(service.clone());
+        Ok(service)
+    }
+
+    /// Ends every service: the script execution that held them has
+    /// ended.
+    pub fn close(&self) {
+        let closed: Vec<Arc<dyn Service>> = self
+            .held()
+            .iter_mut()
+            .filter_map(|h| h.service.take())
+            .collect();
+        drop(closed);
+    }
+}
+
 /// Answers the provider of each pack binding ([`PackPin`] in its scope,
-/// no registration): a [`LibraryProvider`] over the pack as its approval
-/// kept it by hash, read with one point read of the store and parsed
+/// no registration): a [`LibraryProvider`] over the pack's files as the
+/// store keeps them by hash, read with one point read of the store and parsed
 /// once, then held while it is among the most recently bound packs (as
 /// many as a run binds surfaces beside Clax's own,
 /// `crate::joins::MAX_JOINED`). A pack whose files are no longer kept,
@@ -1035,9 +1231,9 @@ impl LibraryResolver {
 }
 
 /// The tree of `pin` (what its provider serves, to a thread run or an
-/// agent run): its pack and, by the hashes each approval recorded of its
-/// dependencies, theirs, as the approvals kept their files (by hash: the
-/// store keys a hash's kept texts by it); read together as the packs of
+/// agent run): its pack and, by the hashes the version that carried each
+/// recorded of its dependencies, theirs, their files as the store keeps
+/// them (by hash: the store keys a hash's kept texts by it); read together as the packs of
 /// a clax holding them alone.
 ///
 /// # Errors
@@ -1045,9 +1241,6 @@ impl LibraryResolver {
 pub fn read_tree(store: &Store, pin: &PackPin) -> Result<PackTree, String> {
     {
         let id = ArtifactId::parse(&pin.artifact).map_err(|e| e.to_string())?;
-        let approvals = store
-            .pack_approvals(&id)
-            .map_err(|e| format!("its approvals could not be read: {e}"))?;
         let mut pins: BTreeMap<String, PackPin> = BTreeMap::new();
         let mut files: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
         let mut todo = vec![(pin.name.clone(), pin.hash.clone())];
@@ -1068,22 +1261,22 @@ pub fn read_tree(store: &Store, pin: &PackPin) -> Result<PackTree, String> {
                     texts.name
                 ));
             }
-            let approval = approvals
-                .iter()
-                .find(|a| a.name == name && a.hash == hash)
-                .ok_or_else(|| format!("{name} has no approval at its hash"))?;
+            let carried = store
+                .pack_at(&id, &name, &hash)
+                .map_err(|e| format!("the versions of {name} could not be read: {e}"))?
+                .ok_or_else(|| format!("no version of the clax carries {name} at its hash"))?;
             todo.extend(
-                approval
+                carried
                     .deps
                     .iter()
                     .map(|d| (d.name.clone(), d.hash.clone())),
             );
-            // A dependency's pin carries the version its own approval was
-            // made on, which carried that hash.
+            // A dependency's pin carries the newest version that carried
+            // that hash.
             let version = if name == pin.name {
                 pin.version
             } else {
-                approval.version
+                carried.version
             };
             pins.insert(
                 name.clone(),
@@ -1092,7 +1285,7 @@ pub fn read_tree(store: &Store, pin: &PackPin) -> Result<PackTree, String> {
                     name: name.clone(),
                     hash,
                     version,
-                    data: approval.data,
+                    data: carried.data,
                 },
             );
             files.insert(name, texts.files);
@@ -1268,6 +1461,15 @@ impl LibraryProvider {
         &self.pin
     }
 
+    /// The service its calls run in, among a step's ([`StepServices`]):
+    /// the clax's, or the eval trial's.
+    fn service_key(&self) -> String {
+        match &self.fixture {
+            Some(trial) => format!("trial:{trial}"),
+            None => self.pin.artifact.clone(),
+        }
+    }
+
     /// The pack the provider serves.
     fn pack(&self) -> &ValidPack {
         // The resolver makes a provider only of a tree that holds it.
@@ -1318,11 +1520,10 @@ impl SurfaceProvider for LibraryProvider {
         self.agent.as_ref().map(|a| a.limits).unwrap_or_default()
     }
 
-    /// The libraries a call of the pack passes through at most: its own
-    /// and its dependencies' longest chain, as the approvals pinned them
-    /// (`clax_pack_run::chain_levels`, at most `PLACE_LEVELS`).
-    fn nests(&self) -> u8 {
-        clax_pack_run::chain_levels(&self.pin.name, &self.tree.packs)
+    /// A call of the pack starts the step's library service when its
+    /// tree has a library.
+    fn serves(&self) -> bool {
+        self.tree.packs.iter().any(|p| p.library.is_some())
     }
 
     /// The agent a run of one of the pack's agents is of
@@ -1403,12 +1604,16 @@ impl SurfaceProvider for LibraryProvider {
             .map_or_else(|| now.timestamp_millis(), |t| t.timestamp_millis());
         let mut limits = LibraryLimits::default();
         limits.0.cpu_ms = limits.0.cpu_ms.min(script_cpu_ms.max(1));
+        if let Some(services) = cx.claim.services() {
+            services.register(&self.service_key(), &self.tree);
+        }
         Ok(Box::new(LibrarySession {
             row,
             provider: self,
             cx,
             now_ms,
             limits,
+            own: StepServices::default(),
         }))
     }
 
@@ -1484,6 +1689,9 @@ struct LibrarySession<'s> {
     /// no more than the run's own script may take (`RunSettings::
     /// script_cpu_ms`, the admin's setting).
     limits: LibraryLimits,
+    /// The session's own library service, for a claim that holds none
+    /// for the step ([`crate::surface::Claim::services`]).
+    own: StepServices,
 }
 
 impl LibrarySession<'_> {
@@ -1636,6 +1844,7 @@ impl StepSession for LibrarySession<'_> {
         // it); what it uses is spent all the same.
         let meter = self.cx.claim.compute();
         let left = meter.filter(|_| !begun).map(StepCompute::left_ms);
+        let trace = Trace::default();
         let out = if let (Some(0), Some(meter)) = (left, meter) {
             step_spent(&format!("{}.{op}", pin.name), meter.budget_ms())
         } else {
@@ -1662,15 +1871,22 @@ impl StepSession for LibrarySession<'_> {
                 place,
                 Path::default(),
                 p.fixture.as_deref(),
+                &trace,
             )
             .await;
             let tree = Tree::new(limits);
             if begun {
                 tree.began();
             }
+            let services = self.cx.claim.services().unwrap_or(&self.own);
+            let service =
+                match services.service(&p.service_key(), &p.tree, &*p.sandbox, self.limits) {
+                    Ok(service) => service,
+                    Err(e) => return Answer::unwritten(e),
+                };
             let deps = Deps {
                 packs: &p.tree.packs,
-                sandbox: &*p.sandbox,
+                service: &*service,
                 cancel: self.cx.cancel,
             };
             clax_pack_run::call_library_at(
@@ -1719,6 +1935,25 @@ impl StepSession for LibrarySession<'_> {
             Ok(v) => entry.answered(true, v.clone()),
             Err(e) => entry.answered(false, err_json(e)),
         };
+        // The call's trace, journaled with it at its own place
+        // (`trace_seq`): the library's logs, the compute charged and the
+        // short form of what its inner calls named.
+        let traced = match trace_seq(place.seq) {
+            Some(seq) => {
+                let at = CallPlace::new(self.cx.claim.run_id(), place.step, place.attempt, seq);
+                match self
+                    .cx
+                    .claim
+                    .entry_hashed(&at, "library.trace", entry.args_hash())
+                {
+                    Ok(e) => Some(e),
+                    Err(e) => return Answer::abandoned(e),
+                }
+            }
+            None => None,
+        };
+        let (logs, args) = (out.logs.clone(), trace.args());
+        let cpu_ms = i64::try_from(out.usage.cpu_us.div_ceil(1000)).unwrap_or(i64::MAX);
         let audit = AuditRecord::new(AuditKind::BotScript, String::new())
             .with("title", format!("{}/lib.js", pin.name))
             .with(
@@ -1744,6 +1979,18 @@ impl StepSession for LibrarySession<'_> {
             .call(move |st| {
                 let key_source = st.key_source_of(&row.person).unwrap_or(row.key_source);
                 let usage = ran.then(|| usage.metered(&pack, key_source));
+                let compute = usage
+                    .as_ref()
+                    .map(|m| json!({"line": m.line, "mib_ms": m.qty, "cpu_ms": cpu_ms}));
+                let trace = traced
+                    .filter(|_| !logs.is_empty() || !args.is_empty() || compute.is_some())
+                    .map(|e| {
+                        let mut t = json!({"logs": logs, "args": args});
+                        if let Some(c) = compute {
+                            t["compute"] = c;
+                        }
+                        e.answered(true, t)
+                    });
                 let mut audit = audit;
                 audit.at = st.now();
                 st.spend_journaled(
@@ -1753,6 +2000,7 @@ impl StepSession for LibrarySession<'_> {
                         entry,
                         usage,
                         page: None,
+                        trace,
                         audit,
                     },
                 )
@@ -1864,10 +2112,11 @@ mod tests {
         }
     }
 
-    /// The guard of `d` below `t`, depending on `e`, over approvals in
-    /// which `unwritable` may not write and `withdrawn` is withdrawn: the
-    /// refusal of a write, of a read, and the lookups each made.
-    fn guarded(unwritable: &[&str], withdrawn: &[&str]) -> (Option<String>, Option<String>, usize) {
+    /// The guard of `d` below `t`, depending on `e`, over versions in
+    /// which `unwritable` may not write and no version carries `uncarried`
+    /// at its hash: the refusal of a write, of a read, and the lookups
+    /// each made.
+    fn guarded(unwritable: &[&str], uncarried: &[&str]) -> (Option<String>, Option<String>, usize) {
         let guard = PackGuard {
             writers: vec![pin_of("d"), pin_of("t")],
             callees: vec![pin_of("e")],
@@ -1885,7 +2134,7 @@ mod tests {
                     },
                     &mut |name, _| {
                         lookups.set(lookups.get() + 1);
-                        Ok(!withdrawn.contains(&name))
+                        Ok(!uncarried.contains(&name))
                     },
                 )
                 .unwrap()
@@ -1897,20 +2146,20 @@ mod tests {
     #[test]
     fn a_dependency_s_write_is_held_to_every_pin_above_it_and_its_callees() {
         // Nothing held: a write looks up each writer and each callee, a
-        // read its own approval and each callee.
+        // read its own hash and each callee.
         assert_eq!(guarded(&[], &[]), (None, None, 5));
         // The caller above may not write: the dependency's write is
         // refused; its read is not.
         let (w, r, _) = guarded(&["t"], &[]);
         assert_eq!((w.as_deref(), r), (Some("t may not write"), None));
-        // A pack it depends on withdrawn: neither goes on (8.10, in force
-        // together).
+        // A pack it depends on at a hash no version carries: neither goes
+        // on (8.10).
         let (w, r, _) = guarded(&[], &["e"]);
         assert!(w.unwrap().contains("depends on the pack e"));
         assert!(r.unwrap().contains("depends on the pack e"));
-        // Its own approval withdrawn: a read is refused.
+        // Its own hash carried by no version: a read is refused.
         let (_, r, _) = guarded(&[], &["d"]);
-        assert!(r.unwrap().contains("the pack d's approval"));
+        assert!(r.unwrap().contains("carries the pack d at the hash"));
         // A pack that depends on nothing makes one lookup.
         let alone = PackGuard::of(&pin());
         let mut lookups = 0;

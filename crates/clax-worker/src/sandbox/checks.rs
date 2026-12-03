@@ -4,7 +4,9 @@
 //! instance's object against [`LoaderSandbox`] one case per request.
 //!
 //! - `GET /_worker/sandbox`: every case and every sequence of cases
-//!   ([`conformance::sequences`], run as one), `[{name, mode, why}]`: `mode`
+//!   ([`conformance::sequences`], run as one), and every case of library
+//!   services ([`clax_bot_sandbox::service_conformance`]),
+//!   `[{name, mode, why}]`: `mode`
 //!   `run` (the case must pass as on every sandbox), `differs` (a
 //!   documented platform difference, [`PLATFORM_DIFFERENCES`]: the run
 //!   must end with the error kind named there) or `platform` (needs a
@@ -48,12 +50,16 @@ const OWN: &[(&str, &str)] = &[
         "fetch, WebSocket, EventSource, sendBeacon, connect and the Cache API, as globals and from the global's prototypes, all fail",
     ),
     (
-        "worker_a_host_call_loads_isolates_as_deep_as_the_budget",
-        "each run's host call loads the next run's isolate, a chain as long as the object's budget of isolates in flight",
+        "worker_a_script_and_its_library_service_take_two_isolates",
+        "a script's host calls make three library calls on the one service its first starts: two isolates in flight, one service start",
     ),
     (
-        "worker_outer_runs_past_the_budget_wait_and_nested_loads_finish",
-        "six chains of five isolates on a budget of ten: two run at once, the rest wait their turn, and every nested load starts",
+        "worker_scripts_past_the_budget_wait_and_every_service_loads",
+        "six scripts, each with its service, on a budget of ten: five run at once, one waits its turn, and every service loads",
+    ),
+    (
+        "worker_a_service_of_a_script_that_reserved_none_is_unavailable",
+        "a script that reserved no room for a library service has its first library call end unavailable",
     ),
     (
         "worker_a_run_cancelled_while_it_waits_for_room_loads_nothing",
@@ -61,47 +67,83 @@ const OWN: &[(&str, &str)] = &[
     ),
 ];
 
-/// The deepest chain of runs a [`Nesting`] case builds: one isolate for
-/// each slot of the object's budget.
-const DEEPEST: u8 = (super::budget::MAX_IN_FLIGHT - 1) as u8;
-
-/// A run's host whose `echo` runs the next script of a chain, `below`
-/// more under it, and answers what it returned; the last one answers 0.
-/// Each script returns what its call answered plus one: the outermost,
-/// the chain's length.
-struct Nesting<'a> {
+/// A step's script's host: each `echo` is a library call, invoked on the
+/// one service the first starts (as a run's step does), answered with
+/// what it returned; the service is closed when the script ends.
+struct Serving<'a> {
     sandbox: &'a LoaderSandbox,
-    below: u8,
+    service: std::cell::RefCell<Option<Box<dyn clax_bot_sandbox::Service>>>,
     cancel: &'a CancelToken,
 }
 
-const NESTED_CODE: &str = "return (await clax.echo()) + 1";
+/// The library each [`Serving`] service holds: a counter.
+const COUNTER: &str =
+    "let n = 0;\nasync function inc() { return ++n; }\nexport default { __proto__: null, inc };\n";
 
-impl Nesting<'_> {
-    async fn chain(&self, title: String, nests: u8) -> ScriptOutcome {
-        let script = Script::new(title, NESTED_CODE).with_nests(nests);
-        self.sandbox
+/// A script that makes three library calls and returns the last answer.
+const THREE_CALLS: &str = "await clax.echo(); await clax.echo(); return await clax.echo()";
+
+impl<'a> Serving<'a> {
+    fn new(sandbox: &'a LoaderSandbox, cancel: &'a CancelToken) -> Serving<'a> {
+        Serving {
+            sandbox,
+            service: std::cell::RefCell::new(None),
+            cancel,
+        }
+    }
+
+    /// Runs a script of `title` that may start a service when `serves`,
+    /// then closes the service; its outcome and the service's starts.
+    async fn script(&self, title: String, serves: bool) -> (ScriptOutcome, u32) {
+        let script = Script::new(title, THREE_CALLS);
+        let script = if serves {
+            script.with_service()
+        } else {
+            script
+        };
+        let outcome = self
+            .sandbox
             .run(&script, self, &Limits::default(), self.cancel)
-            .await
+            .await;
+        let starts = self.service.borrow_mut().take().map_or(0, |s| s.starts());
+        (outcome, starts)
     }
 }
 
 #[async_trait::async_trait(?Send)]
-impl Host for Nesting<'_> {
+impl Host for Serving<'_> {
     async fn call(&self, _op: &str, _args: Value) -> std::result::Result<Value, HostError> {
-        if self.below == 0 {
-            return Ok(json!(0));
+        if self.service.borrow().is_none() {
+            let spec = clax_bot_sandbox::ServiceSpec {
+                modules: vec![clax_bot_sandbox::ServiceModule {
+                    pack: "a".into(),
+                    source: COUNTER.into(),
+                    ops: Vec::new(),
+                }],
+                limits: Limits::default(),
+            };
+            *self.service.borrow_mut() = Some(self.sandbox.serve(spec));
         }
-        let next = Nesting {
-            below: self.below - 1,
-            ..*self
+        let call = clax_bot_sandbox::Invocation {
+            pack: "a".into(),
+            op: "inc".into(),
+            args: json!([]),
+            determinism: clax_bot_sandbox::Determinism { now_ms: 0, seed: 0 },
         };
-        let outcome = Box::pin(next.chain(format!("level {}", self.below), 0)).await;
+        // The service is not borrowed across the invocation's await.
+        let service = self.service.borrow_mut().take();
+        let Some(service) = service else {
+            return Err(HostError::new("nested", "no service"));
+        };
+        let outcome = service
+            .invoke(&call, &Echo, &Limits::default(), self.cancel)
+            .await;
+        *self.service.borrow_mut() = Some(service);
         match (outcome.value, outcome.error) {
             (Some(v), None) => Ok(v),
             (_, e) => Err(HostError::new(
                 "nested",
-                format!("the nested run ended: {e:?}"),
+                format!("the library call ended: {e:?}"),
             )),
         }
     }
@@ -195,6 +237,11 @@ pub async fn route(env: &Env, path: &str, method: &str, query: &str) -> Option<R
                 .map(|s| json!({"name": s.name, "mode": "run", "why": ""})),
         );
         all.extend(
+            clax_bot_sandbox::service_conformance::cases()
+                .iter()
+                .map(|c| json!({"name": c.name, "mode": "run", "why": "a library service"})),
+        );
+        all.extend(
             OWN.iter()
                 .map(|(name, why)| json!({"name": name, "mode": "run", "why": why})),
         );
@@ -236,7 +283,17 @@ pub async fn route(env: &Env, path: &str, method: &str, query: &str) -> Option<R
                 .await
                 .map(|()| ScriptOutcome::default())
                 .map_err(|e| (e, None)),
-            None => own(env, &sandbox, name, port).await,
+            None => match clax_bot_sandbox::service_conformance::cases()
+                .into_iter()
+                .find(|c| c.name == name)
+            {
+                Some(case) => case
+                    .check(&sandbox)
+                    .await
+                    .map(|()| ScriptOutcome::default())
+                    .map_err(|e| (e, None)),
+                None => own(env, &sandbox, name, port).await,
+            },
         },
     };
     Some(Response::from_json(&match result {
@@ -414,65 +471,71 @@ async fn own(env: &Env, sandbox: &LoaderSandbox, name: &str, port: Option<u16>) 
             let ok = outcome.error.is_none() && made.is_empty();
             expect(outcome, ok, &format!("a way out did not fail: {made:?}"))
         }
-        "worker_a_host_call_loads_isolates_as_deep_as_the_budget" => {
+        "worker_a_script_and_its_library_service_take_two_isolates" => {
             let budget = Budget::new(MAX_IN_FLIGHT);
             let sandbox = sandbox_on(env, &budget)?;
             let cancel = CancelToken::new();
-            let host = Nesting {
-                sandbox: &sandbox,
-                below: DEEPEST,
-                cancel: &cancel,
-            };
-            let outcome = host.chain(name.to_string(), DEEPEST).await;
+            let host = Serving::new(&sandbox, &cancel);
+            let (outcome, starts) = host.script(name.to_string(), true).await;
             let usage = budget.usage();
             let ok = outcome.error.is_none()
-                && outcome.value == Some(json!(DEEPEST + 1))
-                && usage.peak_in_flight == MAX_IN_FLIGHT
+                && outcome.value == Some(json!(3))
+                && starts == 1
+                && usage.peak_in_flight == 2
+                && usage.peak_reserved == 2
                 && (usage.reserved, usage.in_flight) == (0, 0);
             let what = format!(
-                "expected {} from a chain of {} isolates in flight at once, all returned; usage {usage:?}",
-                DEEPEST + 1,
-                MAX_IN_FLIGHT
+                "expected 3 from three calls on one service started once, two isolates in flight at most; starts {starts}, usage {usage:?}"
             );
             expect(outcome, ok, &what)
         }
-        "worker_outer_runs_past_the_budget_wait_and_nested_loads_finish" => {
-            // A script and four libraries below it (`clax_pack::PLACE_LEVELS`,
-            // a crate the Worker does not build with yet), each loaded
-            // from its parent's host call.
-            let deep = 4u8;
+        "worker_scripts_past_the_budget_wait_and_every_service_loads" => {
             let budget = Budget::new(MAX_IN_FLIGHT);
             let sandbox = sandbox_on(env, &budget)?;
             let cancel = CancelToken::new();
-            let hosts: Vec<Nesting<'_>> = (0..6)
-                .map(|_| Nesting {
-                    sandbox: &sandbox,
-                    below: deep,
-                    cancel: &cancel,
-                })
-                .collect();
+            let hosts: Vec<Serving<'_>> = (0..6).map(|_| Serving::new(&sandbox, &cancel)).collect();
             let outcomes = futures_util::future::join_all(
                 hosts
                     .iter()
                     .enumerate()
-                    .map(|(i, h)| h.chain(format!("chain {i}"), deep)),
+                    .map(|(i, h)| h.script(format!("script {i}"), true)),
             )
             .await;
             let usage = budget.usage();
             let values: Vec<_> = outcomes
                 .iter()
-                .map(|o| (o.value.clone(), o.error.as_ref().map(|e| e.kind)))
+                .map(|(o, starts)| (o.value.clone(), o.error.as_ref().map(|e| e.kind), *starts))
                 .collect();
-            let ok = values.iter().all(|v| *v == (Some(json!(deep + 1)), None))
-                && usage.waited == 4
+            let ok = values.iter().all(|v| *v == (Some(json!(3)), None, 1))
+                && usage.waited == 1
                 && usage.peak_reserved == MAX_IN_FLIGHT
                 && usage.peak_in_flight <= MAX_IN_FLIGHT
                 && (usage.reserved, usage.in_flight, usage.waiting) == (0, 0, 0);
             let what = format!(
-                "expected six chains of {} each, four of them after waiting; got {values:?}, usage {usage:?}",
-                deep + 1
+                "expected six scripts of 3 each, one of them after waiting; got {values:?}, usage {usage:?}"
             );
             expect(ScriptOutcome::default(), ok, &what)
+        }
+        "worker_a_service_of_a_script_that_reserved_none_is_unavailable" => {
+            let budget = Budget::new(MAX_IN_FLIGHT);
+            let sandbox = sandbox_on(env, &budget)?;
+            let cancel = CancelToken::new();
+            let host = Serving::new(&sandbox, &cancel);
+            let (outcome, _) = host.script(name.to_string(), false).await;
+            let usage = budget.usage();
+            let ok = outcome
+                .error
+                .as_ref()
+                .is_some_and(|e| e.message.contains("no room"))
+                && usage.peak_in_flight == 1
+                && (usage.reserved, usage.in_flight) == (0, 0);
+            expect(
+                outcome,
+                ok,
+                &format!(
+                    "expected the library call to end unavailable for no room; usage {usage:?}"
+                ),
+            )
         }
         "worker_a_run_cancelled_while_it_waits_for_room_loads_nothing" => {
             // One slot: the first run holds it while the second waits,

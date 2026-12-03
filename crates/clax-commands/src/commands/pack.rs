@@ -94,9 +94,9 @@ pub enum Cmd {
     /// Run the evals of a clax's pack: its agents, with a model, on
     /// fixture documents (the Pack API reference, 7.7).
     ///
-    /// ARTIFACT is the clax (its ID or URL) and PACK one of its packs, in
-    /// force: the evals run at the hash approved, read from the version
-    /// that carried it. Each trial is a run of the case's agent on a
+    /// ARTIFACT is the clax (its ID or URL) and PACK one of the packs of
+    /// its current version: the evals run at that version's hash, read
+    /// from it. Each trial is a run of the case's agent on a
     /// scratch store of its own, never the clax's documents, paid for in
     /// your credits as your runs are. The daemon runs them; one is
     /// started as other commands start it.

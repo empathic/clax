@@ -2,13 +2,14 @@
 <script lang="ts">
   // "Publish anyway" (the Pack API reference, 9.2): a publish this shell
   // made was refused `tests_inconclusive`, and the viewer may approve the
-  // clax's packs. It says plainly what accepting means (the tests could
-  // not be decided on this machine; the version is published; a pack
-  // published this way is approved only once its tests pass) and asks to confirm. Pack
-  // names are their author's text, shown as text. A modal as
-  // PackApprovalDialog is: Cancel focused first, Escape or a click outside
+  // clax. It says plainly what accepting means (the tests could not be
+  // decided on this machine; the version is published; ClaxBot runs leave
+  // a pack published this way out until its tests pass) and asks to
+  // confirm. Pack names are their author's text, shown as text. A modal as
+  // ApprovalDialog is: Cancel focused first, Escape or a click outside
   // closes, Tab kept inside.
-  import { type Undecided, anywayWords, shortHash } from "../caps/pack-approval";
+  import { shortHash } from "../caps/shown-text";
+  import { type Undecided, anywayWords } from "./publish-anyway-offer.svelte";
   import { inertOutside, trapTab } from "./modal";
 
   let { packs, busy, notice = null, onConfirm, onCancel }: {

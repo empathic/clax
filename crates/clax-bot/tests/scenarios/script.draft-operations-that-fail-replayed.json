@@ -851,6 +851,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "files.read",
+            "seq": 0,
             "target": "missing.css"
           },
           {
@@ -858,6 +859,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "files.replace",
+            "seq": 1,
             "target": "index.html"
           },
           {
@@ -865,6 +867,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "files.delete",
+            "seq": 2,
             "target": "missing.css"
           },
           {
@@ -872,6 +875,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "draft.theirs",
+            "seq": 3,
             "target": "<artifact>"
           },
           {
@@ -879,6 +883,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "files.write",
+            "seq": 4,
             "target": "../outside.css"
           },
           {
@@ -886,6 +891,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "files.write",
+            "seq": 5,
             "target": "kept.css"
           }
         ],

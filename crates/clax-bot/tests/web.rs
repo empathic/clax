@@ -1770,6 +1770,7 @@ async fn a_web_operation_a_run_lacks_is_refused_as_itself_in_a_step_that_commits
         let mut calls = script_calls(&env, &run, 0);
         for call in &mut calls {
             call.as_object_mut().unwrap().remove("ms");
+            call.as_object_mut().unwrap().remove("seq");
         }
         assert_eq!(
             calls,
@@ -1857,6 +1858,7 @@ impl WebSource for RacedToThePage {
                     total_chars: i64::try_from(page.text.chars().count()).unwrap(),
                     links: Vec::new(),
                 }),
+                trace: None,
                 audit: AuditRecord::new(AuditKind::BotWeb, self.store.now())
                     .with("op", "web.fetch"),
             };

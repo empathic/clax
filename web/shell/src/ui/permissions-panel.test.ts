@@ -3,8 +3,6 @@ import { flushSync, mount, unmount } from "svelte";
 import { writable } from "svelte/store";
 import PermissionsPanel from "./PermissionsPanel.svelte";
 import { permissionsOpen } from "./more-menu.svelte";
-import type { PackApprovalsView } from "../caps/pack-approval";
-import { HASH1, packsAnswer } from "../test/packs";
 
 let token: string | null = "tok";
 vi.mock("../api", async orig => ({ ...(await orig<typeof import("../api")>()), getToken: () => Promise.resolve(token) }));
@@ -21,15 +19,12 @@ const answer = (over: Record<string, unknown> = {}) => ({
 });
 
 const mounted: object[] = [];
-type Policy = { content_security_policy?: "self" | "unrestricted"; may_tag?: boolean; patch?: (body: unknown) => Response; packs?: PackApprovalsView[] };
+type Policy = { content_security_policy?: "self" | "unrestricted"; may_tag?: boolean; patch?: (body: unknown) => Response; packs?: boolean };
 function setup(a: Record<string, unknown>, policy: Policy = {}) {
-  let packReads = 0;
   const calls: { method: string; url: string; body?: unknown }[] = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit = {}) => {
     const body = typeof init.body === "string" ? JSON.parse(init.body) : undefined;
     calls.push({ method: init.method ?? "GET", url, body });
-    if (url.endsWith("/pack-approvals") && policy.packs) return new Response(JSON.stringify(policy.packs[Math.min(packReads++, policy.packs.length - 1)]));
-    if (url.includes("/pack-approvals/")) return new Response(JSON.stringify(init.method === "DELETE" ? { withdrawn: [HASH1] } : { state: "in_force" }));
     if (init.method === "PATCH") return policy.patch?.(body) ?? new Response(JSON.stringify({ artifact: { content_security_policy: (body as { content_security_policy: string }).content_security_policy } }), { status: 200 });
     return new Response(JSON.stringify(init.method === "DELETE" ? { withdrawn: true } : a), { status: 200 });
   }));
@@ -145,11 +140,11 @@ describe("PermissionsPanel", () => {
   });
 
   it("lists no pack and reads no packs for a version that carries packs/: a pack asks for no permission", async () => {
-    const { calls } = setup(answer(), { packs: [packsAnswer()] });
+    const { calls } = setup(answer(), { packs: true });
     permissionsOpen.current!();
     await vi.waitFor(() => expect(document.querySelector("[data-permission=net]")).not.toBeNull());
     expect(document.querySelector("[data-permission^='pack:']")).toBeNull();
     expect(document.querySelector("[data-pack]")).toBeNull();
-    expect(calls.some(c => c.url.includes("pack-approvals"))).toBe(false);
+    expect(calls.some(c => c.url.includes("/packs"))).toBe(false);
   });
 });

@@ -5,8 +5,8 @@
 //!
 //! # A start
 //!
-//! An eval runs the eval cases of one pack of one clax at the pack's hash
-//! in force, read from the version that carried it (its cases are part of
+//! An eval runs the eval cases of one pack of one clax at the hash the
+//! clax's current version carries, read from that version (its cases are part of
 //! the hash). For each case in name order, each of its tiers in its order
 //! (those the start names, when it names some), each trial from 1, one
 //! trial: a run of the case's agent, resolved at that hash as a start of
@@ -33,9 +33,8 @@
 //! the scratch store alone (`crate::bot::library`), its page operations
 //! are answered by the case's script (`clax_bot::scripted_page`), and it
 //! holds nothing of Clax's own (no `clax` binding: no draft, file,
-//! thread, document or long-lived state of the clax). The pack's approval
-//! at the pinned hash is checked on every call, so withdrawing it makes
-//! the next call `forbidden`. No listing of the clax's runs shows it, and
+//! thread, document or long-lived state of the clax). Every call checks
+//! that a version of the clax carries the pinned hash. No listing of the clax's runs shows it, and
 //! nothing it writes is announced to the clax's viewers.
 //!
 //! # Judging
@@ -225,7 +224,7 @@ impl Plan {
         let mut changed = Vec::new();
         if *hash != self.hash {
             changed.push(format!(
-                "the pack's hash in force is now {}, not {}",
+                "the current version's hash of the pack is now {}, not {}",
                 self.hash,
                 hash.escape_debug()
             ));
@@ -350,9 +349,9 @@ async fn cases_at(
 }
 
 /// What a start of evals of pack `name` on `aid` by `person` would make
-/// ([`Plan`]), checked as the start is: 409 `not_in_force` for a pack
-/// with no hash in force, saying why as a start of its agents does
-/// (`crate::agent_runs::not_in_force`); 400 `unknown_case` for a case that is no eval of
+/// ([`Plan`]), checked as the start is: 409 `no_pack` when the clax's
+/// current version carries no such pack, as a start of its agents says
+/// (`crate::agent_runs::no_pack`); 400 `unknown_case` for a case that is no eval of
 /// it, `no_evals` for none to run; 400 `invalid_settings` for a tier the
 /// start asks for, or one of a case it runs at, that this Clax has no
 /// model for (naming those it has), `invalid_request` for no trial; the
@@ -374,10 +373,11 @@ pub async fn plan(
     let (bound, settings) = s
         .store_call(move |st| {
             st.get_artifact(&id)?.ok_or(CoreError::NotFound)?;
-            // Why it has no hash in force, as a start of its agents says.
+            // A pack the current version does not carry, as a start of its
+            // agents says it.
             let bound = match crate::agent_runs::bindable_pack(st, &id, &pack)? {
                 Some(bound) => Ok(bound),
-                None => Err(crate::agent_runs::not_in_force(st, &id, &pack)?),
+                None => Err(crate::agent_runs::no_pack(&pack)),
             };
             Ok((bound, clax_bot::RunSettings::from_store(st)?))
         })
@@ -385,7 +385,7 @@ pub async fn plan(
     // Whether it binds on this build is the agent's start's to answer
     // (`resolve_agent`, below): a hash that failed its tests is refused
     // there, as any start of its agents is.
-    let (bound, _binds) = bound.map_err(|why| conflict("not_in_force", why))?;
+    let (bound, _binds) = bound.map_err(|why| conflict("no_pack", why))?;
     let (id, pack, hash, version) = (
         aid.clone(),
         name.to_string(),
@@ -397,8 +397,8 @@ pub async fn plan(
         .await?
         .ok_or_else(|| {
             conflict(
-                "not_in_force",
-                format!("the version that carried the pack `{name}` in force no longer reads"),
+                "pack_changed",
+                format!("the version that carries the pack `{name}` no longer reads"),
             )
         })?;
     let chosen: Vec<(String, EvalCase)> = match &ask.cases {
@@ -463,8 +463,8 @@ pub async fn plan(
             .map_err(refused)?;
         if resolved.pack.hash != bound.hash {
             return Err(conflict(
-                "not_in_force",
-                "the pack's hash in force changed while the eval started: start it again",
+                "pack_changed",
+                "the current version's hash of the pack changed while the eval started: start it again",
             ));
         }
         let mut tiers = Vec::new();

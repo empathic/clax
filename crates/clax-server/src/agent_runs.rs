@@ -5,12 +5,12 @@
 //! tier and limits, its words and the hashes of its pieces), or the
 //! refusal of its start ([`StartRefusal`]). Nothing here starts a run.
 //!
-//! - **Which hash.** An agent is read from the files an approval kept of
-//!   its pack's hash (`clax_store::Store::pack_text`), never from the
-//!   clax's files as they are now, and only from a hash a new run may
-//!   bind: [`bindable_pack`], the one function that chooses it (the hash
-//!   in force; a resumed run keeps the hash its binding pinned). A pack
-//!   that waits for approval, or is withdrawn, has none: its agents are
+//! - **Which hash.** An agent is read from the files recorded for its
+//!   pack's hash (`clax_store::Store::pack_text`), never from the clax's
+//!   files as they are now, and only from a hash a new run may bind:
+//!   [`bindable_pack`], the one function that chooses it (the current
+//!   version's; a resumed run keeps the hash its binding pinned). A pack
+//!   the current version does not carry has none: its agents are
 //!   `unknown_agent`.
 //! - **A variant** is read as `caller` reads the document
 //!   `clax:agents/<name>` (the clax's own db rules), checked again as a
@@ -21,18 +21,19 @@
 //!   so a run started from it never reads the document again.
 //! - **Who pays and what is granted** are not decided here: a variant
 //!   grants nothing, and the run holds at most the operations of its
-//!   base, which its person approved.
+//!   base.
 
 use clax_core::ArtifactId;
 use clax_core::config::ModelTier;
 use clax_core::db::Caller;
+use clax_core::packs::Bindable;
 use clax_http::state::AppState;
-use clax_pack::approved::{Environment, StartCode, StartRefused, approved_agent, resolve};
+use clax_pack::pack_agents::{Environment, StartCode, StartRefused, agent_of_hash, resolve};
 use clax_pack::text::{NameOf, name_ok};
 use clax_pack::{Limits, Settings, VARIANTS, Variant};
 use clax_store::Store;
 use clax_store::app_data::{AppDataOp, WireCaller};
-use clax_store::pack_approvals::BindablePack;
+use clax_store::pack_runs::RunPack;
 
 /// A variant as a run is started from it: the copy that run keeps.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,7 +62,7 @@ pub const CODE_STALE_VERSION: &str = "stale_version";
 #[derive(Clone, Debug)]
 pub struct ResolvedAgent {
     /// The base agent's pack, at the hash a new run binds.
-    pub pack: BindablePack,
+    pub pack: RunPack,
     /// The base agent's name in its pack.
     pub agent: String,
     /// The run's kind, `<pack>.<kind>`.
@@ -78,7 +79,7 @@ pub struct ResolvedAgent {
     pub limits: Limits,
     /// The base agent's words.
     pub words: String,
-    /// The SHA-256 of the base agent's file at the approved hash, which
+    /// The SHA-256 of the base agent's file at the pack's hash, which
     /// names the file the binding pins; the prompt's `agent:` piece is the
     /// hash of the block as sent (`clax_bot::prompt::agent_block`).
     pub agent_sha256: String,
@@ -139,11 +140,11 @@ fn unknown(message: impl Into<String>) -> StartRefusal {
 }
 
 /// The hash of pack `name` on `aid` a new run of one of its agents
-/// binds: the hash in force, when it has one, and whether it binds on
-/// this build ([`crate::routes::bot::pack_binds`], as a thread run asks
-/// it: only once its tests passed here; not yet passed, they are started
-/// in the background). A resumed run keeps the hash its binding pinned
-/// and never asks this.
+/// binds: the current version's, when it carries the pack, and whether it
+/// binds on this build ([`crate::routes::bot::pack_binds`], as a thread
+/// run asks it: only once its tests passed here; with no result here, they
+/// are started in the background). A resumed run keeps the hash its binding
+/// pinned and never asks this.
 ///
 /// # Errors
 /// The store's; the version check's.
@@ -151,51 +152,45 @@ pub fn bindable_pack(
     st: &Store,
     aid: &ArtifactId,
     name: &str,
-) -> clax_core::Result<Option<(BindablePack, clax_core::packs::Bindable)>> {
-    let Some(p) = st.packs_in_force(aid)?.into_iter().find(|p| p.name == name) else {
+) -> clax_core::Result<Option<(RunPack, Bindable)>> {
+    let Some(p) = st.current_packs(aid)?.into_iter().find(|p| p.name == name) else {
         return Ok(None);
     };
     let binds = crate::routes::bot::pack_binds(st, aid, &p)?;
     Ok(Some((p, binds)))
 }
 
-/// Why pack `name` on `aid` has no hash in force, as a refused start of
-/// one of its agents or a page's registration for it says: the hash the
-/// current version carries waits for approval, or its approval was
-/// withdrawn, or it is approved but a pack it depends on is not in force;
-/// or the current version carries no such pack.
-///
-/// # Errors
-/// The store's.
-pub fn not_in_force(st: &Store, aid: &ArtifactId, name: &str) -> clax_core::Result<String> {
-    use clax_store::pack_approvals::HashState;
-    let carried = match st.get_artifact(aid)? {
-        Some(a) => st
-            .version_packs(aid, a.current_version)?
-            .into_iter()
-            .find(|p| p.name == name),
-        None => None,
-    };
-    let Some(p) = carried else {
-        return Ok(format!("this clax has no pack `{name}`"));
-    };
-    Ok(match st.pack_state(aid, name, &p.hash)? {
-        HashState::Waiting => format!(
-            "the pack `{name}` waits for approval at {}; approve it in Clax (Review, on the bar \
-             on the clax's page that names it)",
-            p.hash
+/// What a refused start of one of pack `name`'s agents, or a page's
+/// registration for it, says when the clax's current version carries no
+/// such pack.
+#[must_use]
+pub fn no_pack(name: &str) -> String {
+    format!("this clax's current version has no pack `{name}`")
+}
+
+/// Why the pack `name` at `hash` binds into no new run on this build, as a
+/// refusal says it (`binds` is not [`Bindable::Binds`]): failed, publish a
+/// version whose tests pass; no result yet, they are being run, so `again`
+/// (`start it again`, `register again`) once they pass; kept inconclusive,
+/// nothing runs them again, so fix the cases and publish the pack again.
+#[must_use]
+pub fn not_bound(name: &str, hash: &str, binds: Bindable, again: &str) -> String {
+    match binds {
+        Bindable::Failed => format!(
+            "the pack `{name}` at {hash} failed its tests on this build, so no new run binds it; \
+             publish a version whose tests pass"
         ),
-        HashState::Withdrawn => format!(
-            "the approval of the pack `{name}` at {} was withdrawn; approve it again in Clax to \
-             use it",
-            p.hash
+        Bindable::Undecided | Bindable::Binds => format!(
+            "the tests of the pack `{name}` at {hash} have not passed on this build of Clax, so \
+             no new run binds it; they are being run now: {again} once they pass"
         ),
-        HashState::Serving | HashState::InForce => format!(
-            "the pack `{name}` at {} is approved but not in force: a pack it depends on is not \
-             in force",
-            p.hash
+        Bindable::Inconclusive => format!(
+            "the tests of the pack `{name}` at {hash} could not be decided on this build of Clax \
+             (a case ran out of CPU or memory, or was not reached in the suite's time), so no new \
+             run binds it, and nothing runs them again here: fix its cases so they pass and \
+             publish the pack again"
         ),
-    })
+    }
 }
 
 /// What this Clax allows a run: the tiers it has a model for, and its
@@ -220,11 +215,11 @@ pub(crate) fn environment(s: &clax_bot::RunSettings) -> Environment {
 /// starter saw. `version` is not read for an agent of a pack.
 ///
 /// # Errors
-/// `unknown_agent` for a name that is neither form, a pack with no hash
-/// in force, a hash with no such agent file, a variant `caller` cannot
+/// `unknown_agent` for a name that is neither form, a pack the current
+/// version does not carry, a hash with no such agent file, a variant `caller` cannot
 /// read or that is not one; [`StartRefusal::Stale`] for a variant not at
 /// `version`; `agent_stale`, `agent_widens` and
-/// `invalid_settings` as [`clax_pack::approved::resolve`] says; the
+/// `invalid_settings` as [`clax_pack::pack_agents::resolve`] says; the
 /// store's.
 pub async fn resolve_agent(
     state: &AppState,
@@ -262,7 +257,7 @@ pub async fn resolve_agent(
             let (texts, why) = match &bound {
                 Some((b, binds)) if binds.binds() => (st.pack_text(&b.hash)?, None),
                 Some(_) => (None, None),
-                None => (None, Some(not_in_force(st, &aid2, &pack2)?)),
+                None => (None, Some(no_pack(&pack2))),
             };
             Ok((bound, texts, clax_bot::RunSettings::from_store(st)?, why))
         })
@@ -271,33 +266,28 @@ pub async fn resolve_agent(
         None => {
             return Err(unknown(format!("{base_name}: {}", why.unwrap_or_default())));
         }
-        Some((b, clax_core::packs::Bindable::Failed)) => {
+        Some((b, Bindable::Binds)) => b,
+        Some((b, binds)) => {
             return Err(StartRefusal::Refused(StartRefused {
-                code: StartCode::TestsFailed,
+                code: if binds == Bindable::Failed {
+                    StartCode::TestsFailed
+                } else {
+                    StartCode::TestsInconclusive
+                },
                 message: format!(
-                    "{base_name}: the pack `{pack}` at {} failed its tests on this build, so no new run binds it; publish a version whose tests pass",
-                    b.hash
+                    "{base_name}: {}",
+                    not_bound(&pack, &b.hash, binds, "start it again")
                 ),
             }));
         }
-        Some((b, clax_core::packs::Bindable::Undecided)) => {
-            return Err(StartRefusal::Refused(StartRefused {
-                code: StartCode::TestsInconclusive,
-                message: format!(
-                    "{base_name}: the tests of the pack `{pack}` at {} have not passed on this build of Clax, so no new run binds it; they are being run now: start it again once they pass",
-                    b.hash
-                ),
-            }));
-        }
-        Some((b, clax_core::packs::Bindable::Binds)) => b,
     };
     let Some(texts) = texts else {
         return Err(unknown(format!(
-            "{base_name}: the files of the pack `{pack}` in force are not kept"
+            "{base_name}: the files of the pack `{pack}` at its hash are not recorded"
         )));
     };
     let reserved = clax_surface::Reserved::of(&[clax_bot::api::definition()]);
-    let base = approved_agent(&pack, &agent, &texts.files, &reserved, &Settings::default())
+    let base = agent_of_hash(&pack, &agent, &texts.files, &reserved, &Settings::default())
         .map_err(|e| {
             StartRefusal::Store(clax_core::CoreError::Corrupt {
                 artifact_id: format!("{} ({e})", aid.as_str()),
@@ -307,7 +297,7 @@ pub async fn resolve_agent(
         })?
         .ok_or_else(|| {
             unknown(format!(
-                "{base_name}: the pack `{pack}` in force has no agent `{agent}`"
+                "{base_name}: the pack `{pack}` has no agent `{agent}`"
             ))
         })?;
     let r = resolve(
@@ -393,7 +383,7 @@ async fn read_variant(
     ))
 }
 
-/// The run's bindings: its pack's, pinned to the hash in force with its
+/// The run's bindings: its pack's, pinned to the current version's hash with its
 /// agent ([`clax_bot::library::agent_binding`]) and the operations it
 /// holds (`held`: its library's, and those the open page answers), naming
 /// the page that started it when one did
@@ -445,9 +435,9 @@ pub(crate) fn bindings_of(
                 sha256: v.sha256.clone(),
             }),
     };
-    // The pack with the packs its library calls (reference 8.10), as
-    // their approvals kept them: a pack that depends on another reads only
-    // with it.
+    // The pack with the packs its library calls (reference 8.10), at the
+    // hashes its version records: a pack that depends on another reads
+    // only with it.
     let tree = clax_bot::library::read_tree(st, &pin).map_err(|why| {
         clax_core::CoreError::invalid(
             "internal",

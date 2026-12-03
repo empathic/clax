@@ -22,6 +22,10 @@ describe("lineDiff", () => {
     expect(shown("h\n1\n2\nt", "h\n3\n1\nt", 4)).toEqual([" h", "-1", "-2", "+3", "+1", " t"]);
   });
 
+  it("reads a final newline as ending the last line", () => {
+    expect(shown("a\nb\n", "a\nc\n")).toEqual([" a", "-b", "+c"]);
+  });
+
   it("reads CRLF line ends as LF", () => {
     expect(shown("a\r\nb", "a\nb")).toEqual([" a", " b"]);
   });

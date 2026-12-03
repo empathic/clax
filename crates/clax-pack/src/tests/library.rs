@@ -3,10 +3,8 @@
 
 use super::{board, check};
 use crate::{
-    BODY_PREFIX, MODULE_PREFIX, Place, Settings, library_body, page_module, read_library,
-    strip_exports,
+    MODULE_PREFIX, Place, Settings, page_module, read_library, service_module, strip_exports,
 };
-use serde_json::{Value, json};
 
 fn board_lib() -> String {
     String::from_utf8(board()["packs/board/lib.js"].clone()).unwrap()
@@ -76,62 +74,53 @@ fn a_clause_over_lines_keeps_its_line_feeds() {
     assert_eq!(lib.exports()["a"].line, 4);
 }
 
-/// The first line and the last of the body for `board.move("c1",
-/// "Doing")`, as section 8.4 lists them.
-#[test]
-fn the_body_is_the_reference_s() {
-    let lib = read_library(&board_lib()).unwrap();
-    let body = lib.body("move", &[json!("c1"), json!("Doing")]).unwrap();
-    let lines: Vec<&str> = body.lines().collect();
-    assert_eq!(
-        lines[0],
-        "\"use strict\"; // The board's library: one call of one operation per fresh sandbox."
+/// Whether `text` parses as a module with no early error the parser
+/// reports.
+fn parses_as_a_module(text: &str) {
+    let allocator = oxc_allocator::Allocator::default();
+    let parsed = oxc_parser::Parser::new(&allocator, text, oxc_span::SourceType::mjs()).parse();
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "{:?}\n{text}",
+        parsed.diagnostics
     );
+}
+
+/// The module a service loads for the example (section 8.4): S′, then
+/// the default export of its operations; line N of `lib.js` is line N of
+/// the module, and the module, with the statement an engine writes
+/// before its first line, parses as a module.
+#[test]
+fn the_service_module_is_the_reference_s() {
+    let lib = read_library(&board_lib()).unwrap();
+    let module = lib.service_module();
+    let stripped = lib.stripped();
+    assert_eq!(&module[..stripped.len()], stripped);
+    let lines: Vec<&str> = module.lines().collect();
     assert_eq!(
         *lines.last().unwrap(),
-        r#"return await move(...JSON.parse("[\"c1\",\"Doing\"]"));"#
+        r#"export default { __proto__: null, "cards": cards, "columns.list": listColumns, "move": move };"#
     );
-    assert!(body.ends_with(");\n"));
-    assert_eq!(BODY_PREFIX.len(), 14);
-    // Line N of lib.js is line N of the body.
-    let text = board_lib();
-    for (n, line) in text.lines().enumerate().skip(1) {
+    assert_eq!(lines.len(), stripped.lines().count() + 2);
+    for (n, line) in board_lib().lines().enumerate() {
         if !line.starts_with("export") {
             assert_eq!(lines[n], line);
         }
     }
-    assert!(lib.body("selection", &[]).is_none());
-}
-
-/// The arguments reach the call through `JSON.parse`, written as a
-/// string literal: quotes, backslashes, control characters, a line
-/// separator and a `__proto__` key stay data.
-#[test]
-fn the_arguments_are_a_string_literal() {
-    let args = [
-        json!({"__proto__": {"x": 1}, "q": "a\"b\\c\nd\u{1}\u{2028}"}),
-        Value::Null,
-    ];
-    let body = library_body("", "f", &args);
+    parses_as_a_module(&format!(
+        "const clax = __claxPack(\"board\", \"t\"); {module}"
+    ));
     assert_eq!(
-        body,
-        "\"use strict\"; \nreturn await f(...JSON.parse(\"[{\\\"__proto__\\\":{\\\"x\\\":1},\\\"q\\\":\\\"a\\\\\\\"b\\\\\\\\c\\\\nd\\\\u0001\u{2028}\\\"},null]\"));\n"
+        service_module("", &Default::default()),
+        "\nexport default { __proto__: null,  };\n"
     );
 }
 
-/// Every body the example's operations give passes the sandbox's own
-/// check of a script's code, and so do those of libraries in the forms
-/// 8.1 takes.
+/// Every library in the forms 8.1 takes makes a module that parses.
 #[test]
-fn every_body_passes_the_sandbox_s_check() {
+fn every_service_module_parses_as_a_module() {
     let report = check(&board(), &Settings::default());
-    let pack = &report.valid[0];
-    for (op, _) in pack.library_functions() {
-        let body = pack
-            .library_body(op, &[json!("c1"), json!("Doing")])
-            .unwrap();
-        clax_bot_sandbox::check_body(&body).unwrap_or_else(|e| panic!("{op}: {e:?}\n{body}"));
-    }
+    parses_as_a_module(&report.valid[0].service_module().unwrap());
     for text in [
         "export async function f() { return 1; }\n",
         "const x = await Promise.resolve(1);\nasync function g() { return x; }\nexport { g as \"a.b\" };\n",
@@ -141,40 +130,29 @@ fn every_body_passes_the_sandbox_s_check() {
         // on a later line, one function exported twice.
         "// Größe: 50 € — 日本\nconst s = \"é\";\nasync function h(a, b) { return [a, b, s]; }\nexport {\n  h as one,\n  h as \"two.three\"\n}\n;\nexport async function four(x) { return x; }\n",
     ] {
-        let lib = read_library(text).unwrap();
-        for name in lib.exports().keys() {
-            let args = [
-                json!("c1"),
-                json!({"__proto__": {"x": "é"}, "n": 1.5}),
-                Value::Null,
-            ];
-            let body = lib.body(name, &args).unwrap();
-            // S′ ends with its own line feed; the call line follows a blank one.
-            assert_eq!(body.lines().count(), text.lines().count() + 2, "{body}");
-            clax_bot_sandbox::check_body(&body).unwrap_or_else(|e| panic!("{e:?}\n{body}"));
-        }
+        let module = read_library(text).unwrap().service_module();
+        assert_eq!(module.lines().count(), text.lines().count() + 2, "{module}");
+        parses_as_a_module(&format!("const clax = __claxPack(\"p\", \"t\"); {module}"));
     }
 }
 
-/// The page's module (section 8.11) and the sandbox's body (8.4) run
-/// the same text: S′ after a first-line prefix, then a call line. Line N
-/// of `lib.js` is line N of both, and the module parses as a module.
+/// The page's module (section 8.11) and the service's (8.4) hold the
+/// same text: S′, after a first-line prefix in the page's. Line N of
+/// `lib.js` is line N of both, and the page's module parses as a module.
 #[test]
-fn the_page_module_and_the_sandbox_body_agree() {
+fn the_page_module_and_the_service_module_agree() {
     let lib = read_library(&board_lib()).unwrap();
     let module = lib.page_module();
-    let body = lib.body("move", &[json!("c1"), json!("Doing")]).unwrap();
     let stripped = lib.stripped();
     assert_eq!(&module[MODULE_PREFIX.len()..][..stripped.len()], stripped);
-    assert_eq!(&body[BODY_PREFIX.len()..][..stripped.len()], stripped);
+    assert_eq!(&lib.service_module()[..stripped.len()], stripped);
     let lines: Vec<&str> = module.lines().collect();
     assert_eq!(
         lines[0],
         "export default async function (clax) { // The board's library: one call of one operation per fresh sandbox."
     );
     let n = stripped.lines().count();
-    // S′ ends with its own line feed; the call line follows a blank one,
-    // as in the body.
+    // S′ ends with its own line feed; the call line follows a blank one.
     assert_eq!(lines.len(), n + 4, "{module}");
     assert_eq!(lines[n], "");
     assert_eq!(
@@ -192,10 +170,7 @@ fn the_page_module_and_the_sandbox_body_agree() {
             assert_eq!(lines[k], line);
         }
     }
-    // A module, with no early error the parser reports.
-    let allocator = oxc_allocator::Allocator::default();
-    let parsed = oxc_parser::Parser::new(&allocator, &module, oxc_span::SourceType::mjs()).parse();
-    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    parses_as_a_module(&module);
     assert_eq!(page_module("", &Default::default()).lines().count(), 4);
 }
 

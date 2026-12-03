@@ -545,6 +545,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "web.fetch",
+            "seq": 0,
             "target": null,
             "web": {
               "source": "comment",

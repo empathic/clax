@@ -21,15 +21,15 @@
 //!   (section 10), which only a valid pack has;
 //! - [`read_library`] reads `lib.js` as a module without running it
 //!   (section 8.3); [`Library::stripped`] is its text with the export
-//!   syntax blanked (S′ of section 8.4), [`library_body`] the body
-//!   the sandbox runs for one call, and [`page_module`] the module the
-//!   clax's own page runs it as (section 8.11);
+//!   syntax blanked (S′ of section 8.4), [`service_module`] the module
+//!   a library service loads, and [`page_module`] the module the clax's
+//!   own page runs it as (section 8.11);
 //! - [`manifest::read`], [`read_skill`], [`read_agent`] and [`read_case`]
 //!   check one file each, and [`variant::check_write`] a write of a
 //!   variant (section 6.4), which [`variant::WriteCheck`] makes of every
 //!   document write an artifact's store makes;
-//! - [`approved::approved_agent`] reads an agent from the files an
-//!   approval kept of its pack's hash, and [`approved::resolve`] what a
+//! - [`pack_agents::agent_of_hash`] reads an agent from the files
+//!   recorded for its pack's hash, and [`pack_agents::resolve`] what a
 //!   run of it, or of a variant of it, holds, or why its start is refused
 //!   (sections 5.5, 6.5 and 11.2);
 //! - [`CollectionPattern`] and [`covered`] are `needs.db`'s patterns and
@@ -47,7 +47,6 @@
 //! It holds no file, clock or thread of its own, and builds for wasm32:
 //! reading a directory from disk is its caller's.
 
-pub mod approved;
 mod check;
 pub mod collection;
 mod doc;
@@ -57,6 +56,7 @@ mod eval_case;
 mod hash;
 mod library;
 pub mod manifest;
+pub mod pack_agents;
 mod refusal;
 mod settings;
 mod surface;
@@ -86,8 +86,8 @@ pub use eval_case::{
 };
 pub use hash::{PackHash, pack_hash};
 pub use library::{
-    BODY_PREFIX, Export, Library, MODULE_PREFIX, SHADOWED, library_answer_from_json, library_body,
-    page_module, read_library, read_library_json, strip_exports,
+    Export, Library, MODULE_PREFIX, SHADOWED, library_answer_from_json, page_module, read_library,
+    read_library_json, service_module, strip_exports,
 };
 pub use manifest::{Manifest, PLACE_LEVELS};
 pub use refusal::{Code, Fail, Place, Refusal, Step};

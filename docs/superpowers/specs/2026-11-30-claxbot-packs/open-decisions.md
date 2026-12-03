@@ -39,7 +39,7 @@ sections say where the code departs from them.
      `api_agent_runs::on_a_hosted_clax_the_maker_may_omit_a_variant_s_version_and_runs_stay_their_starter_s`,
      `api_pack_evals::on_a_hosted_clax_the_maker_alone_runs_a_pack_s_evals`,
      `api_site_packs::on_a_hosted_clax_the_maker_s_page_loads_its_packs`.
-   - The hosted Worker checks, tests and approves packs and serves their
+   - The hosted Worker checks, tests and records packs and serves their
      libraries to the page, and runs evals; binding them into thread runs,
      the page's `bot` capability and agent runs there are the Worker steps
      in progress.
@@ -122,7 +122,7 @@ sections say where the code departs from them.
    a version that leaves that pack unchanged?
    - Today: yes. A pack the clax's current version (for a fork, its
      source's) carries at the same hash is not judged again at a publish;
-     failed on this build, it alone is out of force: new runs leave it
+     failed on this build, it alone binds into no new run: new runs leave it
      out, and a start of its agents or a page's registration for it is
      refused `tests_failed` (`crates/clax-server/src/pack_tests.rs`
      `Tests::check`).
@@ -133,7 +133,16 @@ sections say where the code departs from them.
 
 9. **Approving an untested hash.** May a hash published with its
    undecided tests accepted be approved and come into force?
-   - Decided by the owner, Alex, on 2026-12-02: no. "A pack should never
+   - Decided by the owner, Alex, on 2026-12-02: moot: a pack is part of the clax's source, no different from its page's
+     files: it needs no approval and has no states (the Pack API
+     reference, 9.1).
+     The rule below stands as the rule for binding: a new run binds the
+     pack of the clax's current version only once its cases passed on this
+     build (`clax_core::packs::Bindable`: 400 `tests_failed`, or 409
+     `tests_inconclusive` while its suite runs in the background). "Publish
+     anyway" still publishes the version; the hash binds once its tests
+     pass. The approval route and its tests below are gone.
+   - Decided earlier by the owner, Alex, on 2026-12-02: no. "A pack should never
      run that fails its tests": only a pack hash that has passed its tests
      on this build may be approved, come into force, or be bound into a
      run or a page.
@@ -200,6 +209,12 @@ sections say where the code departs from them.
 
 13. **"Serving".** Does `serving` mean an older approved hash that an
     unended run still pins?
+    - Decided by the owner, Alex, on 2026-12-02: there are no pack states, `serving` among them. A run pins the
+      pack hash it started with and keeps using it until it ends; a call
+      of a pinned run asks only whether a version of the clax carried the
+      hash (`pack_callable_in`, `crates/clax-store/src/pack_runs.rs`). The
+      Inspect page counts the unended runs on each older hash
+      (`Store::pinned_packs`, read by `GET /api/artifacts/<id>/packs`).
     - Today: every approved hash not withdrawn and not in force is
       `serving`, and its calls are allowed, whether or not a run pins it
       (`crates/clax-store/src/pack_approvals.rs`).
@@ -210,8 +225,8 @@ sections say where the code departs from them.
 
 14. **A deleted clax's runs.** Does deleting a clax cancel its unended
     runs?
-    - Today: no, but for evals; its approvals go, so a pinned run's next
-      pack call is `forbidden`, but queued runs may still spend model
+    - Before: no, but for evals; its approvals went, so a pinned run's next
+      pack call was `forbidden`, but queued runs may still spend model
       turns (`crates/clax-store/src/artifacts.rs`). The runs of the
       clax's evals are asked to stop in the delete's transaction
       (`pack_evals::stop_runs_of_artifact_in`).
@@ -331,6 +346,11 @@ sections say where the code departs from them.
     - Options: as built; the current version's `data`; read again before
       each batch (one request more a write).
     - Recommend: **as built**.
+    - Decided by the owner, Alex, on 2026-12-02: in part: the batch is compared with the `data` of the pack in
+      the clax's current version (there is no hash in force), as a run's
+      write is (the Pack API reference, 8.11 and 9.4). Whether the page
+      reads it again before each batch, rather than once per page load,
+      stays open.
     - Records: c72f6928 (reopens 7508ff92), 8baf3a80.
 
 ### Tests in the publish
@@ -341,10 +361,18 @@ sections say where the code departs from them.
       drafts; a new clax refused `tests_inconclusive` cannot accept.
     - Options: as built; per person, hash and build.
     - Recommend: **as built**.
+    - Decided by the owner, Alex, on 2026-12-02: "publish anyway" stays as built
+      (`PUT /api/artifacts/<id>/pack-tests/<hash>`, per artifact, carried
+      to a fork and between an app and its drafts). An accepted hash is
+      published and binds into no run until its tests pass on this build;
+      there is no approval for it to wait on.
     - Records: ea9eea33.
 
 28. **Approval keeps `cases/`?**
-    - Today: an approval keeps every file of the hash but `cases/`.
+    - Decided by the owner, Alex, on 2026-12-02: moot: there is no approval. At publish the store records, per
+      version and pack, what binding needs, the pack's file texts by hash
+      among it, `cases/` left out (`crates/clax-store/src/pack_runs.rs`).
+    - Before: an approval kept every file of the hash but `cases/`.
     - Options: leave out; keep, with a count limit.
     - Recommend: **leave** out.
     - Records: 62d48f5d.
@@ -400,8 +428,8 @@ sections say where the code departs from them.
     derived (104 s of the 120 s publish); no case count. Smaller budget
     or a count? Recommend: **neither**. Records: ae26589a.
 36. **A test refusal's detail bound.** Keep `DETAIL_BYTES` (64 KiB), now
-    a constant of its own (the approval view's `CHANGE_BYTES` is gone: it
-    shows each text whole)? No existing bound governs it. Recommend:
+    a constant of its own (the approval view and its `CHANGE_BYTES` are
+    gone)? No existing bound governs it. Recommend:
     **keep**. Records: 52dded65.
 37. **Retention of unreferenced test results.** Keep the newest
     `KEPT_UNCARRIED` (32), now a constant of its own? Recommend:
@@ -412,12 +440,17 @@ sections say where the code departs from them.
     through the store's jobs. Recommend: **later**. Records: f9a6c6ca.
 40. **Skill reads and the approval gate.** Keep `forbidden` for a
     skill read once the approval is withdrawn? Recommend: **keep**.
-    Records: dd81389c.
+    Decided by the owner, Alex, on 2026-12-02: moot: there is no approval to withdraw. A skill
+    read is `forbidden` only once the run's person no longer reaches the
+    clax (the Pack API reference, 4.4). Records: dd81389c.
 41. **A run's skill listing.** A byte limit of its own (about 57 KiB at
     most today)? Recommend: **none**. Records: cc5da5c0.
 42. **Approval ticks after a change.** Start from the last approval's
-    ticks, or `thread_default`? Recommend: **last** ticks. Records:
-    2633ac36.
+    ticks, or `thread_default`? Recommend: **last** ticks.
+    Decided by the owner, Alex, on 2026-12-02: moot: there are no ticks and no
+    `thread_default`. A thread run holds every operation the pack's library
+    defines; a pack's own agents hold what their `allow` names. Records:
+    2633ac36, 5c7b4ec0.
 43. **Eval trials.** A `Settings` bound on `trials`, or credits alone?
     Today a start whose runs pass the live runs a person may have (the
     hub's `runs_per_registration`, 16) is refused `too_many_runs` before
@@ -460,7 +493,13 @@ Running evals:
 54. **Evaluate a hash before approving it?** Today an eval runs only the
     pack's hash in force (409 `not_in_force` otherwise). Options: in
     force only; any approved hash; an unapproved one on the owner's own
-    Clax. Recommend: **in force only** for 1.1. Records: 259406c7.
+    Clax. Recommend: **in force only** for 1.1.
+    Decided by the owner, Alex, on 2026-12-02: there is no approval to evaluate
+    before. An eval runs the pack of the clax's current version, binding it
+    as any new run does (only once its cases passed on this build); 409
+    `no_pack` ("this clax's current version has no pack `x`") when there is
+    none, and 409 `pack_changed` when its hash changed while the eval
+    started. Records: 259406c7.
 55. **A start's `trials` and `tiers`.** Today a start's `trials`
     replaces each case's, `pass` becoming at most it; its `tiers`
     select among each case's, never add one. Options: keep; scale
