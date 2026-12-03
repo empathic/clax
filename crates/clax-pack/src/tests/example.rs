@@ -66,7 +66,7 @@ fn the_example_pack_reads_whole() {
             .starts_with("You groom the board.")
     );
 
-    let archived = &pack.cases["move-archived"];
+    let archived = pack.cases["move-archived"].test().expect("a library test");
     assert_eq!(archived.test, "board.move");
     assert_eq!(
         archived.args,
@@ -75,7 +75,7 @@ fn the_example_pack_reads_whole() {
     assert_eq!(archived.outcome, Outcome::Error("not_found".into()));
     assert_eq!(archived.after, Some(Documents::Unchanged));
     assert_eq!(archived.documents["columns"].len(), 2);
-    let to_doing = &pack.cases["move-to-doing"];
+    let to_doing = pack.cases["move-to-doing"].test().expect("a library test");
     assert_eq!(
         to_doing.outcome,
         Outcome::Result(

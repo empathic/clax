@@ -193,6 +193,27 @@
 //!   when every registration that could make room is connected. What a
 //!   dropped registration had stays in the store, for its host to go
 //!   on with.
+//!
+//! # A page's registrations
+//!
+//! A clax's open page answers its packs' page operations through a hub
+//! of its own ([`HubLimits::pages`]), apart from the hosts', so that no
+//! page can take a host's place. A page's registration is made for an
+//! [`OwnerKey`], the artifact whose page made it and the person viewing
+//! it ([`Hub::register_for`]), and is that owner's alone:
+//!
+//! - **Going on as one** needs the same owner and a hub that still
+//!   holds it: an ID of another owner's, of a host's, or of one the hub
+//!   no longer holds is refused, and the page registers anew. The owner
+//!   is kept in the hub alone, which ends with the process.
+//! - **Room** is made only among the owner's own: one more than
+//!   [`HubLimits::registrations_per_owner`] of an owner, or than
+//!   [`HubLimits::registrations`] in all, drops the oldest of that
+//!   owner's registrations that is not connected, and is refused when
+//!   there is none. A page never drops another viewer's tab, another
+//!   artifact's page or a host.
+//! - [`Hub::owned`] lists an owner's registrations of a name, the one
+//!   served last first: where a run's call to the page is sent.
 
 use clax_core::audit::sha256_hex;
 use clax_surface::wire::{
@@ -816,6 +837,10 @@ pub struct HubLimits {
     pub registrations: usize,
     /// The registrations of one name held at once. Default 8.
     pub registrations_per_name: usize,
+    /// The registrations of one [`OwnerKey`] held at once, of any name
+    /// ([`Hub::register_for`]); a host's registration has no owner and
+    /// is not counted. Default 8, as [`HubLimits::registrations_per_name`].
+    pub registrations_per_owner: usize,
     /// The definitions of no held registration that are kept ready to
     /// check answers by; one more is read from the store when an
     /// answer needs it. Default 16.
@@ -930,7 +955,25 @@ pub struct HubLimits {
     pub resends_per_run: u32,
 }
 
+/// [`HubLimits::registrations_per_name`] by default, and
+/// [`HubLimits::registrations_per_owner`] with it.
+const REGISTRATIONS_PER_NAME: usize = 8;
+
 impl HubLimits {
+    /// The limits of the hub of pages' registrations ("A page's
+    /// registrations"): the daemon's ([`HubLimits::default`]), each
+    /// figure borrowed from a host's. An owner holds as many
+    /// registrations as a host's surface name may
+    /// ([`HubLimits::registrations_per_owner`]); the hub holds as many in
+    /// all as the hosts' does ([`HubLimits::registrations`]); and
+    /// whoever starts a run for a page counts the owner's runs that have
+    /// not ended against [`HubLimits::runs_per_registration`], as a
+    /// host's registration's are.
+    #[must_use]
+    pub fn pages() -> HubLimits {
+        HubLimits::default()
+    }
+
     /// The limits on content, as the store holds an upload to them.
     #[must_use]
     pub fn content_limits(&self) -> clax_store::bot_content::ContentLimits {
@@ -947,7 +990,8 @@ impl Default for HubLimits {
         HubLimits {
             definition: Limits::default(),
             registrations: 32,
-            registrations_per_name: 8,
+            registrations_per_name: REGISTRATIONS_PER_NAME,
+            registrations_per_owner: REGISTRATIONS_PER_NAME,
             definitions: 16,
             prompt_bytes: 64 * 1024,
             settings_bytes: 16 * 1024,
@@ -1013,6 +1057,11 @@ pub enum RegisterError {
     /// or [`HubLimits::registrations_per_name`] allows, and every one
     /// that could make room is connected.
     TooManyRegistrations { limit: usize, of_name: bool },
+    /// As many registrations of the owner are held as
+    /// [`HubLimits::registrations_per_owner`] allows, or as many in all
+    /// as [`HubLimits::registrations`] does, and every one of the
+    /// owner's that could make room is connected ([`Hub::register_for`]).
+    TooManyOfOwner { limit: usize },
     /// The registration was gone on with, with something changed, as
     /// often as [`HubLimits::changes`] allows in
     /// [`HubLimits::changes_ms`].
@@ -1051,7 +1100,9 @@ impl RegisterError {
             RegisterError::InvalidPrompt(_) => CODE_INVALID_PROMPT,
             RegisterError::InvalidSettings(_) => CODE_INVALID_SETTINGS,
             RegisterError::NameMismatch { .. } => CODE_NAME_MISMATCH,
-            RegisterError::TooManyRegistrations { .. } => CODE_TOO_MANY_REGISTRATIONS,
+            RegisterError::TooManyRegistrations { .. } | RegisterError::TooManyOfOwner { .. } => {
+                CODE_TOO_MANY_REGISTRATIONS
+            }
             RegisterError::TooManyChanges { .. } => CODE_TOO_MANY_CHANGES,
             RegisterError::Storage(_) => {
                 return ErrorBody::new(CODE_STORAGE_FAILED, STORE_FAILED);
@@ -1099,6 +1150,10 @@ impl fmt::Display for RegisterError {
             } => write!(
                 f,
                 "{limit} registrations are connected, which is the limit: one makes room when its host stops serving it"
+            ),
+            RegisterError::TooManyOfOwner { limit } => write!(
+                f,
+                "{limit} registrations are connected and none of this page's can make room, which is the limit: one makes room when its page stops serving it"
             ),
             RegisterError::TooManyChanges { limit, window_ms } => write!(
                 f,
@@ -1356,6 +1411,37 @@ pub struct Registration<'a> {
     /// The operations no run is given, by the names the protocol
     /// writes them with ([`Withheld::op`]).
     pub withheld: &'a [Withheld],
+    /// Whose page made it ([`Hub::register_for`]); `None` for a host's.
+    pub owner: Option<&'a OwnerKey>,
+}
+
+/// Whose a page's registration is: the artifact whose page made it, and
+/// the person viewing that page, by the person key a run of theirs acts
+/// as. Both come from the artifact's own site, never from what the page
+/// sends.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct OwnerKey {
+    /// The artifact's ID.
+    pub artifact_id: String,
+    /// The viewer's person key.
+    pub viewer: String,
+}
+
+/// One of an owner's registrations, as [`Hub::owned`] lists them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Owned {
+    /// The registration's ID.
+    pub id: String,
+    /// The hash of the definition it has now.
+    pub hash: String,
+    /// Whether it is connected (the module's documentation,
+    /// "Registrations").
+    pub connected: bool,
+    /// Whether a `serve` of it is open now.
+    pub serving: bool,
+    /// When it was last known to be served: registered, a `serve`
+    /// closed, or an open one lapsed.
+    pub served_at: Millis,
 }
 
 /// An open `serve`: what [`Hub::open`] answers and [`Hub::close`]
@@ -1905,6 +1991,8 @@ struct Reg {
     /// The events no `serve` has taken yet, the oldest first
     /// ([`Hub::event`]).
     events: std::collections::VecDeque<wire::Event>,
+    /// Whose page made it; `None` for a host's.
+    owner: Option<OwnerKey>,
 }
 
 /// Called with a registration's ID when there is something new to send
@@ -2381,6 +2469,109 @@ impl Hub {
         fresh: &str,
         now: Millis,
     ) -> Result<Registered, RegisterError> {
+        self.register_as(store, None, reading, fresh, now)
+    }
+
+    /// [`Hub::register`] for a page of `owner`'s ("A page's
+    /// registrations"): the registration is `owner`'s, gone on with only
+    /// by `owner` while the hub holds it, and room is made for it only
+    /// among `owner`'s own.
+    ///
+    /// # Errors
+    /// [`RegisterError`]: nothing was registered, replaced or dropped;
+    /// [`RegisterError::UnknownRegistration`] for an ID the hub does not
+    /// hold for `owner` and this name; [`RegisterError::TooManyOfOwner`]
+    /// when no registration of `owner`'s can make room.
+    pub fn register_for<P: Pending>(
+        &mut self,
+        store: &mut P,
+        owner: &OwnerKey,
+        name: &str,
+        request: &RegisterRequest,
+        fresh: &str,
+        now: Millis,
+    ) -> Result<Registered, RegisterError> {
+        let reading = read_registration(&self.limits, &self.reserved, name, request)?;
+        self.register_as(store, Some(owner), reading, fresh, now)
+    }
+
+    /// [`Hub::register_for`] for a request that was read already, as
+    /// [`Hub::register_parsed`] is [`Hub::register`]'s.
+    ///
+    /// # Errors
+    /// As [`Hub::register_for`].
+    pub fn register_for_parsed<P: Pending>(
+        &mut self,
+        store: &mut P,
+        owner: &OwnerKey,
+        reading: Reading,
+        fresh: &str,
+        now: Millis,
+    ) -> Result<Registered, RegisterError> {
+        self.register_as(store, Some(owner), reading, fresh, now)
+    }
+
+    /// The registrations of `owner`'s that the hub holds at `now` of the
+    /// surface `name`: the one last served first (a `serve` of it open,
+    /// then the latest [`Owned::served_at`]), the one made last first
+    /// among equals.
+    pub fn owned(&mut self, owner: &OwnerKey, name: &str, now: Millis) -> Vec<Owned> {
+        self.advance(now);
+        let now = self.now;
+        let mut out: Vec<(u64, Owned)> = self
+            .registrations
+            .iter()
+            .filter(|(_, reg)| reg.owner.as_ref() == Some(owner) && reg.name == name)
+            .map(|(id, reg)| {
+                (
+                    reg.made,
+                    Owned {
+                        id: id.clone(),
+                        hash: reg.hash.clone(),
+                        connected: self.is_connected(reg),
+                        serving: reg.holds.values().any(|until| *until >= now),
+                        served_at: reg.alive,
+                    },
+                )
+            })
+            .collect();
+        out.sort_by(|(made_a, a), (made_b, b)| {
+            (b.serving, b.served_at, made_b).cmp(&(a.serving, a.served_at, made_a))
+        });
+        out.into_iter().map(|(_, o)| o).collect()
+    }
+
+    /// Whether the hub holds, at `now`, the registration `registration`
+    /// of the surface `name` for `owner`: what a page's request that
+    /// names one is checked by ([`Hub::find`] for a host's).
+    ///
+    /// # Errors
+    /// [`ServeError::UnknownRegistration`], for one of another owner's
+    /// or a host's too.
+    pub fn find_for(
+        &mut self,
+        owner: &OwnerKey,
+        name: &str,
+        registration: &str,
+        now: Millis,
+    ) -> Result<(), ServeError> {
+        self.advance(now);
+        match self.registrations.get(registration) {
+            Some(reg) if reg.name == name && reg.owner.as_ref() == Some(owner) => Ok(()),
+            _ => Err(ServeError::UnknownRegistration),
+        }
+    }
+
+    /// [`Hub::register_parsed`] for a host (`owner` `None`) or
+    /// [`Hub::register_for_parsed`] for a page.
+    fn register_as<P: Pending>(
+        &mut self,
+        store: &mut P,
+        owner: Option<&OwnerKey>,
+        reading: Reading,
+        fresh: &str,
+        now: Millis,
+    ) -> Result<Registered, RegisterError> {
         let storage = |e: P::Error| RegisterError::Storage(e.to_string());
         self.advance_with(store, now).map_err(storage)?;
         let now = self.now;
@@ -2391,12 +2582,18 @@ impl Hub {
         let (id, held) = match reading.registration.as_deref() {
             None => (fresh, false),
             Some(id) => {
-                let issued_for = match self.registrations.get(id) {
-                    Some(reg) => Some(reg.name.clone()),
-                    None if is_registration_id(id) => {
+                let issued_for = match (self.registrations.get(id), owner) {
+                    // A held registration is gone on with only by its
+                    // own owner: a host's by a host, a page's by its
+                    // page.
+                    (Some(reg), _) if reg.owner.as_ref() != owner => None,
+                    (Some(reg), _) => Some(reg.name.clone()),
+                    // A page's owner is kept in the hub alone.
+                    (None, Some(_)) => None,
+                    (None, None) if is_registration_id(id) => {
                         store.registration_name(id).map_err(storage)?
                     }
-                    None => None,
+                    (None, None) => None,
                 };
                 if issued_for.as_deref() != Some(name) {
                     return Err(RegisterError::UnknownRegistration);
@@ -2430,7 +2627,27 @@ impl Hub {
         }
         // What must go to make room, when the registration is one more.
         let mut evicted: Vec<String> = Vec::new();
-        if !held {
+        if let (false, Some(owner)) = (held, owner) {
+            // A page makes room among its owner's own alone.
+            let mine: Vec<String> = self
+                .registrations
+                .iter()
+                .filter(|(_, r)| r.owner.as_ref() == Some(owner))
+                .map(|(id, _)| id.clone())
+                .collect();
+            let full = |limit: usize| RegisterError::TooManyOfOwner { limit };
+            if mine.len() >= self.limits.registrations_per_owner {
+                let limit = self.limits.registrations_per_owner;
+                evicted.push(self.oldest_unconnected(mine.iter()).ok_or(full(limit))?);
+            }
+            if self.registrations.len() - evicted.len() >= self.limits.registrations {
+                let limit = self.limits.registrations;
+                evicted.push(
+                    self.oldest_unconnected(mine.iter().filter(|id| !evicted.contains(id)))
+                        .ok_or(full(limit))?,
+                );
+            }
+        } else if !held {
             let of_name: Vec<&String> = self
                 .registrations
                 .iter()
@@ -2509,6 +2726,7 @@ impl Hub {
                     .unwrap_or_default(),
                 changes,
                 events: old.map(|r| r.events).unwrap_or_default(),
+                owner: owner.cloned(),
             },
         );
         self.remember(&hash, reading.definition);
@@ -2545,6 +2763,7 @@ impl Hub {
             prompt: reg.prompt.as_deref(),
             settings: &reg.settings,
             withheld: &reg.withheld,
+            owner: reg.owner.as_ref(),
         })
     }
 

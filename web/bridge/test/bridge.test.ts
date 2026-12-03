@@ -4,7 +4,7 @@ import { BRIDGE_TYPES } from "../src/protocol";
 import { hashFor, helloFor, isBridgeSrc, isFirstBridge, readMeta } from "../src/meta";
 import { requests } from "../src/parts-static";
 
-declare global { interface Window { claude?: { use(name: string): Promise<unknown>; assetUrl(id: unknown): string }; __clax?: { artifact: string; version: number; contract: string; file: string } } }
+declare global { interface Window { claude?: { use(name: string): Promise<unknown>; assetUrl(id: unknown): string; pack(name: unknown): Promise<unknown> }; __clax?: { artifact: string; version: number; contract: string; file: string } } }
 
 // window.claude is defined non-configurable, so the bridge loads once and
 // every test shares that single load.
@@ -36,7 +36,7 @@ describe("bridge", () => {
       return new Response(JSON.stringify(url.endsWith("/artifact") ? { artifact: { capabilities: { db: {}, artifact: {}, comments: {} } } } : { kind: "visitor", id: "v_00000000000000000000aa", level: "public", can_edit: false }));
     }));
     try {
-      expect(Object.keys(window.claude!)).toEqual(["use", "assetUrl"]);
+      expect(Object.keys(window.claude!)).toEqual(["use", "assetUrl", "pack"]);
       // The shell's capabilities are null at once: no part loads for them.
       for (const name of ["artifact", "self", "permissions", "comments", "sample", "nonsense"]) {
         await expect(window.claude!.use(name), name).resolves.toBeNull();
@@ -59,6 +59,24 @@ describe("bridge", () => {
     expect(Object.isFrozen(window.claude)).toBe(true);
     expect(window.claude!.use("db")).toBe(window.claude!.use("db"));
     expect(() => { (window as any).claude = {}; }).toThrow();
+  });
+
+  it("resolves claude.pack() from the site's description of the pack at the page's version, memoised, null for no pack", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      urls.push(url);
+      return new Response(JSON.stringify({ error: { code: "not_found", message: "no such pack" } }), { status: 404 });
+    }));
+    try {
+      const p = window.claude!.pack("board");
+      expect(window.claude!.pack("board")).toBe(p);
+      await expect(p).resolves.toBeNull();
+      await expect(window.claude!.pack(42)).resolves.toBeNull();
+      expect(requests).toContain("pack");
+      expect(urls).toEqual([`${location.origin}/_clax/api/packs/board?version=3`]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("builds the URL of the artifact's own asset from its ID", () => {

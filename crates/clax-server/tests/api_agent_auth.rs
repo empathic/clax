@@ -1037,6 +1037,7 @@ fn every_route() -> Vec<(String, String, bool)> {
             "viewers" => include_str!("../src/routes/viewers.rs"),
             "watches" => include_str!("../src/routes/watches.rs"),
             "working" => include_str!("../src/routes/working.rs"),
+            "agent_runs" => include_str!("../src/routes/agent_runs.rs"),
             "agent" => include_str!("../../clax-http/src/agent.rs"),
             "perf" => return None,
             _ => return None,

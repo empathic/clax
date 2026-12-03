@@ -83,6 +83,60 @@ pub fn check_write(
     check(&node_of(body), settings).map(Some)
 }
 
+/// Whether `collection` is [`VARIANTS`] or below it: the writes
+/// [`WriteCheck`] sees. A comparison of strings, nothing more.
+#[must_use]
+pub fn is_variants(collection: &str) -> bool {
+    collection
+        .strip_prefix(VARIANTS)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// The check of section 6.4 as an artifact's store asks it of every
+/// document write ([`clax_core::db::DocCheck`]): it covers [`VARIANTS`]
+/// and the collections below it ([`is_variants`]) and no other, so a write
+/// elsewhere costs one comparison of strings and reads nothing. A body is
+/// [`check_write`]; a delete is never refused, here or below
+/// [`VARIANTS`]. Whether the variant's base exists and
+/// whether it narrows it are not checked here (section 6.4): a run's start
+/// checks them against the base pack's hash in force (section 6.5).
+#[derive(Clone, Debug, Default)]
+pub struct WriteCheck {
+    settings: Settings,
+}
+
+impl WriteCheck {
+    /// The check under `settings` (a variant's words' limit).
+    #[must_use]
+    pub fn new(settings: Settings) -> WriteCheck {
+        WriteCheck { settings }
+    }
+}
+
+impl clax_core::db::DocCheck for WriteCheck {
+    fn covers(&self, collection: &str) -> bool {
+        is_variants(collection)
+    }
+
+    fn check(
+        &self,
+        collection: &str,
+        id: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<(), String> {
+        match body {
+            Some(body) => check_write(collection, id, body, &self.settings)
+                .map(|_| ())
+                .map_err(|f| f.to_string()),
+            // A delete is never refused: not for a variant's content, and
+            // not below the collection, where only a document written
+            // before writes were checked can be, and removing it is all
+            // that can be done with it.
+            None => Ok(()),
+        }
+    }
+}
+
 /// The value as a tree: the store's values hold each key once.
 fn node_of(v: &serde_json::Value) -> Node {
     match v {
@@ -183,6 +237,38 @@ fn check(node: &Node, settings: &Settings) -> Result<Variant, Fail> {
         )?;
     }
     let allow = allow.map(|a| a.parse(Step::V6, Step::V7)).transpose()?;
+    // V8: as many patterns as an allow list may hold, each no longer than
+    // an operation's name can be: the bounds a kind's `@allow` and a
+    // registration's `allow` are held to (`clax_surface::Limits::list`,
+    // `name_bytes` and `depth`). At start each must also match an
+    // operation its base holds (6.5).
+    if let Some(allow) = &allow {
+        let limits = clax_surface::Limits::default();
+        if allow.len() > limits.list {
+            return Err(at(
+                Step::V8,
+                Code::TooLarge,
+                "/allow",
+                format!(
+                    "`allow` holds {} patterns, and the limit is {}",
+                    allow.len(),
+                    limits.list
+                ),
+            ));
+        }
+        let names = limits.depth.min(clax_surface::Limits::MAX_DEPTH) + 2;
+        let longest = names * (limits.name_bytes + 1) + 2;
+        if let Some(i) = allow.iter().position(|p| p.to_string().len() > longest) {
+            return Err(at(
+                Step::V8,
+                Code::TooLarge,
+                &format!("/allow/{i}"),
+                format!(
+                    "the pattern is longer than {longest} bytes, the longest an operation's name can be"
+                ),
+            ));
+        }
+    }
     if let Some(w) = words {
         if w.len() > settings.variant_words_bytes {
             return Err(at(

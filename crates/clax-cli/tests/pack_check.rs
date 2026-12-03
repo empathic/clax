@@ -91,7 +91,7 @@ fn the_example_is_valid_and_its_hash_is_said() {
         said,
         (
             Some(0),
-            format!("board {HASH}\nPack API 1.0\n"),
+            format!("board {HASH}\nPack API 1.1\n"),
             String::new()
         )
     );
@@ -107,7 +107,7 @@ fn the_example_is_valid_and_its_hash_is_said() {
         v,
         serde_json::json!({
             "ok": true,
-            "pack_api": ["1.0"],
+            "pack_api": ["1.1"],
             "packs": [{"name": "board", "hash": HASH}],
             "refusals": [],
             "unread": 0,
@@ -120,7 +120,7 @@ fn a_broken_pack_is_refused_with_each_reason() {
     let dir = broken();
     let (code, out, err) = run(dir.path(), &[]);
     assert_eq!(code, Some(1));
-    assert_eq!(out, "Pack API 1.0\n");
+    assert_eq!(out, "Pack API 1.1\n");
     let lines: Vec<&str> = err.lines().collect();
     assert_eq!(lines.len(), 2, "{err}");
     assert!(
@@ -194,7 +194,7 @@ fn a_symbolic_link_in_a_pack_is_refused_and_not_followed() {
     let (code, out, err) = run(dir.path(), &[]);
     assert_eq!(code, Some(1));
     // The pack is refused, so no hash is said for it.
-    assert_eq!(out, "Pack API 1.0\n");
+    assert_eq!(out, "Pack API 1.1\n");
     // In section 11's order: B1, then G10.
     assert_eq!(
         err.lines().collect::<Vec<_>>(),

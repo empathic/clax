@@ -40,3 +40,23 @@ async fn a_run_of_a_hosts_kind_is_sent_its_kinds_result_as_finishs_schema() {
         &reqs[0].body["tools"],
     );
 }
+
+/// The system blocks a run of a pack's agent is sent: Clax's block,
+/// then the agent's, each with its own cache breakpoint
+/// (`clax_bot::prompt::System`).
+#[tokio::test]
+async fn a_run_of_an_agent_is_sent_two_system_blocks() {
+    let t = Typed::new().await;
+    t.fake.lock().agent = Some(crate::finish::agent());
+    t.finishes(
+        Some(VERDICT),
+        &[json!({"title": "Fair", "status": "upheld"})],
+    )
+    .await;
+    let reqs = t.env.api.requests();
+    pin_normalised(
+        "the system blocks of a run of a pack's agent",
+        g::REQUEST_AGENT_SYSTEM,
+        &reqs[0].body["system"],
+    );
+}

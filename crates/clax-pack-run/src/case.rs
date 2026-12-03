@@ -1,19 +1,22 @@
 //! A pack's cases, each run on a scratch store of its own (the Pack API
 //! reference, sections 7.4 and 9.2).
 
-use crate::call::{LibraryCall, LibraryEnd, LibraryLimits, call_library};
+use crate::call::{LibraryCall, LibraryEnd, LibraryLimits, call_library_at};
+use crate::deps::{Deps, MemoryLevel, Tree};
 use crate::docs::ScratchDocs;
-use crate::host::AllowAll;
+use crate::host::Nest;
 use crate::journal::MemoryJournal;
 use clax_bot_sandbox::{CancelToken, ErrorKind, Sandbox};
-use clax_pack::{Case, Observed, ValidPack, Verdict, judge_case};
+use clax_pack::{LibraryTest, Observed, ValidPack, Verdict, judge_case};
 
 /// Runs `case` of `pack` as section 7.4 says: one call of its operation
 /// on a fresh scratch store seeded from it ([`ScratchDocs`]), as its
 /// owner with no db rules, through [`call_library`] with its arguments as
 /// `Operation::check_args` gives them back, the clock at `0`, the seed
 /// `0`, a fresh [`MemoryJournal`] and every call allowed, under
-/// `limits`; and reads the whole store back.
+/// `limits`; and reads the whole store back. A dependency (section
+/// 8.10) is answered by its library among `packs` (the clax's valid
+/// packs, of the same version), on the same scratch store.
 ///
 /// A call that runs out of CPU or memory, or that the sandbox could not
 /// take, is run once more on a fresh store (section 9.2); if it still
@@ -23,7 +26,8 @@ use clax_pack::{Case, Observed, ValidPack, Verdict, judge_case};
 pub async fn run_case(
     sandbox: &dyn Sandbox,
     pack: &ValidPack,
-    case: &Case,
+    packs: &[ValidPack],
+    case: &LibraryTest,
     limits: LibraryLimits,
 ) -> Observed {
     let undecided = |why: String| Observed {
@@ -65,15 +69,19 @@ pub async fn run_case(
             seed: 0,
             limits,
         };
-        let out = call_library(
+        let cancel = CancelToken::new();
+        let level = MemoryLevel {
+            journal: MemoryJournal::new(),
+            docs: &docs,
+        };
+        let tree = Tree::new(limits);
+        let deps = Deps {
+            packs,
             sandbox,
-            &call,
-            &docs,
-            &MemoryJournal::new(),
-            &AllowAll,
-            &CancelToken::new(),
-        )
-        .await;
+            cancel: &cancel,
+        };
+        let nest = Nest::new(deps, &level, 0, 0, &tree);
+        let out = call_library_at(&call, nest).await;
         let documents = match docs.documents() {
             Ok(documents) => documents,
             Err(e) => return undecided(format!("the scratch store could not be read: {e}")),
@@ -107,21 +115,25 @@ pub async fn run_case(
     }
 }
 
-/// Runs the cases of `pack` named in `names` (every case when it is
-/// empty), each with [`run_case`] under the default library limits, and
-/// judges each ([`judge_case`]): by case name, in name order. A name
-/// that is no case of the pack is left out.
+/// Runs the library tests of `pack` named in `names` (every one when it
+/// is empty), each with [`run_case`] under the default library limits
+/// (its dependencies among `packs`),
+/// and judges each ([`judge_case`]): by case name, in name order. A name
+/// that is no library test of the pack, an eval's among them (an eval
+/// runs a model, section 7.7), is left out.
 pub async fn run_cases(
     sandbox: &dyn Sandbox,
     pack: &ValidPack,
+    packs: &[ValidPack],
     names: &[String],
 ) -> Vec<(String, Verdict, Observed)> {
     let mut out = Vec::new();
     for (name, case) in &pack.cases {
+        let Some(case) = case.test() else { continue };
         if !names.is_empty() && !names.contains(name) {
             continue;
         }
-        let observed = run_case(sandbox, pack, case, LibraryLimits::default()).await;
+        let observed = run_case(sandbox, pack, packs, case, LibraryLimits::default()).await;
         out.push((name.clone(), judge_case(case, &observed), observed));
     }
     out

@@ -78,6 +78,14 @@ codes! {
     InvalidArgs = "invalid_args",
     InvalidResult = "invalid_result",
     UndeclaredError = "undeclared_error",
+    /// An eval names no agent of its pack (1.1).
+    UnknownAgent = "unknown_agent",
+    /// An eval's request is not a value of its agent's kind's request
+    /// type (1.1).
+    InvalidRequest = "invalid_request",
+    /// An eval's page answer names an operation the open page does not
+    /// answer (1.1).
+    NotPageOperation = "not_page_operation",
 }
 
 impl fmt::Display for Code {
@@ -122,7 +130,9 @@ impl fmt::Display for Place {
 /// `A1`), and `hidden_character` for a skill's description or text, or
 /// an agent's words, written inline (at `F4` and `G4`: section 5.4).
 /// An empty file named by a reference is refused `invalid_field` at
-/// `F9` or `G10`.
+/// `F9` or `G10`. An eval (1.1) shares `H5` with `duplicate_entry` and
+/// `invalid_pattern`, and `H16` with `invalid_reference`,
+/// `missing_reference` and `invalid_document` (section 11).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Step {
     A1,
@@ -201,6 +211,10 @@ pub enum Step {
     H10,
     H11,
     H12,
+    H13,
+    H14,
+    H15,
+    H16,
     I1,
     V1,
     V2,

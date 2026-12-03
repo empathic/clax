@@ -197,6 +197,50 @@ async fn the_publish_answer_says_what_waits() {
 }
 
 #[tokio::test]
+async fn bot_waits_for_its_owner_like_sample_and_asks_again_once_dropped() {
+    let ts = TestServer::spawn().await;
+    // Only `{}` declares `bot` for now: who pays is a later member.
+    let (status, body) = send(authed(&ts, Method::POST, "/api/artifacts").json(&json!({
+        "title": "Board",
+        "capabilities": {"bot": {"pays": "viewer"}},
+        "files": {"index.html": {"content": "<p>1</p>"}},
+    })))
+    .await;
+    assert_eq!(
+        (status, code(&body)),
+        (400, "invalid_capabilities"),
+        "{body}"
+    );
+
+    let aid = app(&ts, json!({"db": {}, "bot": {}})).await;
+    let a = view(&ts, &aid).await;
+    assert_eq!(a["capabilities_in_force"], json!({"db": {}}));
+    assert_eq!(a["pending_capabilities"]["capabilities"], json!(["bot"]));
+    let (status, body) = send(approval(&ts, &aid).json(&shown(&a["pending_capabilities"]))).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["in_force"], json!({"db": {}, "bot": {}}));
+
+    // A version that drops it drops its approval; declaring it again waits.
+    next(&ts, &aid, 1, json!({"db": {}})).await;
+    let v3 = next(&ts, &aid, 2, json!({"db": {}, "bot": {}})).await;
+    assert_eq!(
+        v3["pending_capabilities"]["capabilities"],
+        json!(["bot"]),
+        "{v3}"
+    );
+    assert_eq!(
+        view(&ts, &aid).await["capabilities_in_force"],
+        json!({"db": {}})
+    );
+
+    ts.approve(&aid).await.expect("bot waited");
+    let withdraw = format!("/api/artifacts/{aid}/capability-approval/bot");
+    let (status, body) = send(authed(&ts, Method::DELETE, &withdraw)).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body, json!({"withdrawn": true, "in_force": {"db": {}}}));
+}
+
+#[tokio::test]
 async fn approving_a_version_that_is_not_current_is_refused() {
     let ts = TestServer::spawn().await;
     let aid = app(&ts, json!({"sample": {}})).await;

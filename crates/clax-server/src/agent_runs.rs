@@ -1,0 +1,349 @@
+//! Resolving the agent a run of a pack's agent is of (Pack API reference
+//! 5.5, 6.5, 6.6 and 11.2): `<pack>/<agent>`, an agent file of a pack of
+//! the clax, or `clax:agents/<name>`, a variant of one. What a run needs is
+//! answered ([`ResolvedAgent`]: the kind, the operations it holds, its
+//! tier and limits, its words and the hashes of its pieces), or the
+//! refusal of its start ([`StartRefusal`]). Nothing here starts a run.
+//!
+//! - **Which hash.** An agent is read from the files an approval kept of
+//!   its pack's hash (`clax_store::Store::pack_text`), never from the
+//!   clax's files as they are now, and only from a hash a new run may
+//!   bind: [`bindable_pack`], the one function that chooses it (the hash
+//!   in force; a resumed run keeps the hash its binding pinned). A pack
+//!   that waits for approval, or is withdrawn, has none: its agents are
+//!   `unknown_agent`.
+//! - **A variant** is read as `caller` reads the document
+//!   `clax:agents/<name>` (the clax's own db rules), checked again as a
+//!   write is (`clax_pack::variant::check_write`, so a document written
+//!   before writes were checked is `unknown_agent`), and its base is
+//!   resolved as an agent is, never as another variant. Its JSON bytes
+//!   and their SHA-256 are kept with what is resolved ([`PinnedVariant`]),
+//!   so a run started from it never reads the document again.
+//! - **Who pays and what is granted** are not decided here: a variant
+//!   grants nothing, and the run holds at most the operations of its
+//!   base, which its person approved.
+
+use clax_core::ArtifactId;
+use clax_core::config::ModelTier;
+use clax_core::db::Caller;
+use clax_http::state::AppState;
+use clax_pack::approved::{Environment, StartCode, StartRefused, approved_agent, resolve};
+use clax_pack::text::{NameOf, name_ok};
+use clax_pack::{Limits, Settings, VARIANTS, Variant};
+use clax_store::Store;
+use clax_store::app_data::{AppDataOp, WireCaller};
+use clax_store::pack_approvals::BindablePack;
+
+/// A variant as a run is started from it: the copy that run keeps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinnedVariant {
+    /// `clax:agents/<name>`.
+    pub path: String,
+    /// The document's version when it was read.
+    pub version: u64,
+    /// Its JSON as the store holds it.
+    pub json: String,
+    /// The SHA-256 of `json` (lowercase hex).
+    pub sha256: String,
+    /// Its own words, when it has any.
+    pub words: Option<String>,
+    /// Who wrote the version read: the document's recorded authors, every
+    /// writer since it was created, as the store keeps them (`*owner`, a
+    /// person's public ID, `*unconnected`), in the order they first wrote.
+    pub authors: Vec<String>,
+}
+
+/// The code of a start whose variant is no longer at the version its
+/// starter chose: the starter reads it again and chooses.
+pub const CODE_STALE_VERSION: &str = "stale_version";
+
+/// What a run of an agent, or of a variant of one, is.
+#[derive(Clone, Debug)]
+pub struct ResolvedAgent {
+    /// The base agent's pack, at the hash a new run binds.
+    pub pack: BindablePack,
+    /// The base agent's name in its pack.
+    pub agent: String,
+    /// The run's kind, `<pack>.<kind>`.
+    pub kind: String,
+    /// The pack's surface at the bound hash, which declares the kind.
+    pub surface: clax_surface::Definition,
+    /// The operations the base agent holds (*B*), as its system prompt
+    /// declares them.
+    pub base_ops: Vec<String>,
+    /// The operations the run holds, of *B*: narrowed by the variant, and
+    /// still to be narrowed by the starter's `allow`.
+    pub ops: Vec<String>,
+    pub tier: ModelTier,
+    pub limits: Limits,
+    /// The base agent's words.
+    pub words: String,
+    /// The SHA-256 of the base agent's file at the approved hash, which
+    /// names the file the binding pins; the prompt's `agent:` piece is the
+    /// hash of the block as sent (`clax_bot::prompt::agent_block`).
+    pub agent_sha256: String,
+    pub variant: Option<PinnedVariant>,
+}
+
+impl ResolvedAgent {
+    /// `<pack>/<agent>`.
+    #[must_use]
+    pub fn name(&self) -> String {
+        format!("{}/{}", self.pack.name, self.agent)
+    }
+
+    /// What the run's prompt is made with (`clax_bot::prompt::System`):
+    /// the base's words, the variant's, and the operations the run holds
+    /// when they are fewer than its system prompt declares.
+    #[must_use]
+    pub fn words(&self) -> clax_bot::prompt::AgentWords {
+        clax_bot::prompt::AgentWords {
+            name: self.name(),
+            words: self.words.clone(),
+            variant: self
+                .variant
+                .as_ref()
+                .map(|v| clax_bot::prompt::VariantWords {
+                    path: v.path.clone(),
+                    sha256: v.sha256.clone(),
+                    words: v.words.clone(),
+                }),
+            holds: (self.ops.len() < self.base_ops.len()).then(|| self.ops.clone()),
+            declares: Some(self.base_ops.clone()),
+        }
+    }
+}
+
+/// Why an agent does not resolve.
+#[derive(Debug)]
+pub enum StartRefusal {
+    /// One of the reference's S1 to S4.
+    Refused(StartRefused),
+    /// The variant is no longer at the version the starter chose
+    /// ([`CODE_STALE_VERSION`]): someone wrote it since. One that is gone,
+    /// or that the starter cannot read, is `unknown_agent` as a missing
+    /// one is, so the refusal tells no one of a document they cannot see.
+    Stale { path: String, current: u64 },
+    /// The store's, or a host's.
+    Store(clax_core::CoreError),
+}
+
+impl From<clax_core::CoreError> for StartRefusal {
+    fn from(e: clax_core::CoreError) -> StartRefusal {
+        StartRefusal::Store(e)
+    }
+}
+
+fn unknown(message: impl Into<String>) -> StartRefusal {
+    StartRefusal::Refused(StartRefused {
+        code: StartCode::UnknownAgent,
+        message: message.into(),
+    })
+}
+
+/// The hash of pack `name` on `aid` a new run of one of its agents
+/// binds: the hash in force, when it has one, and whether it binds on
+/// this build ([`crate::routes::bot::pack_binds`], as a thread run asks
+/// it: its tests are not decided failed here, and with no result here
+/// they are started in the background). A resumed run keeps the hash its
+/// binding pinned and never asks this.
+///
+/// # Errors
+/// The store's; the version check's.
+pub fn bindable_pack(
+    st: &Store,
+    aid: &ArtifactId,
+    name: &str,
+) -> clax_core::Result<Option<(BindablePack, bool)>> {
+    let Some(p) = st.packs_in_force(aid)?.into_iter().find(|p| p.name == name) else {
+        return Ok(None);
+    };
+    let binds = crate::routes::bot::pack_binds(st, aid, &p)?;
+    Ok(Some((p, binds)))
+}
+
+/// What this Clax allows a run: the tiers it has a model for, and its
+/// own limits.
+fn environment(s: &clax_bot::RunSettings) -> Environment {
+    Environment {
+        tiers: ModelTier::ALL
+            .into_iter()
+            .filter(|t| s.model(*t).is_ok())
+            .collect(),
+        max_steps: u64::from(s.max_steps),
+        max_run_credits: s.max_run_credits,
+        max_run_minutes: u64::from(s.max_run_minutes),
+    }
+}
+
+/// The agent `name` of the clax `aid` as `caller` starts it: see the
+/// [module docs](self). For a variant, `version` is the version of the
+/// document the starter chose, and the variant resolves only at it: a
+/// variant is a shared document under the clax's db rules, which another
+/// writer may change, so a start pinned by version runs exactly what its
+/// starter saw. `version` is not read for an agent of a pack.
+///
+/// # Errors
+/// `unknown_agent` for a name that is neither form, a pack with no hash
+/// in force, a hash with no such agent file, a variant `caller` cannot
+/// read or that is not one; [`StartRefusal::Stale`] for a variant not at
+/// `version`; `agent_stale`, `agent_widens` and
+/// `invalid_settings` as [`clax_pack::approved::resolve`] says; the
+/// store's.
+pub async fn resolve_agent(
+    state: &AppState,
+    aid: &ArtifactId,
+    name: &str,
+    version: Option<u64>,
+    caller: &Caller,
+) -> Result<ResolvedAgent, StartRefusal> {
+    let variant = match name
+        .strip_prefix(VARIANTS)
+        .and_then(|r| r.strip_prefix('/'))
+    {
+        Some(id) => Some(read_variant(state, aid, id, version, caller).await?),
+        None => None,
+    };
+    let (pack, agent) = match &variant {
+        Some((_, v)) => (v.pack.clone(), v.agent.clone()),
+        None => name
+            .split_once('/')
+            .filter(|(p, a)| name_ok(p, NameOf::Pack) && name_ok(a, NameOf::Agent))
+            .map(|(p, a)| (p.to_string(), a.to_string()))
+            .ok_or_else(|| {
+                unknown(format!(
+                    "`{}` is neither `<pack>/<agent>` nor `{VARIANTS}/<name>`",
+                    clax_surface::json::quoted(name)
+                ))
+            })?,
+    };
+    let base_name = format!("{pack}/{agent}");
+    let (aid2, pack2) = (aid.clone(), pack.clone());
+    let (bound, texts, settings) = state
+        .store
+        .call(move |st| {
+            let bound = bindable_pack(st, &aid2, &pack2)?;
+            let texts = match &bound {
+                Some((b, true)) => st.pack_text(&b.hash)?,
+                _ => None,
+            };
+            Ok((bound, texts, clax_bot::RunSettings::from_store(st)?))
+        })
+        .await?;
+    let bound = match bound {
+        None => {
+            return Err(unknown(format!(
+                "{base_name}: this clax has no pack `{pack}` in force"
+            )));
+        }
+        Some((b, false)) => {
+            return Err(StartRefusal::Refused(StartRefused {
+                code: StartCode::TestsFailed,
+                message: format!(
+                    "{base_name}: the pack `{pack}` at {} failed its tests on this build, so no new run binds it; publish a version whose tests pass",
+                    b.hash
+                ),
+            }));
+        }
+        Some((b, true)) => b,
+    };
+    let Some(texts) = texts else {
+        return Err(unknown(format!(
+            "{base_name}: the files of the pack `{pack}` in force are not kept"
+        )));
+    };
+    let reserved = clax_surface::Reserved::of(&[clax_bot::api::definition()]);
+    let base = approved_agent(&pack, &agent, &texts.files, &reserved, &Settings::default())
+        .map_err(|e| {
+            StartRefusal::Store(clax_core::CoreError::Corrupt {
+                artifact_id: format!("{} ({e})", aid.as_str()),
+                column: "pack_texts.files_json",
+                version: None,
+            })
+        })?
+        .ok_or_else(|| {
+            unknown(format!(
+                "{base_name}: the pack `{pack}` in force has no agent `{agent}`"
+            ))
+        })?;
+    let r = resolve(
+        &base_name,
+        &base,
+        variant.as_ref().map(|(p, v)| (p.path.as_str(), v)),
+        &environment(&settings),
+    )
+    .map_err(StartRefusal::Refused)?;
+    Ok(ResolvedAgent {
+        kind: format!("{pack}.{}", r.kind),
+        surface: base.surface.clone(),
+        pack: bound,
+        agent,
+        base_ops: r.base_ops,
+        ops: r.ops,
+        tier: r.tier,
+        limits: r.limits,
+        words: base.words,
+        agent_sha256: base.sha256,
+        variant: variant.map(|(p, _)| p),
+    })
+}
+
+/// The variant `id` of `aid`, as `caller` reads it, at `version` when one
+/// is given, and its copy.
+async fn read_variant(
+    state: &AppState,
+    aid: &ArtifactId,
+    id: &str,
+    version: Option<u64>,
+    caller: &Caller,
+) -> Result<(PinnedVariant, Variant), StartRefusal> {
+    let path = format!("{VARIANTS}/{id}");
+    if !name_ok(id, NameOf::Variant) {
+        return Err(unknown(format!("{path}: not a variant's name")));
+    }
+    let aid2 = aid.clone();
+    let caps = state
+        .store
+        .call(move |st| st.doc_capabilities(&aid2))
+        .await?;
+    let op = AppDataOp::Get {
+        caps,
+        path: path.clone(),
+        caller: WireCaller::from(caller),
+    };
+    let doc = match state.app_data.call(aid, op).await {
+        Ok(reply) => reply.into_doc()?,
+        // An artifact with no store holds no variant.
+        Err(clax_core::CoreError::NotFound) => None,
+        Err(e) => return Err(e.into()),
+    };
+    let Some((doc, authors)) = doc else {
+        return Err(unknown(format!("{path}: no such variant")));
+    };
+    if let Some(pinned) = version
+        && doc.version != pinned
+    {
+        return Err(StartRefusal::Stale {
+            path,
+            current: doc.version,
+        });
+    }
+    let v = clax_pack::variant::check_write(VARIANTS, id, &doc.data, &Settings::default())
+        .map_err(|f| unknown(format!("{path}: not a valid variant: {f}")))?
+        .ok_or_else(|| unknown(format!("{path}: not a variant")))?;
+    let json = doc.data.to_string();
+    Ok((
+        PinnedVariant {
+            sha256: clax_core::audit::sha256_hex(json.as_bytes()),
+            path,
+            version: doc.version,
+            json,
+            words: v.words.clone(),
+            authors: authors
+                .iter()
+                .map(|a| a.token().unwrap_or("system").to_string())
+                .collect(),
+        },
+        v,
+    ))
+}

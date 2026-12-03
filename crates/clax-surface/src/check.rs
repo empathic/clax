@@ -17,8 +17,11 @@ use crate::model::{
 use crate::plan;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The surfaces the core itself provides, beside `clax`.
-const CORE_SURFACES: &[&str] = &["runs", "content"];
+/// The surfaces the core itself provides, beside `clax`: `kept` is the
+/// long-lived state a run is started on, whose operations a script
+/// reaches only through its global `kept`; `skills` is the know-how of a
+/// clax's packs, which a run told of it reads through `clax.skills`.
+const CORE_SURFACES: &[&str] = &["runs", "content", "kept", "skills"];
 
 /// The names no surface may take, Clax's own neither: what a prompt
 /// file's slots of the core's begin with (`{core.data}`,

@@ -16,12 +16,20 @@
   // ClaxBot could not use this Clax's model provider. Other runs of
   // the artifact are a choice away. Its head names the threads the run
   // answers (each one's first line, which shows it in the view), and a
-  // polite live line says each step as it finishes. Escape or Close closes
-  // it, and the focus goes back to what opened it.
+  // polite live line says each step as it finishes. A run of one of the
+  // clax's agents (request `other`) says which agent ran and on what
+  // (AgentRunFacts, loaded for such a run only); a script step of a run on
+  // a long-lived state names the parts it began with, read and committed,
+  // by version, never a value; and the clax's long-lived states are listed
+  // below the steps to whoever may use them (KeptStates, loaded with the
+  // panel). Escape or Close closes it, and the focus goes back to what
+  // opened it.
   import { onDestroy } from "svelte";
   import { refusal } from "../people/refusal";
   import { type BotRun, type BotStep, type RunEvent, type RunSummary, cancelRun } from "./api";
   import { callCost, credits, ended, meter, openByDefault, runCost, runStatus, stepLine, tail, turnActivity, webSource } from "./model";
+  import { keptLines } from "./agent-run";
+  import { shownText } from "../caps/shown-text";
   import { RunFeed } from "./run-feed.svelte";
   import { botView } from "./send.svelte";
   import Meter from "./Meter.svelte";
@@ -87,7 +95,15 @@
   $effect(() => { const me = botView.me; let gone = false; void myRole(me).then(r => { if (!gone) admin = isAdmin(r); }, () => {}); return () => { gone = true; }; });
   const choices = $derived([...new Set([...(botView.run ? [botView.run] : []), ...botView.started, ...runs.map(r => r.id)])]);
   const label = (id: string) => { const r = runs.find(x => x.id === id); return r ? `${new Date(r.started_at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })} · ${runStatus(r)}` : "This run"; };
-  const what = $derived(!run ? "" : run.request === "brief" ? "Building from the brief" : run.thread_ids.length === 1 ? "Answering one thread" : `Answering ${run.thread_ids.length} threads`);
+  const what = $derived(!run ? "" : run.request === "brief" ? "Building from the brief" : run.request === "other" ? "An agent's run" : run.thread_ids.length === 1 ? "Answering one thread" : `Answering ${run.thread_ids.length} threads`);
+  // The long-lived state the run's steps name.
+  const stateName = $derived(run?.steps.find(s => s.kept)?.kept?.name ?? null);
+  // An agent's run's facts, and the clax's long-lived states: each a part
+  // of its own, loaded once it is needed.
+  let Facts = $state<typeof import("./AgentRunFacts.svelte").default | null>(null);
+  $effect(() => { if (run?.request === "other" && !Facts) void import("./AgentRunFacts.svelte").then(m => { Facts = m.default; }, () => {}); });
+  let States = $state<typeof import("./KeptStates.svelte").default | null>(null);
+  $effect(() => { if (botView.run && !States) void import("./KeptStates.svelte").then(m => { States = m.default; }, () => {}); });
   const answers = $derived(run ? quotes(run.thread_ids) : []);
   const callsLine = (s: BotStep) => { const c = s.calls ?? []; const ms = c.reduce((n, x) => n + x.ms, 0); return s.status === "running" ? `running · ${c.length} call${c.length === 1 ? "" : "s"}` : `${c.length} call${c.length === 1 ? "" : "s"} · ${ms} ms`; };
   const output = (s: BotStep) => (s.value === undefined ? null : typeof s.value === "string" ? s.value : JSON.stringify(s.value, null, 2));
@@ -118,6 +134,8 @@
     {/if}
     {#if run}<p class="what">{what} · {run.model}{run.acting_for?.name ? ` · for ${run.acting_for.name}` : ""}</p>{/if}
     {#if run && !mine(run)}<p class="what">{run.acting_for?.name ?? "Someone else"}'s run: you can follow it, and only they can stop it.</p>{/if}
+    {#if run && run.request === "other" && Facts}<Facts {aid} {run} {stateName} />{/if}
+    {#if run && run.request !== "other" && stateName}<p class="what" data-state>On the long-lived state “{shownText(stateName)}”</p>{/if}
     {#if answers.length}
       <ul class="answers" aria-label="Threads it answers">
         {#each answers as q (q.id)}<li>{#if onThread}<button type="button" class="ghost" onclick={() => onThread(q.id)}>“{q.text}”</button>{:else}“{q.text}”{/if}</li>{/each}
@@ -142,6 +160,9 @@
                   {#each s.calls as c, i (i)}<li class:bad={!c.ok}><span aria-label={c.ok ? "ok" : "failed"}>{c.ok ? "✓" : "✗"}</span> <code>{c.op}</code>{#if c.web?.query ?? c.web?.url ?? c.target}{" "}<span class="tg">{c.web?.query ?? c.web?.url ?? c.target}</span>{/if}{#if webSource(c.web?.source)}{" "}<span class="src">{webSource(c.web?.source)}</span>{/if}{#if callCost(c.cost_milli)}{" "}<span class="cc">{callCost(c.cost_milli)}</span>{/if}<span class="ms">{c.ms} ms</span>{#if c.error}<span class="ce">{c.error}</span>{/if}</li>{/each}
                 </ul>
               {/if}
+              {#if s.kept}
+                <ul class="kept-step" aria-label={`Long-lived state “${shownText(s.kept.name)}”`}>{#each keptLines(s.kept) as l, i (i)}<li>{l}</li>{/each}</ul>
+              {/if}
               {#if s.logs?.length}<pre class="out" aria-label="Logs">{s.logs.join("\n")}</pre>{/if}
               {#if output(s) !== null}<pre class="out" aria-label="Output">{output(s)}</pre>{/if}
               {#if s.error}<p class="err">{s.error}</p>{/if}
@@ -164,6 +185,7 @@
         {#if !feed?.error}<li class="step"><p class="say muted">{run ? "Starting…" : "Loading the run…"}</p></li>{/if}
       {/each}
     </ol>
+    {#if States}<States {aid} />{/if}
     {#if run?.draft && run.status === "stopped"}
       <p class="draft">Its changes so far are saved as a draft, not published. <a href={run.draft.url}>Open the draft</a></p>
     {/if}
@@ -218,6 +240,7 @@
     .runp .calls code { font: 12px var(--mono); }
     .runp .calls .tg { color: var(--muted); overflow-wrap: anywhere; min-width: 0; }
     .runp .calls .src, .runp .calls .cc { color: var(--muted); font-size: 12px; }
+    .runp .kept-step { list-style: none; margin: 0 10px 8px; padding: 0; display: grid; gap: 2px; font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
     .runp .sources { margin: 4px 0 0; padding-left: 18px; font-size: 12.5px; overflow-wrap: anywhere; }
     .runp .sources a { color: var(--accent-ink); text-decoration: underline; }
     .runp .calls .ms { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }

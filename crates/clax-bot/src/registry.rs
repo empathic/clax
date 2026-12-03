@@ -68,7 +68,7 @@ use clax_core::audit::AuditIds;
 use clax_core::working::Clock;
 use clax_core::{CoreError, Result};
 use clax_store::Store;
-use clax_store::bot_runs::{BindingsError, CLAX_SURFACE, Run, RunAsMade};
+use clax_store::bot_runs::{BindingsError, CLAX_SURFACE, KEPT_SURFACE, Run, RunAsMade};
 use clax_surface::{Author, Definition, Limits, Reserved};
 use serde_json::Value;
 use std::sync::{Arc, LazyLock};
@@ -80,14 +80,33 @@ pub trait Resolver: MaybeSendSync {
     /// The provider of `binding`, a binding of the run whose row is
     /// `row` and whose kind is `kind` (`<surface>.<kind>`), for this
     /// tick. `None` for a binding it does not serve, which is then
-    /// served by [`Unavailable`]. It reads no store and waits for
-    /// nothing.
+    /// served by [`Unavailable`]. It waits for nothing, and reads no
+    /// more of a store than one point read of what a binding names (a
+    /// pack's files kept by hash, `clax_bot::library::LibraryResolver`).
     fn resolve(
         &self,
         row: &Run,
         kind: &str,
         binding: &BindingAsStored,
     ) -> Option<Arc<dyn SurfaceProvider>>;
+}
+
+/// Resolvers asked in turn ([`Resolver`]): the first that serves a
+/// binding answers its provider. The daemon's: a pack's library, then
+/// the hosts' registrations.
+pub struct Chain(pub Vec<Arc<dyn Resolver>>);
+
+impl Resolver for Chain {
+    fn resolve(
+        &self,
+        row: &Run,
+        kind: &str,
+        binding: &BindingAsStored,
+    ) -> Option<Arc<dyn SurfaceProvider>> {
+        self.0
+            .iter()
+            .find_map(|resolver| resolver.resolve(row, kind, binding))
+    }
 }
 
 /// The provider of each surface a driver's runs may be bound to, by the
@@ -206,6 +225,15 @@ impl Providers {
         self.clax = Some(clax);
     }
 
+    /// Registers the core surface `kept`, a run's long-lived state
+    /// ([`crate::kept::KeptProvider`]), over `store` and `host`.
+    pub(crate) fn register_kept(&mut self, store: Arc<Store>, host: Arc<dyn BotHost>) {
+        self.register(
+            KEPT_SURFACE,
+            Arc::new(crate::kept::KeptProvider::new(store, host)),
+        );
+    }
+
     /// Registers Clax's own surface again as [`Providers::register_clax`]
     /// last registered it, but sending its web calls to `web` (with
     /// none, each is refused `web_disabled`). Nothing changes when no
@@ -278,8 +306,15 @@ impl Providers {
             let bound = Binding::as_stored(binding, &*provider);
             // What a script of the run can name: every operation of the
             // surface's definition, or, of a surface whose definition is
-            // not known here, those the row keeps for the binding.
-            if provider.unavailable().is_some() {
+            // not known here, those the row keeps for the binding. The
+            // core surface `kept` adds none: its operations are reached
+            // only through the script's global `kept`.
+            if kept.surface == KEPT_SURFACE {
+                // None.
+            } else if provider.unavailable().is_some() || crate::surface::pack_scope(&kept.scope) {
+                // A pack's binding names exactly the operations its
+                // approval brings to the run: the script's `clax` has
+                // those alone.
                 operations.extend(bound.operations.iter().cloned());
             } else {
                 let defined = provider.definition().operations();
@@ -452,11 +487,13 @@ impl RunSurfaces {
     /// the surface that declared the run's kind first, then the run's
     /// other bindings in the order they were bound. What one
     /// declaration of everything a run's scripts can call is written
-    /// from.
+    /// from. The core surface `kept` is left out: no script calls its
+    /// operations through `clax`.
     #[must_use]
     pub fn definitions(&self) -> Vec<(&Binding, &Definition)> {
         self.surfaces()
             .into_iter()
+            .filter(|surface| surface.binding.surface != KEPT_SURFACE)
             .map(|surface| (surface.binding, surface.provider.definition()))
             .collect()
     }
@@ -636,7 +673,7 @@ mod tests {
             ("run.rs", "host: Arc<dyn BotHost>,"),
             (
                 "run.rs",
-                "providers.register_clax(store.clone(), host, None, clock.clone());",
+                "providers.register_clax(store.clone(), host.clone(), None, clock.clone());",
             ),
         ];
         let mut seen = Vec::new();

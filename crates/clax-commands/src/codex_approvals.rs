@@ -440,9 +440,23 @@ pub fn consequences(asking: &[&Asking]) -> String {
             db.join(", ")
         ));
     }
+    if asking
+        .iter()
+        .any(|a| a.tool == "agent_start" && a.destructive)
+    {
+        parts.push(
+            "`agent_start` runs an agent on the person's credits, writing the page's data"
+                .to_string(),
+        );
+    }
     let other: Vec<&str> = asking
         .iter()
-        .filter(|a| a.destructive && a.tool != "delete" && !a.tool.starts_with("db_"))
+        .filter(|a| {
+            a.destructive
+                && a.tool != "delete"
+                && a.tool != "agent_start"
+                && !a.tool.starts_with("db_")
+        })
         .map(|a| a.tool.as_str())
         .collect();
     if !other.is_empty() {
@@ -525,7 +539,8 @@ mod tests {
         a.asking.iter().map(|x| x.tool.as_str()).collect()
     }
 
-    const DESTRUCTIVE: [&str; 6] = [
+    const DESTRUCTIVE: [&str; 7] = [
+        "agent_start",
         "db_batch",
         "db_delete",
         "db_set",
@@ -774,6 +789,13 @@ screen_reader_detection_done = true
             text.contains("db_set replace or remove page data"),
             "{text}"
         );
+        let start = a("agent_start", true);
+        let text = consequences(&[&start]);
+        assert!(
+            text.contains("`agent_start` runs an agent on the person's credits"),
+            "{text}"
+        );
+        assert!(!text.contains("may replace"), "{text}");
     }
 
     #[test]

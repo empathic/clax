@@ -1431,6 +1431,7 @@ async fn send_to_bot(
                 &id,
                 clax_store::bot_runs::RequestKind::Thread,
                 tids.clone(),
+                None,
             )?;
             let threads = tids
                 .iter()

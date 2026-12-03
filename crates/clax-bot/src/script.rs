@@ -43,7 +43,7 @@ use clax_core::audit::AuditRecord;
 use clax_core::{CoreError, Result};
 use clax_sample::messages::Block;
 use clax_store::bot_runs::{
-    CLAX_SURFACE, CallEntry, JournalPlace, Park, StepKind, call_record, script_record,
+    CLAX_SURFACE, CallEntry, JournalPlace, KEPT_OPS, Park, StepKind, call_record, script_record,
 };
 use clax_store::credits::{LINE_SCRIPT_COMPUTE, Metered};
 use serde_json::{Value, json};
@@ -85,6 +85,9 @@ struct Calls {
     diverged: Option<(i64, String)>,
     /// The call the attempt waits on, when it waits on one.
     parked: Option<Waited>,
+    /// Why the attempt is abandoned, when a call took effect and its row
+    /// could not be written ([`Answer::abandoned`]).
+    abandoned: Option<String>,
 }
 
 /// The call a script's attempt waits on.
@@ -216,7 +219,7 @@ impl Host for StepHost<'_> {
             let mut calls = self.lock();
             // The attempt waits on a call: no call after it is placed
             // or reaches a session, whatever the sandbox sends.
-            if calls.parked.is_some() {
+            if calls.parked.is_some() || calls.abandoned.is_some() {
                 return HostReply::Waiting;
             }
             calls.next += 1;
@@ -260,6 +263,18 @@ impl Host for StepHost<'_> {
         } else {
             u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
         };
+        // The call took effect and its row could not be written: the
+        // script is not answered (an answer it caught could make it do
+        // the effect again under another key), the sandbox ends the
+        // attempt here, and the step is abandoned and executed again.
+        if answer.is_abandoned() {
+            let why = match answer.result() {
+                Err(e) => format!("{}: {}", e.code, e.message),
+                Ok(_) => String::new(),
+            };
+            self.lock().abandoned = Some(format!("call {seq} ({op}): {why}"));
+            return HostReply::Waiting;
+        }
         // The call's surface holds the call and has no answer yet
         // ([`Answer::waiting`]): nothing is journaled, and the call is
         // no call of the step's yet. The script is not answered: the
@@ -417,8 +432,19 @@ impl Tick<'_> {
         // run's surfaces' fault and none of the model's, which could
         // write no script that fares better: the run ends `failed`,
         // before the step is begun.
+        // The host calls of `kept.update` are no operation of `clax`: the
+        // sandbox adds them for a script given a snapshot
+        // (`Script::with_kept`), and refuses a list that names them.
         let mut ops = self.surfaces.operations().to_vec();
-        for entry in journal.values() {
+        // Of the script's own places: the rows above them are notices
+        // and a pack library's inner calls, none of them a script's.
+        for entry in journal
+            .values()
+            .filter(|e| e.seq() < crate::host::NOTICE_SEQ)
+        {
+            if KEPT_OPS.contains(&entry.op()) {
+                continue;
+            }
             if !ops.iter().any(|op| op == entry.op()) {
                 ops.push(entry.op().to_string());
             }
@@ -457,6 +483,40 @@ impl Tick<'_> {
             );
             sessions.push(surface.provider.begin(cx).await?);
         }
+        // The snapshot of long-lived state the script begins with, when
+        // a session gives one ([`StepSession::kept`]). One the run may no
+        // longer read, or that the script could never hold, ends it before
+        // the script runs (`kept::ends_the_run`); any other failure to
+        // read it fails the tick.
+        let mut kept = None;
+        for session in &sessions {
+            if let Some(snapshot) = session.kept() {
+                kept = Some(snapshot.and_then(|text| {
+                    crate::kept::snapshot_fits(&text, &self.limits.script).map(|()| text)
+                }));
+            }
+        }
+        let kept = match kept {
+            None => None,
+            Some(Ok(text)) => Some(text),
+            Some(Err(e)) if !crate::kept::ends_the_run(&e) => {
+                return Err(CoreError::invalid(
+                    "kept_unread",
+                    format!(
+                        "the long-lived state of run {} could not be read: {}",
+                        self.run.id, e.message
+                    ),
+                ));
+            }
+            Some(Err(e)) => {
+                tracing::warn!(
+                    "clax-bot: run {} ends: its long-lived state may not be read: {e}",
+                    self.run.id
+                );
+                drop(sessions);
+                return self.end(Ending::failed(&e.code, Some(&e.message))).await;
+            }
+        };
         let host = StepHost {
             tick: self,
             attempt: s.attempt,
@@ -476,6 +536,7 @@ impl Tick<'_> {
                 log: Vec::new(),
                 diverged: None,
                 parked: None,
+                abandoned: None,
             }),
         };
         let now_ms = chrono::DateTime::parse_from_rfc3339(&s.started_at)
@@ -484,6 +545,10 @@ impl Tick<'_> {
         let script = Script::new(title, code)
             .with_ops(ops.iter().cloned())
             .with_determinism(now_ms, seed_of(&self.run.id, self.n));
+        let script = match kept {
+            Some(snapshot) => script.with_kept(snapshot),
+            None => script,
+        };
         let limits = self.limits.script;
         let lost = AtomicBool::new(false);
         let mut outcome = watched(
@@ -529,6 +594,26 @@ impl Tick<'_> {
             drop(host);
             drop(sessions);
             return self.ops_invalid(&e.message).await;
+        }
+        // A call took effect and could not be journaled: nothing of the
+        // attempt is kept, as for a lost claim, and the tick fails so the
+        // step is executed again and the call answered under its key.
+        let abandoned = host
+            .calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .abandoned
+            .clone();
+        if let Some(why) = abandoned {
+            drop(host);
+            drop(sessions);
+            return Err(CoreError::invalid(
+                "call_unjournaled",
+                format!(
+                    "step {} of run {} is executed again: {why}",
+                    self.n, self.run.id
+                ),
+            ));
         }
         // The attempt waits on a call: a cancel asked for by now wins
         // (below). Otherwise nothing of the attempt is kept or charged:
@@ -888,6 +973,7 @@ mod tests {
             log: Vec::new(),
             diverged: None,
             parked: None,
+            abandoned: None,
         };
         let told = Fields::from_iter([("published".to_string(), json!({"version": 2}))]);
         (outcome, calls, told)

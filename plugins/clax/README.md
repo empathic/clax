@@ -78,13 +78,14 @@ binary differ.
 
 ## What it adds
 
-- The `clax` MCP server (`clax mcp --agent codex`): forty-three tools,
+- The `clax` MCP server (`clax mcp --agent codex`): forty-six tools,
   `publish`, `read`, `list`, `delete`, `open`, `pin`, `unpin`, `tag`, `tags`, `fork`,
   `asset_upload`, `status`, `comments_read`, `comments_reply`,
   `comments_resolve`, `comments_handoff`, `watch`, `wait_for_feedback`, `working`, `draft`, `git_remote`, `ask`, `where_to_ask`, `connect_instance`, `publish_public`,
   and the data tools
   `db_get`, `db_list`, `db_query`, `db_set`, `db_update`, `db_delete`,
-  `db_str_replace`, `db_batch`, and the report queue tools
+  `db_str_replace`, `db_batch`, the agent tools `agent_start`, `agent_run`,
+  `agent_cancel`, and the report queue tools
   `queue_list`, `queue_claim`, `queue_renew`, `queue_release`, `queue_reply`, `queue_resolve`, `queue_get`, `queue_fix`, `queue_watch`, `queue_request`, which Codex names `mcp__clax__<tool>`. The first
   tool call starts the daemon when none is running.
 - The `clax` skill: when to publish, the page contract, and the comment
@@ -125,8 +126,9 @@ Each Clax tool tells Codex what it does (MCP annotations, all local:
 `openWorldHint: false`). Under Codex's default approval mode, `auto`, Codex
 then runs the read-only tools and the ones that only add or toggle state
 (`publish`, `comments_reply`, `watch`, ...) without asking. It still asks
-before each call of the six tools that replace or remove data: `delete`,
-`db_set`, `db_update`, `db_delete`, `db_str_replace` and `db_batch`. A
+before each call of the six tools that replace or remove data (`delete`,
+`db_set`, `db_update`, `db_delete`, `db_str_replace` and `db_batch`) and of
+`agent_start`, which spends your credits on a run that writes documents. A
 question while you are away in the browser stalls the task, and `codex exec`
 (approval policy `never`) refuses those calls outright.
 

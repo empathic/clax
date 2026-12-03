@@ -370,6 +370,17 @@ pub struct NewRun {
 /// the kinds `thread` and `brief`.
 pub const CLAX_SURFACE: &str = "clax";
 
+/// The core surface a run started on a long-lived state is bound to
+/// ([`StoredBinding::kept`]): its scope names the state, and its two
+/// operations ([`KEPT_OPS`]) are reached only through a script's
+/// `kept.update`, never through `clax`.
+pub const KEPT_SURFACE: &str = "kept";
+
+/// The operations of [`KEPT_SURFACE`], as a run's binding lists them and
+/// the journal names them: the host calls of `kept.update`
+/// (`clax_bot_sandbox::KEPT_READ`, `clax_bot_sandbox::KEPT_COMMIT`).
+pub const KEPT_OPS: [&str; 2] = ["kept.read", "kept.commit"];
+
 /// The version of [`Bindings`] a `clax` run is written with
 /// ([`Bindings::clax`]): the one every run made by [`Store::create_run`]
 /// has.
@@ -510,6 +521,25 @@ impl StoredBinding {
             granted: Vec::new(),
             operations: Some(operations),
         }
+    }
+
+    /// The binding of version 2 that records a run was started on the
+    /// long-lived state `name` of artifact `artifact_id`: surface
+    /// [`KEPT_SURFACE`], no hash, registration or prompt, scope
+    /// `{"artifact": <ID>, "name": <name>}`, and the operations
+    /// [`KEPT_OPS`]. It holds no rule of its own: whether the name is a
+    /// state's, and whether the run may be on it, are checked by whoever
+    /// starts the run.
+    #[must_use]
+    pub fn kept(artifact_id: &str, name: &str) -> StoredBinding {
+        StoredBinding::bound(
+            KEPT_SURFACE,
+            None,
+            None,
+            None,
+            serde_json::json!({"artifact": artifact_id, "name": name}),
+            KEPT_OPS.iter().map(|op| (*op).to_string()).collect(),
+        )
     }
 
     /// This binding of version 2, started with `settings`: its
@@ -926,6 +956,67 @@ pub struct NewRunOf {
     pub parent_run: Option<String>,
     /// The grant of the agent that asked for it ([`Run::agent_grant`]).
     pub agent_grant: Option<String>,
+}
+
+/// What [`Store::create_agent_run`] makes: a run of a pack's agent on its
+/// clax.
+#[derive(Clone, Debug)]
+pub struct NewAgentRun {
+    /// The clax.
+    pub artifact_id: String,
+    /// Its current version when the run is made.
+    pub base_version: u32,
+    /// `<pack>.<kind>`.
+    pub kind: String,
+    /// The request, a value of the kind's request type.
+    pub request: Value,
+    /// Of version 2, the pack's binding among them.
+    pub bindings: Bindings,
+    /// The person key the run acts for: its starter's.
+    pub person: String,
+    pub model: String,
+    pub key_source: KeySource,
+    /// The grant of the agent that asked for it ([`Run::agent_grant`]).
+    pub agent_grant: Option<String>,
+    /// The run that started this one, for a child run (none yet).
+    pub parent_run: Option<String>,
+    /// The copy of the variant the run is of, when it is one.
+    pub variant: Option<VariantText>,
+}
+
+/// A variant's copy as a run of it keeps it (`bot_variant_texts`): its
+/// JSON as the document held it, by the SHA-256 of that JSON.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VariantText {
+    pub sha256: String,
+    /// `clax:agents/<name>`.
+    pub path: String,
+    /// The document's version read.
+    pub version: u64,
+    pub json: String,
+}
+
+/// Who started a run of a pack's agent on clax `artifact_id`
+/// (`bot_runs.started_by`): `agent:<artifact ID>`, never a registration's
+/// ID, by which runs of a clax's agents are counted.
+#[must_use]
+pub fn agent_started_by(artifact_id: &str) -> String {
+    format!("agent:{artifact_id}")
+}
+
+fn put_variant_text_in(c: &Connection, v: &VariantText, now: &str) -> Result<()> {
+    c.execute(
+        "INSERT OR IGNORE INTO bot_variant_texts (sha256, path, version, json, kept_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            v.sha256,
+            v.path,
+            i64::try_from(v.version).unwrap_or(i64::MAX),
+            v.json,
+            now
+        ],
+    )?;
+    Ok(())
 }
 
 impl NewRun {
@@ -1669,6 +1760,156 @@ impl Store {
         })
     }
 
+    /// Makes a run of a pack's agent on its clax (step 7 of the packs
+    /// design; `clax_server::agent_runs`): of `new.kind`, a kind of the
+    /// pack's surface, on the artifact, at its current version, with
+    /// `new.bindings` (the pack's among them), started by
+    /// [`agent_started_by`] of the artifact. With `new.variant`, the
+    /// variant's copy is kept by its hash ([`Store::put_variant_text`]) in
+    /// the same transaction. Runs of agents on one clax that have not
+    /// ended are held to `max_live` for each person they act for, counted
+    /// in the transaction that makes the run.
+    ///
+    /// # Errors
+    /// [`CODE_TOO_MANY_RUNS`] at `max_live`; `NotFound` for no such
+    /// artifact; `Invalid` for bindings without the kind's surface; the
+    /// model's price ([`check_model_priced`]); the store's.
+    pub fn create_agent_run(
+        &self,
+        ctx: &AuditCtx,
+        new: NewAgentRun,
+        max_live: usize,
+    ) -> Result<Run> {
+        let surface = match new.kind.split_once('.') {
+            Some((surface, kind)) if !surface.is_empty() && !kind.is_empty() => surface,
+            _ => {
+                return Err(invalid(format!(
+                    "a run's kind is `<surface>.<kind>`, not {:?}",
+                    new.kind
+                )));
+            }
+        };
+        if surface == CLAX_SURFACE
+            || new.bindings.version() != BINDINGS_VERSION_2
+            || new.bindings.of(surface).is_none()
+        {
+            return Err(invalid(format!(
+                "a run of {} is made with bindings of version {BINDINGS_VERSION_2} holding \
+                 its pack's",
+                new.kind
+            )));
+        }
+        if new.person.is_empty() {
+            return Err(invalid("a run acts for a person"));
+        }
+        let started_by = agent_started_by(&new.artifact_id);
+        self.with_tx(|tx| {
+            let exists: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM artifacts WHERE id = ?1 AND deleted_at IS NULL",
+                    params![new.artifact_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            exists.ok_or(CoreError::NotFound)?;
+            // Counted per person, so one person's runs, queued behind
+            // their own concurrency, never shut another out.
+            let live: i64 = tx
+                .prepare_cached(&format!(
+                    "SELECT COUNT(*) FROM bot_runs
+                      WHERE started_by = ?1 AND person = ?2 AND status IN {LIVE}"
+                ))?
+                .query_row(params![started_by, new.person], |r| r.get(0))?;
+            let live = usize::try_from(live).unwrap_or(0);
+            if live >= max_live {
+                return Err(CoreError::invalid(
+                    CODE_TOO_MANY_RUNS,
+                    format!(
+                        "you have {live} runs of this clax's agents that have not ended, which \
+                         is the limit: start another when one has ended"
+                    ),
+                ));
+            }
+            if let Some(parent) = &new.parent_run {
+                run_in(tx, parent)?.ok_or(CoreError::NotFound)?;
+            }
+            check_model_priced(tx, &self.bot_overrides(), &new.model, new.key_source)?;
+            if let Some(v) = &new.variant {
+                put_variant_text_in(tx, v, &self.now())?;
+            }
+            let id = clax_core::new_ulid();
+            let now = self.now();
+            tx.execute(
+                "INSERT INTO bot_runs (id, artifact_id, person, request, thread_ids_json, status,
+                    model, key_source, base_version, created_at, updated_at, agent_grant,
+                    kind, bindings_json, request_json, started_by, parent_run)
+                 VALUES (?1, ?2, ?3, 'other', '[]', 'queued', ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10,
+                    ?11, ?12, ?13)",
+                params![
+                    id,
+                    new.artifact_id,
+                    new.person,
+                    new.model,
+                    new.key_source.as_str(),
+                    new.base_version,
+                    now,
+                    new.agent_grant,
+                    new.kind,
+                    new.bindings.to_json(),
+                    new.request.to_string(),
+                    started_by,
+                    new.parent_run
+                ],
+            )?;
+            let mut rec = AuditRecord::new(AuditKind::BotRunStart, now)
+                .with("run", id.as_str())
+                .with("request", RequestKind::Other.as_str())
+                .with("kind", new.kind.as_str())
+                .with("thread_ids", Vec::<String>::new())
+                .with("model", new.model.as_str())
+                .with("key_source", new.key_source.as_str())
+                .with("started_by", started_by.as_str());
+            if let Some(parent) = &new.parent_run {
+                rec = rec.with("parent_run", parent.as_str());
+            }
+            rec.ids.artifact = Some(new.artifact_id.clone());
+            self.record_audit(tx, ctx, rec)?;
+            Ok(run_in(tx, &id)?.expect("the run was just made"))
+        })
+    }
+
+    /// Keeps `v`, a variant's copy, by its hash; a copy already kept under
+    /// it stays (its bytes are the same).
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn put_variant_text(&self, v: &VariantText) -> Result<()> {
+        let now = self.now();
+        self.with_tx(|tx| put_variant_text_in(tx, v, &now))
+    }
+
+    /// The variant's copy kept under `sha256`, when one is.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn variant_text(&self, sha256: &str) -> Result<Option<VariantText>> {
+        self.with_read(|c| {
+            Ok(c.query_row(
+                "SELECT sha256, path, version, json FROM bot_variant_texts WHERE sha256 = ?1",
+                params![sha256],
+                |r| {
+                    Ok(VariantText {
+                        sha256: r.get(0)?,
+                        path: r.get(1)?,
+                        version: r.get::<_, i64>(2)?.try_into().unwrap_or(0),
+                        json: r.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
+        })
+    }
+
     /// [`Store::create_run_of`], held to `max_live` runs that have not
     /// ended (queued, running, stopping or parked) of `new.started_by`:
     /// they are counted in the transaction that makes the run, so starts
@@ -2132,6 +2373,54 @@ impl Store {
         })
     }
 
+    /// Records the pieces run `id`'s prompt was made of (`pieces`, a JSON
+    /// array of `{name, sha256}`), while no turn of the run has committed:
+    /// each attempt of a first turn writes the pieces of what it is about
+    /// to send, the last one before its commit stands, and the first
+    /// committed turn's stored system blocks are what they describe. Once
+    /// a turn has committed, nothing changes them. Answers whether this
+    /// call wrote them.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn set_run_pieces(&self, id: &str, pieces: &serde_json::Value) -> Result<bool> {
+        let text = pieces.to_string();
+        self.with_tx(|tx| {
+            Ok(tx.execute(
+                "UPDATE bot_runs SET pieces_json = ?2 WHERE id = ?1 AND NOT EXISTS
+                   (SELECT 1 FROM bot_steps WHERE run_id = ?1 AND kind = 'turn'
+                      AND committed_at IS NOT NULL)",
+                params![id, text],
+            )? > 0)
+        })
+    }
+
+    /// The pieces run `id`'s prompt was made of, as
+    /// [`Store::set_run_pieces`] recorded them; `None` before they
+    /// are, or for no such run.
+    ///
+    /// # Errors
+    /// The database's; `Corrupt` for a stored value that is not JSON.
+    pub fn run_pieces(&self, id: &str) -> Result<Option<serde_json::Value>> {
+        let text: Option<String> = self.with_read(|c| {
+            Ok(c.query_row(
+                "SELECT pieces_json FROM bot_runs WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten())
+        })?;
+        text.map(|t| {
+            serde_json::from_str(&t).map_err(|_| CoreError::Corrupt {
+                artifact_id: String::new(),
+                column: "bot_runs.pieces_json",
+                version: None,
+            })
+        })
+        .transpose()
+    }
+
     /// Records when run `id` is next due (`None`: at once), as the driver
     /// that let it wait decided, so a driver that starts later (a restarted
     /// daemon, a new Durable Object incarnation) does not tick it early.
@@ -2495,7 +2784,8 @@ impl Store {
             }
             let now = clax_core::time::stamp(at);
             tx.execute(
-                "UPDATE bot_steps SET committed_at = ?3, payload_json = ?4 WHERE run_id = ?1 AND n = ?2",
+                "UPDATE bot_steps SET committed_at = ?3, payload_json = ?4, kept_json = NULL
+                  WHERE run_id = ?1 AND n = ?2",
                 params![id, n, now, commit.payload.to_string()],
             )?;
             crate::bot_messages::deliver_in(tx, id, n, &commit.delivered, &now)?;
@@ -2647,6 +2937,64 @@ impl Store {
         })
     }
 
+    /// The snapshot of long-lived state run `id`'s open step `n` began
+    /// with ([`Store::set_step_kept_once`]), as it was written; `None`
+    /// when none was written, or `n` is not open.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn step_kept(&self, id: &str, n: i64) -> Result<Option<String>> {
+        self.with_read(|c| {
+            Ok(c.query_row(
+                "SELECT kept_json FROM bot_steps
+                  WHERE run_id = ?1 AND n = ?2 AND committed_at IS NULL",
+                params![id, n],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten())
+        })
+    }
+
+    /// Keeps `json`, the snapshot of long-lived state run `id`'s open step
+    /// `n` begins with, unless the step keeps one already, for `driver`,
+    /// which holds the run's claim; answers the one the step keeps (the
+    /// first written wins), so every attempt of the step begins with the
+    /// same snapshot. The commit of the step clears it
+    /// ([`Store::commit_bot_step_on`]). The store reads nothing of it.
+    ///
+    /// # Errors
+    /// `NotFound`; `run_not_claimed` when `driver` does not hold the run;
+    /// `run_invalid` when `n` is not the run's open step; the store's.
+    pub fn set_step_kept_once(
+        &self,
+        id: &str,
+        driver: &DriverId,
+        n: i64,
+        json: &str,
+    ) -> Result<String> {
+        let driver = driver.as_str();
+        self.with_tx(|tx| {
+            let run = run_in(tx, id)?.ok_or(CoreError::NotFound)?;
+            check_claim(&run, driver)?;
+            if open_step_in(tx, id)?.filter(|s| s.n == n).is_none() {
+                return Err(invalid(format!(
+                    "step {n} of run {id} is not begun and uncommitted"
+                )));
+            }
+            tx.execute(
+                "UPDATE bot_steps SET kept_json = ?3
+                  WHERE run_id = ?1 AND n = ?2 AND kept_json IS NULL",
+                params![id, n, json],
+            )?;
+            Ok(tx.query_row(
+                "SELECT kept_json FROM bot_steps WHERE run_id = ?1 AND n = ?2",
+                params![id, n],
+                |r| r.get::<_, String>(0),
+            )?)
+        })
+    }
+
     /// Counts one more failed commit of run `id`'s open step `n`; returns
     /// how many there have been (0 when `n` is not the open step).
     ///
@@ -2701,6 +3049,10 @@ impl Store {
     ///
     /// # Errors
     /// The store's.
+    /// The rows of a pack library's inner calls (`seq` from
+    /// [`INNER_CALLS_SEQ`]) are never counted: they are a library's own
+    /// calls, journaled under the script's call that ran it, which is
+    /// counted once as itself.
     pub fn bot_calls_counted(&self, id: &str, ops: &[&str], not_done: &[&str]) -> Result<u64> {
         if ops.is_empty() {
             return Ok(0);
@@ -2721,7 +3073,7 @@ impl Store {
         };
         self.with_read(|c| {
             let mut q = c.prepare(&format!(
-                "SELECT COUNT(*) FROM bot_calls WHERE run_id = ?1 AND op IN ({}){not_done_sql}",
+                "SELECT COUNT(*) FROM bot_calls WHERE run_id = ?1 AND seq < {INNER_CALLS_SEQ} AND op IN ({}){not_done_sql}",
                 op_marks.join(", ")
             ))?;
             let args: Vec<&dyn rusqlite::ToSql> = std::iter::once(&id as &dyn rusqlite::ToSql)
@@ -2730,6 +3082,37 @@ impl Store {
                 .collect();
             let n: i64 = q.query_row(args.as_slice(), |r| r.get(0))?;
             Ok(u64::try_from(n).unwrap_or(0))
+        })
+    }
+
+    /// The journal's entry for call `seq` of step `n` of run `id`, when it
+    /// holds one, by the primary key alone.
+    ///
+    /// # Errors
+    /// The store's; `Conversion` for a result that does not read as JSON.
+    pub fn bot_call(&self, id: &str, n: i64, seq: i64) -> Result<Option<CallEntry>> {
+        self.with_read(|c| {
+            Ok(c.prepare_cached(&format!(
+                "SELECT {CALL_COLS} FROM bot_calls WHERE run_id = ?1 AND step_n = ?2 AND seq = ?3"
+            ))?
+            .query_row(params![id, n, seq], row_to_call)
+            .optional()?)
+        })
+    }
+
+    /// Whether the journal holds an entry of step `n` of run `id` at a
+    /// place from `lo` to `hi`, both included: whether a pack library's
+    /// call, whose inner calls take that range, was begun.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn has_bot_call_in(&self, id: &str, n: i64, lo: i64, hi: i64) -> Result<bool> {
+        self.with_read(|c| {
+            let mut q = c.prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM bot_calls WHERE run_id = ?1 AND step_n = ?2 \
+                 AND seq BETWEEN ?3 AND ?4)",
+            )?;
+            Ok(q.query_row(params![id, n, lo, hi], |r| r.get::<_, bool>(0))?)
         })
     }
 
@@ -3383,6 +3766,10 @@ pub fn args_hash(args: &Value) -> String {
     canon(args, &mut s);
     clax_core::audit::sha256_hex(s.as_bytes())
 }
+
+/// The first journal place of a pack library's inner calls, 2^52
+/// (`clax_pack_run::INNER_SEQ`): above every script call's and notice's.
+pub const INNER_CALLS_SEQ: i64 = 1 << 52;
 
 /// One entry of a step's call journal: a script's call `seq` (from 0)
 /// made in attempt `attempt`, its op and the SHA-256 of its arguments, and
@@ -4927,6 +5314,57 @@ mod tests {
         assert_eq!(st.open_step(&run.id).unwrap().unwrap().failures, 2);
     }
 
+    /// A script step's snapshot of long-lived state: kept for the open
+    /// step by the driver that holds the run, the first written answered
+    /// to every later write (so each attempt begins with it), refused to
+    /// a driver without the claim and for a step that is not open, and
+    /// cleared when the step commits.
+    #[test]
+    fn a_steps_snapshot_is_written_once_and_cleared_by_its_commit() {
+        let (_d, st) = store();
+        let run = new_run(&st);
+        let d = DriverId::named("d1");
+        st.claim_run(&run.id, &d, 60).unwrap();
+        st.begin_step(&run.id, &d, 1, StepKind::Script).unwrap();
+        assert_eq!(st.step_kept(&run.id, 1).unwrap(), None);
+        let first = r#"[{"part":"seen","version":3,"json":"[1]"}]"#;
+        assert_eq!(st.set_step_kept_once(&run.id, &d, 1, first).unwrap(), first);
+        // Begun again: the snapshot stays, and a second write keeps it.
+        st.begin_step(&run.id, &d, 1, StepKind::Script).unwrap();
+        assert_eq!(st.set_step_kept_once(&run.id, &d, 1, "[]").unwrap(), first);
+        assert_eq!(st.step_kept(&run.id, 1).unwrap().as_deref(), Some(first));
+        assert_eq!(
+            code(st.set_step_kept_once(&run.id, &DriverId::named("d2"), 1, "[]")),
+            "run_not_claimed"
+        );
+        assert_eq!(
+            code(st.set_step_kept_once(&run.id, &d, 2, "[]")),
+            "run_invalid"
+        );
+        st.commit_bot_step(
+            &bot(),
+            &run.id,
+            &d,
+            1,
+            StepCommit {
+                payload: json!({"kept": {"began": [{"part": "seen", "version": 3}]}}),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(st.step_kept(&run.id, 1).unwrap(), None);
+        let held: Option<String> = st
+            .with_read(|c| {
+                Ok(c.query_row(
+                    "SELECT kept_json FROM bot_steps WHERE run_id = ?1 AND n = 1",
+                    params![run.id],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(held, None, "the commit clears it");
+    }
+
     #[test]
     fn the_call_journal_answers_a_repeated_key_and_refuses_a_reused_one() {
         let (_d, st) = store();
@@ -5099,6 +5537,15 @@ mod tests {
                 json!({"code": "effect_limit"}),
             ),
             call(&other.id, 1, 0, "desk.notify", true, Value::Null),
+            // A pack library's inner call: never one of the run's own.
+            call(
+                &run.id,
+                1,
+                INNER_CALLS_SEQ,
+                "desk.notify",
+                true,
+                Value::Null,
+            ),
         ] {
             st.record_bot_call(&entry).unwrap();
         }

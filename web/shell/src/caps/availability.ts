@@ -9,7 +9,9 @@
 // (device-link.ts); `home` when declared, the Clax app hosts the view and
 // the app says this view is its home app (`home.available`); `net` to the
 // owner shell when declared; `shell` to the owner shell and editors (the
-// viewer's `may_edit`) when declared; `site` (no
+// viewer's `may_edit`) when declared; `bot` to the owner shell when
+// declared (its runs act as, and are paid by, the person; viewers wait for
+// who-pays and their consent); `site` (no
 // capability a page declares: the relay of a page's own site API calls)
 // where the Clax app hosts the view; claude.ai's `files` and `mcp` never.
 
@@ -41,6 +43,8 @@ export function isAvailable(name: string, declared: Declared, owner: boolean, se
     case "home": return declares(name, declared) && served.home === true;
     // The owner's views only: the fetch route takes the token (net.ts).
     case "net": return owner && declares(name, declared);
+    // The owner's views only: a run the page starts is the person's, on their credits.
+    case "bot": return owner && declares(name, declared);
     // The owner's and editors' views: a reader's tour has no Fork or Publish to point at.
     case "shell": return (owner || served.edits === true) && declares(name, declared);
     // Not a capability a page declares: the relay of its own site's API

@@ -294,6 +294,53 @@ async fn a_publish_whose_pack_is_refused_is_an_error_naming_each_refusal() {
     );
 }
 
+/// A publish whose pack's case fails is an error naming the pack and the
+/// case, with what the case expected and what came back.
+#[tokio::test]
+async fn a_publish_whose_pack_case_fails_is_an_error_naming_the_case() {
+    let ts = TestServer::spawn().await;
+    let t = tools_for(&ts);
+    let files: BTreeMap<String, Option<FileArg>> = clax_testkit::packs::BOARD
+        .iter()
+        .map(|(path, text)| {
+            let text = if *path == "packs/board/cases/move-to-doing.json" {
+                text.replacen(
+                    r#""result": { "id": "c1", "title": "Write the spec", "column": "Doing" }"#,
+                    r#""result": { "id": "c1", "title": "Write the spec", "column": "Done" }"#,
+                    1,
+                )
+            } else {
+                (*text).to_string()
+            };
+            let arg = FileArg {
+                content: Some(text),
+                ..Default::default()
+            };
+            ((*path).to_string(), Some(arg))
+        })
+        .collect();
+    let refused = err(t
+        .publish(Parameters(PublishArgs {
+            files: Some(files),
+            ..html("Board", "<p>1")
+        }))
+        .await);
+    let e = &refused["error"];
+    assert_eq!(e["code"], "tests_failed", "{refused}");
+    assert_eq!(
+        e["message"], "packs/board: 1 of 2 tests failed (move-to-doing)",
+        "{refused}"
+    );
+    let case = &e["packs"][0]["cases"][0];
+    assert_eq!(case["name"], "move-to-doing", "{refused}");
+    assert_eq!(case["expected"]["result"]["column"], "Done", "{refused}");
+    assert_eq!(case["got"]["result"]["column"], "Doing", "{refused}");
+    assert!(
+        ts.store.list_artifacts().unwrap().is_empty(),
+        "nothing published"
+    );
+}
+
 #[tokio::test]
 async fn publish_says_what_waits_for_approval() {
     let ts = TestServer::spawn().await;

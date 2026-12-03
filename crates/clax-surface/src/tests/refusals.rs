@@ -431,12 +431,12 @@ fn typescript_outside_the_format_is_refused() {
 #[test]
 fn names_are_checked() {
     // Reserved names: `clax`, one of its namespaces, one of the core's.
-    for name in ["clax", "files", "runs", "content"] {
+    for name in ["clax", "files", "runs", "content", "kept", "skills"] {
         refused(
             &format!("// A host's file.\ndeclare const {name}: {{}};"),
             2,
             &format!(
-                "`{name}` is a reserved name: a host's surface may not be named `clax` or as one of Clax's own namespaces (artifact, artifacts, clax, content, db, draft, files, runs, threads, web)"
+                "`{name}` is a reserved name: a host's surface may not be named `clax` or as one of Clax's own namespaces (artifact, artifacts, clax, content, db, draft, files, kept, runs, skills, threads, web)"
             ),
         );
     }

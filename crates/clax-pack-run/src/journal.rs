@@ -17,8 +17,8 @@ use clax_bot_sandbox::{HostError, MaybeSendSync};
 use clax_store::app_data::OpId;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 pub use clax_store::bot_runs::args_hash;
 
@@ -32,6 +32,11 @@ pub const INNER_SEQ: i64 = 1 << 52;
 /// is one byte of its place ([`inner_seq`]), from 1. A library's call
 /// limit is at most this ([`crate::LibraryLimits::validate`]).
 pub const MAX_INNER_CALLS: u32 = 255;
+
+/// How many levels of inner calls [`inner_seq`] places: a library the
+/// script called, and below it, dependencies (section 8.10) three deep.
+/// A chain of libraries is at most this long.
+pub const PLACE_LEVELS: usize = 4;
 
 /// The outer places [`inner_seq`] encodes: a script's own calls, which
 /// take places from 0 up, below 2^20.
@@ -58,7 +63,7 @@ pub const MAX_OUTER_SEQ: i64 = (1 << 20) - 1;
 pub fn inner_seq(outer_seq: i64, path: &[u8]) -> Option<i64> {
     if !(0..=MAX_OUTER_SEQ).contains(&outer_seq)
         || path.is_empty()
-        || path.len() > 4
+        || path.len() > PLACE_LEVELS
         || path.contains(&0)
     {
         return None;
@@ -148,10 +153,15 @@ pub trait InnerJournal: MaybeSendSync {
 /// are written under `memory:<n>:<i>`, `n` this journal's own number in
 /// the process, so two journals over one store never share an
 /// operation ID.
-#[derive(Debug)]
+///
+/// A dependency's call one level below ([`MemoryJournal::nested`]) keeps
+/// its rows in the same journal, under the path of the call that made
+/// it, as a run keeps them at `inner_seq(outer, path)`.
+#[derive(Clone, Debug)]
 pub struct MemoryJournal {
     n: u64,
-    rows: Mutex<BTreeMap<u8, InnerRow>>,
+    prefix: Vec<u8>,
+    rows: Arc<Mutex<BTreeMap<Vec<u8>, InnerRow>>>,
 }
 
 impl Default for MemoryJournal {
@@ -159,7 +169,8 @@ impl Default for MemoryJournal {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         MemoryJournal {
             n: NEXT.fetch_add(1, Ordering::Relaxed),
-            rows: Mutex::default(),
+            prefix: Vec::new(),
+            rows: Arc::default(),
         }
     }
 }
@@ -170,19 +181,50 @@ impl MemoryJournal {
         MemoryJournal::default()
     }
 
-    /// The rows kept, by index.
+    /// The rows kept at this journal's level, by index.
     #[must_use]
     pub fn rows(&self) -> BTreeMap<u8, InnerRow> {
-        self.rows.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        let d = self.prefix.len();
+        self.lock()
+            .iter()
+            .filter(|(path, _)| path.len() == d + 1 && path.starts_with(&self.prefix))
+            .map(|(path, row)| (path[d], row.clone()))
+            .collect()
+    }
+
+    /// Every row kept, at every level, by its path from the top.
+    #[must_use]
+    pub fn all(&self) -> BTreeMap<Vec<u8>, InnerRow> {
+        self.lock().clone()
     }
 
     /// Drops the row at `i`, as a crash between a write and its row
     /// leaves the journal.
     pub fn forget(&self, i: u8) {
-        self.rows
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&i);
+        let path = self.path(i);
+        self.lock().remove(&path);
+    }
+
+    /// The journal of the dependency call this journal's library makes at
+    /// its inner call `i`: the same rows, one level below; `None` past
+    /// the levels a run places ([`PLACE_LEVELS`]).
+    #[must_use]
+    pub fn nested(&self, i: u8) -> Option<MemoryJournal> {
+        (self.prefix.len() + 1 < PLACE_LEVELS && i > 0).then(|| MemoryJournal {
+            n: self.n,
+            prefix: self.path(i),
+            rows: self.rows.clone(),
+        })
+    }
+
+    fn path(&self, i: u8) -> Vec<u8> {
+        let mut path = self.prefix.clone();
+        path.push(i);
+        path
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<Vec<u8>, InnerRow>> {
+        self.rows.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -190,26 +232,19 @@ impl MemoryJournal {
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl InnerJournal for MemoryJournal {
     async fn row(&self, i: u8) -> Result<Option<InnerRow>, HostError> {
-        Ok(self
-            .rows
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&i)
-            .cloned())
+        Ok(self.lock().get(&self.path(i)).cloned())
     }
 
     async fn keep(&self, i: u8, row: &InnerRow) -> Result<(), HostError> {
-        self.rows
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(i)
-            .or_insert_with(|| row.clone());
+        let path = self.path(i);
+        self.lock().entry(path).or_insert_with(|| row.clone());
         Ok(())
     }
 
     fn op_id(&self, i: u8, op: &str, args_hash: &str) -> Option<OpId> {
+        let path: Vec<String> = self.path(i).iter().map(u8::to_string).collect();
         Some(OpId {
-            id: format!("memory:{}:{i}", self.n),
+            id: format!("memory:{}:{}", self.n, path.join(".")),
             digest: format!("{op}:{args_hash}"),
         })
     }

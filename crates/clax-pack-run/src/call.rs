@@ -1,8 +1,9 @@
 //! One library call, start to end (the Pack API reference, sections 8.4,
 //! 8.8 and 8.9).
 
+use crate::deps::{Deps, Flat, Tree};
 use crate::docs::LibraryDocs;
-use crate::host::{Gate, LIBRARY_OPS, LibraryHost};
+use crate::host::{Gate, LIBRARY_OPS, LibraryHost, Nest};
 use crate::journal::{InnerJournal, MAX_INNER_CALLS};
 use crate::settle::{CODE_PROVIDER_ERROR, HostEnd, cut, settle};
 use clax_bot_sandbox::{CallRecord, CancelToken, ErrorKind, HostError, Limits, Sandbox, Script};
@@ -119,7 +120,14 @@ pub struct LibraryOutcome {
     /// The inner calls the library made, in order, as the sandbox
     /// recorded them.
     pub calls: Vec<CallRecord>,
+    /// What it used, its dependencies' calls included: the CPU and busy
+    /// time of every sandbox of its tree, and the memory of its deepest
+    /// chain (section 8.10).
     pub usage: LibraryUsage,
+    /// Whether a batch of the call, or of a dependency call below it,
+    /// reached the store (or a row says one may have): whatever it
+    /// answered, a write may have landed (section 8.10).
+    pub landed: bool,
 }
 
 /// Runs one call of a pack's library in a fresh sandbox (section 8):
@@ -146,6 +154,32 @@ pub async fn call_library(
     gate: &dyn Gate,
     cancel: &CancelToken,
 ) -> LibraryOutcome {
+    let packs: [ValidPack; 0] = [];
+    let level = Flat {
+        journal,
+        docs,
+        gate,
+    };
+    let tree = Tree::new(call.limits);
+    let deps = Deps {
+        packs: &packs,
+        sandbox,
+        cancel,
+    };
+    call_library_at(call, Nest::new(deps, &level, call.now_ms, call.seed, &tree)).await
+}
+
+/// [`call_library`] at a level of a call tree (section 8.10): the
+/// library's journal, documents and gate are `nest.level`'s, and its
+/// `clax.<dep>.<op>` calls, for each operation its `needs.packs`
+/// declares, are answered by the dependency's library one level below,
+/// among `nest.deps.packs`, the whole tree under the limits of
+/// `nest.tree` (the outer call's: `call.limits` for the outer call, made
+/// with [`Nest::new`] over a [`Tree`] of those limits). What the
+/// dependency calls use is added to the call's usage, and the outer
+/// call's logs are the tree's.
+pub async fn call_library_at<'a>(call: &'a LibraryCall<'a>, nest: Nest<'a>) -> LibraryOutcome {
+    let (sandbox, cancel) = (nest.deps.sandbox, nest.deps.cancel);
     let pack = call.pack;
     let unrun = |why: String| LibraryOutcome {
         settled: Err(HostError::new(CODE_PROVIDER_ERROR, cut(&why))),
@@ -156,6 +190,7 @@ pub async fn call_library(
             memory_bytes: call.limits.0.memory_bytes,
             ..LibraryUsage::default()
         },
+        landed: false,
     };
     if let Err(e) = call.limits.validate() {
         return unrun(format!(
@@ -170,28 +205,65 @@ pub async fn call_library(
         ));
     };
     let script = Script::new(format!("{}/lib.js", pack.name), body)
-        .with_ops(LIBRARY_OPS)
+        .with_ops(
+            LIBRARY_OPS.iter().map(ToString::to_string).chain(
+                pack.manifest
+                    .packs
+                    .iter()
+                    .flat_map(|(dep, ops)| ops.iter().map(move |op| format!("{dep}.{op}"))),
+            ),
+        )
         .with_clax_error()
         .with_determinism(call.now_ms, call.seed);
-    let host = LibraryHost::new(pack, docs, journal, gate);
+    // A call of an operation tagged `@read` writes nothing, nor does
+    // anything below it.
+    let reads = pack
+        .surface
+        .operation(&format!("{}.{}", pack.name, call.op))
+        .is_some_and(|o| o.op.access == clax_surface::Access::Read);
+    let read = nest
+        .read
+        .or_else(|| reads.then_some((pack.name.as_str(), call.op)));
+    let tree = nest.tree;
+    let host = LibraryHost::nested(pack, Nest { read, ..nest });
     let outcome = sandbox.run(&script, &host, &call.limits.0, cancel).await;
+    tree.spend_cpu(outcome.cpu_us);
     let end = HostEnd {
         diverged: host.diverged(),
         broken: host.broken(),
         landed: host.landed(),
+        begun: tree.begun(),
+        exhausted: host.exhausted(),
+        failed_below: host.failed_below(),
     };
+    let landed = host.landed();
+    let below = host.usage_below();
     let (settled, end) = settle(call, &outcome, end);
+    // A sandbox of the tree that ran out ends the whole tree so.
+    if let (LibraryEnd::OutOfCompute(kind), Err(e)) = (end, &settled) {
+        tree.exhaust(kind, e.message.clone());
+    }
+    let logs = if nest.depth == 0 {
+        tree.all_logs(outcome.logs)
+    } else {
+        let at = format!("{}.{}: ", pack.name, call.op);
+        tree.keep_logs(outcome.logs.iter().map(|l| format!("{at}{l}")).collect());
+        outcome.logs
+    };
     LibraryOutcome {
         settled,
         end,
         usage: LibraryUsage {
-            cpu_us: outcome.cpu_us,
-            busy_us: outcome.busy_us,
-            mem_peak_bytes: outcome.mem_peak_bytes,
-            memory_bytes: call.limits.0.memory_bytes,
+            cpu_us: outcome.cpu_us + below.cpu_us,
+            busy_us: outcome.busy_us + below.busy_us,
+            // One chain of sandboxes is alive at once: this one and the
+            // deepest below it.
+            mem_peak_bytes: outcome.mem_peak_bytes + below.mem_peak_bytes,
+            memory_bytes: call.limits.0.memory_bytes + below.memory_bytes,
             wall_us: outcome.wall_us,
         },
-        logs: outcome.logs,
+        logs,
         calls: outcome.calls,
+        landed,
     }
 }

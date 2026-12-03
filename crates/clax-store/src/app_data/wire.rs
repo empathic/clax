@@ -7,7 +7,7 @@
 //! ([`super::AuditEnv`]), and an error as [`WireError`], whose fixed codes
 //! map back to [`CoreError`].
 
-use super::kept::{KeptPart, KeptState, KeptWrite, KeptWritten};
+use super::kept::{KeptPart, KeptPartInfo, KeptState, KeptWrite, KeptWritten};
 use super::{AppData, DocView, Exported, ExportedDoc, Fold, WriteCtx};
 use crate::audit::AuditRow;
 use crate::docs::{
@@ -178,6 +178,12 @@ pub enum AppDataOp {
     KeptStates,
     /// [`AppData::kept_delete`].
     KeptDelete { name: String },
+    /// [`AppData::applied_batch`].
+    Applied { op: super::OpId },
+    /// [`AppData::applied_kept`].
+    KeptApplied { op: super::OpId },
+    /// [`AppData::kept_index`].
+    KeptIndex,
 }
 
 /// A document with its authors.
@@ -279,6 +285,13 @@ pub enum AppDataReply {
     KeptStates(Vec<KeptState>),
     /// `KeptDelete`'s: the parts it removed.
     KeptDeleted(u64),
+    /// `Applied`'s: what the batch made under the operation ID answered,
+    /// when one was.
+    Applied(Option<Vec<Written>>),
+    /// `KeptApplied`'s: the commit's answer, when it was made.
+    KeptApplied(Option<Vec<KeptWritten>>),
+    /// `KeptIndex`'s.
+    KeptIndexed(Vec<KeptPartInfo>),
     /// A change's reply, with the audit records it made here: the
     /// records the store wrote since just before the change, which the
     /// host copies into the instance's history.
@@ -585,10 +598,31 @@ impl AppDataReply {
         }
     }
 
+    pub fn into_applied(self) -> Result<Option<Vec<Written>>> {
+        match self.ok()? {
+            AppDataReply::Applied(w) => Ok(w),
+            r => Err(unexpected("applied", &r)),
+        }
+    }
+
     pub fn into_kept_deleted(self) -> Result<u64> {
         match self.ok()? {
             AppDataReply::KeptDeleted(n) => Ok(n),
             r => Err(unexpected("kept_delete", &r)),
+        }
+    }
+
+    pub fn into_kept_applied(self) -> Result<Option<Vec<KeptWritten>>> {
+        match self.ok()? {
+            AppDataReply::KeptApplied(w) => Ok(w),
+            r => Err(unexpected("kept_applied", &r)),
+        }
+    }
+
+    pub fn into_kept_index(self) -> Result<Vec<KeptPartInfo>> {
+        match self.ok()? {
+            AppDataReply::KeptIndexed(p) => Ok(p),
+            r => Err(unexpected("kept_index", &r)),
         }
     }
 
@@ -793,6 +827,9 @@ impl AppData {
             }
             AppDataOp::KeptStates => AppDataReply::KeptStates(self.kept_states()?),
             AppDataOp::KeptDelete { name } => AppDataReply::KeptDeleted(self.kept_delete(&name)?),
+            AppDataOp::Applied { op } => AppDataReply::Applied(self.applied_batch(&op)?),
+            AppDataOp::KeptApplied { op } => AppDataReply::KeptApplied(self.applied_kept(&op)?),
+            AppDataOp::KeptIndex => AppDataReply::KeptIndexed(self.kept_index()?),
         })
     }
 }

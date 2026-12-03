@@ -223,6 +223,10 @@ need!(ThreadResolve, Comments, "resolve", Filtered, DEFAULT_LIMIT);
 need!(ThreadReopen, Comments, "resolve", Filtered, DEFAULT_LIMIT);
 need!(ThreadDelete, Comments, "resolve", Own, DEFAULT_LIMIT);
 need!(ThreadSend, Comments, "send", Filtered, DEFAULT_LIMIT);
+// A run of a clax's own agent is sent work, as a thread to ClaxBot is.
+need!(AgentRunsStart, Comments, "send", Own, DEFAULT_LIMIT);
+need!(AgentRunsGet, Comments, "read", Own, DEFAULT_LIMIT);
+need!(AgentRunsCancel, Comments, "send", Own, DEFAULT_LIMIT);
 need!(ThreadsSendBatch, Comments, "send", Filtered, DEFAULT_LIMIT);
 need!(ThreadHandoff, Comments, "reply", Filtered, DEFAULT_LIMIT);
 need!(DocsGet, Db, "read", Filtered, DEFAULT_LIMIT);
@@ -412,6 +416,21 @@ pub const ROUTES: &[(&str, &str, NeedInfo)] = &[
         "POST",
         "/api/artifacts/{aid}/threads:send",
         ThreadsSendBatch::INFO,
+    ),
+    (
+        "POST",
+        "/api/artifacts/{aid}/agent-runs",
+        AgentRunsStart::INFO,
+    ),
+    (
+        "GET",
+        "/api/artifacts/{aid}/agent-runs/{run}",
+        AgentRunsGet::INFO,
+    ),
+    (
+        "POST",
+        "/api/artifacts/{aid}/agent-runs/{run}/cancel",
+        AgentRunsCancel::INFO,
     ),
     ("GET", "/api/artifacts/{aid}/docs", DocsList::INFO),
     ("GET", "/api/artifacts/{aid}/docs/{*path}", DocsGet::INFO),
@@ -652,6 +671,9 @@ pub const ROUTE_NEEDS: &[RouteNeed] = &[
     route_need!("threads::reopen", ThreadReopen),
     route_need!("threads::send", ThreadSend),
     route_need!("threads::send_batch", ThreadsSendBatch),
+    route_need!("agent_runs::start", AgentRunsStart),
+    route_need!("agent_runs::get", AgentRunsGet),
+    route_need!("agent_runs::cancel", AgentRunsCancel),
     route_need!("threads::handoff", ThreadHandoff),
     route_need!("docs::list", DocsList),
     route_need!("docs::get", DocsGet),

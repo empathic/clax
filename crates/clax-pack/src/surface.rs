@@ -2,7 +2,8 @@
 //! who answers each of its operations (section 2.1), and what the
 //! checks of its skills, agents and cases ask of it (rows `F` to `H`).
 
-use crate::entries::{Case, Outcome};
+use crate::entries::{LibraryTest, Outcome};
+use crate::eval_case::{AgentOf, EvalCase, PageReply};
 use crate::refusal::{Code, Fail, Place, Step};
 use crate::settings::Settings;
 use clax_surface::json::quoted;
@@ -40,7 +41,21 @@ pub trait PackSurface {
     ///
     /// # Errors
     /// The refusal, at its step and pointer.
-    fn case(&self, case: &Case) -> Result<(), Fail>;
+    fn case(&self, case: &LibraryTest) -> Result<(), Fail>;
+
+    /// The pack's name, its surface's.
+    fn pack(&self) -> &str;
+
+    /// An eval's values against the surface (steps `H10`, `H11`, `H13`
+    /// to `H15`): each page answer's `args` (which it gives back as
+    /// `check_args` does) and `answer`, of a page operation; the agent
+    /// (`agent`, as the pack's agents have it); the request, against the
+    /// agent's kind; each page answer's operation, one the open page
+    /// answers.
+    ///
+    /// # Errors
+    /// The refusal, at its step and pointer.
+    fn eval(&self, case: &mut EvalCase, agent: &AgentOf) -> Result<(), Fail>;
 }
 
 /// The name of `op` below its surface (`columns.list` for
@@ -272,7 +287,7 @@ impl PackSurface for Answers<'_> {
         Ok(())
     }
 
-    fn case(&self, case: &Case) -> Result<(), Fail> {
+    fn case(&self, case: &LibraryTest) -> Result<(), Fail> {
         let Some(op) = self.def.operation(&case.test) else {
             return Ok(());
         };
@@ -313,5 +328,95 @@ impl PackSurface for Answers<'_> {
                 ))
             }
         }
+    }
+
+    fn pack(&self) -> &str {
+        self.def.name()
+    }
+
+    fn eval(&self, case: &mut EvalCase, agent: &AgentOf) -> Result<(), Fail> {
+        let unclaxed = |m: &str| m.strip_prefix("clax.").unwrap_or(m).to_string();
+        // The operation an answer names, when the open page answers it:
+        // what H10 and H11 check against, and H15 refuses the others.
+        let page_op = |name: &str| {
+            self.def
+                .operation(name)
+                .filter(|op| self.answerers.page.contains(below(self.def, op)))
+        };
+        // H10: each answer's arguments, as a call's are checked and
+        // given back, so that matching them is exact equality.
+        for (i, answer) in case.page.iter_mut().enumerate() {
+            let (Some(op), Some(args)) = (page_op(&answer.op), answer.args.as_ref()) else {
+                continue;
+            };
+            let checked = op.check_args(args).map_err(|e| {
+                crate::doc::at(
+                    Step::H10,
+                    Code::InvalidArgs,
+                    &format!("/page/{i}/args"),
+                    unclaxed(&e.message),
+                )
+            })?;
+            answer.args = Some(checked);
+        }
+        // H11: each answer, as the page would send it (before Clax fills
+        // in any `Content` it holds: a page is a provider).
+        for (i, answer) in case.page.iter().enumerate() {
+            let (Some(op), PageReply::Answer(v)) = (page_op(&answer.op), &answer.reply) else {
+                continue;
+            };
+            op.check_answer(v).map_err(|e| {
+                crate::doc::at(
+                    Step::H11,
+                    Code::InvalidResult,
+                    &format!("/page/{i}/answer"),
+                    unclaxed(&e.message),
+                )
+            })?;
+        }
+        // H13, H14: the agent, and the request against its kind.
+        match agent {
+            AgentOf::Unknown(why) => {
+                return Err(crate::doc::at(
+                    Step::H13,
+                    Code::UnknownAgent,
+                    "/eval",
+                    why.clone(),
+                ));
+            }
+            AgentOf::Unread => {}
+            AgentOf::Kind(kind) => {
+                if let Some(k) = self.def.kind(kind) {
+                    k.check_request(self.def, &case.request).map_err(|e| {
+                        crate::doc::at(Step::H14, Code::InvalidRequest, "/request", e.message)
+                    })?;
+                }
+            }
+        }
+        // H15: each answer's operation is the open page's.
+        for (i, answer) in case.page.iter().enumerate() {
+            if page_op(&answer.op).is_some() {
+                continue;
+            }
+            let why = if self.def.operation(&answer.op).is_some() {
+                format!(
+                    "`{}` is answered by the pack's library, not the open page: an eval scripts the page's answers only",
+                    answer.op
+                )
+            } else {
+                format!(
+                    "`{}` is no operation of the pack: an eval scripts the answers of the open page's operations, by their dotted names (`{}.…`)",
+                    quoted(&answer.op),
+                    self.def.name()
+                )
+            };
+            return Err(crate::doc::at(
+                Step::H15,
+                Code::NotPageOperation,
+                &format!("/page/{i}/op"),
+                why,
+            ));
+        }
+        Ok(())
     }
 }

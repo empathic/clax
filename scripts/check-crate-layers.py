@@ -118,8 +118,9 @@ ALLOWED = {
     "clax-bot-js": {"clax-bot-sandbox", "clax-rquickjs-core"},
     # ClaxBot's run loop: the script API, prompts, the step state machine
     # and its driver, over the store, the Messages client and the sandbox
-    # contract (never a sandbox implementation: the server wires one in).
-    "clax-bot": STORE | SAMPLE | {"clax-bot-sandbox", "clax-surface"},
+    # contract (never a sandbox implementation: the server wires one in),
+    # and a clax's packs, whose libraries its runs call (src/library.rs).
+    "clax-bot": STORE | SAMPLE | {"clax-bot-sandbox", "clax-surface", "clax-pack", "clax-pack-run"},
     # Patched copies of third-party crates under names of their own
     # (third_party/, docs/bazel.md, "Patched third-party crates").
     "clax-rquickjs-sys": set(),

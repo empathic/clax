@@ -68,6 +68,8 @@ use clax_store::bot_runs::{
     Committed, DriverId, Run, RunStatus, Step, StepCommit, StepKind, call_record, turn_record,
 };
 use clax_store::bot_settings::Setting;
+/// Script compute in the line's base ([`clax_store::credits::compute_qty`]).
+pub use clax_store::credits::compute_qty;
 use clax_store::credits::{
     Applies, KeySource, LINE_DO_REQUESTS, LINE_HARNESS_FEE, LINE_TOOLPATH_STORAGE, Metered, Rate,
     RateSource, TOKEN_UNITS, Unit, parse_token_line, row_credits_milli, token_line, week_end,
@@ -114,6 +116,11 @@ pub struct RunSettings {
     /// Runs of one person one driver drives at once, within
     /// `concurrency`: the setting `per_person_concurrency` (default 1).
     pub per_person_concurrency: u32,
+    /// Runs of a pack's evals one driver drives at once, in their own
+    /// lane ([`crate::driver::Lane::Eval`]), counted toward neither
+    /// `concurrency` nor `per_person_concurrency`: the setting
+    /// `eval_concurrency` (default 1).
+    pub eval_concurrency: u32,
     /// The model of each tier. A run made on a tier takes the model it
     /// names ([`RunSettings::model`]), kept with the run from then on.
     pub models: BotModels,
@@ -155,6 +162,7 @@ impl Default for RunSettings {
             max_run_minutes: 30,
             concurrency: 4,
             per_person_concurrency: 1,
+            eval_concurrency: 1,
             models: BotModels::default(),
             script_cpu_ms: 2_000,
             script_memory_mib: 64,
@@ -205,6 +213,8 @@ impl RunSettings {
             concurrency: u32::try_from(int(Setting::Concurrency)?).unwrap_or(d.concurrency),
             per_person_concurrency: u32::try_from(int(Setting::PerPersonConcurrency)?)
                 .unwrap_or(d.per_person_concurrency),
+            eval_concurrency: u32::try_from(int(Setting::EvalConcurrency)?)
+                .unwrap_or(d.eval_concurrency),
             models: BotModels {
                 quick: text(Setting::model(ModelTier::Quick))?,
                 default: text(Setting::model(ModelTier::Default))?,
@@ -366,7 +376,8 @@ impl Deps {
         clock: Arc<dyn Clock>,
     ) -> Deps {
         let mut providers = Providers::new();
-        providers.register_clax(store.clone(), host, None, clock.clone());
+        providers.register_clax(store.clone(), host.clone(), None, clock.clone());
+        providers.register_kept(store.clone(), host);
         Deps {
             store,
             client,
@@ -1087,14 +1098,6 @@ fn observed_entry(model: &str, ks: KeySource, u: Usage, streamed: usize, rates: 
         e["billed_micro_usd"] = json!(b);
     }
     e
-}
-
-/// Script compute in the line's base, MiB·ms: CPU time at the configured
-/// memory limit, rounded up.
-#[must_use]
-pub fn compute_qty(cpu_us: u64, memory_mib: u32) -> i64 {
-    let q = (u128::from(cpu_us) * u128::from(memory_mib)).div_ceil(1000);
-    i64::try_from(q).unwrap_or(i64::MAX)
 }
 
 /// The per-step lines every step charges beside its own: the harness fee
@@ -2148,15 +2151,62 @@ impl Tick<'_> {
                     return self.fail(&e.code, Some(&e.message)).await;
                 }
             };
+            // The pack agent the run is of, when it is one, asked as the
+            // prompt file is.
+            let agent = match kind.agent(info) {
+                Ok(agent) => agent,
+                Err(e) if e.retryable => {
+                    return Err(CoreError::invalid(
+                        "prompt_unread",
+                        format!("the agent of run {}: {}", self.run.id, e.message),
+                    ));
+                }
+                Err(e) => {
+                    tracing::warn!("clax-bot: run {} has no agent words: {e}", self.run.id);
+                    return self.fail(&e.code, Some(&e.message)).await;
+                }
+            };
             let request = kind.request(info).await.map_err(|e| e.to_string());
             let request = request.and_then(|resolved| {
                 let bound = self.surfaces.definitions();
+                // A run of a pack's agent declares its base agent's
+                // operations in Clax's block (`AgentWords::declares`),
+                // whatever narrower set its binding holds.
+                let declared = agent
+                    .as_ref()
+                    .and_then(|a| a.declares.clone())
+                    .and_then(|ops| {
+                        bound
+                            .iter()
+                            .find(|(b, _)| b.surface == info.kind_surface())
+                            .map(|(b, _)| crate::surface::Binding {
+                                operations: ops,
+                                ..(*b).clone()
+                            })
+                    });
+                let bound: Vec<_> = bound
+                    .into_iter()
+                    .map(|(b, d)| match &declared {
+                        Some(x) if x.surface == b.surface => (x, d),
+                        _ => (b, d),
+                    })
+                    .collect();
                 let system = prompt::system_of(info, kind.definition(), &bound, own)?;
+                let pieces = prompt::system_pieces_of(info, kind.definition(), &bound, own)?;
                 let message = prompt::request_of(info, kind.definition(), &resolved, own)?;
-                Ok((system, message))
+                Ok((
+                    prompt::System::of(system, agent.as_ref()),
+                    prompt::recorded_pieces(&pieces, agent.as_ref()),
+                    prompt::request_with_agent(message, agent.as_ref()),
+                ))
             });
             match request {
-                Ok((system, request)) => (system, vec![Block::text(request)]),
+                Ok((system, pieces, request)) => {
+                    // What the prompt is made of, recorded by each attempt
+                    // of the first turn until one commits (Store::set_run_pieces).
+                    self.store.set_run_pieces(&self.run.id, &pieces)?;
+                    (system, vec![Block::text(request)])
+                }
                 Err(e) => {
                     tracing::warn!("clax-bot: run {} has no request context: {e}", self.run.id);
                     return self
@@ -2165,7 +2215,9 @@ impl Tick<'_> {
                 }
             }
         } else {
-            (core.system.unwrap_or_default(), Vec::new())
+            let blocks = crate::history::system_blocks(&self.steps)
+                .unwrap_or_else(|| vec![core.system.unwrap_or_default()]);
+            (prompt::System { blocks }, Vec::new())
         };
         let mut messages = core.messages;
         // The messages sent to the run that it was not given yet end
@@ -2237,10 +2289,16 @@ impl Tick<'_> {
         let mut req = MessagesRequest {
             model: self.run.model.clone(),
             max_tokens: self.settings.max_tokens,
-            system: vec![SystemBlock {
-                text: system.clone(),
-                cache_control: Some(CacheControl::default()),
-            }],
+            // Each block its own cache breakpoint: Clax's, then an
+            // agent's (prompt::System).
+            system: system
+                .blocks
+                .iter()
+                .map(|text| SystemBlock {
+                    text: text.clone(),
+                    cache_control: Some(CacheControl::default()),
+                })
+                .collect(),
             messages: with_breakpoint(messages),
             tools: tools(self.limits.script.max_result_bytes, &finish),
             tool_choice: Some(ToolChoice::Auto {
@@ -2552,7 +2610,10 @@ impl Tick<'_> {
             payload["usage"]["billed_micro_usd"] = json!(b);
         }
         if first {
-            payload["system"] = json!(system);
+            payload["system"] = json!(system.text());
+            if system.blocks.len() > 1 {
+                payload["system_blocks"] = json!(system.blocks);
+            }
         }
         if first || !delivered.is_empty() {
             payload["user"] = Value::Array(sent.iter().map(Block::to_json).collect());

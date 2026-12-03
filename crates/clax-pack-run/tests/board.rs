@@ -5,7 +5,7 @@ use crate::common::{Files, board, board_files, edited, lib, sandbox, tiny, valid
 use async_trait::async_trait;
 use clax_bot_js::{CpuClock, CpuMeter, QuickJs};
 use clax_bot_sandbox::{CancelToken, Host, Limits, Sandbox, Script, ScriptOutcome};
-use clax_pack::{Case, Observed, Outcome, Status, Verdict};
+use clax_pack::{LibraryTest, Observed, Outcome, Status, Verdict};
 use clax_pack_run::{LibraryLimits, run_case, run_cases};
 use serde_json::json;
 use std::sync::Arc;
@@ -48,7 +48,7 @@ fn with_case(mut files: Files, name: &str, seed: &str, to: &str, expect: &str) -
 
 #[tokio::test]
 async fn the_board_s_cases_pass() {
-    let results = run_cases(&sandbox(), &board(), &[]).await;
+    let results = run_cases(&sandbox(), &board(), &[], &[]).await;
     assert_eq!(
         verdicts(&results),
         [
@@ -61,8 +61,40 @@ async fn the_board_s_cases_pass() {
 
 #[tokio::test]
 async fn cases_are_selected_by_name() {
-    let results = run_cases(&sandbox(), &board(), &["move-to-doing".to_string()]).await;
+    let results = run_cases(&sandbox(), &board(), &[], &["move-to-doing".to_string()]).await;
     assert_eq!(verdicts(&results), [("move-to-doing", Status::Passed)]);
+}
+
+/// An eval (Pack API 1.1) runs a model: the library tests run without it,
+/// and naming it runs nothing.
+#[tokio::test]
+async fn an_eval_is_not_a_library_test() {
+    let mut files = edited(
+        board_files(),
+        "packs/board/pack.json",
+        r#""clax_pack": "1.0""#,
+        r#""clax_pack": "1.1""#,
+    );
+    files.insert(
+        "packs/board/cases/groom.json".into(),
+        br#"{"eval": "board/groomer", "request": {"ask": "Tidy."}, "expect": {}}"#.to_vec(),
+    );
+    let pack = valid(&files);
+    assert!(pack.cases["groom"].eval().is_some());
+    let results = run_cases(&sandbox(), &pack, &[], &[]).await;
+    assert_eq!(
+        verdicts(&results),
+        [
+            ("move-archived", Status::Passed),
+            ("move-to-doing", Status::Passed)
+        ],
+        "{results:#?}"
+    );
+    assert!(
+        run_cases(&sandbox(), &pack, &[], &["groom".to_string()])
+            .await
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -80,7 +112,7 @@ async fn a_library_that_reads_outside_needs_is_refused_forbidden() {
         "Doing",
         r#"{"error": "forbidden", "documents": "unchanged"}"#,
     );
-    let results = run_cases(&sandbox(), &valid(&files), &[]).await;
+    let results = run_cases(&sandbox(), &valid(&files), &[], &[]).await;
     assert_eq!(
         verdicts(&results),
         [
@@ -112,7 +144,13 @@ async fn a_case_whose_documents_differ_reports_the_difference() {
         r#""wip_limit": 2, "revision": 1"#,
         r#""wip_limit": 2, "revision": 2"#,
     );
-    let results = run_cases(&sandbox(), &valid(&files), &["move-to-doing".to_string()]).await;
+    let results = run_cases(
+        &sandbox(),
+        &valid(&files),
+        &[],
+        &["move-to-doing".to_string()],
+    )
+    .await;
     let (_, verdict, _) = &results[0];
     assert_eq!(verdict.status, Status::Failed);
     assert_eq!(
@@ -148,7 +186,7 @@ async fn the_store_is_unchanged_after_a_refused_call() {
         "Doing",
         r#"{"result": {"id": "c1", "title": "Write the spec", "column": "Doing"}, "documents": "unchanged"}"#,
     );
-    let results = run_cases(&sandbox(), &valid(&files), &[]).await;
+    let results = run_cases(&sandbox(), &valid(&files), &[], &[]).await;
     assert_eq!(
         verdicts(&results),
         [
@@ -212,7 +250,7 @@ async fn a_case_out_of_cpu_is_run_once_more_and_inconclusive() {
     let pack = tiny(&lib("while (true) {}", "return 1;", "return null;"));
     // Running out of CPU is provider_error (8.8), and a case that expects
     // it is still not decided (7.3).
-    let case = Case {
+    let case = LibraryTest {
         test: "t.any".into(),
         documents: Default::default(),
         args: vec![],
@@ -227,7 +265,7 @@ async fn a_case_out_of_cpu_is_run_once_more_and_inconclusive() {
         cpu_ms: 1,
         ..Limits::default()
     });
-    let observed = run_case(&sandbox, &pack, &case, limits).await;
+    let observed = run_case(&sandbox, &pack, &[], &case, limits).await;
     assert_eq!(sandbox.runs.load(Ordering::SeqCst), 2);
     assert_eq!(
         observed.inconclusive.as_deref(),
@@ -244,14 +282,14 @@ async fn a_case_s_logs_are_kept() {
         "return 1;",
         "return null;",
     ));
-    let case = Case {
+    let case = LibraryTest {
         test: "t.any".into(),
         documents: Default::default(),
         args: vec![json!({"a": 1})],
         outcome: Outcome::Result(json!({"a": 1})),
         after: Some(clax_pack::Documents::Unchanged),
     };
-    let observed = run_case(&sandbox(), &pack, &case, LibraryLimits::default()).await;
+    let observed = run_case(&sandbox(), &pack, &[], &case, LibraryLimits::default()).await;
     assert_eq!(observed.logs, [r#"moving {"a":1}"#]);
     assert_eq!(observed.inconclusive, None);
     assert_eq!(

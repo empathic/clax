@@ -390,6 +390,7 @@ mod l10 {
     pub(super) fn module_source_opt(m: &str) -> Option<&'static str> {
         Some(match m {
             "admin" => include_str!("admin.rs"),
+            "agent_runs" => include_str!("agent_runs.rs"),
             "analytics" => include_str!("analytics.rs"),
             "app_bundles" => include_str!("app_bundles.rs"),
             "app_drafts" => include_str!("app_drafts.rs"),
@@ -453,6 +454,8 @@ mod l10 {
             "agent" => include_str!("../../../clax-http/src/agent.rs"),
             "mcp" => include_str!("mcp.rs"),
             "people" => include_str!("people.rs"),
+            "pack_approvals" => include_str!("pack_approvals.rs"),
+            "pack_tests" => include_str!("pack_tests.rs"),
             "permissions" => include_str!("permissions.rs"),
             "feedback_integration" => include_str!("../integrations/feedback.rs"),
             _ => return None,
@@ -628,6 +631,10 @@ mod l10 {
         (
             "bot_joins::put",
             "a host's joins: no audit kind records them yet (crates/clax-core/src/audit/mod.rs)",
+        ),
+        (
+            "bot::kept_delete",
+            "a clax's long-lived state deleted: no audit kind records it yet (crates/clax-core/src/audit/mod.rs)",
         ),
         ("working::renew", "a heartbeat (§6.11)"),
         (
@@ -1540,6 +1547,26 @@ mod agents {
                 "POST",
                 "/api/artifacts/{aid}/threads:send",
                 Filtered,
+                Some((Comments, "send")),
+            ),
+            // Runs of a clax's own agents (step 7 of the packs design):
+            // sent work as a thread is to ClaxBot.
+            (
+                "POST",
+                "/api/artifacts/{aid}/agent-runs",
+                Own,
+                Some((Comments, "send")),
+            ),
+            (
+                "GET",
+                "/api/artifacts/{aid}/agent-runs/{run}",
+                Own,
+                Some((Comments, "read")),
+            ),
+            (
+                "POST",
+                "/api/artifacts/{aid}/agent-runs/{run}/cancel",
+                Own,
                 Some((Comments, "send")),
             ),
             (

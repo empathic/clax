@@ -2,7 +2,10 @@
 //! against the reference's own example and the sandbox's body check.
 
 use super::{board, check};
-use crate::{BODY_PREFIX, Place, Settings, library_body, read_library, strip_exports};
+use crate::{
+    BODY_PREFIX, MODULE_PREFIX, Place, Settings, library_body, page_module, read_library,
+    strip_exports,
+};
 use serde_json::{Value, json};
 
 fn board_lib() -> String {
@@ -151,6 +154,49 @@ fn every_body_passes_the_sandbox_s_check() {
             clax_bot_sandbox::check_body(&body).unwrap_or_else(|e| panic!("{e:?}\n{body}"));
         }
     }
+}
+
+/// The page's module (section 8.11) and the sandbox's body (8.4) run
+/// the same text: S′ after a first-line prefix, then a call line. Line N
+/// of `lib.js` is line N of both, and the module parses as a module.
+#[test]
+fn the_page_module_and_the_sandbox_body_agree() {
+    let lib = read_library(&board_lib()).unwrap();
+    let module = lib.page_module();
+    let body = lib.body("move", &[json!("c1"), json!("Doing")]).unwrap();
+    let stripped = lib.stripped();
+    assert_eq!(&module[MODULE_PREFIX.len()..][..stripped.len()], stripped);
+    assert_eq!(&body[BODY_PREFIX.len()..][..stripped.len()], stripped);
+    let lines: Vec<&str> = module.lines().collect();
+    assert_eq!(
+        lines[0],
+        "export default async function (clax) { // The board's library: one call of one operation per fresh sandbox."
+    );
+    let n = stripped.lines().count();
+    // S′ ends with its own line feed; the call line follows a blank one,
+    // as in the body.
+    assert_eq!(lines.len(), n + 4, "{module}");
+    assert_eq!(lines[n], "");
+    assert_eq!(
+        lines[n + 1],
+        r#"switch (arguments[1]) { case "cards": return await cards(...arguments[2]); case "columns.list": return await listColumns(...arguments[2]); case "move": return await move(...arguments[2]); }"#
+    );
+    assert_eq!(
+        lines[n + 2],
+        r#"throw new TypeError("no library operation " + arguments[1]);"#
+    );
+    assert_eq!(lines[n + 3], "}");
+    assert_eq!(lines.len(), n + 4);
+    for (k, line) in board_lib().lines().enumerate().skip(1) {
+        if !line.starts_with("export") {
+            assert_eq!(lines[k], line);
+        }
+    }
+    // A module, with no early error the parser reports.
+    let allocator = oxc_allocator::Allocator::default();
+    let parsed = oxc_parser::Parser::new(&allocator, &module, oxc_span::SourceType::mjs()).parse();
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    assert_eq!(page_module("", &Default::default()).lines().count(), 4);
 }
 
 #[test]

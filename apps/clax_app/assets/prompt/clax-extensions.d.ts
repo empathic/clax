@@ -579,6 +579,40 @@ declare namespace ClaxExtensions {
       url: string;
     }
   }
+
+  /**
+   * A pack of this clax, as `claude.pack(name)` resolves it (the Pack API
+   * reference, 8.11): one async function per operation its library
+   * answers, under its name below the surface (`move`, `"columns.list"`),
+   * each a call of the same library a ClaxBot run calls, with the same
+   * checks of its arguments and result and the same codes. The library
+   * runs in the page as the viewer, at the viewer's level under the clax's
+   * db rules; its writes are pinned and all-or-nothing, never
+   * last-writer-wins.
+   */
+  interface Pack {
+    readonly [operation: string]: (...args: any[]) => Promise<unknown>;
+  }
+
+  /**
+   * The `code` of an `Error` a pack's call rejects with (8.8): one the
+   * operation declares with `@throws`, or one of these.
+   *
+   * - `conflict`: another write landed first; read again and call again.
+   *   `op` and `path` name the batch entry.
+   * - `forbidden`: the library reached past what it may (its `needs`, a
+   *   viewer's private documents, a write the viewer may not make), or
+   *   (`pack_data_changed` at the start of the message) the page is an
+   *   older version of a clax whose pack now stores another shape: reload.
+   * - `invalid_args`: arguments the operation's types refuse.
+   * - `invalid_result`: the library answered what the operation's types
+   *   refuse, or threw a code it does not declare.
+   * - `provider_error`: the library failed (a `TypeError`, say).
+   * - `unavailable` (`retryable`): the site did not answer; nothing was
+   *   written. `unknown_outcome`: it did not answer after the write was
+   *   sent, which may have taken effect.
+   */
+  type PackErrorCode = "conflict" | "forbidden" | "invalid_args" | "invalid_result" | "provider_error" | "unavailable" | "unknown_outcome";
 }
 
 /** What Clax adds to `window.claude` (`claude.d.ts` `interface Claude`). */
@@ -592,4 +626,14 @@ interface Claude {
    * id`. A value that is not an asset ID gives a URL that answers 404.
    */
   assetUrl(id: string): string;
+  /**
+   * The pack `name` of this clax (`packs/<name>/`, listed in `clax.json`'s
+   * `bot.packs`), from the version this page is: an object with one async
+   * function per operation its library answers, or `null` for a name that
+   * is no pack of that version, where the page cannot load its library,
+   * and on a Clax without packs. Memoised per name; it never rejects. A
+   * Clax whose bridge predates packs has no `pack`, so write
+   * `await claude.pack?.("board") ?? null`.
+   */
+  pack(name: string): Promise<ClaxExtensions.Pack | null>;
 }

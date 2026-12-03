@@ -2,7 +2,7 @@
 //! exact JSON equality, the documents' difference, and the verdict of
 //! one case. Pure: what a case's call did is its caller's to observe.
 
-use crate::entries::{Case, Documents, Outcome, Store};
+use crate::entries::{Documents, LibraryTest, Outcome, Store};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
@@ -148,7 +148,7 @@ pub struct Verdict {
 /// checks the store, the store is the expected one (the seed for
 /// `"unchanged"`). An observation that is inconclusive is never judged.
 #[must_use]
-pub fn judge_case(case: &Case, observed: &Observed) -> Verdict {
+pub fn judge_case(case: &LibraryTest, observed: &Observed) -> Verdict {
     let mut verdict = Verdict {
         status: Status::Passed,
         expected: case.outcome.clone(),

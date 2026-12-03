@@ -127,14 +127,25 @@ export type BotStep = {
   /** Live only, from a turn's `turn_delta`s: the reasoning summary as it
    * streams, and the tool call's input (JSON, partial) as it is written. */
   thinking?: string; input?: string;
+  /** A script step of a run started on a long-lived state: the state's
+   * name and the parts the step began with, read and committed, by name
+   * and version, never a value (the step's payload holds the same,
+   * docs/superpowers/plans/2026-12-01-claxbot-packs-long-lived-state.md
+   * section 10). Not sent by the daemon's step view yet. */
+  kept?: StepKept | null;
 };
+/** One part of a long-lived state as a step names it. */
+export type KeptRef = { part: string; version: number };
+/** What a script step did with its run's long-lived state (`BotStep.kept`). */
+export type StepKept = { name: string; began: KeptRef[]; read: KeptRef[]; committed: KeptRef[] };
 /** `GET /api/bot/runs/<id>`: a run with its steps. `draft` is set while the
  * run holds an unpublished draft (§6.3), and `url` opens it.
  * `last_event_id` is the ID of the newest event this state includes (null
  * before the first): the panel opens the events with it as
  * `Last-Event-ID`, so it hears every later event once (`RunEvent`). */
 export type BotRun = {
-  id: string; artifact_id: string; thread_ids: string[]; request: "thread" | "brief";
+  /** `other` for a run of a kind not Clax's own: on an artifact, a run of one of its packs' agents (`AgentRun`). */
+  id: string; artifact_id: string; thread_ids: string[]; request: "thread" | "brief" | "other";
   status: RunStatus; reason?: StopReason | null;
   model: string; key_source: "instance" | "own";
   /** The person the run acts for: their person key (`*owner` for the owner) and name. */
@@ -148,6 +159,36 @@ export type BotRun = {
 };
 /** A run as `GET /api/bot/runs?artifact=` lists it: without its steps. */
 export type RunSummary = Omit<BotRun, "steps">;
+
+/** A model tier an agent names (the Pack API reference, 5.3). */
+export type Tier = "quick" | "default" | "complex";
+/** A run of a clax's agent, as `GET /api/artifacts/<id>/agent-runs/<run>`
+ * answers it (docs/contract.md, "Runs of a pack's agent"): the run, with
+ * `agent` (`<pack>/<agent>`, or a variant's path `clax:agents/<name>`),
+ * `kind` (`<pack>.<kind>`) and `result` (the kind's result once it
+ * finished, else null). Every string in it but the IDs is a pack author's
+ * or a variant writer's text, and the result is the run's: untrusted,
+ * shown as text.
+ *
+ * The rest is what the run keeps as it was made and the panel shows when
+ * the view gives it; the daemon's view does not give it yet: the packs it
+ * bound, each at its hash; the packs left out, each with why (`waiting`,
+ * `withdrawn`, `name_taken`, `limit`, `unsupported`, `tests_failed`); the
+ * variant it ran, with its version and the SHA-256 of the copy it kept;
+ * its model tier; and the long-lived state it was started on. */
+export type AgentRun = RunSummary & {
+  agent: string | null; kind?: string | null; result?: unknown;
+  packs?: { name: string; hash: string }[];
+  packs_left_out?: { name: string; why: string }[];
+  variant?: { path: string; version: number; sha256: string } | null;
+  tier?: Tier | null;
+  kept?: string | null;
+};
+
+/** One part of a long-lived state as `GET /api/artifacts/<id>/kept` lists it: never its value. */
+export type KeptPart = { part: string; version: number; bytes: number; updated_at: string };
+/** One long-lived state of a clax: its name, its parts' total size, when a part last changed, and its parts. */
+export type KeptState = { name: string; bytes: number; updated_at: string; parts: KeptPart[] };
 
 /** The events of `GET /api/bot/runs/<id>/events` (§10), each event's `data`
  * as JSON. Every event carries an SSE `id` of `<step>.<attempt>:<seq>`, all
@@ -379,6 +420,12 @@ export async function startRun(artifact_id: string, thread_ids: string[]): Promi
 export const getRun = (id: string) => call<BotRun>(`/api/bot/runs/${e(id)}`);
 export const listRuns = (artifact: string) => call<{ runs: RunSummary[] }>(`/api/bot/runs${query({ artifact })}`);
 export const cancelRun = (id: string) => call<{ run: RunSummary }>(`/api/bot/runs/${e(id)}/cancel`, "POST", {});
+/** Run `run` of a clax's agent on artifact `aid`; 404 for a run that is none. */
+export const getAgentRun = (aid: string, run: string) => call<{ run: AgentRun }>(`/api/artifacts/${e(aid)}/agent-runs/${e(run)}`);
+/** The clax's long-lived states (403 or 404 to whoever may not use them). */
+export const keptStates = (aid: string) => call<{ states: KeptState[] }>(`/api/artifacts/${e(aid)}/kept`);
+/** Deletes every part of state `name` (a name may hold `/`: each segment is encoded). */
+export const deleteKept = (aid: string, name: string) => call<{ name: string; parts: number }>(`/api/artifacts/${e(aid)}/kept/${name.split("/").map(e).join("/")}`, "DELETE");
 /** The run's event stream after event `after` (`Last-Event-ID`; none: from
  * its first), as the response whose body `readSse` reads. */
 export async function runEvents(id: string, signal: AbortSignal, after?: string | null): Promise<Response> {

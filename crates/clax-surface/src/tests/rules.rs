@@ -148,7 +148,7 @@ fn prose_after_allow_is_not_read_as_patterns() {
     let reserved = Reserved::of(&[&own()]);
     let clax_name = reserved
         .names()
-        .find(|n| !["clax", "runs", "content"].contains(n))
+        .find(|n| !["clax", "runs", "content", "kept", "skills"].contains(n))
         .unwrap()
         .to_string();
     let d = host(&dts_kind(&format!("K. @allow * {clax_name}"), "null")).unwrap();

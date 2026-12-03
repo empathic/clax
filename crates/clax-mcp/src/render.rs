@@ -256,6 +256,35 @@ mod tests {
         assert_eq!(r.is_error, Some(true));
     }
 
+    /// A publish refused for its packs' tests keeps every member of the
+    /// daemon's error: `packs`, each case that did not pass with what was
+    /// expected and what came back, and `accept` on an undecided pack.
+    #[test]
+    fn a_test_refusal_passes_on_its_packs_and_cases() {
+        for (status, code) in [(400, "tests_failed"), (409, "tests_inconclusive")] {
+            let error = json!({"code": code, "message": "packs/board: 1 of 2 tests failed (move-to-doing)",
+                "packs": [{"pack": "board", "hash": "sha256:ab", "build": "0.7.1+lib.1+quickjs",
+                           "passed": 1, "total": 2,
+                           "accept": {"method": "PUT", "path": "/api/artifacts/a/pack-tests/sha256:ab"},
+                           "cases": [{"name": "move-to-doing", "test": "board.move", "status": "failed",
+                                      "expected": {"result": {"id": "c1"}},
+                                      "got": {"error": {"code": "wip_limit", "message": "full"}},
+                                      "documents": {"missing": [], "unexpected": [],
+                                                    "differ": [{"path": "cards/c1", "expected": {}, "got": {}}]},
+                                      "logs": []}]}]});
+            let r = client_error(
+                ClientError::Api {
+                    status,
+                    error: error.clone(),
+                },
+                DaemonLog::Served,
+            );
+            let v: Value = serde_json::from_str(&texts(&r)[0]).unwrap();
+            assert_eq!(v["error"], error);
+            assert_eq!(r.is_error, Some(true));
+        }
+    }
+
     #[test]
     fn an_unreachable_remote_daemon_names_no_local_log() {
         let err = |log| {

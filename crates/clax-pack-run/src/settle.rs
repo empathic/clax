@@ -37,8 +37,16 @@ pub(crate) struct HostEnd {
     pub diverged: Option<HostError>,
     /// The gate, the journal or the store failed.
     pub broken: Option<HostError>,
-    /// The call's batch reached the store (or a row says it did).
+    /// A batch of the call's tree reached the store (or a row says one
+    /// may have).
     pub landed: bool,
+    /// The call is an earlier attempt's, made again ([`crate::Tree::began`]):
+    /// a write of it may have landed then, before this attempt reached it.
+    pub begun: bool,
+    /// The messages of the dependency calls that failed `provider_error`.
+    pub failed_below: Vec<String>,
+    /// The limit the call's tree ran out of (section 8.10), and why.
+    pub exhausted: Option<(ErrorKind, String)>,
 }
 
 /// How the run `outcome` of `call` settles, given what its host learnt.
@@ -86,6 +94,40 @@ fn judge(
         );
     }
     let provider = |m: String| Err(HostError::new(CODE_PROVIDER_ERROR, m));
+    let failed = |m: &str| format!("{dotted} failed in {pack}/lib.js: {m}");
+    // A write of the tree may have landed, in this attempt or in the
+    // earlier one this attempt makes again: a stop that is not the
+    // library's own answer (running out, a cancel) leaves the outcome
+    // unknown, never "nothing written".
+    let interrupted = |why: &str| {
+        (
+            Err(HostError::new(
+                CODE_UNKNOWN_OUTCOME,
+                format!(
+                    "clax.{dotted}: {why} after its library's write may have reached the store. It may have taken effect"
+                ),
+            )),
+            LibraryEnd::Interrupted,
+        )
+    };
+    let wrote = host.landed || host.begun;
+    // The tree ran out, here or below: as a library that runs out of its
+    // own limit ends, whatever the library did then.
+    if let Some((kind, message)) = host.exhausted {
+        if host.begun {
+            return interrupted(&format!("the call made again ran out ({message})"));
+        }
+        return (provider(failed(&message)), LibraryEnd::OutOfCompute(kind));
+    }
+    if let Some(error) = &outcome.error {
+        match error.kind {
+            ErrorKind::Cancelled if wrote => return interrupted("the run was cancelled"),
+            ErrorKind::CpuLimit | ErrorKind::MemoryLimit | ErrorKind::CallLimit if host.begun => {
+                return interrupted(&format!("the call made again ran out ({})", error.message));
+            }
+            _ => {}
+        }
+    }
     let Some(operation) = call.pack.surface.operation(&dotted) else {
         return (
             provider(format!("{dotted} is no operation of the pack")),
@@ -106,7 +148,6 @@ fn judge(
         };
         return (settled, LibraryEnd::Returned);
     };
-    let failed = |m: &str| format!("{dotted} failed in {pack}/lib.js: {m}");
     match error.kind {
         ErrorKind::ResultTooLarge => (
             invalid(format!(
@@ -127,6 +168,12 @@ fn judge(
                 .to_string();
             let settled = if code == "conflict" || code == "forbidden" {
                 Err(HostError::new(code, message))
+            } else if code == CODE_PROVIDER_ERROR && host.failed_below.contains(&message) {
+                // A dependency's failure the library did not catch is its
+                // own failure (8.8, 8.10), not a code it minted.
+                provider(failed(&format!(
+                    "a call of another pack's library failed: {message}"
+                )))
             } else if CORE_CODES.contains(&code) {
                 invalid(format!(
                     "the library threw `{code}`, a code only Clax's core gives: {message}"

@@ -856,6 +856,37 @@ impl<'a> Claim<'a> {
             .map_err(|e| host_error(&e))
     }
 
+    /// [`Claim::entry`] for a call whose arguments' hash is `args_hash`
+    /// already (a pack library's inner call, which the library host
+    /// hashed as it checked the journal).
+    ///
+    /// # Errors
+    /// As [`Claim::entry`].
+    pub fn entry_hashed(
+        &self,
+        place: &CallPlace,
+        op: &str,
+        args_hash: &str,
+    ) -> Result<CallEntry, HostError> {
+        self.store
+            .call_entry(
+                self.run_id,
+                self.driver,
+                place.step,
+                place.attempt,
+                place.seq,
+                op,
+                args_hash,
+            )
+            .map_err(|e| host_error(&e))
+    }
+
+    /// The store the claim is on.
+    #[must_use]
+    pub fn store(&self) -> &'a Store {
+        self.store
+    }
+
     /// The core's part of journaling: writes `answer` to the call to `op`
     /// on `args` at `place` as [`Answer::journal`] says, and nothing for
     /// [`Journal::Written`], [`Journal::Unwritten`] and
@@ -871,7 +902,9 @@ impl<'a> Claim<'a> {
             "a call that charged is journaled by its provider, with its charge"
         );
         let keep = match answer.journal() {
-            Journal::Written | Journal::Unwritten | Journal::Waiting => return,
+            Journal::Written | Journal::Unwritten | Journal::Waiting | Journal::Abandoned => {
+                return;
+            }
             Journal::Answer => true,
             Journal::Outcome => false,
         };
@@ -1044,6 +1077,13 @@ impl<'a> StepCx<'a> {
 // A call and its answer
 // ---------------------------------------------------------------------------
 
+/// Whether a binding's scope is a pack's (`{"pack": {…}}`, the pack's
+/// pin, `crate::library`): a clax's pack bound into a run by its hash.
+#[must_use]
+pub fn pack_scope(scope: &Value) -> bool {
+    scope.get("pack").is_some_and(Value::is_object)
+}
+
 /// One call of a script, as a session is given it.
 #[derive(Clone, Copy, Debug)]
 pub struct Call<'a> {
@@ -1088,6 +1128,10 @@ pub enum Journal {
     /// the answer is brought to it, or the call is made again and
     /// answered.
     Waiting,
+    /// No one does, and no one answers the script: the call took effect
+    /// and its row could not be written ([`Answer::abandoned`]). The
+    /// attempt is abandoned and the step executed again.
+    Abandoned,
 }
 
 /// The host error code of a call whose provider answered what it may
@@ -1256,6 +1300,24 @@ impl Answer {
     #[must_use]
     pub fn unwritten(e: HostError) -> Answer {
         Answer::new(Err(e), Journal::Unwritten)
+    }
+
+    /// The call took effect and its row could not be written after it
+    /// (`e` says why): no answer may be given, since one the script
+    /// caught could lead it to make the effect again under another key.
+    /// No one journals it, the script is not answered, and the attempt
+    /// is abandoned as a lost claim abandons it: the tick fails, and the
+    /// step executed again makes the call again under its key, which the
+    /// provider answers as it answered (`Script step`, `StepHost::ask`).
+    #[must_use]
+    pub fn abandoned(e: HostError) -> Answer {
+        Answer::new(Err(e), Journal::Abandoned)
+    }
+
+    /// Whether this is [`Answer::abandoned`].
+    #[must_use]
+    pub fn is_abandoned(&self) -> bool {
+        self.journal == Journal::Abandoned
     }
 
     /// No answer yet: the provider holds the call under its key
@@ -1711,7 +1773,7 @@ pub async fn perform(
         // A call its session answered unwritten may have reached its
         // host (an outside provider's that could not read the outcome):
         // the attempt counts it, never fewer.
-        if sent && answer.journal() == Journal::Unwritten {
+        if sent && matches!(answer.journal(), Journal::Unwritten | Journal::Abandoned) {
             claim.unjournaled(call.place, call.op);
         }
         claim.record(call.place, call.op, call.raw, &answer);
@@ -2185,6 +2247,18 @@ pub trait StepSession: MaybeSendSync {
     /// the attempt it was made in is not committed.
     async fn call(&self, call: Call<'_>) -> Answer;
 
+    /// The snapshot of long-lived state the step's script begins with
+    /// (`clax_bot_sandbox::Script::kept`), from the session of a run's
+    /// binding of the core surface `kept` ([`crate::kept`]): its text, or
+    /// why the script may not run on it. A failure that is retryable
+    /// fails the tick, and the step is begun again; any other ends the
+    /// run `failed` under its code before the script runs (`forbidden`:
+    /// the run may no longer use the state). `None`, unless the session
+    /// says otherwise: the script has no `kept`.
+    fn kept(&self) -> Option<Result<String, HostError>> {
+        None
+    }
+
     /// Ends the session: what the step's commit must include of it.
     /// Called once, after the last of the session's calls has returned
     /// or been dropped.
@@ -2339,6 +2413,20 @@ pub trait SurfaceProvider: MaybeSendSync {
     /// kept); a retryable one (it could not be read now) fails the tick,
     /// which is made again.
     fn prompt(&self) -> Result<Option<&str>, HostError> {
+        Ok(None)
+    }
+
+    /// The words of the pack agent the run is of
+    /// ([`crate::prompt::AgentWords`]), when it is one: a run of one sends
+    /// them in a system block of their own after Clax's, and a variant's
+    /// beside the request ([`crate::prompt::System`]). `Ok(None)`, unless
+    /// the provider says otherwise. Asked of the provider of the surface
+    /// that declared the run's kind, by the run's first turn, as
+    /// [`SurfaceProvider::prompt`] is, with the same errors.
+    ///
+    /// # Errors
+    /// As [`SurfaceProvider::prompt`]'s.
+    fn agent(&self, _run: &RunInfo) -> Result<Option<crate::prompt::AgentWords>, HostError> {
         Ok(None)
     }
 
@@ -2706,6 +2794,9 @@ pub struct FakeSurfaceState {
     /// How many times the fake was asked for a run's request
     /// ([`SurfaceProvider::request`]).
     pub requests: usize,
+    /// The pack agent a run of the fake's kinds is of
+    /// ([`SurfaceProvider::agent`]); `None`, of none.
+    pub agent: Option<crate::prompt::AgentWords>,
 }
 
 /// A [`SurfaceProvider`] for tests, with state of its own and no store
@@ -3062,6 +3153,10 @@ impl SurfaceProvider for FakeSurfaceProvider {
 
     fn audit_subject(&self, _binding: &Binding) -> Option<AuditIds> {
         self.lock().subject.clone()
+    }
+
+    fn agent(&self, _run: &RunInfo) -> Result<Option<crate::prompt::AgentWords>, HostError> {
+        Ok(self.lock().agent.clone())
     }
 
     /// The request as stored, as a provider that says nothing answers;

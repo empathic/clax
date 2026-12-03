@@ -1,0 +1,1577 @@
+{
+  "about": "Inner calls as the sandbox's engine takes them (crates/clax-bot-js; crates/clax-bot-sandbox, Host calls): counted and measured in UTF-8 when made, sent one at a time once the library waits, never once its body settled; and the limits on calls, arguments, the result and a message. Run by crates/clax-pack-run/tests/conformance.rs and web/bridge/test/pack-conformance.test.ts.",
+  "packs": {
+    "e": {
+      "needs": {
+        "read": [
+          "cards"
+        ],
+        "write": [
+          "cards"
+        ]
+      },
+      "surface": "/** A pack whose library makes its inner calls as the engine takes them. */\ndeclare const e: {\n  /** Makes a batch it does not await, and returns. @write */\n  dangle(): Promise<unknown>;\n  /** Makes a read and a batch pinned to it before awaiting either. @write */\n  ahead(): Promise<unknown>;\n  /** Makes `n` reads, one after another. @read */\n  flood(n: Int): Promise<unknown>;\n  /** Makes 250 calls the engine refuses, then 150 reads. @read */\n  refused(): Promise<unknown>;\n  /** Awaits what never settles. @read */\n  hang(): Promise<unknown>;\n  /** A batch whose arguments are over the limit in UTF-8 and under it in UTF-16. @write */\n  heavy(): Promise<unknown>;\n  /** A result over the limit in UTF-8 and under it in UTF-16. @read */\n  wide(): Promise<unknown>;\n  /** Fails with a message over the limit, cut on a character's boundary. @read @throws mine */\n  loud(): Promise<unknown>;\n  /** Calls after its body settled are never sent. @write */\n  after(): Promise<unknown>;\n};\n",
+      "lib": "// Inner calls as the engine takes them (crates/clax-bot-js).\nexport async function dangle() {\n  clax.db.batch([{ op: \"set\", collection: \"cards\", id: \"z\", data: {} }]);\n  return 1;\n}\n\nexport async function ahead() {\n  const p = clax.db.get(\"cards\", \"c1\");\n  const w = clax.db.batch([{ op: \"set\", collection: \"cards\", id: \"c1\", data: { t: 2 }, if_version: 1 }]);\n  await p;\n  return await w;\n}\n\nexport async function flood(n) {\n  for (let i = 0; i < n; i++) await clax.db.get(\"cards\", \"c1\");\n  return n;\n}\n\nexport async function refused() {\n  for (let i = 0; i < 250; i++) await clax.db.get(10n, \"c1\").catch(() => null);\n  for (let i = 0; i < 150; i++) await clax.db.get(\"cards\", \"c1\");\n  return 1;\n}\n\nexport async function hang() {\n  await new Promise(() => {});\n}\n\nexport async function heavy() {\n  const big = \"€\".repeat(40000);\n  try {\n    await clax.db.batch([1, 2, 3].map((i) => ({ op: \"set\", collection: \"cards\", id: \"h\" + i, data: { big } })));\n  } catch (e) {\n    return [e.name, e.code ?? null];\n  }\n  return \"sent\";\n}\n\nexport async function wide() {\n  return \"é\".repeat(40000);\n}\n\nexport async function loud() {\n  throw clax.error(\"mine\", \"€\".repeat(2000));\n}\n\nexport async function after() {\n  await clax.db.get(\"cards\", \"c1\");\n  Promise.resolve().then(() => clax.db.batch([{ op: \"set\", collection: \"cards\", id: \"late\", data: {} }]));\n  return 1;\n}\n",
+      "manifest": {
+        "clax_surface": 1,
+        "name": "e",
+        "operations": [
+          {
+            "access": "write",
+            "description": "Makes a batch it does not await, and returns.",
+            "name": "dangle",
+            "params": [],
+            "result": {}
+          },
+          {
+            "access": "write",
+            "description": "Makes a read and a batch pinned to it before awaiting either.",
+            "name": "ahead",
+            "params": [],
+            "result": {}
+          },
+          {
+            "access": "read",
+            "description": "Makes `n` reads, one after another.",
+            "name": "flood",
+            "params": [
+              {
+                "name": "n",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            ],
+            "result": {}
+          },
+          {
+            "access": "read",
+            "description": "Makes 250 calls the engine refuses, then 150 reads.",
+            "name": "refused",
+            "params": [],
+            "result": {}
+          },
+          {
+            "access": "read",
+            "description": "Awaits what never settles.",
+            "name": "hang",
+            "params": [],
+            "result": {}
+          },
+          {
+            "access": "write",
+            "description": "A batch whose arguments are over the limit in UTF-8 and under it in UTF-16.",
+            "name": "heavy",
+            "params": [],
+            "result": {}
+          },
+          {
+            "access": "read",
+            "description": "A result over the limit in UTF-8 and under it in UTF-16.",
+            "name": "wide",
+            "params": [],
+            "result": {}
+          },
+          {
+            "access": "read",
+            "description": "Fails with a message over the limit, cut on a character's boundary.",
+            "name": "loud",
+            "params": [],
+            "result": {},
+            "throws": [
+              "mine"
+            ]
+          },
+          {
+            "access": "write",
+            "description": "Calls after its body settled are never sent.",
+            "name": "after",
+            "params": [],
+            "result": {}
+          }
+        ],
+        "rules": "A pack whose library makes its inner calls as the engine takes them."
+      },
+      "module": "export default async function (clax) { // Inner calls as the engine takes them (crates/clax-bot-js).\n       async function dangle() {\n  clax.db.batch([{ op: \"set\", collection: \"cards\", id: \"z\", data: {} }]);\n  return 1;\n}\n\n       async function ahead() {\n  const p = clax.db.get(\"cards\", \"c1\");\n  const w = clax.db.batch([{ op: \"set\", collection: \"cards\", id: \"c1\", data: { t: 2 }, if_version: 1 }]);\n  await p;\n  return await w;\n}\n\n       async function flood(n) {\n  for (let i = 0; i < n; i++) await clax.db.get(\"cards\", \"c1\");\n  return n;\n}\n\n       async function refused() {\n  for (let i = 0; i < 250; i++) await clax.db.get(10n, \"c1\").catch(() => null);\n  for (let i = 0; i < 150; i++) await clax.db.get(\"cards\", \"c1\");\n  return 1;\n}\n\n       async function hang() {\n  await new Promise(() => {});\n}\n\n       async function heavy() {\n  const big = \"€\".repeat(40000);\n  try {\n    await clax.db.batch([1, 2, 3].map((i) => ({ op: \"set\", collection: \"cards\", id: \"h\" + i, data: { big } })));\n  } catch (e) {\n    return [e.name, e.code ?? null];\n  }\n  return \"sent\";\n}\n\n       async function wide() {\n  return \"é\".repeat(40000);\n}\n\n       async function loud() {\n  throw clax.error(\"mine\", \"€\".repeat(2000));\n}\n\n       async function after() {\n  await clax.db.get(\"cards\", \"c1\");\n  Promise.resolve().then(() => clax.db.batch([{ op: \"set\", collection: \"cards\", id: \"late\", data: {} }]));\n  return 1;\n}\n\nswitch (arguments[1]) { case \"after\": return await after(...arguments[2]); case \"ahead\": return await ahead(...arguments[2]); case \"dangle\": return await dangle(...arguments[2]); case \"flood\": return await flood(...arguments[2]); case \"hang\": return await hang(...arguments[2]); case \"heavy\": return await heavy(...arguments[2]); case \"loud\": return await loud(...arguments[2]); case \"refused\": return await refused(...arguments[2]); case \"wide\": return await wide(...arguments[2]); }\nthrow new TypeError(\"no library operation \" + arguments[1]);\n}\n"
+    }
+  },
+  "cases": [
+    {
+      "name": "a call not awaited when the body settles is never sent",
+      "pack": "e",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "dangle",
+        "args": []
+      },
+      "expect": {
+        "value": 1
+      },
+      "inner": []
+    },
+    {
+      "name": "calls reach the host one at a time, in the order made",
+      "pack": "e",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "ahead",
+        "args": []
+      },
+      "expect": {
+        "value": [
+          {
+            "id": "c1",
+            "version": 2
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.batch"
+        }
+      ],
+      "after": {
+        "cards": {
+          "c1": {
+            "t": 2
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      }
+    },
+    {
+      "name": "as many calls as the limit",
+      "pack": "e",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "flood",
+        "args": [
+          200
+        ]
+      },
+      "expect": {
+        "value": 200
+      },
+      "inner": [
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        }
+      ]
+    },
+    {
+      "name": "one call past the limit",
+      "pack": "e",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "flood",
+        "args": [
+          201
+        ]
+      },
+      "expect": {
+        "code": "provider_error"
+      },
+      "inner": [
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        }
+      ]
+    },
+    {
+      "name": "calls the engine refuses count toward the limit",
+      "pack": "e",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "refused",
+        "args": []
+      },
+      "expect": {
+        "code": "provider_error"
+      },
+      "inner": []
+    },
+    {
+      "name": "a body that awaits what never settles",
+      "pack": "e",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "hang",
+        "args": []
+      },
+      "expect": {
+        "code": "provider_error"
+      },
+      "inner": []
+    },
+    {
+      "name": "arguments over the limit in UTF-8 are refused before the host",
+      "pack": "e",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "heavy",
+        "args": []
+      },
+      "expect": {
+        "value": [
+          "TypeError",
+          null
+        ]
+      },
+      "inner": []
+    },
+    {
+      "name": "a result over the limit in UTF-8",
+      "pack": "e",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "wide",
+        "args": []
+      },
+      "expect": {
+        "code": "invalid_result"
+      },
+      "inner": []
+    },
+    {
+      "name": "a message is cut on a character's boundary",
+      "pack": "e",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "loud",
+        "args": []
+      },
+      "expect": {
+        "code": "mine",
+        "message_bytes": 4095
+      },
+      "inner": []
+    },
+    {
+      "name": "a call made once the body settled is never sent",
+      "pack": "e",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "after",
+        "args": []
+      },
+      "expect": {
+        "value": 1
+      },
+      "inner": [
+        {
+          "op": "db.get"
+        }
+      ]
+    }
+  ]
+}

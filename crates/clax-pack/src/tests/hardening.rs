@@ -428,7 +428,9 @@ fn messages_name_things_as_a_pack_writes_them() {
         Some(&manifest_with("\"1.0\"", "\"2.0\"")),
     )]);
     assert!(
-        r.refusals[0].message.ends_with("this Clax speaks 1.0"),
+        r.refusals[0]
+            .message
+            .ends_with("this Clax speaks 1.0 to 1.1"),
         "{}",
         r.refusals[0].message
     );

@@ -26,9 +26,17 @@
 //! - The limits are `clax_pack::Settings::default()`; a pack's surface may
 //!   take no name of Clax's own (`Reserved::of` ClaxBot's surface).
 //!
+//! - Then, with [`PackCheck::with_tests`], each pack's cases
+//!   ([`crate::pack_tests`]): a version is recorded only when every pack
+//!   it carries passes them, else refused `tests_failed` or
+//!   `tests_inconclusive`. A cached answer of the static checks still asks
+//!   the tests, which answer from their kept results.
+//!
 //! A hosted Worker installs no check, so its store refuses a version that
-//! lists packs (`packs_unavailable`).
+//! lists packs (`packs_unavailable`). A hosted native daemon installs one
+//! without the tests ([`install`]).
 
+use crate::pack_tests::Tests;
 use clax_core::model::FileMeta;
 use clax_core::packs::{CODE_INVALID_PACK, PackRefused, VersionCheck, VersionPack, VersionTree};
 use clax_core::{CoreError, Result};
@@ -52,18 +60,30 @@ pub struct PackCheck {
     /// The packs answered for a set of files, by [`files_key`], newest
     /// last.
     passed: Mutex<VecDeque<(String, Vec<VersionPack>)>>,
+    /// The packs' tests, after the static checks; `None` checks the files
+    /// alone.
+    tests: Option<Tests>,
 }
 
 impl PackCheck {
     /// A check under `settings`, refusing a pack whose surface takes a name
-    /// of `reserved`.
+    /// of `reserved`, running no test.
     #[must_use]
     pub fn new(settings: Settings, reserved: Reserved) -> PackCheck {
         PackCheck {
             settings,
             reserved,
             passed: Mutex::new(VecDeque::new()),
+            tests: None,
         }
+    }
+
+    /// This check, with the packs' tests ([`Tests`]) after its static
+    /// checks.
+    #[must_use]
+    pub fn with_tests(mut self, tests: Tests) -> PackCheck {
+        self.tests = Some(tests);
+        self
     }
 
     /// The check a daemon installs: the reference's default limits, and
@@ -94,9 +114,19 @@ impl PackCheck {
     }
 }
 
-/// Installs a daemon's check ([`PackCheck::for_daemon`]) on `store`.
-pub fn install(store: &Store) {
-    store.set_version_check(Arc::new(PackCheck::for_daemon()));
+/// Installs a daemon's checks on `state`'s store: [`PackCheck::for_daemon`],
+/// with the packs' tests ([`Tests::for_daemon`]) on a local daemon, and the
+/// check of every document write of its artifacts' stores for the variants
+/// ([`crate::variants::check`]). A hosted daemon runs no pack's cases, which
+/// execute the clax author's code: a version that carries packs is recorded
+/// there on the static checks alone, and the refusals it may get are those.
+pub fn install(state: &clax_http::state::AppState) {
+    let mut check = PackCheck::for_daemon();
+    if state.hosted.is_none() {
+        check = check.with_tests(Tests::for_daemon(state));
+    }
+    state.store.set_version_check(Arc::new(check));
+    state.store.set_doc_check(crate::variants::check());
 }
 
 /// Whether the check reads the file at `path`: `clax.json` and what is
@@ -124,9 +154,53 @@ impl VersionCheck for PackCheck {
     async fn check(&self, tree: &VersionTree<'_>) -> Result<Vec<VersionPack>> {
         let paths: Vec<&String> = tree.files.keys().filter(|p| read_by_check(p)).collect();
         let key = files_key(tree.files, &paths);
-        if let Some(packs) = key.as_deref().and_then(|k| self.cached(k)) {
-            return Ok(packs);
+        let cached = key.as_deref().and_then(|k| self.cached(k));
+        let (packs, valid) = match cached {
+            Some(packs) => (packs, None),
+            None => {
+                let report = self.validate(tree, &paths).await?;
+                let packs = packs_of(&report);
+                if let Some(key) = key {
+                    self.keep(key, &packs);
+                }
+                (packs, Some(report.valid))
+            }
+        };
+        if let Some(tests) = &self.tests {
+            // The packs as the static checks read them, read again when
+            // the answer came from the cache and a pack's cases must run.
+            let valid = async move || match valid {
+                Some(v) => Ok(v),
+                None => Ok(self.validate(tree, &paths).await?.valid),
+            };
+            tests.check(tree, &packs, valid).await?;
         }
+        Ok(packs)
+    }
+
+    fn bindable(
+        &self,
+        artifact: &clax_core::ArtifactId,
+        n: u32,
+        pack: &VersionPack,
+    ) -> Result<bool> {
+        match &self.tests {
+            Some(tests) => tests.bindable(artifact, n, pack),
+            None => Ok(true),
+        }
+    }
+}
+
+impl PackCheck {
+    /// The packs' tests this check runs, when it runs them.
+    #[must_use]
+    pub fn tests(&self) -> Option<&Tests> {
+        self.tests.as_ref()
+    }
+
+    /// The static checks' report on the files `paths` of `tree`; the
+    /// version's refusal when they refuse a pack.
+    async fn validate(&self, tree: &VersionTree<'_>, paths: &[&String]) -> Result<Report> {
         let over: Vec<Refusal> = paths
             .iter()
             .filter_map(|path| {
@@ -154,7 +228,7 @@ impl VersionCheck for PackCheck {
         let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
         for path in paths {
             if let Some(bytes) = tree.read(path).await? {
-                files.insert(path.clone(), bytes);
+                files.insert((*path).clone(), bytes);
             }
         }
         let (settings, reserved) = (self.settings.clone(), self.reserved.clone());
@@ -169,21 +243,22 @@ impl VersionCheck for PackCheck {
         if !report.ok() {
             return Err(refused(&report));
         }
-        let packs: Vec<VersionPack> = report
-            .valid
-            .iter()
-            .map(|p| VersionPack {
-                name: p.name.clone(),
-                hash: p.hash.to_string(),
-                clax_pack: p.manifest.version.to_string(),
-                data: p.manifest.data,
-            })
-            .collect();
-        if let Some(key) = key {
-            self.keep(key, &packs);
-        }
-        Ok(packs)
+        Ok(report)
     }
+}
+
+/// The packs a passing `report` answers, as the store records them.
+fn packs_of(report: &Report) -> Vec<VersionPack> {
+    report
+        .valid
+        .iter()
+        .map(|p| VersionPack {
+            name: p.name.clone(),
+            hash: p.hash.to_string(),
+            clax_pack: p.manifest.version.to_string(),
+            data: p.manifest.data,
+        })
+        .collect()
 }
 
 /// The refusal of a version whose packs `report` refuses (see the [module
@@ -224,6 +299,164 @@ fn refused(report: &Report) -> CoreError {
         detail,
     }
     .into()
+}
+
+/// What the approval routes read of version `n` of `id`: the daemon
+/// check's report over its `clax.json` and `packs/` files, and those
+/// files by path from the clax's root.
+///
+/// # Errors
+/// `NotFound` for a missing version; the content store's.
+pub async fn check_version(
+    st: &Store,
+    id: &clax_core::ArtifactId,
+    n: u32,
+) -> Result<(Report, BTreeMap<String, Vec<u8>>)> {
+    let v = st.get_version(id, n)?.ok_or(CoreError::NotFound)?;
+    let mut files = BTreeMap::new();
+    for path in v.files.keys().filter(|p| read_by_check(p)) {
+        if let Some((bytes, _)) = st.read_file_async(id, n, path).await? {
+            files.insert(path.clone(), bytes);
+        }
+    }
+    let check = PackCheck::for_daemon();
+    let report = clax_pack::check(&files, &check.settings, &check.reserved);
+    Ok((report, files))
+}
+
+/// A valid pack of a version as the clax's own page loads it (the Pack
+/// API reference, 8.11; `crate::routes::packs`): what its descriptor
+/// says and its library's page module.
+#[derive(Clone, Debug)]
+pub struct PagePack {
+    pub name: String,
+    /// The Pack API version it is written against.
+    pub clax_pack: String,
+    /// Its hash (the Pack API reference, section 10).
+    pub hash: String,
+    /// The version of the shape of what its library stores (9.4).
+    pub data: u32,
+    /// `pack.json`'s `needs`: `{db: {read, write}, packs}`.
+    pub needs: Value,
+    /// Its surface in the canonical manifest notation, as JSON.
+    pub surface: Value,
+    /// The operations its library answers, by name below the surface.
+    pub library: Vec<String>,
+    /// [`clax_pack::page_module`] of its library; `None` without one.
+    pub module: Option<String>,
+}
+
+impl PagePack {
+    fn of(p: &clax_pack::ValidPack) -> PagePack {
+        let patterns = |ps: &[clax_pack::CollectionPattern]| {
+            ps.iter().map(ToString::to_string).collect::<Vec<_>>()
+        };
+        PagePack {
+            name: p.name.clone(),
+            hash: p.hash.to_string(),
+            clax_pack: p.manifest.version.to_string(),
+            data: p.manifest.data,
+            needs: json!({
+                "db": {"read": patterns(&p.manifest.read), "write": patterns(&p.manifest.write)},
+                "packs": p.manifest.packs,
+            }),
+            surface: serde_json::from_str(&clax_surface::canonical_manifest(&p.surface))
+                .unwrap_or(Value::Null),
+            library: p
+                .library_functions()
+                .into_iter()
+                .map(|(op, _)| op.to_string())
+                .collect(),
+            module: p.page_module(),
+        }
+    }
+}
+
+/// How many versions' [`PagePack`]s [`page_packs`] keeps.
+pub const PAGE_CACHED: usize = 32;
+
+/// [`PagePack`]s by the [`files_key`] of the files they were made of.
+type PageCache = VecDeque<(String, Arc<Vec<PagePack>>)>;
+
+/// The [`PagePack`]s made of a set of pack files, by [`files_key`],
+/// newest last: the same files make the same packs, whatever artifact or
+/// version holds them.
+static PAGE_PACKS: std::sync::LazyLock<Mutex<PageCache>> =
+    std::sync::LazyLock::new(|| Mutex::new(VecDeque::new()));
+
+/// The valid packs version `n` of `id` carries, as its page loads them:
+/// none for a version that carries none. A version's packs passed the
+/// check before it was recorded, so each pack it carries is here. Made
+/// once for each set of pack files (by their SHA-256) among the last
+/// [`PAGE_CACHED`], so a page's loads read and check nothing again; the
+/// check runs on tokio's blocking pool.
+///
+/// # Errors
+/// `NotFound` for a missing version; the content store's.
+pub async fn page_packs(
+    st: &Store,
+    id: &clax_core::ArtifactId,
+    n: u32,
+) -> Result<Arc<Vec<PagePack>>> {
+    let v = st.get_version(id, n)?.ok_or(CoreError::NotFound)?;
+    if st.version_packs(id, n)?.is_empty() {
+        return Ok(Arc::new(Vec::new()));
+    }
+    let paths: Vec<&String> = v.files.keys().filter(|p| read_by_check(p)).collect();
+    let key = files_key(&v.files, &paths);
+    let cache = |k: &str| {
+        let kept = PAGE_PACKS.lock().unwrap_or_else(|e| e.into_inner());
+        kept.iter().find(|(x, _)| x == k).map(|(_, p)| p.clone())
+    };
+    if let Some(hit) = key.as_deref().and_then(cache) {
+        return Ok(hit);
+    }
+    let mut files = BTreeMap::new();
+    for path in paths {
+        if let Some((bytes, _)) = st.read_file_async(id, n, path).await? {
+            files.insert(path.clone(), bytes);
+        }
+    }
+    let check = PackCheck::for_daemon();
+    let made = move || {
+        let report = clax_pack::check(&files, &check.settings, &check.reserved);
+        report.valid.iter().map(PagePack::of).collect::<Vec<_>>()
+    };
+    let packs = Arc::new(if tokio::runtime::Handle::try_current().is_ok() {
+        tokio::task::spawn_blocking(made)
+            .await
+            .map_err(|_| CoreError::TaskFailed)?
+    } else {
+        made()
+    });
+    if let Some(key) = key {
+        let mut kept = PAGE_PACKS.lock().unwrap_or_else(|e| e.into_inner());
+        kept.retain(|(k, _)| *k != key);
+        if kept.len() == PAGE_CACHED {
+            kept.pop_front();
+        }
+        kept.push_back((key, packs.clone()));
+    }
+    Ok(packs)
+}
+
+/// The text kept for an approval of the pack `name`, from `files` (by path
+/// from the clax's root): every file of its directory but its `cases/`,
+/// by path from the pack's directory. A pack's files passed the check, so
+/// each is UTF-8 within the validator's limit for its place.
+#[must_use]
+pub fn kept_texts(name: &str, files: &BTreeMap<String, Vec<u8>>) -> BTreeMap<String, String> {
+    let prefix = format!("{PACKS_DIR}/{name}/");
+    files
+        .iter()
+        .filter_map(|(path, bytes)| {
+            let rel = path.strip_prefix(&prefix)?;
+            if rel.starts_with("cases/") {
+                return None;
+            }
+            Some((rel.to_string(), String::from_utf8_lossy(bytes).into_owned()))
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 //! difference and a case's verdict.
 
 use crate::{
-    Case, Differ, DocsDiff, Documents, Observed, Outcome, Status, Store, documents_diff,
+    Differ, DocsDiff, Documents, LibraryTest, Observed, Outcome, Status, Store, documents_diff,
     json_equal, judge_case,
 };
 use serde_json::{Value, json};
@@ -63,8 +63,8 @@ fn the_difference_names_missing_unexpected_and_differing_documents() {
     assert!(documents_diff(&store(json!({"a": {}})), &store(json!({}))).is_empty());
 }
 
-fn case(outcome: Outcome, after: Option<Documents>) -> Case {
-    Case {
+fn case(outcome: Outcome, after: Option<Documents>) -> LibraryTest {
+    LibraryTest {
         test: "board.move".into(),
         documents: store(json!({"cards": {"c1": {"t": 1}}})),
         args: vec![],
