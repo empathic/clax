@@ -147,6 +147,7 @@ wasm_check_test(
         "//crates/clax-content-git:clax_content_git_wasm",
         "//crates/clax-core:clax_core_wasm",
         "//crates/clax-http:clax_http_wasm",
+        "//crates/clax-stack:clax_stack_wasm",
         "//crates/clax-mcp:clax_mcp_wasm",
         "//crates/clax-pack:clax_pack_wasm",
         "//crates/clax-realtime:clax_realtime_wasm",

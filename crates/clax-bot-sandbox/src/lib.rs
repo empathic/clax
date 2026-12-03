@@ -30,7 +30,11 @@
 //! it, and line `N` of the code is line `N` in every error message (the
 //! wrapper's own first line is subtracted). Before any of it runs, code generation from strings is turned
 //! off: `eval`, `Function` and the async and generator function
-//! constructors throw `EvalError`, as they do in a Worker. There is no
+//! constructors throw `EvalError`, as they do in a Worker. No stack hands
+//! the script a function: `Error.prepareStackTrace` is fixed at
+//! `undefined` (non-writable, non-configurable), so an error's `stack` is
+//! always a string, never the engine's call-site objects, whose
+//! `getFunction` would give the sandbox's own functions. There is no
 //! `fetch`, no timer and no module loading: code that uses `import()` or
 //! `import.meta` fails [`check_body`].
 //!
@@ -70,6 +74,138 @@
 //! What an operation did to which target (for Toolpath) is the host's to
 //! record: the host knows each operation's meaning, the sandbox only its
 //! name and arguments.
+//!
+//! # Long-lived state
+//!
+//! A script with [`Script::kept`] is given a snapshot of a long-lived
+//! state: a JSON object whose members are the state's *parts*. It has the
+//! global `kept`; a script without a snapshot has no global `kept` at all.
+//! The snapshot is handed over as the JSON text of an object from each
+//! part's name to the part's own JSON text, a string
+//! (`{"seen":"[1,2]"}`; [`Script::kept`]); a part is parsed only when the
+//! script first reads it, so a script that reads one small part of a large
+//! state starts and runs whatever the rest weighs, and one that reads more
+//! than its memory holds ends with [`ErrorKind::MemoryLimit`].
+//!
+//! **The snapshot.** `kept` is an object with no prototype holding each
+//! part as an own, enumerable member (any name [`kept_part_ok`] passes,
+//! `__proto__`, `constructor` and `toString` among them), and `update`, a
+//! method that is neither enumerable nor writable. It and every array and
+//! object inside it are read-only in sloppy-mode code (the mode a script's
+//! code runs in) as in strict: each is reached only through a `Proxy`
+//! whose traps throw a `TypeError` for an assignment to it, for a `delete`
+//! of a member it has, and for a definition or a change of prototype that
+//! freezing refuses; it reports itself frozen. An assignment to an object
+//! that merely inherits from one (`Object.create(kept.x).q = 1`) goes as it
+//! would past a frozen object: it defines `q` on that object, unless `q`
+//! is a member of `kept.x`. Each is wrapped the first time the script
+//! reaches it, so a script pays for the parts it reads, and keeps its
+//! wrapper (`kept.x.y === kept.x.y`). Naming the parts (`Object.keys`,
+//! `in`) parses none of them; reading a part, or its property descriptor,
+//! parses that part. A nested array or object keeps its
+//! usual prototype. A script that wants a part to change copies it with
+//! `JSON.parse(JSON.stringify(kept.x))` (`structuredClone` is not on every
+//! engine, and refuses a `Proxy` on the others). Assigning
+//! to the global `kept` (`kept = …`, `globalThis.kept = …`) throws a
+//! `TypeError` too: it is a non-configurable accessor whose setter throws.
+//! `delete kept`, of the binding itself, is the one write that cannot
+//! throw: sloppy-mode `delete` of a non-configurable global answers
+//! `false` (and strict-mode code cannot write it). The snapshot never
+//! changes while the script runs.
+//!
+//! **`kept.update(parts, fn)`** returns a Promise. `parts` is one name, or
+//! an array of one or more names, each once; each a name
+//! [`kept_part_ok`] passes. `update` reads the parts with one host call,
+//! calls `fn` with their values (for one name, its value, `undefined` for
+//! a part that does not exist; for an array, an array of the values in
+//! order), encodes what `fn` returned, and commits it with a second host
+//! call pinned to the versions read. A commit that answers `conflict`
+//! makes it begin again with a new read, so `fn` may be called several
+//! times. It resolves with what it committed, as deep-frozen plain data:
+//! the one value (`undefined` for a deleted part), or a frozen array of
+//! them. The snapshot does not change.
+//!
+//! It never throws: every refusal rejects its Promise, and nothing is
+//! committed.
+//!
+//! - With a `TypeError`, before any call: `parts` neither a string nor an
+//!   array; an empty array; a name that is not a string, that
+//!   [`kept_part_ok`] refuses (`update` and `then` among them), or that is
+//!   named twice; `fn` not a function. After the read: `fn` returned a
+//!   promise or another thenable (an object or function whose `then` is a
+//!   function); for an array of names, `fn` returned no array, or an
+//!   array of another length.
+//! - With what `fn` threw, when it throws.
+//! - With one of the sandbox's own host errors (known by identity, so an
+//!   uncaught one ends the run with [`ErrorKind::HostError`] and its code
+//!   in [`ScriptError::code`]), `retryable` false:
+//!   - `invalid`, when a new value cannot be kept, its message naming the
+//!     path (the part's name, then `.member` or `["member"]` and `[index]`)
+//!     and why: a function, a symbol, a bigint, `undefined` in an array, a
+//!     number JSON cannot hold (`NaN`, `Infinity`), a string or a member
+//!     name with a lone surrogate, an object that contains itself (a
+//!     cycle), an array or object nested deeper than [`MAX_KEPT_DEPTH`]
+//!     levels, an object whose prototype is neither `Object.prototype` nor
+//!     `null` (a `Date`, `Map`, `Set`, `RegExp`, error or class instance),
+//!     an array whose prototype is not `Array.prototype` or that has
+//!     members besides its elements, a member keyed by a symbol, a member
+//!     named `$clax` at any depth, or a part whose JSON is over
+//!     [`MAX_KEPT_PART_BYTES`] bytes. A member whose value is `undefined`
+//!     is left out, as `JSON.stringify` leaves it out; `undefined` as a
+//!     part's new value deletes the part. Also `invalid` when a host call's
+//!     arguments are over [`Limits::max_call_args_bytes`] (so the new
+//!     values of one commit, together, are bounded by one call's
+//!     arguments): that call is made, counted and refused as any such call
+//!     is (its record says [`CODE_INVALID_ARGS`]), and the update rejects
+//!     with `invalid` and the refusal's message;
+//!   - `conflict`, when the script's remaining host calls cannot cover
+//!     another try: before each try, if fewer than two calls are left
+//!     under [`Limits::max_calls`] (counting every call the script has
+//!     made and the calls other updates under way have yet to make), the
+//!     update rejects instead of making a call, as it does before a call
+//!     when the script's own calls have used up the rest, so it never
+//!     makes the call past the limit, which would end the script. There
+//!     is no other count of tries;
+//!   - whatever host error a read or a commit rejects with, but
+//!     `conflict` from a commit (which begins a new try): the host's
+//!     `invalid`, `forbidden`, `quota_exceeded`, `resource_exhausted`, …;
+//!   - `internal`, when the host answers a read or a commit in a shape
+//!     other than the one below;
+//!   - `script_finished`, as for any call, when the script has ended.
+//!
+//! **The two host calls** are [`KEPT_READ`] and [`KEPT_COMMIT`]. They
+//! reach [`Host::call`] (through [`Host::ask`]) and are recorded as any
+//! call is, but no `clax` has them: only `update` can make them, through
+//! the native call the prelude captured, and a list of operations that
+//! names either is refused ([`Script::ops_or`]). Each counts against
+//! [`Limits::max_calls`]: an update that commits at once is two calls.
+//! Their arguments, as the JSON array the host gets:
+//!
+//! - `kept.read`: `[parts]`, where `parts` is the array of the names, in
+//!   the order `update` was given them. The host answers an array of one
+//!   object for each name, in the same order: `{"part": <name>,
+//!   "version": <number>, "value": <JSON>}` for a part that exists, and
+//!   `{"part": <name>, "version": null}` (no `value`) for one that does
+//!   not. A version is any safe integer the host chooses (an integer of at
+//!   most 2^53 - 1 in magnitude, which a JavaScript number holds exactly);
+//!   the sandbox only hands it back. Any other version is an answer of
+//!   another shape (`internal`).
+//! - `kept.commit`: `[parts, versions, values, deletes]`, four arrays of
+//!   the same length, index `i` of each about `parts[i]`: `versions[i]` is
+//!   the version the read answered (`null` for a part that did not
+//!   exist: the commit must find it still absent); `deletes[i]` is `true`
+//!   to delete the part and `false` to set it; `values[i]` is the new
+//!   value, any JSON value, `null` among them (so `null` with
+//!   `deletes[i]` false sets the part to `null`), and is `null` when
+//!   `deletes[i]` is true. The host writes every part or none, each pinned
+//!   to its version, and answers an array of the new versions in order (a
+//!   safe integer, or `null` for a deleted part); or it rejects with the code
+//!   `conflict` when a part's version is no longer the one given (the
+//!   update tries again), or with another code (the update rejects with
+//!   it).
+//!
+//! The sandbox checks nothing of a commit against the store: how many
+//! parts one commit may name, and the versions, are the host's to check.
 //!
 //! # Parking
 //!
@@ -177,13 +313,32 @@ pub struct Script {
     /// `error` ([`Script::ops_or`]). Left out of the JSON when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clax_error: bool,
+    /// The snapshot of the long-lived state this script was given, as the
+    /// JSON text of an object from each part's name to that part's value,
+    /// as it was last committed, written as JSON text in a string:
+    /// `{"seen": "[1,2]", "owner": "{\"id\":\"a\"}"}` gives the parts
+    /// `seen`, `[1, 2]`, and `owner`, `{"id": "a"}`. A part's text is
+    /// parsed only when the script first reads that part, so a large
+    /// state costs a script only what it reads. With it the script has the global `kept`
+    /// and its sandbox takes the host calls [`KEPT_READ`] and
+    /// [`KEPT_COMMIT`] (the crate docs, "Long-lived state"); without it
+    /// the script has no `kept`. A snapshot that is not the JSON text of an
+    /// object, or one with a member whose name [`kept_part_ok`] refuses or
+    /// whose value is not a string of JSON text, ends the run with [`ErrorKind::InvalidOps`] ([`Script::ops_or`]).
+    /// Left out of the JSON when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<String>,
 }
 
 /// What a script's clock and random numbers are, so a script run again
 /// (a step resumed after a crash) sees what it saw before: `Date.now()`
 /// and `new Date()` with no arguments give `now_ms` (milliseconds since
 /// the epoch) throughout the run, and `Math.random()` is the sequence of
-/// [`seeded_random`] from `seed`.
+/// [`seeded_random`] from `seed`. There is no other clock: `performance`
+/// is a frozen object of `timeOrigin`, `now_ms`, and `now()`, always 0
+/// (nothing else of the engine's `performance`), an `Intl.DateTimeFormat`
+/// given no date formats `now_ms`, and the Worker's `crypto` (random bytes
+/// no seed makes) is `undefined`, as QuickJS has none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Determinism {
     pub now_ms: i64,
@@ -198,6 +353,7 @@ impl Script {
             determinism: None,
             ops: None,
             clax_error: false,
+            kept: None,
         }
     }
 
@@ -225,15 +381,41 @@ impl Script {
         }
     }
 
+    /// The same script, given `snapshot`, the JSON text of a snapshot of a
+    /// long-lived state ([`Script::kept`]).
+    #[must_use]
+    pub fn with_kept(self, snapshot: impl Into<String>) -> Self {
+        Script {
+            kept: Some(snapshot.into()),
+            ..self
+        }
+    }
+
+    /// The host calls this script's sandbox takes beside its `clax`
+    /// operations: [`KEPT_READ`] and [`KEPT_COMMIT`] for a script with
+    /// [`Script::kept`], made only by `kept.update`; none otherwise. A
+    /// sandbox adds them to the operations it accepts calls of, never to
+    /// the list it builds `clax` from.
+    #[must_use]
+    pub fn host_ops(&self) -> &'static [&'static str] {
+        if self.kept.is_some() {
+            &[KEPT_READ, KEPT_COMMIT]
+        } else {
+            &[]
+        }
+    }
+
     /// The operations this script's `clax` has on a sandbox whose own are
     /// `own` (already checked, when the sandbox was built): the script's
     /// own list once [`validate_ops`] passes it, else `own`.
     ///
     /// # Errors
     /// The [`ErrorKind::InvalidOps`] error the run ends with, nothing of
-    /// it run, when the script's own list fails [`validate_ops`], or when
-    /// the script has [`Script::clax_error`] and the list names an
-    /// operation or a namespace `error`.
+    /// it run, when the script's own list fails [`validate_ops`]; when the
+    /// script has [`Script::clax_error`] and the list names an operation
+    /// or a namespace `error`; when the list names [`KEPT_READ`] or
+    /// [`KEPT_COMMIT`], which no `clax` has; or when the script's
+    /// [`Script::kept`] is not a usable snapshot.
     pub fn ops_or<'a>(&'a self, own: &'a [String]) -> Result<&'a [String], ScriptError> {
         let ops = match &self.ops {
             None => own,
@@ -257,6 +439,22 @@ impl Script {
                 ),
             ));
         }
+        if let Some(op) = ops.iter().find(|op| *op == KEPT_READ || *op == KEPT_COMMIT) {
+            return Err(ScriptError::new(
+                ErrorKind::InvalidOps,
+                format!(
+                    "the script's operations are not usable: {op} is reached only through kept.update"
+                ),
+            ));
+        }
+        if let Some(snapshot) = &self.kept {
+            check_snapshot(snapshot).map_err(|e| {
+                ScriptError::new(
+                    ErrorKind::InvalidOps,
+                    format!("the script's snapshot is not usable: {e}"),
+                )
+            })?;
+        }
         Ok(ops)
     }
 
@@ -269,6 +467,63 @@ impl Script {
             ..self
         }
     }
+}
+
+/// The host call `kept.update` reads parts with (the crate docs,
+/// "Long-lived state").
+pub const KEPT_READ: &str = "kept.read";
+/// The host call `kept.update` commits parts with (the crate docs,
+/// "Long-lived state").
+pub const KEPT_COMMIT: &str = "kept.commit";
+/// The most bytes of JSON (UTF-8) one part's new value may take when
+/// `kept.update` commits it: 64 KiB.
+pub const MAX_KEPT_PART_BYTES: usize = 64 << 10;
+/// The deepest a part's new value may nest arrays and objects when
+/// `kept.update` commits it, the part's own value being level 1.
+pub const MAX_KEPT_DEPTH: usize = 64;
+/// The most bytes one segment of the store's grammar, and so one part's
+/// name, may take.
+pub const MAX_KEPT_PART_NAME_BYTES: usize = 200;
+
+/// Whether `name` may name a part of a long-lived state: one segment of
+/// the store's grammar (1 to [`MAX_KEPT_PART_NAME_BYTES`] bytes of ASCII
+/// letters, digits and `_ - . ~ : @ +`, not `.` or `..`, as the segments
+/// of `clax_core::db`'s paths are), and neither `update`, the method's
+/// name, nor `then`, which would make `kept` a thenable.
+#[must_use]
+pub fn kept_part_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_KEPT_PART_NAME_BYTES
+        && name != "."
+        && name != ".."
+        && name != "update"
+        && name != "then"
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-.~:@+".contains(&b))
+}
+
+/// Why `snapshot` is not usable as [`Script::kept`], if it is not: it must
+/// be the JSON text of an object, each member named as [`kept_part_ok`]
+/// says and each a string holding one JSON value's text.
+fn check_snapshot(snapshot: &str) -> Result<(), String> {
+    let parts: serde_json::Map<String, Value> = serde_json::from_str(snapshot)
+        .map_err(|e| format!("it is not the JSON text of an object: {e}"))?;
+    for (name, text) in &parts {
+        if !kept_part_ok(name) {
+            return Err(format!("{} is not a part's name", shown(name)));
+        }
+        let Value::String(text) = text else {
+            return Err(format!(
+                "the part {} is not given as JSON text",
+                shown(name)
+            ));
+        };
+        if let Err(e) = serde_json::from_str::<serde::de::IgnoredAny>(text) {
+            return Err(format!("the part {} is not JSON text: {e}", shown(name)));
+        }
+    }
+    Ok(())
 }
 
 /// The first `n` numbers `Math.random()` gives a script seeded with `seed`
@@ -698,8 +953,9 @@ pub enum ErrorKind {
     /// The limits fail [`Limits::validate`]; nothing ran.
     InvalidLimits,
     /// The script's own operations ([`Script::ops`]) fail
-    /// [`validate_ops`]; nothing ran. The host's mistake, not the
-    /// script's.
+    /// [`validate_ops`], or its snapshot ([`Script::kept`]) is not usable
+    /// ([`Script::ops_or`] says when); nothing ran. The host's mistake,
+    /// not the script's.
     InvalidOps,
     /// The run's [`CancelToken`] was cancelled.
     Cancelled,
@@ -807,13 +1063,21 @@ pub const LOGS_TRUNCATED: &str = "[logs truncated]";
 ///   `done(true, json)` with the returned value's JSON (or `undefined`
 ///   when there is none), or `done(false, errorJson)` with the JSON of
 ///   [`Thrown`] for what it threw;
-/// - `options`: `{maxCallArgsBytes}`, from [`Limits`]; `nowMs` and
-///   `seed` from the script's [`Determinism`] when it has one (else left
-///   out: the engine's own clock and random numbers); and `claxError:
+/// - `options`: `{maxCallArgsBytes, maxCalls}`, from [`Limits`]
+///   ([`Limits::max_call_args_bytes`], [`Limits::max_calls`]); `nowMs`
+///   and `seed` from the script's [`Determinism`] when it has one (else
+///   left out: the engine's own clock and random numbers); `claxError:
 ///   true` when the script has [`Script::clax_error`] (else left out: no
-///   `clax.error`).
+///   `clax.error`); and `kept`, the snapshot's JSON text, when the script
+///   has [`Script::kept`] (else left out: no global `kept`). The prelude
+///   that takes `kept` is [`prelude_for`]'s, and needs `maxCalls`.
 ///
-/// It defines the globals `clax` and `console` and returns an object of
+/// This text has no `kept`: a script with [`Script::kept`] runs
+/// [`prelude_for`]'s, which is this with [`KEPT_PRELUDE`] in place of its
+/// marker line, so a script without a snapshot runs none of that code.
+///
+/// It defines the globals `clax` and `console` (and, given `kept`, the
+/// global `kept`) and returns an object of
 /// four functions, which capture every built-in they use before the
 /// script runs:
 ///
@@ -836,6 +1100,29 @@ pub const LOGS_TRUNCATED: &str = "[logs truncated]";
 ///   [`HostError::reply_json`], `{code, message, retryable}`.
 pub const PRELUDE: &str = include_str!("prelude.js");
 
+/// The code that defines the global `kept` (the crate docs, "Long-lived
+/// state"): statements, not a function, which [`prelude_for`] puts in
+/// [`PRELUDE`] in place of [`KEPT_MARKER`], so they run inside the
+/// prelude's function and use what it captured.
+pub const KEPT_PRELUDE: &str = include_str!("kept.js");
+
+/// The line of [`PRELUDE`] that [`prelude_for`] replaces with
+/// [`KEPT_PRELUDE`]: once in it, after `clax` is defined.
+pub const KEPT_MARKER: &str = "  // kept.js: spliced in here for a script given a snapshot (clax_bot_sandbox::prelude_for).\n";
+
+/// The prelude every sandbox runs before `script`: [`PRELUDE`] itself,
+/// or, for a script with [`Script::kept`], [`PRELUDE`] with
+/// [`KEPT_PRELUDE`] in place of [`KEPT_MARKER`]. Every engine loads the
+/// prelude through this function.
+#[must_use]
+pub fn prelude_for(script: &Script) -> std::borrow::Cow<'static, str> {
+    if script.kept.is_some() {
+        std::borrow::Cow::Owned(PRELUDE.replacen(KEPT_MARKER, KEPT_PRELUDE, 1))
+    } else {
+        std::borrow::Cow::Borrowed(PRELUDE)
+    }
+}
+
 /// What [`wrap`] puts before the code: its own line, as the `Function`
 /// constructors' source does, so a first line that opens with `-->` (an
 /// HTML-like comment there) reads the same in [`check_body`], the
@@ -856,15 +1143,24 @@ pub fn wrap(code: &str) -> String {
 /// Why [`check_body`] refused code.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BodyError {
+    /// [`ErrorKind::Syntax`] for code that does not parse;
+    /// [`ErrorKind::Unavailable`] for code that could not be checked,
+    /// the system having refused the stack its parse needs
+    /// ([`check_body`]).
+    pub kind: ErrorKind,
     pub message: String,
     /// The code's line the parser stopped at, when it names one.
     pub line: Option<u64>,
 }
 
 impl BodyError {
-    /// The [`ScriptError`] of [`ErrorKind::Syntax`] a run ends with.
+    /// The [`ScriptError`] a run ends with: of [`ErrorKind::Syntax`], or
+    /// of [`ErrorKind::Unavailable`] for code that could not be checked.
     #[must_use]
     pub fn into_error(self) -> ScriptError {
+        if self.kind != ErrorKind::Syntax {
+            return ScriptError::new(self.kind, self.message);
+        }
         let mut message = format!("SyntaxError: {}", self.message);
         if let Some(line) = self.line {
             message.push_str(&format!(" (line {line})"));
@@ -883,7 +1179,50 @@ impl BodyError {
 /// whatever it closes it with, as does code that loads a module (`import()`,
 /// `import.meta`). The parser leaves some early errors to later
 /// analysis; the engine still refuses those when it compiles.
+///
+/// oxc's parser recurses once for each level of nesting, with no bound of
+/// its own, so natively the parse runs on a thread whose stack is sized
+/// from the code ([`clax_stack::javascript`]) and cannot overflow; code
+/// whose stack the system will not reserve is refused
+/// [`ErrorKind::Unavailable`], and never parsed on the caller's stack. On
+/// wasm32 (the hosted Worker), which has no threads, the parse runs where
+/// it is called, as it always has: a deep enough script overflows the
+/// instance's stack there.
 pub fn check_body(code: &str) -> Result<(), BodyError> {
+    let stack = clax_stack::javascript(code)
+        .saturating_add(clax_stack::javascript(WRAP_PREFIX))
+        .saturating_add(clax_stack::javascript(WRAP_SUFFIX));
+    clax_stack::on_stack(stack, || check_body_here(code)).unwrap_or_else(|refused| {
+        Err(BodyError {
+            kind: ErrorKind::Unavailable,
+            message: format!("the script could not be checked: {refused}"),
+            line: None,
+        })
+    })
+}
+
+/// [`check_body`] for an async caller: it waits for its turn at the
+/// stack ([`clax_stack::on_stack_async`]: a large script waits while
+/// another large parse runs) without blocking its thread, and dropped
+/// while it waits, takes nothing. A sandbox runs this one; [`check_body`]
+/// blocks its caller.
+pub async fn check_body_async(code: String) -> Result<(), BodyError> {
+    let stack = clax_stack::javascript(&code)
+        .saturating_add(clax_stack::javascript(WRAP_PREFIX))
+        .saturating_add(clax_stack::javascript(WRAP_SUFFIX));
+    clax_stack::on_stack_async(stack, move || check_body_here(&code))
+        .await
+        .unwrap_or_else(|refused| {
+            Err(BodyError {
+                kind: ErrorKind::Unavailable,
+                message: format!("the script could not be checked: {refused}"),
+                line: None,
+            })
+        })
+}
+
+/// [`check_body`], on the stack it is called on.
+fn check_body_here(code: &str) -> Result<(), BodyError> {
     use oxc_ast::ast::{Expression, Statement};
     let source = wrap(code);
     let allocator = oxc_allocator::Allocator::default();
@@ -905,12 +1244,14 @@ pub fn check_body(code: &str) -> Result<(), BodyError> {
             .first()
             .map(|label| label.offset() as usize);
         return Err(BodyError {
+            kind: ErrorKind::Syntax,
             message: diagnostic.message.to_string(),
             line: offset.and_then(line_of),
         });
     }
     if parsed.panicked {
         return Err(BodyError {
+            kind: ErrorKind::Syntax,
             message: "the code does not parse".into(),
             line: None,
         });
@@ -925,6 +1266,7 @@ pub fn check_body(code: &str) -> Result<(), BodyError> {
         .or_else(|| parsed.module_record.import_metas.first().map(|s| s.start));
     if let Some(offset) = module_use {
         return Err(BodyError {
+            kind: ErrorKind::Syntax,
             message: "import() and import.meta are not allowed: a script loads no module".into(),
             line: line_of(offset as usize),
         });
@@ -951,6 +1293,7 @@ pub fn check_body(code: &str) -> Result<(), BodyError> {
         Ok(())
     } else {
         Err(BodyError {
+            kind: ErrorKind::Syntax,
             message: "the code closes the function it is the body of".into(),
             line: None,
         })
@@ -1051,6 +1394,10 @@ impl LogBuffer {
         self.lines
     }
 }
+
+#[cfg(test)]
+#[warn(clippy::disallowed_methods)]
+mod deep;
 
 #[cfg(test)]
 #[warn(clippy::disallowed_methods)]
@@ -1314,8 +1661,116 @@ mod tests {
         let flagged = script.with_clax_error();
         let json = serde_json::to_value(&flagged).unwrap();
         assert_eq!(json["clax_error"], true);
+        assert!(json.get("kept").is_none());
         let back: Script = serde_json::from_value(json).unwrap();
         assert_eq!(back, flagged);
+        let given = flagged.with_kept(r#"{"seen":[1]}"#);
+        let json = serde_json::to_value(&given).unwrap();
+        assert_eq!(json["kept"], r#"{"seen":[1]}"#);
+        let back: Script = serde_json::from_value(json).unwrap();
+        assert_eq!(back, given);
+    }
+
+    #[test]
+    fn part_names_are_segments_of_the_store_but_update_and_then() {
+        let longest = "x".repeat(MAX_KEPT_PART_NAME_BYTES);
+        let longer = format!("{longest}x");
+        for good in [
+            "a",
+            "seen",
+            "Z9_-.~:@+",
+            "...",
+            "__proto__",
+            "constructor",
+            "toString",
+            "0",
+            longest.as_str(),
+        ] {
+            assert!(kept_part_ok(good), "{good:?}");
+        }
+        for bad in [
+            "",
+            ".",
+            "..",
+            "update",
+            "then",
+            "a/b",
+            "a b",
+            "$clax",
+            "é",
+            longer.as_str(),
+        ] {
+            assert!(!kept_part_ok(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_snapshot_is_an_object_of_usable_part_names() {
+        let script = Script::new("t", "return 1");
+        assert!(script.host_ops().is_empty());
+        let given = script
+            .clone()
+            .with_kept(r#"{"a": "1", "__proto__": "{\"b\": 2}", "n": "null"}"#);
+        assert_eq!(given.host_ops(), &[KEPT_READ, KEPT_COMMIT]);
+        assert!(given.ops_or(&[]).is_ok());
+        for bad in [
+            "[]",
+            "1",
+            "null",
+            "{",
+            r#"{"update": "1"}"#,
+            r#"{"then": "1"}"#,
+            r#"{"a/b": "1"}"#,
+            r#"{"a": 1}"#,
+            r#"{"a": null}"#,
+            r#"{"a": "{"}"#,
+            r#"{"a": ""}"#,
+        ] {
+            let err = script.clone().with_kept(bad).ops_or(&[]).unwrap_err();
+            assert_eq!(err.kind, ErrorKind::InvalidOps, "{bad}");
+            assert!(err.message.contains("snapshot"), "{bad}: {}", err.message);
+        }
+    }
+
+    #[test]
+    fn no_clax_has_the_kept_host_calls() {
+        for op in [KEPT_READ, KEPT_COMMIT] {
+            let own = vec![op.to_string()];
+            for script in [
+                Script::new("t", "return 1"),
+                Script::new("t", "return 1").with_kept("{}"),
+            ] {
+                assert_eq!(script.ops_or(&own).unwrap_err().kind, ErrorKind::InvalidOps);
+                let listed = script.with_ops(["echo", op]);
+                assert_eq!(listed.ops_or(&[]).unwrap_err().kind, ErrorKind::InvalidOps);
+            }
+        }
+        let other = Script::new("t", "return 1").with_ops(["kept.list"]);
+        assert!(other.ops_or(&[]).is_ok());
+    }
+
+    #[test]
+    fn the_kept_prelude_is_spliced_in_only_for_a_script_with_a_snapshot() {
+        assert_eq!(PRELUDE.matches(KEPT_MARKER).count(), 1);
+        let plain = Script::new("t", "return 1");
+        assert_eq!(prelude_for(&plain), PRELUDE);
+        let given = prelude_for(&plain.with_kept("{}"));
+        assert!(!given.contains(KEPT_MARKER));
+        assert!(given.contains(KEPT_PRELUDE));
+        assert_eq!(
+            given.len(),
+            PRELUDE.len() - KEPT_MARKER.len() + KEPT_PRELUDE.len()
+        );
+        // The constants kept.js writes as numbers and names.
+        for line in [
+            format!("const MAX_PART_BYTES = {MAX_KEPT_PART_BYTES};"),
+            format!("const MAX_DEPTH = {MAX_KEPT_DEPTH};"),
+            format!("const READ = {KEPT_READ:?};"),
+            format!("const COMMIT = {KEPT_COMMIT:?};"),
+            format!("s.length > {MAX_KEPT_PART_NAME_BYTES}"),
+        ] {
+            assert!(KEPT_PRELUDE.contains(&line), "src/kept.js lacks {line}");
+        }
     }
 
     #[test]

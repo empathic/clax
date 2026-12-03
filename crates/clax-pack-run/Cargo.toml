@@ -1,0 +1,29 @@
+[package]
+name = "clax-pack-run"
+version.workspace = true
+edition.workspace = true
+license = "GPL-2.0-only OR AGPL-3.0-only"
+description = "A pack's library runtime (the Pack API's section 8): one call of a library in a sandbox, its host over the documents and the journal, and a pack's cases on a scratch store"
+# Every file in tests/ is a module of the one integration test binary.
+autotests = false
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = "0.1"
+clax-bot-sandbox = { path = "../clax-bot-sandbox" }
+clax-core = { path = "../clax-core" }
+clax-pack = { path = "../clax-pack" }
+clax-store = { path = "../clax-store" }
+clax-surface = { path = "../clax-surface" }
+serde_json.workspace = true
+
+[dev-dependencies]
+# The native sandbox, to run real libraries in the tests.
+clax-bot-js = { path = "../clax-bot-js" }
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"

@@ -1,5 +1,5 @@
 use super::*;
-use clax_bot_sandbox::{CODE_SCRIPT_FINISHED, HostError, check_body, conformance};
+use clax_bot_sandbox::{CODE_SCRIPT_FINISHED, HostError, PRELUDE, check_body, conformance};
 
 fn state(limits: Limits) -> RunState {
     let ops: HashSet<String> = conformance::OPS.iter().map(|s| s.to_string()).collect();
@@ -38,8 +38,17 @@ fn the_script_module_puts_code_line_n_on_module_line_n_plus_one() {
 fn the_driver_imports_the_script_module_by_its_quoted_name() {
     let driver = driver_module("my \"script\"");
     assert!(driver.starts_with("import make from \"my \\\"script\\\"\";\n"));
-    assert!(prelude_module().starts_with("module.exports = "));
-    assert!(prelude_module().ends_with(PRELUDE));
+    let plain = Script::new("s", "return 1");
+    assert_eq!(
+        prelude_module(&plain),
+        format!("module.exports = {PRELUDE}")
+    );
+    let given = plain.with_kept("{}");
+    assert_eq!(
+        prelude_module(&given),
+        format!("module.exports = {}", clax_bot_sandbox::prelude_for(&given))
+    );
+    assert!(prelude_module(&given).contains(clax_bot_sandbox::KEPT_PRELUDE));
 }
 
 #[test]
@@ -287,14 +296,24 @@ fn the_job_carries_the_limits_the_driver_applies() {
     assert_eq!(job["file"], "my script");
     assert!(job.get("nowMs").is_none() && job.get("seed").is_none());
     assert!(job.get("claxError").is_none());
+    assert!(job.get("kept").is_none() && job.get("keptOps").is_none());
     let script = script
         .with_determinism(1_700_000_000_000, 7)
-        .with_clax_error();
+        .with_clax_error()
+        .with_kept(r#"{"a":1}"#);
     let job: Value =
         serde_json::from_str(&job_json(&[], &Limits::default(), "s", &script)).unwrap();
     assert_eq!(
         (&job["nowMs"], &job["seed"], &job["claxError"]),
         (&json!(1_700_000_000_000i64), &json!(7), &json!(true))
+    );
+    assert_eq!(
+        (&job["kept"], &job["keptOps"], &job["ops"]),
+        (
+            &json!(r#"{"a":1}"#),
+            &json!([clax_bot_sandbox::KEPT_READ, clax_bot_sandbox::KEPT_COMMIT]),
+            &json!([])
+        )
     );
 }
 

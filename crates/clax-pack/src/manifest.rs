@@ -16,7 +16,12 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const MAX_DATA: u32 = 2_147_483_647;
 
 /// A pack's manifest, read and checked.
+///
+/// [`read`] makes one from a `pack.json` that passes its own checks; the
+/// checks that need the clax around it (the surface, the other packs,
+/// `clax.json`) are [`crate::check`]'s.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Manifest {
     /// The version of the Pack API the pack is written against.
     pub version: Version,

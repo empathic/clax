@@ -196,7 +196,7 @@ async fn publish_declares_through_clax_json_and_writes_it_from_capabilities() {
 async fn publish_with_capabilities_alone_keeps_the_packs_clax_json_names() {
     let ts = TestServer::spawn().await;
     let t = tools_for(&ts);
-    let mut files = BTreeMap::new();
+    let mut files = pack_files("board");
     files.insert(
         "clax.json".to_string(),
         Some(FileArg {
@@ -233,6 +233,64 @@ async fn publish_with_capabilities_alone_keeps_the_packs_clax_json_names() {
                 packs: vec!["board".into()]
             }),
         }
+    );
+}
+
+/// The files of the pack `name` that needs nothing, as `publish` takes
+/// them.
+fn pack_files(name: &str) -> BTreeMap<String, Option<FileArg>> {
+    clax_testkit::packs::plain(name)
+        .into_iter()
+        .map(|(path, text)| {
+            let arg = FileArg {
+                content: Some(text),
+                ..Default::default()
+            };
+            (path, Some(arg))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_publish_whose_pack_is_refused_is_an_error_naming_each_refusal() {
+    let ts = TestServer::spawn().await;
+    let t = tools_for(&ts);
+    let mut files = pack_files("board");
+    files.remove("packs/board/surface.d.ts");
+    files.insert(
+        "clax.json".to_string(),
+        Some(FileArg {
+            content: Some(r#"{"bot": {"packs": ["board"]}}"#.into()),
+            ..Default::default()
+        }),
+    );
+    let refused = err(t
+        .publish(Parameters(PublishArgs {
+            files: Some(files),
+            ..html("Packs", "<p>1")
+        }))
+        .await);
+    let e = &refused["error"];
+    assert_eq!(e["code"], "invalid_pack", "{refused}");
+    assert_eq!(
+        e["refusals"],
+        serde_json::json!([{
+            "file": "packs/board/surface.d.ts",
+            "place": null,
+            "code": "missing_file",
+            "message": e["refusals"][0]["message"],
+        }]),
+        "{refused}"
+    );
+    assert!(
+        e["message"].as_str().unwrap().starts_with(
+            "a pack of this clax is refused: packs/board/surface.d.ts: missing_file: "
+        ),
+        "{refused}"
+    );
+    assert!(
+        ts.store.list_artifacts().unwrap().is_empty(),
+        "nothing published"
     );
 }
 

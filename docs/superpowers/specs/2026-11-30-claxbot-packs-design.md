@@ -228,8 +228,11 @@ for the library's inner calls under the outer one. **(owner)**
 
 - It fits as one more provider. Its session runs the sandbox again with a
   script made of the library's source and one call line, whose `clax` holds
-  only the approved `db.*` operations. The sandbox contract, QuickJS and the
-  Worker's loader need no change.
+  only the approved `db.*` operations. The sandbox contract needs two
+  additions, which QuickJS and the Worker's loader carry: a prelude option
+  that gives the script `clax.error` (`Script::clax_error`), and an
+  uncaught host error's code carried out of the sandbox
+  (`ScriptError::code`).
 - Sharing a realm is ruled out by the code as well: the prelude's `clax`
   namespaces are not frozen, so a model's script could tamper with a library
   loaded beside it.
@@ -918,7 +921,9 @@ convenience for later; copying the directory by hand is the same thing.
 - **Text read during a run that counts as instruction.**
 - **A model judging an eval.**
 - **Viewers other than the owner, and the hosted Clax.** They wait on what
-  section 7 says they wait on.
+  section 7 says they wait on. A hosted Clax refuses a version whose
+  `clax.json` lists packs (`packs_unavailable`) until packs are built
+  there.
 
 ### Build order
 

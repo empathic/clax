@@ -187,6 +187,13 @@ impl Store {
         {
             p = q;
         }
+        // A draft whose `clax.json` lists packs holds them as the app's
+        // next version would: the app's `packs/` files it does not name
+        // are carried into it, so its version passes the version check
+        // (`crate::packs`) and renders with the packs it lists.
+        if let Some(of) = of {
+            p = self.block_on(self.with_apps_packs(of, p))?;
+        }
         let id = ArtifactId::generate();
         let now = self.now();
         let title = p
@@ -580,6 +587,7 @@ mod tests {
     #[test]
     fn a_drafts_clax_json_from_its_argument_keeps_the_apps_bot() {
         let (_d, st) = store();
+        crate::packs::fake::accept(&st);
         let req = json!({
             "title": "App",
             "files": {

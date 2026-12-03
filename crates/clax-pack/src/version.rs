@@ -54,7 +54,13 @@ pub const SPOKEN: &[Version] = &[Version::V1_0];
 pub fn supported(version: Version) -> Result<(), String> {
     let spoken = SPOKEN
         .iter()
-        .map(|v| format!("{}.0 to {v}", v.major))
+        .map(|v| {
+            if v.minor == 0 {
+                v.to_string()
+            } else {
+                format!("{}.0 to {v}", v.major)
+            }
+        })
         .collect::<Vec<_>>()
         .join(", ");
     match SPOKEN.iter().find(|v| v.major == version.major) {
