@@ -5,7 +5,9 @@
 // (`/_clax/api/artifact`) and the caller (`/_clax/api/whoami`), each read
 // once per page: `db` and `room` when declared, `assets` when declared and
 // the caller is the owner, `user` always (user.d.ts: its universal members
-// need no declaration). A Clax shell framing the page (`shell`) adds only
+// need no declaration). `bot` is the page's site's too, but decided and
+// served by its own part alone (caps/bot.ts `botUse`), so a page without
+// it loads none of it. A Clax shell framing the page (`shell`) adds only
 // what the site cannot know: which documents changed (its event stream),
 // and other people's names (`user.profiles`, `user.search`).
 import { type Local, ORIGIN_CAPABILITIES, buildNamespace } from "../capabilities";
@@ -17,6 +19,7 @@ import { makeDb } from "./db";
 import { type OriginClient, type WireDoc, originClient } from "./origin-client";
 import { originRoom } from "./room-socket";
 import { MIGRATE_FRAME } from "../protocol";
+import { RETRY_MS } from "./retry";
 
 export type Whoami = { kind: string; id?: string; name?: string; level: string; can_edit: boolean };
 type Declared = Record<string, Record<string, unknown> | undefined>;
@@ -99,7 +102,7 @@ export const POLL_MS = 30_000;
  * into view, then each after a poll that found nothing new. */
 export const UNWATCHED_POLL_MS = [5_000, 10_000, 20_000, POLL_MS] as const;
 /** Delays before retrying a refetch that failed `unavailable`: the first, then every later one. */
-export const RETRY_MS = [5_000, 30_000] as const;
+export { RETRY_MS } from "./retry";
 
 const parentOf = (path: string) => path.slice(0, path.lastIndexOf("/"));
 const touches = (spec: Spec, path: string) => (spec.kind === "doc" ? spec.path === path : parentOf(path) === spec.collection);

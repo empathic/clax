@@ -27,13 +27,16 @@
 //! and [`Store::with_bot_journal`]
 //! for a write over [`clax_store::Tx`]. A key the journal holds is answered
 //! from it without writing; one reused for another call is `key_reused`.
-//! A document write (`db.set`, `db.update`, `db.delete`, `db.batch`) lands in the
-//! artifact's own store, which no instance transaction reaches: it goes
-//! through [`Store::app_write_begin`] (the journal's answer, or the guard),
-//! the write under the entry's operation ID ([`CallEntry::op_id`]), which
-//! that store keeps with it, and [`Store::journal_app_write`] (the guard
-//! again, and the entry), so a crash between the write and its entry
-//! leaves the write, and the call made again writes nothing more.
+//! A document write (`db.set`, `db.update`, `db.delete`, `db.batch`) and
+//! a `kept.commit` land in the artifact's own store, which no instance
+//! transaction reaches: they go through [`clax_store::landed::app_write`]
+//! (the journal's answer; the write that store holds under the entry's
+//! operation ID, [`CallEntry::op_id`], answered before any check; the
+//! guard; the write under that ID; its entry with no guard), so a crash
+//! between the write and its entry leaves the write, the call made again
+//! writes nothing more, and nothing refuses a write that landed. Its
+//! [`WriteFailed::Unknown`] reaches the run loop through [`run_plan`] as
+//! [`Answer::abandoned`].
 //! The entry ([`CallEntry`]) is made only for the driver holding the run
 //! ([`Store::call_entry`]), so a plan cannot journal under a key of its
 //! own; and each journaled path runs the plan's guard inside the write's
@@ -41,13 +44,15 @@
 //! and its run writes nothing.
 
 use crate::api;
+use crate::surface::Answer;
 use clax_bot_sandbox::{HostError, MaybeSendSync};
 use clax_core::audit::AuditCtx;
 use clax_core::{ArtifactId, CoreError};
 use clax_store::app_data::shim::Docs;
-use clax_store::app_data::{JournaledDoc, KeptPart, KeptPin, KeptWrite, WriteCtx};
+use clax_store::app_data::{JournaledDoc, KeptPart, KeptPin, KeptWrite, KeptWritten, WriteCtx};
 use clax_store::bot_runs::{CallEntry, RequestKind, Run, RunStatus};
-use clax_store::docs::BatchWrite;
+use clax_store::docs::{BatchWrite, Written};
+use clax_store::landed::{WriteFailed, app_write};
 use clax_store::{Journaled, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -106,8 +111,9 @@ pub fn transient(e: &CoreError) -> bool {
 }
 
 /// The most bytes of a pack refusal's text a script is given
-/// ([`pack_refusal_text`]).
-pub const PACK_REFUSAL_BYTES: usize = 4 * 1024;
+/// ([`pack_refusal_text`]): an error's message, cut as a host's is
+/// ([`clax_surface::wire::MESSAGE_BYTES`]).
+pub const PACK_REFUSAL_BYTES: usize = clax_surface::wire::MESSAGE_BYTES;
 
 /// A version's pack refusal as one text a script and the model read: its
 /// code and sentence, then each of its `refusals` on a line of its own
@@ -301,12 +307,14 @@ impl<'a> OpCtx<'a> {
     }
 }
 
-/// What a [`WritePlan`] returns: the write and its journal entry, done.
+/// What a [`WritePlan`] returns: the write and its journal entry, done;
+/// or why not, on which side of the write ([`WriteFailed`]).
 #[cfg(not(target_arch = "wasm32"))]
-pub type PlanFuture<'a> = Pin<Box<dyn Future<Output = clax_core::Result<Journaled>> + Send + 'a>>;
-/// What a [`WritePlan`] returns: the write and its journal entry, done.
+pub type PlanFuture<'a> = Pin<Box<dyn Future<Output = Result<Journaled, WriteFailed>> + Send + 'a>>;
+/// What a [`WritePlan`] returns: the write and its journal entry, done;
+/// or why not, on which side of the write ([`WriteFailed`]).
 #[cfg(target_arch = "wasm32")]
-pub type PlanFuture<'a> = Pin<Box<dyn Future<Output = clax_core::Result<Journaled>> + 'a>>;
+pub type PlanFuture<'a> = Pin<Box<dyn Future<Output = Result<Journaled, WriteFailed>> + 'a>>;
 
 /// A checked write, to run with its journal entry through one of the
 /// store's journaled write paths (see the module documentation).
@@ -317,15 +325,32 @@ pub type WritePlan<'a> = Box<dyn FnOnce(CallEntry) -> PlanFuture<'a> + Send + 'a
 #[cfg(target_arch = "wasm32")]
 pub type WritePlan<'a> = Box<dyn FnOnce(CallEntry) -> PlanFuture<'a> + 'a>;
 
-/// Runs `plan` with `entry`: the write and its journal entry, or neither.
-///
-/// # Errors
-/// The write's, as a host error.
-pub async fn run_plan(plan: WritePlan<'_>, entry: CallEntry) -> Result<Value, HostError> {
-    plan(entry)
-        .await
-        .map(Journaled::into_value)
-        .map_err(|e| host_error(&e))
+/// Runs `plan` with `entry` and answers the call: the one place a host
+/// write's outcome becomes its answer. A write journaled is answered its
+/// value ([`Answer::written`]); a failure that left nothing written is
+/// `refused`'s answer of it; a failure once the write may have landed
+/// ([`WriteFailed::Unknown`]) is answered to no one and journaled by no
+/// one ([`Answer::abandoned`]), so the step made again is answered what
+/// landed; a write the store holds under the call's operation ID with other
+/// arguments ([`WriteFailed::Diverged`]) ends the replay there
+/// ([`Answer::diverged`]).
+pub async fn run_plan(
+    plan: WritePlan<'_>,
+    entry: CallEntry,
+    refused: impl FnOnce(&CoreError) -> Answer,
+) -> Answer {
+    match plan(entry).await {
+        Ok(j) => Answer::written(Ok(j.into_value())),
+        Err(WriteFailed::Refused(e)) => refused(&e),
+        Err(WriteFailed::Unknown(e)) => Answer::abandoned(host_error(&e)),
+        Err(WriteFailed::Diverged(e)) => Answer::diverged(HostError::new(
+            api::CODE_REPLAY_DIVERGED,
+            format!(
+                "the artifact's store holds this call's earlier write, made with other arguments: \
+                 the script took another path when run again ({e})"
+            ),
+        )),
+    }
 }
 
 /// The writes of a `db.batch` call (`args[0]`, checked against
@@ -498,20 +523,10 @@ pub trait BotHost: MaybeSendSync {
 
     /// Answers how to commit `writes` to the long-lived state `name` of
     /// the run `cx` is a call of: a plan that, with the call's entry,
-    /// answers the journal's answer when the entry's key has one; else,
-    /// when the artifact's store holds a commit made under the entry's
-    /// operation ID (`AppData::applied_kept`: its row was lost), journals
-    /// and answers it with no check, since that write landed; else checks
-    /// that the run may still use the state, and again in a transaction
-    /// (`Store::app_write_begin`), commits the writes in the artifact's
-    /// own store under the entry's operation ID (`AppData::kept_commit`),
-    /// and journals the answer ([`crate::kept::committed_answer`])
-    /// (`Store::journal_app_write`) with no check: once the write has
-    /// landed, its answer is the call's whatever the run may do now. The
-    /// plan's failure after the write may have landed is
-    /// [`crate::kept::CODE_UNJOURNALED`] ([`crate::kept::after_write`]):
-    /// the artifact store's failure other than its own refusal
-    /// ([`crate::kept::refused_by_the_store`]), and the journal row's.
+    /// commits them through [`clax_store::landed::app_write`], its guard
+    /// whether the run may still use the state (`Store::check_kept_in`),
+    /// its write `AppData::kept_commit` under the entry's operation ID,
+    /// its row [`crate::kept::committed_answer`].
     ///
     /// # Errors
     /// What keeps a plan from being made (the run's artifact gone); the
@@ -605,10 +620,11 @@ pub struct FakeState {
     /// person to [`FakeState::kept_refused`] once its own check passed:
     /// a right revoked between a commit's plan and its transactions.
     pub kept_revoke_at_commit: bool,
-    /// When set, the next commit adds its run's person to
-    /// [`FakeState::kept_refused`] once its write has landed and before
-    /// its journal row is written: a right revoked between the two.
-    pub kept_revoke_after_write: bool,
+    /// When set, the next write to the artifact's own store (a document
+    /// write or a commit) adds its run's person to [`FakeState::readers`]
+    /// and [`FakeState::kept_refused`] once its write has landed and
+    /// before its journal row is written: a right revoked between the two.
+    pub revoke_after_write: bool,
 }
 
 /// A [`BotHost`] over the store for tests: threads, replies, resolves,
@@ -787,9 +803,13 @@ impl FakeBotHost {
         st.attempts.push(cx.attempt);
     }
 
-    fn check_write(&self, cx: &OpCtx<'_>, op: &str) -> Result<(), HostError> {
+    /// The checks of a write before it is planned: the person's right
+    /// when `rights`, a create's request, and an injected failure.
+    fn check_write(&self, cx: &OpCtx<'_>, op: &str, rights: bool) -> Result<(), HostError> {
         self.reached(cx, op);
-        self.may_write(&cx.run.person).map_err(|e| host_error(&e))?;
+        if rights {
+            self.may_write(&cx.run.person).map_err(|e| host_error(&e))?;
+        }
         if op == "artifacts.create" && cx.run.request != RequestKind::Brief {
             return Err(forbidden(
                 "only a new artifact's brief may create artifacts",
@@ -799,6 +819,15 @@ impl FakeBotHost {
             return Err(e);
         }
         Ok(())
+    }
+
+    /// [`FakeState::revoke_after_write`], once a write landed.
+    fn landed(&self, person: &str) {
+        let mut st = self.lock();
+        if std::mem::take(&mut st.revoke_after_write) {
+            st.readers.push(person.to_string());
+            st.kept_refused.push(person.to_string());
+        }
     }
 
     fn log_write(&self, key: String, op: &str, args: Vec<Value>) {
@@ -836,7 +865,8 @@ impl FakeBotHost {
                 let guard = |_: &clax_store::Tx<'_>| self.may_write(&person);
                 let j = self
                     .store
-                    .add_comment_journaled(&ctx, &tid, c, &entry, &guard)?;
+                    .add_comment_journaled(&ctx, &tid, c, &entry, &guard)
+                    .map_err(WriteFailed::Refused)?;
                 self.log_write(key, "threads.reply", vec![json!(tid), json!(body)]);
                 Ok(j)
             }) as PlanFuture<'s>
@@ -949,7 +979,9 @@ impl BotHost for FakeBotHost {
         args: &[Value],
     ) -> Result<WritePlan<'s>, HostError> {
         host_op(op, api::Access::Write)?;
-        self.check_write(cx, op)?;
+        // A document write's right is its guard's alone, decided after
+        // the store is asked whether an earlier attempt's write landed.
+        self.check_write(cx, op, !op.starts_with("db."))?;
         let s = |i: usize| {
             args.get(i)
                 .and_then(Value::as_str)
@@ -984,39 +1016,77 @@ impl BotHost for FakeBotHost {
                     lww: false,
                 };
                 let j = match op.as_str() {
-                    "threads.resolve" => self.store.resolve_thread_journaled(
-                        &ctx,
-                        args[0].as_str().unwrap_or(""),
-                        "agent:claxbot",
-                        Some(&person),
-                        &entry,
-                        &guard,
-                    )?,
+                    "threads.resolve" => self
+                        .store
+                        .resolve_thread_journaled(
+                            &ctx,
+                            args[0].as_str().unwrap_or(""),
+                            "agent:claxbot",
+                            Some(&person),
+                            &entry,
+                            &guard,
+                        )
+                        .map_err(WriteFailed::Refused)?,
                     "db.set" | "db.update" | "db.delete" => {
                         let write = match op.as_str() {
                             "db.set" => JournaledDoc::Set(args[2].clone(), pin(3)),
                             "db.update" => JournaledDoc::Update(args[2].clone(), pin(3)),
                             _ => JournaledDoc::Delete(pin(2)),
                         };
-                        Docs::of(&self.store).doc_write_journaled(
-                            &ctx,
-                            &aid,
-                            &path,
-                            write,
-                            &caller(),
-                            &entry,
-                            &guard,
-                        )?
+                        let (docs, op_id) = (Docs::of(&self.store), entry.op_id());
+                        let (docs, ctx, aid, path, person, entry) =
+                            (&docs, &ctx, &aid, &path, &person, &entry);
+                        app_write(
+                            async { self.store.journaled(entry) },
+                            async { docs.data(aid)?.applied::<Written>(&op_id) },
+                            async { self.may_write(person) },
+                            |()| async move {
+                                let w = docs.doc_write_under(
+                                    ctx,
+                                    aid,
+                                    path,
+                                    write,
+                                    &caller(),
+                                    entry.op_id(),
+                                )?;
+                                self.landed(person);
+                                Ok(w)
+                            },
+                            |w: &Written| {
+                                let answer = w.doc_ref();
+                                async move { self.store.journal_app_write(entry, answer) }
+                            },
+                        )
+                        .await?
+                        .row
                     }
-                    "db.batch" => Docs::of(&self.store).doc_batch_journaled(
-                        &ctx,
-                        &aid,
-                        batch.clone(),
-                        &caller(),
-                        &entry,
-                        &guard,
-                        |written| batch_answer(&batch, written),
-                    )?,
+                    "db.batch" => {
+                        let (docs, op_id) = (Docs::of(&self.store), entry.op_id());
+                        let (docs, ctx, aid, person, entry, batch) =
+                            (&docs, &ctx, &aid, &person, &entry, &batch);
+                        app_write(
+                            async { self.store.journaled(entry) },
+                            async { docs.data(aid)?.applied::<Vec<Written>>(&op_id) },
+                            async { self.may_write(person) },
+                            |()| async move {
+                                let w = docs.doc_batch_under(
+                                    ctx,
+                                    aid,
+                                    batch.clone(),
+                                    &caller(),
+                                    entry.op_id(),
+                                )?;
+                                self.landed(person);
+                                Ok(w)
+                            },
+                            |w: &Vec<Written>| {
+                                let answer = batch_answer(batch, w);
+                                async move { self.store.journal_app_write(entry, answer) }
+                            },
+                        )
+                        .await?
+                        .row
+                    }
                     "artifacts.create" => {
                         let spec = &args[0];
                         let req: clax_core::publish::PublishRequest =
@@ -1026,17 +1096,20 @@ impl BotHost for FakeBotHost {
                                 "files": {"index.html": {"encoding": "utf8",
                                     "content": "<!doctype html><title>New artifact</title><p>Being built.</p>"}}
                             }))
-                            .map_err(|e| CoreError::invalid("invalid", e.to_string()))?;
-                        let p = clax_core::publish::validate(req)?;
+                            .map_err(|e| {
+                                WriteFailed::Refused(CoreError::invalid("invalid", e.to_string()))
+                            })?;
+                        let p = clax_core::publish::validate(req).map_err(WriteFailed::Refused)?;
                         self.store
                             .create_artifact_journaled(&ctx, p, None, &entry, &guard)
-                            .await?
+                            .await
+                            .map_err(WriteFailed::Refused)?
                     }
                     other => {
-                        return Err(CoreError::invalid(
+                        return Err(WriteFailed::Refused(CoreError::invalid(
                             "unknown_op",
                             format!("{other} is not a host write"),
-                        ));
+                        )));
                     }
                 };
                 self.log_write(key, &op, args);
@@ -1050,7 +1123,7 @@ impl BotHost for FakeBotHost {
         cx: &OpCtx<'_>,
         draft: PublishDraft,
     ) -> Result<WritePlan<'s>, HostError> {
-        self.check_write(cx, "draft.publish")?;
+        self.check_write(cx, "draft.publish", true)?;
         let aid = self.artifact(cx.run)?;
         let current = self.current_version(cx.run)?;
         let mut files: serde_json::Map<String, Value> = draft
@@ -1087,7 +1160,8 @@ impl BotHost for FakeBotHost {
                 let j = self
                     .store
                     .publish_version_journaled(&ctx, &aid, p, None, &entry, &guard)
-                    .await?;
+                    .await
+                    .map_err(WriteFailed::Refused)?;
                 let mut st = self.lock();
                 st.writes.push(FakeWrite {
                     key,
@@ -1150,62 +1224,56 @@ impl BotHost for FakeBotHost {
         );
         Ok(Box::new(move |entry: CallEntry| {
             Box::pin(async move {
-                let landed = |_: &clax_store::Tx<'_>| Ok(());
-                // The journal's answer; else a commit that landed under
-                // the entry's operation ID (its row lost) is answered as
-                // it landed, before any check could refuse it.
-                if let Some(prev) = self.store.app_write_begin(&entry, &landed)? {
-                    return Ok(prev);
-                }
-                if let Some(written) = Docs::of(&self.store)
-                    .data(&aid)?
-                    .applied_kept(&entry.op_id())?
-                {
-                    return self
-                        .store
-                        .journal_app_write(&entry, &landed, crate::kept::committed_answer(&written))
-                        .map_err(|e| crate::kept::after_write(&e));
-                }
-                // Not applied: the run's right decides.
-                self.kept_listed(&run)?;
-                self.store
-                    .check_kept(&run.person, run.agent_grant.as_deref(), &run.artifact_id)?;
-                let between = {
-                    let mut st = self.lock();
-                    if std::mem::take(&mut st.kept_revoke_at_commit) {
-                        st.kept_refused.push(run.person.clone());
-                    }
-                    st.kept_between.pop_front()
-                };
-                if let Some((state, part, value)) = between {
-                    self.commit_between(&aid, &state, part, value)?;
-                }
-                let guard = |tx: &clax_store::Tx<'_>| self.kept_guard(&run, tx);
-                if let Some(prev) = self.store.app_write_begin(&entry, &guard)? {
-                    return Ok(prev);
-                }
-                let w = WriteCtx::of(&ctx).with_op(entry.op_id());
-                let args = vec![json!(name), json!(writes.len())];
-                let written = Docs::of(&self.store)
-                    .data(&aid)?
-                    .kept_commit(&w, &name, writes)
-                    .map_err(|e| {
-                        if crate::kept::refused_by_the_store(&e) {
-                            e
-                        } else {
-                            crate::kept::after_write(&e)
+                let op_id = entry.op_id();
+                let (aid, run, entry) = (&aid, &run, &entry);
+                // The run's right, then another writer's commit when a
+                // test puts one here, then the right again in a
+                // transaction.
+                let guard = async {
+                    self.kept_listed(run)?;
+                    self.store.check_kept(
+                        &run.person,
+                        run.agent_grant.as_deref(),
+                        &run.artifact_id,
+                    )?;
+                    let between = {
+                        let mut st = self.lock();
+                        if std::mem::take(&mut st.kept_revoke_at_commit) {
+                            st.kept_refused.push(run.person.clone());
                         }
-                    })?;
-                self.log_write(key, "kept.commit", args);
-                if std::mem::take(&mut self.lock().kept_revoke_after_write) {
-                    self.lock().kept_refused.push(run.person.clone());
-                }
-                // The write landed: its answer is journaled whatever the
-                // run may do now, and a row that cannot be written leaves
-                // the call to be made again under its key.
-                self.store
-                    .journal_app_write(&entry, &landed, crate::kept::committed_answer(&written))
-                    .map_err(|e| crate::kept::after_write(&e))
+                        st.kept_between.pop_front()
+                    };
+                    if let Some((state, part, value)) = between {
+                        self.commit_between(aid, &state, part, value)?;
+                    }
+                    self.store
+                        .app_write_guard(&|tx: &clax_store::Tx<'_>| self.kept_guard(run, tx))
+                };
+                let landed = app_write(
+                    async { self.store.journaled(entry) },
+                    async {
+                        Docs::of(&self.store)
+                            .data(aid)?
+                            .applied::<Vec<KeptWritten>>(&op_id)
+                    },
+                    guard,
+                    |()| async move {
+                        let w = WriteCtx::of(&ctx).with_op(entry.op_id());
+                        let args = vec![json!(name), json!(writes.len())];
+                        let written = Docs::of(&self.store)
+                            .data(aid)?
+                            .kept_commit(&w, &name, writes)?;
+                        self.log_write(key, "kept.commit", args);
+                        self.landed(&run.person);
+                        Ok(written)
+                    },
+                    |w: &Vec<KeptWritten>| {
+                        let answer = crate::kept::committed_answer(w);
+                        async move { self.store.journal_app_write(entry, answer) }
+                    },
+                )
+                .await?;
+                Ok(landed.row)
             }) as PlanFuture<'s>
         }))
     }

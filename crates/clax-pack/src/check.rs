@@ -282,17 +282,15 @@ fn role(rel: &str) -> Result<Role, Fail> {
     ))
 }
 
-/// The size limit of a file of `role`.
+/// The size limit of a file of `role`: the surface's and the prompt
+/// texts' own, and for every other file what any file of a version is
+/// held to ([`clax_core::publish::MAX_FILE_BYTES`]).
 fn limit(role: &Role, settings: &Settings) -> usize {
     match role {
-        Role::Manifest => settings.manifest_bytes,
         Role::Surface => settings.surface_bytes,
-        Role::Library => settings.library_bytes,
-        Role::Skill(_) | Role::Agent(_) => settings.entry_bytes,
-        // A fixture is a case's documents, held to a case's limit.
-        Role::Case(_) | Role::Text("cases") | Role::Fixture => settings.case_bytes,
         Role::Text("skills") => settings.text_bytes,
-        Role::Text(_) => settings.words_bytes,
+        Role::Text("agents") => settings.words_bytes,
+        _ => usize::try_from(clax_core::publish::MAX_FILE_BYTES).unwrap_or(usize::MAX),
     }
 }
 
@@ -686,6 +684,31 @@ pub fn check_read(
                     format!(
                         "the packs depend on each other in a cycle: {}",
                         cycle.join(" → ")
+                    ),
+                ),
+            );
+        }
+    }
+
+    // C13: a chain of dependencies longer than a run places.
+    for w in &mut work {
+        if w.pack.manifest.is_none() {
+            continue;
+        }
+        let chain = longest_chain(&w.pack.name, &deps);
+        if chain.len() > crate::PLACE_LEVELS {
+            w.pack.manifest = None;
+            w.refuse(
+                "pack.json",
+                at(
+                    Step::C13,
+                    Code::DependencyTooDeep,
+                    &ptr("/needs/packs", &chain[1]),
+                    format!(
+                        "a call of this pack's library can pass through {} libraries ({}), and a chain of calls passes through at most {}",
+                        chain.len(),
+                        chain.join(" → "),
+                        crate::PLACE_LEVELS
                     ),
                 ),
             );
@@ -1273,6 +1296,30 @@ fn entries_stage(w: &mut Work, version: Version, settings: &Settings, surface: &
             );
         }
     }
+}
+
+/// The longest chain of `deps` from `start`, `start` first: the first
+/// found, taking each pack's dependencies in the byte order of their
+/// names. A pack already on the chain (a cycle, refused on its own) is
+/// not walked again, so the walk ends.
+fn longest_chain(start: &str, deps: &BTreeMap<String, Vec<String>>) -> Vec<String> {
+    fn walk(at: &str, deps: &BTreeMap<String, Vec<String>>, on: &mut Vec<String>) -> Vec<String> {
+        let mut best = Vec::new();
+        on.push(at.to_string());
+        for next in deps.get(at).into_iter().flatten() {
+            if on.contains(next) {
+                continue;
+            }
+            let below = walk(next, deps, on);
+            if below.len() > best.len() {
+                best = below;
+            }
+        }
+        on.pop();
+        best.insert(0, at.to_string());
+        best
+    }
+    walk(start, deps, &mut Vec::new())
 }
 
 /// The packs of a cycle of `deps` that starts and ends at `start`, in

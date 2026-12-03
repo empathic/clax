@@ -902,7 +902,11 @@ impl<'a> Claim<'a> {
             "a call that charged is journaled by its provider, with its charge"
         );
         let keep = match answer.journal() {
-            Journal::Written | Journal::Unwritten | Journal::Waiting | Journal::Abandoned => {
+            Journal::Written
+            | Journal::Unwritten
+            | Journal::Waiting
+            | Journal::Abandoned
+            | Journal::Diverged => {
                 return;
             }
             Journal::Answer => true,
@@ -1132,6 +1136,10 @@ pub enum Journal {
     /// and its row could not be written ([`Answer::abandoned`]). The
     /// attempt is abandoned and the step executed again.
     Abandoned,
+    /// No one does: the call differs from what an earlier attempt of the
+    /// step did at its place ([`Answer::diverged`]), and the replay ends
+    /// there as for a call that differs from its row.
+    Diverged,
 }
 
 /// The host error code of a call whose provider answered what it may
@@ -1312,6 +1320,23 @@ impl Answer {
     #[must_use]
     pub fn abandoned(e: HostError) -> Answer {
         Answer::new(Err(e), Journal::Abandoned)
+    }
+
+    /// The call is not the one an earlier attempt of the step made at its
+    /// place (`e` says how): a provider finds it where the journal has no
+    /// row, such as an artifact's store holding another write under the
+    /// call's operation ID. No one journals it, and the run loop ends the
+    /// replay there as for a call that differs from its row
+    /// (`replay_diverged`).
+    #[must_use]
+    pub fn diverged(e: HostError) -> Answer {
+        Answer::new(Err(e), Journal::Diverged)
+    }
+
+    /// Whether this is [`Answer::diverged`].
+    #[must_use]
+    pub fn is_diverged(&self) -> bool {
+        self.journal == Journal::Diverged
     }
 
     /// Whether this is [`Answer::abandoned`].
@@ -1837,7 +1862,8 @@ fn without_a_charge_the_core_would_journal(mut answer: Answer, op: &str) -> Answ
 /// provider's fields are merged into it. A script step: `tool_use_id`,
 /// `title`, `code`, `outcome`, `result`, `calls` (`script.rs`,
 /// `Tick::script`). A terminal step (`run.rs`): `reason` and `error` of
-/// a stop, and `error_detail` of a stop for a failed model call (what
+/// a stop, `limit` of a stop at a cap (`run_cap`: the cap reached, as
+/// [`End::Stopped`]'s `limit` says it), and `error_detail` of a stop for a failed model call (what
 /// the provider said: `clax_sample::messages::ErrorDetail`), with
 /// `title`, `code`, `outcome` and `calls` when a cancelled script
 /// stopped the run; `summary` of a finish of a kind of `clax`,
@@ -1845,12 +1871,13 @@ fn without_a_charge_the_core_would_journal(mut answer: Answer, op: &str) -> Answ
 /// and `reason` of a give-up; `reason` and `error` of a failure. And
 /// `images`, a script step's images shown to the model
 /// (`crate::images`).
-pub const PAYLOAD_KEYS: [&str; 11] = [
+pub const PAYLOAD_KEYS: [&str; 12] = [
     "calls",
     "code",
     "error",
     "error_detail",
     "images",
+    "limit",
     "outcome",
     "reason",
     "result",
@@ -2314,7 +2341,8 @@ pub enum End {
         reason: String,
         /// For `run_cap`: the limit the run reached, with its value, as
         /// the environment's policy states it (`40 steps`,
-        /// `200 credits`, `30 minutes`).
+        /// `200 credits`, `30 minutes`). The terminal step keeps it as
+        /// `limit`.
         limit: Option<String>,
         /// For `credits_exhausted`: when the person's credits reset.
         credits_reset: Option<chrono::DateTime<chrono::Utc>>,
@@ -2637,9 +2665,9 @@ pub trait SurfaceProvider: MaybeSendSync {
     /// run: the same variant of [`End`], and so the same status. Its
     /// details are best effort. The tick that committed has the whole
     /// value; a repeat made after a restart is rebuilt from the run's
-    /// row and its terminal step, which keep the reason and the code
-    /// but not [`End::Stopped`]'s `limit` (it is only inside the
-    /// notice's text) nor its `credits_reset` (kept nowhere), and may
+    /// row and its terminal step, which keep the reason, the code and
+    /// [`End::Stopped`]'s `limit` (a stop made before the step kept it
+    /// has none) but not its `credits_reset` (kept nowhere), and may
     /// lack `result`. A provider does for a repeat only what the kind
     /// and the run's ID need.
     ///

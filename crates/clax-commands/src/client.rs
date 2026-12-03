@@ -325,13 +325,17 @@ fn probe_client() -> Option<reqwest::blocking::Client> {
         .ok()
 }
 
+/// How long a request of [`http`]'s client may take, unless it says
+/// otherwise; a long poll's request adds its wait to it.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// The client every request goes out on. It follows no redirect: a
 /// signed request and its body never go to a URL a daemon names.
 fn http() -> reqwest::blocking::Client {
     reqwest::blocking::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(30))
+        .timeout(REQUEST_TIMEOUT)
         .build()
         .expect("client")
 }

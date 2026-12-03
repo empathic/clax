@@ -19,7 +19,10 @@
 //!   report; an `inconclusive` one runs again at the next version that
 //!   carries it, unless the person who answers for the clax accepted it on
 //!   this build (`PUT /api/artifacts/<id>/pack-tests/<hash>`), and then it
-//!   passes. Only library tests run at a publish: a pack with none (no
+//!   passes. A pack the clax's current version (for a fork, its
+//!   source's) carries at the same hash is not judged again at a publish:
+//!   failed on this build, it is out of force alone ([`Tests::bindable`]),
+//!   and the clax still takes versions. Only library tests run at a publish: a pack with none (no
 //!   case, or evals alone) runs nothing and is kept `passed` with `total`
 //!   0, and an eval is never listed in a report.
 //! - **Refused.** A version with a failed case is refused `tests_failed`
@@ -58,9 +61,20 @@ use std::time::Duration;
 pub const NEW_CLAX: &str = ". A new clax cannot accept its packs' undecided tests: publish it without the pack in clax.json's bot.packs, then list the pack in a later version and accept its tests there";
 
 /// The most bytes of JSON a pack's report, and a refusal's `packs`, take:
-/// the bytes of each text the approval view shows
-/// ([`crate::routes::pack_approvals::CHANGE_BYTES`]).
-pub const DETAIL_BYTES: usize = crate::routes::pack_approvals::CHANGE_BYTES;
+/// 64 KiB. A pack's cases are not counted by any bound (each value, message
+/// and log line is cut to [`MESSAGE_BYTES`], but a pack may hold any number
+/// of cases), so this keeps one refusal, and the kept report a later
+/// publish answers from, to a size a client reads whole. No existing bound
+/// governs a refusal's size.
+pub const DETAIL_BYTES: usize = 64 * 1024;
+
+/// How many test results no version carries on this build are kept
+/// (`clax_store::Store::keep_pack_test_result`'s `keep_others`): a refused
+/// version's failed result, answered from at its next publish, and an
+/// undecided one a person may accept ("publish anyway"). No existing bound
+/// governs how many such rows are kept; this one keeps the table from
+/// growing with every refused pack.
+pub const KEPT_UNCARRIED: usize = 32;
 
 /// The build a daemon keeps its packs' test results under:
 /// [`clax_pack_run::build_key`] of [`crate::bot::sandbox_engine`].
@@ -218,14 +232,15 @@ impl Tests {
     }
 
     /// How long a version's suite may take: the publish's deadline less the
-    /// longest one library test may take, run twice (two attempts, each to
-    /// the sandbox's watchdog, [`crate::bot::sandbox_case_wall`]), so the
+    /// longest one library test may take, run [`clax_pack_run::ATTEMPTS`]
+    /// times (each to the sandbox's watchdog,
+    /// [`crate::bot::sandbox_case_wall`]), so the
     /// case under way when the budget runs out still ends inside the
     /// publish's deadline. A case not started by then is undecided.
     #[must_use]
     pub fn budget(&self) -> Duration {
-        self.publish_timeout
-            .saturating_sub(crate::bot::sandbox_case_wall().saturating_mul(2))
+        let attempts = crate::bot::sandbox_case_wall().saturating_mul(clax_pack_run::ATTEMPTS);
+        self.publish_timeout.saturating_sub(attempts)
     }
 
     /// The library tests of `pack`, one at a time while the suite's budget
@@ -329,7 +344,7 @@ impl Tests {
             build,
             status,
             &report,
-            crate::packs::CACHED,
+            KEPT_UNCARRIED,
         )?;
         Ok(())
     }
@@ -353,7 +368,27 @@ impl Tests {
         let started = self.clock.now();
         let mut refused: Vec<(TestStatus, Value)> = Vec::new();
         let mut to_run: Vec<&VersionPack> = Vec::new();
-        for p in packs {
+        // A pack the clax carries now (for a fork, its source does), at
+        // the same hash, was let in by an earlier publish: it is not
+        // judged again here. Failed on this build, it is out of force
+        // alone (`Tests::bindable`), and the clax still takes versions.
+        let exists = st.get_artifact(tree.artifact)?.is_some();
+        let now = if exists {
+            Some(tree.artifact)
+        } else {
+            tree.source
+        };
+        let mut carried = HashSet::new();
+        if let Some(now) = now
+            && let Some(a) = st.get_artifact(now)?
+        {
+            carried.extend(
+                st.version_packs(now, a.current_version)?
+                    .into_iter()
+                    .map(|p| p.hash),
+            );
+        }
+        for p in packs.iter().filter(|p| !carried.contains(&p.hash)) {
             let accepted =
                 || st.pack_tests_accepted_for(tree.artifact, tree.source, &p.hash, &build);
             match st.pack_test_result(&p.hash, &p.clax_pack, &build)? {
@@ -382,7 +417,7 @@ impl Tests {
                     &build,
                     status,
                     &report,
-                    crate::packs::CACHED,
+                    KEPT_UNCARRIED,
                 )?;
                 if kept.status != TestStatus::Passed {
                     refused.push((kept.status, kept.report));
@@ -394,12 +429,9 @@ impl Tests {
         }
         refused.sort_by(|a, b| a.1["pack"].as_str().cmp(&b.1["pack"].as_str()));
         // Where an undecided result is accepted: the artifact, or for a
-        // fork the source it carries acceptances from; a new clax has none.
-        let accept_on = match st.get_artifact(tree.artifact)? {
-            Some(_) => Some(tree.artifact),
-            None => tree.source,
-        };
-        Err(refusal(accept_on, refused))
+        // fork the source it carries acceptances from (`now`); a new clax
+        // has none.
+        Err(refusal(now, refused))
     }
 }
 

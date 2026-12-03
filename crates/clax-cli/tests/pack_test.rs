@@ -150,7 +150,7 @@ fn json_says_each_case() {
         v,
         json!({
             "ok": false,
-            "packs": [{"name": "board", "hash": "h", "cases": [
+            "packs": [{"name": "board", "hash": "h", "evals_skipped": [], "cases": [
                 {
                     "name": "move-archived", "test": "board.move", "status": "passed",
                     "expected": {"error": "not_found"},
@@ -219,6 +219,69 @@ fn an_unknown_case_names_the_cases_there_are() {
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["ok"], json!(false));
     assert!(v["error"].as_str().unwrap().starts_with("no case"));
+}
+
+/// The reference's eval `groom-backlog` (7.7) added to the example, on
+/// Pack API 1.1.
+fn board_with_an_eval() -> tempfile::TempDir {
+    let dir = board(&[(
+        "packs/board/pack.json",
+        r#""clax_pack": "1.0""#,
+        r#""clax_pack": "1.1""#,
+    )]);
+    write(
+        dir.path(),
+        "packs/board/cases/groom-backlog.json",
+        r#"{"eval": "board/groomer", "request": {"ask": "Tidy the backlog."},
+            "fixture": {"file": "fixtures/backlog.json"},
+            "expect": {"result": {"moved": {"min": 1}}},
+            "trials": 5, "pass": 4, "tiers": ["quick"]}"#,
+    );
+    write(
+        dir.path(),
+        "packs/board/cases/fixtures/backlog.json",
+        r#"{"cards": {"c1": {"title": "Done: spec", "column": "Backlog"}}}"#,
+    );
+    dir
+}
+
+const EVAL_WORDS: &str = "board/groom-backlog is an eval, which runs a model: `clax pack test` \
+    runs library tests only (evals are run by `clax pack eval`)";
+
+#[test]
+fn an_eval_is_said_and_not_run() {
+    let dir = board_with_an_eval();
+    assert_eq!(
+        run(dir.path(), &[]),
+        (
+            Some(0),
+            format!(
+                "ok board/move-archived\nok board/move-to-doing\nskip {EVAL_WORDS}\n\
+                 2 passed, 0 failed, 0 inconclusive\n"
+            ),
+            String::new()
+        )
+    );
+    let (code, out, _) = run(dir.path(), &["--json"]);
+    assert_eq!(code, Some(0));
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        v["packs"][0]["evals_skipped"],
+        json!(["groom-backlog"]),
+        "{v}"
+    );
+    // Named, it is not run, and the command says why.
+    for name in ["groom-backlog", "board/groom-backlog"] {
+        assert_eq!(
+            run(dir.path(), &["--case", name]),
+            (
+                Some(1),
+                String::new(),
+                format!("error: no case to run: {EVAL_WORDS}\n")
+            ),
+            "{name}"
+        );
+    }
 }
 
 #[test]

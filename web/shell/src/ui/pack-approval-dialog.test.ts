@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { flushSync, mount, unmount } from "svelte";
-import type { PackView } from "../caps/pack-approval";
+import type { PackEnvironment, PackView } from "../caps/pack-approval";
 import { HASH1, HASH2, approval, packView } from "../test/packs";
 import PackApprovalDialog from "./PackApprovalDialog.svelte";
 import { mount as mountWith } from "../test/svelte";
@@ -8,7 +8,7 @@ import { mount as mountWith } from "../test/svelte";
 const open: (() => void)[] = [];
 afterEach(() => { for (const u of open.splice(0)) u(); document.body.replaceChildren(); });
 
-function show(pack: PackView = packView(), over: Partial<{ busy: boolean; notice: string | null }> = {}) {
+function show(pack: PackView = packView(), over: Partial<{ busy: boolean; notice: string | null; environment: PackEnvironment | null }> = {}) {
   const outside = document.createElement("button");
   outside.textContent = "outside";
   document.body.append(outside);
@@ -33,8 +33,8 @@ describe("PackApprovalDialog", () => {
     expect(d.dialog.querySelector("[data-hash]")!.textContent).toBe(HASH1);
     expect(d.dialog.textContent).toContain("Version 4 carries it");
     expect(d.dialog.querySelector("[data-state]")!.textContent).toBe("Waits for your approval. ClaxBot does not use this pack until you approve it.");
-    expect(d.dialog.textContent).toContain("Reads the collections cards, columns");
-    expect(d.dialog.textContent).toContain("Writes the collections cards, columns");
+    expect(d.dialog.textContent).toContain("Reads the collections cards and columns");
+    expect(d.dialog.textContent).toContain("Writes the collections cards and columns");
     expect(d.dialog.querySelector("#pack-deps")).toBeNull();
   });
 
@@ -78,7 +78,8 @@ describe("PackApprovalDialog", () => {
     const long = Array.from({ length: 400 }, (_, i) => `line ${i}`).join("\n");
     const d = show(packView({ texts: { ...packView().texts, "lib.js": long } }));
     const agent = d.dialog.querySelector("[data-agent=groomer]")!;
-    expect(agent.textContent).toContain("model quick; may call board.cards, board.move");
+    expect(agent.textContent).toContain("quick tier; may call board.cards, board.move");
+    expect(agent.querySelector("[data-limits]")!.textContent).toBe("no limits of its own: this Clax's apply");
     // What approving means for each: who may start it, as whom, on whose credits.
     expect(d.dialog.querySelector("[data-agents-note]")!.textContent).toBe(
       "Anyone who may send this clax's threads to ClaxBot can start each agent below. It may call the operations shown for it, acting as that person under this clax's document rules and on their credits.",
@@ -119,8 +120,8 @@ describe("PackApprovalDialog", () => {
     }));
     for (const tag of ["img", "a", "script", "b", "i", "em"]) expect(d.dialog.querySelector(tag)).toBeNull();
     expect(d.dialog.querySelector("[data-agent=a] pre")!.textContent).toBe(hostile);
-    expect(d.dialog.textContent).toContain("Reads the collections <b>cards</b>");
-    expect(d.dialog.textContent).toContain("model <i>quick</i>");
+    expect(d.dialog.textContent).toContain("Reads the collection <b>cards</b>");
+    expect(d.dialog.textContent).toContain("<i>quick</i> tier");
     expect(d.dialog.querySelector("[data-file='lib.js']")!.textContent).toBe("const ok = 1;⟨U+202E⟩ // reversed");
   });
 
@@ -136,9 +137,38 @@ describe("PackApprovalDialog", () => {
     expect(d.button("Approve").disabled).toBe(true);
   });
 
-  it("is a modal: starts on Not now, the rest inert, Escape closes and gives focus back", () => {
+  it("shows each agent's limits, what a run of it may spend, beside its words", () => {
+    const d = show(packView({ texts: { ...packView().texts, "agents/groomer.json": '{"kind":"task","allow":["board.cards"],"limits":{"max_steps":6,"max_run_credits":50},"words":{"file":"groomer.txt"}}' } }));
+    const agent = d.dialog.querySelector("[data-agent=groomer]")!;
+    expect(agent.textContent).toContain("default tier; may call board.cards");
+    expect(agent.querySelector("[data-limits]")!.textContent).toBe("at most 6 steps and 50 credits a run");
+    expect(agent.querySelector("pre")!.textContent).toBe("You groom the board.");
+  });
+
+  it("says beside an agent what this Clax refuses of it: a tier it has no model for, a limit above its own", () => {
+    const environment = { tiers: ["quick", "default"], max_steps: 40, max_run_credits: 1000, max_run_minutes: 30 };
+    const file = '{"kind":"task","allow":["board.cards"],"model":"huge","limits":{"max_steps":60,"max_run_credits":2500,"max_run_minutes":30},"words":{"file":"groomer.txt"}}';
+    const d = show(packView({ texts: { ...packView().texts, "agents/groomer.json": file } }), { environment });
+    const agent = d.dialog.querySelector("[data-agent=groomer]")!;
+    expect(agent.querySelector("[data-limits]")!.textContent).toBe("at most 60 steps, 2,500 credits and 30 minutes a run");
+    expect([...agent.querySelectorAll("[data-refused]")].map(e => e.textContent)).toEqual([
+      "This Clax has no tier “huge”: a run of it is refused.",
+      "60 steps is above this Clax's 40: a run of it is refused.",
+      "2,500 credits is above this Clax's 1,000: a run of it is refused.",
+    ]);
+    d.unmount();
+    // Within this Clax's bounds, or with no bounds known, nothing is said.
+    for (const env of [environment, null]) {
+      const ok = show(packView(), { environment: env });
+      expect(ok.dialog.querySelector("[data-refused]")).toBeNull();
+      ok.unmount();
+    }
+  });
+
+    it("is a modal: opens at its top on its title, the rest inert, Escape closes and gives focus back", () => {
     const d = show();
-    expect(document.activeElement).toBe(d.button("Not now"));
+    expect(document.activeElement).toBe(d.dialog);
+    expect(d.dialog.getAttribute("aria-labelledby")).toBe("pack-title");
     expect(d.outside.closest("[inert]")).not.toBeNull();
     key(d.dialog, "Escape");
     expect(d.calls.close).toHaveBeenCalledTimes(1);

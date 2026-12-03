@@ -51,8 +51,8 @@ const UNREAD_FIRST: Duration = Duration::from_secs(1);
 const UNREAD_MAX: Duration = NOT_OURS_WAIT;
 
 /// The prefix of `bot_runs.started_by` that marks a run of a pack's
-/// eval: `eval:<eval ID>`.
-pub const EVAL_STARTED_BY: &str = "eval:";
+/// eval: `eval:<eval ID>`, as the store makes such a run.
+pub use clax_store::bot_runs::EVAL_STARTED_BY;
 
 /// The lane a run is driven in. Each lane has its own cap, and a run of
 /// one never waits for the other's: an eval never keeps a person's real
@@ -558,6 +558,12 @@ impl Driver {
                     return;
                 }
             },
+            // A failed tick is looked at again later. A failure of the
+            // step's attempt (its commit, a write whose row could not be
+            // written, a surface's ending) was counted against the step
+            // by the tick, which ends the run `failed` at
+            // `RunSettings::max_commit_failures`; a lost claim is not an
+            // error ([`Wait::NotOurs`]).
             Err(e) => {
                 tracing::warn!("clax-bot: ticking run {id}: {e}");
                 Some(NOT_OURS_WAIT).filter(|_| !again)

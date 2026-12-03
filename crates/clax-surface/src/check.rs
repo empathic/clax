@@ -35,7 +35,7 @@ const PROMPT_PREFIXES: &[&str] = &["core", "rules"];
 /// beside the run loop's own fields and `clax`'s, so a surface named as
 /// one of them could not add a field to any step. They are the run
 /// loop's fields of a step's payload (`calls`, `code`, `error`,
-/// `images`, `outcome`, `reason`, `result`, `summary`, `title`,
+/// `images`, `limit`, `outcome`, `reason`, `result`, `summary`, `title`,
 /// `tool_use_id`) and of what a model is told of a script (`calls`,
 /// `error`, `images`, `logs`, `replay`, `value`), and the fields Clax's own surface adds (`base`,
 /// `changed`, `created`, `notice`, `posted`, `published`, `replied`,
@@ -50,6 +50,7 @@ pub const STEP_FIELDS: &[&str] = &[
     "error",
     "error_detail",
     "images",
+    "limit",
     "logs",
     "notice",
     "outcome",

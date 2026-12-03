@@ -35,8 +35,9 @@ pub const MAX_INNER_CALLS: u32 = 255;
 
 /// How many levels of inner calls [`inner_seq`] places: a library the
 /// script called, and below it, dependencies (section 8.10) three deep.
-/// A chain of libraries is at most this long.
-pub const PLACE_LEVELS: usize = 4;
+/// The validator refuses a pack whose chain is longer, by the same
+/// constant.
+pub use clax_pack::PLACE_LEVELS;
 
 /// The outer places [`inner_seq`] encodes: a script's own calls, which
 /// take places from 0 up, below 2^20.

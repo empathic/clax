@@ -5,7 +5,7 @@
 
 use super::session::ClaxSession;
 use crate::api::{self, Access};
-use crate::host::run_plan;
+use crate::host::{host_error, run_plan};
 use crate::surface::{Answer, Call, recorded};
 use clax_bot_sandbox::HostError;
 use serde_json::Value;
@@ -24,16 +24,18 @@ impl ClaxSession<'_> {
         match access {
             Access::Read => Answer::of(host.read(&self.op_ctx(call), call.op, call.args).await),
             Access::Write => {
-                let wrote = async {
+                let planned = async {
                     let plan = host
                         .plan_write(&self.op_ctx(call), call.op, call.args)
                         .await?;
                     let entry = self.cx.claim.entry(call.place, call.op, call.raw)?;
-                    run_plan(plan, entry).await
+                    Ok::<_, HostError>((plan, entry))
                 }
                 .await;
-                match wrote {
-                    Ok(v) => Answer::written(Ok(v)),
+                match planned {
+                    Ok((plan, entry)) => {
+                        run_plan(plan, entry, |e| Answer::refused(host_error(e))).await
+                    }
                     Err(e) => Answer::refused(e),
                 }
             }

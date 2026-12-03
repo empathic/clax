@@ -221,6 +221,29 @@ impl FakeMessages {
         FakeMessages { base, inner }
     }
 
+    /// [`FakeMessages::start`] on a runtime of its own thread, for a test
+    /// that has none (one that drives `clax` processes): it serves until
+    /// the test's process ends.
+    ///
+    /// # Panics
+    /// When the thread or its runtime cannot be made.
+    #[must_use]
+    pub fn start_on_thread(turns: Vec<Turn>) -> FakeMessages {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("a runtime");
+            rt.block_on(async move {
+                let fake = FakeMessages::start(turns).await;
+                let _ = tx.send(fake);
+                std::future::pending::<()>().await;
+            });
+        });
+        rx.recv().expect("the fake API started")
+    }
+
     /// Every `POST /v1/messages` body, in order.
     pub fn requests(&self) -> Vec<Value> {
         self.inner

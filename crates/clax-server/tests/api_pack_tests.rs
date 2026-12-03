@@ -491,21 +491,18 @@ async fn no_agent_page_other_origin_or_person_publishes_anyway_and_a_decided_has
     assert_eq!(s, 404, "{b}");
 }
 
-/// A hosted daemon runs no pack's cases: a version whose case fails is
-/// recorded on the static checks alone, and no result is kept.
+/// A hosted daemon refuses a version that lists packs as the Worker does:
+/// 400 `packs_unavailable` with the store's one message, the board's
+/// passing pack and all; nothing is recorded and no result is kept.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_hosted_daemon_records_packs_on_the_static_checks_alone() {
+async fn a_hosted_daemon_refuses_packs_as_the_worker_does() {
     let clock = Arc::new(ManualClock::at("2026-12-01T10:00:00Z"));
     let ts = TestServer::spawn_hosted(clock, Some("setup-secret-for-tests")).await;
-    let broken = broken_case();
-    let mut files = board_files(&[(
-        "packs/board/cases/move-to-doing.json",
-        Some(broken.as_str()),
-    )]);
+    let mut files = board_files(&[]);
     files["index.html"] = json!({"content": "<p>1"});
     let req: clax_core::publish::PublishRequest =
         serde_json::from_value(json!({"title": "Board", "files": files})).unwrap();
-    let (a, _) = ts
+    let err = ts
         .store
         .create_artifact_async(
             &clax_core::audit::AuditCtx::DAEMON,
@@ -513,15 +510,19 @@ async fn a_hosted_daemon_records_packs_on_the_static_checks_alone() {
             None,
         )
         .await
-        .unwrap();
-    let id = ArtifactId::parse(&a.id).unwrap();
-    let packs = ts.store.version_packs(&id, 1).unwrap();
-    assert_eq!(packs.len(), 1);
-    // Nothing decides its tests there: it binds into runs.
-    assert!(ts.store.pack_bindable(&id, 1, &packs[0]).unwrap());
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        clax_core::packs::packs_unavailable().to_string()
+    );
+    assert!(
+        err.to_string()
+            .starts_with("a hosted Clax does not run packs"),
+        "{err}"
+    );
     assert!(
         ts.store
-            .pack_test_result(&packs[0].hash, "1.0", &daemon_build())
+            .pack_test_result(BOARD_HASH, "1.0", &daemon_build())
             .unwrap()
             .is_none()
     );
@@ -804,6 +805,54 @@ async fn on_a_new_build_a_pack_in_force_is_decided_once_and_left_out_when_it_fai
             .status,
         TestStatus::Passed
     );
+}
+
+/// A pack that fails its tests on a new build goes out of force alone: the
+/// clax still takes versions that carry it unchanged (nothing runs at
+/// their publish), while new runs leave it out; a version that changes it
+/// is tested, and refused.
+#[tokio::test]
+async fn a_pack_failed_on_a_new_build_is_out_of_force_and_the_clax_still_publishes() {
+    let ts = TestServer::spawn().await;
+    let (s, v) = publish(&ts, None, 0, "<p>1", &[]).await;
+    assert_eq!(s, 201, "{v}");
+    let aid = v["artifact"]["id"].as_str().unwrap().to_string();
+    let id = ArtifactId::parse(&aid).unwrap();
+    let pack = ts.store.version_packs(&id, 1).unwrap().remove(0);
+    let next = "0.0.0+lib.1+next";
+    let suites = install(&ts, FailsOn(next));
+    let report = json!({"pack": "board", "hash": pack.hash});
+    ts.store
+        .keep_pack_test_result(
+            &pack.hash,
+            &pack.clax_pack,
+            next,
+            TestStatus::Failed,
+            &report,
+            8,
+        )
+        .unwrap();
+    assert!(!ts.store.pack_bindable(&id, 1, &pack).unwrap());
+    // A page-only edit, the pack unchanged: published, nothing run, and the
+    // pack still out of force.
+    let (s, v) = publish(&ts, Some(&aid), 1, "<p>2", &[]).await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(suites.runs(), 0);
+    let carried = ts.store.version_packs(&id, 2).unwrap().remove(0);
+    assert_eq!(carried.hash, pack.hash);
+    assert!(!ts.store.pack_bindable(&id, 2, &carried).unwrap());
+    // A version that changes the pack runs its tests, which fail here.
+    let (s, v) = publish(
+        &ts,
+        Some(&aid),
+        2,
+        "<p>3",
+        &[("packs/board/skills/wip-limits.md", Some("Changed.\n"))],
+    )
+    .await;
+    assert_eq!((s, code(&v)), (400, "tests_failed"), "{v}");
+    assert_eq!(suites.runs(), 1);
+    assert_eq!(current(&ts, &aid), 2);
 }
 
 /// The approval screen's read says what this build knows of each pack's

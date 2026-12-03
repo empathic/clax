@@ -191,7 +191,8 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &Args) -> anyhow::Result<()> {
     };
     let res = super::tools::call_on(&c, home, move |t: clax_mcp::ClaxTools| async move {
         t.publish(Parameters(args)).await
-    })?;
+    })
+    .map_err(|e| tests_refused(cli, e))?;
     let id = res["artifact_id"]
         .as_str()
         .context("the publish result lacks artifact_id")?
@@ -216,6 +217,8 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &Args) -> anyhow::Result<()> {
             "addressed": res["addressed"],
             "tags": res["tags"],
             "tags_error": res.get("tags_error"),
+            "waiting": res.get("waiting"),
+            "packs_waiting": res.get("packs_waiting").cloned().unwrap_or_else(|| serde_json::json!([])),
         }),
         |j| {
             let mut text = format!(
@@ -236,6 +239,10 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &Args) -> anyhow::Result<()> {
                 let names: Vec<&str> = tags.iter().filter_map(|t| t.as_str()).collect();
                 text.push_str(&format!("\ntags: {}", names.join(", ")));
             }
+            if let Some(waiting) = j["waiting"].as_str() {
+                text.push('\n');
+                text.push_str(&crate::term::clean_line(waiting));
+            }
             text
         },
     );
@@ -248,6 +255,53 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &Args) -> anyhow::Result<()> {
         );
     }
     Ok(())
+}
+
+/// `e`, the publish's error, said whole when it is a refusal for the
+/// packs' tests (`tests_failed`, `tests_inconclusive`; the Pack API
+/// reference, 9.2): with --json the daemon's whole error body is printed
+/// on stdout; in text the error goes on with each case the refusal names,
+/// as `clax pack test` says a case ([`super::pack::case_lines`]), and
+/// how many it leaves out. Any other error is `e` as it is.
+fn tests_refused(cli: &crate::Cli, e: anyhow::Error) -> anyhow::Error {
+    let Some(t) = e.downcast_ref::<super::tools::ToolError>() else {
+        return e;
+    };
+    if !matches!(
+        t.code(),
+        clax_core::packs::CODE_TESTS_FAILED | clax_core::packs::CODE_TESTS_INCONCLUSIVE
+    ) {
+        return e;
+    }
+    if cli.json {
+        println!("{}", t.value);
+        return e;
+    }
+    let lines = refusal_lines(&t.value["error"]);
+    if lines.is_empty() {
+        return e;
+    }
+    anyhow::anyhow!("{t}\n{}", lines.join("\n"))
+}
+
+/// The lines a refusal for the packs' tests (`error`, the daemon's error
+/// object) says after its message: each pack's cases that did not pass,
+/// and a line for those it does not list.
+fn refusal_lines(error: &serde_json::Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for p in error["packs"].as_array().into_iter().flatten() {
+        let pack = p["pack"].as_str().unwrap_or_default();
+        for c in p["cases"].as_array().into_iter().flatten() {
+            out.extend(super::pack::case_lines(pack, c));
+        }
+        if let Some(more) = p["more"].as_u64().filter(|n| *n > 0) {
+            out.push(format!(
+                "{}: {more} more not listed",
+                clax_surface::json::quoted(pack)
+            ));
+        }
+    }
+    out
 }
 
 /// The session version `n` of the artifact `got` (`GET

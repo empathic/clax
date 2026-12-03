@@ -178,10 +178,8 @@ pub enum AppDataOp {
     KeptStates,
     /// [`AppData::kept_delete`].
     KeptDelete { name: String },
-    /// [`AppData::applied_batch`].
+    /// [`AppData::applied`].
     Applied { op: super::OpId },
-    /// [`AppData::applied_kept`].
-    KeptApplied { op: super::OpId },
     /// [`AppData::kept_index`].
     KeptIndex,
 }
@@ -285,11 +283,9 @@ pub enum AppDataReply {
     KeptStates(Vec<KeptState>),
     /// `KeptDelete`'s: the parts it removed.
     KeptDeleted(u64),
-    /// `Applied`'s: what the batch made under the operation ID answered,
+    /// `Applied`'s: what the write made under the operation ID answered,
     /// when one was.
-    Applied(Option<Vec<Written>>),
-    /// `KeptApplied`'s: the commit's answer, when it was made.
-    KeptApplied(Option<Vec<KeptWritten>>),
+    Applied(Option<serde_json::Value>),
     /// `KeptIndex`'s.
     KeptIndexed(Vec<KeptPartInfo>),
     /// A change's reply, with the audit records it made here: the
@@ -598,9 +594,20 @@ impl AppDataReply {
         }
     }
 
-    pub fn into_applied(self) -> Result<Option<Vec<Written>>> {
+    /// `Applied`'s answer, read as the write that made it answers
+    /// (`Vec<Written>` for a batch, `Vec<KeptWritten>` for a commit).
+    pub fn into_applied<T: serde::de::DeserializeOwned>(self) -> Result<Option<T>> {
         match self.ok()? {
-            AppDataReply::Applied(w) => Ok(w),
+            AppDataReply::Applied(None) => Ok(None),
+            AppDataReply::Applied(Some(v)) => {
+                serde_json::from_value(v)
+                    .map(Some)
+                    .map_err(|_| CoreError::Corrupt {
+                        artifact_id: String::new(),
+                        column: "applied_ops.reply",
+                        version: None,
+                    })
+            }
             r => Err(unexpected("applied", &r)),
         }
     }
@@ -609,13 +616,6 @@ impl AppDataReply {
         match self.ok()? {
             AppDataReply::KeptDeleted(n) => Ok(n),
             r => Err(unexpected("kept_delete", &r)),
-        }
-    }
-
-    pub fn into_kept_applied(self) -> Result<Option<Vec<KeptWritten>>> {
-        match self.ok()? {
-            AppDataReply::KeptApplied(w) => Ok(w),
-            r => Err(unexpected("kept_applied", &r)),
         }
     }
 
@@ -827,8 +827,7 @@ impl AppData {
             }
             AppDataOp::KeptStates => AppDataReply::KeptStates(self.kept_states()?),
             AppDataOp::KeptDelete { name } => AppDataReply::KeptDeleted(self.kept_delete(&name)?),
-            AppDataOp::Applied { op } => AppDataReply::Applied(self.applied_batch(&op)?),
-            AppDataOp::KeptApplied { op } => AppDataReply::KeptApplied(self.applied_kept(&op)?),
+            AppDataOp::Applied { op } => AppDataReply::Applied(self.applied(&op)?),
             AppDataOp::KeptIndex => AppDataReply::KeptIndexed(self.kept_index()?),
         })
     }

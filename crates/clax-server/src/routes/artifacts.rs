@@ -1465,9 +1465,13 @@ pub async fn delete(
     let working = s.working.clone();
     let live_ids = s.live_ids.clone();
     let drafts = s.drafts.clone();
+    let bot = s.bot.clone();
     s.store_call_async(move |st| async move {
         let st = &*st;
-        st.delete_artifact_async(&audit, &id).await?;
+        // Its evals' runs it asked to stop: their drivers are told now.
+        for rid in st.delete_artifact_async(&audit, &id).await? {
+            bot.runs.cancelled(&rid);
+        }
         // Its drafts go with it; `artifact_deleted` tells the people.
         drafts.end_artifact(id.as_str());
         let gone = working.artifact_gone(id.as_str());
@@ -1778,6 +1782,11 @@ pub async fn restore(
 /// Publishing never approves, whoever publishes. An answer that withholds
 /// the declaration from its reader (`artifact.capabilities` null, as the
 /// visibility filter leaves it) says nothing of it either.
+///
+/// It sets `pending_packs` by the same rules: `[{name, hash}]`, each pack
+/// the version carries whose hash waits for approval (the Pack API
+/// reference, 9.1), in name order; `[]` when none does or the version is no
+/// longer current.
 async fn say_pending(s: &AppState, answer: &mut Value) -> Result<(), ApiError> {
     if answer["artifact"]
         .get("capabilities")
@@ -1791,8 +1800,28 @@ async fn say_pending(s: &AppState, answer: &mut Value) -> Result<(), ApiError> {
     else {
         return Ok(());
     };
-    let pending = s.store_call(move |st| st.pending_capabilities(&id)).await?;
+    let n = answer["version"]["n"]
+        .as_u64()
+        .and_then(|n| u32::try_from(n).ok());
+    let (pending, packs) = s
+        .store_call(move |st| {
+            let pending = st.pending_capabilities(&id)?;
+            let current = st.get_artifact(&id)?.map(|a| a.current_version);
+            let mut packs = Vec::new();
+            if let Some(n) = n.filter(|n| Some(*n) == current) {
+                for p in st.version_packs(&id, n)? {
+                    if st.pack_state(&id, &p.name, &p.hash)?
+                        == clax_store::pack_approvals::HashState::Waiting
+                    {
+                        packs.push(json!({"name": p.name, "hash": p.hash}));
+                    }
+                }
+            }
+            Ok((pending, packs))
+        })
+        .await?;
     answer["pending_capabilities"] = pending_of(&answer["version"], pending);
+    answer["pending_packs"] = json!(packs);
     Ok(())
 }
 

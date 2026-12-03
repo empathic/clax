@@ -16,7 +16,7 @@ const WORDS: Record<string, Words> = {
   file: { label: "files", detail: "Ask for a file on your device through the Clax app." },
   camera: { label: "the camera", detail: "Use your device's camera through the Clax app." },
   location: { label: "your location", detail: "Read your device's location through the Clax app." },
-  bot: { label: "ClaxBot agents", detail: "Start this page's ClaxBot agents, which spend your ClaxBot credits, and answer their questions in the page. Each pack is approved on its own." },
+  bot: { label: "ClaxBot agents", detail: "This page may start its packs' ClaxBot agents whenever it likes, without asking you again. Each run uses the model its agent file names and spends your ClaxBot credits, up to this Clax's limit for one run, and the page answers their questions. Later versions of the page keep this while they declare it the same way. Each pack is approved on its own." },
 };
 
 /** What a hosted member's approval leaves to the owner's answer on the page's first use (the owner's approval writes these grants). */

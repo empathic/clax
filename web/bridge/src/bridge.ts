@@ -68,7 +68,7 @@
  * claude.pack() the `pack` part (over the `origin` part's site client), on a
  * framed page's first
  * claude.use() of a shell capability the `caps` part (an unframed page gets
- * null for those without loading anything), and `room` and `sample` each a
+ * null for those without loading anything), and `room`, `sample` and `bot` each a
  * part of their own once granted. A part that cannot load is reported to the
  * shell once (clax:degraded). Waiting for the parse keeps the parts' module
  * loads from ever coming before the page's own import maps; the shell hears
@@ -182,7 +182,10 @@ type PartName = keyof Parts;
   // (`data-api="shell"`, read now, before any page script runs).
   const relay = framed && script?.dataset.api === "shell";
   const noCookie = () => post({ type: "clax:no-cookie" });
-  const resolveUse = (name: string) => ORIGIN_CAPABILITIES.includes(name)
+  // `bot` is the page's site's, served by its own part alone (caps/bot.ts).
+  const resolveUse = (name: string) => name === "bot"
+    ? parts.bot().then(b => b.botUse(relay && rpc))
+    : ORIGIN_CAPABILITIES.includes(name)
     ? parts.origin().then(o => o.originUse(name, framed && rpc, parts.room, relay ? o.relayedSite(rpc, noCookie) : undefined, noCookie))
     : framed ? parts.caps().then(c => c.resolveUse(name, { rpc, sample: parts.sample, env: { ctx: commentsContext, clip: clips } })) : null;
   // The page's claude.use() calls not yet answered: the inspect view's tests

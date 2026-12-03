@@ -23,5 +23,5 @@ export async function resolveUse(name: string, o: UseContext): Promise<unknown> 
   if (name === "sample") return (await o.sample()).sampleNamespace(o.rpc);
   // `home`'s namespace is whole as caps/home.ts builds it.
   if (name === "home") return localsFor("home", o.rpc, grant.config, o.env);
-  return buildNamespace(name as Exclude<typeof name, "room" | "sample" | "home">, o.rpc, localsFor(name as never, o.rpc, grant.config, o.env) as Local);
+  return buildNamespace(name as Exclude<typeof name, "room" | "sample" | "bot" | "home">, o.rpc, localsFor(name as never, o.rpc, grant.config, o.env) as Local);
 }

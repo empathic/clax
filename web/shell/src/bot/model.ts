@@ -146,7 +146,7 @@ export const ended = (r: { status: RunStatus }): boolean => ENDED.has(r.status);
 
 const REASONS: Record<string, string> = {
   credits_exhausted: "this week's credits ran out",
-  run_cap: "it reached the most credits one run may spend",
+  run_cap: "it reached one of its limits",
   max_steps: "it reached the most steps one run may take",
   max_time: "it ran out of time",
   cancelled: "it was stopped",
@@ -165,26 +165,35 @@ const REASONS: Record<string, string> = {
 /** What a failed model call on the instance's key is called: the
  * provider's own answer is for admins, so the run says this instead. */
 const INSTANCE_MODEL_ERROR = "ClaxBot could not use this Clax's model provider";
+/** A cap as the run keeps it (`6 steps`, `1 steps`, `50 credits`), in
+ * words: "6 steps", "1 step"; anything else as it is. */
+function capWords(limit: string): string {
+  const m = /^(\d+) (steps|credits|minutes)$/.exec(limit);
+  return m && m[1] === "1" ? `1 ${m[2].slice(0, -1)}` : limit;
+}
 /** Why a run stopped, in words, for its stop code (crates/clax-bot's
  * `lead` names the same codes); null for a code this shell has no words
  * for, which is then never shown as it is. A run on the instance's key
- * (`keySource`) that stopped on a model error says so in Clax's words. */
-export function stopWords(reason: string | null | undefined, keySource?: KeySource): string | null {
+ * (`keySource`) that stopped on a model error says so in Clax's words; a
+ * run stopped at a cap (`run_cap`) names the cap it reached (`limit`),
+ * when its view says it. */
+export function stopWords(reason: string | null | undefined, keySource?: KeySource, limit?: string | null): string | null {
   if (!reason) return null;
   if (reason === "model_error" && keySource === "instance") return INSTANCE_MODEL_ERROR;
+  if (reason === "run_cap" && limit) return `it reached its limit of ${capWords(limit)}`;
   if (Object.hasOwn(REASONS, reason)) return REASONS[reason];
   if (reason.startsWith("policy_history_")) return "Clax could not put together what to send the model";
   return null;
 }
 /** The run's state in a few words (`key_source` says whose key a model error was on). */
-export function runStatus(r: Pick<BotRun, "status" | "reason"> & { key_source?: KeySource }): string {
+export function runStatus(r: Pick<BotRun, "status" | "reason"> & { key_source?: KeySource; limit?: string | null }): string {
   switch (r.status) {
     case "queued": return "Starting…";
     case "running": return "Working";
     case "stopping": return "Stopping…";
     case "finished": return "Finished";
     case "gave_up": return "Gave up";
-    case "stopped": { const w = stopWords(r.reason, r.key_source); return w ? `Stopped: ${w}` : "Stopped"; }
+    case "stopped": { const w = stopWords(r.reason, r.key_source, r.limit); return w ? `Stopped: ${w}` : "Stopped"; }
   }
 }
 
@@ -321,7 +330,7 @@ export function stepLine(ev: RunEvent, run: BotRun): string {
     case "give_up": return `Gave up: ${first(s.reason)}`;
     default: {
       if (s.instance_problem) return s.instance_problem.busy ? "Stopped: this Clax's model provider is busy." : `Stopped: ${INSTANCE_MODEL_ERROR}.`;
-      const w = stopWords(s.reason, run.key_source);
+      const w = stopWords(s.reason, run.key_source, s.limit);
       const lead = s.error_detail ? ` ${errorDetail(s.error_detail, false).lead}` : "";
       return `${w ? `Stopped: ${w}.` : "Stopped."}${lead}`;
     }

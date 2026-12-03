@@ -43,15 +43,19 @@ pub const CODE_TESTS_FAILED: &str = "tests_failed";
 pub const CODE_TESTS_INCONCLUSIVE: &str = "tests_inconclusive";
 
 /// The code of a version that lists packs, refused by a Clax that cannot
-/// check them (no [`VersionCheck`] installed: the hosted Worker today).
+/// check them (no [`VersionCheck`] installed: a hosted Clax, the Worker
+/// or a hosted native daemon).
 pub const CODE_PACKS_UNAVAILABLE: &str = "packs_unavailable";
 
-/// The refusal of a version that lists packs on a store with no check.
+/// The refusal of a version that lists packs on a store with no check:
+/// a hosted Clax's (the Worker's, or a hosted native daemon's), which
+/// runs no pack. A local daemon always installs a check, with a sandbox
+/// or without one (its tests are then undecided, `tests_inconclusive`).
 #[must_use]
 pub fn packs_unavailable() -> CoreError {
     CoreError::invalid(
         CODE_PACKS_UNAVAILABLE,
-        "this Clax cannot check packs, so a version whose clax.json lists packs (bot.packs) is not published here: remove bot.packs, or publish to a Clax that runs packs",
+        "a hosted Clax does not run packs, so a version whose clax.json lists packs (bot.packs) is not published here: remove bot.packs, or publish it to a Clax on your own machine",
     )
 }
 

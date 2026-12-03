@@ -683,6 +683,24 @@ impl TestServer {
         .await
     }
 
+    /// [`TestServer::reopened_with`], every time read from `clock` (the one
+    /// the first daemon was given, so deadlines it kept read the same).
+    pub async fn reopened_with_clock(
+        &self,
+        clock: Arc<dyn Clock>,
+        f: impl FnOnce(&mut AppState),
+    ) -> TestServer {
+        Self::start(
+            self._dir.clone(),
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            clock,
+            f,
+            false,
+            None,
+        )
+        .await
+    }
+
     /// Serves the home `ax` under `dir` on `bind`, every time read from
     /// `clock`: on the store's pool and the home's files, or with `content`,
     /// on one connection when its flag says so

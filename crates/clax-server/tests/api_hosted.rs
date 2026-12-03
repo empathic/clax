@@ -2774,6 +2774,12 @@ async fn an_editors_clax_json_that_changes_the_declaration_is_admin_only() {
 #[tokio::test]
 async fn an_editors_change_of_the_packs_clax_json_names_is_admin_only() {
     let site = Site::new().await;
+    // A hosted Clax refuses packs (`packs_unavailable`); who may name them
+    // is checked before that, and is checked here under a local daemon's
+    // static check.
+    site.ts
+        .store
+        .set_version_check(Arc::new(clax_server::packs::PackCheck::for_daemon()));
     let owner = site.owner().await;
     let owner_pid = site.pid(&owner).await;
     let mia = site.person(&owner, "Mia").await;
@@ -9374,10 +9380,33 @@ async fn claxbot_runs_of_the_owner_act_at_the_owners_reach_alone() {
         "forbidden"
     );
     assert_eq!(code(host.plan_publish(&cx, draft()).await), "forbidden");
-    assert_eq!(
-        code(host.plan_write(&cx, "db.set", &set).await),
-        "forbidden"
+    // A document write's right is its plan's guard, asked when it runs.
+    let plan = host
+        .plan_write(&cx, "db.set", &set)
+        .await
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let driver = clax_store::bot_runs::DriverId::mint();
+    st.claim_run(&rid, &driver, 60).unwrap().unwrap();
+    let entry = st
+        .call_entry(&rid, &driver, 900_000, 1, 0, "db.set", "h")
+        .unwrap();
+    let Err(e) = plan(entry).await else {
+        panic!("the owner's run wrote Mia's private page");
+    };
+    // Refused before its write, never a failure after one.
+    assert!(
+        matches!(e, clax_store::landed::WriteFailed::Refused(_)),
+        "{e:?}"
     );
+    assert_eq!(clax_bot::host::host_error(e.error()).code, "forbidden");
+    let doc = clax_store::app_data::shim::Docs::of(st)
+        .doc_get(
+            &clax_core::ArtifactId::parse(&w.private.0).unwrap(),
+            "notes/a",
+            &clax_core::db::Caller::new(clax_core::db::Level::Owner, None),
+        )
+        .unwrap();
+    assert!(doc.is_none(), "nothing written: {doc:?}");
     // On her page shared with the owner as a commenter: it reads and
     // replies, as the share lets the owner, and publishes nothing.
     let rid = w.run(clax_store::roles::OWNER, &w.shared);

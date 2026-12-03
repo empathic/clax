@@ -463,8 +463,9 @@ describe("originUse", () => {
     const user = (await originUse("user", false, room, at({}))) as Record<string, unknown>;
     expect(Object.isFrozen(user)).toBe(true);
     expect(await (user.isOwner as () => Promise<boolean>)()).toBe(false);
-    for (const n of ["permissions", "artifact", "comments", "downloads", "sample"]) expect(await originUse(n, false, room, at(declared))).toBeUndefined();
+    for (const n of ["permissions", "artifact", "comments", "downloads", "sample", "bot"]) expect(await originUse(n, false, room, at(declared))).toBeUndefined();
   });
+
 
   it("reports a refused session once, framed, only while the browser has not granted storage access", async () => {
     const refused = () => site(m => (m === "get" ? { capabilities: { db: {} } } : m === "whoami" ? new CapabilityError("unauthenticated", "no site session") : null)).client;

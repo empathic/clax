@@ -270,7 +270,7 @@ fn check(node: &Node, settings: &Settings) -> Result<Variant, Fail> {
         }
     }
     if let Some(w) = words {
-        if w.len() > settings.variant_words_bytes {
+        if w.len() > settings.words_bytes {
             return Err(at(
                 Step::V8,
                 Code::TooLarge,
@@ -278,7 +278,7 @@ fn check(node: &Node, settings: &Settings) -> Result<Variant, Fail> {
                 format!(
                     "the words are {} bytes, and the limit is {}",
                     w.len(),
-                    settings.variant_words_bytes
+                    settings.words_bytes
                 ),
             ));
         }

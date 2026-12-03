@@ -113,6 +113,8 @@ export type BotStep = {
   text?: string; model?: string; input_tokens?: number; cached_tokens?: number; output_tokens?: number; key_source?: "instance" | "own";
   title?: string; code?: string; calls?: BotCall[]; logs?: string[]; value?: unknown; error?: string | null; cpu_ms?: number;
   summary?: string; reason?: string;
+  /** A `stopped` step's cap reached, for `run_cap` (`6 steps`). */
+  limit?: string;
   /** A `stopped` or `failed` step's failed model call, for admins, and for
    * the run's own person on their own key (never a reader's, nor an older
    * run's). */
@@ -147,6 +149,8 @@ export type BotRun = {
   /** `other` for a run of a kind not Clax's own: on an artifact, a run of one of its packs' agents (`AgentRun`). */
   id: string; artifact_id: string; thread_ids: string[]; request: "thread" | "brief" | "other";
   status: RunStatus; reason?: StopReason | null;
+  /** The cap a run stopped `run_cap` reached, with its value (`6 steps`, `50 credits`, `30 minutes`). */
+  limit?: string | null;
   model: string; key_source: "instance" | "own";
   /** The person the run acts for: their person key (`*owner` for the owner) and name. */
   acting_for?: { id: string; name: string | null } | null;

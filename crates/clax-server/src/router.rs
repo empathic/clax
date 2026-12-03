@@ -15,7 +15,7 @@ use crate::routes::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::routes::{
-    agent_runs, bot_content, bot_joins, bot_messages, bot_surfaces, events, mcp, net,
+    agent_runs, bot_content, bot_joins, bot_messages, bot_surfaces, events, mcp, net, pack_evals,
 };
 use crate::shell;
 use crate::shell::get_page;
@@ -997,6 +997,16 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
             .route(
                 "/api/artifacts/{aid}/agent-runs/{run}/cancel",
                 post(agent_runs::cancel),
+            )
+            // A pack's evals (`pack_evals`): runs of its agents, as theirs
+            // are, a local daemon's alone.
+            .route(
+                "/api/artifacts/{aid}/packs/{name}/evals",
+                post(pack_evals::start).get(pack_evals::list),
+            )
+            .route(
+                "/api/artifacts/{aid}/packs/{name}/evals/{eval}",
+                get(pack_evals::get).delete(pack_evals::cancel),
             );
         let held = Router::new().route(
             "/api/bot/surfaces/{name}/serve",

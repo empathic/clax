@@ -12,6 +12,7 @@ use clax_core::audit::AuditCtx;
 use clax_core::working::ManualClock;
 use clax_store::bot_runs::{Bindings, CLAX_SURFACE, INNER_CALLS_SEQ};
 use clax_testkit::TestServer;
+use clax_testkit::cancel_on_data::CancelOnData;
 use clax_testkit::fake_messages::{FakeMessages, Turn};
 use clax_testkit::packs::{BOARD_HASH, board_files};
 use clax_testkit::remotes::json_of;
@@ -35,16 +36,27 @@ struct Daemon {
 }
 
 async fn daemon(fake: &FakeMessages) -> Daemon {
+    daemon_cancelling(fake, |_| false).await.0
+}
+
+/// [`daemon`], its artifact stores behind a [`CancelOnData`] that
+/// cancels the run it is armed with at the first operation `matches`
+/// takes.
+async fn daemon_cancelling(
+    fake: &FakeMessages,
+    matches: fn(&clax_store::app_data::AppDataOp) -> bool,
+) -> (Daemon, Arc<CancelOnData>) {
     let clock = Arc::new(ManualClock::at(START));
     let slot = Arc::new(Mutex::new(None));
-    let kept = slot.clone();
+    let (kept, held) = (slot.clone(), slot.clone());
     let ts = TestServer::spawn_with_clock_and(clock.clone(), move |state| {
-        *kept.lock().unwrap() = Some(clax_server::bot::driver(state));
+        let cancel = CancelOnData::wrap(state, matches);
+        *kept.lock().unwrap() = Some((clax_server::bot::driver(state), cancel));
     })
     .await;
-    let driver = slot.lock().unwrap().take().expect("a driver");
+    let (driver, cancel) = held.lock().unwrap().take().expect("a driver");
     configure(&ts, fake).await;
-    Daemon { ts, clock, driver }
+    (Daemon { ts, clock, driver }, cancel)
 }
 
 /// The settings of a daemon driving runs against `fake`, and its
@@ -695,6 +707,81 @@ async fn a_library_call_whose_own_row_fails_is_run_again_from_its_inner_rows() {
     assert_eq!(d.doc(&aid, "cards/c1").await["version"], landed["version"]);
 }
 
+/// The script step's error of run `rid`, as text (`null` when it
+/// returned).
+fn script_error(store: &clax_store::Store, rid: &str) -> String {
+    let (_, steps) = store.run_with_steps(rid).unwrap().unwrap();
+    let script = steps
+        .iter()
+        .find(|s| s.kind == clax_store::bot_runs::StepKind::Script)
+        .expect("a script step");
+    script.payload.as_ref().unwrap()["outcome"]["error"].to_string()
+}
+
+/// Drops the rows of every library inner call of run `rid`, as a store
+/// that lost them would.
+fn drop_inner_rows(home: &clax_core::Home, rid: &str) {
+    let db = rusqlite::Connection::open(home.db_path()).unwrap();
+    db.execute(
+        "DELETE FROM bot_calls WHERE run_id = ?1 AND seq >= ?2",
+        rusqlite::params![rid, INNER_CALLS_SEQ],
+    )
+    .unwrap();
+}
+
+/// A library call whose batch landed and whose rows were lost, made again:
+/// it reads the card at the version its batch wrote, so its batch now has
+/// other arguments at the place where the first landed. The replay ends
+/// `replay_diverged` there: no `key_reused` refusal is journaled beside the
+/// batch that landed, and nothing is written again.
+#[tokio::test]
+async fn a_library_batch_made_again_with_other_arguments_ends_the_replay() {
+    let fake = FakeMessages::start(vec![
+        Turn::script(
+            "tu_1",
+            "Move the card",
+            "return await clax.board.move(\"c1\", \"Backlog\");",
+        ),
+        Turn::finish("Moved."),
+    ])
+    .await;
+    let d = daemon(&fake).await;
+    let aid = d.board(None).await;
+    d.approve(&aid, 1, BOARD_HASH).await;
+    let rid = d.run_on(&aid, 1).await;
+    let before = d.doc(&aid, "cards/c1").await["version"].clone();
+    let failed = Arc::new(AtomicBool::new(false));
+    let once = failed.clone();
+    d.ts.store.set_journal_fault(Some(Arc::new(move |e| {
+        e.op() == "db.batch" && !once.swap(true, Ordering::SeqCst)
+    })));
+    d.driver.run_until_idle(BUDGET).await;
+    assert!(failed.load(Ordering::SeqCst));
+    assert_ne!(d.status(&rid), "Finished");
+    let landed = d.doc(&aid, "cards/c1").await["version"].clone();
+    assert_ne!(landed, before, "the batch landed");
+    drop_inner_rows(&d.ts.home, &rid);
+    d.clock.advance(61);
+    d.driver.run_until_idle(BUDGET).await;
+    assert_eq!(d.status(&rid), "Finished");
+    let error = script_error(&d.ts.store, &rid);
+    assert!(error.contains("replay_diverged"), "{error}");
+    let rows = d.ts.store.bot_calls(&rid, 2).unwrap();
+    assert!(
+        rows.iter()
+            .all(|r| r.op() != "db.batch" && r.op() != "board.move"),
+        "nothing journaled at the call's or its batch's place: {:?}",
+        rows.iter()
+            .map(|r| (r.op(), r.result()))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        d.doc(&aid, "cards/c1").await["version"],
+        landed,
+        "written once"
+    );
+}
+
 /// A pack's library that writes a variant on the real store is held to
 /// the variants' rule (Pack API reference 6.4) as every writer is: an
 /// invalid one is refused `invalid`, and nothing is stored.
@@ -1337,8 +1424,18 @@ async fn a_cancel_during_a_library_s_batch_keeps_its_row_and_its_event() {
     let before = d.doc(&aid, "cards/c1").await["version"].as_u64().unwrap();
     let mut rx = d.ts.events.subscribe();
     d.driver.run_until_idle(BUDGET).await;
-    let card = d.doc(&aid, "cards/c1").await;
-    assert_eq!(card["data"]["column"], "Doing");
+    // The write runs on a task of its own, which outlives the cancelled
+    // call: the driver may be idle before it and its row have landed.
+    let batch_row = |rows: &[clax_store::bot_runs::CallEntry]| {
+        rows.iter()
+            .any(|r| r.seq() >= INNER_CALLS_SEQ && r.op() == "db.batch" && r.ok())
+    };
+    let card = clax_testkit::until("the batch and its row", || async {
+        let card = d.doc(&aid, "cards/c1").await;
+        let rows = d.ts.store.bot_calls(&rid, 2).unwrap();
+        (card["data"]["column"] == "Doing" && batch_row(&rows)).then_some(card)
+    })
+    .await;
     // One write since.
     let after = card["version"].as_u64().unwrap();
     assert!(after > before, "{card}");
@@ -1350,15 +1447,19 @@ async fn a_cancel_during_a_library_s_batch_keeps_its_row_and_its_event() {
         "{:?}",
         rows.iter().map(|r| (r.seq(), r.op())).collect::<Vec<_>>()
     );
-    // Its change, announced once.
+    // Its change, announced once: it follows the row.
     let mut changes = 0;
-    while let Ok(e) = rx.try_recv() {
-        if let clax_core::Event::Doc { path, .. } = e.event
-            && path == "cards/c1"
-        {
-            changes += 1;
+    clax_testkit::until("the change's event", || {
+        while let Ok(e) = rx.try_recv() {
+            if let clax_core::Event::Doc { path, .. } = e.event
+                && path == "cards/c1"
+            {
+                changes += 1;
+            }
         }
-    }
+        std::future::ready((changes > 0).then_some(()))
+    })
+    .await;
     assert_eq!(changes, 1);
     // No row of the call says it wrote nothing.
     assert!(
@@ -1367,4 +1468,103 @@ async fn a_cancel_during_a_library_s_batch_keeps_its_row_and_its_event() {
             .any(|r| r.op() == "board.move" && r.result()["code"] == "cancelled"),
         "the call was answered as one that wrote nothing"
     );
+}
+
+/// ClaxBot's own `db.set` whose write lands and whose journal row cannot
+/// be written: the script is never told it failed; the step runs again,
+/// the call is answered from the artifact store's record of its
+/// operation ID, and the document is written once.
+#[tokio::test]
+async fn a_db_write_whose_row_fails_after_it_landed_is_answered_and_written_once() {
+    let fake = FakeMessages::start(vec![
+        Turn::script(
+            "tu_1",
+            "Add a card",
+            "try { const w = await clax.db.set(\"cards\", \"c9\", {title: \"New\", column: \"Backlog\"}, {}); \
+             return {version: w.version}; } catch (e) { return {code: e.code}; }",
+        ),
+        Turn::finish("Added."),
+    ])
+    .await;
+    let d = daemon(&fake).await;
+    let aid = d.board(None).await;
+    let rid = d.run_on(&aid, 1).await;
+    let failed = Arc::new(AtomicBool::new(false));
+    let once = failed.clone();
+    d.ts.store.set_journal_fault(Some(Arc::new(move |e| {
+        e.op() == "db.set" && !once.swap(true, Ordering::SeqCst)
+    })));
+    d.driver.run_until_idle(BUDGET).await;
+    assert!(failed.load(Ordering::SeqCst));
+    assert_ne!(d.status(&rid), "Finished", "nothing answered the script");
+    let landed = d.doc(&aid, "cards/c9").await["version"].clone();
+    assert!(landed.is_u64(), "{landed}");
+    d.clock.advance(61);
+    d.driver.run_until_idle(BUDGET).await;
+    assert_eq!(d.status(&rid), "Finished");
+    assert_eq!(d.script_value(&rid).await, json!({"version": landed}));
+    assert_eq!(
+        d.doc(&aid, "cards/c9").await["version"],
+        landed,
+        "written once"
+    );
+    let rows = d.ts.store.bot_calls(&rid, 2).unwrap();
+    let set: Vec<bool> = rows
+        .iter()
+        .filter(|r| r.op() == "db.set")
+        .map(|r| r.ok())
+        .collect();
+    assert_eq!(set, [true]);
+}
+
+/// A run cancelled while ClaxBot's own `db.set` is in the artifact's
+/// store: the script stops waiting for it, and the write still lands with
+/// its journal row and its change event, once.
+#[tokio::test]
+async fn a_cancel_during_a_db_write_keeps_its_row_and_its_event() {
+    let fake = FakeMessages::start(vec![
+        Turn::script(
+            "tu_1",
+            "Add a card",
+            "await clax.db.set(\"cards\", \"c9\", {title: \"New\", column: \"Backlog\"}, {}); return 1;",
+        ),
+        Turn::finish("Added."),
+    ])
+    .await;
+    let (d, cancel) = daemon_cancelling(&fake, |op| {
+        matches!(op, clax_store::app_data::AppDataOp::Set { .. })
+    })
+    .await;
+    let aid = d.board(None).await;
+    let rid = d.run_on(&aid, 1).await;
+    cancel.arm(d.driver.clone(), &rid);
+    let mut rx = d.ts.events.subscribe();
+    d.driver.run_until_idle(BUDGET).await;
+    assert!(cancel.fired());
+    cancel.settled().await;
+    let card = d.doc(&aid, "cards/c9").await;
+    assert_eq!(card["data"]["column"], "Backlog", "{card}");
+    // Its change is announced once its row is kept, on the write's own
+    // task, which the cancel does not stop: wait for it.
+    loop {
+        let e = rx.recv().await.expect("the events go on");
+        if let clax_core::Event::Doc { path, .. } = e.event
+            && path == "cards/c9"
+        {
+            break;
+        }
+    }
+    let rows = d.ts.store.bot_calls(&rid, 2).unwrap();
+    let set: Vec<bool> = rows
+        .iter()
+        .filter(|r| r.op() == "db.set")
+        .map(|r| r.ok())
+        .collect();
+    assert_eq!(set, [true], "the landed write's row");
+    // Announced once.
+    while let Ok(e) = rx.try_recv() {
+        if let clax_core::Event::Doc { path, .. } = e.event {
+            assert_ne!(path, "cards/c9", "announced twice");
+        }
+    }
 }

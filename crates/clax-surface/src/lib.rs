@@ -702,7 +702,7 @@ pub use allow::{Pattern, RESERVED_CALLABLE};
 pub use check::{Author, Reserved, STEP_FIELDS, hidden};
 pub use dts::parse;
 pub use error::{Error, Errors, Place};
-pub use limits::Limits;
+pub use limits::{Limits, MAX_JOINED};
 pub use manifest::{
     MANIFEST_VERSION, canonical_manifest, parse_manifest, print_manifest, print_manifest_within,
 };

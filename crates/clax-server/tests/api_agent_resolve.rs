@@ -90,7 +90,6 @@ async fn an_agent_and_a_variant_resolve_against_the_hash_in_force() {
     assert_eq!(g.ops, ["board.cards", "board.move", "board.columns.list"]);
     assert_eq!(g.tier, clax_core::config::ModelTier::Quick);
     assert!(g.words.starts_with("You groom the board."), "{}", g.words);
-    assert_eq!(g.words().holds, None, "the groomer holds all it declares");
     for name in [
         "board/nobody",
         "notes/groomer",
@@ -176,10 +175,6 @@ async fn an_agent_and_a_variant_resolve_against_the_hash_in_force() {
     assert_eq!(
         words.words, g.words,
         "the base's words, whatever the variant"
-    );
-    assert_eq!(
-        words.holds,
-        Some(vec!["board.cards".to_string(), "board.move".to_string()])
     );
 
     // A variant above its base is refused at start.

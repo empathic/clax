@@ -9,6 +9,6 @@
 
 {#if review.pack && review.view}
   {@const pack = review.pack}
-  <PackApprovalDialog {pack} version={review.view.version} {title} busy={review.busy} notice={review.notice}
+  <PackApprovalDialog {pack} version={review.view.version} {title} busy={review.busy} notice={review.notice} environment={review.view.environment ?? null}
     onApprove={ops => { void review.approve(ops); }} onNotNow={() => review.notNow(pack)} onClose={() => review.close()} />
 {/if}

@@ -581,6 +581,111 @@ declare namespace ClaxExtensions {
   }
 
   /**
+   * ClaxBot agents of this clax's packs, run by Clax, which the page starts
+   * and whose page operations it answers. Declare `{"bot": {}}` (or
+   * `{"bot": {"pays": "viewer"}}`, the same) and obtain it with
+   * `await claude.use("bot")`: it resolves `null` until the owner approves
+   * `bot` in Clax, for every viewer but the owner, and on a hosted Clax's
+   * pages (which run no pack), so render without it first. The owner's
+   * approval says that runs the page starts spend the owner's ClaxBot
+   * credits. `{"bot": {"pays": "author"}}` (the author's budget pays for
+   * every viewer's runs) asks for approval too, and its `start` is refused
+   * `author_pays_unavailable` until Clax can bound it.
+   *
+   * - `serve(handlers)` answers this page's packs' page operations (a
+   *   pack's manifest `page` list, and every operation tagged `@waits`) for
+   *   the runs of this page's viewer, keyed by dotted name
+   *   (`"board.selection"`). A handler takes the call's arguments and
+   *   returns (or resolves) its result, which Clax checks against the
+   *   operation's declared result before a run sees it; one that throws an
+   *   `Error` whose `code` the operation declares (`@throws`) answers that
+   *   error, anything else an invalid result. A handler for an operation
+   *   the page does not answer is refused `not_page_operation`. One
+   *   serving a page; a run's call goes to the viewer's open page that
+   *   served last.
+   * - `start(agent, request, options)` starts an agent (`board/groomer`)
+   *   or a variant (`clax:agents/triage-mine`) of this clax as the viewer,
+   *   holding at most what the agent and the pack's approval allow,
+   *   narrowed by `options.allow`, and never this clax's own files or
+   *   versions. A variant's run is heard of through the one pack the page
+   *   serves.
+   */
+  namespace Bot {
+    /**
+     * A page operation's handler: its arguments as the operation declares
+     * them (`null` for an optional one left out), then a {@link Delivery}.
+     * A read's handler may run more than once for one call (the call is
+     * offered again to a reloaded page or another tab until one answers
+     * it). Any other operation's (`@write`, an effect) runs at most once
+     * for its call: the bridge takes the call (`accepted`) before it runs
+     * the handler, and Clax never offers a taken call again, to this page
+     * or any other; a page that goes away before answering leaves the run
+     * `unknown_outcome`.
+     */
+    type Handler = (...args: any[]) => unknown;
+
+    /** What a handler is told of the call beside its arguments. */
+    interface Delivery {
+      /** The call's key: the same whenever the same call of the run is made again. */
+      readonly key: string;
+      /** The run that makes the call. */
+      readonly run: string;
+      /** The operation, dotted (`board.move`). */
+      readonly op: string;
+    }
+
+    /**
+     * Rejection codes (as `{code, message}`):
+     * - `not_declared`, `not_approved`, `owner_only`: `bot` is not this
+     *   page's now.
+     * - `not_page_operation`, `unknown_pack`: a handler for an operation no
+     *   pack in force gives the page.
+     * - `unknown_agent`, `agent_stale`, `agent_widens`, `invalid_settings`,
+     *   `invalid_request`, `invalid_name`, `forbidden`,
+     *   `credits_exhausted`, `no_flag`, `not_configured`, `too_many_runs`:
+     *   the start's refusals.
+     * - `author_pays_unavailable`: the author pays, which Clax cannot bound yet.
+     * - `kept_not_for_pages`: a start from a page names no long-lived state.
+     * - `too_many_registrations`: the viewer's open pages of this clax are
+     *   at their limit.
+     * - `unavailable`, `not_yet`: Clax could not be reached, or runs no pack here.
+     * - `invalid_argument`: a malformed handler, name or option.
+     */
+    type ErrorCode = "not_declared" | "not_approved" | "owner_only" | "not_page_operation" | "unknown_pack" | "unknown_agent" | "agent_stale" | "agent_widens" | "invalid_settings" | "invalid_request" | "invalid_name" | "forbidden" | "credits_exhausted" | "no_flag" | "not_configured" | "too_many_runs" | "author_pays_unavailable" | "kept_not_for_pages" | "too_many_registrations" | "unavailable" | "not_yet" | "invalid_argument";
+
+    interface Serving {
+      /** The operations this page answers. */
+      readonly operations: readonly string[];
+      /** Stops answering: no run's call is offered to this page again; a call it was sent already is answered as one it has no handler for (the run is told `invalid_result`). */
+      stop(): Promise<void>;
+    }
+
+    /** How a run goes: a step, a park on a call, and going on after one. */
+    type Event =
+      | { type: "step"; step: number; kind: "turn" | "script" }
+      | { type: "parked"; step: number; waiting_on: { surface: string; op?: string; deadline?: string } }
+      | { type: "resumed"; step: number };
+
+    interface Run {
+      readonly id: string;
+      on(event: "step" | "parked" | "resumed", f: (e: Event) => void): () => void;
+      /** The kind's result, checked; rejects with an `Error` whose `code` is how the run ended: `gave_up`, `stopped`, `cancelled` or `failed`. */
+      readonly done: Promise<unknown>;
+      cancel(): Promise<void>;
+    }
+
+    interface StartOptions {
+      /** Allow patterns that narrow the run's operations. */
+      allow?: string[];
+    }
+
+    interface Bot {
+      serve(handlers: Record<string, Handler>): Promise<Serving>;
+      start(agent: string, request: unknown, options?: StartOptions): Promise<Run>;
+    }
+  }
+
+  /**
    * A pack of this clax, as `claude.pack(name)` resolves it (the Pack API
    * reference, 8.11): one async function per operation its library
    * answers, under its name below the surface (`move`, `"columns.list"`),
@@ -613,6 +718,11 @@ declare namespace ClaxExtensions {
    *   sent, which may have taken effect.
    */
   type PackErrorCode = "conflict" | "forbidden" | "invalid_args" | "invalid_result" | "provider_error" | "unavailable" | "unknown_outcome";
+}
+
+/** `bot`, the first of Clax's own capabilities in the map `use()` reads. */
+interface ClaudeCapabilityMap {
+  bot: ClaxExtensions.Bot.Bot;
 }
 
 /** What Clax adds to `window.claude` (`claude.d.ts` `interface Claude`). */
