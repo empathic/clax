@@ -159,6 +159,51 @@ async fn the_service_conformance_suite_passes() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// A library service on a clock that stands still: the engine's own CPU
+/// check never fires, so the watchdog stops the busy invocation (paused
+/// time runs its timer out once the runtime is idle), ends it
+/// `cpu_limit` as the CPU check would, and takes the service down,
+/// abandoning its engine.
+#[tokio::test(start_paused = true)]
+async fn the_watchdog_takes_a_library_service_down() {
+    let sandbox = sandbox()
+        .with_clock(still())
+        .with_watchdog(Watchdog::default());
+    let library =
+        "async function spin() { for (;;) {} }\nexport default { __proto__: null, spin };\n";
+    let service = sandbox.serve(clax_bot_sandbox::ServiceSpec {
+        modules: vec![clax_bot_sandbox::ServiceModule {
+            pack: "b".into(),
+            source: library.into(),
+            ops: Vec::new(),
+        }],
+        limits: Limits::default(),
+    });
+    let call = clax_bot_sandbox::Invocation {
+        pack: "b".into(),
+        op: "spin".into(),
+        args: json!([]),
+        determinism: clax_bot_sandbox::Determinism { now_ms: 0, seed: 0 },
+    };
+    let limits = Limits {
+        cpu_ms: 100,
+        ..Limits::default()
+    };
+    let outcome = service
+        .invoke(&call, &EchoHost::default(), &limits, &CancelToken::new())
+        .await;
+    let error = outcome.error.expect("the watchdog stops the invocation");
+    assert_eq!(error.kind, ErrorKind::CpuLimit);
+    assert!(
+        error.message.contains("stopped from outside"),
+        "{}",
+        error.message
+    );
+    assert_eq!(service.starts(), 1);
+    assert_eq!(sandbox.abandoned().total, 1);
+    assert!(sandbox.wait_abandoned_at_most(0, HANG));
+}
+
 #[tokio::test]
 async fn an_infinite_loop_runs_out_of_cpu_on_an_injected_clock() {
     let sandbox = sandbox().with_clock(Arc::new(TickClock {

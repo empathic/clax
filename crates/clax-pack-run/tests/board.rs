@@ -44,6 +44,26 @@ fn with_case(mut files: Files, name: &str, seed: &str, to: &str, expect: &str) -
     files
 }
 
+/// A suite's compute is its cases' CPU at the service's memory, added
+/// up: what a publish charges; the verdicts are run_cases's.
+#[tokio::test]
+async fn the_board_s_cases_measure_their_compute() {
+    let (results, compute) =
+        clax_pack_run::run_cases_metered(&sandbox(), &board(), &[], &[], None).await;
+    assert_eq!(verdicts(&results).len(), 2, "{results:#?}");
+    assert!(compute > 0, "{compute}");
+    let one = clax_pack_run::run_cases_metered(
+        &sandbox(),
+        &board(),
+        &[],
+        &["move-to-doing".to_string()],
+        None,
+    )
+    .await;
+    assert_eq!(one.0.len(), 1);
+    assert!(one.1 > 0, "{}", one.1);
+}
+
 #[tokio::test]
 async fn the_board_s_cases_pass() {
     let results = run_cases(&sandbox(), &board(), &[], &[]).await;

@@ -1,537 +1,309 @@
 # ClaxBot packs: decisions for the owner
 
-Every open qualifier record tagged `status:needs-decision` that this
-branch (`claxbot-packs`) wrote or answered, as of `cd32230c3`, with
-records that ask one question merged into one entry. Each entry gives
-the question, what the code does today, the options, a recommended
-answer, and the record IDs (prefixes; `qualifier threads <ID>` shows
-one). Answer each with the word in bold.
+What is still open on the branch `claxbot-packs`, as of `a72ff388a`: the
+qualifier records tagged `status:needs-decision` that the branch wrote,
+with records that ask one question merged into one entry. Each entry
+gives the question, what the code does today (with the file that does
+it), a recommendation where one was given or the code makes one plain,
+and the record IDs (prefixes; `qualifier threads <ID>` shows one).
+Entries are ranked by what a wrong default would cost once people rely
+on it: who acts and who pays first, then data and contracts, then
+bounds.
 
-Entries are ranked by what a wrong default would cost: first those that
-change a contract, a bill or who may act once people rely on them, then
-those a later change can fix in code, then bounds and copy. Within a
-tier they are grouped by topic.
-
-The design, `../2026-11-30-claxbot-packs-design.md`, holds the decisions
-already taken (section 9, "Settled"); the plans'
+The design, `../2026-11-30-claxbot-packs-design.md`, records what the
+owner decided (section 9, "Settled"); the plans'
 (`docs/superpowers/plans/2026-12-01-claxbot-packs-*.md`) "As built"
 sections say where the code departs from them.
 
-## Tier 1: decide before the branch merges
+## Open
 
-### Who may act, and where
+### Who acts and who pays
 
-1. **Hosted Clax and packs.** Does a hosted Clax refuse every version
-   whose `clax.json` lists packs?
-   - Decided by the owner, Alex, on 2026-12-02: no. A hosted Clax
-     (clax.dev) is the primary target for packs, and on it the page's
-     maker stands where the owner stands on a person's own Clax.
-   - Built for a native daemon in hosted mode: it installs the version
-     check with the packs' tests (`crates/clax-server/src/packs.rs`
-     `install`), binds packs into runs and serves the skills provider
-     (`crates/clax-server/src/bot.rs`), and mounts agent runs and evals
-     (`crates/clax-server/src/router.rs`); the outside-host protocol stays
-     a local daemon's. The page's `bot` capability, its page calls, a
-     variant started without its version and evals are its maker's
-     (`clax_http::agent::administers`; `crate::bot::pages::answers_for`).
-     Tests: `api_pack_tests::a_hosted_daemon_tests_packs_and_their_maker_approves_them`,
-     `api_bot_pages::on_a_hosted_clax_the_page_s_maker_alone_uses_its_bot`,
-     `api_agent_runs::on_a_hosted_clax_the_maker_may_omit_a_variant_s_version_and_runs_stay_their_starter_s`,
-     `api_pack_evals::on_a_hosted_clax_the_maker_alone_runs_a_pack_s_evals`,
-     `api_site_packs::on_a_hosted_clax_the_maker_s_page_loads_its_packs`.
-   - The hosted Worker checks, tests and records packs and serves their
-     libraries to the page, and runs evals; binding them into thread runs,
-     the page's `bot` capability and agent runs there are the Worker steps
-     in progress.
-   - Records: b3aa6f29, 83c0f26a, f767f0d3.
+1. **Who may start a clax's agents.** Decided and built: see "Decided"
+   below.
+   - Records: 7ffdc0fc, 4cca6dae.
 
-2. **Who may start a clax's agents.** May anyone who may send the
-   clax's threads to ClaxBot start its agents, acting and paying as
-   themselves, or only the owner and the owner's agents?
-   - Today: whoever `people::may_send_at` admits (the owner, a connected
-     person, their agents), the run acting for its starter under the
-     clax's db rules and paid as their thread run
-     (`crates/clax-server/src/routes/agent_runs.rs`). A run is its
-     person's and an admin's alone to read.
-   - Options: keep; owner and owner's agents only.
-   - Recommend: **keep**: it is the thread-send right, no new one.
-   - Records: 7ffdc0fc.
+2. **`bot` for viewers other than the owner, and who pays for them.**
+   - Today: `bot` is served to whoever answers for the clax (the owner;
+     on a hosted Clax, its maker); anyone else is 403 `owner_only`
+     (`crates/clax-server/src/routes/bot_pages.rs:163`). `pays: "author"`
+     is accepted and refused at start, `author_pays_unavailable`
+     (`bot_pages.rs:98`). A version that changes `bot.pays` waits for the
+     capability's approval again.
+   - Recommend: owner only until a consent kept per viewer and artifact
+     exists; author-paid later, with a daily cap per clax and per viewer;
+     a change of payer waits for approval again.
+   - A viewer who meets an agent's start level starts it through the API
+     or `agent_start` (be68a336 says what the page path still needs).
+   - Records: 77765faa, db674588, fe2cdf1d, be68a336.
 
-3. **Long-lived state's grant.** Which right lets a run start on, and
-   use, a clax's long-lived state?
-   - Today: option A, `clax-db` `write` at level `admin` on the clax,
-     every state of it (`Store::check_kept_in`,
-     `crates/clax-store/src/people.rs`); list and delete refuse agents.
-   - Options: A; B, a right type of its own, `clax-kept`, which changes
-     the rights vocabulary and needs existing rights rows migrated.
-   - Recommend: **A**.
-   - Records: 11eb38c7, b22c6dd0.
+3. **`sample` on a hosted Clax.** May a page's `sample()` there spend
+   credits, and whose? And may a person approve `sample` on a daemon with
+   no sample provider?
+   - Today: the Worker builds `Sampler::disabled()`
+     (`crates/clax-worker/src/instance.rs:925`), so `use("sample")` is
+     `null`; a daemon without a provider still shows the approval, and
+     `sample`'s key is a setting apart from ClaxBot's stored key.
+   - Records: 5e7a9e6e, 7372aca3.
 
-4. **A page-started run and long-lived state.** May a run a page starts
-   (`bot.start`) name a long-lived state?
-   - Today: no, `kept_not_for_pages`
-     (`crates/clax-server/src/routes/bot_pages.rs`).
-   - Options: refuse; states listed in the declaration
-     (`capabilities.bot.kept`) and shown at approval; states of
-     page-started runs only; any state on the owner's right.
-   - Recommend: **refuse**, until the declaration names them.
-   - Records: 6ff00c92.
+### Writes, results and compute
 
-5. **Variants.** Do private variants exist, and is a start without a
-   pinned version refused?
-   - Today: variants are shared documents under the clax's db rules; a
-     person or a person's agent must give `version`
-     (`version_required`), the owner and the owner's agents may leave it
-     out; a stale pin is `stale_version`.
-   - Options: as built; private variants under a per-viewer path; refuse
-     every start with no version, the owner's included.
-   - Recommend: **as built**.
-   - Records: 0274d4c2.
+4. **A library call whose write landed and which then runs out.** It
+   settles `provider_error`, a failure, though its batch is in the
+   store; only a call made again after an earlier attempt settles
+   `unknown_outcome` for the same stop.
+   - Today: `judge`, `crates/clax-pack-run/src/settle.rs:113-129`, as
+     the reference's table (8.8) says.
+   - Options: as built; `unknown_outcome` whenever the call's batch
+     landed in this attempt.
+   - Records: 0cf28011.
 
-### Writes and money
+5. **Charging a library call that ends cancelled, unavailable or
+   interrupted.** Its compute is not charged: the charge is written with
+   the call's outer row, which such an ending does not write
+   (`crates/clax-bot/src/library.rs`, `LibraryProvider`). A step's
+   library calls share the script's CPU limit, so the step's library
+   compute is bounded (`StepCompute`, `crates/clax-bot/src/surface.rs`).
+   - Recommend: charge ended calls (the file's earlier recommendation);
+     it needs the attempt's usage handed to the step's commit, as the run
+     loop's own dropped attempts are.
+   - Records: 1928c2b1, 75ba06e7 (its first half is decided: f4f5209f).
 
-6. **A ClaxBot `db.*` write that landed and whose journal step failed.**
-   Is it answered as abandoned (the step made again answers from the
-   store), as `kept.commit` and library writes now are?
-   - Today: the write's second guard or a store error after the write
-     answers the script that the write failed though it stands; a script
-     that retries writes twice under a new operation ID
-     (`crates/clax-server/src/bot.rs`, the `db.*` plan:
-     `app_write_begin`, the write, `journal_app_write` with the guard
-     again). This is a defect more than a choice.
-   - Options: abandon, as `kept`; leave.
-   - Recommend: **abandon**.
-   - Records: 3375b75d.
-
-7. **Library compute in one step.** Is the CPU of all of a step's
-   library calls bounded together, and is a call that ends cancelled,
-   unavailable or interrupted charged?
-   - Today: each call is bounded by the run's script CPU setting (2 s);
-     a script may make its call limit (200) of them, each a tree of up to
-     `PLACE_LEVELS` sandboxes, all charged on the pack's
-     `library.compute.<pack>` line; the run's credit limit is checked
-     between steps only. A call that ends so is not charged.
-   - Options: bound the step's library CPU together (the script's CPU,
-     or the run's credits left, checked before each call); accept the
-     worst case. Separately: charge ended calls or not.
-   - Recommend: **bound**, and charge ended calls.
-   - Records: 75ba06e7 (with 1928c2b1).
-
-8. **A clax frozen by a failing pack.** When a clax's current pack is
-   decided failed on this build (after a Clax upgrade, say), may it take
-   a version that leaves that pack unchanged?
-   - Today: yes. A pack the clax's current version (for a fork, its
-     source's) carries at the same hash is not judged again at a publish;
-     failed on this build, it alone binds into no new run: new runs leave it
-     out, and a start of its agents or a page's registration for it is
-     refused `tests_failed` (`crates/clax-server/src/pack_tests.rs`
-     `Tests::check`).
-   - Options: as built; freeze the clax (refuse every version while the
-     pack fails, as before).
-   - Recommend: **yes**, as built.
-   - Records: 71b10efd (the freeze alternative); 9b271be1 is closed.
-
-9. **Approving an untested hash.** May a hash published with its
-   undecided tests accepted be approved and come into force?
-   - Decided by the owner, Alex, on 2026-12-02: moot: a pack is part of the clax's source, no different from its page's
-     files: it needs no approval and has no states (the Pack API
-     reference, 9.1).
-     The rule below stands as the rule for binding: a new run binds the
-     pack of the clax's current version only once its cases passed on this
-     build (`clax_core::packs::Bindable`: 400 `tests_failed`, or 409
-     `tests_inconclusive` while its suite runs in the background). "Publish
-     anyway" still publishes the version; the hash binds once its tests
-     pass. The approval route and its tests below are gone.
-   - Decided earlier by the owner, Alex, on 2026-12-02: no. "A pack should never
-     run that fails its tests": only a pack hash that has passed its tests
-     on this build may be approved, come into force, or be bound into a
-     run or a page.
-   - Built: the approval route refuses a hash whose tests failed on this
-     build 400 `tests_failed`, and one whose tests have not passed here
-     (none run yet, or undecided, accepted or not) 409
-     `tests_inconclusive`, starting its tests in the background so the same
-     approval passes once they pass
-     (`crates/clax-server/src/routes/pack_approvals.rs` `approvable`, over
-     `Store::pack_bindable`); the approval read's `tests.refused` says
-     which. "Publish anyway" still publishes the version (its page, its
-     other packs); the hash waits until its tests pass.
-     Tests: `api_pack_tests::a_hash_published_anyway_is_approved_only_once_its_tests_pass`,
-     `api_pack_tests::a_hash_whose_tests_failed_here_is_not_approved`.
-   - Records: 7714a16c.
-
-10. **After an upgrade.** May the first run on a new Clax build call a
-    library whose tests have not yet run on that build?
-    - Decided by the owner, Alex, on 2026-12-02: no. Nothing binds until
-      the hash's suite has passed on the new build.
-    - Built: `Tests::bindable` answers `Bindable::Undecided` for a hash
-      with no result (or an undecided one) on this build and starts its
-      suite in the background (`decide_later`, once per hash and build at a
-      time). Meanwhile a thread run leaves the pack out
-      (`packs_left_out` `tests_inconclusive`), and a start of its agents
-      or a page's registration for it is refused 409 `tests_inconclusive`,
-      the same request passing once the suite passes; a failing suite
-      keeps it out (`tests_failed`, 400).
-      Tests: `api_pack_tests::after_a_new_build_a_pack_binds_only_once_its_suite_passes_there`,
-      `api_pack_tests::on_a_new_build_a_pack_in_force_is_decided_once_and_left_out_when_it_fails`,
-      `api_pack_tests::an_agent_s_start_follows_its_pack_s_tests_on_this_build`,
-      `api_claxbot_packs::after_a_new_build_a_run_leaves_a_pack_out_until_its_tests_pass_there`,
-      `api_bot_pages::after_a_new_build_a_page_registers_only_once_the_pack_s_tests_pass_there`.
-    - Records: 8dfb08e3.
-
-### The contract a script and a page see
-
-11. **`draft.publish`'s test refusals.** Are `tests_failed` and
-    `tests_inconclusive` declared codes of `draft.publish`?
-    - Today: they come as `invalid`, the code first in the text
-      (`crates/clax-bot/src/host.rs`).
-    - Options: as built; declare them (`clax.d.ts` and the prompt
-      goldens).
-    - Recommend: **declare**: a script decides by code, and changing it
-      later changes scripts' behaviour.
-    - Decided (Alex, 2026-12-02): **declare**. Built: `draft.publish`
-      declares `@throws tests_failed @throws tests_inconclusive` and
-      answers a test refusal with its code (`host::host_error`);
-      `invalid_pack` and `packs_unavailable` stay `invalid`.
-    - Records: bfc5d2a1.
-
-12. **Skill names.** Is a skill named bare (`wip-limits`) or
-    `<pack>/<skill>`?
-    - Today: bare; a name two bound packs share is listed for neither
-      (`crates/clax-bot/src/skills.rs`).
-    - Options: bare; qualified, which never collides.
-    - Recommend: **qualified**: it reads as an agent's name does, and a
-      later change breaks every script and pack that reads a skill.
-    - Decided (Alex, 2026-12-02): **qualified**. Built: a skill is
-      `<pack>/<skill>` in the run's listing, the prompt and
-      `clax.skills.read`'s answer; a bare name is `not_found`, naming the
-      qualified one; the collision rule is gone (`crates/clax-bot/src/skills.rs`).
-    - Records: 015d3e79.
-
-13. **"Serving".** Does `serving` mean an older approved hash that an
-    unended run still pins?
-    - Decided by the owner, Alex, on 2026-12-02: there are no pack states, `serving` among them. A run pins the
-      pack hash it started with and keeps using it until it ends; a call
-      of a pinned run asks only whether a version of the clax carried the
-      hash (`pack_callable_in`, `crates/clax-store/src/pack_runs.rs`). The
-      Inspect page counts the unended runs on each older hash
-      (`Store::pinned_packs`, read by `GET /api/artifacts/<id>/packs`).
-    - Today: every approved hash not withdrawn and not in force is
-      `serving`, and its calls are allowed, whether or not a run pins it
-      (`crates/clax-store/src/pack_approvals.rs`).
-    - Options: as built; only a hash an unended run pins (and refuse a
-      call from a run that does not pin it).
-    - Recommend: **pinned**.
-    - Records: b06c6c56.
-
-14. **A deleted clax's runs.** Does deleting a clax cancel its unended
-    runs?
-    - Before: no, but for evals; its approvals went, so a pinned run's next
-      pack call was `forbidden`, but queued runs may still spend model
-      turns (`crates/clax-store/src/artifacts.rs`). The runs of the
-      clax's evals are asked to stop in the delete's transaction
-      (`pack_evals::stop_runs_of_artifact_in`).
-    - Options: cancel in the delete's transaction (every artifact's
-      runs); keep.
-    - Recommend: **cancel**.
-    - Decided (Alex, 2026-12-02): **cancel**. Built: the delete's
-      transaction asks every unended ClaxBot run of the artifact to stop,
-      its evals' trials among them (`Store::stop_runs_of_artifact_in`,
-      `crates/clax-store/src/bot_runs.rs`), and the delete route tells
-      their drivers.
-    - Records: 9fd18d43.
-
-## Tier 2: decide before the feature reaches more people
-
-### Sandboxes and builds
-
-15. **Deep scripts on the hosted Worker.** What happens to a script
-    nested deep enough to overflow oxc's stack in the Worker's wasm
-    instance?
-    - Today: the trap fails the request or the run's alarm and resets
-      the instance; a step that traps traps again on each attempt.
-    - Options: catch the trap and end the script; check the syntax with
-      V8 on the Worker; a parser with its own bound on recursion.
-    - Recommend: **V8** (check the body with the engine that runs it).
-    - Records: 9617e39b.
-
-16. **Inline page scripts' size.** Is an inline page script that
-    `draft.check` parses held to a byte limit of its own?
-    - Today: no limit but a page file's 16 MiB; one parse may commit
-      about 15 GiB of stack, one at a time; one the system will not
-      reserve is reported `script_unchecked`.
-    - Options: a byte limit (the most a model writes in a turn); check
-      lazily at publish; accept.
-    - Recommend: **limit**.
-    - Records: dcdae409.
-
-17. **Builds without a sandbox** (Android, iOS, `native-sandbox` off).
-    How do they treat a version whose pack has a case?
-    - Today: every case is undecided, so the version is refused
-      `tests_inconclusive` until the person accepts the hash on that
-      build.
-    - Options: as built; static checks only; refuse packs, as a hosted
-      Clax does.
-    - Recommend: **refuse**, as hosted: such a build runs no library.
-    - Records: d837b08d.
-
-### The `bot` capability and pages
-
-18. **Viewers.** Is `bot` served to viewers other than the owner, and
-    with what consent?
-    - Today: the owner alone (`owner_only` for anyone else).
-    - Options: owner only until a consent kept per viewer and artifact
-      exists; serve people with a person row now.
-    - Recommend: **owner** only, for now.
-    - Records: 77765faa.
-
-19. **Who pays.** Is an author-paid page run built, and under what
-    meter?
-    - Today: `pays: "author"` is accepted and refused at start,
-      `author_pays_unavailable`.
-    - Options: build a daily cap per clax and per viewer first; drop
-      author-paid.
-    - Recommend: **later**, with the meter.
-    - Records: db674588.
-
-20. **A change of payer.** Does a version that changes `bot.pays` wait
-    for approval again?
-    - Today: yes.
-    - Recommend: **yes**.
-    - Records: fe2cdf1d.
-
-21. **A page's undeclared error.** Is a page handler's error with no
-    declared code settled `invalid_result` (as a host's is) or
-    `provider_error`?
-    - Today: `invalid_result`, through the hub's one judge.
-    - Recommend: **invalid_result**.
-    - Records: e5b6a608.
-
-22. **Starting a variant from a page.** How does `bot.start` of a
-    variant find its pack?
-    - Today: through the one pack the page has registered;
-      `invalid_argument` with none or several.
-    - Options: `bot/runs` takes no registration for a variant and answers
-      the run's pack; an option naming the pack.
-    - Recommend: **answer** the pack.
-    - Records: 2df614dc.
-
-23. **The pages' hub's size.** How many page registrations may the hub
-    hold?
-    - Today: 32 in all, 8 an owner, the hosts' figures.
-    - Options: keep; 256 (the plan's); a setting.
-    - Recommend: **keep**, until viewers other than the owner are
-      served.
-    - Records: 9a934cd5.
-
-24. **Page registrations after a restart.** Are they stored?
-    - Today: in the hub's memory only; calls are moved to the viewer's
-      next registration.
-    - Options: an `artifact_id` column (a migration); memory only.
-    - Recommend: **memory** only, until viewers.
-    - Records: 8526d76f.
-
-25. **A page's library limits.** Does the page run a library under CPU,
-    memory, log and wait limits?
-    - Today: call, argument and result limits only; a library awaiting a
-      page global that never settles hangs its call.
-    - Options: a dedicated Worker with a time limit; say in 8.11 that
-      those limits are a run's only.
-    - Recommend: **say** so (the page's own code is unbounded anyway).
-    - Records: 0b8be88b.
-
-26. **A page's `pack_data_changed`.** Which `data` is a page's batch
-    compared with, and is it read again before each batch?
-    - Today: the store's 9.4 rule against the hash in force, read once
-      per page load.
-    - Options: as built; the current version's `data`; read again before
-      each batch (one request more a write).
-    - Recommend: **as built**.
-    - Decided by the owner, Alex, on 2026-12-02: in part: the batch is compared with the `data` of the pack in
-      the clax's current version (there is no hash in force), as a run's
-      write is (the Pack API reference, 8.11 and 9.4). Whether the page
-      reads it again before each batch, rather than once per page load,
-      stays open.
-    - Records: c72f6928 (reopens 7508ff92), 8baf3a80.
-
-### Tests in the publish
-
-27. **Acceptances.** Does an acceptance of undecided tests follow the
-    hash to every clax of the person?
-    - Today: per artifact, carried to a fork and between an app and its
-      drafts; a new clax refused `tests_inconclusive` cannot accept.
-    - Options: as built; per person, hash and build.
-    - Recommend: **as built**.
-    - Decided by the owner, Alex, on 2026-12-02: "publish anyway" stays as built
-      (`PUT /api/artifacts/<id>/pack-tests/<hash>`, per artifact, carried
-      to a fork and between an app and its drafts). An accepted hash is
-      published and binds into no run until its tests pass on this build;
-      there is no approval for it to wait on.
-    - Records: ea9eea33.
-
-28. **Approval keeps `cases/`?**
-    - Decided by the owner, Alex, on 2026-12-02: moot: there is no approval. At publish the store records, per
-      version and pack, what binding needs, the pack's file texts by hash
-      among it, `cases/` left out (`crates/clax-store/src/pack_runs.rs`).
-    - Before: an approval kept every file of the hash but `cases/`.
-    - Options: leave out; keep, with a count limit.
-    - Recommend: **leave** out.
-    - Records: 62d48f5d.
+6. **A clax with a failing pack.** When the clax's current pack fails on
+   this build (after an upgrade), may the clax take versions that leave
+   that pack unchanged?
+   - Today: yes; the failing pack alone binds into no new run
+     (`crates/clax-server/src/pack_tests.rs` `Tests::check`; test
+     `api_pack_tests::a_pack_failed_on_a_new_build_binds_nothing_and_the_clax_still_publishes`).
+   - Options: as built; freeze the clax while the pack fails.
+   - Recommend: as built.
+   - Records: 71b10efd.
 
 ### Long-lived state
 
-29. **Deleting a state runs are on.** Does a delete refuse or wait for
-    live runs?
-    - Today: neither: their next read finds the parts gone; no audit
-      record.
-    - Options: as built; refuse while bound (racy); stop the runs first.
-    - Recommend: **as built**, with an audit record.
-    - Records: 9f385080.
+7. **The right to use a long-lived state, and deleting one.**
+    - Today: option A, `clax-db` `write` at level `admin` on the clax,
+      every state of it (`Store::check_kept_in`,
+      `crates/clax-store/src/people.rs:2111`); list and delete refuse
+      agents. A delete neither refuses nor waits for the runs on the
+      state: their next read finds the parts gone, with no audit record.
+      A page-started run may not name a state, `kept_not_for_pages`
+      (`crates/clax-server/src/routes/bot_pages.rs:477`).
+    - Options: A; B, a right type of its own (`clax-kept`), which changes
+      the rights vocabulary and needs existing rights rows migrated.
+    - Recommend: A; deletes as built, with an audit record; refuse page
+      runs until the declaration names their states.
+    - Records: 11eb38c7, b22c6dd0, 9f385080, 6ff00c92.
 
-30. **A state's size.** Keep 32 MiB (`MAX_UNLIMITED_QUERY_BYTES`) when
-    every script step copies the whole state into the instance store?
-    - Today: 32 MiB; a snapshot at least the script's memory limit ends
-      the run `kept_too_large`.
-    - Options: keep; a smaller limit of its own.
-    - Recommend: **keep**.
+8. **A state's size.** Every open script step of a run on a state
+    copies the whole state into the instance store
+    (`bot_steps.kept_json`, `crates/clax-store/src/bot_runs.rs`), up to
+    32 MiB; a snapshot at least the script's memory limit ends the run
+    `kept_too_large` (`crates/clax-bot/src/kept.rs:185`).
+    - Recommend: keep 32 MiB.
     - Records: 441c8466.
 
-### Agent runs and hosts
+### Agents, variants and pages
 
-31. **A host's run limits above the instance's.** Are they taken as the
-    lesser, or refused at start?
-    - Today: the lesser, for credits, steps and minutes alike.
-    - Options: lesser; refuse all three; refuse credits only.
-    - Recommend: **lesser**.
-    - Records: c7918e55 (reopens 4b052522).
+9. **Variants.** Do private variants exist, and is a start without a
+    pinned version refused?
+    - Today: variants are shared documents under the clax's db rules; a
+      person or a person's agent must give `version`
+      (`version_required`, `crates/clax-server/src/routes/agent_runs.rs:271`),
+      the owner (on hosted, the maker) and their agents may leave it out;
+      a stale pin is `stale_version`. A narrowing variant is told of the
+      skills for the operations it holds, where the reference gives it
+      its base agent's listing.
+    - Recommend: as built.
+    - Records: 0274d4c2, 344c998c.
 
-32. **Deletes below `clax:agents`.** Is a delete of a document below
-    `clax:agents` let through?
-    - Today: yes; every delete passes, so a document written there before
-      writes were checked can be removed.
-    - Recommend: **yes**.
-    - Records: a60128e5 (reopens 1e7e0b8b).
+10. **The page's side of `bot`.**
+    - A page handler's error with no declared code is settled
+      `invalid_result`, through the hub's one judge (recommend: keep).
+      e5b6a608.
+    - `bot.start` of a variant finds its pack through the one pack the
+      page registered, `invalid_argument` with none or several
+      (recommend: `bot/runs` answers the run's pack). 2df614dc.
+    - The pages' hub keeps its registrations in memory only. 8526d76f.
+      With no bound in all, its memory grows with the people viewing
+      pages (8 registrations each, decided below). See the record on
+      `HubLimits::pages`.
+    - A page's library keeps a run's limits on calls, arguments and
+      results, and no CPU, memory or wait limit (recommend: say in 8.11
+      that those limits are a run's only). 0b8be88b.
+    - A page reads its pack's `data` once per page load; whether it reads
+      it again before each batch is open (its first half is decided,
+      8f3ba3b9). c72f6928, 8baf3a80.
 
-33. **Prompt pieces of thread runs.** Do thread runs record the pieces
-    their prompt was made of?
-    - Today: every run writes them at its first turn, outside the step's
-      commit.
-    - Options: every run; agent runs only.
-    - Recommend: **every** run.
-    - Records: e6a3c0f9.
+11. **Runs and hosts.**
+    - A host's `runs.max_run_credits`, `max_steps` and
+      `max_run_minutes` above the instance's are taken as the lesser
+      (recommend: lesser). c7918e55.
+    - A delete below `clax:agents` is let through (recommend: yes).
+      a60128e5.
+    - Every run, thread runs included, writes its prompt's pieces at its
+      first turn (recommend: every run). e6a3c0f9.
+    - Live agent runs are capped at the hub's `runs_per_registration`
+      (16, `crates/clax-bot/src/bot_surfaces.rs:1016`), not a per-clax
+      setting (recommend: keep). 6b7f50d8.
 
-## Tier 3: bounds and copy, which a later change fixes in code
+### Sandboxes and builds
 
-34. **Live agent runs per person and clax.** Keep the hub's
-    `runs_per_registration` (16), or a setting of its own?
-    Recommend: **keep**. Records: 6b7f50d8.
-35. **The suite's budget and a pack's case count.** The budget is
-    derived (104 s of the 120 s publish); no case count. Smaller budget
-    or a count? Recommend: **neither**. Records: ae26589a.
-36. **A test refusal's detail bound.** Keep `DETAIL_BYTES` (64 KiB), now
-    a constant of its own (the approval view and its `CHANGE_BYTES` are
-    gone)? No existing bound governs it. Recommend:
-    **keep**. Records: 52dded65.
-37. **Retention of unreferenced test results.** Keep the newest
-    `KEPT_UNCARRIED` (32), now a constant of its own? Recommend:
-    **keep**. Records: 6e01c012.
-38. **The build key.** Add a build identifier (retests every pack on
-    every build)? Recommend: **no**. Records: 33a9b2c2.
-39. **Cancel a publish's cases when its caller leaves?** Needs a cancel
-    through the store's jobs. Recommend: **later**. Records: f9a6c6ca.
-40. **Skill reads and the approval gate.** Keep `forbidden` for a
-    skill read once the approval is withdrawn? Recommend: **keep**.
-    Decided by the owner, Alex, on 2026-12-02: moot: there is no approval to withdraw. A skill
-    read is `forbidden` only once the run's person no longer reaches the
-    clax (the Pack API reference, 4.4). Records: dd81389c.
-41. **A run's skill listing.** A byte limit of its own (about 57 KiB at
-    most today)? Recommend: **none**. Records: cc5da5c0.
-42. **Approval ticks after a change.** Start from the last approval's
-    ticks, or `thread_default`? Recommend: **last** ticks.
-    Decided by the owner, Alex, on 2026-12-02: moot: there are no ticks and no
-    `thread_default`. A thread run holds every operation the pack's library
-    defines; a pack's own agents hold what their `allow` names. Records:
-    2633ac36, 5c7b4ec0.
-43. **Eval trials.** A `Settings` bound on `trials`, or credits alone?
-    Today a start whose runs pass the live runs a person may have (the
-    hub's `runs_per_registration`, 16) is refused `too_many_runs` before
-    anything is made, a dry run too, and each run is held to its
-    `max_run_credits`. Recommend: **credits**. Records: 22a52c22,
-    1eea82f3.
-44. **The eval lane.** Keep `eval_concurrency` at 1 to 64, outside
-    `concurrency`? Recommend: **keep**. Records: da0c16ca, a129bd8b.
+12. **Scripts too deep or too large to check.**
+    - An inline page script `draft.check` parses has no byte limit of
+      its own; one the system will not reserve stack for is
+      `script_unchecked` (recommend: a byte limit). dcdae409.
+    - A step's compute fits the Worker's alarm only while
+      `script.cpu_ms` is at most about 27 s, and the setting has no upper
+      bound. 74becbcc.
+    - On the Worker a fixture near the 16 MiB file limit may not seed:
+      one VFS transaction holds at most 16 MiB of pages. ba144e7d.
+    - A build without a sandbox (Android, iOS, `native-sandbox` off)
+      decides no case, so with "publish anyway" deleted it refuses every
+      version whose pack has a library test `tests_inconclusive`, every
+      time: it publishes packs with no library test only (recommend:
+      refuse packs outright there, or check them statically). d837b08d.
 
-The pack limits section 1.5 of the reference lists now borrow the bound
-Clax already holds the same quantity to (`crates/clax-pack/src/settings.rs`;
-a chain of dependencies deeper than `PLACE_LEVELS` is refused at publish,
-`dependency_too_deep`). What has no bound to borrow is named and asks:
+### Evals
 
-45. **Skills (32) and agents (1,024) in a pack.** Keep, make them
-    instance settings, or bound them by the prompt's size? Records:
-    0f7ce862.
-46. **Path segments below a pack.** 64 bytes (a pack name's) and 8 deep:
-    keep, drop for the version's path rules alone, or the document
-    grammar's 200 bytes and 16 segments? Records: f91316ba.
-47. **The call journal's place layout.** 4 levels of dependencies, 255
-    inner calls a library call, 2^20 outer places: keep the split?
-    Records: 5dd9b8bd.
-48. **The stack charge's margin and floor.** `MARGIN` 4 and `FLOOR` 1 MiB
-    in `clax-stack`: keep, or derive from a kept measurement? Records:
-    1da3d5d4 (with dcdae409).
-49. **A library test's attempts.** `ATTEMPTS` 2, as the reference says:
-    keep? Records: 6d76e88b.
-50. **A push refusal record's detail.** Keep its 16 KiB cut, or keep the
-    detail whole (already bounded upstream)? Records: e005831d.
-51. **Long-lived state's part bounds.** 64 KiB and 64 levels, or the
-    document bounds (256 KiB, 32)? Records: 87d417af.
-52. **An owner's page registrations** (8, borrowed from one host name's).
-    Records: 3b20b95c.
-53. **`runs.max_run_credits`'s ceiling** (1,000,000, borrowed from steps).
-    Records: 8507721b.
+13. **Eval plans and judging.**
+    - A start's `trials` replace each case's, `pass` becoming at most it;
+      its `tiers` select among each case's (recommend: keep). d0029c2c.
+    - A trial stopped `run_cap` is judged the agent's even when the cap
+      was the instance's (recommend: record whose limit it was).
+      8437d765.
+    - `trials` has no bound of its own beyond the live runs a person may
+      have and each run's `max_run_credits` (recommend: credits alone).
+      22a52c22, 1eea82f3.
+    - The eval lane, `eval_concurrency` 1 to 64 beside `concurrency`
+      (recommend: keep). da0c16ca, a129bd8b.
+    - A pack keeps its newest 32 evals not running, where the plan said
+      20. 07af4907.
 
-Running evals:
+### Borrowed bounds
 
-54. **Evaluate a hash before approving it?** Today an eval runs only the
-    pack's hash in force (409 `not_in_force` otherwise). Options: in
-    force only; any approved hash; an unapproved one on the owner's own
-    Clax. Recommend: **in force only** for 1.1.
-    Decided by the owner, Alex, on 2026-12-02: there is no approval to evaluate
-    before. An eval runs the pack of the clax's current version, binding it
-    as any new run does (only once its cases passed on this build); 409
-    `no_pack` ("this clax's current version has no pack `x`") when there is
-    none, and 409 `pack_changed` when its hash changed while the eval
-    started. Records: 259406c7.
-55. **A start's `trials` and `tiers`.** Today a start's `trials`
-    replaces each case's, `pass` becoming at most it; its `tiers`
-    select among each case's, never add one. Options: keep; scale
-    `pass`; refuse `trials` below `pass`. Recommend: **keep**. Records:
-    d0029c2c.
-56. **A trial stopped at its run caps.** Today `run_cap` is read as the
-    agent's end (unfinished), even when the instance's cap was the one
-    reached. Options: keep; record whose limit it was in the stop; read
-    `run_cap` as inconclusive when the agent pinned no limit. Recommend:
-    **record whose limit**. Records: 8437d765.
-57. **Evals kept per pack** (16 beside those running, borrowed from the
-    daemon's cache of checked packs, `HubLimits::definitions`; the plan
-    said 20). Records: 07af4907.
+14. Each of these bounds borrows a figure Clax already holds for
+    another quantity, or has none to borrow; each asks keep or change:
+    skills (32) and agents (1,024) in a pack, 0f7ce862; path segments
+    below a pack (64 bytes, 8 deep), f91316ba; the call journal's place
+    layout (4 levels, 255 inner calls, 2^20 places), 5dd9b8bd; the stack
+    charge's `MARGIN` 4 and `FLOOR` 1 MiB (`crates/clax-stack/src/lib.rs:68`,
+    `:72`), 1da3d5d4; a library test's `ATTEMPTS` 2
+    (`crates/clax-pack-run/src/case.rs:17`), 6d76e88b; a test refusal's
+    `DETAIL_BYTES` 64 KiB and the newest `KEPT_UNCARRIED` 32 results
+    (`crates/clax-server/src/pack_tests.rs:78`, `:86`), 52dded65,
+    6e01c012; a push refusal record's 16 KiB of detail, e005831d; a
+    long-lived state's part bounds (64 KiB, 64 levels), 87d417af;
+    `runs.max_run_credits`'s ceiling (1,000,000), 8507721b; a run's skill
+    listing (no byte limit), cc5da5c0; the suite's budget (derived from
+    the publish's 120 s; no case count), ae26589a; the build key (no
+    build identifier), 33a9b2c2; a publish's cases are not cancelled when
+    its caller leaves, f9a6c6ca.
 
-## Answered elsewhere: proposed closes
+## Proposed closes
 
 These records are open but no longer ask anything; closing each is the
 owner's.
 
 - ee1ef601: the names `state` and `kept` are the owner's (the design,
   section 9, "Settled").
-- 04648f1b: the owner chose a byte budget for `sample`'s tools (the
-  design, "Related, outside this design").
+- 04648f1b: the owner chose a byte budget for `sample`'s tools, built on
+  the branch `sample-tool-bytes`, not merged here.
 - 23e8e3e1: an agent's run holds the pack's page operations since step 8
   (reply 63bf75f3).
-- f24fb033 (not tagged for decision): a library call is charged on its
-  pack's own line since af4a59d11.
+- 9617e39b: on the Worker a deep script no longer overflows the
+  instance's stack: authors', models' and pages' JavaScript is parsed in
+  `clax-checker`, a wasm module of its own whose instance is replaced
+  after a trap (afe2944c0, reply 8d114159).
+- 036eb5c9, f8ee0a26: Inspect's `TEXT_MAX` now borrows the largest file
+  a version holds and `DOCS_PAGE` is gone (replies 2f44bfed, 6c7b2ec5,
+  a6f714b07).
+
+## Decided
+
+The owner's decisions on this branch's questions, each built. All on
+2026-12-02; the ID is the record carrying the decision.
+
+- **No pack approval and no pack states:** a pack is part of the clax's
+  source; a new run binds the current version's pack; a run keeps its
+  hash until it ends (0062784c, 3bfbe995; 07aee21c7). Moot with it:
+  approving an untested hash (f85a50c6), skill reads gated by an
+  approval (d83f0805), which files an approval keeps (6fe6cd94), approval
+  ticks and `thread_default` (e1999149).
+- **A thread run holds every operation the pack's library defines**
+  (21897867).
+- **Only a hash that passed its tests on this build binds**, else 400
+  `tests_failed` or 409 `tests_inconclusive` (809b61dd); **after an
+  upgrade** nothing binds until the suite has passed on the new build
+  (81731f38; `api_pack_tests::after_a_new_build_a_pack_binds_only_once_its_suite_passes_there`).
+- **Publish anyway stays as built** (6044d832), since undone: see
+  2026-12-03 below.
+- **One library service per execution of a step's script**, its memory
+  a cache; library compute held and charged per call (f4f5209f,
+  23a7708e; 7254d0826).
+- **Packs run on a hosted Clax**, the clax's maker in the owner's place
+  (89f286ee, d0568fef, a58bb5ce;
+  `api_pack_tests::a_hosted_daemon_tests_packs_and_a_new_run_binds_them`,
+  `api_bot_pages::on_a_hosted_clax_the_page_s_maker_alone_uses_its_bot`,
+  `api_pack_evals::on_a_hosted_clax_the_maker_alone_runs_a_pack_s_evals`,
+  `api_site_packs::on_a_hosted_clax_the_maker_s_page_loads_its_packs`).
+- **`draft.publish` declares `tests_failed` and `tests_inconclusive`**
+  (e439166a).
+- **Skills are named `<pack>/<skill>`** (6c8f5f28; 196a42758).
+- **Deleting a clax stops every unended run of it** (d5595141;
+  `api_claxbot_run::deleting_an_artifact_stops_its_runs_and_tells_their_driver`).
+- **An eval runs the current version's pack**, `no_pack` when there is
+  none (5971a225).
+- **A page's batch is compared with the current version's pack's
+  `data`** (8f3ba3b9).
+- **The packs of one clax share one realm**, as one author's code
+  (3bfbe995).
+- **Who may start a clax's agents** (2026-12-02 and 2026-12-03): the
+  app's own permission, apart from the Clax shell's comment threads.
+  Each agent file declares the lowest level that may start it, `start`,
+  in the db rules' levels (`public`, `view`, `interact`, `admin`,
+  `owner`), left out `owner`: whoever answers for the clax and their
+  agents. A variant may raise it, never lower it (`agent_widens`). One
+  rule, `crate::bot::may_start` (`crates/clax-server/src/bot.rs`),
+  replaces `may_send_at` for every start: anyone not answering for the
+  clax meets a level at the level their run writes the clax's documents
+  at (on a hosted Clax capped by the clax's share); below it 403
+  `not_permitted`. The agent-run routes need `clax-artifacts` `read`. The
+  page's `bot` still serves whoever answers for the clax alone (entry 4,
+  be68a336) (4cca6dae;
+  `api_agent_runs::each_start_level_admits_exactly_the_callers_at_that_level_or_above`,
+  `api_agent_runs::on_a_hosted_clax_a_share_caps_the_level_a_member_starts_at`).
+
+On 2026-12-03:
+
+- **Test compute is metered** ("Everything is metered"): a pack's
+  cases' compute is charged on `tests.compute.<pack>` to the publisher
+  (an agent's person; a ClaxBot run's `draft.publish`, the run on its
+  step), and for Clax's own versions and a new build's background suite
+  to whoever answers for the clax; a payer out of credits is refused
+  `credits_exhausted` before any case runs; `clax pack test` charges no
+  one (3242d049;
+  `api_pack_tests::a_publish_s_suite_is_charged_to_its_publisher_once`,
+  `api_pack_tests::a_publisher_who_cannot_pay_is_refused_before_any_case_runs`).
+- **Each person gets a share of a hosted Clax's shared pools:** of the
+  Worker's 10 isolates in flight, `per_person_concurrency` times the
+  largest room (3: a script, its library service and a publish's case),
+  a script that may publish reserving a third slot for its cases; of
+  the pages' hub, 8 registrations a person across their artifacts, with
+  no bound in all (f9dee440, 8d3f026b, 9a934cd5, 3b20b95c).
+- **"Publish anyway" is deleted:** an undecided suite refuses the
+  publish (`tests_inconclusive`); the accept route, the shell's offer,
+  the acceptances and their carry are gone (1588f0c3, ea9eea33;
+  `api_pack_tests::an_undecided_suite_refuses_the_publish_and_nothing_accepts_it`).
+- **Whoever starts an agent is told who last wrote its words**
+  (`words_by`, a ClaxBot run's version told apart by `versions.bot_run`),
+  in the packs read, a start's answer and Inspect; the start is not held
+  (`api_agent_runs::whoever_starts_an_agent_is_told_who_last_wrote_its_words`).
 
 ## Older questions on files this branch changed
 
-103 more `status:needs-decision` threads sit on files this branch
-changed, all opened before it (on the hub, the run loop, the bundle
-budgets, licences and the like). None is about packs, and the branch
-does not change their answer; `qualifier threads --status
+About a hundred more `status:needs-decision` threads sit on files this
+branch changed, all opened before it (on the hub, the run loop, the
+bundle budgets, licences and the like). None is about packs, and the
+branch does not change their answer; `qualifier threads --status
 needs-decision <path>` lists them.

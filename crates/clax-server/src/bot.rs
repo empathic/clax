@@ -354,6 +354,65 @@ pub fn reads_as(
         .map_err(|e| clax_core::CoreError::invalid("internal", e.message))
 }
 
+/// That `person` (`*owner`, or a person's public ID), asking through
+/// `agent_grant`'s agent when given, may start `agent` (its name as the
+/// refusal gives it), an agent of clax `aid` whose start level is `start`
+/// (its agent file's `start`, or its variant's): the one rule every start
+/// of a clax's agent is held to, through the API, an agent's MCP tool and
+/// the page's `bot` capability alike.
+///
+/// Whoever answers for the clax ([`pages::answers_for`]: on a person's own
+/// Clax its owner, on a hosted one its maker) and their agents meet every
+/// level, `owner` included, which no one else meets. Anyone else meets
+/// `start` when the level their run writes the clax's documents at
+/// ([`db_caller`]'s, for `write`: their rights' `clax-db` level there, an
+/// agent's narrowed by its grant, `view` where none gives one; on a hosted
+/// daemon, at a clax beyond their reach, never above the clax's share with
+/// them) is `start` or above. Reading the clax at all, the pack's tests
+/// and admission are the start's own checks.
+///
+/// # Errors
+/// 403 `not_permitted` naming the level `agent` starts at and the caller's;
+/// the store's.
+pub fn may_start(
+    st: &Store,
+    hosted: bool,
+    person: &str,
+    agent_grant: Option<&str>,
+    aid: &str,
+    agent: &str,
+    start: clax_core::db::Level,
+) -> clax_core::Result<()> {
+    use clax_core::db::Level;
+    if pages::answers_for(st, hosted, person, aid)? {
+        return Ok(());
+    }
+    let agent = clax_surface::json::quoted(agent);
+    if start == Level::Owner {
+        return Err(clax_core::CoreError::invalid(
+            "not_permitted",
+            format!(
+                "`{agent}` is started only by whoever answers for this clax (its owner; on a \
+                 hosted Clax its maker) and their agents"
+            ),
+        ));
+    }
+    let level = db_caller_of(st, hosted, person, agent_grant, aid, "write")
+        .map_err(|e| clax_core::CoreError::invalid("internal", e.message))?
+        .level;
+    if level >= start {
+        return Ok(());
+    }
+    Err(clax_core::CoreError::invalid(
+        "not_permitted",
+        format!(
+            "`{agent}` is started at level `{}` or above, and you are at `{}` on this clax",
+            start.as_str(),
+            level.as_str()
+        ),
+    ))
+}
+
 /// [`db_caller`] for a run of `person`, asked for by `agent_grant`'s
 /// agent, on artifact `aid`: before the run exists, as at its start.
 fn db_caller_of(

@@ -760,11 +760,11 @@ impl AppState {
 
     /// Starts what turns the store's changes and the event bus into the
     /// streams' events: the stream hub's listener, the live seats' link to
-    /// it, and the inbox, approvals, pushes and git remotes listeners; and
-    /// tells the store how to learn whether `sample` is served
-    /// (`Store::set_sample_served`). The
+    /// it, and the inbox, approvals, pushes and git remotes listeners. The
     /// daemon's `clax_server::start_listeners` adds the people routes' and
-    /// the linked threads' sync. Returns the handles of the tasks they
+    /// the linked threads' sync, and tells the store how to learn whether
+    /// `sample` is served (`Store::set_sample_served`, as the sample route
+    /// answers it). Returns the handles of the tasks they
     /// spawn, which run until aborted.
     pub fn start_listeners(&self) -> Vec<clax_rt::JoinHandle<()>> {
         self.stream.listen(&self.events);
@@ -788,10 +788,6 @@ impl AppState {
         tasks.push(crate::views::approval::listen(self));
         crate::pushes::listen(self);
         tasks.push(crate::git_remotes::listen(self));
-        // Whether pages are served `sample` now, which ClaxBot tells a
-        // run (`clax_bot::prompt::Here`).
-        let sample = self.sample.clone();
-        self.store.set_sample_served(move || sample.available());
         tasks
     }
 }

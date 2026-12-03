@@ -388,6 +388,48 @@ async fn check_4_a_write_s_gate_is_asked_inside_the_write_after_pins() {
     );
 }
 
+/// A gate whose hash is withdrawn when the write asks it: it refuses that
+/// write and every read after it.
+#[derive(Default)]
+struct WithdrawnAtTheWrite {
+    withdrawn: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl Gate for WithdrawnAtTheWrite {
+    async fn check(&self, write: bool) -> Result<(), HostError> {
+        use std::sync::atomic::Ordering;
+        if write {
+            self.withdrawn.store(true, Ordering::SeqCst);
+        }
+        if self.withdrawn.load(Ordering::SeqCst) {
+            return Err(HostError::new("forbidden", "pack_data_changed: withdrawn"));
+        }
+        Ok(())
+    }
+}
+
+/// A batch the gate refuses wrote nothing, so the call's tree has not
+/// landed: a read after it is still asked of the gate, and a failure
+/// after it is not one whose outcome is unknown.
+#[tokio::test]
+async fn a_refused_batch_lands_nothing_and_later_reads_are_still_gated() {
+    let docs = two_cards();
+    let pack = board();
+    let journal = MemoryJournal::new();
+    let gate = WithdrawnAtTheWrite::default();
+    let host = LibraryHost::new(&pack, &docs, &journal, &gate);
+    host.call("db.get", json!(["cards", "c1"])).await.unwrap();
+    let got = host
+        .call("db.batch", json!([[update("cards", "c1", Some(1))]]))
+        .await;
+    assert_eq!(code(&got), "forbidden");
+    assert_eq!(docs.doc_seq().unwrap(), 1, "nothing was written");
+    assert!(!host.landed(), "a refused batch landed the tree");
+    let got = host.call("db.get", json!(["cards", "c2"])).await;
+    assert_eq!(code(&got), "forbidden");
+}
+
 #[tokio::test]
 async fn the_gate_refuses_reads_too() {
     let docs = two_cards();

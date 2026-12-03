@@ -587,6 +587,66 @@ fn a_chain_of_dependencies_longer_than_a_run_places() {
     );
 }
 
+/// A clax of `n` packs, each of which depends on every pack listed after
+/// it: the densest graph of dependencies with no cycle.
+fn dense_packs(n: usize) -> BTreeMap<String, Vec<u8>> {
+    let names: Vec<String> = (1..=n).map(|i| format!("p{i:02}")).collect();
+    let mut files = BTreeMap::new();
+    files.insert(
+        "clax.json".to_string(),
+        serde_json::json!({"bot": {"packs": names}})
+            .to_string()
+            .into_bytes(),
+    );
+    for (i, name) in names.iter().enumerate() {
+        let packs: serde_json::Map<String, serde_json::Value> = names[i + 1..]
+            .iter()
+            .map(|next| (next.clone(), serde_json::json!(["op"])))
+            .collect();
+        files.insert(
+            format!("packs/{name}/pack.json"),
+            serde_json::json!({"clax_pack": "1.0", "needs": {"packs": packs}})
+                .to_string()
+                .into_bytes(),
+        );
+    }
+    files
+}
+
+/// Packs listed past `Settings::packs` are refused `too_many_packs` and
+/// not checked: a clax listing many packs that all depend on each other
+/// is checked as quickly as one listing the limit.
+#[test]
+fn packs_past_the_limit_are_not_checked() {
+    let settings = Settings::default();
+    let r = check(&dense_packs(40), &settings);
+    assert!(
+        r.refusals
+            .iter()
+            .any(|x| x.code.as_str() == "too_many_packs")
+    );
+    assert_eq!(r.packs.len(), settings.packs);
+}
+
+/// The walk for `dependency_too_deep` goes no deeper than the chain the
+/// refusal needs, one pack longer than a run places: over many packs that
+/// each depend on every later one, it ends at once, and names a chain of
+/// that length.
+#[test]
+fn a_dense_graph_of_dependencies_is_walked_only_as_deep_as_the_limit() {
+    let n = 40;
+    let r = check(&dense_packs(n), &settings(|s| s.packs = n));
+    let first = r
+        .refusals
+        .iter()
+        .find(|x| x.code.as_str() == "dependency_too_deep" && x.file == "packs/p01/pack.json")
+        .expect("p01's chain is too deep");
+    assert_eq!(
+        first.message,
+        "a call of this pack's library can pass through 5 libraries (p01 → p02 → p03 → p04 → p05), and a chain of calls passes through at most 4"
+    );
+}
+
 /// `data` written as a whole number with a fraction of zero is that
 /// number, as JSON Schema's `integer` is.
 #[test]
@@ -855,6 +915,18 @@ fn an_agent() {
             &format!(r#"{{{ok}, "words": "W", "model": "Quick"}}"#),
             "invalid_field",
             pointer("/model"),
+        ),
+        arow(
+            "G4: a start that is no level",
+            &format!(r#"{{{ok}, "words": "W", "start": "members"}}"#),
+            "invalid_field",
+            pointer("/start"),
+        ),
+        arow(
+            "G4: a start not a string",
+            &format!(r#"{{{ok}, "words": "W", "start": 2}}"#),
+            "invalid_field",
+            pointer("/start"),
         ),
         arow(
             "G4: a model null",

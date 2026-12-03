@@ -318,6 +318,22 @@ pub fn on_stack_async<T: Send + 'static>(
     }
 }
 
+/// The [`Refused`] of a parse that panicked, naming the panic.
+#[cfg(not(target_arch = "wasm32"))]
+fn panicked(panic: Box<dyn std::any::Any + Send>) -> Refused {
+    Refused {
+        stack: 0,
+        message: format!(
+            "the parse panicked: {}",
+            panic
+                .downcast_ref::<&str>()
+                .map(|m| (*m).to_string())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_default()
+        ),
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 struct Slot<T> {
     value: Option<Result<T, Refused>>,
@@ -358,7 +374,10 @@ impl<T: Send + 'static> std::future::Future for OnStack<T> {
                 // A small parse waits for nothing: it runs within this
                 // poll, as `on_stack` runs it.
                 if this.stack <= SMALL {
-                    return Poll::Ready(on_stack(this.stack, f));
+                    let caught = on_stack(this.stack, move || {
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+                    });
+                    return Poll::Ready(caught.and_then(|v| v.map_err(panicked)));
                 }
                 let held = if this.stack > SMALL {
                     match gate::GATE.try_take(cx.waker()) {
@@ -392,17 +411,7 @@ impl<T: Send + 'static> std::future::Future for OnStack<T> {
                         // The gate goes when the parse ends, whoever waits.
                         drop(held);
                         let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
-                        s.value = Some(value.map_err(|panic| Refused {
-                            stack: 0,
-                            message: format!(
-                                "the parse panicked: {}",
-                                panic
-                                    .downcast_ref::<&str>()
-                                    .map(|m| (*m).to_string())
-                                    .or_else(|| panic.downcast_ref::<String>().cloned())
-                                    .unwrap_or_default()
-                            ),
-                        }));
+                        s.value = Some(value.map_err(panicked));
                         if let Some(w) = s.waker.take() {
                             w.wake();
                         }
@@ -553,7 +562,20 @@ mod tests {
         assert!(got.unwrap_err().to_string().contains("MiB of stack"));
         let got = block_on(on_stack_async(usize::MAX / 2, || ()));
         assert!(got.is_err());
+        // A larger parse's panic answers `Refused`, and lets the gate go.
+        let got = block_on(on_stack_async(large, || -> u8 { panic!("inside") }));
+        assert!(got.unwrap_err().message.contains("inside"));
+        assert_eq!(block_on(on_stack_async(large, || 4)), Ok(4));
         assert_eq!(waiting(), 0);
+    }
+
+    /// A small parse's panic through [`on_stack_async`] answers `Refused`
+    /// naming it, as a larger parse's does, rather than panicking the
+    /// awaiting task.
+    #[test]
+    fn a_panic_in_a_small_async_parse_answers_refused() {
+        let got = block_on(on_stack_async(FLOOR, || -> u8 { panic!("inside") }));
+        assert!(got.unwrap_err().message.contains("inside"));
     }
 
     #[test]

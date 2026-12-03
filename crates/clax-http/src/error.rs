@@ -233,12 +233,6 @@ impl From<CoreError> for ApiError {
                 code: "config_symlink_dangling",
                 message,
             } => ApiError::new(StatusCode::CONFLICT, "config_symlink_dangling", message),
-            // "Publish anyway" of a hash whose tests are not undecided
-            // (`clax_store::pack_tests`).
-            CoreError::Invalid {
-                code: "not_inconclusive",
-                message,
-            } => ApiError::new(StatusCode::CONFLICT, "not_inconclusive", message),
             CoreError::Invalid {
                 code: "limit_reached",
                 message,
@@ -617,11 +611,6 @@ mod tests {
             assert_eq!((e.status, e.code), (status, code));
             assert_eq!(e.extra["packs"], json!([{"pack": "board"}]));
         }
-        let e = ApiError::from(CoreError::invalid("not_inconclusive", "decided"));
-        assert_eq!(
-            (e.status, e.code),
-            (StatusCode::CONFLICT, "not_inconclusive")
-        );
     }
 
     #[test]

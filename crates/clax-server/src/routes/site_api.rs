@@ -19,7 +19,7 @@
 //! | `read/<source>/docs`, `read/<source>/docs/<path>` | `GET` | `/api/artifacts/<source>/docs…` read for this artifact (`X-Clax-Reader`, [`read_source`]) |
 //! | `docs:collections` | `GET` | the site's alone: `{collections: [path]}`, the collections holding a document the caller may read ([`docs::readable_collections`]; the public host's `docs:collections` is the owner's listing) |
 //! | `packs/<name>?version=<n>`, `packs/<name>/lib.mjs?version=<n>` | `GET` | the site's alone: a pack of version `n` as the page loads it, and its library as the page's module ([`super::packs`]) |
-//! | `bot/pages`, `bot/pages/<registration>/serve`, `bot/runs`, `bot/runs/<run>`, `bot/runs/<run>/cancel` | `POST` (`GET` for a run) | the `bot` capability's routes ([`super::bot_pages`]), which the site API alone serves: no `/api` route is their twin. A local Clax's alone |
+//! | `bot/pages`, `bot/pages/<registration>/serve`, `bot/runs`, `bot/runs/<run>`, `bot/runs/<run>/cancel` | `POST` (`GET` for a run) | the `bot` capability's routes ([`super::bot_pages`]), which the site API alone serves: no `/api` route is their twin. On every Clax whose runs bind packs (`Bot::packs`), a daemon's and a Worker's |
 //!
 //! Anything else under `/_clax/api/` is 404: comments and threads are the
 //! review UI's, served on the public host alone.

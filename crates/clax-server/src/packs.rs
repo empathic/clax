@@ -400,27 +400,63 @@ fn refused(report: &Report) -> CoreError {
     .into()
 }
 
+/// A version's check: the daemon check's report and the files it read.
+pub type Checked = (Report, BTreeMap<String, Vec<u8>>);
+
+/// [`Checked`]s by the [`files_key`] of the files they were made of.
+type CheckCache = VecDeque<(String, Arc<Checked>)>;
+
+/// The [`Checked`] of a set of pack files, by [`files_key`], newest last:
+/// the same files check the same, whatever artifact or version holds them.
+static CHECKED: std::sync::LazyLock<Mutex<CheckCache>> =
+    std::sync::LazyLock::new(|| Mutex::new(VecDeque::new()));
+
 /// The daemon check's report over the `clax.json` and `packs/` files of
 /// version `n` of `id`, and those files by path from the clax's root
-/// (what `GET /api/artifacts/<id>/packs` reads).
+/// (what `GET /api/artifacts/<id>/packs` reads). Made once for each set of
+/// files (by their SHA-256) among the last [`cached`], as [`page_packs`]
+/// is, the check run on the runtime's blocking pool.
 ///
 /// # Errors
 /// `NotFound` for a missing version; the content store's.
-pub async fn check_version(
-    st: &Store,
-    id: &clax_core::ArtifactId,
-    n: u32,
-) -> Result<(Report, BTreeMap<String, Vec<u8>>)> {
+pub async fn check_version(st: &Store, id: &clax_core::ArtifactId, n: u32) -> Result<Arc<Checked>> {
     let v = st.get_version(id, n)?.ok_or(CoreError::NotFound)?;
+    let paths: Vec<&String> = v.files.keys().filter(|p| read_by_check(p)).collect();
+    let key = files_key(&v.files, &paths);
+    let cache = |k: &str| {
+        let kept = CHECKED.lock().unwrap_or_else(|e| e.into_inner());
+        kept.iter().find(|(x, _)| x == k).map(|(_, c)| c.clone())
+    };
+    if let Some(hit) = key.as_deref().and_then(cache) {
+        return Ok(hit);
+    }
     let mut files = BTreeMap::new();
-    for path in v.files.keys().filter(|p| read_by_check(p)) {
+    for path in paths {
         if let Some((bytes, _)) = st.read_file_async(id, n, path).await? {
             files.insert(path.clone(), bytes);
         }
     }
     let check = PackCheck::for_daemon();
-    let report = clax_pack::check(&files, &check.settings, &check.reserved);
-    Ok((report, files))
+    let made = move || {
+        let report = clax_pack::check(&files, &check.settings, &check.reserved);
+        (report, files)
+    };
+    let checked = Arc::new(if clax_rt::in_runtime() {
+        clax_rt::spawn_blocking(made)
+            .await
+            .map_err(|_| CoreError::TaskFailed)?
+    } else {
+        made()
+    });
+    if let Some(key) = key {
+        let mut kept = CHECKED.lock().unwrap_or_else(|e| e.into_inner());
+        kept.retain(|(k, _)| *k != key);
+        if kept.len() >= cached() {
+            kept.pop_front();
+        }
+        kept.push_back((key, checked.clone()));
+    }
+    Ok(checked)
 }
 
 /// A valid pack of a version as the clax's own page loads it (the Pack

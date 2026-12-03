@@ -161,16 +161,47 @@ async fn provider_now(s: &AppState) -> Result<Option<Arc<dyn SampleProvider>>, A
     if let Some(p) = s.sample.provider() {
         return Ok(Some(p.clone()));
     }
-    if s.hosted.is_some() || s.sample.reason() != Some(clax_sample::OffReason::NoKey) {
+    let (sample, hosted, bot) = (s.sample.clone(), s.hosted.is_some(), s.bot.clone());
+    s.store_call(move |st| provider_in(st, &sample, hosted, &bot))
+        .await
+}
+
+/// [`provider_now`] in a store call: the same answer, on `st`, for a
+/// daemon with `sample`'s sampler and `bot`, `hosted` or not.
+///
+/// # Errors
+/// The store's.
+fn provider_in(
+    st: &clax_store::Store,
+    sample: &clax_sample::Sampler,
+    hosted: bool,
+    bot: &clax_http::bot::Bot,
+) -> clax_core::Result<Option<Arc<dyn SampleProvider>>> {
+    if let Some(p) = sample.provider() {
+        return Ok(Some(p.clone()));
+    }
+    if hosted || sample.reason() != Some(clax_sample::OffReason::NoKey) {
         return Ok(None);
     }
-    let bot = s.bot.clone();
-    let key = s.store_call(move |st| owner_bot_key(st, &bot)).await?;
-    Ok(key.map(|(base_url, key)| {
+    Ok(owner_bot_key(st, bot)?.map(|(base_url, key)| {
         Arc::new(clax_sample::anthropic::AnthropicProvider::with_api_key(
             base_url, &key,
         )) as Arc<dyn SampleProvider>
     }))
+}
+
+/// Tells `s`'s store whether pages are served `sample` now, which ClaxBot
+/// tells a run (`clax_bot::prompt::Here`): whether [`provider_now`] would
+/// find a provider, so the owner's ClaxBot key counts as the route counts
+/// it. Asked each time a run's prompt is made.
+pub fn tell_store(s: &AppState) {
+    let (sample, hosted, bot) = (s.sample.clone(), s.hosted.is_some(), s.bot.clone());
+    let store = Arc::downgrade(&s.store);
+    s.store.set_sample_served(move || {
+        store
+            .upgrade()
+            .is_some_and(|st| matches!(provider_in(&st, &sample, hosted, &bot), Ok(Some(_))))
+    });
 }
 
 /// ClaxBot's base URL and the key its next run for the owner would send

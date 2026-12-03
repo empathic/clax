@@ -94,8 +94,10 @@ impl<'a> Serving<'a> {
 
     /// Runs a script of `title` that may start a service when `serves`,
     /// then closes the service; its outcome and the service's starts.
+    /// Each title is a person of its own, so scripts of several titles
+    /// are bounded by the budget alone, never by one person's share.
     async fn script(&self, title: String, serves: bool) -> (ScriptOutcome, u32) {
-        let script = Script::new(title, THREE_CALLS);
+        let script = Script::new(title.clone(), THREE_CALLS).for_person(title);
         let script = if serves {
             script.with_service()
         } else {
@@ -239,7 +241,12 @@ pub async fn route(env: &Env, path: &str, method: &str, query: &str) -> Option<R
         all.extend(
             clax_bot_sandbox::service_conformance::cases()
                 .iter()
-                .map(|c| json!({"name": c.name, "mode": "run", "why": "a library service"})),
+                .map(|c| match mode(c.name) {
+                    ("run", _) => {
+                        json!({"name": c.name, "mode": "run", "why": "a library service"})
+                    }
+                    (mode, why) => json!({"name": c.name, "mode": mode, "why": why}),
+                }),
         );
         all.extend(
             OWN.iter()

@@ -573,6 +573,15 @@ impl Tick<'_> {
         } else {
             script
         };
+        // Room for one case of a publish's pack suite, which runs inside
+        // its `draft.publish` call, when its `clax` has that operation;
+        // and the person whose share of a bounded sandbox it draws on.
+        let script = if ops.iter().any(|op| op == "draft.publish") {
+            script.with_publish()
+        } else {
+            script
+        };
+        let script = script.for_person(self.run.person.clone());
         let script = match kept {
             Some(snapshot) => script.with_kept(snapshot),
             None => script,

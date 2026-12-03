@@ -338,38 +338,14 @@ impl TrialStores for DoTrialStores {
     }
 }
 
-/// The test route `/_worker/eval-stores` (`crate::instance`): with
-/// `make` (`POST`, the query `eval=<ID>&trials=<n>`), makes trials 1 to
-/// `n` of eval `<ID>` in `stores`, each seeded with one document, as an
-/// eval's start makes them before its eval is written (so an ID no kept
-/// eval names is a start cut short); then answers `{evals, files,
-/// chunks}`: the evals with a store, their database files, and the chunk
-/// rows those files hold in `storage`.
+/// The test route `GET /_worker/eval-stores` (`crate::instance`): answers
+/// `{evals, files, chunks}`: the evals with a store, their database files,
+/// and the chunk rows those files hold in `storage`.
 pub fn eval_stores_probe(
     storage: Storage,
     stores: &dyn TrialStores,
-    make: Option<&str>,
 ) -> worker::Result<worker::Response> {
     let fail = |e: &dyn std::fmt::Display| worker::Response::error(e.to_string(), 500);
-    if let Some(query) = make {
-        let arg = |k: &str| {
-            query
-                .split('&')
-                .find_map(|kv| kv.strip_prefix(k)?.strip_prefix('='))
-                .unwrap_or_default()
-                .to_string()
-        };
-        let (eval, trials) = (arg("eval"), arg("trials").parse::<u32>().unwrap_or(1));
-        let seed: Seed = serde_json::from_value(serde_json::json!({
-            "cards": {"c1": {"title": "seeded"}}
-        }))
-        .map_err(|e| worker::Error::RustError(e.to_string()))?;
-        for n in 1..=trials {
-            if let Err(e) = stores.make(&eval, n, &seed) {
-                return fail(&e);
-            }
-        }
-    }
     let pages = DoPageStore::new(storage)?;
     let evals = match stores.evals() {
         Ok(e) => e,

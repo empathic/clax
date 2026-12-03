@@ -18,6 +18,8 @@ pub(crate) struct Seen {
     pub paths: Vec<String>,
     /// The bytes of `clax.json` and each file under `packs/`, as read.
     pub read: BTreeMap<String, Vec<u8>>,
+    /// Who pays for its cases.
+    pub payer: Option<clax_core::packs::Payer>,
 }
 
 #[derive(Default)]
@@ -64,6 +66,7 @@ impl VersionCheck for Check {
             packs: tree.packs.to_vec(),
             paths: tree.files.keys().cloned().collect(),
             read: read.clone(),
+            payer: tree.payer.clone(),
         });
         if self.refuse.load(Ordering::Relaxed) {
             let mut detail = serde_json::Map::new();

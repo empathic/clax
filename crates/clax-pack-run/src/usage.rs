@@ -15,13 +15,18 @@ impl LibraryUsage {
     /// budget").
     #[must_use]
     pub fn metered(&self, pack: &str, key_source: KeySource) -> Metered {
+        Metered::new(library_line(pack), self.compute(), key_source)
+    }
+
+    /// Its compute in script compute's base (MiB·ms): its CPU at the
+    /// larger of the memory limit and the peak, in MiB rounded up
+    /// ([`compute_qty`]). A pack's test cases are measured the same way
+    /// (`clax_store::credits::tests_line`).
+    #[must_use]
+    pub fn compute(&self) -> i64 {
         let memory = self.memory_bytes.max(self.mem_peak_bytes);
         let mib = u32::try_from(memory.div_ceil(1 << 20)).unwrap_or(u32::MAX);
-        Metered::new(
-            library_line(pack),
-            compute_qty(self.cpu_us, mib),
-            key_source,
-        )
+        compute_qty(self.cpu_us, mib)
     }
 }
 

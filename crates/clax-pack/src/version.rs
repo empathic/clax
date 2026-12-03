@@ -125,6 +125,7 @@ pub(crate) mod members {
         since_1_0("model"),
         since_1_0("limits"),
         since_1_0("words"),
+        since_1_0("start"),
     ];
     pub const LIMITS: &[Member] = &[
         since_1_0("max_steps"),
@@ -152,6 +153,7 @@ pub(crate) mod members {
         since_1_0("model"),
         since_1_0("limits"),
         since_1_0("words"),
+        since_1_0("start"),
     ];
 
     /// The members of an eval (section 7.7), added in 1.1.

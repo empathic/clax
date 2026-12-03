@@ -636,6 +636,9 @@ claude.use("permissions").then(async perm => { document.getElementById("out").te
     // One closing raises nothing.
     await api(d.base, d.token, `/api/sessions/${s.id}/questions/${second.id}/withdraw`, { method: "POST" });
     await expect.poll(latest).toMatchObject({ open: 1, ids: [first.id], raise: false });
+    // The daemon is shared by the specs on this worker: an open question would show as unread in theirs.
+    await api(d.base, d.token, `/api/sessions/${s.id}/questions/${first.id}/withdraw`, { method: "POST" });
+    await expect.poll(latest).toMatchObject({ open: 0, raise: false });
   });
 
   test("an overlay left out keeps its web version: a prompt the page raised before init arms once the app inits, and no ask is posted", async ({ page }) => {

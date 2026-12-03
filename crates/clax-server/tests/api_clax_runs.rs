@@ -12,7 +12,9 @@ use clax_testkit::TestServer;
 use clax_testkit::remotes::json_of;
 use serde_json::{Value, json};
 
-const HASH: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+/// The hash of the board pack the clax carries: a run of its agent is
+/// made only at the hash its current version carries.
+const HASH: &str = clax_testkit::packs::BOARD_HASH;
 
 fn model(ts: &TestServer) -> String {
     ts.store
@@ -174,9 +176,11 @@ fn by_id(v: &Value) -> std::collections::BTreeMap<String, (Value, Value, Value)>
 #[tokio::test]
 async fn a_clax_lists_each_run_to_whoever_may_see_it_with_what_started_it() {
     let ts = TestServer::spawn_on("0.0.0.0".parse().unwrap(), |_| {}).await;
+    let mut files = clax_testkit::packs::board_files(&[]);
+    files["index.html"] = json!({"content": "<p>board</p>"});
     let (s, v) = json_of(
         ts.authed(ts.client.post(format!("{}/api/artifacts", ts.base)))
-            .json(&json!({"title": "Board", "files": {"index.html": {"content": "<p>board</p>"}}}))
+            .json(&json!({"title": "Board", "files": files}))
             .send()
             .await
             .unwrap(),

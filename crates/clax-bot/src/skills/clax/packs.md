@@ -46,7 +46,8 @@ reserved name (`clax`, `db`, `files`, `draft`, `threads`, `web`,
   `export { f as "ns.op" }`).
 - `agents/<agent>.json`, with its words in a `.txt` or `.md` file beside
   it: the agent's kind, the operations it may use (`allow`), a model tier
-  (`quick`, `default`, `complex`), limits, and its words.
+  (`quick`, `default`, `complex`), limits, its words, and who may start
+  it (`start`, optional).
 - `skills/<skill>.json` (optional): know-how for runs that hold the
   operations it is `about`.
 - `cases/<case>.json`: library tests. Each calls one library operation
@@ -146,6 +147,14 @@ export async function add(id, name, recipe) {
   "words": { "file": "bartender.txt" }
 }
 ```
+
+Left out, `start` is `"owner"`: only whoever answers for the clax (and
+their agents) starts the agent. `"start": "interact"` lets anyone the
+clax's db rules put at `interact` or above start it as themselves, on
+their own credits; the levels are a db rule's: `public`, `view`,
+`interact`, `admin`, `owner`. The page's `bot` is still served only to
+whoever answers for the clax: others start it through Clax's API or
+their agents.
 
 #### `packs/bar/agents/bartender.txt`
 
@@ -255,11 +264,8 @@ case, and is refused with:
   was expected and what came back. Fix the library or the case.
 - `tests_inconclusive`: a case could not be decided here: it ran out of
   CPU or memory twice, or the suite ran out of time before it started.
-  Fix the case or the library so the case passes quickly, and publish
-  again. Do not ask the person to accept it: accepting lets the page
-  publish, but the pack's agents and its page's `bot` stay refused until
-  its cases pass on this Clax, and nothing runs them again until a
-  version with a changed pack is published.
+  Nothing accepts it: the version is not published. Fix the case or the
+  library so the case passes quickly, and publish again.
 
 The pack is part of the clax: it takes effect with the version that
 carries it, once its cases pass, and that version publishes only when

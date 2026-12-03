@@ -2679,18 +2679,14 @@ pub const MIGRATIONS: &[&str] = &[
     // `bot_steps.kept_json` is the migration's mark (`MARKS_AFTER_APP`).
     "ALTER TABLE bot_steps ADD COLUMN kept_json TEXT;",
     // 74: the results of packs' tests (`crate::pack_tests`; the Pack API
-    // reference, 9.2), and the acceptances of undecided ones. A result is
+    // reference, 9.2). A result is
     // kept by the pack's hash, its Pack API version and the build that ran
     // it (`clax_pack_run::build_key`), whatever clax carried the pack: its
     // status (`passed`, `failed` or `inconclusive`) and the cases' report.
-    // An acceptance is the decision of the person who answers for a clax to
-    // publish a hash whose tests could not be decided on a build: who took
-    // it and when, and `via` when it was carried from another artifact (a
-    // fork's source, a draft's app, an app's draft). Results that no
+    // Results that no
     // version of the current build references are pruned to the newest few
     // (`crate::pack_tests`), newest by `seq`, the order results were kept
-    // in (`ran_at` is for display: results kept in one clock tick share it). Deleting the artifact removes its acceptances (the
-    // foreign key on a row delete, the trigger on the soft delete).
+    // in (`ran_at` is for display: results kept in one clock tick share it).
     //
     // `pack_test_results` is the migration's mark (`MARKS_AFTER_APP`).
     "CREATE TABLE pack_test_results (
@@ -2702,21 +2698,7 @@ pub const MIGRATIONS: &[&str] = &[
         ran_at TEXT NOT NULL,
         seq INTEGER NOT NULL,
         PRIMARY KEY (hash, clax_pack, build)
-    ) WITHOUT ROWID;
-    CREATE TABLE pack_test_acceptances (
-        artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
-        hash TEXT NOT NULL CHECK (hash GLOB 'sha256:*' AND length(hash) = 71),
-        build TEXT NOT NULL,
-        by TEXT NOT NULL CHECK (by <> ''),
-        accepted_at TEXT NOT NULL,
-        via TEXT CHECK (via IN ('fork', 'draft', 'app')),
-        PRIMARY KEY (artifact_id, hash, build)
-    ) WITHOUT ROWID;
-    CREATE TRIGGER pack_test_acceptances_on_delete AFTER UPDATE OF deleted_at ON artifacts
-    WHEN NEW.deleted_at IS NOT NULL
-    BEGIN
-        DELETE FROM pack_test_acceptances WHERE artifact_id = NEW.id;
-    END;",
+    ) WITHOUT ROWID;",
     // 75: the copies of variants a run of a pack's agent was started from
     // (`crate::bot_runs::Store::put_variant_text`; the Pack API reference,
     // 6.6, "Pinning"), by the SHA-256 of their JSON: the variant's path,
@@ -2745,6 +2727,15 @@ pub const MIGRATIONS: &[&str] = &[
     // the clock; the trials of an eval (`ordinal`) likewise. Deleting the artifact
     // removes its evals (the foreign key on a row delete, the trigger on
     // the soft delete), and an eval's trials with it.
+    //
+    // And the ClaxBot run that published a version (`versions.bot_run`),
+    // written in the version's transaction by the journaled paths
+    // (`Store::publish_version_journaled`, `Store::create_artifact_journaled`)
+    // and NULL for every other version, so who wrote a pack's agent's
+    // words is known (`crate::packs::Store::files_written_by`). Versions
+    // made before it are filled from the run journal's successful
+    // `draft.publish` and `artifacts.create` entries that are still kept;
+    // a version whose entry was pruned stays NULL.
     //
     // `pack_evals` is the migration's mark (`MARKS_AFTER_APP`).
     "CREATE TABLE pack_evals (
@@ -2780,7 +2771,19 @@ pub const MIGRATIONS: &[&str] = &[
     WHEN NEW.deleted_at IS NOT NULL
     BEGIN
         DELETE FROM pack_evals WHERE artifact_id = NEW.id;
-    END;",
+    END;
+    ALTER TABLE versions ADD COLUMN bot_run TEXT;
+    UPDATE versions SET bot_run = p.run_id
+      FROM (SELECT c.run_id AS run_id, r.artifact_id AS aid,
+                   json_extract(c.result_json, '$.version') AS n
+              FROM bot_calls c JOIN bot_runs r ON r.id = c.run_id
+             WHERE c.op = 'draft.publish' AND c.ok = 1
+            UNION ALL
+            SELECT c.run_id, json_extract(c.result_json, '$.id'), 1
+              FROM bot_calls c
+             WHERE c.op = 'artifacts.create' AND c.ok = 1) AS p
+     WHERE versions.artifact_id = p.aid AND versions.n = p.n
+       AND versions.session_id IS NULL;",
 ];
 
 /// The ClaxBot migration, as a schema version (spec
@@ -2894,8 +2897,7 @@ pub const PACK_VERSIONS_MIGRATION: u32 = QUEUE_MAKERS_MIGRATION + 1;
 pub const KEPT_STEPS_MIGRATION: u32 = PACK_VERSIONS_MIGRATION + 1;
 
 /// The migration that keeps the results of packs' tests
-/// (`pack_test_results`) and the acceptances of undecided ones
-/// (`pack_test_acceptances`), as a schema version.
+/// (`pack_test_results`), as a schema version.
 pub const PACK_TESTS_MIGRATION: u32 = KEPT_STEPS_MIGRATION + 1;
 
 /// The migration that keeps the copies of variants runs of a pack's agent
@@ -2903,7 +2905,8 @@ pub const PACK_TESTS_MIGRATION: u32 = KEPT_STEPS_MIGRATION + 1;
 pub const VARIANT_TEXTS_MIGRATION: u32 = PACK_TESTS_MIGRATION + 1;
 
 /// The migration that keeps packs' evals and their trials (`pack_evals`,
-/// `pack_eval_trials`), as a schema version, and this build's last.
+/// `pack_eval_trials`) and the ClaxBot run that published each version
+/// (`versions.bot_run`), as a schema version, and this build's last.
 pub const PACK_EVALS_MIGRATION: u32 = VARIANT_TEXTS_MIGRATION + 1;
 
 /// The audit journal's migration, as a schema version (the
@@ -4585,6 +4588,68 @@ mod tests {
         assert_eq!(
             st.find_asset("as1").unwrap().unwrap().artifact_id,
             src.as_str()
+        );
+    }
+
+    /// The pack evals migration ([`super::PACK_EVALS_MIGRATION`]) records the
+    /// ClaxBot run that published each version still named by a kept
+    /// journal entry: a run's `draft.publish` of its artifact and a brief's
+    /// `artifacts.create`; a failed entry, a version with a session, and a
+    /// version no entry names keep none.
+    #[test]
+    fn the_pack_evals_migration_names_the_runs_that_published_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path().join("ax"));
+        home.ensure_dirs().unwrap();
+        {
+            let c = Connection::open(home.db_path()).unwrap();
+            let before = super::PACK_EVALS_MIGRATION as usize - 1;
+            assert!(MIGRATIONS[before].contains("CREATE TABLE pack_evals"));
+            for sql in &MIGRATIONS[..before] {
+                c.execute_batch(sql).unwrap();
+            }
+            c.pragma_update(None, "user_version", before as u32)
+                .unwrap();
+            c.execute_batch(
+                "INSERT INTO artifacts (id, title, created_at, updated_at, current_version, contract_version)
+                    VALUES ('7q3k9mzx2b4t', 't', 'x', 'x', 4, '0'), ('9z1x4c7v2b5n', 'u', 'y', 'y', 1, '0');
+                 INSERT INTO versions (artifact_id, n, created_at, session_id, files_json)
+                    VALUES ('7q3k9mzx2b4t', 1, 'x', NULL, '{}'), ('7q3k9mzx2b4t', 2, 'x', NULL, '{}'),
+                           ('7q3k9mzx2b4t', 3, 'x', 's1', '{}'), ('7q3k9mzx2b4t', 4, 'x', NULL, '{}'),
+                           ('9z1x4c7v2b5n', 1, 'y', NULL, '{}');
+                 INSERT INTO bot_runs (id, artifact_id, person, request, thread_ids_json, status, model,
+                    key_source, base_version, created_at, updated_at)
+                    VALUES ('r1', '7q3k9mzx2b4t', '*owner', 'thread', '[]', 'finished', 'm', 'instance', 1, 'x', 'x'),
+                           ('r2', '7q3k9mzx2b4t', '*owner', 'brief', '[]', 'finished', 'm', 'instance', 1, 'x', 'x');
+                 INSERT INTO bot_calls (run_id, step_n, seq, attempt, op, args_hash, ok, result_json, at)
+                    VALUES ('r1', 1, 1, 1, 'draft.publish', 'h', 1, '{\"version\":2}', 'x'),
+                           ('r1', 2, 1, 1, 'draft.publish', 'h', 0, '{\"version\":4}', 'x'),
+                           ('r1', 3, 1, 1, 'draft.publish', 'h', 1, '{\"version\":3}', 'x'),
+                           ('r2', 1, 1, 1, 'artifacts.create', 'h', 1, '{\"id\":\"9z1x4c7v2b5n\"}', 'x');",
+            )
+            .unwrap();
+        }
+        let st = Store::open(&home).unwrap();
+        let runs: Vec<(String, u32, Option<String>)> = st
+            .with_read(|c| {
+                let mut stmt = c.prepare(
+                    "SELECT artifact_id, n, bot_run FROM versions ORDER BY artifact_id, n",
+                )?;
+                Ok(stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                    .collect::<rusqlite::Result<_>>()?)
+            })
+            .unwrap();
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(
+            runs,
+            [
+                ("7q3k9mzx2b4t".to_string(), 1, None),
+                ("7q3k9mzx2b4t".to_string(), 2, some("r1")),
+                ("7q3k9mzx2b4t".to_string(), 3, None),
+                ("7q3k9mzx2b4t".to_string(), 4, None),
+                ("9z1x4c7v2b5n".to_string(), 1, some("r2")),
+            ]
         );
     }
 
@@ -6378,8 +6443,7 @@ mod tests {
                  DROP TABLE pack_eval_trials;
                  DROP TABLE pack_evals;
                  DROP TRIGGER pack_evals_on_delete;
-                 DROP TRIGGER pack_test_acceptances_on_delete;
-                 DROP TABLE pack_test_acceptances;
+                 ALTER TABLE versions DROP COLUMN bot_run;
                  DROP TABLE pack_test_results;
                  DROP TRIGGER pack_versions_on_delete;
                  DROP TRIGGER pack_texts_unused;
@@ -6459,8 +6523,7 @@ mod tests {
                  DROP TABLE pack_eval_trials;
                  DROP TABLE pack_evals;
                  DROP TRIGGER pack_evals_on_delete;
-                 DROP TRIGGER pack_test_acceptances_on_delete;
-                 DROP TABLE pack_test_acceptances;
+                 ALTER TABLE versions DROP COLUMN bot_run;
                  DROP TABLE pack_test_results;
                  DROP TRIGGER pack_versions_on_delete;
                  DROP TRIGGER pack_texts_unused;
@@ -6517,8 +6580,7 @@ mod tests {
                  DROP TABLE pack_eval_trials;
                  DROP TABLE pack_evals;
                  DROP TRIGGER pack_evals_on_delete;
-                 DROP TRIGGER pack_test_acceptances_on_delete;
-                 DROP TABLE pack_test_acceptances;
+                 ALTER TABLE versions DROP COLUMN bot_run;
                  DROP TABLE pack_test_results;
                  DROP TRIGGER pack_versions_on_delete;
                  DROP TRIGGER pack_texts_unused;
@@ -6585,6 +6647,7 @@ mod tests {
                  DROP TABLE pack_eval_trials;
                  DROP TABLE pack_evals;
                  DROP TRIGGER pack_evals_on_delete;
+                 ALTER TABLE versions DROP COLUMN bot_run;
                  PRAGMA user_version = 74;",
             )
             .unwrap();
@@ -6605,7 +6668,7 @@ mod tests {
     }
 
     #[test]
-    fn migration_74_keeps_test_results_by_hash_and_acceptances_while_the_artifact_lives() {
+    fn migration_74_keeps_test_results_by_hash_whatever_clax_carried_them() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at(dir.path().join("ax"));
         drop(Store::open(&home).unwrap());
@@ -6617,8 +6680,7 @@ mod tests {
                  DROP TABLE pack_eval_trials;
                  DROP TABLE pack_evals;
                  DROP TRIGGER pack_evals_on_delete;
-                 DROP TRIGGER pack_test_acceptances_on_delete;
-                 DROP TABLE pack_test_acceptances;
+                 ALTER TABLE versions DROP COLUMN bot_run;
                  DROP TABLE pack_test_results;
                  INSERT INTO artifacts (id, title, created_at, updated_at, current_version, contract_version)
                  VALUES ('abcdefghjkmn', 'Plan', 'x', 'x', 1, '1');
@@ -6645,15 +6707,6 @@ mod tests {
         );
         assert!(result(&hash, "b", "maybe").is_err(), "three statuses");
         assert!(result(&"ab".repeat(32), "b", "passed").is_err(), "a hash");
-        let accept = |by: &str| {
-            c.execute(
-                "INSERT INTO pack_test_acceptances (artifact_id, hash, build, by, accepted_at)
-                 VALUES ('abcdefghjkmn', ?1, '0.7.1+lib.2+quickjs', ?2, 'x')",
-                rusqlite::params![hash, by],
-            )
-        };
-        assert!(accept("").is_err(), "an acceptance names who took it");
-        accept("owner").unwrap();
         c.execute(
             "UPDATE artifacts SET deleted_at = 'y' WHERE id = 'abcdefghjkmn'",
             [],
@@ -6663,11 +6716,6 @@ mod tests {
             c.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
                 .unwrap()
         };
-        assert_eq!(
-            count("pack_test_acceptances"),
-            0,
-            "a soft delete removes the artifact's acceptances"
-        );
         assert_eq!(count("pack_test_results"), 2, "results are not a clax's");
     }
 

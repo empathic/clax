@@ -2,11 +2,12 @@
 //! API reference, sections 6.1 to 6.4, and 11.1).
 
 use crate::doc::{Patterns, at, get, missing, object, string, unknown, wrong};
-use crate::entries::{Limits, limits, model};
+use crate::entries::{Limits, limits, model, start_level};
 use crate::refusal::{Code, Fail, Place, Step};
 use crate::settings::Settings;
 use crate::text::{NameOf, bad_name, hidden_in, name_ok};
 use crate::version::{Version, members};
+use clax_core::db::Level;
 use clax_surface::Pattern;
 use clax_surface::json::{Node, quoted};
 
@@ -29,6 +30,9 @@ pub struct Variant {
     pub limits: Limits,
     /// The variant's own words; `None` when left out.
     pub words: Option<String>,
+    /// `None` when left out: the base's start level. A variant may raise
+    /// it and never lower it: checked when a run starts.
+    pub start: Option<Level>,
 }
 
 /// Checks a write of the document `id` of `collection` whose body after
@@ -186,6 +190,9 @@ fn check(node: &Node, settings: &Settings) -> Result<Variant, Fail> {
         .map(|l| limits(l, "/limits", Step::V3))
         .transpose()?
         .unwrap_or_default();
+    let start = get(pairs, "start")
+        .map(|s| start_level(s, "/start", Step::V3))
+        .transpose()?;
     let words = match get(pairs, "words") {
         None => None,
         Some(Node::Str(s)) if !s.is_empty() => Some(s.as_str()),
@@ -302,6 +309,7 @@ fn check(node: &Node, settings: &Settings) -> Result<Variant, Fail> {
         model,
         limits: variant_limits,
         words: words.map(str::to_string),
+        start,
     })
 }
 

@@ -21,9 +21,9 @@ use wasm_bindgen_futures::JsFuture;
 
 use super::budget::Admission;
 use super::{
-    COMPATIBILITY_DATE, DRIVER_MODULE, End, PRELUDE_MODULE, RunState, SERVICE_DRIVER_MODULE,
-    SERVICE_MODULE, STOP_REPLY, Step, driver_module, job_json, module_name, ms_to_us,
-    prelude_module, script_module, service_driver_module,
+    COMPATIBILITY_DATE, DRIVER_MODULE, End, PRELUDE_MODULE, RunState, STOP_REPLY, Step,
+    driver_module, job_json, module_name, ms_to_us, prelude_module, script_module,
+    service_code_json,
 };
 use clax_bot_sandbox::ServiceSpec;
 
@@ -84,38 +84,14 @@ fn worker_code(script: &Script, limits: &Limits, name: &str) -> Result<Object, S
     Ok(code)
 }
 
-/// The `WorkerCode` of a library service over `spec`: the service's
-/// driver, the service's JavaScript, and each pack's module at its path,
-/// written with its token (`tokens`, in the order of `spec.modules`).
+/// The `WorkerCode` of a library service over `spec`
+/// ([`service_code_json`], which pins what a library observes of it).
 pub(super) fn service_code(spec: &ServiceSpec, tokens: &[String]) -> Result<Object, String> {
-    let code = Object::new();
-    set(&code, "compatibilityDate", &COMPATIBILITY_DATE.into())?;
-    set(&code, "mainModule", &SERVICE_DRIVER_MODULE.into())?;
-    let modules = Object::new();
-    set(
-        &modules,
-        SERVICE_DRIVER_MODULE,
-        &service_driver_module(spec, tokens).into(),
-    )?;
-    let cjs = Object::new();
-    set(
-        &cjs,
-        "cjs",
-        &format!("module.exports = {}", clax_bot_sandbox::SERVICE).into(),
-    )?;
-    set(&modules, SERVICE_MODULE, &cjs)?;
-    for (m, token) in spec.modules.iter().zip(tokens) {
-        let esm = Object::new();
-        set(&esm, "js", &m.text(token).into())?;
-        set(&modules, &m.path(), &esm)?;
-    }
-    set(&code, "modules", &modules)?;
-    set(&code, "env", &Object::new())?;
-    set(&code, "globalOutbound", &JsValue::NULL)?;
-    let cpu = Object::new();
-    set(&cpu, "cpuMs", &JsValue::from_f64(spec.limits.cpu_ms as f64))?;
-    set(&code, "limits", &cpu)?;
-    Ok(code)
+    let text = service_code_json(spec, tokens).to_string();
+    js_sys::JSON::parse(&text)
+        .map_err(|e| format!("the service's code could not be read: {e:?}"))?
+        .dyn_into::<Object>()
+        .map_err(|_| "the service's code is not an object".to_string())
 }
 
 /// How long a run whose isolate failed waits for the driver's last

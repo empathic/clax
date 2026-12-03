@@ -118,8 +118,15 @@ pub async fn start(
             "only who answers for this clax and their agents run its packs' evals",
         )
     })?;
+    // A dry run records nothing; a start's refusal is its starter's.
+    let ctx = if ask.dry_run {
+        None
+    } else {
+        Some(s.store_call(move |st| audit.resolve(st)).await?)
+    };
     let plan = clax_rt::sendable(crate::pack_evals::plan(
         &s,
+        ctx.as_ref(),
         &id,
         &name,
         &sender.person,
@@ -127,12 +134,11 @@ pub async fn start(
     ))
     .await?;
     let planned = plan.view();
-    if ask.dry_run {
+    let Some(ctx) = ctx else {
         return Ok((StatusCode::OK, Json(json!({"plan": planned}))).into_response());
-    }
+    };
     plan.told(&ask)?;
     let by = super::permissions::by(&a.caller);
-    let ctx = s.store_call(move |st| audit.resolve(st)).await?;
     // The eval as its start's transaction left it: once that commits the
     // eval runs, and nothing read after it may answer the start failed.
     let (eval, trials) =

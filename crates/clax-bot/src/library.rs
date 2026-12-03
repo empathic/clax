@@ -1064,7 +1064,8 @@ struct Held {
     packs: Vec<(ValidPack, String)>,
     /// The packs two trees pin at two hashes.
     split: Vec<String>,
-    service: Option<Arc<dyn Service>>,
+    /// The service, once started, and the names of the packs it holds.
+    service: Option<(Arc<dyn Service>, Vec<String>)>,
 }
 
 impl StepServices {
@@ -1131,13 +1132,24 @@ impl StepServices {
                 ),
             ));
         }
-        if let Some(service) = &h.service {
+        if let Some((service, holds)) = &h.service {
+            if let Some(late) = tree.packs.iter().find(|p| !holds.contains(&p.name)) {
+                return Err(HostError::new(
+                    "unavailable",
+                    format!(
+                        "the pack {} was bound after the step's library service started, which holds no library of it",
+                        late.name
+                    ),
+                )
+                .retryable());
+            }
             return Ok(service.clone());
         }
         let packs: Vec<ValidPack> = h.packs.iter().map(|(p, _)| p.clone()).collect();
         let service: Arc<dyn Service> =
             Arc::from(sandbox.serve(clax_pack_run::service_spec(&packs, limits)));
-        h.service = Some(service.clone());
+        let holds = packs.iter().map(|p| p.name.clone()).collect();
+        h.service = Some((service.clone(), holds));
         Ok(service)
     }
 
@@ -1147,7 +1159,7 @@ impl StepServices {
         let closed: Vec<Arc<dyn Service>> = self
             .held()
             .iter_mut()
-            .filter_map(|h| h.service.take())
+            .filter_map(|h| h.service.take().map(|(service, _)| service))
             .collect();
         drop(closed);
     }
@@ -2110,6 +2122,41 @@ mod tests {
             hash: format!("sha256:{name}"),
             ..pin()
         }
+    }
+
+    /// A tree of one pack, `name`, with [`files`]' library.
+    fn tree_of(name: &str) -> PackTree {
+        let mut f = files("return 1;");
+        f.insert(
+            "surface.d.ts".into(),
+            format!("/** Tests. */\ndeclare const {name}: {{\n  /** A count. @read */\n  n(): Promise<Int>;\n}};\n"),
+        );
+        PackTree {
+            packs: vec![pack_of(name, &f).unwrap()],
+            pins: BTreeMap::from([(name.to_string(), pin_of(name))]),
+        }
+    }
+
+    /// A tree whose pack was not noted when the step's service started is
+    /// refused `unavailable`, retryable, never handed the running service,
+    /// which holds no library of it; a noted tree is handed it.
+    #[test]
+    fn a_tree_noted_after_the_service_started_is_unavailable() {
+        let sandbox = clax_bot_js::QuickJs::new(Vec::<String>::new());
+        let services = StepServices::default();
+        let (t, u) = (tree_of("t"), tree_of("u"));
+        services
+            .service("a1", &t, &sandbox, LibraryLimits::default())
+            .unwrap();
+        services
+            .service("a1", &t, &sandbox, LibraryLimits::default())
+            .unwrap();
+        let Err(e) = services.service("a1", &u, &sandbox, LibraryLimits::default()) else {
+            panic!("the late tree was handed the running service");
+        };
+        assert_eq!(e.code, "unavailable");
+        assert!(e.retryable, "{e:?}");
+        assert!(e.message.contains("the pack u"), "{}", e.message);
     }
 
     /// The guard of `d` below `t`, depending on `e`, over versions in

@@ -36,7 +36,7 @@ describe("Declares", () => {
     const asked = serve({
       [`/api/artifacts/${ID}/permissions`]: json({ declared: { bot: {} }, in_force: { bot: {} }, pending: null }),
       [`/api/artifacts/${ID}/packs`]: json(packsAnswer([
-        currentPack({ tests: { build: "b", status: "failed", passed: 1, total: 2, accepted: null, binds: false, why: "tests_failed" }, depends_on: [{ name: "notes", hash: HASH1, operations: ["notes.list"] }] }),
+        currentPack({ tests: { build: "b", status: "failed", passed: 1, total: 2, binds: false, why: "tests_failed" }, depends_on: [{ name: "notes", hash: HASH1, operations: ["notes.list"] }], agents: [{ name: "groomer", words_by: { version: 4, kind: "claxbot", run: "01JBOTRUN" } }] }),
         olderPack(),
       ])),
     });
@@ -59,6 +59,8 @@ describe("Declares", () => {
     const agent = cur.querySelector("[data-agent=groomer]")!;
     expect(agent.textContent).toContain("quick tier; may call board.cards, board.move");
     expect(agent.querySelector("pre")!.textContent).toBe("You groom the board.");
+    expect(agent.querySelector("[data-words-by=claxbot]")!.textContent).toBe("Its words were last written by a ClaxBot run (01JBOTRUN) in v4, not published by a person.");
+    expect(agent.querySelector("[data-start]")!.textContent).toBe("Started only by whoever answers for this clax");
     expect(cur.querySelector("[data-skill=wip-limits]")!.textContent).toContain("About board.move, board.cards");
     expect([...cur.querySelectorAll("[data-file]")].map(f => f.getAttribute("data-file")))
       .toEqual(["agents/groomer.json", "agents/groomer.txt", "skills/wip-limits.json", "skills/wip-limits.md", "surface.d.ts", "lib.js", "pack.json"]);

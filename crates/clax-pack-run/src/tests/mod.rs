@@ -10,6 +10,7 @@ mod build;
 mod declaration;
 mod host;
 mod journal;
+mod trials;
 
 /// The reference's example clax as files (`crates/clax-pack/fixtures/board`).
 fn board_files() -> BTreeMap<String, Vec<u8>> {

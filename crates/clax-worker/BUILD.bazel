@@ -168,8 +168,8 @@ js_test(
 )
 
 # A clax's packs on a hosted Clax: checked and tested in the Worker Loader
-# sandbox at a publish, approved by the page's maker, and loaded by its page
-# (test-packs.mjs), from the Pack API reference's example clax.
+# sandbox at a publish, current once published, read by its maker, and loaded
+# by its page (test-packs.mjs), from the Pack API reference's example clax.
 js_test(
     name = "packs_test",
     args = ["--no-build"],

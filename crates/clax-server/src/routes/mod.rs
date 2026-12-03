@@ -49,7 +49,6 @@ pub mod mcp_http;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod net;
 pub mod pack_evals;
-pub mod pack_tests;
 pub mod packs;
 pub mod passkeys;
 pub mod people;

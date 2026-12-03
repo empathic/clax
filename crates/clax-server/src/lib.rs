@@ -175,6 +175,7 @@ pub mod web_source;
 /// Returns the handles of the tasks they spawn, which run until aborted.
 pub fn start_listeners(s: &clax_http::state::AppState) -> Vec<clax_rt::JoinHandle<()>> {
     let mut tasks = s.start_listeners();
+    routes::sample::tell_store(s);
     routes::people::listen(s);
     routes::jobs::listen(s);
     tasks.extend(linked::listen(s));

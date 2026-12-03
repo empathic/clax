@@ -78,6 +78,32 @@ pub trait TreeRead: Send + Sync {
     async fn read(&self, path: &str) -> Result<Option<Vec<u8>>>;
 }
 
+/// Who pays for the test cases a version check runs (the Pack API
+/// reference, 9.2, "Who pays"): the person a publish acts for, or the
+/// ClaxBot run whose `draft.publish` made the version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Payer {
+    /// A person, by person key (`*owner`, or a person's public ID).
+    Person(String),
+    /// A ClaxBot run: its person (`person`), charged on run `run`'s step
+    /// `step`, as the run's own usage is.
+    Run {
+        person: String,
+        run: String,
+        step: i64,
+    },
+}
+
+impl Payer {
+    /// The person who pays.
+    #[must_use]
+    pub fn person(&self) -> &str {
+        match self {
+            Payer::Person(p) | Payer::Run { person: p, .. } => p,
+        }
+    }
+}
+
 /// The version about to be recorded, as a [`VersionCheck`] is given it.
 pub struct VersionTree<'a> {
     /// The artifact.
@@ -99,6 +125,10 @@ pub struct VersionTree<'a> {
     /// refused for its packs' tests: what was kept of them answers, and
     /// nothing runs again ([`VersionTree::kept_only`]).
     pub kept_only: bool,
+    /// Who pays for the cases its check runs ([`VersionTree::paid_by`]);
+    /// `None` for a version no person or run made (Clax's own), whose
+    /// cases whoever answers for the clax pays for.
+    pub payer: Option<Payer>,
     reader: &'a dyn TreeRead,
 }
 
@@ -120,6 +150,7 @@ impl<'a> VersionTree<'a> {
             files,
             source: None,
             kept_only: false,
+            payer: None,
             reader,
         }
     }
@@ -136,6 +167,13 @@ impl<'a> VersionTree<'a> {
     #[must_use]
     pub fn kept_only(mut self, kept: bool) -> VersionTree<'a> {
         self.kept_only = kept;
+        self
+    }
+
+    /// This tree, its cases paid for by `payer` (see [`Self::payer`]).
+    #[must_use]
+    pub fn paid_by(mut self, payer: Option<Payer>) -> VersionTree<'a> {
+        self.payer = payer;
         self
     }
 
@@ -256,19 +294,20 @@ pub trait VersionCheck: Send + Sync {
 pub enum Bindable {
     /// Its tests passed on this build (or the check runs none).
     Binds,
-    /// Its tests are decided failed on this build: refused
-    /// [`CODE_TESTS_FAILED`] until a version whose tests pass is published.
+    /// Its tests are decided failed on this build (or this build's static
+    /// checks no longer let it in): refused [`CODE_TESTS_FAILED`] until a
+    /// version whose pack passes them is published.
     Failed,
     /// No result of its tests is kept on this build yet (a new build, or
     /// one pruned): they are being run in the background. Refused
     /// [`CODE_TESTS_INCONCLUSIVE`]; the same request may pass once they
     /// pass.
     Undecided,
-    /// Its tests are kept inconclusive on this build (accepted or not): a
+    /// Its tests are kept inconclusive on this build: a
     /// case ran out of CPU or memory, or was not reached within the
     /// suite's time. Refused [`CODE_TESTS_INCONCLUSIVE`]; no request runs
-    /// them again, only a publish of a version that carries the hash and
-    /// runs its tests, so the pack's cases must be fixed and the pack
+    /// them again, only the clax's next publish (a republish of the same
+    /// files included), so the pack's cases must be fixed and the pack
     /// published again.
     Inconclusive,
 }
