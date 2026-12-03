@@ -625,8 +625,10 @@ impl World {
             lock(&self.model).publishes.insert(token.clone(), Publish { art, if_version: current, key: key.clone(), agent: 0, acked: None, outcome: Applied::Unknown, replay_conflict: false });
             let body = json!({ "title": "workload", "if_version": current, "files": page(&token) });
             let r = self.call(pod, inst, Auth::Agent(0), "POST", &format!("/api/artifacts/{id}/versions"), Body::Json(body), Some(&key), PUBLISH_TIMEOUT * 5);
+            // The refusal a killed publish leaves behind has the assertion
+            // of record_publish; this one is for any other.
             assert_always!(
-                r.as_ref().is_ok_and(|r| r.ok()),
+                r.as_ref().is_ok_and(|r| r.ok() || r.code() == "version_present"),
                 "once faults stop, an artifact takes a publish pinned to its current version",
                 &json!({ "artifact": id, "if_version": current,
                          "response": r.as_ref().map(|r| format!("{} {}", r.status, r.text.chars().take(400).collect::<String>())).unwrap_or_else(|e| e.clone()) })
