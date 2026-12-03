@@ -1676,6 +1676,7 @@ async fn a_run_keeps_the_web_shape_its_person_had_when_it_started() {
             &aid,
             RequestKind::Thread,
             vec![tid.to_string()],
+            None,
         )
         .unwrap()
     };

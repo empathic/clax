@@ -1442,6 +1442,32 @@ impl DaemonClient {
             .await
     }
 
+    /// `POST /api/artifacts/<id>/agent-runs` with `body`: `{run}`.
+    pub async fn agent_run_start(&self, id: &str, body: &Value) -> Result<Value> {
+        self.json(|c| {
+            c.request(
+                reqwest::Method::POST,
+                &format!("/api/artifacts/{id}/agent-runs"),
+            )
+            .json(body)
+        })
+        .await
+    }
+
+    /// `GET /api/artifacts/<id>/agent-runs/<run>`, or with `cancel`
+    /// `POST …/cancel`: `{run}`.
+    pub async fn agent_run(&self, id: &str, run: &str, cancel: bool) -> Result<Value> {
+        let url = format!("/api/artifacts/{id}/agent-runs/{}", encode_segment(run));
+        self.json(|c| {
+            if cancel {
+                c.request(reqwest::Method::POST, &format!("{url}/cancel"))
+            } else {
+                c.request(reqwest::Method::GET, &url)
+            }
+        })
+        .await
+    }
+
     /// `POST /api/artifacts/<id>/docs:batch`: `{results}`.
     pub async fn doc_batch(&self, id: &str, body: &Value, as_level: Option<&str>) -> Result<Value> {
         let url = format!("/api/artifacts/{id}/docs:batch");

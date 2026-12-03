@@ -147,6 +147,11 @@ export const artifactHandler: HandlerFactory = env => {
           return { version: String(v.version?.n ?? "") };
         }
         const err = ((await res.json().catch(() => ({}))) as { error?: { code?: string; message?: string; current?: number } }).error ?? {};
+        if (err.code === "tests_inconclusive") {
+          // Not a newer version: its packs' tests could not be decided, and
+          // the page is told so rather than reloaded.
+          throw new CapError("invalid_content", err.message ?? "the version's packs' tests could not be decided");
+        }
         if (res.status === 409) {
           reloading = true;
           reloadSoon();

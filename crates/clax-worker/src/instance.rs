@@ -748,6 +748,9 @@ fn worker_bot(
                 as Arc<dyn clax_http::bot::AdminWebCheck>
         }),
         joins: None,
+        // The Worker binds no pack: it refuses versions that list one
+        // (`packs_unavailable`), and its build has no library runtime.
+        packs: false,
     });
     (bot, web)
 }

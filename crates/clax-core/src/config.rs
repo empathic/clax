@@ -651,7 +651,7 @@ impl HomeConfig {
                 ));
             }
         }
-        let ranges: [(&str, u64, u64, u64); 11] = [
+        let ranges: [(&str, u64, u64, u64); 12] = [
             ("max_tokens", b.max_tokens.into(), 1, 1_000_000),
             ("max_steps", b.max_steps.into(), 1, 10_000),
             ("max_run_credits", b.max_run_credits, 1, u64::MAX),
@@ -663,6 +663,7 @@ impl HomeConfig {
                 1,
                 64,
             ),
+            ("eval_concurrency", b.eval_concurrency.into(), 1, 64),
             (
                 "credit_price_micro_usd",
                 b.credit_price_micro_usd,
@@ -1103,6 +1104,13 @@ pub struct BotConfig {
     /// `concurrency`: 1 to 64 (default 1), so one person's runs cannot take
     /// every slot (or every sandbox thread) from everyone else.
     pub per_person_concurrency: u32,
+    /// How many runs of a pack's evals (runs whose `started_by` is
+    /// `eval:<eval ID>`) the daemon drives at once, in a lane of their
+    /// own: 1 to 64, as `concurrency` (default 1, as
+    /// `per_person_concurrency`). They count toward neither
+    /// `concurrency` nor `per_person_concurrency`, so an eval never
+    /// keeps a person's real run waiting.
+    pub eval_concurrency: u32,
     /// Each person's free credits a week (default 2,000).
     pub free_weekly_credits: u64,
     /// What one credit costs, in micro-USD: at least 1 (default 10,000,
@@ -1158,6 +1166,7 @@ impl Default for BotConfig {
             max_run_minutes: 30,
             concurrency: 4,
             per_person_concurrency: 1,
+            eval_concurrency: 1,
             free_weekly_credits: 2000,
             credit_price_micro_usd: 10_000,
             models: BotModels::default(),
@@ -2486,9 +2495,10 @@ mod tests {
                 b.max_run_credits,
                 b.max_run_minutes,
                 b.concurrency,
-                b.per_person_concurrency
+                b.per_person_concurrency,
+                b.eval_concurrency
             ),
-            (32000, 40, 200, 30, 4, 1)
+            (32000, 40, 200, 30, 4, 1, 1)
         );
         assert_eq!(
             (b.free_weekly_credits, b.credit_price_micro_usd),
@@ -2622,6 +2632,8 @@ mod tests {
             "[bot]\nmax_steps = 0\n",
             "[bot]\nconcurrency = 65\n",
             "[bot]\nper_person_concurrency = 0\n",
+            "[bot]\neval_concurrency = 0\n",
+            "[bot]\neval_concurrency = 65\n",
             "[bot]\ncredit_price_micro_usd = 0\n",
             "[bot]\nmax_run_minutes = -1\n",
             "[bot.models]\nquick = \"\"\n",

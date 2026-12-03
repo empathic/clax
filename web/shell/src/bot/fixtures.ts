@@ -1,6 +1,6 @@
 // ClaxBot fixtures for the unit tests: the shapes of spec 2026-10-21-claxbot
 // §10 with plausible values, each overridable.
-import type { AdminPerson, AdminUsage, BotRun, BotStep, CatalogListing, CostLine, ErrorDetail, MeBot, ModelPricing, Pricing, Provider, ProviderFailure, Settings, UnitPricing, WebSettings, Week } from "./api";
+import type { AdminPerson, AdminUsage, AgentRun, BotRun, KeptState, BotStep, CatalogListing, CostLine, ErrorDetail, MeBot, ModelPricing, Pricing, Provider, ProviderFailure, Settings, UnitPricing, WebSettings, Week } from "./api";
 
 export const WEEK_START = "2026-10-19T00:00:00Z";
 export const WEEK_END = "2026-10-26T00:00:00Z";
@@ -89,6 +89,22 @@ export const run = (o: Partial<BotRun> = {}): BotRun => ({
   id: "r1", artifact_id: "7q3k9mzx2b4t", thread_ids: ["t1"], request: "thread", status: "running", model: "claude-sonnet-5-5", key_source: "own",
   acting_for: { id: "p_sam", name: "Sam" }, started_at: "2026-10-21T14:02:00Z", credits_milli: 2000, tokens: { input: 30_000, cached: 6_000, output: 2_200 },
   steps: [], ...o,
+});
+/** A run of the clax's agent `board/groomer` as `GET /api/bot/runs/<id>` shows it: request `other`, no thread. */
+export const agentBotRun = (o: Partial<BotRun> = {}): BotRun => run({ id: "r5", request: "other", thread_ids: [], model: "claude-haiku-5-5", ...o });
+const HASH = "sha256:9f2c4e1a7b3d5f60817263544a5b6c7d8e9f00112233445566778899aabbccdd";
+/** As `GET /api/artifacts/<id>/agent-runs/<run>` answers, with every member the panel reads. */
+export const agentRun = (o: Partial<AgentRun> = {}): AgentRun => {
+  const { steps: _steps, ...summary } = agentBotRun();
+  return {
+    ...summary, agent: "board/groomer", kind: "board.groom", result: null,
+    packs: [{ name: "board", hash: HASH }], packs_left_out: [{ name: "notes", why: "waiting" }], variant: null, tier: "quick", kept: null, ...o,
+  };
+};
+/** A long-lived state as `GET /api/artifacts/<id>/kept` lists it. */
+export const keptState = (o: Partial<KeptState> = {}): KeptState => ({
+  name: "queue", bytes: 2560, updated_at: "2026-12-01T10:15:00Z",
+  parts: [{ part: "items", version: 41, bytes: 2048, updated_at: "2026-12-01T10:15:00Z" }, { part: "cursor", version: 7, bytes: 512, updated_at: "2026-12-01T09:00:00Z" }], ...o,
 });
 /** As `GET /api/admin/web` answers: search and fetch off, the defaults, a daemon without its Cloudflare account. */
 export const webSettings = (o: Partial<WebSettings> = {}): WebSettings => ({

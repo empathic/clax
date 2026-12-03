@@ -44,8 +44,8 @@ use crate::api;
 use clax_bot_sandbox::{HostError, MaybeSendSync};
 use clax_core::audit::AuditCtx;
 use clax_core::{ArtifactId, CoreError};
-use clax_store::app_data::JournaledDoc;
 use clax_store::app_data::shim::Docs;
+use clax_store::app_data::{JournaledDoc, KeptPart, KeptPin, KeptWrite, WriteCtx};
 use clax_store::bot_runs::{CallEntry, RequestKind, Run, RunStatus};
 use clax_store::docs::BatchWrite;
 use clax_store::{Journaled, Store};
@@ -62,7 +62,8 @@ use std::sync::{Arc, Mutex};
 /// `not_found`, `forbidden`, `too_large`, `invalid`, `quota_exceeded`,
 /// a batch's naming its write); any other `Invalid` with its own code
 /// (`forbidden`, `key_reused`); `NotFound` and a publish's `Conflict`;
-/// anything else `internal`.
+/// anything else `internal`, retryable for a store's failure to do the
+/// work now ([`transient`]).
 #[must_use]
 pub fn host_error(e: &CoreError) -> HostError {
     if let Some((code, message)) = clax_store::docs::script_failure(e) {
@@ -82,8 +83,26 @@ pub fn host_error(e: &CoreError) -> HostError {
             "conflict",
             format!("the artifact is at version {current}; someone else published"),
         ),
+        other if transient(other) => HostError::new("internal", other.to_string()).retryable(),
         other => HostError::new("internal", other.to_string()),
     }
+}
+
+/// Whether `e` is a store's failure to do the work now, not a decision
+/// about it: the database's or the file system's error, a read that timed
+/// out, a call that would block, a task that failed. The run loop meets
+/// every such error of the store by failing the tick and beginning the
+/// step again; a call answered one is told it is `retryable`.
+#[must_use]
+pub fn transient(e: &CoreError) -> bool {
+    matches!(
+        e,
+        CoreError::Db(_)
+            | CoreError::Io(_)
+            | CoreError::ReadTimeout
+            | CoreError::WouldBlock { .. }
+            | CoreError::TaskFailed
+    )
 }
 
 /// The most bytes of a pack refusal's text a script is given
@@ -93,10 +112,39 @@ pub const PACK_REFUSAL_BYTES: usize = 4 * 1024;
 /// A version's pack refusal as one text a script and the model read: its
 /// code and sentence, then each of its `refusals` on a line of its own
 /// (`<file>: <place>: <code>: <message>`, the place left out for a whole
-/// file), cut at a character boundary to [`PACK_REFUSAL_BYTES`].
+/// file), and each case of its `packs` that did not pass on a line of its
+/// own ([`case_line`]), cut at a character boundary to
+/// [`PACK_REFUSAL_BYTES`]. The sentence names every case that did not
+/// pass, so a cut text still names them.
 #[must_use]
 pub fn pack_refusal_text(r: &clax_core::packs::PackRefused) -> String {
-    let mut text = format!("{}: {}", r.code, r.message);
+    let packs = r.detail.get("packs").and_then(Value::as_array);
+    let mut lines = String::new();
+    for p in packs.into_iter().flatten() {
+        let pack = p.get("pack").and_then(Value::as_str).unwrap_or("");
+        for c in p
+            .get("cases")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            lines.push('\n');
+            lines.push_str(&case_line(pack, c));
+        }
+        if let Some(more) = p.get("more").and_then(Value::as_u64) {
+            lines.push_str(&format!("\n{pack}: {more} more cases not listed"));
+        }
+    }
+    let mut text = match packs {
+        // A test refusal: a first line that leaves the case lines room.
+        Some(packs) => tests_header(
+            r.code,
+            packs,
+            PACK_REFUSAL_BYTES.saturating_sub(lines.len()),
+        ),
+        None => format!("{}: {}", r.code, r.message),
+    };
+    text.push_str(&lines);
     let refusals = r.detail.get("refusals").and_then(Value::as_array);
     for f in refusals.into_iter().flatten() {
         let s = |k: &str| f.get(k).and_then(Value::as_str).unwrap_or("");
@@ -120,6 +168,99 @@ pub fn pack_refusal_text(r: &clax_core::packs::PackRefused) -> String {
         text.truncate(end);
     }
     text
+}
+
+/// The first line of a test refusal's text within `room` bytes when it
+/// can be: `<code>: packs/<pack>: <n> of <total> tests did not pass (<names>)`
+/// for each pack, naming the first cases that did not pass only as far as
+/// the line fits, then `and <k> more`.
+fn tests_header(code: &str, packs: &[Value], room: usize) -> String {
+    let named: Vec<(&str, u64, u64, Vec<&str>)> = packs
+        .iter()
+        .map(|p| {
+            let names: Vec<&str> = p
+                .get("cases")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|c| c.get("name").and_then(Value::as_str))
+                .collect();
+            let more = p.get("more").and_then(Value::as_u64).unwrap_or(0);
+            let total = p.get("total").and_then(Value::as_u64).unwrap_or(0);
+            let pack = p.get("pack").and_then(Value::as_str).unwrap_or("");
+            (pack, names.len() as u64 + more, total, names)
+        })
+        .collect();
+    let all: usize = named.iter().map(|(_, _, _, n)| n.len()).sum();
+    let line = |shown: usize| {
+        let mut left = shown;
+        let parts: Vec<String> = named
+            .iter()
+            .map(|(pack, n, total, names)| {
+                let take = left.min(names.len());
+                left -= take;
+                let rest = n - take as u64;
+                let mut list = names[..take].join(", ");
+                if rest > 0 {
+                    if !list.is_empty() {
+                        list.push(' ');
+                    }
+                    list.push_str(&format!("and {rest} more"));
+                }
+                format!("packs/{pack}: {n} of {total} tests did not pass ({list})")
+            })
+            .collect();
+        format!("{code}: {}", parts.join("; "))
+    };
+    (0..=all)
+        .rev()
+        .map(line)
+        .find(|l| l.len() <= room)
+        .unwrap_or_else(|| line(0))
+}
+
+/// One case of a pack's test refusal as a line: `<pack>/<case>: expected
+/// <expected>, got <got>`, then `; missing <path>`, `; unexpected <path>`
+/// and `; differs <path>: expected <body>, got <body>` for each document
+/// that differs; or `<pack>/<case>: inconclusive: <why>`.
+fn case_line(pack: &str, c: &Value) -> String {
+    let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let mut line = format!("{pack}/{}: ", s(c, "name"));
+    if s(c, "status") == "inconclusive" {
+        line.push_str(&format!("inconclusive: {}", s(c, "why")));
+        return line;
+    }
+    let outcome = |o: Option<&Value>| match o {
+        Some(o) if o.get("result").is_some() => format!("result {}", o["result"]),
+        Some(o) => match o.get("error") {
+            Some(Value::String(code)) => format!("error {code}"),
+            Some(e) => format!("error {}: {}", s(e, "code"), s(e, "message")),
+            None => String::new(),
+        },
+        None => String::new(),
+    };
+    line.push_str(&format!(
+        "expected {}, got {}",
+        outcome(c.get("expected")),
+        outcome(c.get("got"))
+    ));
+    let docs = c.get("documents");
+    let list = |k: &str| docs.and_then(|d| d.get(k)).and_then(Value::as_array);
+    for p in list("missing").into_iter().flatten() {
+        line.push_str(&format!("; missing {}", p.as_str().unwrap_or("")));
+    }
+    for p in list("unexpected").into_iter().flatten() {
+        line.push_str(&format!("; unexpected {}", p.as_str().unwrap_or("")));
+    }
+    for d in list("differ").into_iter().flatten() {
+        line.push_str(&format!(
+            "; differs {}: expected {}, got {}",
+            s(d, "path"),
+            d.get("expected").unwrap_or(&Value::Null),
+            d.get("got").unwrap_or(&Value::Null)
+        ));
+    }
+    line
 }
 
 /// The SHA-256 of `args` as canonical JSON, the journal's check that a
@@ -338,6 +479,51 @@ pub trait BotHost: MaybeSendSync {
         markdown: &str,
     ) -> Result<WritePlan<'s>, HostError>;
 
+    /// The parts of run `run`'s long-lived state `name` (on its artifact)
+    /// that `parts` names and that exist, every part with `None`, each
+    /// with its version and JSON text (`AppData::kept_read`), once the
+    /// host has checked that the run may still use the state
+    /// (`Store::check_kept_in`, the one rule of who may). What a script
+    /// step's snapshot ([`crate::kept`]) and `kept.read` read.
+    ///
+    /// # Errors
+    /// `forbidden` when the run may not; the store's, as
+    /// [`crate::kept::kept_error`] gives them.
+    async fn kept_read(
+        &self,
+        run: &Run,
+        name: &str,
+        parts: Option<&[String]>,
+    ) -> Result<Vec<KeptPart>, HostError>;
+
+    /// Answers how to commit `writes` to the long-lived state `name` of
+    /// the run `cx` is a call of: a plan that, with the call's entry,
+    /// answers the journal's answer when the entry's key has one; else,
+    /// when the artifact's store holds a commit made under the entry's
+    /// operation ID (`AppData::applied_kept`: its row was lost), journals
+    /// and answers it with no check, since that write landed; else checks
+    /// that the run may still use the state, and again in a transaction
+    /// (`Store::app_write_begin`), commits the writes in the artifact's
+    /// own store under the entry's operation ID (`AppData::kept_commit`),
+    /// and journals the answer ([`crate::kept::committed_answer`])
+    /// (`Store::journal_app_write`) with no check: once the write has
+    /// landed, its answer is the call's whatever the run may do now. The
+    /// plan's failure after the write may have landed is
+    /// [`crate::kept::CODE_UNJOURNALED`] ([`crate::kept::after_write`]):
+    /// the artifact store's failure other than its own refusal
+    /// ([`crate::kept::refused_by_the_store`]), and the journal row's.
+    ///
+    /// # Errors
+    /// What keeps a plan from being made (the run's artifact gone); the
+    /// plan's own `forbidden` is the run's right refused, only for a
+    /// commit that has not applied.
+    async fn plan_kept_commit<'s>(
+        &'s self,
+        cx: &OpCtx<'_>,
+        name: &str,
+        writes: Vec<KeptWrite>,
+    ) -> Result<WritePlan<'s>, HostError>;
+
     /// Shows (or stops showing) ClaxBot as working on the run's threads.
     async fn working(&self, _run: &Run, _on: bool) {}
 
@@ -400,8 +586,29 @@ pub struct FakeState {
     /// and again inside its transaction.
     pub readers: Vec<String>,
     /// An error to answer the next call of an op with (`"context"` for
-    /// the next [`BotHost::context`]).
+    /// the next [`BotHost::context`], `"kept.read"` for the next
+    /// [`BotHost::kept_read`], `"kept.commit"` for the next
+    /// [`BotHost::plan_kept_commit`]).
     pub fail_next: BTreeMap<String, HostError>,
+    /// People refused long-lived state beside the store's rule
+    /// (`Store::check_kept_in`): checked at each read, when a commit is
+    /// planned and in the transaction before its write, so a test revokes a run's use
+    /// of its state while it runs.
+    pub kept_refused: Vec<String>,
+    /// Commits another writer makes, one before each
+    /// [`BotHost::plan_kept_commit`] while any is left: `(state, part,
+    /// value)`, the value JSON text or `None` to delete, pinned to the
+    /// part as it is then. So a test puts another run's commit between a
+    /// script's read and its commit.
+    pub kept_between: std::collections::VecDeque<(String, String, Option<String>)>,
+    /// When set, the next [`BotHost::plan_kept_commit`] adds its run's
+    /// person to [`FakeState::kept_refused`] once its own check passed:
+    /// a right revoked between a commit's plan and its transactions.
+    pub kept_revoke_at_commit: bool,
+    /// When set, the next commit adds its run's person to
+    /// [`FakeState::kept_refused`] once its write has landed and before
+    /// its journal row is written: a right revoked between the two.
+    pub kept_revoke_after_write: bool,
 }
 
 /// A [`BotHost`] over the store for tests: threads, replies, resolves,
@@ -512,6 +719,64 @@ impl FakeBotHost {
                 format!("{person} may not write here"),
             ));
         }
+        Ok(())
+    }
+
+    /// That run `run` may still use its artifact's long-lived state, on
+    /// `tx`: not one of [`FakeState::kept_refused`], and the store's rule
+    /// (`Store::check_kept_in`).
+    fn kept_guard(&self, run: &Run, tx: &clax_store::Tx<'_>) -> clax_core::Result<()> {
+        self.kept_listed(run)?;
+        self.store.check_kept_in(
+            tx,
+            &run.person,
+            run.agent_grant.as_deref(),
+            &run.artifact_id,
+        )
+    }
+
+    fn kept_listed(&self, run: &Run) -> clax_core::Result<()> {
+        if self.lock().kept_refused.contains(&run.person) {
+            return Err(CoreError::invalid(
+                "forbidden",
+                format!(
+                    "{} may no longer use this clax's long-lived state",
+                    run.person
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// [`FakeBotHost::kept_guard`] in a transaction of its own.
+    fn kept_allowed(&self, run: &Run) -> Result<(), HostError> {
+        self.kept_listed(run)
+            .and_then(|()| {
+                self.store
+                    .check_kept(&run.person, run.agent_grant.as_deref(), &run.artifact_id)
+            })
+            .map_err(|e| host_error(&e))
+    }
+
+    /// Another writer's commit to `part` of state `name`: `value`, pinned
+    /// to the part as it is now.
+    fn commit_between(
+        &self,
+        aid: &ArtifactId,
+        name: &str,
+        part: String,
+        value: Option<String>,
+    ) -> clax_core::Result<()> {
+        let data = Docs::of(&self.store).data(aid)?;
+        let now = data.kept_read(name, Some(std::slice::from_ref(&part)))?;
+        let pin = now
+            .first()
+            .map_or(KeptPin::Absent, |p| KeptPin::At(p.version));
+        data.kept_commit(
+            &WriteCtx::of(&clax_core::audit::AuditCtx::DAEMON),
+            name,
+            vec![KeptWrite { part, pin, value }],
+        )?;
         Ok(())
     }
 
@@ -845,6 +1110,106 @@ impl BotHost for FakeBotHost {
         self.reply_plan(cx, thread_id, markdown)
     }
 
+    async fn kept_read(
+        &self,
+        run: &Run,
+        name: &str,
+        parts: Option<&[String]>,
+    ) -> Result<Vec<KeptPart>, HostError> {
+        {
+            let mut st = self.lock();
+            st.calls.push((run.id.clone(), "kept.read".into()));
+            if let Some(e) = st.fail_next.remove("kept.read") {
+                return Err(e);
+            }
+        }
+        self.kept_allowed(run)?;
+        let aid = self.artifact(run)?;
+        Docs::of(&self.store)
+            .data(&aid)
+            .and_then(|d| d.kept_read(name, parts))
+            .map_err(|e| crate::kept::kept_error(&e))
+    }
+
+    async fn plan_kept_commit<'s>(
+        &'s self,
+        cx: &OpCtx<'_>,
+        name: &str,
+        writes: Vec<KeptWrite>,
+    ) -> Result<WritePlan<'s>, HostError> {
+        self.reached(cx, "kept.commit");
+        if let Some(e) = self.lock().fail_next.remove("kept.commit") {
+            return Err(e);
+        }
+        let aid = self.artifact(cx.run)?;
+        let (ctx, run, name, key) = (
+            cx.audit.clone(),
+            cx.run.clone(),
+            name.to_string(),
+            cx.key.clone(),
+        );
+        Ok(Box::new(move |entry: CallEntry| {
+            Box::pin(async move {
+                let landed = |_: &clax_store::Tx<'_>| Ok(());
+                // The journal's answer; else a commit that landed under
+                // the entry's operation ID (its row lost) is answered as
+                // it landed, before any check could refuse it.
+                if let Some(prev) = self.store.app_write_begin(&entry, &landed)? {
+                    return Ok(prev);
+                }
+                if let Some(written) = Docs::of(&self.store)
+                    .data(&aid)?
+                    .applied_kept(&entry.op_id())?
+                {
+                    return self
+                        .store
+                        .journal_app_write(&entry, &landed, crate::kept::committed_answer(&written))
+                        .map_err(|e| crate::kept::after_write(&e));
+                }
+                // Not applied: the run's right decides.
+                self.kept_listed(&run)?;
+                self.store
+                    .check_kept(&run.person, run.agent_grant.as_deref(), &run.artifact_id)?;
+                let between = {
+                    let mut st = self.lock();
+                    if std::mem::take(&mut st.kept_revoke_at_commit) {
+                        st.kept_refused.push(run.person.clone());
+                    }
+                    st.kept_between.pop_front()
+                };
+                if let Some((state, part, value)) = between {
+                    self.commit_between(&aid, &state, part, value)?;
+                }
+                let guard = |tx: &clax_store::Tx<'_>| self.kept_guard(&run, tx);
+                if let Some(prev) = self.store.app_write_begin(&entry, &guard)? {
+                    return Ok(prev);
+                }
+                let w = WriteCtx::of(&ctx).with_op(entry.op_id());
+                let args = vec![json!(name), json!(writes.len())];
+                let written = Docs::of(&self.store)
+                    .data(&aid)?
+                    .kept_commit(&w, &name, writes)
+                    .map_err(|e| {
+                        if crate::kept::refused_by_the_store(&e) {
+                            e
+                        } else {
+                            crate::kept::after_write(&e)
+                        }
+                    })?;
+                self.log_write(key, "kept.commit", args);
+                if std::mem::take(&mut self.lock().kept_revoke_after_write) {
+                    self.lock().kept_refused.push(run.person.clone());
+                }
+                // The write landed: its answer is journaled whatever the
+                // run may do now, and a row that cannot be written leaves
+                // the call to be made again under its key.
+                self.store
+                    .journal_app_write(&entry, &landed, crate::kept::committed_answer(&written))
+                    .map_err(|e| crate::kept::after_write(&e))
+            }) as PlanFuture<'s>
+        }))
+    }
+
     async fn working(&self, run: &Run, on: bool) {
         let status = self.store.run(&run.id).ok().flatten().map(|r| r.status);
         let step = self.store.next_step_n(&run.id).unwrap_or(0);
@@ -867,6 +1232,95 @@ mod tests {
     fn of(e: CoreError) -> (String, String) {
         let h = host_error(&e);
         (h.code, h.message)
+    }
+
+    /// A version refused for its packs' tests reaches a script as
+    /// `invalid`, its code first, then a line for each case that did not
+    /// pass with what was expected, what came back and the documents'
+    /// difference; within the 4 KiB cut.
+    #[test]
+    fn a_test_refusal_names_each_case_with_what_was_expected_and_got() {
+        let mut detail = serde_json::Map::new();
+        detail.insert(
+            "packs".into(),
+            serde_json::json!([{
+                "pack": "board", "hash": "sha256:…", "build": "b", "passed": 1, "total": 5,
+                "cases": [
+                    {"name": "move-to-doing", "test": "board.move", "status": "failed",
+                     "expected": {"result": {"id": "c1"}},
+                     "got": {"error": {"code": "wip_limit", "message": "Doing is full"}},
+                     "documents": {"missing": ["cards/c9"], "unexpected": [],
+                                   "differ": [{"path": "cards/c1", "expected": {"column": "Doing"},
+                                               "got": {"column": "Backlog"}}]},
+                     "logs": []},
+                    {"name": "slow", "test": "board.move", "status": "inconclusive",
+                     "why": "ran out of CPU (2000 ms) twice",
+                     "expected": {"error": "not_found"},
+                     "got": {"error": {"code": "unavailable", "message": "m"}},
+                     "documents": {"missing": [], "unexpected": [], "differ": []}, "logs": []},
+                ],
+                "more": 2,
+            }]),
+        );
+        let refused = CoreError::from(clax_core::packs::PackRefused {
+            code: clax_core::packs::CODE_TESTS_FAILED,
+            message:
+                "packs/board: 1 of 3 tests failed (move-to-doing), 1 could not be decided (slow)"
+                    .into(),
+            detail,
+        });
+        let (code, text) = of(refused);
+        assert_eq!(code, "invalid");
+        assert_eq!(
+            text,
+            "tests_failed: packs/board: 4 of 5 tests did not pass (move-to-doing, slow and 2 more)\n\
+             board/move-to-doing: expected result {\"id\":\"c1\"}, got error wip_limit: Doing is full; \
+             missing cards/c9; differs cards/c1: expected {\"column\":\"Doing\"}, got {\"column\":\"Backlog\"}\n\
+             board/slow: inconclusive: ran out of CPU (2000 ms) twice\n\
+             board: 2 more cases not listed"
+        );
+        // However many cases, the text is cut to the limit, and its first
+        // line names cases only as far as the case lines still fit.
+        let mut detail = serde_json::Map::new();
+        let case = |n: usize| {
+            serde_json::json!({"name": format!("case-{n}"), "status": "failed",
+                "expected": {"result": "x".repeat(1000)}, "got": {"result": 1}})
+        };
+        detail.insert(
+            "packs".into(),
+            serde_json::json!([{"pack": "board", "total": 20,
+                                "cases": (0..20).map(case).collect::<Vec<_>>()}]),
+        );
+        let (_, text) = of(CoreError::from(clax_core::packs::PackRefused {
+            code: clax_core::packs::CODE_TESTS_FAILED,
+            message: "m".into(),
+            detail,
+        }));
+        assert_eq!(text.len(), PACK_REFUSAL_BYTES);
+        assert!(
+            text.starts_with(
+                "tests_failed: packs/board: 20 of 20 tests did not pass (and 20 more)\nboard/case-0: expected result"
+            ),
+            "{}",
+            &text[..200]
+        );
+        // Few cases: every one named.
+        let mut detail = serde_json::Map::new();
+        detail.insert(
+            "packs".into(),
+            serde_json::json!([{"pack": "board", "total": 3,
+                                "cases": [{"name": "a", "status": "failed",
+                                           "expected": {"error": "x"}, "got": {"result": 1}}]}]),
+        );
+        let (_, text) = of(CoreError::from(clax_core::packs::PackRefused {
+            code: clax_core::packs::CODE_TESTS_FAILED,
+            message: "m".into(),
+            detail,
+        }));
+        assert_eq!(
+            text,
+            "tests_failed: packs/board: 1 of 3 tests did not pass (a)\nboard/a: expected error x, got result 1"
+        );
     }
 
     #[test]

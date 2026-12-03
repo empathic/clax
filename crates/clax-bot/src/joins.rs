@@ -157,7 +157,62 @@ pub fn joined_scope(artifact_id: &str, thread_ids: &[String]) -> Value {
 /// with no join is, and is not refused for its joins.
 #[must_use]
 pub fn bindings_with(artifact_id: &str, web: &str, joined: Vec<StoredBinding>) -> Option<Bindings> {
-    if joined.is_empty() {
+    bindings_of(artifact_id, web, joined, Vec::new(), &[], Vec::new())
+}
+
+/// A pack the clax's current version carries that a run made on it does
+/// not bind, and why: its hash waits for approval, or its approval was
+/// withdrawn, or a host's join of the same name took its place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackLeftOut {
+    pub name: String,
+    /// `waiting`, `withdrawn`, `name_taken`, `limit`, `unsupported` or
+    /// `tests_failed` (its tests fail on this build of Clax).
+    pub why: String,
+}
+
+/// [`bindings_with`], with the packs in force on the clax bound after the
+/// joins (`packs`, each a [`crate::library::pack_binding`], in name
+/// order), and the packs left out named in the `clax` binding's scope
+/// (`{"artifact": "<ID>", "packs_left_out": [{"name", "why"}]}`), which
+/// the run keeps as it was made. A pack whose name a join's surface
+/// takes is left out (`name_taken`). Joins come first, then packs, up to
+/// [`MAX_JOINED`] in all; a pack past it is left out and logged. `None`
+/// for no join, no pack and none left out (the run is made with bindings
+/// of version 1).
+///
+/// `skills` are the skills of the packs in force that a run would be
+/// told of ([`crate::skills::Listed`]): those of the packs bound, by the
+/// hash each is bound by, are listed in a binding of
+/// [`crate::skills::SKILLS_SURFACE`] after the others
+/// ([`crate::skills::skills_binding`]), which, as `clax`'s, counts toward
+/// no limit on joined surfaces. With none of them, no such binding.
+#[must_use]
+pub fn bindings_of(
+    artifact_id: &str,
+    web: &str,
+    joined: Vec<StoredBinding>,
+    packs: Vec<StoredBinding>,
+    left_out: &[PackLeftOut],
+    skills: Vec<crate::skills::Listed>,
+) -> Option<Bindings> {
+    let mut left_out = left_out.to_vec();
+    let mut joined = joined;
+    for pack in packs {
+        if joined.iter().any(|j| j.surface() == pack.surface()) {
+            tracing::warn!(
+                "clax-bot: a run on {artifact_id} binds no pack {}: a host's join takes the name",
+                pack.surface()
+            );
+            left_out.push(PackLeftOut {
+                name: pack.surface().to_string(),
+                why: "name_taken".into(),
+            });
+        } else {
+            joined.push(pack);
+        }
+    }
+    if joined.is_empty() && left_out.is_empty() {
         return None;
     }
     if joined.len() > MAX_JOINED {
@@ -170,9 +225,49 @@ pub fn bindings_with(artifact_id: &str, web: &str, joined: Vec<StoredBinding>) -
              bound: {}",
             left.join(", ")
         );
+        // A pack past the bound is left out, and the run says so.
+        for b in &joined[MAX_JOINED..] {
+            if crate::surface::pack_scope(b.scope()) {
+                left_out.push(PackLeftOut {
+                    name: b.surface().to_string(),
+                    why: "limit".into(),
+                });
+            }
+        }
     }
-    let mut all = vec![clax_binding(artifact_id, web)];
+    let mut clax = clax_binding(artifact_id, web);
+    if !left_out.is_empty() {
+        let mut scope = clax.scope().clone();
+        scope["packs_left_out"] = Value::Array(
+            left_out
+                .iter()
+                .map(|p| serde_json::json!({"name": p.name, "why": p.why}))
+                .collect(),
+        );
+        clax = StoredBinding::bound(
+            CLAX_SURFACE,
+            None,
+            None,
+            None,
+            scope,
+            clax.operations()
+                .map(<[String]>::to_vec)
+                .unwrap_or_default(),
+        );
+    }
+    let mut all = vec![clax];
     all.extend(joined.into_iter().take(MAX_JOINED));
+    let told: Vec<crate::skills::Listed> = skills
+        .into_iter()
+        .filter(|s| {
+            all.iter().any(|b| {
+                b.surface() == s.pack
+                    && crate::surface::pack_scope(b.scope())
+                    && b.hash() == Some(s.hash.as_str())
+            })
+        })
+        .collect();
+    all.extend(crate::skills::skills_binding(told));
     match Bindings::bound(all) {
         Ok(bindings) => Some(bindings),
         Err(e) => {
@@ -406,5 +501,128 @@ mod tests {
         let made = bindings_with("a1", "", many).unwrap();
         let names: Vec<&str> = made.all().iter().map(StoredBinding::surface).collect();
         assert_eq!(names, ["clax", "s0", "s1", "s2", "s3", "s4", "s5", "s6"]);
+    }
+
+    /// Packs come after the joins; one whose name a join takes, and those
+    /// past the seven a run joins, are left out and named in the `clax`
+    /// binding's scope with why.
+    #[test]
+    fn packs_follow_the_joins_and_those_left_out_are_named() {
+        let host = |name: &str| {
+            StoredBinding::bound(
+                name,
+                None,
+                Some(format!("r-{name}")),
+                None,
+                Value::Null,
+                vec![],
+            )
+        };
+        let pack = |name: &str| {
+            crate::library::pack_binding(
+                &crate::library::PackPin {
+                    artifact: "a1".into(),
+                    name: name.into(),
+                    hash: format!("sha256:{}", "0".repeat(64)),
+                    version: 1,
+                    data: 0,
+                },
+                vec![format!("{name}.cards")],
+            )
+        };
+        let hosts: Vec<StoredBinding> = ["board", "h1", "h2", "h3", "h4"]
+            .into_iter()
+            .map(host)
+            .collect();
+        let packs: Vec<StoredBinding> = ["board", "p1", "p2", "p3"].into_iter().map(pack).collect();
+        let waiting = [PackLeftOut {
+            name: "w".into(),
+            why: "waiting".into(),
+        }];
+        let made = bindings_of("a1", "", hosts, packs, &waiting, Vec::new()).unwrap();
+        let names: Vec<&str> = made.all().iter().map(StoredBinding::surface).collect();
+        assert_eq!(names, ["clax", "board", "h1", "h2", "h3", "h4", "p1", "p2"]);
+        let clax = made.of(CLAX_SURFACE).unwrap();
+        assert_eq!(
+            clax.scope()["packs_left_out"],
+            serde_json::json!([
+                {"name": "w", "why": "waiting"},
+                {"name": "board", "why": "name_taken"},
+                {"name": "p3", "why": "limit"},
+            ])
+        );
+        assert_eq!(clax.scope()["artifact"], "a1");
+        // No join, no pack, none left out: bindings of version 1.
+        assert!(bindings_of("a1", "", vec![], vec![], &[], Vec::new()).is_none());
+    }
+
+    /// The skills of the packs bound, by the hash each is bound by, are
+    /// listed in a binding of `skills` after every other, which counts
+    /// toward no limit; a pack's skills whose pack is left out (a join
+    /// takes its name), or whose hash is not the one bound, are not.
+    #[test]
+    fn the_skills_of_the_packs_bound_are_listed_last() {
+        let hash = format!("sha256:{}", "0".repeat(64));
+        let pack = |name: &str| {
+            crate::library::pack_binding(
+                &crate::library::PackPin {
+                    artifact: "a1".into(),
+                    name: name.into(),
+                    hash: hash.clone(),
+                    version: 1,
+                    data: 0,
+                },
+                vec![format!("{name}.move")],
+            )
+        };
+        let skill = |pack: &str, name: &str, hash: &str| crate::skills::Listed {
+            name: name.into(),
+            pack: pack.into(),
+            hash: hash.into(),
+            description: "D.".into(),
+        };
+        let host = StoredBinding::bound("taken", None, Some("r".into()), None, Value::Null, vec![]);
+        let packs: Vec<StoredBinding> = ["board", "p1", "p2", "p3", "p4", "p5", "taken"]
+            .into_iter()
+            .map(pack)
+            .collect();
+        let made = bindings_of(
+            "a1",
+            "",
+            vec![host],
+            packs,
+            &[],
+            vec![
+                skill("p5", "z", &hash),
+                skill("board", "wip-limits", &hash),
+                skill("board", "stale", "sha256:other"),
+                skill("taken", "lost", &hash),
+            ],
+        )
+        .unwrap();
+        let names: Vec<&str> = made.all().iter().map(StoredBinding::surface).collect();
+        assert_eq!(
+            names,
+            [
+                "clax", "taken", "board", "p1", "p2", "p3", "p4", "p5", "skills"
+            ]
+        );
+        let listed = crate::skills::listing_of(made.of("skills").unwrap().scope());
+        let listed: Vec<(&str, &str)> = listed
+            .iter()
+            .map(|s| (s.pack.as_str(), s.name.as_str()))
+            .collect();
+        assert_eq!(listed, [("board", "wip-limits"), ("p5", "z")]);
+        // No skill of a pack bound: no `skills` binding.
+        let made = bindings_of(
+            "a1",
+            "",
+            vec![],
+            vec![pack("board")],
+            &[],
+            vec![skill("board", "stale", "sha256:other")],
+        )
+        .unwrap();
+        assert!(made.of("skills").is_none());
     }
 }

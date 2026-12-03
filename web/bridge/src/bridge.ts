@@ -1,7 +1,9 @@
 /**
  * Runtime bridge injected into every published page.
  * It exposes `window.claude.use(name)`, which resolves the frozen namespace of
- * each capability this view gets and `null` for the rest (see `use.ts`).
+ * each capability this view gets and `null` for the rest (see `use.ts`), and
+ * `window.claude.pack(name)`, a pack of this clax at this page's version, or
+ * `null` (`parts/pack.ts`).
  * `db`, `assets`, `user` and `room` call the page's own origin
  * (`/_clax/api/…`, caps/origin.ts), framed or top-level, as does the
  * page-view report a tag with `data-count="1"` asks for (`count.ts`, one per
@@ -62,7 +64,9 @@
  * first shell order that needs it (in practice right after the welcome),
  * clips when comment mode turns on, on the page's first claude.use() of an
  * origin capability the `origin` part (the site's client, those
- * capabilities' members and the room's socket), on a framed page's first
+ * capabilities' members and the room's socket), on the page's first
+ * claude.pack() the `pack` part (over the `origin` part's site client), on a
+ * framed page's first
  * claude.use() of a shell capability the `caps` part (an unframed page gets
  * null for those without loading anything), and `room` and `sample` each a
  * part of their own once granted. A part that cannot load is reported to the
@@ -88,7 +92,7 @@ import { type Anchor, type AnchorResult, type Box, type BridgeToShell, INSPECT_F
 import { Rpc } from "./rpc";
 import type { Routes } from "./routes";
 import { whenParsed } from "./parsed";
-import { makeUse } from "./use";
+import { makePack, makeUse } from "./use";
 import { ORIGIN_CAPABILITIES } from "./capabilities";
 
 /** How long the focus outline flashes after a scroll-to (`showFocus` with
@@ -205,9 +209,15 @@ type PartName = keyof Parts;
   // holds it, so a page loads only its own.
   const assetUrl = (id: unknown) => `${location.origin}/_clax/blob/${encodeURIComponent(String(id))}`;
 
+  // A pack of this clax at this page's version (`claude.pack`): the `pack`
+  // part over the `origin` part's site client, memoised as use() is.
+  const pack = makePack(name => parts.origin()
+    .then(o => Promise.all([o.pageSite(relay ? o.relayedSite(rpc, noCookie) : undefined, framed && noCookie), parts.pack()]))
+    .then(([site, p]) => p.packFor(name, site, meta.version)));
+
   try {
     Object.defineProperty(window, "claude", {
-      value: Object.freeze({ use, assetUrl }),
+      value: Object.freeze({ use, assetUrl, pack }),
       writable: false,
       configurable: false,
       enumerable: true,

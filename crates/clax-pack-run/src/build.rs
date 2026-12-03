@@ -1,0 +1,42 @@
+//! The build a pack's test results are kept under (the Pack API
+//! reference, section 9.2: "kept by hash, API version and Clax build").
+//!
+//! A library's behaviour depends on more than Clax's version: the sandbox's
+//! prelude, the settlement rules of section 8.8, the checks of the five `db`
+//! operations and the engine. Builds that share a version can differ in
+//! them, so the build key names the version, [`LIBRARY_RUNTIME`] and the
+//! engine.
+
+/// The revision of what a library observes: the prelude's library options,
+/// settlement, the five `db` operations' checks. Raised by hand with any
+/// change to them. A test pins the SHA-256 of the sandbox's prelude
+/// (`clax_bot_sandbox::PRELUDE`), of `src/library.d.ts` and of the sources
+/// of settlement, the library host, the scratch documents, a call and its
+/// dependencies' calls (`src/settle.rs`, `src/host.rs`, `src/docs.rs`,
+/// `src/call.rs`, `src/deps.rs`), so a change to any of
+/// them fails until this is raised (or the change is judged not to alter
+/// what a library observes) and the digests are pinned again. 2: a scratch
+/// store refuses a write of an invalid variant (`clax:agents`, Pack API
+/// reference 6.4), as a clax's does. 3: calls of other packs' libraries
+/// (8.10). 4: both. 5: a stop after a write may have landed (a cancel,
+/// or running out in a call made again) is interrupted; a dependency's
+/// uncaught failure is the caller's `provider_error`.
+pub const LIBRARY_RUNTIME: u32 = 5;
+
+/// The build key of this build on the engine named `engine`:
+/// `<Clax version>+lib.<LIBRARY_RUNTIME>+<engine>`, such as
+/// `0.7.1+lib.5+quickjs`. Results kept under one key are never read under
+/// another.
+///
+/// It does not tell apart two builds of one Clax version whose host Rust
+/// differs elsewhere (the QuickJS bindings, the sandbox's own checks, a
+/// dependency's update): dev builds of one version share a key, so a
+/// result kept by one is read by the next. Only what the test pins raises
+/// it.
+#[must_use]
+pub fn build_key(engine: &str) -> String {
+    format!(
+        "{}+lib.{LIBRARY_RUNTIME}+{engine}",
+        env!("CARGO_PKG_VERSION")
+    )
+}

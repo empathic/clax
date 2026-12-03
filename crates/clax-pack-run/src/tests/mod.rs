@@ -6,6 +6,7 @@ use clax_surface::Reserved;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+mod build;
 mod declaration;
 mod host;
 mod journal;

@@ -1,10 +1,10 @@
 {
   "bridgeBaseline": 32861,
   "gallery": 51176,
-  "artifact": 73900,
+  "artifact": 74368,
   "host": 9088,
   "questions": 18302,
-  "bridge": 7253,
+  "bridge": 7424,
   "transport": 2368,
   "partComment": 15104,
   "partClip": 21888,
@@ -19,6 +19,7 @@
   "people": 1048576,
   "queues": 27910,
   "partLive": 4616,
+  "partPack": 8192,
   "overlay": 78874,
   "sdkOverlay": 113154,
   "analytics": 7488

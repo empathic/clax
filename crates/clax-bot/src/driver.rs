@@ -3,7 +3,9 @@
 //! A [`Driver`] keeps a queue of runs to tick. [`Driver::wake`] queues one
 //! (a new run, a cancel, a run whose wait is over); [`Driver::run_until_idle`]
 //! ticks queued runs, at most `concurrency` at once and at most
-//! `per_person_concurrency` of one person's, starting a run woken while
+//! `per_person_concurrency` of one person's, and beside them at most
+//! `eval_concurrency` runs of packs' evals in a lane of their own
+//! ([`Lane`]), starting a run woken while
 //! others tick at once, until none is runnable or its wall-time budget is
 //! spent (the Worker's alarm, which gives it at least
 //! [`crate::RunSettings::min_turn_budget`]); [`Driver::spawn_forever`]
@@ -48,8 +50,49 @@ const NOT_OURS_WAIT: Duration = Duration::from_secs(30);
 const UNREAD_FIRST: Duration = Duration::from_secs(1);
 const UNREAD_MAX: Duration = NOT_OURS_WAIT;
 
+/// The prefix of `bot_runs.started_by` that marks a run of a pack's
+/// eval: `eval:<eval ID>`.
+pub const EVAL_STARTED_BY: &str = "eval:";
+
+/// The lane a run is driven in. Each lane has its own cap, and a run of
+/// one never waits for the other's: an eval never keeps a person's real
+/// run waiting, and a person's real runs never keep an eval from its
+/// share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lane {
+    /// Every run but an eval's: at most `concurrency` at once, and at
+    /// most `per_person_concurrency` of one person's.
+    Main,
+    /// A run of a pack's eval (`started_by` is `eval:<eval ID>`): at most
+    /// `eval_concurrency` at once, counted toward neither cap of
+    /// [`Lane::Main`].
+    Eval,
+}
+
+impl Lane {
+    /// The lane of a run started by `started_by` (`bot_runs.started_by`,
+    /// `None` for a run of Clax's own kinds).
+    #[must_use]
+    pub fn of(started_by: Option<&str>) -> Lane {
+        match started_by {
+            Some(s) if s.starts_with(EVAL_STARTED_BY) => Lane::Eval,
+            _ => Lane::Main,
+        }
+    }
+}
+
+/// How many runs may be active at once: those of [`Lane::Main`], those of
+/// one person among them, and those of [`Lane::Eval`].
+#[derive(Clone, Copy, Debug)]
+struct Caps {
+    concurrency: usize,
+    per_person: usize,
+    eval: usize,
+}
+
 struct Active {
     person: String,
+    lane: Lane,
     cancel: CancelToken,
 }
 
@@ -325,8 +368,10 @@ impl Driver {
         }
     }
 
-    /// The next queued run allowed to start now, by the caps.
-    fn take_next(&self, concurrency: usize, per_person: usize) -> Option<(String, CancelToken)> {
+    /// The next queued run allowed to start now, by its lane's caps: a
+    /// run whose lane is full, or whose person has `per_person` runs of
+    /// [`Lane::Main`] active, is passed over and keeps its place.
+    fn take_next(&self, caps: Caps) -> Option<(String, CancelToken)> {
         let now = self.now();
         let mut st = self.lock();
         let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut st.delayed)
@@ -338,7 +383,9 @@ impl Driver {
                 st.queue.push_back(r);
             }
         }
-        if st.active.len() >= concurrency {
+        let active = |st: &State, lane: Lane| st.active.values().filter(|a| a.lane == lane).count();
+        let (main, evals) = (active(&st, Lane::Main), active(&st, Lane::Eval));
+        if main >= caps.concurrency && evals >= caps.eval {
             return None;
         }
         let mut skipped = Vec::new();
@@ -356,8 +403,29 @@ impl Driver {
                     continue;
                 }
             };
-            let busy = st.active.values().filter(|a| a.person == person).count();
-            if busy >= per_person {
+            // Who started a run never changes: a run is an eval's from
+            // the start.
+            let lane = match self.deps.store.run_origin(&id) {
+                Ok(Some((started_by, _))) => Lane::of(started_by.as_deref()),
+                Ok(None) => continue,
+                Err(e) => {
+                    tracing::warn!("clax-bot: reading run {id}'s origin: {e}");
+                    skipped.push(id);
+                    continue;
+                }
+            };
+            let full = match lane {
+                Lane::Main => {
+                    let busy = st
+                        .active
+                        .values()
+                        .filter(|a| a.lane == Lane::Main && a.person == person)
+                        .count();
+                    main >= caps.concurrency || busy >= caps.per_person
+                }
+                Lane::Eval => evals >= caps.eval,
+            };
+            if full {
                 skipped.push(id);
                 continue;
             }
@@ -370,6 +438,7 @@ impl Driver {
                 id.clone(),
                 Active {
                     person,
+                    lane,
                     cancel: cancel.clone(),
                 },
             );
@@ -552,11 +621,14 @@ impl Driver {
                     break;
                 }
             };
-            let concurrency = settings.concurrency.max(1) as usize;
-            let per_person = settings.per_person_concurrency.max(1) as usize;
+            let caps = Caps {
+                concurrency: settings.concurrency.max(1) as usize,
+                per_person: settings.per_person_concurrency.max(1) as usize,
+                eval: settings.eval_concurrency.max(1) as usize,
+            };
             let left = budget.saturating_sub(start.elapsed());
             if !left.is_zero() {
-                while let Some((id, cancel)) = self.take_next(concurrency, per_person) {
+                while let Some((id, cancel)) = self.take_next(caps) {
                     let deps = &*self.deps;
                     let events = &*self.events;
                     let driver = &self.id;

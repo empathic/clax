@@ -668,6 +668,9 @@ describe("clax Pi extension", () => {
       clax_db_delete: [{ url_or_id: id, collection: "tasks", doc_id: "t1", if_version: 1 }],
       clax_db_str_replace: [{ url_or_id: id, collection: "tasks", doc_id: "t1", field: "html", old_str: "a", new_str: "b", replace_all: true, if_version: 1 }],
       clax_db_batch: [{ url_or_id: id, writes: [{ op: "set", collection: "tasks", doc_id: "t1", data: {} }, { op: "delete", collection: "tasks", doc_id: "t2", if_version: 1 }] }],
+      clax_agent_start: [{ url_or_id: id, agent: "board/groomer", request: { ask: "Tidy" } }, { url_or_id: id, agent: "clax:agents/mine", request: {}, version: 3, allow: ["board.cards"], kept: "triage" }],
+      clax_agent_run: [{ url_or_id: id, run_id: "01K6AB3Q9X7N2M4P5R6S8T0V1W" }],
+      clax_agent_cancel: [{ url_or_id: id, run_id: "01K6AB3Q9X7N2M4P5R6S8T0V1W" }],
       clax_working: [{ url_or_id: id }, { url_or_id: id, thread_ids: ["t1"], message: "m", done: true }, { url_or_id: id, thread_ids: ["t1"], background: true }],
       clax_draft: [
         { url_or_id: id, html: "<p>x</p>" },
@@ -725,6 +728,8 @@ describe("clax Pi extension", () => {
       clax_db_query: [{ url_or_id: id, collection: "tasks", query: { bogus: 1 } }],
       clax_db_set: [{ url_or_id: id, collection: "tasks", doc_id: "t1", data: { n: 1 }, if_version: 0 }, { url_or_id: id, collection: "tasks", doc_id: "t1", bogus: 1 }],
       clax_db_batch: [{ url_or_id: id, writes: [] }, { url_or_id: id, writes: [{ op: "move", collection: "tasks", doc_id: "t1" }] }],
+      clax_agent_start: [{ url_or_id: id, request: {} }, { url_or_id: id, agent: "a/b", request: {}, bogus: 1 }],
+      clax_agent_run: [{ url_or_id: id }, { url_or_id: id, run_id: "r", bogus: 1 }],
       clax_queue_list: [{ state: "taken" }, { bogus: 1 }],
       clax_queue_claim: [{ queue: "q" }, { report_id: "r" }, { queue: "q", report_id: "r", bogus: 1 }],
       clax_queue_reply: [{ queue: "q", report_id: "r" }],

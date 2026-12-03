@@ -104,6 +104,9 @@ async fn mcp_lists_the_tools(path: &str) {
     assert_eq!(
         names,
         [
+            "agent_cancel",
+            "agent_run",
+            "agent_start",
             "ask",
             "asset_upload",
             "comments_handoff",

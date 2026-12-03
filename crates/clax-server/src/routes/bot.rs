@@ -434,6 +434,32 @@ pub fn line_labels(st: &Store) -> clax_core::Result<BTreeMap<String, (String, Un
         .collect())
 }
 
+/// The label and unit of usage line `line` by `labels` (from
+/// [`line_labels`]): its cost line's; for a pack's library compute line
+/// without one, `Library compute (<pack>)` in the unit of the line it is
+/// priced as ([`clax_store::credits::fallback_line`]); else the line's ID
+/// and no unit.
+fn line_label(labels: &BTreeMap<String, (String, Unit)>, line: &str) -> (String, Option<Unit>) {
+    use clax_store::credits::{fallback_line, library_pack};
+    if let Some((l, u)) = labels.get(line) {
+        return (l.clone(), Some(*u));
+    }
+    let Some(pack) = library_pack(line) else {
+        return (line.to_string(), None);
+    };
+    let mut at = line;
+    let unit = loop {
+        match fallback_line(at) {
+            Some(next) => match labels.get(next) {
+                Some((_, u)) => break Some(*u),
+                None => at = next,
+            },
+            None => break None,
+        }
+    };
+    (format!("Library compute ({pack})"), unit)
+}
+
 /// A line total `{line, label, unit, qty, credits_milli}` (with `extra`'s
 /// fields).
 pub fn line_total(
@@ -441,9 +467,8 @@ pub fn line_total(
     line: &str,
     t: &clax_store::credits::Totals,
 ) -> Value {
-    let (label, unit) = labels.get(line).map_or((line.to_string(), None), |(l, u)| {
-        (l.clone(), Some(u.as_str()))
-    });
+    let (label, unit) = line_label(labels, line);
+    let unit = unit.map(Unit::as_str);
     json!({"line": line, "label": label, "unit": unit, "qty": t.qty, "credits_milli": t.credits_milli,
            "cost_micro_usd": t.cost_micro_usd})
 }
@@ -635,9 +660,47 @@ pub fn reads_artifact(
 /// [`RunAccess::AdminReader`] where they read it ([`reads_artifact`]),
 /// else [`RunAccess::Overseer`].
 ///
+/// A run of one of a clax's own agents (`super::agent_runs`) has no
+/// readers: it is its person's and an admin's alone, as its contract
+/// says, since its request and result were made under its person's db
+/// rules. Where a thread run's access would be [`RunAccess::Reader`] it
+/// is 404; where [`RunAccess::AdminReader`], [`RunAccess::Overseer`]
+/// (its artifact, steps, events and result hidden).
+///
 /// # Errors
 /// As above; the store's.
 pub fn run_access(
+    st: &Store,
+    s_hosted: bool,
+    live: bool,
+    caller: &Caller,
+    run: &Run,
+) -> clax_core::Result<RunAccess> {
+    let access = thread_run_access(st, s_hosted, live, caller, run)?;
+    if !matches!(access, RunAccess::Reader | RunAccess::AdminReader) || !is_agent_run(st, run)? {
+        return Ok(access);
+    }
+    match access {
+        RunAccess::AdminReader => Ok(RunAccess::Overseer),
+        _ => Err(CoreError::NotFound),
+    }
+}
+
+/// Whether `run` is a run of one of a clax's own agents: started by
+/// `agent:<artifact ID>` (`clax_store::bot_runs::agent_started_by`).
+///
+/// # Errors
+/// The store's.
+pub fn is_agent_run(st: &Store, run: &Run) -> clax_core::Result<bool> {
+    Ok(st
+        .run_origin(&run.id)?
+        .and_then(|(started_by, _)| started_by)
+        .is_some_and(|s| s == clax_store::bot_runs::agent_started_by(&run.artifact_id)))
+}
+
+/// [`run_access`] as a thread run is read: before a clax's own agents'
+/// rule.
+fn thread_run_access(
     st: &Store,
     s_hosted: bool,
     live: bool,
@@ -822,8 +885,23 @@ pub async fn list(
             let runs = st
                 .runs_for_artifact(id.as_str(), RUNS_LISTED)?
                 .iter()
-                .map(|r| {
+                // A run of the clax's own agents is listed only to whoever
+                // may see it ([`run_access`]), and to an overseer as one.
+                .filter_map(|r| match is_agent_run(st, r) {
+                    Ok(false) => Some(Ok((r, None))),
+                    Ok(true) => match run_access(st, hosted, live, &caller, r) {
+                        Ok(a) => Some(Ok((r, Some(a)))),
+                        Err(CoreError::NotFound) => None,
+                        Err(e) => Some(Err(e)),
+                    },
+                    Err(e) => Some(Err(e)),
+                })
+                .map(|found| {
+                    let (r, agent_access) = found?;
                     let mut v = run_view(st, r)?;
+                    if agent_access == Some(RunAccess::Overseer) {
+                        for_overseer(&mut v);
+                    }
                     if !sees_failures {
                         run_without_instance_failure(&mut v, r.key_source == KeySource::Instance);
                     }
@@ -904,6 +982,19 @@ pub async fn get(
 pub struct StartBody {
     thread_ids: Vec<String>,
     artifact_id: String,
+    /// The artifact's long-lived state to start the run on, by name
+    /// ([`start_run`]); none when left out.
+    #[serde(default)]
+    kept: Option<String>,
+}
+
+/// The long-lived state a run is started on ([`start_run`]): its name,
+/// and whether the daemon is hosted, where its start is held to the
+/// artifact's share as its host's later checks are.
+#[derive(Clone, Copy, Debug)]
+pub struct KeptStart<'a> {
+    pub name: &'a str,
+    pub hosted: bool,
 }
 
 /// Who asks for a run: the person it acts for (a person key), and, when
@@ -975,8 +1066,18 @@ pub fn admit_run(
 /// ([`super::bot_joins::joined_bindings`]). The caller tells the driver
 /// ([`clax_http::bot::Runs::started`]) once it returns.
 ///
+/// With `kept`, the run is started on the artifact's long-lived state of
+/// that name, which it records in its bindings
+/// ([`clax_bot::kept::bindings`]): refused `invalid_name` for a name that
+/// is not a state's (one or more path segments of the store's grammar),
+/// and `forbidden` unless the sender may be on it
+/// ([`crate::bot::kept_allowed`], the check the run's host makes at each
+/// read and commit, asked of the sender's person and grant, which a run
+/// made for them, and any child of it, acts under).
+///
 /// # Errors
 /// As above; `NotFound` for no such artifact; the store's.
+#[allow(clippy::too_many_arguments)]
 pub fn start_run(
     st: &Store,
     bot: &Bot,
@@ -985,14 +1086,32 @@ pub fn start_run(
     aid: &ArtifactId,
     request: RequestKind,
     thread_ids: Vec<String>,
+    kept: Option<KeptStart<'_>>,
 ) -> clax_core::Result<Run> {
+    let hosted = kept.is_some_and(|k| k.hosted);
+    let kept = kept.map(|k| k.name);
     let person = sender.person.as_str();
     let art = st.get_artifact(aid)?.ok_or(CoreError::NotFound)?;
     if let Some(active) = st.active_run_on(&thread_ids)? {
         return Err(run_active(&active.id));
     }
+    if let Some(name) = kept {
+        clax_store::app_data::kept::check_state_name(name).map_err(|e| match e {
+            CoreError::Invalid { message, .. } => CoreError::invalid("invalid_name", message),
+            other => other,
+        })?;
+    }
     let (key_source, model) =
         admit_run(st, bot, ctx, person, Some(aid.as_str()), ModelTier::Default)?;
+    if kept.is_some() {
+        crate::bot::kept_allowed(
+            st,
+            hosted,
+            person,
+            sender.agent_grant.as_deref(),
+            aid.as_str(),
+        )?;
+    }
     let new = clax_store::bot_runs::NewRun {
         artifact_id: aid.as_str().to_string(),
         person: person.to_string(),
@@ -1018,11 +1137,187 @@ pub fn start_run(
         &new.web,
         &new.thread_ids,
     )?;
-    match joined {
+    // The clax's packs in force bind too, by hash, into every thread run
+    // on it (`clax_bot::library`); a pack its current version carries that
+    // is not in force is named among those left out.
+    let joined = if bot.packs {
+        let (packs, left_out, skills) = pack_bindings(st, aid, art.current_version)?;
+        if packs.is_empty() && left_out.is_empty() {
+            joined
+        } else {
+            let hosts: Vec<clax_store::bot_runs::StoredBinding> = joined
+                .as_ref()
+                .map(|b| {
+                    b.all()
+                        .iter()
+                        .filter(|b| b.surface() != clax_store::bot_runs::CLAX_SURFACE)
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            clax_bot::joins::bindings_of(aid.as_str(), &new.web, hosts, packs, &left_out, skills)
+        }
+    } else {
+        joined
+    };
+    let bindings = match (joined, kept) {
+        (joined, None) => joined,
+        // The joins' and the packs' bindings, `clax`'s first (with the
+        // packs left out), then the state's.
+        (Some(joined), Some(name)) => {
+            let mut all = joined.all().to_vec();
+            all.push(clax_store::bot_runs::StoredBinding::kept(
+                aid.as_str(),
+                name,
+            ));
+            Some(clax_store::bot_runs::Bindings::bound(all).map_err(CoreError::from)?)
+        }
+        (None, Some(name)) => Some(
+            clax_bot::kept::bindings(aid.as_str(), &new.web, name, Vec::new())
+                .map_err(CoreError::from)?,
+        ),
+    };
+    match bindings {
         None => st.create_run_exclusive(ctx, new)?,
         Some(bindings) => st.create_run_exclusive_bound(ctx, new, &bindings)?,
     }
     .map_err(|active| run_active(&active.id))
+}
+
+/// Whether `p`, a pack in force on `aid`, binds into a new run on this
+/// build, of whatever kind: not when its tests are decided failed here;
+/// with no result here it binds, and its tests are started in the
+/// background (`clax_store::Store::pack_bindable`, the installed check's
+/// answer). The one place a new run asks it.
+///
+/// # Errors
+/// The store's; the check's.
+pub fn pack_binds(
+    st: &Store,
+    aid: &ArtifactId,
+    p: &clax_store::pack_approvals::BindablePack,
+) -> clax_core::Result<bool> {
+    let pack = st
+        .version_packs(aid, p.version)?
+        .into_iter()
+        .find(|v| v.name == p.name && v.hash == p.hash);
+    match &pack {
+        Some(pack) => st.pack_bindable(aid, p.version, pack),
+        None => Ok(true),
+    }
+}
+
+/// The bindings of the packs in force on `aid` (version `current`), each
+/// pinned to its hash with the operations its approval brings to thread
+/// runs, in name order; and the packs the version carries that none is in
+/// force for, with their state (`waiting` or `withdrawn`). A pack in
+/// force whose approval brings no operation binds nothing and is not
+/// left out. Last, the skills of the packs bound that a run holding
+/// their operations is told of (`clax_bot::skills::skills_told`), read
+/// from the files each approval kept under its hash.
+///
+/// # Errors
+/// The store's.
+#[cfg(not(target_arch = "wasm32"))]
+fn pack_bindings(
+    st: &Store,
+    aid: &ArtifactId,
+    current: u32,
+) -> clax_core::Result<(
+    Vec<clax_store::bot_runs::StoredBinding>,
+    Vec<clax_bot::joins::PackLeftOut>,
+    Vec<clax_bot::skills::Listed>,
+)> {
+    // The version's packs first: a clax that carries none is read no
+    // further.
+    let carried = st.version_packs(aid, current)?;
+    if carried.is_empty() {
+        return Ok((Vec::new(), Vec::new(), Vec::new()));
+    }
+    // A pack whose tests are decided failed on this build is left out of
+    // new runs (`clax_server::pack_tests::Tests::bindable`); one with no
+    // result here binds, its tests decided in the background.
+    let mut left_out = Vec::new();
+    // A pack that calls another pack's library (reference 8.10) is bound
+    // as any other: its provider runs its dependencies at the hashes its
+    // approval recorded.
+    let mut in_force = Vec::new();
+    for p in st.packs_in_force(aid)? {
+        if pack_binds(st, aid, &p)? {
+            in_force.push(p);
+        } else {
+            left_out.push(clax_bot::joins::PackLeftOut {
+                name: p.name.clone(),
+                why: "tests_failed".into(),
+            });
+        }
+    }
+    let mut skills = Vec::new();
+    let packs = in_force
+        .iter()
+        .filter(|p| !p.thread_ops.is_empty())
+        .map(|p| {
+            let pin = clax_bot::library::PackPin {
+                artifact: aid.as_str().to_string(),
+                name: p.name.clone(),
+                hash: p.hash.clone(),
+                version: p.version,
+                data: p.data,
+            };
+            clax_bot::library::pack_binding(&pin, p.thread_ops.clone())
+        })
+        .collect::<Vec<_>>();
+    for p in &in_force {
+        if !packs.iter().any(|b| b.surface() == p.name) {
+            continue;
+        }
+        let Some(texts) = st.pack_text(&p.hash)? else {
+            continue;
+        };
+        // A pack with no skill file is read no further.
+        if !texts.files.keys().any(|path| path.starts_with("skills/")) {
+            continue;
+        }
+        match clax_bot::library::pack_of(&p.name, &texts.files) {
+            Ok(pack) => skills.extend(clax_bot::skills::skills_told(&pack, &p.hash, &p.thread_ops)),
+            Err(why) => tracing::warn!(
+                "a run on {aid} is told of no skill of the pack {} at {}: {why}",
+                p.name,
+                p.hash
+            ),
+        }
+    }
+    for carried in carried {
+        if in_force.iter().any(|p| p.name == carried.name)
+            || left_out.iter().any(|l| l.name == carried.name)
+        {
+            continue;
+        }
+        let state = st.pack_state(aid, &carried.name, &carried.hash)?;
+        let why = match state {
+            clax_store::pack_approvals::HashState::Withdrawn => "withdrawn",
+            _ => "waiting",
+        };
+        left_out.push(clax_bot::joins::PackLeftOut {
+            name: carried.name,
+            why: why.into(),
+        });
+    }
+    Ok((packs, left_out, skills))
+}
+
+/// No run binds a pack on the Worker ([`Bot::packs`] is false there).
+#[cfg(target_arch = "wasm32")]
+fn pack_bindings(
+    _st: &Store,
+    _aid: &ArtifactId,
+    _current: u32,
+) -> clax_core::Result<(
+    Vec<clax_store::bot_runs::StoredBinding>,
+    Vec<clax_bot::joins::PackLeftOut>,
+    Vec<clax_bot::skills::Listed>,
+)> {
+    Ok((Vec::new(), Vec::new(), Vec::new()))
 }
 
 /// What a person's comment on a thread ClaxBot answered does (spec
@@ -1081,6 +1376,7 @@ pub fn follow_up(
             aid,
             RequestKind::Thread,
             vec![tid.to_string()],
+            None,
         ) {
             Ok(run) => return Ok(Some(FollowUp::Started(run.id))),
             Err(CoreError::Invalid {
@@ -1182,6 +1478,7 @@ pub fn start_next_follow_up(st: &Store, bot: &Bot, tid: &str) -> clax_core::Resu
             &aid,
             RequestKind::Thread,
             vec![tid.to_string()],
+            None,
         ) {
             Ok(r) => {
                 st.remove_follow_up(seq)?;
@@ -1327,6 +1624,7 @@ pub async fn create(
                 &id,
                 RequestKind::Thread,
                 b.thread_ids,
+                b.kept.as_deref().map(|name| KeptStart { name, hosted }),
             )?;
             run_view(st, &run)
         })
@@ -1335,6 +1633,98 @@ pub async fn create(
         s.bot.runs.started(rid);
     }
     Ok((StatusCode::CREATED, Json(json!({"run": run}))).into_response())
+}
+
+/// That `caller`, who asks on artifact `aid` (live or not), may see and
+/// change its long-lived states: the artifact is there and they read it
+/// (else `NotFound`), and they hold what starting a run on a state takes
+/// ([`crate::bot::kept_allowed`], asked of them as a send's sender).
+fn may_keep(
+    st: &Store,
+    hosted: bool,
+    caller: &Caller,
+    person: &str,
+    aid: &ArtifactId,
+    live: bool,
+) -> clax_core::Result<()> {
+    st.get_artifact(aid)?.ok_or(CoreError::NotFound)?;
+    if !reads_artifact(st, hosted, caller, aid.as_str(), live)? {
+        return Err(CoreError::NotFound);
+    }
+    crate::bot::kept_allowed(st, hosted, person, None, aid.as_str())
+}
+
+/// `GET /api/artifacts/<id>/kept`: the artifact's long-lived states, each
+/// `{name, parts, bytes, updated_at}` with its `parts`, each `{part,
+/// version, bytes, updated_at}`, in name order; never a part's value.
+/// Only to whoever may start a run on them ([`may_keep`]); a state with
+/// no part is not listed.
+pub async fn kept_list(
+    State(s): State<AppState>,
+    d: DeniedToGrants,
+    p: Result<Path<String>, PathRejection>,
+) -> Result<Json<Value>, ApiError> {
+    d.refuse_agents()?;
+    let caller = d.caller(&s).await?;
+    let person = may_use(&caller)?;
+    let id = ArtifactId::parse(&path(p)?).map_err(|_| ApiError::not_found())?;
+    let (hosted, live) = (s.hosted.is_some(), s.live_ids.contains(id.as_str()));
+    let i = id.clone();
+    s.store_call(move |st| may_keep(st, hosted, &caller, &person, &i, live))
+        .await?;
+    let parts = s
+        .app_data_call(&id, clax_store::app_data::AppDataOp::KeptIndex, |r| {
+            r?.into_kept_index()
+        })
+        .await?;
+    let mut states: Vec<Value> = Vec::new();
+    for p in parts {
+        let part = json!({"part": p.part, "version": p.version, "bytes": p.bytes,
+                          "updated_at": p.updated_at});
+        match states.last_mut().filter(|s| s["name"] == p.name.as_str()) {
+            Some(state) => {
+                if let Some(a) = state["parts"].as_array_mut() {
+                    a.push(part);
+                }
+                state["bytes"] = json!(state["bytes"].as_u64().unwrap_or(0) + p.bytes);
+                if state["updated_at"].as_str() < Some(p.updated_at.as_str()) {
+                    state["updated_at"] = json!(p.updated_at);
+                }
+            }
+            None => states.push(json!({"name": p.name, "bytes": p.bytes,
+                                       "updated_at": p.updated_at, "parts": [part]})),
+        }
+    }
+    Ok(Json(json!({"states": states})))
+}
+
+/// `DELETE /api/artifacts/<id>/kept/<name>`: removes every part of the
+/// state `name` (`invalid_name` for a name that is not a state's), and
+/// answers `{name, parts}`, how many there were. Only to whoever may start
+/// a run on it ([`may_keep`]). Runs on it are not refused or stopped: the
+/// parts go in one transaction of the artifact's store, a run's next
+/// `kept.read` finds them absent, and a commit pinned to a version it read
+/// meets `conflict`.
+pub async fn kept_delete(
+    State(s): State<AppState>,
+    d: DeniedToGrants,
+    _o: SameOrigin,
+    p: Result<Path<(String, String)>, PathRejection>,
+) -> Result<Json<Value>, ApiError> {
+    d.refuse_agents()?;
+    let caller = d.caller(&s).await?;
+    let person = may_use(&caller)?;
+    let (aid, name) = path(p)?;
+    let id = ArtifactId::parse(&aid).map_err(|_| ApiError::not_found())?;
+    clax_store::app_data::kept::check_state_name(&name)
+        .map_err(|e| ApiError::bad_request("invalid_name", e.to_string()))?;
+    let (hosted, live) = (s.hosted.is_some(), s.live_ids.contains(id.as_str()));
+    let i = id.clone();
+    s.store_call(move |st| may_keep(st, hosted, &caller, &person, &i, live))
+        .await?;
+    let op = clax_store::app_data::AppDataOp::KeptDelete { name: name.clone() };
+    let parts = s.app_data_call(&id, op, |r| r?.into_kept_deleted()).await?;
+    Ok(Json(json!({"name": name, "parts": parts})))
 }
 
 /// `POST /api/bot/runs/<id>/cancel` (see the module documentation).
@@ -1506,6 +1896,30 @@ fn credits_by_step(st: &Store, run: &str) -> clax_core::Result<BTreeMap<i64, i64
 /// ran on), absent for a step stored without it. Readers of the artifact
 /// never see it ([`for_reader`]), nor does anyone but an admin of a call
 /// on the instance's key ([`without_instance_failure`]).
+/// What a script step of a run started on a long-lived state did with it,
+/// from the step's payload (`clax_bot::kept`): the state's name and the
+/// parts the step began with, read and committed, each `{part, version}`,
+/// never a value. `None` for a step that touched no state.
+fn kept_record(k: &Value) -> Option<Value> {
+    let name = k.get("name")?.as_str()?;
+    let refs = |key: &str| -> Vec<Value> {
+        k.get(key)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|r| {
+                Some(json!({"part": r.get("part")?.as_str()?, "version": r.get("version")?.as_u64()?}))
+            })
+            .collect()
+    };
+    Some(json!({
+        "name": name,
+        "began": refs("began"),
+        "read": refs("read"),
+        "committed": refs("committed"),
+    }))
+}
+
 pub fn step_view(s: &clax_store::bot_runs::Step, credits_milli: i64) -> Value {
     use clax_store::bot_runs::StepKind;
     let mut v = json!({
@@ -1565,6 +1979,9 @@ pub fn step_view(s: &clax_store::bot_runs::Step, credits_milli: i64) -> Value {
             set("value", out["value"].clone());
             set("error", out["error"]["message"].clone());
             set("cpu_ms", json!(out["cpu_us"].as_u64().unwrap_or(0) / 1000));
+            if let Some(kept) = kept_record(&p["kept"]) {
+                set("kept", kept);
+            }
         }
         StepKind::Finish => {
             set("summary", p["summary"].clone());

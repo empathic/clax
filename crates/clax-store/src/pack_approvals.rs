@@ -103,6 +103,8 @@ pub struct BindablePack {
     pub version: u32,
     pub data: u32,
     pub thread_ops: Vec<String>,
+    /// The packs it depends on, at the hashes it was approved with.
+    pub deps: Vec<Dep>,
 }
 
 /// The kept text of a hash's files.
@@ -184,6 +186,75 @@ pub fn pack_callable_in(tx: &Tx<'_>, id: &str, name: &str, hash: &str) -> Result
     callable_in(tx.0, id, name, hash)
 }
 
+/// Why a run pinned to `name` at `hash`, whose `data` is `data`, may not
+/// write through the pack now, inside the transaction `tx` (the guard of
+/// a library's batch, the Pack API reference 9.1 and 9.4); `None` when it
+/// may. It may not when its approval is withdrawn (or gone with the
+/// artifact), and when the hash is not the one in force on `id` and the
+/// hash in force has a greater `data`: the stored shape changed, and only
+/// the newer library writes it (`pack_data_changed`).
+///
+/// # Errors
+/// The database's.
+pub fn pack_unwritable_in(
+    tx: &Tx<'_>,
+    id: &str,
+    name: &str,
+    hash: &str,
+    data: u32,
+) -> Result<Option<String>> {
+    unwritable_in(tx.0, id, name, hash, data)
+}
+
+fn unwritable_in(
+    c: &Connection,
+    id: &str,
+    name: &str,
+    hash: &str,
+    data: u32,
+) -> Result<Option<String>> {
+    if !callable_in(c, id, name, hash)? {
+        return Ok(Some(format!(
+            "the pack {name}'s approval at the hash this run is bound to was withdrawn"
+        )));
+    }
+    let Ok(aid) = ArtifactId::parse(id) else {
+        return Ok(None);
+    };
+    let in_force = in_force_in(c, &aid)?;
+    Ok(data_changed(
+        name,
+        in_force.get(name).map(|p| (p.hash.as_str(), p.data)),
+        hash,
+        data,
+    ))
+}
+
+/// The 9.4 rule alone (the Pack API reference): why the pack `name` at
+/// `hash`, whose `data` is `data`, may not write given the hash and
+/// `data` in force (`in_force`, `None` when none is): only when another
+/// hash is in force with a greater `data` (`pack_data_changed`). What
+/// [`pack_unwritable_in`] applies after the approval's own check, and
+/// what the clax's page applies to its version's pack (its pack
+/// descriptor carries `in_force`; `web/bridge/src/pack/rules.ts`
+/// `dataChanged`, held equal by the conformance fixture
+/// `crates/clax-pack-run/conformance/page/data.json`).
+#[must_use]
+pub fn data_changed(
+    name: &str,
+    in_force: Option<(&str, u32)>,
+    hash: &str,
+    data: u32,
+) -> Option<String> {
+    match in_force {
+        Some((h, d)) if h != hash && d > data => Some(format!(
+            "pack_data_changed: the pack {name} in force writes data version {d}, and this \
+             hash writes version {data}: only a library at the newer hash may write"
+        )),
+        _ => None,
+    }
+}
+
 fn callable_in(c: &Connection, id: &str, name: &str, hash: &str) -> Result<bool> {
     Ok(c.prepare_cached(
         "SELECT withdrawn_at IS NULL FROM pack_approvals
@@ -248,9 +319,14 @@ fn in_force_in(c: &Connection, id: &ArtifactId) -> Result<BTreeMap<String, Binda
             data: r.get(3)?,
             thread_ops: serde_json::from_str(&ops)
                 .map_err(|_| corrupt(id.as_str(), "pack_approvals.thread_ops_json"))?,
+            deps: Vec::new(),
         };
         let deps: Vec<Dep> = serde_json::from_str(&deps)
             .map_err(|_| corrupt(id.as_str(), "pack_approvals.deps_json"))?;
+        let pack = BindablePack {
+            deps: deps.clone(),
+            ..pack
+        };
         let newer = best
             .get(&pack.name)
             .is_none_or(|(b, _)| pack.version > b.version);
@@ -471,6 +547,21 @@ impl Store {
     /// The database's.
     pub fn pack_callable(&self, id: &ArtifactId, name: &str, hash: &str) -> Result<bool> {
         self.with_read(|c| callable_in(c, id.as_str(), name, hash))
+    }
+
+    /// Why a run pinned to `name` at `hash` (whose `data` is `data`) may
+    /// not write through it now ([`pack_unwritable_in`]).
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn pack_unwritable(
+        &self,
+        id: &ArtifactId,
+        name: &str,
+        hash: &str,
+        data: u32,
+    ) -> Result<Option<String>> {
+        self.with_read(|c| unwritable_in(c, id.as_str(), name, hash, data))
     }
 
     /// The texts kept for `hash`, while an approval names it.

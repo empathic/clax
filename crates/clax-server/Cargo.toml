@@ -30,6 +30,10 @@ clax-http = { path = "../clax-http" }
 clax-rt = { path = "../clax-rt" }
 clax-bot = { path = "../clax-bot" }
 clax-bot-sandbox = { path = "../clax-bot-sandbox" }
+# The version check of a native daemon (src/packs.rs), and the check of
+# every write of the packs' variants, which the Worker's artifact stores
+# take too (src/variants.rs).
+clax-pack = { path = "../clax-pack" }
 clax-surface = { path = "../clax-surface" }
 anyhow.workspace = true
 axum.workspace = true
@@ -68,10 +72,11 @@ rmcp = { workspace = true, features = ["transport-streamable-http-server"] }
 socket2 = "0.6"
 tokio = { workspace = true, features = ["full"] }
 tracing-subscriber.workspace = true
-# The version check of a native daemon (src/packs.rs): a clax's packs,
-# checked before a version that lists them is recorded. A Worker installs
-# none, so its store refuses packs (`packs_unavailable`).
-clax-pack = { path = "../clax-pack" }
+# A run's pack calls (src/bot/library.rs) and the packs' tests in the
+# version check (src/pack_tests.rs): the library runtime over the daemon's
+# documents, and a pack's cases on scratch stores. Packs are refused on the
+# Worker.
+clax-pack-run = { path = "../clax-pack-run" }
 
 # The MCP adapter's tool set holds rmcp's `local` tool router, which is
 # not `Send`; a Worker has one thread.

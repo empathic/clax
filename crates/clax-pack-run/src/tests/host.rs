@@ -188,6 +188,30 @@ async fn an_id_holding_a_slash_is_checked_at_its_document_s_collection() {
     assert_eq!(code(&got), "forbidden");
 }
 
+// Section 6.4: a library's write of a variant is checked as every
+// writer's is.
+
+#[tokio::test]
+async fn a_library_s_write_of_a_variant_is_checked() {
+    let docs = ScratchDocs::new(&seed(json!({}))).unwrap();
+    let pack = board_needing(&["clax:agents"], &["clax:agents"]);
+    let journal = MemoryJournal::new();
+    let host = LibraryHost::new(&pack, &docs, &journal, &AllowAll);
+    let got = host
+        .call(
+            "db.batch",
+            json!([[{"op": "set", "collection": "clax:agents", "id": "mine",
+                     "data": {"base": "board/groomer", "kind": "task"}}]]),
+        )
+        .await;
+    let Err(e) = got else {
+        panic!("answered {got:?}")
+    };
+    assert_eq!(e.code, "invalid", "{e:?}");
+    assert!(e.message.contains("unknown_field: /kind: "), "{e:?}");
+    assert_eq!(docs.doc_seq().unwrap(), 0, "nothing written");
+}
+
 #[tokio::test]
 async fn collections_are_filtered_by_read_and_write_and_never_refused() {
     let docs = ScratchDocs::new(&seed(json!({

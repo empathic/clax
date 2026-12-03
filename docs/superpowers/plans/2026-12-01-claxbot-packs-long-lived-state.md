@@ -77,7 +77,7 @@ CREATE TABLE kept_parts (
 
 - The document store keeps only a document's current version.
 - A step's payload is written only at commit (`commit_bot_step_on`, `bot_runs.rs:2451-2500`), and an open step's row holds only `observed_json` (`observe_step`, `bot_runs.rs:2616-2648`). No limit caps a payload's size. On the Worker it is charged by size (`step_usage`, `crates/clax-bot/src/run.rs:1054-1071`).
-- **Recommendation: copy the values.** Add the column `bot_steps.kept_json` (instance migration 72, the next free on main; renumber if another branch lands first).
+- **Recommendation: copy the values.** Add the column `bot_steps.kept_json` (instance migration 73, after the pack tables' 72; renumber if another branch lands first).
   - At a script step's begin, the run loop takes the snapshot the row holds, or reads one, checks it, and writes it once with `Store::set_step_kept_once` (the first writer wins).
   - The commit sets the column to NULL, and the step's payload keeps only the parts' names and versions.
   - A crash between the read and the write leaves no call made, so the next attempt reads again with nothing to diverge from.
@@ -187,7 +187,7 @@ CREATE TABLE kept_parts (
 
 **T3. The step's snapshot, the binding, and the authority check.** Parallel with T1 and T2.
 - **Files:**
-  - `crates/clax-store/src/migrations.rs` (72: `ALTER TABLE bot_steps ADD COLUMN kept_json TEXT`);
+  - `crates/clax-store/src/migrations.rs` (73: `ALTER TABLE bot_steps ADD COLUMN kept_json TEXT`);
   - `crates/clax-store/src/bot_runs.rs`: `KEPT_SURFACE = "kept"`; `StoredBinding::kept(aid, name)`; `Store::step_kept(run, n)`; `Store::set_step_kept_once(run, driver, n, json) -> String`; the commit and pruning clear the column;
   - `crates/clax-store/src/people.rs`: `Store::check_kept_in(tx, person, agent_grant, aid) -> Result<()>` (option A).
 - **Tests:** store unit tests, including a revoked person or grant giving `forbidden`, and the migration tests. Run `just test-affected`.
@@ -231,7 +231,29 @@ CREATE TABLE kept_parts (
 - Handles held in `kept` do not keep a session alive (its section 17.4).
 - Its migration takes the next number.
 
-## 10. Questions for the owner
+## 10. T3 and T4 as built
+
+Where the code departs from sections 1 to 9:
+
+- **Authority is option A,** the owner's choice still open (question 1): `Store::check_kept_in` and `Store::check_kept` (`crates/clax-store/src/people.rs`), with a `status:needs-decision` record on them. The server adds, on a hosted daemon, that the run's document level there (`db_caller`, which holds an artifact beyond its person's reach to its share) is `admin`: one function, `clax_server::bot::kept_allowed`, asked at a run's start and by the host before each read and commit.
+- **A commit's right is decided before its write.** Its journal row is written with no second check, and a failure once the write may have landed abandons the attempt (`Answer::abandoned`, `kept::CODE_UNJOURNALED`): the script is not answered, the tick fails, and the step made again is answered from the artifact's `applied_ops`.
+- **A snapshot read that fails for a while** (a transient store error, `host::transient`, now answered `retryable`) fails the tick; only `forbidden`, `not_found`, a state or snapshot not as written, and `kept_too_large` end the run (`kept::ends_the_run`). `kept_too_large` is a snapshot at least the script's memory limit (`Limits::memory_bytes`), the one bound an existing limit yields.
+- **`BotHost::kept_read(run, name, parts)` takes the run's row,** not an `OpCtx`: the snapshot read has no place. `BotHost::plan_kept_commit(cx, name, writes)` is as planned, its plan journaling `kept::committed_answer`.
+- **The snapshot is the session's,** asked of every session by the script step (`StepSession::kept`, default `None`), not read by `script.rs` itself, which still names no surface. A snapshot the host refuses (not retryable) ends the run `failed` with its code (`forbidden`) before the script runs; a retryable failure fails the tick.
+- **`bot_steps.kept_json`** holds the parts with their versions and JSON text (`[{part, version, json}]`), and the step's payload, under `kept`, holds `name`, `began`, `read` and `committed` as names and versions, no value (section 7's `committed` values are left to the owner's question 5).
+- **No new bound.** The snapshot is bounded by the store, which keeps a state's parts within `MAX_UNLIMITED_QUERY_BYTES` together at each commit (`resource_exhausted`), so section 8 item 4 needs no check of the run loop's.
+- **The registry** leaves the `kept` binding out of `RunSurfaces::operations` and `RunSurfaces::definitions`, so the prompt and its goldens are unchanged until T5 adds the declaration.
+- **The start option** is `kept` on `POST /api/bot/runs` (`StartBody`, `routes::bot::start_run`): `invalid_name` for a name that is not a state's, `forbidden` for a sender the rule refuses, and the run made with bindings of version 2 (`clax`'s, the joins', then `StoredBinding::kept`). Every other send path passes none. On the hosted Worker the artifact store's kept operations exist (`AppDataOp::KeptRead`, `KeptCommit` reach the artifact's Durable Object through `AppData::apply`), so the option is not refused there.
+- **A child run** has no operation yet; the rule is asked of the person and grant a child acts under, so it holds for a child exactly when it holds for its parent.
+
+T5 and T6 as built:
+
+- **T5:** a run with a `kept` binding reads, after the rest of its system prompt, the piece `src/kept.prompt.md` (`kept::prompt`, its bounds filled from `MAX_KEPT_PART_BYTES` and `MAX_BATCH`), and its pieces have one more, `kept` (`prompt::system_of`, `system_pieces_of`). A run without one is sent `system_prompt`'s text byte for byte (`prompt::kept` tests against every kind and web shape; the existing goldens are unchanged); the new golden is `prompt.system.thread.kept.golden`. The piece goes after the prompt rather than into `{declarations}`, so the prompt file and its slots are untouched.
+- **T6:** `GET /api/artifacts/<id>/kept` (states with parts' names, versions and sizes, from `AppData::kept_index`; no value) and `DELETE /api/artifacts/<id>/kept/<name>`, both behind `clax_server::bot::kept_allowed`. A delete does not refuse runs on the state (the parts and the runs are in two stores, so no refusal could be atomic): their next read finds the parts gone. The instance setting for thread runs (section 6, question 2) is not built: the plan makes it the owner's to decide.
+
+Left: the thread-run setting (question 2), T7 (the run panel), and what section 9 lists for when pull request 144 lands.
+
+## 11. Questions for the owner
 
 1. The grant: A, `clax-db` at `admin`, or B, a new type `clax-kept`? Recommend A.
 2. Should thread runs start on `thread/<thread ID>`, behind an instance setting that is off by default, before step 7? Recommend yes.

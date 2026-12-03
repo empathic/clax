@@ -4,6 +4,7 @@
 use crate::collection::covered;
 use crate::doc::{self, array, at, idx, object, ptr, string};
 use crate::entries::{Agent, Case, Files, Skill, Text, read_agent, read_case, read_skill};
+use crate::eval_case::AgentKinds;
 use crate::hash::{PackHash, pack_hash};
 use crate::library::{Library, read_library};
 use crate::manifest::{self, Manifest};
@@ -117,6 +118,13 @@ impl ValidPack {
         self.library.as_ref()?.body(op, args)
     }
 
+    /// The module the clax's own page runs the library as (section 8.11,
+    /// [`crate::page_module`]), when the pack has a library.
+    #[must_use]
+    pub fn page_module(&self) -> Option<String> {
+        self.library.as_ref().map(Library::page_module)
+    }
+
     /// Whether the library may read `collection` (section 3.2), under
     /// the clax's own db rules `rules`.
     #[must_use]
@@ -169,7 +177,16 @@ enum Role {
     Case(String),
     /// A text file under `skills/`, `agents/` or `cases/`.
     Text(&'static str),
+    /// A `.json` file below `cases/fixtures/`: the documents an eval's
+    /// `fixture` names (section 7.7), from Pack API 1.1. Taken only once
+    /// the pack's version is known ([`fixtures_stage`]).
+    Fixture,
 }
+
+/// Why a `.json` file is in no place of a 1.0 pack's layout (step `B1`):
+/// what is said of a fixture's file in a pack that does not name 1.1 or
+/// later.
+const JSON_PLACE: &str = "a `.json` file of a pack is `pack.json`, or an entry directly in `skills/`, `agents/` or `cases/`";
 
 /// The role of the file at `rel` from a pack's directory (steps `B1`
 /// and `B3`).
@@ -228,10 +245,15 @@ fn role(rel: &str) -> Result<Role, Fail> {
         }
     };
     if let Some(name) = rest.strip_suffix(".json") {
+        if dir == "cases"
+            && rest
+                .strip_prefix(crate::eval_case::FIXTURES_DIR)
+                .is_some_and(|r| r.starts_with('/'))
+        {
+            return Ok(Role::Fixture);
+        }
         if rest.contains('/') {
-            return Err(unexpected(
-                "a `.json` file of a pack is `pack.json`, or an entry directly in `skills/`, `agents/` or `cases/`",
-            ));
+            return Err(unexpected(JSON_PLACE));
         }
         let of = match dir {
             "skills" => NameOf::Skill,
@@ -267,7 +289,8 @@ fn limit(role: &Role, settings: &Settings) -> usize {
         Role::Surface => settings.surface_bytes,
         Role::Library => settings.library_bytes,
         Role::Skill(_) | Role::Agent(_) => settings.entry_bytes,
-        Role::Case(_) | Role::Text("cases") => settings.case_bytes,
+        // A fixture is a case's documents, held to a case's limit.
+        Role::Case(_) | Role::Text("cases") | Role::Fixture => settings.case_bytes,
         Role::Text("skills") => settings.text_bytes,
         Role::Text(_) => settings.words_bytes,
     }
@@ -637,6 +660,8 @@ pub fn check_read(
                 Err(fail) => w.refuse("pack.json", fail),
             }
         }
+        let version = w.pack.manifest.as_ref().map(|m| m.version);
+        fixtures_stage(&mut w, version, settings, &cut);
         work.push(w);
     }
 
@@ -1008,7 +1033,8 @@ fn finish(
     }
 }
 
-/// The checks of each file by itself (steps `B1` to `B6`).
+/// The checks of each file by itself (steps `B1` to `B6`). A fixture's
+/// file waits for the pack's version ([`fixtures_stage`]).
 fn files_stage(w: &mut Work, settings: &Settings, cut: &BTreeMap<String, u64>) {
     let paths: Vec<String> = w.pack.files.keys().cloned().collect();
     for rel in &paths {
@@ -1019,26 +1045,10 @@ fn files_stage(w: &mut Work, settings: &Settings, cut: &BTreeMap<String, u64>) {
                 continue;
             }
         };
-        let size = cut
-            .get(rel)
-            .copied()
-            .unwrap_or(w.pack.files[rel].len() as u64);
-        let max = limit(&role, settings);
+        let fixture = role == Role::Fixture;
         w.roles.insert(rel.clone(), role);
-        if size > max as u64 {
-            w.refuse(
-                rel,
-                Fail::new(
-                    Step::B4,
-                    Code::TooLarge,
-                    Place::Whole,
-                    too_large(usize::try_from(size).unwrap_or(usize::MAX), max),
-                ),
-            );
-            continue;
-        }
-        if let Err(fail) = text::text(&w.pack.files[rel]) {
-            w.refuse(rel, fail);
+        if !fixture {
+            file_stage(w, rel, settings, cut);
         }
     }
     for fixed in ["pack.json", "surface.d.ts"] {
@@ -1056,6 +1066,62 @@ fn files_stage(w: &mut Work, settings: &Settings, cut: &BTreeMap<String, u64>) {
     }
 }
 
+/// The checks of the file at `rel` by itself that follow its place in the
+/// layout (steps `B4` to `B6`).
+fn file_stage(w: &mut Work, rel: &str, settings: &Settings, cut: &BTreeMap<String, u64>) {
+    let Some(role) = w.roles.get(rel) else { return };
+    let size = cut
+        .get(rel)
+        .copied()
+        .unwrap_or(w.pack.files[rel].len() as u64);
+    let max = limit(role, settings);
+    if size > max as u64 {
+        w.refuse(
+            rel,
+            Fail::new(
+                Step::B4,
+                Code::TooLarge,
+                Place::Whole,
+                too_large(usize::try_from(size).unwrap_or(usize::MAX), max),
+            ),
+        );
+        return;
+    }
+    if let Err(fail) = text::text(&w.pack.files[rel]) {
+        w.refuse(rel, fail);
+    }
+}
+
+/// The files below `cases/fixtures/`, once the pack's version is read:
+/// in a pack that names Pack API 1.1 or later, each is checked as any
+/// file is (steps `B4` to `B6`); in one that names 1.0, or whose
+/// `pack.json` is refused, each is in no place of the layout and is
+/// refused at `B1`, as 1.0 refuses it.
+fn fixtures_stage(
+    w: &mut Work,
+    version: Option<Version>,
+    settings: &Settings,
+    cut: &BTreeMap<String, u64>,
+) {
+    let fixtures: Vec<String> = w
+        .roles
+        .iter()
+        .filter(|(_, r)| **r == Role::Fixture)
+        .map(|(p, _)| p.clone())
+        .collect();
+    for rel in fixtures {
+        if version.is_some_and(|v| v >= Version::V1_1) {
+            file_stage(w, &rel, settings, cut);
+        } else {
+            w.roles.remove(&rel);
+            w.refuse(
+                &rel,
+                Fail::new(Step::B1, Code::UnexpectedFile, Place::Whole, JSON_PLACE),
+            );
+        }
+    }
+}
+
 /// The checks of the skills, agents and cases (steps `F` to `H`) and of
 /// the files no entry names (step `I1`).
 fn entries_stage(w: &mut Work, version: Version, settings: &Settings, surface: &dyn PackSurface) {
@@ -1065,7 +1131,17 @@ fn entries_stage(w: &mut Work, version: Version, settings: &Settings, surface: &
         .map(|(p, r)| (p.clone(), r.clone()))
         .collect();
     let mut named: BTreeSet<String> = BTreeSet::new();
-    let (mut skills_whole, mut agents_whole) = (true, true);
+    let (mut skills_whole, mut agents_whole, mut cases_whole) = (true, true, true);
+    // The agents an eval may name: every agent file's name, with its
+    // kind once read. `agents/` comes before `cases/` in the paths'
+    // order, so every agent is read before any case.
+    let mut agent_kinds: AgentKinds = roles
+        .iter()
+        .filter_map(|(_, r)| match r {
+            Role::Agent(name) => Some((name.clone(), None)),
+            _ => None,
+        })
+        .collect();
     let (mut skill_count, mut agent_count) = (0, 0);
     for (rel, role) in &roles {
         match role {
@@ -1077,6 +1153,7 @@ fn entries_stage(w: &mut Work, version: Version, settings: &Settings, surface: &
             match role {
                 Role::Skill(_) => skills_whole = false,
                 Role::Agent(_) => agents_whole = false,
+                Role::Case(_) => cases_whole = false,
                 _ => {}
             }
             continue;
@@ -1101,6 +1178,7 @@ fn entries_stage(w: &mut Work, version: Version, settings: &Settings, surface: &
                     if let Text::File { path, .. } = &agent.words {
                         named.insert(path.clone());
                     }
+                    agent_kinds.insert(name.clone(), Some(agent.kind.clone()));
                     w.pack.agents.insert(name.clone(), agent);
                 }
                 Err(fail) => {
@@ -1108,12 +1186,27 @@ fn entries_stage(w: &mut Work, version: Version, settings: &Settings, surface: &
                     w.refuse(rel, fail);
                 }
             },
-            Role::Case(name) => match read_case(&text, version, settings, surface) {
-                Ok(case) => {
-                    w.pack.cases.insert(name.clone(), case);
+            Role::Case(name) => {
+                match read_case(
+                    &text,
+                    version,
+                    settings,
+                    &w.pack.files,
+                    &agent_kinds,
+                    surface,
+                ) {
+                    Ok(case) => {
+                        if let Some(path) = case.eval().and_then(|e| e.fixture_file.as_ref()) {
+                            named.insert(path.clone());
+                        }
+                        w.pack.cases.insert(name.clone(), case);
+                    }
+                    Err(fail) => {
+                        cases_whole = false;
+                        w.refuse(rel, fail);
+                    }
                 }
-                Err(fail) => w.refuse(rel, fail),
-            },
+            }
             _ => {}
         }
     }
@@ -1145,9 +1238,23 @@ fn entries_stage(w: &mut Work, version: Version, settings: &Settings, surface: &
             );
         }
     }
-    // I1. A text file is known to be named by no entry only when every
-    // entry of its directory was read.
+    // I1. A text file, or a fixture's, is known to be named by no entry
+    // only when every entry of its directory was read.
     for (rel, role) in &roles {
+        if *role == Role::Fixture {
+            if cases_whole && !named.contains(rel) && !w.refused.contains(rel) {
+                w.refuse(
+                    rel,
+                    Fail::new(
+                        Step::I1,
+                        Code::UnexpectedFile,
+                        Place::Whole,
+                        "no eval of `cases/` names this fixture in its `fixture`",
+                    ),
+                );
+            }
+            continue;
+        }
         let Role::Text(dir) = role else { continue };
         let unnamed = match *dir {
             "skills" => skills_whole && !named.contains(rel),

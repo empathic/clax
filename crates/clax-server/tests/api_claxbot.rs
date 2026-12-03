@@ -3051,6 +3051,153 @@ async fn me_turns_web_off() {
     assert_eq!(v["web"]["on"], true);
 }
 
+/// A send that names a long-lived state starts a run that records it,
+/// beside its artifact; a name that is not a state's is refused
+/// `invalid_name`; and one whose sender may not use the clax's
+/// long-lived state (no `clax-db` `write` at `admin` there) is refused
+/// `forbidden`, making no run.
+#[tokio::test]
+async fn a_send_on_a_long_lived_state_takes_the_right_to_it() {
+    let p = people().await;
+    let ts = &p.ts;
+    configured(ts).await;
+    let (aid, tid) = artifact_with_thread(ts).await;
+    let body =
+        |tid: &str, kept: &str| json!({"thread_ids": [tid], "artifact_id": aid, "kept": kept});
+    let (s, v) = call(
+        ts,
+        &Who::OwnerBrowser,
+        Method::POST,
+        "/api/bot/runs",
+        body(&tid, "a/../b"),
+    )
+    .await;
+    assert_eq!((s, code(&v)), (400, "invalid_name"), "{v}");
+    let (s, v) = call(
+        ts,
+        &Who::OwnerBrowser,
+        Method::POST,
+        "/api/bot/runs",
+        body(&tid, "triage/c1"),
+    )
+    .await;
+    assert_eq!(s, 201, "{v}");
+    let rid = v["run"]["id"].as_str().unwrap().to_string();
+    let (_, made, _) = ts.store.run_with_steps_as_made(&rid).unwrap().unwrap();
+    let bindings: Value = serde_json::from_str(&made.bindings_json).unwrap();
+    assert_eq!(bindings["bindings"][0]["surface"], "clax");
+    let kept = bindings["bindings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["surface"] == "kept")
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        (&kept["scope"], &kept["operations"]),
+        (
+            &json!({"artifact": aid, "name": "triage/c1"}),
+            &json!(["kept.read", "kept.commit"])
+        )
+    );
+
+    // Sam may send the thread, as a collaborator, but is no admin of the
+    // owner's artifact's documents.
+    ts.store
+        .set_flags(
+            &AuditCtx::DAEMON,
+            &p.sam.1,
+            &[(clax_store::flags::Flag::Claxbot, true)],
+        )
+        .unwrap();
+    let tid2 = ts.thread(&aid, 1, "And bigger").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (s, v) = call(
+        ts,
+        &Who::Person(p.sam.0.clone()),
+        Method::POST,
+        "/api/bot/runs",
+        body(&tid2, "triage/c1"),
+    )
+    .await;
+    assert_eq!((s, code(&v)), (403, "forbidden"), "{v}");
+    assert!(ts.store.active_run_on(&[tid2]).unwrap().is_none());
+}
+
+/// A clax's long-lived states are listed with their parts' names,
+/// versions and sizes and no value, and deleted whole, by whoever may
+/// start a run on them: the owner here; Sam, a collaborator who is no
+/// admin of the owner's artifact's documents, is refused both.
+#[tokio::test]
+async fn a_claxs_states_are_listed_without_values_and_deleted_whole() {
+    use clax_store::app_data::{KeptPin, KeptWrite, WriteCtx};
+    let p = people().await;
+    let ts = &p.ts;
+    let (aid, _) = artifact_with_thread(ts).await;
+    let data = clax_store::app_data::shim::Docs::of(&ts.store)
+        .data(&clax_core::ArtifactId::parse(&aid).unwrap())
+        .unwrap();
+    let write = |name: &str, part: &str, json: &str| {
+        data.kept_commit(
+            &WriteCtx::of(&AuditCtx::DAEMON),
+            name,
+            vec![KeptWrite {
+                part: part.into(),
+                pin: KeptPin::Absent,
+                value: Some(json.into()),
+            }],
+        )
+        .unwrap()[0]
+            .version
+            .unwrap()
+    };
+    let v1 = write("triage/c1", "seen", r#"["secret"]"#);
+    let v2 = write("other", "n", "1");
+    let path = format!("/api/artifacts/{aid}/kept");
+    let (s, v) = call(ts, &Who::OwnerBrowser, Method::GET, &path, Value::Null).await;
+    assert_eq!(s, 200, "{v}");
+    let states = v["states"].as_array().unwrap();
+    assert_eq!(states.len(), 2);
+    assert_eq!(states[0]["name"], "other");
+    assert_eq!(states[1]["name"], "triage/c1");
+    assert_eq!(states[1]["bytes"], 10);
+    assert_eq!(states[1]["parts"][0]["version"], v1, "{v}");
+    assert_eq!(states[0]["parts"][0]["version"], v2);
+    assert!(!v.to_string().contains("secret"), "no value: {v}");
+
+    ts.store
+        .set_flags(
+            &AuditCtx::DAEMON,
+            &p.sam.1,
+            &[(clax_store::flags::Flag::Claxbot, true)],
+        )
+        .unwrap();
+    let sam = Who::Person(p.sam.0.clone());
+    let (s, v) = call(ts, &sam, Method::GET, &path, Value::Null).await;
+    assert_eq!((s, code(&v)), (403, "forbidden"), "{v}");
+    let one = format!("{path}/triage/c1");
+    let (s, v) = call(ts, &sam, Method::DELETE, &one, Value::Null).await;
+    assert_eq!((s, code(&v)), (403, "forbidden"), "{v}");
+
+    let (s, v) = call(
+        ts,
+        &Who::OwnerBrowser,
+        Method::DELETE,
+        &format!("{path}/bad%20name"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!((s, code(&v)), (400, "invalid_name"), "{v}");
+    let (s, v) = call(ts, &Who::OwnerBrowser, Method::DELETE, &one, Value::Null).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v, json!({"name": "triage/c1", "parts": 1}));
+    let (_, v) = call(ts, &Who::OwnerBrowser, Method::GET, &path, Value::Null).await;
+    assert_eq!(v["states"].as_array().unwrap().len(), 1);
+    assert_eq!(v["states"][0]["name"], "other");
+}
+
 #[tokio::test]
 async fn me_put_needs_a_field() {
     let p = people().await;

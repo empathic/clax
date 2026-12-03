@@ -22,7 +22,10 @@
 //!   [`LibraryHost`] and settles it as section 8.8 says
 //!   ([`LibraryOutcome`]);
 //! - [`run_case`] runs one of a pack's cases on a scratch store, and
-//!   [`run_cases`] runs and judges them (`clax_pack::judge_case`).
+//!   [`run_cases`] runs and judges them (`clax_pack::judge_case`);
+//! - [`build_key`] is the build a pack's test results are kept under
+//!   (section 9.2), and [`LIBRARY_RUNTIME`] the revision of what a library
+//!   observes that it names.
 //!
 //! It runs no sandbox of its own: the caller hands it one (the
 //! `clax_bot_sandbox::Sandbox` contract), and it depends on no
@@ -58,28 +61,34 @@
 //! A call that ends [`LibraryEnd::Interrupted`] is run again, the same
 //! call over the same journal and place, before the script is answered.
 
+mod build;
 mod call;
 mod case;
+mod deps;
 mod docs;
 mod host;
 mod journal;
 mod settle;
+mod usage;
 
 #[cfg(test)]
 #[warn(clippy::disallowed_methods)]
 mod tests;
 
+pub use build::{LIBRARY_RUNTIME, build_key};
 pub use call::{
     LibraryCall, LibraryEnd, LibraryLimits, LibraryOutcome, LibraryUsage, call_library,
+    call_library_at,
 };
 pub use case::{run_case, run_cases};
+pub use deps::{Deps, Flat, Level, MemoryLevel, Tree};
 pub use docs::{InnerWrite, LibraryDocs, ScratchDocs, WriteError};
 pub use host::{
-    AllowAll, CODE_ONE_WRITE, CODE_REPLAY_DIVERGED, Gate, LIBRARY_OPS, LibraryHost,
+    AllowAll, CODE_ONE_WRITE, CODE_REPLAY_DIVERGED, Gate, LIBRARY_OPS, LibraryHost, Nest,
     library_definition,
 };
 pub use journal::{
-    INNER_SEQ, InnerJournal, InnerRow, MAX_INNER_CALLS, MAX_OUTER_SEQ, MemoryJournal, args_hash,
-    inner_seq, seed_of,
+    INNER_SEQ, InnerJournal, InnerRow, MAX_INNER_CALLS, MAX_OUTER_SEQ, MemoryJournal, PLACE_LEVELS,
+    args_hash, inner_seq, seed_of,
 };
 pub use settle::{CODE_PROVIDER_ERROR, MESSAGE_BYTES, cut};

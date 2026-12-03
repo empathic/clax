@@ -34,6 +34,12 @@ use clax_store::roles::OWNER;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+/// A run's pack calls on the daemon: the library runtime's documents and
+/// reach (`clax_bot::library::LibraryEnv`). Native only: the hosted Worker
+/// binds no pack.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod library;
+
 /// The sandbox of a build without one (`native-sandbox` off, Android and
 /// iOS, or the Worker until it installs its own): every script ends `unavailable`
 /// before it runs, so its run waits, uncharged.
@@ -74,6 +80,50 @@ pub fn sandbox() -> Arc<dyn Sandbox> {
     }
 }
 
+/// The longest one script may keep [`sandbox`]'s engine busy under the
+/// default limits: the larger of the CPU budget times the watchdog's factor
+/// and its floor (`clax_bot_js::Watchdog::default`), past which the run is
+/// stopped from outside; zero for a build without a sandbox.
+#[must_use]
+pub fn sandbox_case_wall() -> std::time::Duration {
+    #[cfg(all(
+        feature = "native-sandbox",
+        not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
+    ))]
+    {
+        let w = clax_bot_js::Watchdog::default();
+        std::time::Duration::from_millis(Limits::default().cpu_ms)
+            .saturating_mul(w.factor)
+            .max(w.floor)
+    }
+    #[cfg(not(all(
+        feature = "native-sandbox",
+        not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
+    )))]
+    {
+        std::time::Duration::ZERO
+    }
+}
+
+/// The name of the engine [`sandbox`] runs scripts in, as a pack's test
+/// results name their build (`clax_pack_run::build_key`): `quickjs`, or
+/// `none` for a build without a sandbox.
+#[must_use]
+pub fn sandbox_engine() -> &'static str {
+    if cfg!(all(
+        feature = "native-sandbox",
+        not(any(
+            target_arch = "wasm32",
+            target_os = "android",
+            target_os = "ios"
+        ))
+    )) {
+        "quickjs"
+    } else {
+        "none"
+    }
+}
+
 /// The [`Caller`] the person a run acts for is: the owner (by hand), or
 /// the connected person by their row; `None` when they are no longer one.
 ///
@@ -106,6 +156,56 @@ fn bot_guard<'a>(
             "write",
         )
     }
+}
+
+/// The guard of a ClaxBot run's use of its long-lived state, run inside
+/// the instance's transactions around a commit: the one rule of who may
+/// ([`Store::check_kept_in`]).
+fn kept_guard<'a>(
+    st: &'a Store,
+    run: &'a Run,
+) -> impl Fn(&clax_store::Tx<'_>) -> clax_core::Result<()> + Send + Sync + 'a {
+    move |tx: &clax_store::Tx<'_>| {
+        st.check_kept_in(
+            tx,
+            &run.person,
+            run.agent_grant.as_deref(),
+            &run.artifact_id,
+        )
+    }
+}
+
+/// That a run of `person`, asked for by `agent_grant`'s agent, may be on
+/// a long-lived state of artifact `aid`: the store's rule
+/// ([`Store::check_kept`]), and on a hosted daemon (`hosted`) the level the
+/// run writes documents at there ([`db_caller`], which an artifact beyond
+/// its person's reach holds to its share) at `admin` or above, as the rule
+/// asks of its rights. Asked at a run's start
+/// (`crate::routes::bot::start_run`) and by the host before each read and
+/// commit ([`ServerHost::check_kept`]).
+///
+/// # Errors
+/// `forbidden`; the store's.
+pub fn kept_allowed(
+    st: &Store,
+    hosted: bool,
+    person: &str,
+    agent_grant: Option<&str>,
+    aid: &str,
+) -> clax_core::Result<()> {
+    st.check_kept(person, agent_grant, aid)?;
+    if hosted {
+        let level = db_caller_of(st, hosted, person, agent_grant, aid, "write")
+            .map_err(|e| clax_core::CoreError::invalid("internal", e.message))?
+            .level;
+        if level < clax_core::db::Level::Admin {
+            return Err(clax_core::CoreError::invalid(
+                "forbidden",
+                "the person this run acts for may not use this clax's long-lived state",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// A read [`ServerHost::read_now`] answers, or the one its artifact's own
@@ -146,29 +246,62 @@ fn db_caller(
     run: &Run,
     action: &str,
 ) -> Result<clax_core::db::Caller, HostError> {
+    db_caller_of(
+        st,
+        hosted,
+        &run.person,
+        run.agent_grant.as_deref(),
+        &run.artifact_id,
+        action,
+    )
+}
+
+/// The document caller a run of `person`, asked for by `agent_grant`'s
+/// agent, will read artifact `aid` as ([`db_caller`]): what a start reads
+/// the clax's documents as before the run exists (a variant, at the start
+/// of a run of a pack's agent).
+///
+/// # Errors
+/// The store's.
+pub fn reads_as(
+    st: &Store,
+    hosted: bool,
+    person: &str,
+    agent_grant: Option<&str>,
+    aid: &str,
+) -> clax_core::Result<clax_core::db::Caller> {
+    db_caller_of(st, hosted, person, agent_grant, aid, "read")
+        .map_err(|e| clax_core::CoreError::invalid("internal", e.message))
+}
+
+/// [`db_caller`] for a run of `person`, asked for by `agent_grant`'s
+/// agent, on artifact `aid`: before the run exists, as at its start.
+fn db_caller_of(
+    st: &Store,
+    hosted: bool,
+    person: &str,
+    agent_grant: Option<&str>,
+    aid: &str,
+    action: &str,
+) -> Result<clax_core::db::Caller, HostError> {
     use clax_core::db::Level;
     use clax_core::visibility::Author;
     let rights = st
-        .bot_rights(&run.person, run.agent_grant.as_deref())
+        .bot_rights(person, agent_grant)
         .map_err(|e| host_error(&e))?;
-    let owner = run.person == OWNER;
-    let maker = (!owner).then_some(run.person.as_str());
+    let owner = person == OWNER;
+    let maker = (!owner).then_some(person);
     let beyond = hosted
-        && st
-            .reach(&run.artifact_id, maker)
-            .map_err(|e| host_error(&e))?
-            != clax_store::reach::Reach::Within;
+        && st.reach(aid, maker).map_err(|e| host_error(&e))? != clax_store::reach::Reach::Within;
     if rights.is_none() && !beyond {
         return Ok(clax_core::db::Caller::new(Level::Owner, None));
     }
     let own = |x: &str| st.artifact_created_by(x, maker).unwrap_or(false);
-    let granted = rights
-        .as_ref()
-        .map(|r| r.db_level(&run.artifact_id, action, &own));
+    let granted = rights.as_ref().map(|r| r.db_level(aid, action, &own));
     let level = if beyond {
         let shared = clax_http::hosted::shares_of(st, maker)
             .map_err(|e| host_error(&e))?
-            .db_level(&run.artifact_id, action, &|_| false);
+            .db_level(aid, action, &|_| false);
         match granted {
             None => shared,
             Some(g) => shared.zip(g).map(|(s, g)| s.min(g)),
@@ -180,7 +313,7 @@ fn db_caller(
     let viewer = if owner {
         st.owner().map_err(|e| host_error(&e))?.map(|v| v.public_id)
     } else {
-        Some(run.person.clone())
+        Some(person.to_string())
     };
     Ok(clax_core::db::Caller {
         level,
@@ -188,7 +321,7 @@ fn db_caller(
         person: if owner {
             Author::Owner
         } else {
-            Author::Person(run.person.clone())
+            Author::Person(person.to_string())
         },
         via_page: false,
     })
@@ -506,6 +639,24 @@ impl ServerHost {
             )));
         }
         Ok(())
+    }
+
+    /// That run `run` may still use its artifact's long-lived state: its
+    /// person may read the artifact ([`ServerHost::artifact`]), the
+    /// store's rule holds ([`Store::check_kept`]), and on a hosted
+    /// daemon the level the run writes documents at there
+    /// ([`db_caller`], which an artifact beyond its person's reach holds
+    /// to its share) is `admin` or above, as the rule asks of its rights.
+    fn check_kept(&self, st: &Store, run: &Run) -> Result<(), HostError> {
+        self.artifact(st, run)?;
+        kept_allowed(
+            st,
+            self.state.hosted.is_some(),
+            &run.person,
+            run.agent_grant.as_deref(),
+            &run.artifact_id,
+        )
+        .map_err(|e| host_error(&e))
     }
 
     /// ClaxBot's name on a comment: acting for its person ("ClaxBot (for
@@ -915,6 +1066,129 @@ impl BotHost for ServerHost {
         }
     }
 
+    async fn kept_read(
+        &self,
+        run: &Run,
+        name: &str,
+        parts: Option<&[String]>,
+    ) -> Result<Vec<clax_store::app_data::KeptPart>, HostError> {
+        let (me, r) = (self.me(), run.clone());
+        self.on_store(move |st| me.check_kept(st, &r)).await?;
+        let id = ArtifactId::parse(&run.artifact_id).map_err(|e| host_error(&e))?;
+        self.state
+            .app_data
+            .call(
+                &id,
+                AppDataOp::KeptRead {
+                    name: name.to_string(),
+                    parts: parts.map(<[String]>::to_vec),
+                },
+            )
+            .await
+            .and_then(clax_store::app_data::AppDataReply::into_kept_parts)
+            .map_err(|e| clax_bot::kept::kept_error(&e))
+    }
+
+    async fn plan_kept_commit<'s>(
+        &'s self,
+        cx: &OpCtx<'_>,
+        name: &str,
+        writes: Vec<clax_store::app_data::KeptWrite>,
+    ) -> Result<WritePlan<'s>, HostError> {
+        let id = ArtifactId::parse(&cx.run.artifact_id).map_err(|e| host_error(&e))?;
+        let (me, state, ctx, run, name) = (
+            self.me(),
+            self.state.clone(),
+            cx.audit.clone(),
+            cx.run.clone(),
+            name.to_string(),
+        );
+        Ok(Box::new(move |entry: CallEntry| {
+            Box::pin(async move {
+                // The state lives in the artifact's own store, so the
+                // commit and its journal entry are two. First what was
+                // done under the entry: the journal's answer, else a
+                // commit the artifact's store applied under the entry's
+                // operation ID (its row lost), journaled with no check
+                // since that write landed. Then the run's right, checked
+                // before the write and in a transaction just before it;
+                // once the write has landed its answer is journaled with
+                // no check, and a failure that may come after it is the
+                // step's to make again (`clax_bot::kept::CODE_UNJOURNALED`).
+                let e = entry.clone();
+                let prev = state
+                    .store
+                    .call(move |st| st.app_write_begin(&e, &|_: &clax_store::Tx<'_>| Ok(())))
+                    .await?;
+                if let Some(prev) = prev {
+                    return Ok(prev);
+                }
+                let applied = state
+                    .app_data
+                    .call(&id, AppDataOp::KeptApplied { op: entry.op_id() })
+                    .await
+                    .and_then(clax_store::app_data::AppDataReply::into_kept_applied)?;
+                if let Some(written) = applied {
+                    let (e, answer) = (entry.clone(), clax_bot::kept::committed_answer(&written));
+                    return state
+                        .store
+                        .call(move |st| {
+                            st.journal_app_write(&e, &|_: &clax_store::Tx<'_>| Ok(()), answer)
+                        })
+                        .await
+                        .map_err(|e| clax_bot::kept::after_write(&e));
+                }
+                let r = run.clone();
+                state
+                    .store
+                    .call(move |st| {
+                        Ok(me.check_kept(st, &r).map_err(|e| match e.code.as_str() {
+                            "forbidden" => clax_core::CoreError::invalid("forbidden", e.message),
+                            "not_found" => clax_core::CoreError::NotFound,
+                            _ => clax_core::CoreError::invalid("internal", e.message),
+                        }))
+                    })
+                    .await??;
+                let (r, e) = (run.clone(), entry.clone());
+                let prev = state
+                    .store
+                    .call(move |st| st.app_write_begin(&e, &kept_guard(st, &r)))
+                    .await?;
+                if let Some(prev) = prev {
+                    return Ok(prev);
+                }
+                let w = clax_store::app_data::WriteCtx::of(&ctx).with_op(entry.op_id());
+                let written = state
+                    .app_data
+                    .call(
+                        &id,
+                        AppDataOp::KeptCommit {
+                            ctx: w,
+                            name,
+                            writes,
+                        },
+                    )
+                    .await
+                    .and_then(clax_store::app_data::AppDataReply::into_kept_written)
+                    .map_err(|e| {
+                        if clax_bot::kept::refused_by_the_store(&e) {
+                            e
+                        } else {
+                            clax_bot::kept::after_write(&e)
+                        }
+                    })?;
+                let answer = clax_bot::kept::committed_answer(&written);
+                state
+                    .store
+                    .call(move |st| {
+                        st.journal_app_write(&entry, &|_: &clax_store::Tx<'_>| Ok(()), answer)
+                    })
+                    .await
+                    .map_err(|e| clax_bot::kept::after_write(&e))
+            }) as PlanFuture<'s>
+        }))
+    }
+
     async fn plan_publish<'s>(
         &'s self,
         cx: &OpCtx<'_>,
@@ -978,57 +1252,65 @@ impl BotHost for ServerHost {
             let (aid, person) = (run.artifact_id.clone(), run.person.clone());
             let hosted = self.state.hosted.is_some();
             let id = ArtifactId::parse(&aid).map_err(|e| host_error(&e))?;
-            // The current version's clax.json, whose other members a kept
-            // file keeps.
-            let file = match change {
-                clax_core::manifest::ManifestChange::Kept => None,
-                _ => {
-                    let id = id.clone();
-                    self.state
-                        .store
-                        .call_async(move |st| async move {
-                            let Some(cur) = st.get_artifact(&id)? else {
-                                return Ok(None);
-                            };
-                            let path = clax_core::manifest::MANIFEST_PATH;
-                            Ok(st
-                                .read_file_async(&id, cur.current_version, path)
-                                .await?
-                                .map(|(bytes, _)| bytes))
-                        })
-                        .await
-                        .map_err(|e| host_error(&e))?
-                }
+            // Who administers the artifact may change its manifest: the
+            // stored clax.json is read only for one who does not.
+            let administers = {
+                let (aid, person) = (aid.clone(), person.clone());
+                self.on_store(move |st| {
+                    Ok(if person == OWNER {
+                        !hosted
+                            || st
+                                .artifact_created_by(&aid, None)
+                                .map_err(|e| host_error(&e))?
+                    } else {
+                        st.artifact_created_by(&aid, Some(&person))
+                            .map_err(|e| host_error(&e))?
+                    })
+                })
+                .await?
             };
-            self.on_store(move |st| {
-                let Some(cur) = st.get_artifact(&id).map_err(|e| host_error(&e))? else {
-                    return Ok(());
+            if !administers {
+                // The current version's clax.json, whose other members a
+                // kept file keeps.
+                let file = match change {
+                    clax_core::manifest::ManifestChange::Kept => None,
+                    _ => {
+                        let id = id.clone();
+                        self.state
+                            .store
+                            .call_async(move |st| async move {
+                                let Some(cur) = st.get_artifact(&id)? else {
+                                    return Ok(None);
+                                };
+                                let path = clax_core::manifest::MANIFEST_PATH;
+                                Ok(st
+                                    .read_file_async(&id, cur.current_version, path)
+                                    .await?
+                                    .map(|(bytes, _)| bytes))
+                            })
+                            .await
+                            .map_err(|e| host_error(&e))?
+                    }
                 };
-                if !clax_core::manifest::changes(
-                    &cur.capabilities,
-                    file.as_deref(),
-                    caps.as_ref(),
-                    &change,
-                ) {
-                    return Ok(());
-                }
-                let administers = if person == OWNER {
-                    !hosted || st.artifact_created_by(&aid, None)
-                        .map_err(|e| host_error(&e))?
-                } else {
-                    st.artifact_created_by(&aid, Some(&person))
-                        .map_err(|e| host_error(&e))?
-                };
-                if administers {
+                self.on_store(move |st| {
+                    let Some(cur) = st.get_artifact(&id).map_err(|e| host_error(&e))? else {
+                        return Ok(());
+                    };
+                    if clax_core::manifest::changes(
+                        &cur.capabilities,
+                        file.as_deref(),
+                        caps.as_ref(),
+                        &change,
+                    ) {
+                        return Err(HostError::new(
+                            "admin_only",
+                            "only the page's maker (on a local Clax, the owner too) changes its capabilities: leave clax.json as it is",
+                        ));
+                    }
                     Ok(())
-                } else {
-                    Err(HostError::new(
-                        "admin_only",
-                        "only the page's maker (on a local Clax, the owner too) changes its capabilities: leave clax.json as it is",
-                    ))
-                }
-            })
-            .await?;
+                })
+                .await?;
+            }
         }
         let (state, ctx) = (self.state.clone(), cx.audit.clone());
         Ok(Box::new(move |entry: CallEntry| {
@@ -1273,11 +1555,41 @@ pub fn driver_with_web(
     // (`clax_http::bot_surfaces`).
     let mut deps = deps;
     let broker: Arc<dyn clax_bot::broker::CallBroker> = state.bot_surfaces.broker().clone();
-    deps.providers
-        .set_resolver(Arc::new(clax_bot::outside::Registrations::new(
-            broker,
-            deps.policy.clone(),
-        )));
+    let registrations: Arc<dyn clax_bot::Resolver> = Arc::new(
+        clax_bot::outside::Registrations::new(broker, deps.policy.clone()),
+    );
+    // A run bound to a clax's pack calls its library in the daemon's
+    // sandbox (`clax_bot::library`), its documents the run's artifact's
+    // as its person. A hosted daemon binds no pack: it runs no author's
+    // code (`packs`, below).
+    let packs = state.hosted.is_none();
+    if packs {
+        let env: Arc<dyn clax_bot::library::LibraryEnv> = Arc::new(library::ServerLibraryEnv::new(
+            ServerHost::new(state.clone()),
+        ));
+        let libraries: Arc<dyn clax_bot::Resolver> =
+            Arc::new(clax_bot::library::LibraryResolver::new(
+                state.store.clone(),
+                env.clone(),
+                deps.sandbox.clone(),
+            ));
+        // A run told of a pack's skills reads them through the core
+        // surface `skills`, from the texts kept by the hash it is bound
+        // to, behind the gate of its library calls.
+        deps.providers.register(
+            clax_bot::skills::SKILLS_SURFACE,
+            Arc::new(clax_bot::skills::SkillsProvider::new(Arc::new(
+                clax_bot::skills::StoreSkills::new(state.store.clone(), env),
+            ))),
+        );
+        deps.providers
+            .set_resolver(Arc::new(clax_bot::registry::Chain(vec![
+                libraries,
+                registrations,
+            ])));
+    } else {
+        deps.providers.set_resolver(registrations);
+    }
     let driver = Arc::new(clax_bot::Driver::new(
         clax_store::bot_runs::DriverId::mint(),
         Arc::new(deps),
@@ -1317,6 +1629,7 @@ pub fn driver_with_web(
             let hub: Arc<dyn clax_http::bot_joins::JoinedSurfaces> = state.bot_surfaces.clone();
             hub
         }),
+        packs,
     });
     driver
 }

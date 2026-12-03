@@ -2081,9 +2081,80 @@ impl Store {
         let maker = (person != super::roles::OWNER).then_some(person);
         let own = |x: &str| own_in(c, x, maker);
         if !rights.allows(kind, action, aid, &own) {
-            return refused("may no longer do this here");
+            return refused(&format!(
+                "may not {action} {} here (their rights, or the grant of the agent that asked, hold no such right)",
+                kind.as_str()
+            ));
         }
         Ok(())
+    }
+
+    /// That a ClaxBot run acting for `person` (a person key), asked for by
+    /// `agent_grant`'s agent when given, may be on a long-lived state of
+    /// artifact `aid`, read on `tx`: the one rule of who may use a clax's
+    /// long-lived state, whoever asks it (a run's start, the snapshot a
+    /// script step begins with, and each of `kept.read` and
+    /// `kept.commit`, inside their transactions). A child run acts for
+    /// its parent's person under its parent's grant, so it passes exactly
+    /// when its parent would.
+    ///
+    /// The rule today: what [`Store::check_bot_write_in`] asks of a
+    /// document write (`clax-db` `write` at `aid`), and the run's rights
+    /// giving that action at level `admin` or above there
+    /// ([`clax_core::rights::Rights::db_level`]), since a state lies
+    /// outside the artifact's `db` rules, which only `admin` passes by.
+    /// The owner's own run, with no rights of its own, passes. Every
+    /// state of the clax goes with it: a state is not granted by name.
+    ///
+    /// # Errors
+    /// `forbidden`; the store's.
+    pub fn check_kept_in(
+        &self,
+        tx: &super::bot_runs::Tx<'_>,
+        person: &str,
+        agent_grant: Option<&str>,
+        aid: &str,
+    ) -> Result<()> {
+        self.check_bot_write_in(
+            tx,
+            person,
+            agent_grant,
+            Some(aid),
+            clax_core::rights::RightType::Db,
+            "write",
+        )?;
+        let c = tx.0;
+        let rights = match bot_rights_in(c, person, agent_grant) {
+            Ok(Some(rights)) => rights,
+            // No rights of its own: the owner's own run.
+            Ok(None) => return Ok(()),
+            Err(_) => {
+                return Err(CoreError::invalid(
+                    "forbidden",
+                    "the rights of the person this run acts for could not be read",
+                ));
+            }
+        };
+        let maker = (person != super::roles::OWNER).then_some(person);
+        let own = |x: &str| own_in(c, x, maker);
+        match rights.db_level(aid, "write", &own) {
+            Some(level) if level >= clax_core::db::Level::Admin => Ok(()),
+            _ => Err(CoreError::invalid(
+                "forbidden",
+                "the person this run acts for may not use this clax's long-lived state: \
+                 that takes clax-db write at level admin",
+            )),
+        }
+    }
+
+    /// [`Store::check_kept_in`], in a transaction of its own: for a run's
+    /// start, which names `person` and `agent_grant` before the run
+    /// exists.
+    ///
+    /// # Errors
+    /// As [`Store::check_kept_in`].
+    pub fn check_kept(&self, person: &str, agent_grant: Option<&str>, aid: &str) -> Result<()> {
+        self.with_tx(|tx| self.check_kept_in(&super::bot_runs::Tx(tx), person, agent_grant, aid))
     }
 
     /// Whether artifact `aid` was created by `person` (a public ID; `None`
@@ -4765,5 +4836,57 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>(),
             [g.id.as_str()]
         );
+    }
+
+    /// Who may be on a clax's long-lived state (`Store::check_kept`): the
+    /// owner's own run; a person whose rights give `clax-db` `write` at
+    /// level `admin` there (their own artifact under `clax:collaborator`,
+    /// any under `clax:full`), and no one at a lower level; nobody whose
+    /// ClaxBot flag is off or who was revoked; and an agent's grant that
+    /// narrows the person below `admin` narrows the run with it, as it
+    /// would a child run started under that grant.
+    #[test]
+    fn long_lived_state_takes_clax_db_write_at_admin() {
+        let (_d, _c, st) = store();
+        let (gid, _, _) = approved(&st, "Sam", KEY_A);
+        let sam = st.grant(&gid).unwrap().person.unwrap();
+        let s = st.register_session(DAEMON, reg(Some(&gid))).unwrap();
+        let p = |t: &str| {
+            clax_core::publish::validate(
+                serde_json::from_value(serde_json::json!({
+                    "title": t, "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}
+                }))
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        let (mine, _) = st.create_artifact(DAEMON, p("mine"), Some(&s.id)).unwrap();
+        let (owners, _) = st.create_artifact(DAEMON, p("owner's"), None).unwrap();
+        let (mine, owners) = (mine.id.as_str().to_string(), owners.id.as_str().to_string());
+        // The owner's own run has every right.
+        st.check_kept(crate::roles::OWNER, None, &owners).unwrap();
+        // ClaxBot is off for a person until an admin turns it on.
+        assert_eq!(code(st.check_kept(&sam, None, &mine)), "forbidden");
+        st.set_flags(DAEMON, &sam, &[(crate::flags::Flag::Claxbot, true)])
+            .unwrap();
+        // A collaborator is admin on their own artifacts and interact on
+        // the rest.
+        st.check_kept(&sam, None, &mine).unwrap();
+        assert_eq!(code(st.check_kept(&sam, None, &owners)), "forbidden");
+        st.set_person_rights(DAEMON, &sam, Rights::preset(clax_core::rights::PRESET_FULL))
+            .unwrap();
+        st.check_kept(&sam, None, &owners).unwrap();
+        // A grant that narrows the person to a reader narrows the run.
+        st.narrow_grant(
+            DAEMON,
+            &gid,
+            Rights::preset(clax_core::rights::PRESET_READER),
+        )
+        .unwrap();
+        assert_eq!(code(st.check_kept(&sam, Some(&gid), &owners)), "forbidden");
+        st.check_kept(&sam, None, &owners).unwrap();
+        // Revoked: refused whatever their rights were.
+        st.revoke_person(DAEMON, &sam).unwrap();
+        assert_eq!(code(st.check_kept(&sam, None, &owners)), "forbidden");
     }
 }

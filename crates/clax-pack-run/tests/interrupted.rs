@@ -26,6 +26,8 @@ pub struct Faulty {
     pub rules: Rules,
     pub fail_reads: AtomicBool,
     pub fail_reads_after_batch: AtomicBool,
+    /// Cancelled once a batch landed: the run stopped after its write.
+    pub cancel_after_batch: std::sync::Mutex<Option<CancelToken>>,
 }
 
 impl Faulty {
@@ -35,6 +37,7 @@ impl Faulty {
             rules: Rules::default(),
             fail_reads: AtomicBool::new(false),
             fail_reads_after_batch: AtomicBool::new(false),
+            cancel_after_batch: std::sync::Mutex::new(None),
         }
     }
 
@@ -77,6 +80,11 @@ impl LibraryDocs for Faulty {
         let out = self.inner.batch(call, writes, gate).await;
         if out.is_ok() && self.fail_reads_after_batch.load(Ordering::SeqCst) {
             self.fail_reads.store(true, Ordering::SeqCst);
+        }
+        if out.is_ok()
+            && let Some(token) = self.cancel_after_batch.lock().unwrap().take()
+        {
+            token.cancel();
         }
         out
     }
@@ -240,4 +248,45 @@ async fn a_landed_write_whose_row_was_lost_answers_as_it_did_though_the_gate_now
     let fresh = run(&pack, &docs, &MemoryJournal::new(), &gate).await;
     assert_eq!(fresh.settled.unwrap_err().code, "forbidden");
     assert_eq!(docs.doc_seq().unwrap(), seq);
+}
+
+/// A run cancelled after its library's batch landed, while the library
+/// still runs: the call ends interrupted (`unknown_outcome`), never
+/// `cancelled` as one that wrote nothing.
+#[tokio::test]
+async fn a_cancel_after_the_write_landed_interrupts_the_call() {
+    let pack = tiny(&lib(
+        "await clax.db.batch([{op: \"set\", collection: \"cards\", id: \"n\", data: {}}]);\nwhile (true) {}",
+        "return 1;",
+        "return null;",
+    ));
+    let docs = Faulty::new(seed());
+    let cancel = CancelToken::new();
+    *docs.cancel_after_batch.lock().unwrap() = Some(cancel.clone());
+    let call = LibraryCall {
+        pack: &pack,
+        op: "any",
+        args: vec![Value::Null],
+        now_ms: 0,
+        seed: 0,
+        limits: LibraryLimits::default(),
+    };
+    let journal = MemoryJournal::new();
+    let out = call_library(&sandbox(), &call, &docs, &journal, &AllowAll, &cancel).await;
+    assert_eq!(out.end, LibraryEnd::Interrupted, "{out:?}");
+    assert_eq!(out.settled.unwrap_err().code, "unknown_outcome");
+    // Cancelled before anything landed, it is a cancel.
+    let docs = Faulty::new(seed());
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let out = call_library(
+        &sandbox(),
+        &call,
+        &docs,
+        &MemoryJournal::new(),
+        &AllowAll,
+        &cancel,
+    )
+    .await;
+    assert_eq!(out.end, LibraryEnd::Cancelled, "{out:?}");
 }

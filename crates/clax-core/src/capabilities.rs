@@ -17,8 +17,9 @@ fn bad(message: impl Into<String>) -> CoreError {
 /// `comments.customAnchors` are booleans; `user.scopes` is an array of
 /// `"profile"` and `"email"`; `room.topics` must pass
 /// [`Topics::from_capabilities`](crate::room::Topics::from_capabilities); `net.hosts` must pass
-/// [`net_hosts`]; `shell` takes no options (`{}`). Other names are stored as
-/// given.
+/// [`net_hosts`]; `shell` and `bot` take no options (`{}`; `bot.pays`, who
+/// pays for a run the page starts, is a later member and refused until it
+/// is built). Other names are stored as given.
 ///
 /// # Errors
 /// `invalid_capabilities` naming the first problem.
@@ -37,12 +38,16 @@ pub fn validate(caps: &Value) -> Result<()> {
     ReadDecl::check(caps)?;
     crate::room::Topics::from_capabilities(caps)?;
     net_hosts(caps)?;
-    if obj
-        .get("shell")
-        .and_then(Value::as_object)
-        .is_some_and(|o| !o.is_empty())
-    {
-        return Err(bad("capabilities.shell takes no options: declare it as {}"));
+    for name in ["shell", "bot"] {
+        if obj
+            .get(name)
+            .and_then(Value::as_object)
+            .is_some_and(|o| !o.is_empty())
+        {
+            return Err(bad(format!(
+                "capabilities.{name} takes no options: declare it as {{}}"
+            )));
+        }
     }
     if let Some(c) = obj.get("comments") {
         for k in ["composer_only", "customAnchors"] {
@@ -129,9 +134,11 @@ pub fn net_hosts(caps: &Value) -> Result<Option<Vec<String>>> {
 /// approval before a version's declaration of them takes effect. The rest
 /// (`db`, `comments`, `user`, `room`, `artifact/self`, `assets`,
 /// `downloads`, `home`) act only inside the artifact and its own account's
-/// view of it.
+/// view of it. `bot` lets the page start its clax's ClaxBot agents and
+/// answer its packs' page operations; it grants nothing on a pack, whose
+/// own approval decides what a run holds.
 pub const GATED: &[&str] = &[
-    "net", "sample", "account", "shell", "notify", "share", "file", "camera", "location",
+    "net", "sample", "account", "shell", "notify", "share", "file", "camera", "location", "bot",
 ];
 
 /// What one declaration adds over another: new top-level capability names
@@ -166,6 +173,7 @@ fn label(name: &str) -> &str {
         "file" => "files",
         "camera" => "the camera",
         "location" => "your location",
+        "bot" => "ClaxBot agents",
         other => other,
     }
 }
@@ -340,6 +348,7 @@ mod tests {
             json!({"db": {"read": ["7q3k9mzx2b4t"], "share": {"read": ["8r4m0nay3c5v"]}}}),
             json!({"net": {"hosts": ["api.example.com", "x-1.example.co.uk"]}}),
             json!({"shell": {}}),
+            json!({"bot": {}}),
         ] {
             validate(&ok).unwrap_or_else(|e| panic!("{ok}: {e}"));
         }
@@ -358,6 +367,44 @@ mod tests {
             ),
             "{e:?}"
         );
+    }
+
+    #[test]
+    fn bot_takes_no_options_yet() {
+        for bad in [
+            json!({"bot": {"pays": "author"}}),
+            json!({"bot": {"pays": "viewer"}}),
+            json!({"bot": {"packs": ["board"]}}),
+            json!({"bot": true}),
+        ] {
+            let e = validate(&bad).unwrap_err();
+            assert!(
+                matches!(
+                    &e,
+                    crate::CoreError::Invalid {
+                        code: "invalid_capabilities",
+                        ..
+                    }
+                ),
+                "{bad}: {e:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn bot_waits_for_approval_like_sample() {
+        let next = json!({"db": {}, "bot": {}});
+        assert_eq!(pending(None, &next).capabilities, vec!["bot"]);
+        assert_eq!(describe(&pending(None, &next)), "ClaxBot agents");
+        assert_eq!(in_force(None, &next), json!({"db": {}}));
+        let approved = json!({"db": {}, "bot": {}});
+        assert!(pending(Some(&approved), &next).is_empty());
+        assert_eq!(in_force(Some(&approved), &next), next);
+        // A version that drops `bot` drops its approval: a later version
+        // declaring it again waits again.
+        let narrowed = narrow(&approved, &json!({"db": {}}));
+        assert_eq!(narrowed, json!({"db": {}}));
+        assert_eq!(pending(Some(&narrowed), &next).capabilities, vec!["bot"]);
     }
 
     #[test]

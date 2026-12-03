@@ -12,6 +12,10 @@
 // modules the target holds.
 #[cfg(any(not(clax_split), clax_split = "api_agent_auth"))]
 mod api_agent_auth;
+#[cfg(any(not(clax_split), clax_split = "api_agent_resolve"))]
+mod api_agent_resolve;
+#[cfg(any(not(clax_split), clax_split = "api_agent_runs"))]
+mod api_agent_runs;
 #[cfg(any(not(clax_split), clax_split = "api_agents"))]
 mod api_agents;
 #[cfg(any(not(clax_split), clax_split = "api_analytics"))]
@@ -54,6 +58,8 @@ mod api_canary;
 mod api_changelog;
 #[cfg(any(not(clax_split), clax_split = "api_claxbot"))]
 mod api_claxbot;
+#[cfg(any(not(clax_split), clax_split = "api_claxbot_packs"))]
+mod api_claxbot_packs;
 #[cfg(any(not(clax_split), clax_split = "api_claxbot_run"))]
 mod api_claxbot_run;
 #[cfg(any(not(clax_split), clax_split = "api_client_imports"))]
@@ -116,6 +122,8 @@ mod api_live_watch;
 mod api_local_trust;
 #[cfg(any(not(clax_split), clax_split = "api_locked"))]
 mod api_locked;
+#[cfg(any(not(clax_split), clax_split = "api_manifest_reads"))]
+mod api_manifest_reads;
 #[cfg(any(not(clax_split), clax_split = "api_mcp"))]
 mod api_mcp;
 #[cfg(any(not(clax_split), clax_split = "api_mcp_http"))]
@@ -126,6 +134,10 @@ mod api_net;
 mod api_notices;
 #[cfg(any(not(clax_split), clax_split = "api_owner"))]
 mod api_owner;
+#[cfg(any(not(clax_split), clax_split = "api_pack_approvals"))]
+mod api_pack_approvals;
+#[cfg(any(not(clax_split), clax_split = "api_pack_tests"))]
+mod api_pack_tests;
 #[cfg(any(not(clax_split), clax_split = "api_packs"))]
 mod api_packs;
 #[cfg(any(not(clax_split), clax_split = "api_people"))]
@@ -186,6 +198,8 @@ mod api_site_access;
 mod api_site_analytics;
 #[cfg(any(not(clax_split), clax_split = "api_site_api"))]
 mod api_site_api;
+#[cfg(any(not(clax_split), clax_split = "api_site_packs"))]
+mod api_site_packs;
 #[cfg(any(not(clax_split), clax_split = "api_stream"))]
 mod api_stream;
 #[cfg(any(not(clax_split), clax_split = "api_tags"))]
@@ -198,6 +212,8 @@ mod api_timeout;
 mod api_tool_call_ids;
 #[cfg(any(not(clax_split), clax_split = "api_toolpath"))]
 mod api_toolpath;
+#[cfg(any(not(clax_split), clax_split = "api_variants"))]
+mod api_variants;
 #[cfg(any(not(clax_split), clax_split = "api_viewers"))]
 mod api_viewers;
 #[cfg(any(not(clax_split), clax_split = "api_visibility"))]

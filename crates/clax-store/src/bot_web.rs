@@ -270,6 +270,19 @@ impl Store {
             if let Some(page) = &page {
                 insert_page(tx, &run.id, n, entry.seq(), page)?;
             }
+            // A crash between the charge and its row, for tests
+            // (`Store::set_journal_fault`): both roll back.
+            let fault = self
+                .journal_fault
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if fault.is_some_and(|f| f(&entry)) {
+                return Err(CoreError::invalid(
+                    "journal_fault",
+                    "a crash was injected between the charge and its journal entry",
+                ));
+            }
             insert_call(tx, &entry, &now)?;
             let mut rec = audit;
             rec.ids.artifact = Some(run.artifact_id.clone());

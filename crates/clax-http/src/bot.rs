@@ -123,6 +123,11 @@ pub struct Bot {
     /// daemon's and the Worker's): no run is made with a join, and
     /// nothing is read for one.
     pub joins: Option<Arc<dyn crate::bot_joins::JoinedSurfaces>>,
+    /// Whether the runs made here bind the clax's packs in force
+    /// (`clax_bot::library`): set with a native, not hosted, daemon's
+    /// driver, which serves them. False (the default, a hosted daemon's
+    /// and the Worker's): no run binds a pack, and none is read for one.
+    pub packs: bool,
 }
 
 /// The host's check of its web source for the admin's view of the web
@@ -165,6 +170,7 @@ impl Default for Bot {
             web_check: Arc::default(),
             admin_web_check: None,
             joins: None,
+            packs: false,
         }
     }
 }
@@ -299,6 +305,7 @@ const CONFIGURED: &[(&str, clax_store::bot_settings::Setting, i64)] = {
         ("max_run_minutes", MaxRunMinutes, 1),
         ("concurrency", Concurrency, 1),
         ("per_person_concurrency", PerPersonConcurrency, 1),
+        ("eval_concurrency", EvalConcurrency, 1),
         ("script.cpu_ms", ScriptCpuMs, 1),
         ("script.memory_mib", ScriptMemoryMib, 1),
         ("script.max_calls", ScriptMaxCalls, 1),
@@ -835,5 +842,31 @@ mod tests {
         assert_eq!(per_person(""), 1, "the default");
         assert_eq!(per_person("[bot]\nper_person_concurrency = 3\n"), 3);
         assert_eq!(per_person("[bot]\nconcurrency = 8\n"), 1);
+    }
+
+    #[test]
+    fn eval_concurrency_reaches_the_run_settings_from_the_configuration() {
+        use clax_bot::SettingsSource;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&clax_core::Home::at(dir.path().join("ax"))).unwrap());
+        let settings = Settings {
+            store: store.clone(),
+            enabled: true,
+            model_takes_images: false,
+        };
+        let evals = |toml: &str| {
+            let cfg = clax_core::config::HomeConfig::from_text(
+                "/h/config.toml".into(),
+                toml,
+                std::iter::empty(),
+            )
+            .unwrap();
+            let (ov, enabled) = configured(&cfg);
+            assert!(enabled);
+            store.set_bot_overrides(ov);
+            settings.settings().unwrap().eval_concurrency
+        };
+        assert_eq!(evals(""), 1, "the default");
+        assert_eq!(evals("[bot]\neval_concurrency = 3\n"), 3);
     }
 }

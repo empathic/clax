@@ -545,7 +545,9 @@ mod tests {
                 "db",
                 "draft",
                 "files",
+                "kept",
                 "runs",
+                "skills",
                 "threads",
                 "web"
             ]

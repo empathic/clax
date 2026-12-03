@@ -10,18 +10,20 @@
 //! reaches the store:
 //!
 //! 1. its arguments against the declaration of its operation
-//!    ([`library_definition`]), and a batch entry's `if_version` a whole
-//!    number from 0: `invalid_args`;
+//!    ([`library_definition`]), and a batch entry's `if_version` and a
+//!    list's `limit` a whole number from 0: `invalid_args`;
 //! 2. for `db.batch`, that the call made no `db.batch` before, whatever
 //!    that one's outcome (a refusal of its arguments included):
-//!    `one_write`;
+//!    `one_write`; then that no call of an operation tagged `@read` runs
+//!    at or above this library in its tree (section 8.10): `forbidden`;
 //! 3. each collection it names against the pack's `needs` (3.2): a read a
 //!    `read` pattern, each entry of a batch a `write` pattern, and no
 //!    collection private to viewers under the clax's db rules:
 //!    `forbidden`. `db.collections` is not checked; its answer is
 //!    filtered to the collections a pattern covers (3.4);
 //! 4. for a read, the [`Gate`]: whether the hash the run is pinned to is
-//!    in force or serving;
+//!    in force or serving; not asked once a write of the call's tree
+//!    landed ([`Tree::landed`]);
 //! 5. for `db.batch`, the pinning rule of 8.6: `invalid`, naming the
 //!    entry;
 //! 6. the store's own checks, through [`LibraryDocs`], each error mapped
@@ -54,9 +56,11 @@
 //! the store refuses `conflict` if it exists when the batch lands. Reads
 //! answered from the journal count as reads.
 
+use crate::call::{LibraryCall, LibraryEnd, LibraryLimits, call_library_at};
+use crate::deps::{Deps, Level, Tree};
 use crate::docs::{InnerWrite, LibraryDocs, WriteError};
 use crate::journal::{InnerJournal, InnerRow, MAX_INNER_CALLS, args_hash};
-use clax_bot_sandbox::{Host, HostError, MaybeSendSync};
+use clax_bot_sandbox::{ErrorKind, Host, HostError, MaybeSendSync};
 use clax_core::CoreError;
 use clax_pack::collection::private;
 use clax_pack::{ValidPack, covered};
@@ -136,6 +140,11 @@ enum Stop {
     Refused(HostError, Option<(usize, String)>),
     /// The gate, the journal or the store failed: nothing is kept.
     Broken(HostError),
+    /// A dependency's call made again differed from its rows.
+    Diverged(HostError),
+    /// The call's tree ran out of a limit ([`Tree::exhausted`]): nothing
+    /// is kept, and the outer call ends as one that ran out.
+    Exhausted(HostError),
 }
 
 impl Stop {
@@ -186,28 +195,84 @@ struct State {
     reads: BTreeMap<String, Option<u64>>,
     /// Whether the call made its `db.batch`.
     wrote: bool,
-    /// Whether the call's batch reached the store, in this attempt or,
-    /// answered from its row, an earlier one: whatever it answered, the
-    /// write may have landed.
-    landed: bool,
     /// The divergence the call ended on.
     diverged: Option<HostError>,
     /// The failure that broke the host.
     broken: Option<HostError>,
+    /// What the dependency calls used.
+    below: crate::call::LibraryUsage,
+    /// The messages of the dependency calls that failed `provider_error`:
+    /// a library's failure, which the caller passes on as its own.
+    failed_below: Vec<String>,
+}
+
+/// What a library call's dependency calls run with (section 8.10): the
+/// tree's packs and sandbox, the library's level in the tree, the call's
+/// clock and seed, which a nested call shares, and what the whole tree
+/// shares ([`Tree`]: whether a write landed, the outer call's limits).
+#[derive(Clone, Copy)]
+pub struct Nest<'a> {
+    pub deps: Deps<'a>,
+    pub level: &'a dyn Level,
+    pub now_ms: i64,
+    pub seed: u32,
+    pub tree: &'a Tree,
+    /// The operation tagged `@read` (its pack and its name below the
+    /// surface) whose call runs at or above this level, when one does:
+    /// nothing at or below it writes.
+    pub(crate) read: Option<(&'a str, &'a str)>,
+    /// The level's depth: 0 for the outer call.
+    pub(crate) depth: u8,
+}
+
+impl<'a> Nest<'a> {
+    /// The outer call of a tree: at `level`, its dependencies among
+    /// `deps`, with the step's clock `now_ms`, the call's `seed`, and the
+    /// tree's shared state `tree` (made for this call alone).
+    #[must_use]
+    pub fn new(
+        deps: Deps<'a>,
+        level: &'a dyn Level,
+        now_ms: i64,
+        seed: u32,
+        tree: &'a Tree,
+    ) -> Nest<'a> {
+        Nest {
+            deps,
+            level,
+            now_ms,
+            seed,
+            tree,
+            read: None,
+            depth: 0,
+        }
+    }
+}
+
+/// The tree of a host made alone ([`LibraryHost::new`]), or the one its
+/// call shares.
+enum TreeOf<'a> {
+    Own(Box<Tree>),
+    Shared(&'a Tree),
 }
 
 /// The host of one library call: the pack's `needs`, its documents, the
-/// journal of its inner calls and its gate (the module documentation).
+/// journal of its inner calls and its gate (the module documentation),
+/// and what its dependency calls run with.
 /// Made fresh for each call.
 pub struct LibraryHost<'a> {
     pack: &'a ValidPack,
     docs: &'a dyn LibraryDocs,
     journal: &'a dyn InnerJournal,
     gate: &'a dyn Gate,
+    nest: Option<Nest<'a>>,
+    tree: TreeOf<'a>,
     state: Mutex<State>,
 }
 
 impl<'a> LibraryHost<'a> {
+    /// The host of a call that has no dependencies to call, its tree its
+    /// own, under the sandbox's default limits.
     #[must_use]
     pub fn new(
         pack: &'a ValidPack,
@@ -220,7 +285,207 @@ impl<'a> LibraryHost<'a> {
             docs,
             journal,
             gate,
+            nest: None,
+            tree: TreeOf::Own(Box::new(Tree::new(LibraryLimits::default()))),
             state: Mutex::new(State::default()),
+        }
+    }
+
+    /// The host of a call of `pack` at `nest.level` of a call tree, whose
+    /// dependency calls run below it (section 8.10).
+    #[must_use]
+    pub fn nested(pack: &'a ValidPack, nest: Nest<'a>) -> LibraryHost<'a> {
+        LibraryHost {
+            pack,
+            docs: nest.level.docs(),
+            journal: nest.level.journal(),
+            gate: nest.level.gate(),
+            nest: Some(nest),
+            tree: TreeOf::Shared(nest.tree),
+            state: Mutex::new(State::default()),
+        }
+    }
+
+    /// What the call's tree shares.
+    fn tree(&self) -> &Tree {
+        match &self.tree {
+            TreeOf::Own(t) => t,
+            TreeOf::Shared(t) => t,
+        }
+    }
+
+    /// The refusal of a write while a call of an operation tagged `@read`
+    /// runs at or above this library (section 8.10), naming `what` it was.
+    fn read_refusal(&self, what: &str) -> Option<Stop> {
+        let (pack, op) = self.nest?.read?;
+        Some(Stop::refused(
+            "forbidden",
+            format!(
+                "{what} writes, and {pack}.{op}, tagged @read, is running: nothing a read calls writes"
+            ),
+        ))
+    }
+
+    /// Whether the gate is still asked: until a write of the call's tree
+    /// landed.
+    fn gated(&self) -> bool {
+        !self.tree().landed()
+    }
+
+    /// The dependency and the operation below its surface `op` names,
+    /// when `op` (`<dep>.<operation>`) is one this pack's `needs.packs`
+    /// declares.
+    fn dependency_op<'o>(&self, op: &'o str) -> Option<(&'o str, &'o str)> {
+        let (dep, name) = op.split_once('.')?;
+        self.pack
+            .manifest
+            .packs
+            .get(dep)
+            .filter(|ops| ops.iter().any(|o| o == name))
+            .map(|_| (dep, name))
+    }
+
+    /// Whether the dependency operation `op` writes: any but one tagged
+    /// `@read` (section 8.10).
+    fn dependency_writes(&self, op: &str) -> bool {
+        let Some((dep, _)) = self.dependency_op(op) else {
+            return false;
+        };
+        let Some(nest) = self.nest else { return true };
+        nest.deps
+            .packs
+            .iter()
+            .find(|p| p.name == dep)
+            .and_then(|p| p.surface.operation(op))
+            .is_none_or(|o| o.op.access != clax_surface::Access::Read)
+    }
+
+    /// Checks and performs inner call `i`, `op` of a dependency on `args`
+    /// (section 8.10): its arguments against the dependency's surface,
+    /// one write, the depth, then the dependency's library in a fresh
+    /// sandbox one level below.
+    async fn call_dependency(&self, i: u8, op: &str, list: &[Value]) -> Result<Value, Stop> {
+        let writes = self.dependency_writes(op);
+        let earlier_write = writes && std::mem::replace(&mut self.state().wrote, true);
+        let Some(((_, name), nest)) = self.dependency_op(op).zip(self.nest) else {
+            return Err(Stop::refused(
+                "unknown_op",
+                format!("clax.{op}: a call of another pack's library is not answered here"),
+            ));
+        };
+        let dep = op.split_once('.').map_or("", |(d, _)| d);
+        let Some(pack) = nest.deps.packs.iter().find(|p| p.name == dep) else {
+            return Err(Stop::Broken(
+                HostError::new(
+                    "unavailable",
+                    format!("the pack {dep} this library depends on could not be read"),
+                )
+                .retryable(),
+            ));
+        };
+        let Some(operation) = pack.surface.operation(op) else {
+            return Err(Stop::refused(
+                "unknown_op",
+                format!("clax.{op} is no operation of the pack {dep}"),
+            ));
+        };
+        let checked = operation
+            .check_args(list)
+            .map_err(|e| Stop::refused(clax_bot_sandbox::CODE_INVALID_ARGS, e.message))?;
+        if earlier_write {
+            return Err(Stop::refused(
+                CODE_ONE_WRITE,
+                format!(
+                    "a library call makes at most one write, and this call made one: clax.{op} writes, as a db.batch does"
+                ),
+            ));
+        }
+        if writes && let Some(refusal) = self.read_refusal(&format!("clax.{op}")) {
+            return Err(refusal);
+        }
+        // The caller's gate, as a write for an operation that writes, until
+        // a write of the tree landed, and not in a call an earlier attempt
+        // began.
+        if self.gated() && !self.tree().begun() {
+            self.gate.check(writes).await.map_err(Stop::of_gate)?;
+        }
+        let below = match nest.level.below(i, pack).await {
+            Err(e) => return Err(Stop::Broken(e)),
+            Ok(None) => {
+                return Err(Stop::refused(
+                    crate::settle::CODE_PROVIDER_ERROR,
+                    format!(
+                        "clax.{op}: a chain of calls between packs is at most 4 deep, and this one would be deeper"
+                    ),
+                ));
+            }
+            Ok(Some(below)) => below,
+        };
+        // The tree's limits: the CPU it has left.
+        let tree = nest.tree;
+        let Some(cpu_ms) = tree.cpu_left_ms() else {
+            let message = format!(
+                "the library call and those of its dependencies used their {} ms of CPU",
+                tree.limits().0.cpu_ms
+            );
+            tree.exhaust(ErrorKind::CpuLimit, message.clone());
+            return Err(Stop::Exhausted(HostError::new(
+                crate::settle::CODE_PROVIDER_ERROR,
+                message,
+            )));
+        };
+        let mut limits = tree.limits();
+        limits.0.cpu_ms = cpu_ms;
+        let call = LibraryCall {
+            pack,
+            op: name,
+            args: checked,
+            now_ms: nest.now_ms,
+            seed: nest.seed,
+            limits,
+        };
+        let inner = Nest {
+            level: &*below,
+            depth: nest.depth + 1,
+            ..nest
+        };
+        let out = Box::pin(call_library_at(&call, inner)).await;
+        {
+            let mut st = self.state();
+            st.below.cpu_us += out.usage.cpu_us;
+            st.below.busy_us += out.usage.busy_us;
+            st.below.mem_peak_bytes = st.below.mem_peak_bytes.max(out.usage.mem_peak_bytes);
+            st.below.memory_bytes = st.below.memory_bytes.max(out.usage.memory_bytes);
+        }
+        match out.end {
+            LibraryEnd::Diverged => Err(Stop::Diverged(out.settled.err().unwrap_or_else(|| {
+                HostError::new(CODE_REPLAY_DIVERGED, "a dependency's call diverged")
+            }))),
+            // The tree ran out: the call it ran out in ended as one that
+            // runs out does, and so does every call above it.
+            LibraryEnd::OutOfCompute(_) => {
+                Err(Stop::Exhausted(out.settled.err().unwrap_or_else(|| {
+                    HostError::new(
+                        crate::settle::CODE_PROVIDER_ERROR,
+                        "a dependency's call ran out",
+                    )
+                })))
+            }
+            LibraryEnd::Interrupted | LibraryEnd::Unavailable | LibraryEnd::Cancelled => {
+                let message = out.settled.err().map_or_else(
+                    || "the dependency's call stopped".to_string(),
+                    |e| e.message,
+                );
+                Err(Stop::Broken(
+                    HostError::new("unavailable", message).retryable(),
+                ))
+            }
+            _ => out.settled.map_err(|e| {
+                if e.code == crate::settle::CODE_PROVIDER_ERROR {
+                    self.state().failed_below.push(e.message.clone());
+                }
+                Stop::Refused(e, None)
+            }),
         }
     }
 
@@ -248,12 +513,31 @@ impl<'a> LibraryHost<'a> {
         self.state().wrote
     }
 
-    /// Whether the call's batch reached the store, in this attempt or an
-    /// earlier one whose row answered it: from then on, a failure of the
-    /// gate, the journal or the store leaves the call's outcome unknown.
+    /// Whether a batch of the call's tree reached the store, in this
+    /// attempt or an earlier one whose row answered it (or a row says a
+    /// write may have): from then on, a failure of the gate, the journal
+    /// or the store leaves the call's outcome unknown.
     #[must_use]
     pub fn landed(&self) -> bool {
-        self.state().landed
+        self.tree().landed()
+    }
+
+    /// The limit the call's tree ran out of, and why.
+    #[must_use]
+    pub fn exhausted(&self) -> Option<(ErrorKind, String)> {
+        self.tree().exhausted()
+    }
+
+    /// The messages of the dependency calls that failed `provider_error`.
+    #[must_use]
+    pub fn failed_below(&self) -> Vec<String> {
+        self.state().failed_below.clone()
+    }
+
+    /// What the call's dependency calls used, together.
+    #[must_use]
+    pub fn usage_below(&self) -> crate::call::LibraryUsage {
+        self.state().below
     }
 
     /// How many inner calls reached the host.
@@ -298,6 +582,9 @@ impl<'a> LibraryHost<'a> {
     /// `hash`), which has no row.
     async fn perform(&self, i: u8, op: &str, args: &Value, hash: &str) -> Result<Value, Stop> {
         let list = args.as_array().map_or(&[][..], Vec::as_slice);
+        if !op.starts_with("db.") && self.dependency_op(op).is_some() {
+            return self.call_dependency(i, op, list).await;
+        }
         // Every db.batch that reaches the host is the call's one write,
         // whatever its outcome, a refusal of its arguments included.
         let earlier_write = op == "db.batch" && std::mem::replace(&mut self.state().wrote, true);
@@ -325,6 +612,16 @@ impl<'a> LibraryHost<'a> {
                 }
             }
         }
+        if op == "db.list" {
+            // An `Int` may be negative; a page's size may not.
+            let limit = checked.get(1).and_then(|o| o.get("limit"));
+            if limit.is_some_and(|l| !l.is_null() && l.as_u64().is_none()) {
+                return Err(Stop::refused(
+                    clax_bot_sandbox::CODE_INVALID_ARGS,
+                    "clax.db.list: argument 2 (opts).limit must be a whole number from 0",
+                ));
+            }
+        }
         let rules = self.docs.rules();
         let collection = checked
             .first()
@@ -350,6 +647,9 @@ impl<'a> LibraryHost<'a> {
                     CODE_ONE_WRITE,
                     "a library call makes at most one db.batch, and this call made one: put every write in that one batch",
                 ));
+            }
+            if let Some(refusal) = self.read_refusal("clax.db.batch") {
+                return Err(refusal);
             }
             let entries = checked
                 .first()
@@ -393,15 +693,17 @@ impl<'a> LibraryHost<'a> {
                 args_hash: hash.to_string(),
                 op_id: self.journal.op_id(i, op, hash),
             };
-            self.state().landed = true;
-            let written = self
-                .docs
-                .batch(&call, writes.clone(), self.gate)
-                .await
-                .map_err(|e| match e {
-                    WriteError::Gate(e) => Stop::of_gate(e),
-                    WriteError::Store(e) => Stop::of_store(&e),
-                })?;
+            // Once a write of the tree landed, no gate is asked.
+            let gate: &dyn Gate = if self.gated() { self.gate } else { &AllowAll };
+            self.tree().land();
+            let written =
+                self.docs
+                    .batch(&call, writes.clone(), gate)
+                    .await
+                    .map_err(|e| match e {
+                        WriteError::Gate(e) => Stop::of_gate(e),
+                        WriteError::Store(e) => Stop::of_store(&e),
+                    })?;
             return Ok(batch_answer(&writes, &written));
         }
         // 3. Needs, for a read: its collection, or a document's.
@@ -420,8 +722,12 @@ impl<'a> LibraryHost<'a> {
                 outside(&read_collection, "read"),
             ));
         }
-        // 4. The gate.
-        self.gate.check(false).await.map_err(Stop::of_gate)?;
+        // 4. The gate, until a write of the call's tree landed: once one
+        // has, the tree is finished as it began, and nothing refuses it
+        // for a withdrawal that came after its write.
+        if self.gated() {
+            self.gate.check(false).await.map_err(Stop::of_gate)?;
+        }
         // 6. The store.
         let store = |e: CoreError| Stop::of_store(&e);
         match op {
@@ -547,6 +853,10 @@ impl Host for LibraryHost<'_> {
             st.calls += 1;
             st.calls
         };
+        // The tree's one call limit, at every level.
+        if let Err((_, message)) = self.tree().count_call() {
+            return Err(HostError::new(crate::settle::CODE_PROVIDER_ERROR, message));
+        }
         let Some(i) = u8::try_from(i).ok().filter(|_| i <= MAX_INNER_CALLS) else {
             return Err(HostError::new(
                 "call_limit",
@@ -574,9 +884,15 @@ impl Host for LibraryHost<'_> {
                     return Err(e);
                 }
                 if op == "db.batch" {
-                    let mut st = self.state();
-                    st.wrote = true;
-                    st.landed |= row.ok;
+                    self.state().wrote = true;
+                    if row.ok {
+                        self.tree().land();
+                    }
+                } else if self.dependency_op(op).is_some() && self.dependency_writes(op) {
+                    // Whatever a dependency that writes answered, it may
+                    // have written below; one tagged `@read` did not.
+                    self.state().wrote = true;
+                    self.tree().land();
                 }
                 let out = row.outcome();
                 if let Ok(v) = &out {
@@ -597,6 +913,11 @@ impl Host for LibraryHost<'_> {
                 },
             ),
             Err(Stop::Broken(e)) => return Err(broken(e)),
+            Err(Stop::Diverged(e)) => {
+                self.state().diverged = Some(e.clone());
+                return Err(e);
+            }
+            Err(Stop::Exhausted(e)) => return Err(e),
             Err(Stop::Refused(e, entry)) => {
                 let mut result = json!({"code": e.code, "message": e.message});
                 if let Some((k, path)) = entry {

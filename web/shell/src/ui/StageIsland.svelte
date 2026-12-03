@@ -15,10 +15,16 @@
   // blocked the page from other sites (BlockedNotice) sits in the foot too,
   // loaded the first time a page reports one, for a clax still at `self`
   // (and, to whoever may approve, once it is `unrestricted`, to reload).
-  import type { Component } from "svelte";
+  // The packs' approval bar and dialog (pack-approvals.ts) load the first
+  // time a viewer the daemon says may approve views a clax whose current
+  // version carries `packs/`; the packs are read again on each version and
+  // each `permissions` event. The bar sits in the foot, the dialog at the
+  // stage's root, as the capabilities' bar and dialog do.
+  import { type Component, untrack } from "svelte";
   import { fromStore } from "svelte/store";
   import { INDEX_FILE } from "../../../bridge/src/protocol";
   import { getToken } from "../api";
+  import { carriesPacks } from "../caps/pack-files";
   import { partFailed } from "../conn-notice";
   import { registerShield } from "../caps/gesture";
   import { shellPath } from "../route";
@@ -73,6 +79,24 @@
   let Blocked: typeof import("./BlockedNotice.svelte").default | null = $state(null);
   const blockedShown = $derived(!!s.blocked?.length && !s.blockedDismissed && !s.deleted);
   $effect(() => { if (blockedShown && !Blocked) import("./BlockedNotice.svelte").then(m => { Blocked = m.default; }, partFailed); });
+  // The packs' approval: the current version, while this viewer may approve and it carries packs.
+  const packsAt = $derived.by(() => {
+    const a = s.data?.artifact;
+    if (a?.may_approve !== true || s.deleted) return null;
+    return carriesPacks(s.data?.versions.find(v => v.n === a.current_version)?.files) ? a.current_version : null;
+  });
+  let packs = $state.raw<{ mod: typeof import("./pack-approvals"); review: import("./pack-review.svelte").PackReview } | null>(null);
+  let packsLoading = false;
+  $effect(() => {
+    void s.permissionsSeen;
+    if (packsAt === null) return;
+    if (packs) void untrack(() => packs!.review.load());
+    else if (!packsLoading) {
+      packsLoading = true;
+      import("./pack-approvals").then(m => { packs = { mod: m, review: new m.PackReview(ctl.id) }; }, partFailed).finally(() => { packsLoading = false; });
+    }
+  });
+  const packsShown = $derived(packsAt === null ? null : packs);
   // The shield is registered while it is shown, and unregistered as it goes.
   const shield = (el: HTMLElement) => {
     registerShield(el);
@@ -101,6 +125,7 @@
     {#if pending && !s.deleted}
       <ApprovalBar {pending} onReview={() => { reviewing = true; }} />
     {/if}
+    {#if packsShown}<packsShown.mod.PackBar review={packsShown.review} />{/if}
     {#if s.spectator && SpectatorBanner}
       <SpectatorBanner code={s.spectator.code} joinable={s.spectator.joinable} onJoin={() => ctl.joinLive()} />
     {/if}
@@ -126,6 +151,7 @@
   {#if reviewing && pending}
     <ApprovalDialog {pending} title={s.data?.artifact.title ?? ""} busy={s.approving} {owner} onNotNow={() => ctl.notNow()} onApprove={() => { void ctl.approve(); }} onClose={() => { reviewing = false; }} />
   {/if}
+  {#if packsShown}<packsShown.mod.PackReviewDialog review={packsShown.review} title={s.data.artifact.title} />{/if}
   {#if s.ask && !s.native?.includes("ask")}<PromptDialog ask={s.ask} />{/if}
   {#if s.sheet === "keys" && KeysSheet}<KeysSheet onClose={() => ctl.closeSheet()} />{/if}
 {/if}

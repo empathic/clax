@@ -358,6 +358,12 @@ pub struct AppState {
     /// at any start. The native daemon's alone: a Worker has none.
     #[cfg(not(target_arch = "wasm32"))]
     pub bot_surfaces: Arc<crate::bot_surfaces::Surfaces>,
+    /// The registrations clax pages made to answer their packs' page
+    /// operations, apart from the hosts' and under limits of their own
+    /// ([`clax_bot::bot_surfaces::HubLimits::pages`]): each its page's
+    /// artifact and viewer's. The native daemon's alone.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub bot_pages: Arc<crate::bot_surfaces::Surfaces>,
     /// Where the instance's own feedback integration comes from
     /// ([`InstanceFeedback`]), which the host sets after
     /// [`AppState::assemble`]; [`InstanceFeedback::Own`] by default.
@@ -502,6 +508,15 @@ impl AppState {
                 clax_bot::bot_surfaces::HubLimits {
                     content: p.store.keeps_bot_content(),
                     ..clax_bot::bot_surfaces::HubLimits::default()
+                },
+            )),
+            #[cfg(not(target_arch = "wasm32"))]
+            bot_pages: Arc::new(crate::bot_surfaces::Surfaces::new(
+                p.store.clone(),
+                p.question_sleeper.clone(),
+                clax_bot::bot_surfaces::HubLimits {
+                    content: p.store.keeps_bot_content(),
+                    ..clax_bot::bot_surfaces::HubLimits::pages()
                 },
             )),
             feedback: InstanceFeedback::Own,

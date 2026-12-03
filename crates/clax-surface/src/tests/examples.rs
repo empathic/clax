@@ -522,7 +522,9 @@ fn the_reserved_names_are_claxs_namespaces_and_the_cores_surfaces() {
             "db",
             "draft",
             "files",
+            "kept",
             "runs",
+            "skills",
             "threads",
             "web"
         ]
@@ -530,7 +532,7 @@ fn the_reserved_names_are_claxs_namespaces_and_the_cores_surfaces() {
     // With no definition in hand, the fixed ones are still there.
     assert_eq!(
         Reserved::of(&[]).names().collect::<Vec<_>>(),
-        ["clax", "content", "runs"]
+        ["clax", "content", "kept", "runs", "skills"]
     );
     // Another surface of Clax's reserves its own name.
     let memory = parse(

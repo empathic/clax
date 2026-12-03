@@ -21,6 +21,12 @@
 //!   a daemon, a test's own in tests), in milliseconds since the Unix
 //!   epoch, waiting on the surfaces' sleeper ([`Surfaces::set_sleeper`]).
 //! - [`DaemonToken`] is who may use the protocol's routes.
+//! - A daemon keeps two of these brokers ([`Which`]): the hosts'
+//!   ([`crate::state::AppState::bot_surfaces`]) and its clax pages'
+//!   ([`crate::state::AppState::bot_pages`], [`HubLimits::pages`]), each
+//!   with its own registrations, limits and timer, so that no page takes
+//!   a host's place. A page's registration is its owner's
+//!   ([`Surfaces::register_for`], [`Surfaces::find_for`]).
 //!
 //! The hub's wake hook only notifies a registration's held `serve`s: it
 //! is called under the broker's lock and never calls the broker back.
@@ -33,9 +39,9 @@ use axum::extract::FromRequestParts;
 use axum::http::StatusCode;
 use axum::http::request::Parts;
 use clax_bot::bot_surfaces::{
-    CODE_TOO_MANY_CHANGES, CODE_TOO_MANY_RUNS, FillContent, Hub, HubLimits, Millis, Ready,
-    RegisterError, Registration, Serve, ServeError, Snapshot, check_answers_filled,
-    is_registration_id, read_registration,
+    CODE_TOO_MANY_CHANGES, CODE_TOO_MANY_RUNS, FillContent, Hub, HubLimits, Millis, Owned,
+    OwnerKey, Ready, RegisterError, Registration, Serve, ServeError, Snapshot,
+    check_answers_filled, is_registration_id, read_registration,
 };
 use clax_bot::broker::stored::StoredPending;
 use clax_bot::broker::{BrokerClock, HubBroker};
@@ -209,6 +215,29 @@ pub struct Surfaces {
     passes: tokio::sync::watch::Sender<u64>,
     /// The uploads in flight, by registration ([`Surfaces::begin_upload`]).
     uploads: Arc<Mutex<HashMap<String, usize>>>,
+}
+
+/// Which of a daemon's two brokers: the hosts' or the pages' (the
+/// module's documentation).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Which {
+    /// Hosts holding the daemon's token
+    /// ([`crate::state::AppState::bot_surfaces`]).
+    Hosts,
+    /// Clax pages, each registration its owner's
+    /// ([`crate::state::AppState::bot_pages`]).
+    Pages,
+}
+
+impl Which {
+    /// The broker this names in `s`.
+    #[must_use]
+    pub fn of(self, s: &AppState) -> &Arc<Surfaces> {
+        match self {
+            Which::Hosts => &s.bot_surfaces,
+            Which::Pages => &s.bot_pages,
+        }
+    }
 }
 
 /// One upload of a registration's in flight ([`Surfaces::begin_upload`]):
@@ -420,6 +449,35 @@ impl Surfaces {
         request: &RegisterRequest,
         fresh: &str,
     ) -> Result<Registered, RegisterError> {
+        self.register_as(registrant, None, name, request, fresh)
+    }
+
+    /// [`Surfaces::register`] for a page of `owner`'s
+    /// ([`Hub::register_for_parsed`]): the registration is `owner`'s, and
+    /// room is made for it among `owner`'s own. Call it on a store
+    /// thread.
+    ///
+    /// # Errors
+    /// [`RegisterError`]: nothing was registered.
+    pub fn register_for(
+        &self,
+        registrant: Registrant,
+        owner: &OwnerKey,
+        name: &str,
+        request: &RegisterRequest,
+        fresh: &str,
+    ) -> Result<Registered, RegisterError> {
+        self.register_as(registrant, Some(owner), name, request, fresh)
+    }
+
+    fn register_as(
+        &self,
+        registrant: Registrant,
+        owner: Option<&OwnerKey>,
+        name: &str,
+        request: &RegisterRequest,
+        fresh: &str,
+    ) -> Result<Registered, RegisterError> {
         let settings = serde_json::to_value(&request.settings).unwrap_or(Value::Null);
         let reading = read_registration(&self.limits, &self.reserved, name, request)?;
         let registered = self.broker.with(|hub, store, now| {
@@ -429,7 +487,10 @@ impl Surfaces {
                 request.prompt.clone(),
                 settings,
             );
-            let registered = hub.register_parsed(store, reading, fresh, now);
+            let registered = match owner {
+                None => hub.register_parsed(store, reading, fresh, now),
+                Some(owner) => hub.register_for_parsed(store, owner, reading, fresh, now),
+            };
             // The next registration is not this registrant's.
             store.act_with(
                 AuditCtx::DAEMON,
@@ -451,6 +512,30 @@ impl Surfaces {
     pub fn find(&self, name: &str, registration: &str) -> Result<(), ServeError> {
         self.broker
             .with(|hub, _, now| hub.find(name, registration, now))
+    }
+
+    /// Whether the hub holds the registration `registration` of the
+    /// surface `name` for `owner` now ([`Hub::find_for`]): what a page's
+    /// request is checked by before [`serve_on`].
+    ///
+    /// # Errors
+    /// [`ServeError::UnknownRegistration`], for one of another owner's
+    /// too.
+    pub fn find_for(
+        &self,
+        owner: &OwnerKey,
+        name: &str,
+        registration: &str,
+    ) -> Result<(), ServeError> {
+        self.broker
+            .with(|hub, _, now| hub.find_for(owner, name, registration, now))
+    }
+
+    /// `owner`'s registrations of the surface `name` the hub holds now,
+    /// the one served last first ([`Hub::owned`]).
+    #[must_use]
+    pub fn owned(&self, owner: &OwnerKey, name: &str) -> Vec<Owned> {
+        self.broker.with(|hub, _, now| hub.owned(owner, name, now))
     }
 
     /// Whether a handle of `row`'s item was passed to the registration
@@ -662,6 +747,7 @@ enum Turn {
 /// its wait would have.
 struct Open {
     s: AppState,
+    which: Which,
     serve: Option<Serve>,
 }
 
@@ -673,9 +759,9 @@ impl Drop for Open {
         if !clax_rt::in_runtime() {
             return;
         }
-        let s = self.s.clone();
+        let (s, which) = (self.s.clone(), self.which);
         clax_rt::spawn(async move {
-            let surfaces = s.bot_surfaces.clone();
+            let surfaces = which.of(&s).clone();
             let closed = s
                 .store
                 .call(move |_| {
@@ -686,7 +772,7 @@ impl Drop for Open {
             if let Err(e) = closed {
                 tracing::warn!("a dropped serve was not closed: {e}");
             }
-            s.bot_surfaces.replan();
+            which.of(&s).replan();
         });
     }
 }
@@ -721,7 +807,22 @@ pub async fn serve(
     name: String,
     request: ServeRequest,
 ) -> Result<ServeResponse, ServeError> {
-    let surfaces = s.bot_surfaces.clone();
+    serve_on(s, Which::Hosts, name, request).await
+}
+
+/// [`serve`] on the broker `which` names. A page's request is checked
+/// for its owner ([`Surfaces::find_for`]) before it is served here,
+/// which looks only at the registration and its name.
+///
+/// # Errors
+/// [`ServeError`].
+pub async fn serve_on(
+    s: &AppState,
+    which: Which,
+    name: String,
+    request: ServeRequest,
+) -> Result<ServeResponse, ServeError> {
+    let surfaces = which.of(s).clone();
     let registration = request.registration.clone();
     // A wake is kept only for a registration the hub holds: a request
     // that names none leaves nothing behind.
@@ -732,7 +833,7 @@ pub async fn serve(
     // Made before the hub is asked for what is due: `notify_waiters`
     // wakes every future that exists when it runs.
     let wake = surfaces.hooked.wakes.of(&registration);
-    let served = serve_woken(s, name, request, &wake).await;
+    let served = serve_woken(s, which, name, request, &wake).await;
     // The wakes no serve waits on are forgotten: this one's, unless
     // another serve of its registration is held.
     drop(wake);
@@ -744,12 +845,13 @@ pub async fn serve(
 /// wake.
 async fn serve_woken(
     s: &AppState,
+    which: Which,
     name: String,
     request: ServeRequest,
     wake: &Notify,
 ) -> Result<ServeResponse, ServeError> {
     let storage = |e: CoreError| ServeError::Storage(e.to_string());
-    let surfaces = s.bot_surfaces.clone();
+    let surfaces = which.of(s).clone();
     let registration = request.registration.clone();
     let woken = wake.notified();
     tokio::pin!(woken);
@@ -776,6 +878,7 @@ async fn serve_woken(
         };
         let mut open = Open {
             s: s.clone(),
+            which,
             serve: Some(serve),
         };
         let over = surfaces.sleeper().sleep(Duration::from_millis(left));
@@ -820,14 +923,19 @@ async fn serve_woken(
 /// One pass of the timer now: [`Surfaces::expire`] on a store thread,
 /// the settled calls' runs told to their driver, and the pass counted.
 pub async fn pass(s: &AppState) {
-    let surfaces = s.bot_surfaces.clone();
+    pass_on(s, Which::Hosts).await;
+}
+
+/// [`pass`] on the broker `which` names.
+pub async fn pass_on(s: &AppState, which: Which) {
+    let surfaces = which.of(s).clone();
     let settled = s.store.call(move |_| Ok(surfaces.expire())).await;
     match settled {
         Ok(Ok(runs)) => wake_runs(s, &runs),
         Ok(Err(e)) => tracing::warn!("the surfaces' deadlines were not settled: {e}"),
         Err(e) => tracing::warn!("the surfaces' deadlines were not settled: {e}"),
     }
-    s.bot_surfaces.passes.send_modify(|n| *n += 1);
+    which.of(s).passes.send_modify(|n| *n += 1);
 }
 
 /// The surfaces' timer: makes a [`pass`] whenever the hub's next wake
@@ -838,11 +946,17 @@ pub async fn pass(s: &AppState) {
 /// Runs until its task is aborted; a daemon starts one
 /// (`clax_server::core`), a Worker none.
 pub async fn run_timer(s: AppState) {
+    run_timer_on(s, Which::Hosts).await;
+}
+
+/// [`run_timer`] for the broker `which` names: a daemon runs one for
+/// each.
+pub async fn run_timer_on(s: AppState, which: Which) {
     // Whether the last thing done was a pass that left the next wake in
     // the past (`STALE_WAKE`).
     let mut stale = false;
     loop {
-        let surfaces = s.bot_surfaces.clone();
+        let surfaces = which.of(&s).clone();
         let planned = s.store.call(move |_| Ok(surfaces.next_wake())).await;
         let wait = match planned {
             Ok(Ok((None, _))) => None,
@@ -858,21 +972,22 @@ pub async fn run_timer(s: AppState) {
                 None
             }
         };
+        let surfaces = which.of(&s).clone();
         match wait {
             None => {
-                s.bot_surfaces.hooked.replan.notified().await;
+                surfaces.hooked.replan.notified().await;
                 stale = false;
             }
             Some(d) if d.is_zero() => {
-                pass(&s).await;
+                pass_on(&s, which).await;
                 stale = true;
             }
             Some(d) => {
-                let over = s.bot_surfaces.sleeper().sleep(d);
+                let over = surfaces.sleeper().sleep(d);
                 tokio::select! {
-                    () = s.bot_surfaces.hooked.replan.notified() => stale = false,
+                    () = surfaces.hooked.replan.notified() => stale = false,
                     () = over => {
-                        pass(&s).await;
+                        pass_on(&s, which).await;
                         stale = true;
                     }
                 }

@@ -158,7 +158,16 @@ impl From<CoreError> for ApiError {
             // ClaxBot refused a run before any model call (spec §6.4, §7.4).
             CoreError::Invalid {
                 code:
-                    code @ ("no_flag" | "credits_exhausted" | "not_configured" | "model_not_priced"),
+                    // `forbidden`: a ClaxBot run's start on a long-lived
+                    // state (`clax_server::routes::bot::start_run`), and
+                    // the hosted store refusals that answered 400 before:
+                    // a guest's sign-in link (`POST /api/hosted/signin-links`,
+                    // `Store::create_signin_link`), a non-member's agent
+                    // token (`Store::bearer_grant_in`), and a reader's share
+                    // of an artifact (`sharer`, which its routes already
+                    // turned to 403).
+                    code @ ("no_flag" | "credits_exhausted" | "not_configured" | "model_not_priced"
+                    | "forbidden"),
                 message,
             } => ApiError::new(StatusCode::FORBIDDEN, code, message),
             // A ClaxBot run already works on one of the threads sent
@@ -224,6 +233,12 @@ impl From<CoreError> for ApiError {
                 code: "config_symlink_dangling",
                 message,
             } => ApiError::new(StatusCode::CONFLICT, "config_symlink_dangling", message),
+            // "Publish anyway" of a hash whose tests are not undecided
+            // (`clax_store::pack_tests`).
+            CoreError::Invalid {
+                code: "not_inconclusive",
+                message,
+            } => ApiError::new(StatusCode::CONFLICT, "not_inconclusive", message),
             CoreError::Invalid {
                 code: "limit_reached",
                 message,
@@ -277,9 +292,15 @@ impl From<CoreError> for ApiError {
                 err
             }
             // A version refused for its packs (`clax_core::packs`): its
-            // detail (`refusals`, …) rides beside the sentence.
+            // detail (`refusals`, `packs`, …) rides beside the sentence.
+            // Undecided tests are a conflict: the state must change first.
             CoreError::PackRefused(r) => {
-                let mut err = ApiError::bad_request(r.code, r.message);
+                let status = if r.code == clax_core::packs::CODE_TESTS_INCONCLUSIVE {
+                    StatusCode::CONFLICT
+                } else {
+                    StatusCode::BAD_REQUEST
+                };
+                let mut err = ApiError::new(status, r.code, r.message);
                 err.extra.extend(r.detail);
                 err
             }
@@ -572,6 +593,35 @@ mod tests {
             )
         );
         assert!(e.extra.is_empty());
+    }
+
+    /// A version refused for its packs' tests: 400 when a case failed, 409
+    /// when the tests could not be decided, its `packs` beside the
+    /// sentence.
+    #[test]
+    fn a_tests_refusal_is_400_when_failed_and_409_when_undecided() {
+        for (code, status) in [
+            (clax_core::packs::CODE_TESTS_FAILED, StatusCode::BAD_REQUEST),
+            (
+                clax_core::packs::CODE_TESTS_INCONCLUSIVE,
+                StatusCode::CONFLICT,
+            ),
+        ] {
+            let mut detail = serde_json::Map::new();
+            detail.insert("packs".into(), json!([{"pack": "board"}]));
+            let e = ApiError::from(CoreError::from(clax_core::packs::PackRefused {
+                code,
+                message: "packs/board: …".into(),
+                detail,
+            }));
+            assert_eq!((e.status, e.code), (status, code));
+            assert_eq!(e.extra["packs"], json!([{"pack": "board"}]));
+        }
+        let e = ApiError::from(CoreError::invalid("not_inconclusive", "decided"));
+        assert_eq!(
+            (e.status, e.code),
+            (StatusCode::CONFLICT, "not_inconclusive")
+        );
     }
 
     #[test]

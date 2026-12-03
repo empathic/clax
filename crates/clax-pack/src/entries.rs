@@ -4,6 +4,7 @@
 use crate::doc::{
     self, Patterns, array, at, get, idx, missing, object, ptr, string, unknown, whole, wrong,
 };
+use crate::eval_case::{AgentKinds, EvalCase, read_eval, reserved_at};
 use crate::refusal::{Code, Fail, Step};
 use crate::settings::Settings;
 use crate::surface::PackSurface;
@@ -93,9 +94,38 @@ pub enum Documents {
     Store(Store),
 }
 
-/// A case file: one library test (section 7).
+/// A case file: a library test (section 7) or, from Pack API 1.1, an
+/// eval (section 7.7).
 #[derive(Clone, Debug, PartialEq)]
-pub struct Case {
+pub enum Case {
+    Test(LibraryTest),
+    Eval(EvalCase),
+}
+
+impl Case {
+    /// The library test this case is, when it is one.
+    #[must_use]
+    pub fn test(&self) -> Option<&LibraryTest> {
+        match self {
+            Case::Test(t) => Some(t),
+            Case::Eval(_) => None,
+        }
+    }
+
+    /// The eval this case is, when it is one.
+    #[must_use]
+    pub fn eval(&self) -> Option<&EvalCase> {
+        match self {
+            Case::Eval(e) => Some(e),
+            Case::Test(_) => None,
+        }
+    }
+}
+
+/// A library test: one call of one library operation on a scratch store
+/// (section 7).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LibraryTest {
     /// The dotted name of the operation called: `board.move`.
     pub test: String,
     pub documents: Store,
@@ -492,7 +522,7 @@ pub fn read_agent(
 }
 
 /// Whether `s` is a case's `test`: `^[a-z][a-z0-9]*(\.<identifier>)+$`.
-fn test_name(s: &str) -> bool {
+pub(crate) fn test_name(s: &str) -> bool {
     let mut parts = s.split('.');
     let surface = parts.next().unwrap_or("");
     let mut b = surface.bytes();
@@ -503,21 +533,21 @@ fn test_name(s: &str) -> bool {
 }
 
 /// Whether `s` is an error code as a case names one: `^[a-z][a-z0-9_]*$`.
-fn error_code(s: &str) -> bool {
+pub(crate) fn error_code(s: &str) -> bool {
     let mut b = s.bytes();
     b.next().is_some_and(|c| c.is_ascii_lowercase())
         && b.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
 }
 
-/// A store's shape (step `H5`): an object of objects.
-fn store_shape<'n>(node: &'n Node, here: &str) -> Result<Shape<'n>, Fail> {
-    let collections = object(node, here, Step::H5, "a store")
-        .map_err(|_| wrong(Step::H5, here, node, "an object of collections"))?;
+/// A store's shape (at `step`, `H5` in a case): an object of objects.
+pub(crate) fn store_shape<'n>(node: &'n Node, here: &str, step: Step) -> Result<Shape<'n>, Fail> {
+    let collections = object(node, here, step, "a store")
+        .map_err(|_| wrong(step, here, node, "an object of collections"))?;
     let mut out = Vec::with_capacity(collections.len());
     for (path, docs) in collections {
         let at_ = ptr(here, path);
-        let docs_pairs = object(docs, &at_, Step::H5, "a collection")
-            .map_err(|_| wrong(Step::H5, &at_, docs, "an object of documents by ID"))?;
+        let docs_pairs = object(docs, &at_, step, "a collection")
+            .map_err(|_| wrong(step, &at_, docs, "an object of documents by ID"))?;
         let docs = docs_pairs
             .iter()
             .map(|(id, body)| (ptr(&at_, id), id.as_str(), body))
@@ -528,17 +558,17 @@ fn store_shape<'n>(node: &'n Node, here: &str) -> Result<Shape<'n>, Fail> {
 }
 
 /// Whether `path` is a collection path (section 3.1 without `*`).
-fn collection_path(path: &str) -> bool {
+pub(crate) fn collection_path(path: &str) -> bool {
     let segs: Vec<&str> = path.split('/').collect();
     path.len() <= MAX_PATH_BYTES
         && !segs.len().is_multiple_of(2)
         && segs.iter().all(|s| segment_ok(s))
 }
 
-type Shape<'n> = Vec<(String, &'n str, Vec<(String, &'n str, &'n Node)>)>;
+pub(crate) type Shape<'n> = Vec<(String, &'n str, Vec<(String, &'n str, &'n Node)>)>;
 
 /// A store's paths (step `H8`).
-fn store_paths(shape: &Shape<'_>) -> Result<(), Fail> {
+pub(crate) fn store_paths(shape: &Shape<'_>) -> Result<(), Fail> {
     for (at_, path, docs) in shape {
         if !collection_path(path) {
             return Err(at(
@@ -569,7 +599,7 @@ fn store_paths(shape: &Shape<'_>) -> Result<(), Fail> {
 /// A store's bodies (step `H9`): each a document the store takes, as
 /// `clax_core::db::check_body` checks it before a write (a JSON object at
 /// most 32 levels deep and 256 KiB as JSON, with no delete marker).
-fn store_bodies(shape: &Shape<'_>) -> Result<Store, Fail> {
+pub(crate) fn store_bodies(shape: &Shape<'_>) -> Result<Store, Fail> {
     let mut out = Store::new();
     for (_, path, docs) in shape {
         let collection = out.entry((*path).to_string()).or_default();
@@ -600,8 +630,14 @@ fn store_bodies(shape: &Shape<'_>) -> Result<Store, Fail> {
 }
 
 /// Reads a case file's text and checks it, in the order of section 11's
-/// rows `H1` to `H12`, against the pack's surface. A document body is
-/// checked as the store checks one before a write.
+/// rows `H1` to `H16`, against the pack's surface, and for an eval, its
+/// agents (`agents`) and files (`files`, which a fixture's file is one
+/// of). A document body is checked as the store checks one before a
+/// write. A case is an eval when its pack names Pack API 1.1 or later and
+/// the case has `eval` (section 7.7); else it is a library test, read as
+/// 1.0 reads one, with what 1.1 adds for evals refused in a pack that
+/// names 1.0 (`reserved_field`, section 7.5) and unknown to a library
+/// test in a later one (`unknown_field`).
 ///
 /// # Errors
 /// The first refusal, in that order.
@@ -609,24 +645,45 @@ pub fn read_case(
     text: &str,
     version: Version,
     settings: &Settings,
+    files: &Files,
+    agents: &AgentKinds,
     surface: &dyn PackSurface,
 ) -> Result<Case, Fail> {
     let node = doc::read(text, Step::H1, settings.json_nesting)?;
     let pairs = object(&node, "", Step::H5, "a case")?;
+    if version >= Version::V1_1 && get(pairs, "eval").is_some() {
+        return read_eval(pairs, version, settings, files, agents, surface).map(Case::Eval);
+    }
+    read_test(pairs, version, surface).map(Case::Test)
+}
+
+/// Reads a library test whose object is `pairs` (rows `H2` to `H12`).
+fn read_test(
+    pairs: &[(String, Node)],
+    version: Version,
+    surface: &dyn PackSurface,
+) -> Result<LibraryTest, Fail> {
     let expect = get(pairs, "expect");
     let expect_pairs = match expect {
         Some(Node::Obj(e)) => Some(e.as_slice()),
         _ => None,
     };
 
-    // H2: members reserved for a later version.
+    // H2: members reserved for a later version: in 1.0 every member of
+    // section 7.5; from 1.1, those no eval has.
+    let case_reserved = reserved_at(version);
+    let expect_reserved: Vec<&str> = members::EXPECT_RESERVED
+        .iter()
+        .copied()
+        .filter(|k| !known(members::EVAL_EXPECT, k, version))
+        .collect();
     let reserved = |pairs: &[(String, Node)], here: &str, names: &[&str], table: &[Member]| {
         match pairs
             .iter()
             .find(|(k, _)| names.contains(&k.as_str()) && !known(table, k, version))
         {
             None => Ok(()),
-            Some((k, _)) => Err(at(
+            Some((k, _)) if version < Version::V1_1 => Err(at(
                 Step::H2,
                 Code::ReservedField,
                 &ptr(here, k),
@@ -634,12 +691,22 @@ pub fn read_case(
                     "`{k}` is reserved for evals and replays in a later minor version: Pack API {version} has library tests only"
                 ),
             )),
+            Some((k, _)) => Err(at(
+                Step::H2,
+                Code::ReservedField,
+                &ptr(here, k),
+                format!(
+                    "`{k}` is reserved for replays in a later minor version: Pack API {version} has library tests and evals"
+                ),
+            )),
         }
     };
-    reserved(pairs, "", members::CASE_RESERVED, members::CASE)?;
+    reserved(pairs, "", &case_reserved, members::CASE)?;
     if let Some(e) = expect_pairs {
-        reserved(e, "/expect", members::EXPECT_RESERVED, members::EXPECT)?;
-        if let Some(Node::Arr(_)) = get(e, "documents") {
+        reserved(e, "/expect", &expect_reserved, members::EXPECT)?;
+        if version < Version::V1_1
+            && let Some(Node::Arr(_)) = get(e, "documents")
+        {
             return Err(at(
                 Step::H2,
                 Code::ReservedField,
@@ -656,7 +723,7 @@ pub fn read_case(
         pairs,
         "",
         members::CASE,
-        members::CASE_RESERVED,
+        &case_reserved,
         version,
         Step::H3,
         "a case",
@@ -666,7 +733,7 @@ pub fn read_case(
             e,
             "/expect",
             members::EXPECT,
-            members::EXPECT_RESERVED,
+            &expect_reserved,
             version,
             Step::H3,
             "`expect`",
@@ -700,7 +767,7 @@ pub fn read_case(
         ));
     }
     let seed = get(pairs, "documents")
-        .map(|d| store_shape(d, "/documents"))
+        .map(|d| store_shape(d, "/documents", Step::H5))
         .transpose()?;
     let args = match get(pairs, "args") {
         None => Vec::new(),
@@ -748,7 +815,7 @@ pub fn read_case(
     let after = match get(e, "documents") {
         None => None,
         Some(Node::Str(s)) if s == "unchanged" => Some(None),
-        Some(d @ Node::Obj(_)) => Some(Some(store_shape(d, "/expect/documents")?)),
+        Some(d @ Node::Obj(_)) => Some(Some(store_shape(d, "/expect/documents", Step::H5)?)),
         Some(other) => {
             return Err(wrong(
                 Step::H5,
@@ -783,7 +850,7 @@ pub fn read_case(
         Some(None) => Some(Documents::Unchanged),
         Some(Some(shape)) => Some(Documents::Store(store_bodies(&shape)?)),
     };
-    let case = Case {
+    let case = LibraryTest {
         test: test.to_string(),
         documents,
         args,

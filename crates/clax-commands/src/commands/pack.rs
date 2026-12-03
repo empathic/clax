@@ -335,12 +335,18 @@ fn refuse(cli: &crate::Cli, e: &str) -> bool {
     false
 }
 
-/// The cases `names` select of `packs`, by pack in the clax's order, each
-/// pack with the names of its cases to run (every case of every pack for
-/// no names).
+/// Whether `name` is a library test of `pack`: what `clax pack test`
+/// runs. An eval (Pack API 1.1) runs a model, and is not one.
+fn is_test(pack: &ValidPack, name: &str) -> bool {
+    pack.cases.get(name).is_some_and(|c| c.test().is_some())
+}
+
+/// The library tests `names` select of `packs`, by pack in the clax's
+/// order, each pack with the names of its tests to run (every test of
+/// every pack for no names).
 ///
 /// # Errors
-/// The first name that is no case, naming the cases there are.
+/// The first name that is no library test, naming the ones there are.
 fn selected<'p>(
     packs: &'p [ValidPack],
     names: &[String],
@@ -357,7 +363,7 @@ fn selected<'p>(
         };
         let mut found = false;
         for (p, picked) in &mut chosen {
-            if pack.is_none_or(|n| n == p.name) && p.cases.contains_key(case) {
+            if pack.is_none_or(|n| n == p.name) && is_test(p, case) {
                 found = true;
                 if !picked.iter().any(|c| c == case) {
                     picked.push(case.to_string());
@@ -367,7 +373,12 @@ fn selected<'p>(
         if !found {
             let there: Vec<String> = packs
                 .iter()
-                .flat_map(|p| p.cases.keys().map(move |c| format!("{}/{c}", p.name)))
+                .flat_map(|p| {
+                    p.cases
+                        .keys()
+                        .filter(|c| is_test(p, c))
+                        .map(move |c| format!("{}/{c}", p.name))
+                })
                 .collect();
             return Err(if there.is_empty() {
                 format!(
@@ -471,7 +482,7 @@ fn case_lines(pack: &str, name: &str, v: &Verdict, o: &Observed) -> Vec<String> 
 fn case_json(pack: &ValidPack, name: &str, v: &Verdict, o: &Observed) -> serde_json::Value {
     let mut c = serde_json::json!({
         "name": name,
-        "test": pack.cases.get(name).map(|c| c.test.as_str()),
+        "test": pack.cases.get(name).and_then(clax_pack::Case::test).map(|c| c.test.as_str()),
         "status": match v.status {
             Status::Passed => "passed",
             Status::Failed => "failed",
@@ -520,7 +531,7 @@ fn test(cli: &crate::Cli, a: &TestArgs) -> bool {
     let (mut passed, mut failed, mut inconclusive) = (0, 0, 0);
     let mut packs = Vec::new();
     for (pack, names) in chosen {
-        let results = run_cases(pack, &names);
+        let results = run_cases(pack, &c.report.valid, &names);
         let mut cases = Vec::new();
         if results.is_empty() && !cli.json {
             println!("{}: no cases", pack.name);

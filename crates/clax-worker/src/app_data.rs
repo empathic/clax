@@ -79,7 +79,9 @@ impl AppDataDo {
         let (conn, db) = clax_do_vfs::open(&file, pages)?.into_parts();
         let clock: Arc<dyn clax_core::working::Clock> = Arc::new(clax_core::working::SystemClock);
         let opened = Rc::new(Opened {
-            data: AppData::open_on(conn, clock)?,
+            // Every write of the packs' variants is checked here, as the
+            // daemon's stores check it (clax_server::variants).
+            data: AppData::open_on(conn, clock)?.with_check(clax_server::variants::check()),
             _db: db,
         });
         *self.opened.borrow_mut() = Some(opened.clone());

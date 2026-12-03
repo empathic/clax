@@ -3,6 +3,8 @@
 //! a handler's signature must show.
 
 pub mod admin;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod agent_runs;
 pub mod analytics;
 pub mod app_bundles;
 pub mod app_drafts;
@@ -43,6 +45,9 @@ pub mod mcp;
 pub mod mcp_http;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod net;
+pub mod pack_approvals;
+pub mod pack_tests;
+pub mod packs;
 pub mod passkeys;
 pub mod people;
 pub mod perf;
