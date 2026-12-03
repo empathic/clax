@@ -23,14 +23,15 @@
 //!   this build (`PUT /api/artifacts/<id>/pack-tests/<hash>`), and then it
 //!   passes. A pack the clax's current version (for a fork, its
 //!   source's) carries at the same hash is not judged again at a publish:
-//!   failed on this build, it is out of force alone ([`Tests::bindable`]),
+//!   failed on this build, no new run binds it ([`Tests::bindable`]),
 //!   and the clax still takes versions.
-//! - **Only a passed hash runs.** A hash may be approved, come into force,
-//!   or bind into a new run or a page's registration only once its tests
-//!   passed on this build ([`Tests::bindable`]): one accepted undecided
-//!   ("publish anyway") is published and waits; after a new build, a hash
-//!   in force binds nothing until its suite, started in the background by
-//!   the first request that needs it, passes there. Only library tests run at a publish: a pack with none (no
+//! - **Only a passed hash runs.** A hash binds into a new run or a page's
+//!   registration only once its tests passed on this build
+//!   ([`Tests::bindable`]): one accepted undecided ("publish anyway") is
+//!   published and binds nothing, and no request runs its tests again on
+//!   this build; after a new build, the current version's hash binds
+//!   nothing until its suite, started once in the background by the first
+//!   request that finds no result there, passes there. Only library tests run at a publish: a pack with none (no
 //!   case, or evals alone) runs nothing and is kept `passed` with `total`
 //!   0, and an eval is never listed in a report.
 //! - **Refused.** A version with a failed case is refused `tests_failed`
@@ -343,15 +344,23 @@ impl Tests {
         out
     }
 
-    /// Whether `pack`, at version `n` of `id`, may be approved, come into
-    /// force or bind into a new run on this build
+    /// The build these tests keep their results under.
+    #[must_use]
+    pub fn build(&self) -> String {
+        self.runner.build()
+    }
+
+    /// Whether `pack`, at version `n` of `id`, may bind into a new run on
+    /// this build
     /// (`VersionCheck::bindable`): only when its result here is `passed`.
-    /// `failed` is [`Bindable::Failed`]. With no result on this build (a
-    /// new build, or one pruned) or an undecided one (accepted or not), it
-    /// is [`Bindable::Undecided`], and its suite is decided in the
-    /// background, once for each hash and build at a time, so a later
-    /// request finds it: its files read from version `n`, run under the
-    /// same budget as a publish's, kept as a publish keeps it.
+    /// `failed` is [`Bindable::Failed`], and `inconclusive` (accepted or
+    /// not) [`Bindable::Inconclusive`]: neither is run again by a request,
+    /// only by a publish that runs the hash's tests. With no result on
+    /// this build (a new build, or one pruned) it is
+    /// [`Bindable::Undecided`], and its suite is decided in the
+    /// background, once for each hash and build however many requests ask,
+    /// so a later request finds it: its files read from version `n`, run
+    /// under the same budget as a publish's, kept as a publish keeps it.
     ///
     /// # Errors
     /// The store's.
@@ -359,24 +368,43 @@ impl Tests {
         let st = self.store.upgrade().ok_or(CoreError::TaskFailed)?;
         let build = self.runner.build();
         match st.pack_test_result(&pack.hash, &pack.clax_pack, &build)? {
-            Some(r) if r.status == TestStatus::Passed => Ok(Bindable::Binds),
-            Some(r) if r.status == TestStatus::Failed => Ok(Bindable::Failed),
-            _ => {
-                self.decide_later(id, n, pack, build);
+            Some(r) => Ok(match r.status {
+                TestStatus::Passed => Bindable::Binds,
+                TestStatus::Failed => Bindable::Failed,
+                TestStatus::Inconclusive => Bindable::Inconclusive,
+            }),
+            None => {
+                self.decide_later(&st, id, n, pack, build)?;
                 Ok(Bindable::Undecided)
             }
         }
     }
 
     /// Starts deciding `pack`'s suite on `build` in the background, unless
-    /// it is being decided already or no runtime is at hand.
-    fn decide_later(&self, id: &ArtifactId, n: u32, pack: &VersionPack, build: String) {
+    /// it is being decided already, a result is kept for it on `build`
+    /// (one kept since the caller read none), or no runtime is at hand.
+    fn decide_later(
+        &self,
+        st: &Store,
+        id: &ArtifactId,
+        n: u32,
+        pack: &VersionPack,
+        build: String,
+    ) -> Result<()> {
         let Some(rt) = self.runtime.clone() else {
-            return;
+            return Ok(());
         };
         let key = (pack.hash.clone(), build.clone());
         if !self.deciding.lock().unwrap().insert(key.clone()) {
-            return;
+            return Ok(());
+        }
+        // A suite keeps its result before it leaves `deciding`: read again
+        // once the key is held, a suite that ended since the caller's read
+        // is not started again.
+        let kept = st.pack_test_result(&pack.hash, &pack.clax_pack, &build);
+        if !matches!(kept, Ok(None)) {
+            self.deciding.lock().unwrap().remove(&key);
+            return kept.map(|_| ());
         }
         let (me, id, pack) = (self.clone(), id.clone(), pack.clone());
         rt.spawn(async move {
@@ -389,6 +417,7 @@ impl Tests {
             }
             me.deciding.lock().unwrap().remove(&key);
         });
+        Ok(())
     }
 
     /// Runs and keeps `pack`'s suite on `build`, its files read from

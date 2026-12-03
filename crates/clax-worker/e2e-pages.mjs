@@ -305,8 +305,8 @@ async function main() {
     const files = Object.fromEntries(Object.entries(FILES).map(([p, t]) => [p, { content: t, encoding: "utf8" }]));
     const { artifact } = await ok(origin, "POST", "/api/artifacts", { title: "Board", files });
     const aid = artifact.id;
-    const packs = await ok(origin, "GET", `/api/artifacts/${aid}/pack-approvals`);
-    check(JSON.stringify(packs).includes("board"), "the board pack is current once published, with no approval", packs);
+    const packs = await ok(origin, "GET", `/api/artifacts/${aid}/packs`);
+    check(packs.packs?.[0]?.name === "board" && packs.packs[0].current === true, "the board pack is current once published", packs);
 
     // The owner sets up with the secret; the owner token's artifact is theirs.
     const ada = await newPage(browser, "ada");

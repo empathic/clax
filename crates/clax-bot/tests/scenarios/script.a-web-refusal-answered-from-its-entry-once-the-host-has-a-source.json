@@ -518,6 +518,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "web.search",
+            "seq": 0,
             "target": null,
             "web": {
               "query": "clax"

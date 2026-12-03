@@ -78,13 +78,12 @@ async fn the_site_describes_a_pack_and_serves_its_library_as_a_module() {
     assert_eq!(s, 200, "{v}");
     assert_eq!(v["name"], "board");
     assert_eq!(v["clax_pack"], "1.0");
-    // The hash in force is this one, so no newer shape, and its library
+    // The current version's hash is this one, so no newer shape, and its library
     // may write (9.4).
     assert_eq!(
         (&v["hash"], &v["data"], &v["pack_data_changed"]),
         (&json!(BOARD_HASH), &json!(1), &Value::Null)
     );
-    assert!(v.get("in_force").is_none(), "{v}");
     assert_eq!(
         v["needs"],
         json!({"db": {"read": ["cards", "columns"], "write": ["cards", "columns"]}, "packs": {}})
@@ -158,20 +157,9 @@ async fn a_pack_is_read_at_the_version_the_page_is() {
             "packs/board/pack.json": {"content": manifest}}),
     )
     .await;
-    // Version 2's hash approved: in force, with a greater data, so the
-    // 9.4 rule (clax_store::pack_approvals::data_changed) keeps version
-    // 1's library from writing, and version 2's writes.
-    let (_, v2) = json_of(&ts, &aid, me, "packs/board?version=2").await;
-    let res = ts
-        .authed(ts.client.put(format!(
-            "{}/api/artifacts/{aid}/pack-approvals/board",
-            ts.base
-        )))
-        .json(&json!({"version": 2, "hash": v2["hash"]}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(res.status(), 200, "{}", res.text().await.unwrap());
+    // Version 2's hash is current, with a greater data, so the 9.4 rule
+    // (clax_store::pack_runs::data_changed) keeps version 1's library from
+    // writing, and version 2's writes.
     let (s, v) = json_of(&ts, &aid, me, "packs/board?version=1").await;
     assert_eq!(s, 200, "{v}");
     assert_eq!(v["data"], json!(1));
@@ -196,8 +184,8 @@ async fn a_pack_is_read_at_the_version_the_page_is() {
     .await;
     let (s, v) = json_of(&ts, &aid, me, "packs/board?version=3").await;
     assert_eq!(s, 404, "{v}");
-    // The current version carries no such pack: none is in force, and
-    // version 1's library may write again.
+    // The current version carries no such pack, so version 1's library
+    // may write again.
     let (s, v) = json_of(&ts, &aid, me, "packs/board?version=1").await;
     assert_eq!((s, &v["pack_data_changed"]), (200, &Value::Null), "{v}");
 

@@ -1,6 +1,6 @@
 //! `clax pack eval` against a daemon in a scratch home whose ClaxBot is a
 //! scripted model (`clax_testkit::fake_messages`): the board pack of Pack
-//! API 1.1 with one eval at two tiers, published and approved; what the
+//! API 1.1 with one eval at two tiers, published; what the
 //! command says before it starts, each trial as it ends, the cases' lines,
 //! `--json`, and the exit status.
 use crate::common::Env;
@@ -28,7 +28,7 @@ fn nothing() -> Value {
 
 /// A daemon in a scratch home whose ClaxBot answers from `fake`, holding
 /// the board clax with its groomer's eval at `quick` and `default`, one
-/// trial each, approved; stopped when the home is dropped.
+/// trial each; stopped when the home is dropped.
 struct Daemon {
     env: Env,
     aid: String,
@@ -90,17 +90,6 @@ impl Daemon {
             json!({"title": "Board", "files": files}),
         );
         d.aid = v["artifact"]["id"].as_str().unwrap().to_string();
-        let packs = d.send(
-            reqwest::Method::GET,
-            &format!("/api/artifacts/{}/pack-approvals", d.aid),
-            Value::Null,
-        );
-        let hash = packs["packs"][0]["hash"].as_str().unwrap().to_string();
-        d.send(
-            reqwest::Method::PUT,
-            &format!("/api/artifacts/{}/pack-approvals/board", d.aid),
-            json!({"version": 1, "hash": hash}),
-        );
         d
     }
 

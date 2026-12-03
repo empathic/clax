@@ -16,8 +16,8 @@
 //! clax's db rules as that person, and is paid for as a thread run they
 //! sent is (`bot::admit_run`: their credits, their key or the instance's).
 //! A run starts at zero: it holds the pack's operations that the agent
-//! (and a variant) allow, of the hash in force (whose approval names them
-//! all), narrowed by the starter's `allow`; no `clax` binding, so no
+//! (and a variant) allow, of the current version's hash, narrowed by the
+//! starter's `allow`; no `clax` binding, so no
 //! `draft.*`, `files.*`, `db.*` or `threads.*` of Clax's own. The
 //! operations the open page answers are among them: an open page of the
 //! clax's, viewed by the run's person, answers them
@@ -41,8 +41,9 @@
 //! `version_required`; the resolver's 400 `unknown_agent`,
 //! `agent_stale`, `agent_widens`, `invalid_settings`, `tests_failed` and
 //! 409 `stale_version`, `tests_inconclusive` (the pack's tests have not
-//! passed on this build yet: they are being run, and the same start may
-//! pass once they pass); 400 `agent_stale` for a pattern of the starter's
+//! passed on this build yet: with no result kept, they are being run and
+//! the same start may pass once they pass; kept inconclusive, the pack must
+//! be fixed and published again); 400 `agent_stale` for a pattern of the starter's
 //! `allow` that matches no operation the agent holds; 400
 //! `invalid_name`/403 `forbidden` for `kept`; the
 //! refusals of a start (403 `no_flag`, `credits_exhausted`,
@@ -106,9 +107,11 @@ fn invalid(message: impl Into<String>) -> ApiError {
 /// The API error of a refused start.
 fn refused(r: StartRefusal) -> ApiError {
     match r {
-        // Tests not yet passed on this build: the same start may pass once
-        // they do, a conflict as an undecided publish is.
-        StartRefusal::Refused(r) if r.code == clax_pack::approved::StartCode::TestsInconclusive => {
+        // Tests not yet passed on this build: a conflict, as an undecided
+        // publish is, that a run of the tests or a new version resolves.
+        StartRefusal::Refused(r)
+            if r.code == clax_pack::pack_agents::StartCode::TestsInconclusive =>
+        {
             ApiError::new(StatusCode::CONFLICT, r.code.as_str(), r.message)
         }
         StartRefusal::Refused(r) => ApiError::bad_request(r.code.as_str(), r.message),
@@ -143,7 +146,7 @@ fn narrowed(resolved: &ResolvedAgent, allow: Option<&[Pattern]>) -> Result<Vec<S
         if !stale.is_empty() {
             let holds: Vec<String> = resolved.ops.iter().map(|o| format!("`{o}`")).collect();
             return Err(ApiError::bad_request(
-                clax_pack::approved::StartCode::AgentStale.as_str(),
+                clax_pack::pack_agents::StartCode::AgentStale.as_str(),
                 format!(
                     "allow: {} {} no operation `{}` holds; it holds {}",
                     stale.join(", "),

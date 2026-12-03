@@ -227,6 +227,12 @@ askButton.onclick = async () => {
 - Pure: it computes from its arguments and `clax.db`. No `import` (a
   library loads nothing), no `fetch`, no timers, no DOM; `Date` is frozen
   and `Math.random` seeded in a run.
+- It keeps nothing between calls that it needs: the clax's libraries run
+  as one service while a step's script runs, so what a module keeps may be
+  there at the next call, or gone (the service starts again cold at any
+  call). Treat it as a cache: what must last goes through `clax.db`, and a
+  call answers the same whether or not the library remembers earlier
+  ones.
 - It reads only the collections `needs.db.read` names and writes only
   those `needs.db.write` names, with at most one `clax.db.batch` a call.
   An update or delete in the batch pins the `if_version` it read; another
@@ -247,11 +253,17 @@ case, and is refused with:
   `missing_export`, `unexpected_file`, ...). Fix that file first.
 - `tests_failed`: a case failed; the message names each case with what
   was expected and what came back. Fix the library or the case.
-- `tests_inconclusive`: a case could not be decided here. Tell the
-  person: only they can accept it in Clax.
+- `tests_inconclusive`: a case could not be decided here: it ran out of
+  CPU or memory twice, or the suite ran out of time before it started.
+  Fix the case or the library so the case passes quickly, and publish
+  again. Do not ask the person to accept it: accepting lets the page
+  publish, but the pack's agents and its page's `bot` stay refused until
+  its cases pass on this Clax, and nothing runs them again until a
+  version with a changed pack is published.
 
 The pack is part of the clax: it takes effect with the version that
-carries it, and that version publishes only when its cases pass. What
+carries it, once its cases pass, and that version publishes only when
+they pass. What
 the page declares, `bot` among it, waits for the person to approve it in
 Clax: after the publish, tell them to approve it. A run the page starts
 is paid from the credits of whoever starts it; `{"bot": {"pays":

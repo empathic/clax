@@ -139,17 +139,6 @@ impl Daemon {
         aid
     }
 
-    async fn approve(&self, aid: &str, version: u32, hash: &str) {
-        let (s, v) = self
-            .send(
-                Method::PUT,
-                &format!("/api/artifacts/{aid}/pack-approvals/board"),
-                Some(json!({"version": version, "hash": hash})),
-            )
-            .await;
-        assert_eq!(s, 200, "{v}");
-    }
-
     async fn start(&self, aid: &str, body: Value) -> (u16, Value) {
         self.send(
             Method::POST,
@@ -248,11 +237,10 @@ async fn the_owner_s_agent_starts_the_groomer_holding_the_pack_alone() {
         (
             400,
             Some("unknown_agent"),
-            Some("sprints/planner: this clax has no pack `sprints`")
+            Some("sprints/planner: this clax's current version has no pack `sprints`")
         ),
         "{v}"
     );
-    d.approve(&aid, 1, BOARD_HASH).await;
     // A request not of the kind's type.
     let (s, v) = d
         .start(
@@ -299,7 +287,7 @@ async fn the_owner_s_agent_starts_the_groomer_holding_the_pack_alone() {
     let out = d.script_value(&rid).await;
     assert_eq!(out["db"], "TypeError", "{out}");
     // An operation outside the agent's list is no function of the run's
-    // `clax.board`, as an unapproved one of a thread run's is not.
+    // `clax.board`.
     assert_eq!(out["sel"], "TypeError", "{out}");
     assert_eq!(out["moved"], "Doing", "{out}");
     // On the quick tier, with two system blocks.
@@ -370,7 +358,6 @@ async fn a_variant_and_a_starter_narrow_and_a_stale_version_is_refused() {
     .await;
     let d = daemon(&fake).await;
     let aid = d.board().await;
-    d.approve(&aid, 1, BOARD_HASH).await;
     let v1 = d.variant(&aid, "triage-mine", triage(), None).await;
     let (s, v) = d
         .start(
@@ -481,8 +468,7 @@ async fn a_variant_and_a_starter_narrow_and_a_stale_version_is_refused() {
 
 /// The declaration a narrowed run is sent names exactly the operations it
 /// holds: a starter's `allow` and a variant's take the others out of the
-/// system text, as an unapproved operation is out of a thread run's, and
-/// no line beside the request lists them instead.
+/// system text, and no line beside the request lists them instead.
 #[tokio::test]
 async fn a_narrowed_run_is_declared_only_what_it_holds() {
     let fake = FakeMessages::start(vec![
@@ -493,7 +479,6 @@ async fn a_narrowed_run_is_declared_only_what_it_holds() {
     .await;
     let d = daemon(&fake).await;
     let aid = d.board().await;
-    d.approve(&aid, 1, BOARD_HASH).await;
     let v1 = d.variant(&aid, "triage-mine", triage(), None).await;
     for (body, holds) in [
         (
@@ -539,7 +524,6 @@ async fn a_run_keeps_its_hash_and_its_variant_s_copy() {
     let fake = FakeMessages::start(vec![Turn::finish_with(outcome())]).await;
     let d = daemon(&fake).await;
     let aid = d.board().await;
-    d.approve(&aid, 1, BOARD_HASH).await;
     let v1 = d.variant(&aid, "triage-mine", triage(), None).await;
     let (s, v) = d
         .start(
@@ -549,7 +533,7 @@ async fn a_run_keeps_its_hash_and_its_variant_s_copy() {
         .await;
     assert_eq!(s, 201, "{v}");
     let rid = v["run"]["id"].as_str().unwrap().to_string();
-    // Republished with another words file, approved; the variant rewritten.
+    // Republished with another words file; the variant rewritten.
     let mut files = board_files(&[(
         "packs/board/agents/groomer.txt",
         Some("You groom nothing.\n"),
@@ -564,15 +548,11 @@ async fn a_run_keeps_its_hash_and_its_variant_s_copy() {
         .await;
     assert!(s == 200 || s == 201, "{s}: {v}");
     let (_, packs) = d
-        .send(
-            Method::GET,
-            &format!("/api/artifacts/{aid}/pack-approvals"),
-            None,
-        )
+        .send(Method::GET, &format!("/api/artifacts/{aid}/packs"), None)
         .await;
     let h2 = packs["packs"][0]["hash"].as_str().unwrap().to_string();
+    assert_eq!(packs["packs"][0]["current"], true, "{packs}");
     assert_ne!(h2, BOARD_HASH);
-    d.approve(&aid, 2, &h2).await;
     let mut changed = triage();
     changed["words"] = json!("Move everything.");
     d.variant(&aid, "triage-mine", changed, Some(v1)).await;
@@ -601,27 +581,6 @@ async fn a_run_keeps_its_hash_and_its_variant_s_copy() {
         d.bindings(&rid2).of("board").unwrap().hash(),
         Some(h2.as_str())
     );
-    // A withdrawal takes nothing out of force: a start still takes it.
-    let (s, _) = d
-        .send(
-            Method::DELETE,
-            &format!("/api/artifacts/{aid}/pack-approvals/board"),
-            None,
-        )
-        .await;
-    assert_eq!(s, 200);
-    let (s, v) = d
-        .start(
-            &aid,
-            json!({"agent": "board/groomer", "request": {"ask": "Tidy"}}),
-        )
-        .await;
-    assert_eq!(s, 201, "{v}");
-    let rid3 = v["run"]["id"].as_str().unwrap().to_string();
-    assert_eq!(
-        d.bindings(&rid3).of("board").unwrap().hash(),
-        Some(h2.as_str())
-    );
 }
 
 /// A run started on a long-lived state is bound to it, through the check
@@ -631,7 +590,6 @@ async fn a_run_may_start_on_a_long_lived_state() {
     let fake = FakeMessages::start(vec![]).await;
     let d = daemon(&fake).await;
     let aid = d.board().await;
-    d.approve(&aid, 1, BOARD_HASH).await;
     let (s, v) = d
         .start(
             &aid,
@@ -679,7 +637,6 @@ async fn a_person_s_agent_starts_a_run_as_its_person() {
     .await;
     let d = daemon_on_lan(&fake).await;
     let aid = d.board().await;
-    d.approve(&aid, 1, BOARD_HASH).await;
     let v1 = d.variant(&aid, "triage-mine", triage(), None).await;
     let c = d.ts.connect_person("Pat", "clax:full").await;
     let grant = c.grant_id();
@@ -778,7 +735,6 @@ async fn another_reader_of_the_clax_never_sees_a_person_s_agent_run() {
     let fake = FakeMessages::start(vec![]).await;
     let d = daemon_on_lan(&fake).await;
     let aid = d.board().await;
-    d.approve(&aid, 1, BOARD_HASH).await;
     let ((bea, bea_sid), (cid, cid_sid)) = bea_and_cid(&d).await;
     let (s, v) = json_of(
         bea.agent(
@@ -851,7 +807,6 @@ async fn one_person_at_the_cap_does_not_stop_another() {
     let fake = FakeMessages::start(vec![]).await;
     let d = daemon_on_lan(&fake).await;
     let aid = d.board().await;
-    d.approve(&aid, 1, BOARD_HASH).await;
     let ((bea, bea_sid), _) = bea_and_cid(&d).await;
     let cap = clax_bot::bot_surfaces::HubLimits::default().runs_per_registration;
     let url = format!("/api/artifacts/{aid}/agent-runs");
@@ -894,7 +849,6 @@ async fn a_run_on_a_long_lived_state_shows_its_name_and_each_step_s_parts() {
     .await;
     let d = daemon(&fake).await;
     let aid = d.board().await;
-    d.approve(&aid, 1, BOARD_HASH).await;
     let (s, v) = d
         .start(
             &aid,
@@ -997,30 +951,6 @@ async fn an_agent_run_calls_a_dependent_pack_under_the_tree_s_rules() {
             .await;
         assert_eq!(s, 200, "{path}: {v}");
     }
-    let (_, packs) = d
-        .send(
-            Method::GET,
-            &format!("/api/artifacts/{aid}/pack-approvals"),
-            None,
-        )
-        .await;
-    for name in ["board", "sprints"] {
-        let hash = packs["packs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|p| p["name"] == name)
-            .unwrap()["hash"]
-            .clone();
-        let (s, v) = d
-            .send(
-                Method::PUT,
-                &format!("/api/artifacts/{aid}/pack-approvals/{name}"),
-                Some(json!({"version": 1, "hash": hash})),
-            )
-            .await;
-        assert_eq!(s, 200, "{name}: {v}");
-    }
     let (s, v) = d
         .start(
             &aid,
@@ -1044,7 +974,6 @@ async fn the_owner_may_omit_the_version_and_a_deleted_variant_is_unknown() {
     let fake = FakeMessages::start(vec![]).await;
     let d = daemon(&fake).await;
     let aid = d.board().await;
-    d.approve(&aid, 1, BOARD_HASH).await;
     let v1 = d.variant(&aid, "triage-mine", triage(), None).await;
     let (s, v) = d
         .start(
@@ -1118,7 +1047,6 @@ async fn a_cancel_during_a_kept_commit_keeps_its_row() {
     })
     .await;
     let aid = d.board().await;
-    d.approve(&aid, 1, BOARD_HASH).await;
     let (s, v) = d
         .start(
             &aid,
@@ -1168,7 +1096,6 @@ async fn a_run_stopped_at_a_cap_says_which_cap_it_reached() {
     .await;
     let d = daemon(&fake).await;
     let aid = d.board().await;
-    d.approve(&aid, 1, BOARD_HASH).await;
     let mut one_step = triage();
     one_step["limits"] = json!({"max_steps": 1});
     let version = d.variant(&aid, "one-step", one_step, None).await;
@@ -1225,7 +1152,6 @@ async fn a_run_of_an_agent_shows_the_agent_working_on_its_clax() {
     .await;
     let d = daemon(&fake).await;
     let aid = d.board().await;
-    d.approve(&aid, 1, BOARD_HASH).await;
     let mut bus = d.ts.events.subscribe();
     let (s, v) = d
         .start(
@@ -1307,15 +1233,6 @@ async fn on_a_hosted_clax_the_maker_may_omit_a_variant_s_version_and_runs_stay_t
     let mut files = board_files(&[]);
     files["index.html"] = json!({"content": "<p>board</p>"});
     let aid = h.made_by(&mia, "Board", files).await.unwrap();
-    let (s, v) = h
-        .api(
-            &mia,
-            Method::PUT,
-            &format!("/api/artifacts/{aid}/pack-approvals/board"),
-            Some(json!({"version": 1, "hash": BOARD_HASH})),
-        )
-        .await;
-    assert_eq!(s, 200, "{v}");
     h.share(&mia, &aid, &bo, "editor").await;
     let (s, v) = h
         .api(

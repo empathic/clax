@@ -28,7 +28,7 @@
 //!    may have been sent it and a refusal would deny what may have
 //!    happened (the landed-write rule).
 //! 3. Otherwise the gates: the run's person still reaches the clax and
-//!    the pinned pack hash is still approved (the library's
+//!    a version of the clax carries the pinned pack hash (the library's
 //!    [`clax_pack_run::Gate`], `forbidden`), and a page may serve the run
 //!    at all ([`PageRoute::allowed`]: its person is one a page is served
 //!    to, and `bot` is declared and approved; `unavailable` at once, never

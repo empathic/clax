@@ -1128,6 +1128,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "draft.rebase",
+            "seq": 0,
             "target": "<artifact>"
           }
         ],
@@ -1219,6 +1220,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "files.read",
+            "seq": 0,
             "target": "notes.txt"
           },
           {
@@ -1226,6 +1228,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "draft.publish",
+            "seq": 1,
             "target": "<artifact>"
           },
           {
@@ -1233,6 +1236,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "files.list",
+            "seq": 2,
             "target": null
           }
         ],
@@ -1355,6 +1359,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "files.write",
+            "seq": 0,
             "target": "last.css"
           },
           {
@@ -1362,6 +1367,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "draft.check",
+            "seq": 1,
             "target": "<artifact>"
           }
         ],

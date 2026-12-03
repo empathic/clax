@@ -5,10 +5,10 @@
 // viewer may not read shows nothing and says nothing of what exists.
 import { getToken } from "../api";
 import type { KeptState } from "../bot/api";
-import { type PackApprovalsView, loadPackApprovals } from "../caps/pack-approval";
 import { ApiError, readJson } from "../trouble";
 import type { PermissionsView } from "../ui/permissions-model";
-import { type ClaxRun, type Collection, DOCS_PAGE, type Doc, fileUrl } from "./model";
+import { type ClaxRun, type Collection, type Doc, fileUrl } from "./model";
+import type { PacksView } from "./packs";
 
 async function auth(): Promise<Record<string, string>> {
   const t = await getToken();
@@ -28,15 +28,16 @@ export async function readable<T>(p: Promise<T>): Promise<T | null> {
 
 /** What the clax declares and what of it is approved (the Permissions panel's read). */
 export const permissions = (id: string) => readable(get<PermissionsView>(`/api/artifacts/${e(id)}/permissions`));
-/** Its packs' approvals (`GET …/pack-approvals`). */
-export const packs = (id: string): Promise<PackApprovalsView | null> => readable(loadPackApprovals(id));
+/** Its packs: the current version's, and older ones still used by running runs (`GET …/packs`). */
+export const packs = (id: string) => readable(get<PacksView>(`/api/artifacts/${e(id)}/packs`));
 /** Its long-lived states, by name, with their parts' names and versions. */
 export const kept = (id: string) => readable(get<{ states: KeptState[] }>(`/api/artifacts/${e(id)}/kept`));
 /** Its collections of documents, with their counts (the owner's listing). */
 export const collections = (id: string) => readable(get<{ collections: Collection[] }>(`/api/artifacts/${e(id)}/docs:collections`));
-/** A page of collection `c`'s documents the viewer may read, after `cursor`. */
+/** A page of collection `c`'s documents the viewer may read, after `cursor`,
+ * as large as the docs route's own default page (`clax_store::docs::DEFAULT_LIMIT`). */
 export const docs = (id: string, c: string, cursor: string | null) => {
-  const q = new URLSearchParams({ collection: c, limit: String(DOCS_PAGE) });
+  const q = new URLSearchParams({ collection: c });
   if (cursor) q.set("cursor", cursor);
   return readable(get<{ docs: Doc[]; next_cursor: string | null }>(`/api/artifacts/${e(id)}/docs?${q}`));
 };

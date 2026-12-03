@@ -282,7 +282,9 @@ A version with no `bot`, or an empty `bot.packs`, is not checked: a
 `packs/` directory beside it is ordinary files. Every Clax checks and tests
 packs: a local or hosted native daemon and the hosted Worker alike; a store
 with no check would refuse a version that lists one, 400
-`packs_unavailable`. Clax does not yet give packs to ClaxBot. A publish whose
+`packs_unavailable`. ClaxBot's runs bind the packs of the clax's current
+version, on every native daemon and on the Worker ("Runs of a pack's
+agent", "A pack's evals"). A publish whose
 `files` carry `clax.json` declares what it says; other top-level keys, a
 `bot` of another shape, a file with neither `capabilities` nor `bot`, or
 a file that is not such an object, are 400 `invalid_manifest`, and a
@@ -336,16 +338,12 @@ and the tool result carries `waiting`, one line such as `Waiting for
 approval in Clax: the internet (api.example.com), Claude.` (the
 labels are the Clax shell's approval bar's: the internet, Claude, sign-in,
 Clax's controls, notifications, sharing, files, the camera, your
-location). The HTTP answer's `pending_packs` is `[{name, hash}]`, each
-pack the version carries whose hash waits for approval (the Pack API
-reference, 9.1), `[]` for none; the tool result then carries them as
-`packs_waiting`, and its `waiting` line names each after the
-capabilities and says where it is approved: ``Waiting for approval in
-Clax: ClaxBot agents; the pack `reading` at sha256:…. The person approves
-each on the artifact's page in Clax: Review, on the bar that names the
-packs that wait.`` `clax publish` prints the line after the URL and puts
-`waiting` and `packs_waiting` in its `--json`. A version that needs no
-approval carries no `waiting`.
+location). `clax publish` prints the line after the URL and puts
+`waiting` in its `--json`. A version that needs no approval carries no
+`waiting`. A clax's packs (`packs/<name>/`, the Pack API reference) are
+part of its source and wait for nothing: a version that changes them is
+published as any other, once their tests pass (the Pack API reference,
+9.2).
 
 With `tags`, the tool first reads the tags there are (`GET /api/tags`): a
 name that is none fails the call with `unknown_tag`, naming the tags there
@@ -3745,8 +3743,9 @@ Every part reads the routes the shell already reads, with the viewer's own
 rights: Files a version's files (`GET /api/artifacts/<id>`, each file's
 bytes from `GET /api/artifacts/<id>/versions/<n>/files/<path>`, shown as
 text or, for a raster image, drawn from its bytes, never rendered as
-markup); Declares `GET /api/artifacts/<id>/permissions` and `GET
-/api/artifacts/<id>/pack-approvals`; Data `GET
+markup, and any file compared between two versions); Declares `GET /api/artifacts/<id>/permissions` and `GET
+/api/artifacts/<id>/packs` (the clax's packs: ClaxBot routes, "A clax's
+packs"); Data `GET
 /api/artifacts/<id>/docs:collections`, `GET /api/artifacts/<id>/docs` and
 `GET /api/artifacts/<id>/kept`; Runs `GET /api/artifacts/<id>/runs` and,
 for a run open, `GET /api/bot/runs/<id>` and its events. A route that
@@ -6947,10 +6946,8 @@ router), and a test fails when it differs:
 | `GET /api/artifacts/{aid}/net-grants` | Denied | no |
 | `PUT /api/artifacts/{aid}/net-grants` | Denied | no |
 | `POST /api/artifacts/{aid}/net:fetch` | Denied | no |
-| `GET /api/artifacts/{aid}/pack-approvals` | Denied | yes: 403 `not_for_agents` |
-| `DELETE /api/artifacts/{aid}/pack-approvals/{name}` | Denied | yes: 403 `not_for_agents` |
-| `PUT /api/artifacts/{aid}/pack-approvals/{name}` | Denied | yes: 403 `not_for_agents` |
 | `PUT /api/artifacts/{aid}/pack-tests/{hash}` | Denied | yes: 403 `not_for_agents` |
+| `GET /api/artifacts/{aid}/packs` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/artifacts/{aid}/permissions` | Denied | yes: 403 `not_for_agents` |
 | `POST /api/artifacts/{aid}/push` | Denied | no |
 | `GET /api/artifacts/{aid}/remotes` | Denied | no |
@@ -7161,9 +7158,9 @@ router), and a test fails when it differs:
 Beyond the table:
 
 - The agent-run and eval routes (`/api/artifacts/{aid}/agent-runs`…,
-  `…/packs/{name}/evals`…) exist on every native daemon, local or hosted;
-  the Worker does not serve them yet (404), as it binds no pack into a
-  run yet ("Runs of a pack's agent"). A person's agent reaches the eval routes by its
+  `…/packs/{name}/evals`…) exist on every native daemon, local or hosted,
+  and on the Worker, which binds packs into runs and settles evals from
+  its alarm ("Runs of a pack's agent"). A person's agent reaches the eval routes by its
   grant's right, and the handler then admits only who answers for the
   clax ("A pack's evals").
 
@@ -8167,8 +8164,8 @@ plan for:
   `unavailable` (retryable: the site did not answer, nothing was written)
   and `unknown_outcome` (the batch was sent and not answered). A batch
   rejection carries `op` (the entry's index) and `path`. A page whose
-  pack is another hash than the one approved and in force, with a lower
-  `data`, gets `forbidden` with a message starting `pack_data_changed` for
+  pack is another hash than the one the clax's current version carries,
+  with a lower `data`, gets `forbidden` with a message starting `pack_data_changed` for
   its batch, as a run bound to it would: reload. A library's calls of
   another pack's (`clax.<pack>.<op>`, declared in its `needs.packs`) are
   answered by that pack's library as the same version of the clax carries
@@ -8504,13 +8501,15 @@ viewer are the site's, never a field of a body:
   protocol's messages ("ClaxBot surfaces"), on a hub of the pages' own:
   `operations` (none for a page that only starts runs) are dotted names of
   the pack's page operations (400 `not_page_operation` for any other, 404
-  `unknown_pack` for a pack not in force, its message saying why as a start
-of the pack's agents does, 400 `tests_failed` for a pack
+  `unknown_pack` for a name that is no pack of the clax's current version,
+  400 `tests_failed` for a pack
   that failed its tests on this build, 409 `tests_inconclusive` for one
   whose tests have not passed on this build yet, as a start of its agents
-  is refused; that refusal starts them, and the same registration may pass
-  once they pass). A registration is the pack's
-  surface at the hash in force, for the artifact and the viewer: no other
+  is refused: with no result kept on this build, that refusal starts them
+  and the same registration may pass once they pass; kept inconclusive,
+  nothing runs them again until the pack's cases are fixed and the pack
+  published again). A registration is the pack's
+  surface at the hash the clax's current version carries, for the artifact and the viewer: no other
   viewer's page, other artifact's page or host's can serve it, go on as it
   or start with it (404 `unknown_registration`). A viewer's pages of one
   clax hold at most 8 registrations, the hub 32 in all (429
@@ -8542,12 +8541,13 @@ of the pack's agents does, 400 `tests_failed` for a pack
   (and its size, 1 MiB) or its declared error codes before the run sees
   it, once, before the deadline, by its own registration; anything else is
   `invalid_result`, and an answer again or for another call is ignored.
-  `bot` withdrawn makes the run's next page call `unavailable`; the pack's
-  approval withdrawn, or the clax out of the viewer's reach, `forbidden`.
+  `bot` withdrawn makes the run's next page call `unavailable`; the clax
+  out of the viewer's reach, `forbidden`.
 - **A start** is a run of the agent as the viewer, as
   `POST /api/artifacts/<id>/agent-runs` makes it (ClaxBot routes), with
   its refusals: it holds at most the agent's operations (a variant's
-  narrowing, then `allow`'s) of the pack's approved hash, and never Clax's
+  narrowing, then `allow`'s) of the pack in the clax's current version,
+  and never Clax's
   own surface, so a page's run never edits its clax's files, drafts or
   versions. Its events (`step`, `parked`, `resumed`) and its end (an
   `ended` delivery with the kind's result) go to the page's `registration`,
@@ -8630,76 +8630,54 @@ declares again asks again. A declared but unapproved capability answers
 where an undeclared one answers `not_declared`. The `net-grants` write
 grants only the hosts in force and answers 400 `not_declared` when none is.
 
-**Approving packs.** Each pack a clax's `clax.json` lists is approved on
-its own, at one hash (the Pack API reference, 9.1), by whoever approves
-the clax's capabilities and refused to everyone else the same way (403
-`not_for_agents`, `forbidden` for a person's agent, `not_for_pages`,
-`admin_only`; on the writes `forbidden_origin`; 404 for an unknown
-artifact). Publishing never approves. A hash is `waiting` (no approval),
-`in_force` (approved, not withdrawn, of a pack the current version
-carries, the approved hash the newest version carried, and every pack it
-depends on in force at the hash it was approved with: new runs bind it),
-`serving` (approved, not withdrawn, not in force: runs pinned to it may
-still call it, no new run binds it) or `withdrawn` (every call refused). A
-newer hash that waits leaves the approved one in force; approving it moves
-the older one to `serving`; a version without the pack leaves none in
-force and withdraws nothing. Each change publishes the `permissions`
-event and is recorded as `artifact.update` with `fields.pack_approval`.
-Deleting the clax removes its approvals, and asks every ClaxBot run of it
-that has not ended (a thread's, a brief's, an agent's, one its page
-started, an eval's trial) to stop in the delete's transaction, as
-`POST /api/bot/runs/<id>/cancel` does (`stopping`, `bot.cancel`), telling
-their drivers; a stopped run still reads back. A fork starts with none; a draft
-is never approved (403 `draft`). On a hosted Clax no version carries a
-pack (`packs_unavailable`), so the read lists none and an approval is 409
-`stale_version`.
+**A clax's packs.** A pack a clax's `clax.json` lists is part of the
+clax's source, as its page's files are (the Pack API reference, 9.1): it
+needs no approval, has no states, and a version whose only changes are
+under `packs/` is published as any other version is. A new run (a thread
+run, a run of a pack's agent, a page's registration, an eval) binds the
+pack of the clax's current version, only once its cases passed on this
+build of Clax ("Pack tests", below); a run pins the hash it started with
+and keeps using it until it ends. At publish the store records, for each
+version and pack, what binding needs, derived from the version's files:
+the library's operations, the hashes of the packs it depends on, and the
+pack's file texts by hash (`cases/` left out). A hidden draft's runs bind
+no pack. Deleting the clax asks every ClaxBot run of it that has not ended
+(a thread's, a brief's, an agent's, one its page started, an eval's trial)
+to stop in the delete's transaction, as `POST /api/bot/runs/<id>/cancel`
+does (`stopping`, `bot.cancel`), telling their drivers; a stopped run
+still reads back. On a hosted Clax with no pack check no version carries
+a pack (`packs_unavailable`), so the read below lists none.
 
-- `GET /api/artifacts/<id>/pack-approvals`: `{version, packs: [{name,
-  hash, clax_pack, data, state, in_force, approvals, needs, operations,
-  thread_default, depends_on, texts, changes}], environment}`, each pack the current version
-  carries, and (on a local daemon) `environment` `{tiers, max_steps,
-  max_run_credits, max_run_minutes}`, what this Clax allows a run of any
-  agent: the model tiers it has, and its own limits, past which a start
-  is refused `invalid_settings`. For each pack: `state` that of `hash`; `in_force` the pack's hash in force or
-  `null`; `approvals` every approval of it (`{name, hash, version, needs,
-  deps, thread_ops, data, approved_at, by, withdrawn_at, withdrawn_by,
-  state}`, `state` that of the approval's hash: `in_force`, `serving` or
-  `withdrawn`);
-  `operations` `[{name, access, waits, answered_by}]`; `thread_default`
-  the library's reads that do not wait; `depends_on` `[{name, hash,
-  operations}]` the packs its library calls, each at the hash this version
-  carries (which an approval pins; `null` when that pack is not valid)
-  with the operations it may call; `texts` the files of `hash` an
-  approval keeps (all but `cases/`), by path from the pack's directory;
-  `changes` `{since, added, removed, changed: [{path, before, after}]}`
-  against the hash approved last (each text whole); `tests`
-  `{build, status, passed, total, accepted, refused}`, what this build of
-  Clax knows of the hash's tests (`status` `passed`, `failed`,
-  `inconclusive`, or `null` before they ran here; `accepted` `{by,
-  accepted_at, via}` when it was published anyway; `refused` the code an
-  approval of the hash is refused with, `tests_failed` or
-  `tests_inconclusive`, `null` when it may be approved), left out by a Clax
-  that runs no pack's tests.
-- `PUT /api/artifacts/<id>/pack-approvals/<name>`, body `{version, hash,
-  thread_ops?}` (`version` and `hash` required: 400 `invalid_args`):
-  approves the pack at `hash`, which the current version must carry (409
-  `stale_version` with `current` otherwise, its message `the pack to
-  approve changed: …`), keeping its texts; answers
-  `{approval, state}`. `thread_ops` (`<name>.<op>`, each an operation the
-  pack's library answers, else 400 `invalid_args`) are the operations it
-  brings to ClaxBot's thread runs, `thread_default` without it. Approving
-  a withdrawn hash approves that hash again, alone. Only a hash whose tests
-  passed on this build of Clax is approved: 400 `tests_failed` for one
-  whose tests failed here, 409 `tests_inconclusive` for one whose tests have
-  not passed here (none run on this build yet, or undecided, a hash
-  published anyway included); that refusal starts its tests in the
-  background, and the same approval passes once they pass.
-- `DELETE /api/artifacts/<id>/pack-approvals/<name>`: withdraws every
-  hash of the pack; `{withdrawn: [hash]}`.
+- `GET /api/artifacts/<id>/packs` → `{version, environment, packs}`, for
+  whoever may read the clax (as `GET /api/artifacts/<id>/runs`: 404 for an
+  unknown artifact or one the caller may not read; agents 403
+  `not_for_agents`; no credential 401). `packs` holds each pack of the
+  current version, in name order, `{name, hash, version, current: true,
+  runs, clax_pack, data, tests, needs, operations, depends_on, files}`,
+  then each older pack hash that runs which have not ended started with,
+  `{name, hash, version, current: false, runs, files}` (`version` the
+  newest that carried it). `runs` counts the unended runs that started
+  with the hash; `tests` is `{build, status, passed, total, accepted,
+  binds, why}`, its cases' result on this build of Clax (`status`
+  `passed`, `failed`, `inconclusive`, or `null` before any ran here),
+  `accepted` `{by, accepted_at, via}` when its undecided tests were
+  accepted for this clax, `binds` whether a new run binds it (asked as a
+  start asks it: with no result on this build, the read starts its tests
+  in the background, once, as a start would), and `why` `tests_failed` or
+  `tests_inconclusive` when it does not; `operations`
+  `[{name, access, waits, answered_by}]` (`library` or `page`);
+  `depends_on` `[{name, hash, operations}]`; `files` the text of each of
+  its files but `cases/`, by path from the pack's directory.
+  `environment` is what this Clax allows a run of any agent, `{tiers,
+  max_steps, max_run_credits, max_run_minutes}`. The Clax shell's Inspect
+  page shows it in its Declares part, the agents and skills read from the
+  pack's files; its Files part compares any file between two versions, a
+  pack's files included.
 
 **Pack tests.** A version is published only when each pack it carries
 passes its cases (Pack API reference, 9.2), run on scratch stores in the
-sandbox ClaxBot's scripts run in, and kept by the pack's hash, Pack API
+sandbox ClaxBot's scripts run in, each case in a library service of its
+own, so no case sees what another left in a library's memory, and kept by the pack's hash, Pack API
 version and build of Clax, so a pack published unchanged runs nothing
 again. A case that fails refuses the version 400 `tests_failed`; with none
 failed and one that could not be decided twice (out of CPU or memory, or
@@ -8723,26 +8701,31 @@ nothing. The hosted Worker publishes and tests packs, serves their
 libraries to the page, binds them into runs, serves the page's `bot`
 capability and runs agent runs, as a native daemon does. Only a
 hash whose tests passed on this build of Clax binds into a run or a
-page's registration: on a new build of Clax a pack in force binds nothing
-until its tests have passed there. Meanwhile new runs leave it out
+page's registration: on a new build of Clax the current version's pack
+binds nothing until its tests have passed there. Meanwhile new runs leave it out
 (`tests_inconclusive` among `packs_left_out`), and a start of its agents
 or a page's registration for it is refused 409 `tests_inconclusive`; the
-first of those requests starts its tests in the background, and the same
-request passes once they pass. One whose tests fail there is left out of
+first of those requests starts its tests in the background, once however
+many requests ask, and the same request passes once they pass. A result
+kept inconclusive on this build (a case ran out of CPU or memory, or was
+not reached in the suite's time; accepted or not) is not run again by any
+request: the refusal says to fix the pack's cases and publish it again. One whose tests fail there is left out of
 new runs (`tests_failed`), and a start of its agents or a page's
 registration for it is refused 400 `tests_failed`, until a passing
 version is published. Only that
-pack is out of force: a version that carries a pack at the hash the clax's
+pack is refused: a version that carries a pack at the hash the clax's
 current version carries (for a fork, its source's) runs nothing for it at
 its publish, so the clax's page, its other packs and its publishing go on.
 
 - `PUT /api/artifacts/<id>/pack-tests/<hash>` (no body): "publish
   anyway": accepts, for this clax, the undecided tests of `hash` on this
   build, after which a version carrying it passes (the version is
-  published; the hash is approved, and binds, only once its tests pass); answers `{accepted:
+  published; the hash binds into a run only once its tests pass); answers `{accepted:
   {hash, build, by, accepted_at}}`, recorded as `artifact.update` with
   `fields.pack_tests: {hash, build, accept: true, by}`. Who may is who
-  approves packs (403 as above); 400 `invalid_args` for a malformed hash;
+  approves the clax's capabilities, refused to everyone else as those
+  routes do (403 `not_for_agents`, `forbidden` for a person's agent,
+  `not_for_pages`, `admin_only`; `forbidden_origin`); 400 `invalid_args` for a malformed hash;
   409 `not_inconclusive` when the hash's tests on this build passed,
   failed or never ran.
 
@@ -10907,8 +10890,8 @@ line is priced by its own cost line, else by `library.compute`'s, else by
 `script.compute`'s, so it costs what script compute does until an admin
 makes one. Its usage total is labelled `Library compute (<pack>)` in the
 unit of the line it is priced as. On the hosted Worker a library call's
-compute is the time its isolates were busy, as script compute is there
-(below).
+compute is the time the library service's isolate was busy on it, as
+script compute is there (below).
 
 **Runs** (`bot_runs`, `bot_steps`, `bot_draft_files`, `bot_calls`): a run
 an agent sent keeps that agent's grant (`agent_grant`), and every write and
@@ -10993,15 +10976,19 @@ the same, with these differences:
   minutes of wall time an alarm; a turn starts only with at least
   `min_turn_budget` (60 s) of an alarm left, and otherwise waits, uncharged,
   for the next alarm, which is due at once.
-- A thread run binds the packs in force on its clax and calls their
-  libraries in the Worker Loader sandbox, as a local daemon's does, with
-  their compute metered as busy time, as script compute is. A step's
+- A thread run binds the packs of its clax's current version and calls
+  their libraries in the Worker Loader sandbox, as a local daemon's does:
+  one library service, one dynamic Worker holding the clax's libraries,
+  for each execution of a step's script, started by its first library
+  call and ended with it, so a script execution holds at most two
+  isolates, its own and the service's; their compute is metered as busy
+  time, as script compute is. A step's
   library calls share its script's CPU limit, on the Worker as on the
   daemon (Pack API reference, 8.9), which bounds one step's library
-  compute well under an alarm. A pack operation the open page answers is
-  `unavailable` on the Worker, which keeps no pages' hub. No pack can yet
-  be put in force there: a version that lists packs is refused
-  `packs_unavailable`.
+  compute well under an alarm. A pack operation the open page answers goes
+  to the open page through the Worker's pages' hub, whose deadlines its
+  alarm keeps, as a local daemon's does. A store with no
+  pack check refuses a version that lists packs, `packs_unavailable`.
 
 ## ClaxBot routes
 
@@ -11369,10 +11356,10 @@ announced as a `doc` event, as a single write's is.
 ## Runs of a pack's agent
 
 A clax that carries packs (`clax.json`'s `bot.packs`, the Pack API
-reference) may have agents: an agent file of a pack in force,
+reference) may have agents: an agent file of a pack of its current version,
 `<pack>/<agent>`, or a variant of one, the document `clax:agents/<name>`.
-A native daemon, local or hosted, starts runs of them on their clax; the
-hosted Worker does not serve these routes (404).
+A native daemon, local or hosted, and the hosted Worker start runs of
+them on their clax.
 
 | Route | Body | Answer |
 |---|---|---|
@@ -11403,6 +11390,37 @@ the parts the step began with, read and committed, each `{part,
 version}`, never a value. The MCP tools
 `agent_start`, `agent_run` and `agent_cancel` call them.
 
+A script step's call of a pack operation that a pack's library answered
+(any run's, in `GET /api/bot/runs/<id>` and the events' `step_done`)
+carries `library: {calls, logs?, compute?}`, what the library did inside
+the call, read from the step's call journal, so a step executed again
+shows what its first execution journaled:
+
+- `calls`: its inner calls in the order it made them, each `{op, ok,
+  error?, target?, writes?, calls?}`: the operation (`db.get`, `db.list`,
+  `db.query`, `db.collections`, `db.batch`, or `<pack>.<op>` for a call of
+  another pack's library), whether it succeeded, a failure's code, what it
+  named as the step shows a script's own `db.*` call (`target`:
+  `collection/id` or `collection`), for a `db.batch` how many writes of
+  each kind (`writes: {set?, update?, delete?, other?}`), and for a call of
+  another pack's library the inner calls that library made (`calls`).
+  Never a document's value, a query's filter, a dependency call's
+  arguments or any result.
+- `logs`: the library's console lines for the call, its dependencies'
+  after its own, within the call's log limit (`max_log_bytes`); absent
+  when it logged nothing.
+- `compute`: what the call was charged on its pack's line, `{line,
+  mib_ms, cpu_ms}` (`library.compute.<pack>`, its quantity in MiB·ms, and
+  the CPU it used); absent for a call that ran nothing.
+
+Who sees it is who sees the step's calls, as they see them: the run's
+person and an admin who sees the run whole see all of it (`logs` as they
+see the step's own `logs`); a reader of the artifact (an admin reading it
+through a share included) sees each inner call's `op`, `ok` and `calls`
+alone, no `logs` or `compute`, as they see the step's calls without their
+`target` or `error`; an overseer sees no steps. A step committed before
+calls kept their journal places shows none.
+
 - **Who may.** Whoever may send the clax's threads to ClaxBot: the owner, a
   connected person and their agents, each by the `clax-comments` `send`
   right at the clax (`read` for the `GET`). Only the person a run acts for,
@@ -11413,7 +11431,8 @@ version}`, never a value. The MCP tools
   cost and who it acts for, never its agent, steps or result.
 - **What the run is.** It acts for its starter's person, under the clax's
   db rules as them, and is paid as a thread run they sent is. It holds the
-  operations of the pack, at the hash in force, that its agent allows (a
+  operations of the pack, at the hash the clax's current version carries
+  when it starts, that its agent allows (a
   variant's `allow` and the starter's `allow` narrow them, never widen
   them), the skills it is told of for those operations, and nothing of
   Clax's own (no `draft`, `files`, `db` or `threads`). Its model is the
@@ -11426,27 +11445,24 @@ version}`, never a value. The MCP tools
   leave it out.
 - **It keeps what it started with.** The pack's hash, the agent's words
   read from it and the variant's JSON (kept by its SHA-256) are the run's
-  for as long as it lasts: a version published, a pack approved again or
-  a variant rewritten after the start never reaches it.
+  for as long as it lasts: a version published or a variant rewritten
+  after the start never reaches it.
 
 Refusals of a start, in order: 404 `not_found`; 403 `not_permitted`; 400
 `invalid_request` (the body, an `allow` beyond the bounds every allow list
 has (128 patterns, each no longer than an operation's name), a request not
 of the kind's type); 400 `version_required`; 400 `unknown_agent` (no agent of a
-pack in force by that name, or a variant that is none or that the starter
-cannot read; when the current version carries the pack, the message says
-why it is not in force: ``<pack>/<agent>: the pack `<name>` waits for
-approval at sha256:…; approve it in Clax (…)``, its approval withdrawn, or
-a pack it
-depends on not in force), `agent_stale` (a variant's pattern matches nothing its base
+pack of the clax's current version by that name, or a variant that is none
+or that the starter cannot read), `agent_stale` (a variant's pattern matches nothing its base
 holds, or a pattern of the starter's `allow` matches nothing the agent holds), `agent_widens` (a variant's tier or a limit above its base's),
 `invalid_settings` (a tier the instance has no model for, or a limit above
 the instance's), `tests_failed` (the agent's pack failed its tests on this
 build: no new run binds it); 409 `stale_version` with `current` (the variant is no
 longer at `version`; one gone, or that the starter cannot read, is
 `unknown_agent`), `tests_inconclusive` (the agent's pack has not passed its
-tests on this build yet: they are started, and the same start passes once
-they pass); 400 `invalid_name` and 403
+tests on this build yet: with no result kept here they are started, and
+the same start passes once they pass; kept inconclusive, nothing runs them
+again, and the message says to fix the pack's cases and publish it again); 400 `invalid_name` and 403
 `forbidden` for `kept`; 403 `no_flag`, `credits_exhausted`,
 `not_configured`, `model_not_priced`; 429 `too_many_runs` (the starter has
 as many runs of the clax's agents that have not ended as a registration may
@@ -11506,8 +11522,7 @@ is inconclusive.
   are answered by the case's `page` script, and it holds nothing of Clax's
   own. `GET /api/bot/runs?artifact=` does not list it; `GET
   /api/artifacts/<id>/runs` lists it (`origin` `eval`) to its person and
-  admins, and its person reads it on `GET /api/bot/runs/<id>`. The pack's approval is checked on every call:
-  withdrawn, the next call is `forbidden`.
+  admins, and its person reads it on `GET /api/bot/runs/<id>`.
 - **Judged** when its run ends, once: a run that ran out of credits, was
   stopped other than at its limits, could not go on, or whose scratch
   store is gone is inconclusive, never passed; one whose store cannot be
@@ -11526,7 +11541,11 @@ is inconclusive.
 
 Refusals of a start, in order: 404 (no such clax, or packs not run here);
 403 `not_permitted`; 400 `invalid_request` (the body, `trials` of 0); 409
-`not_in_force` (no hash of the pack in force); 400 `unknown_case`,
+`no_pack` (this clax's current version has no pack of that name); 400
+`tests_failed` and 409 `tests_inconclusive` (the pack binds into no new
+run on this build, as a start of its agents is refused); 409
+`pack_changed` (the current version's hash of the pack changed while the
+eval started: start it again); 400 `unknown_case`,
 `invalid_settings` (a tier the start asks for, or one of a case's that it
 runs at, that has no model here: the message names the tiers that do),
 `no_evals` (no case to run at the tiers asked); the resolver's

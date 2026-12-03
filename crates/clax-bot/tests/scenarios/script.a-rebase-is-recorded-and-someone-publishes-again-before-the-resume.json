@@ -569,6 +569,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "draft.rebase",
+            "seq": 0,
             "target": "<artifact>"
           },
           {
@@ -576,6 +577,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "draft.publish",
+            "seq": 1,
             "target": "<artifact>"
           }
         ],

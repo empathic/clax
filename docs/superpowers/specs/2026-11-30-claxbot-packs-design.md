@@ -12,12 +12,16 @@ built too: the eval case, its judging, the eval lane, running evals on
 fixture scopes, their results kept and `clax pack eval`. Not built: run state (`state`, pull
 request 144), the cancelling of a deleted clax's runs (its evals' runs
 are stopped), child runs,
-viewers other than the owner and author-paid runs (section 7), and, on
-the hosted Worker, packs bound into thread runs, the page's `bot`
-capability and agent runs: the Worker checks, tests and approves a
-version's packs, serves their libraries to the page and runs evals. A native daemon in hosted
+viewers other than the owner and author-paid runs (section 7). The
+hosted Worker checks, tests and records a version's packs, serves their
+libraries to the page, binds them into thread runs, serves the page's
+`bot` capability and runs agent runs and evals. A native daemon in hosted
 mode runs packs fully, the clax's maker standing where the owner stands
-on a person's own Clax. The open
+on a person's own Clax. The approval of packs that step 3's plan
+(`2026-12-01-claxbot-packs-step3-approval-and-binding.md`) built is gone:
+a pack is part of the clax's source ("A pack is part of the clax's
+source", section 5), and where a plan speaks of approving packs, this
+document holds. The open
 decisions are listed in `2026-11-30-claxbot-packs/open-decisions.md`.
 
 The exact formats are in the Pack API reference beside this file,
@@ -54,10 +58,10 @@ Three questions the design answers:
    no process.
 3. **Hundreds of agents, cheaply?** Make an agent a **file**, not a
    registration: a kind gives the shape, an agent file gives the words, the
-   allow list and the model tier. A person approves a few agents in a pack;
-   the clax then makes as many **variants** of them as it likes, each a small
-   document that can only narrow its base, needing no approval and sharing its
-   base's cached prompt (section 5). An idle one costs nothing.
+   allow list and the model tier. A pack defines a few agents; the clax then
+   makes as many **variants** of them as it likes, each a small document
+   that can only narrow its base, needing no publish and sharing its base's
+   cached prompt (section 5). An idle one costs nothing.
 
 ## 1. Where we stand
 
@@ -98,9 +102,9 @@ its agents. The names are the example's; a clax chooses its own.
 | packs/board/agents/*.json    |--->|   by hash                        |<->| the request; writes   |
 |   words, allow, tier         |    | Sandbox: the model's script      |   | scripts               |
 | packs/board/lib.js           |--->|   await clax.board.move(id, to)  |   +----------------------+
-|   handlers over db           |    | A fresh sandbox per library call |
-| index.html, open in a browser|<-->|   runs lib.js; only the db it    |
-|   bot.serve({...}): handlers |    |   needs                          |
+|   handlers over db           |    | The clax's library service: one  |
+| index.html, open in a browser|<-->|   sandbox runs every lib.js; each|
+|   bot.serve({...}): handlers |    |   pack only the db it needs      |
 |   bot.start('board/groomer') |    | Checks, journal, meter, park     |
 +------------------------------+    +----------------------------------+
 ```
@@ -152,7 +156,7 @@ parking are what they are for a host. The format needs no change.
 |---|---|---|---|---|
 | **Host** | A process holding the daemon's token | ClaxShell, Changeling | `unavailable`, or waits | built |
 | **Open page** | A JavaScript function of the clax's page, in the browser of whoever has it open | What only the page knows: selection, canvas, what is on screen, asking the viewer | The run waits until that person opens the page again | new routes |
-| **Library** | A JavaScript file of the clax, each call run in a fresh sandbox apart from the model's script, calling `clax.db.*` | The clax's data rules: "move a card", "close a sprint" | Always there: it is a file | new provider |
+| **Library** | A JavaScript file of the clax, run in the clax's library service, a sandbox apart from the model's script, calling `clax.db.*` | The clax's data rules: "move a card", "close a sprint" | Always there: it is a file | new provider |
 
 ### The open-page provider
 
@@ -209,7 +213,7 @@ run.
 ### The library provider
 
 ```js
-// packs/board/lib.js: runs in this pack's own sandbox, never in a browser
+// packs/board/lib.js: runs in the clax's library service, never in a browser
 export async function move(id, to) {
   const card = await clax.db.get('cards', id);
   if (!card || card.data.archived) throw clax.error('not_found');
@@ -223,30 +227,43 @@ export async function move(id, to) {
 Shortened. The whole library, with the column's work-in-progress limit, is in
 the Pack API reference, section 12.
 
-**Each call of the library runs in a fresh sandbox of its own, never in the
-one running the model's script, and nothing is kept between calls.** To the
-model's script, `clax.board.move` is an ordinary host call that leaves its
-sandbox, as a call to a host process does. The core checks the arguments
-against the surface file and runs the function in the clax's sandbox, whose
-own `clax` holds only what the clax's approval binds (here, `db` on this one
-artifact, as the viewer, at the viewer's level).
+**A clax's libraries run as a service the model's script calls: one sandbox,
+the clax's library service, never the one running the model's script.**
+Within one execution of a step's script, the first library call starts it,
+holding every library of the clax the run binds, each loaded once as the ES
+module `packs/<name>/lib.js`; every later call of any of them is served by it,
+and it ends with the script execution. To the model's script,
+`clax.board.move` is an ordinary host call that leaves its sandbox, as a call
+to a host process does. The core checks the arguments against the surface
+file and invokes the function in the service, where each pack's module has
+its own `clax`, holding only what its `needs` binds (here, `db` on
+this one artifact, as the viewer, at the viewer's level), and the host knows
+which pack each call is of. **(owner, 2026-12-02)**
+
+A library's memory is a cache, never the record: what it keeps in its module
+is seen by its later calls while the service lives, and the service may start
+again cold between any two calls (a step executed again, a new script
+execution, a stop that took it down). What must last goes through `db`, and a
+library gives the same answer whether or not it remembers earlier calls
+(Pack API reference, 8.9).
 
 | Isolation | Holds because |
 |---|---|
-| The library cannot call the run's other surfaces or see the model's globals | Its sandbox was built with its own binds and nothing else |
+| The library cannot call the run's other surfaces or see the model's globals | Its service was built with its packs' binds and nothing else |
 | The model's script cannot tamper with the library, or reach `clax.db` through it when its agent's allow list leaves `db` out | They share no realm; the only way across is a checked call |
-| One library cannot reach another's, in this clax or any other | A fresh sandbox per call, built for that library alone |
-| A replayed step never runs the library again | The outer call's answer is journaled |
+| No library reaches another clax's | A service holds one clax's libraries, for one run's person |
+| One pack's `clax` is not another's | Each module is given its own; the host enforces each pack's `needs` on its calls. The packs of one clax share one realm, as one author's code: `needs` are a correctness aid between them, not a security boundary |
+| A replayed step never runs the library again for a journaled call | The outer call's answer is journaled |
 
 It needs no transport and no connected provider, so it is the form that works
-on the hosted Worker. Its costs are a second sandbox per call and a key scheme
-for the library's inner calls under the outer one. **(owner)**
+on the hosted Worker. Its costs are a second sandbox per script execution and
+a key scheme for the library's inner calls under the outer one.
 
 **Checked against the code:**
 
 - It fits as one more provider. Its session runs the sandbox again with a
   script made of the library's source and one call line, whose `clax` holds
-  only the approved `db.*` operations. The sandbox contract needs two
+  only the `db.*` operations its `needs` covers. The sandbox contract needs two
   additions, which QuickJS and the Worker's loader carry: a prelude option
   that gives the script `clax.error` (`Script::clax_error`), and an
   uncaught host error's code carried out of the sandbox
@@ -324,10 +341,10 @@ hundred shapes. Split the two:
   Skills follow the operations a run holds, and their text is data (section
   5).
 - **It narrows and never widens.** Its `allow` joins the existing intersection
-  (approval ∩ starter ∩ kind ∩ agent), and its limits sit within this Clax's.
-- **It is approved with its pack.** An agent file is part of the pack's hash.
-  Agents made while the clax is in use, without asking anyone, are
-  **variants**: documents that narrow an approved agent (section 5).
+  (pack ∩ starter ∩ kind ∩ agent), and its limits sit within this Clax's.
+- **It is published with its pack.** An agent file is part of the pack's
+  hash. Agents made while the clax is in use, without a publish, are
+  **variants**: documents that narrow a pack's agent (section 5).
 - **Delegation is not built.** Agents would delegate with the fan-out the
   surfaces design describes, an operation that starts a child run and
   `clax.runs.wait`.
@@ -343,7 +360,7 @@ agents are made of packs and nothing else.
 packs/board/
   pack.json            // the manifest: the pack API version, what the pack needs, the page's operations
   surface.d.ts         // the operations, kinds and rules (section 3)
-  lib.js               // the library: answers operations, each call in a fresh sandbox
+  lib.js               // the library: answers operations, in the clax's library service
   skills/
     wip-limits.json    // one skill: what it is about, and its text
     wip-limits.md
@@ -360,9 +377,9 @@ packs/board/
 |---|---|
 | **1. Data, apart from one file.** Everything in a pack is a typed value, or plain text a typed value names, checked when written. The only code is `lib.js` | The validator; unknown fields are refused |
 | **2. A pack starts with nothing.** Its library reaches only the collections its manifest's `needs` names | The library's host checks every call's collection against `needs`; it has no other operation |
-| **3. A pack is in force only as a person approved it.** Approval is per pack and names the pack's hash, so no edit to its code or words takes effect unasked, whoever published it | "Approval", below; checked on every call, so withdrawing it stops a run in flight |
+| **3. A pack is part of the clax's source.** It needs no approval: a new run binds the pack of the clax's current version once its cases pass on this build | "A pack is part of the clax's source", below |
 | **4. A pack widens no one's rights.** What it reaches, it reaches as the run's person, at that person's level | Its calls are Clax's own checked `db` operations |
-| **5. Packs share no code and no realm.** A library sees neither the model's script, nor another pack, nor another clax. A pack uses another pack only by a declared, checked call. Packs may share collections, and approval shows which | A fresh sandbox for every call; the only way across is a checked call |
+| **5. Packs share no code.** A library sees neither the model's script nor another clax. A pack uses another pack only by a declared, checked call. The packs of one clax run in one realm, the clax's library service, as one author's code; each has its own `clax`. Packs may share collections, and the Inspect page shows which | The service is the clax's alone, apart from the model's script; the only way from one pack's operations to another's is a checked call |
 | **6. A run keeps the pack it started with.** The pack is pinned by hash and its files are kept with the run | The run's binding and content |
 | **7. One way to say each thing.** Operations and rules only in the surface, reach only in `needs`, an agent's words only in the agent, know-how only in skills | The layout is fixed; the manifest repeats nothing the layout or the surface says |
 
@@ -409,7 +426,7 @@ on Clax for:
 |---|---|---|
 | **Major** (`2.0.0`) | A pack that was valid may stop being valid or behave differently: a field removed or given a new meaning, a library operation changed | Refuses a major it does not speak, naming those it does. It goes on serving every major it has shipped. A major is retired only when no unended run pins it; a run left on a retired major ends `failed`, `pack_api_retired` |
 | **Minor** (`1.5.0`) | Something is added and nothing else changes: a new optional field, a new library operation, a new assertion in cases | Accepts 1.0 to 1.4 as they are. Refuses 1.5, since that pack may use what this Clax lacks, and says which Clax has it |
-| **Patch** (`1.4.1`) | The words of the specification are corrected; no pack changes validity or behaviour | Not written in a manifest at all. A manifest names `major.minor`, so a correction to the specification never changes a pack's hash or asks for approval again |
+| **Patch** (`1.4.1`) | The words of the specification are corrected; no pack changes validity or behaviour | Not written in a manifest at all. A manifest names `major.minor`, so a correction to the specification never changes a pack's hash |
 
 - **A pack is checked as the version it names,** not as the newest: a field
   added in 1.3 is an unknown field, and refused, in a pack that says 1.2. An
@@ -421,7 +438,7 @@ on Clax for:
   versions of the pack API, beside `clax_surface`. `clax pack check` prints
   them.
 - **This is not a version of the pack's own contents.** A pack's identity is
-  its hash, which is what approval and runs name. A release number an author
+  its hash, which is what runs and test results name. A release number an author
   gives their own pack, to tell people which copy they have, would be a
   second, optional field with no meaning to Clax; it is left out until sharing
   packs needs it.
@@ -430,7 +447,7 @@ on Clax for:
 
 | Answered by | For | Runs where | When nobody has the page open |
 |---|---|---|---|
-| The library | The pack's rules over its data | A fresh sandbox for that one call, whose only operations are `db.*` on the collections in `needs` | Works |
+| The library | The pack's rules over its data | The clax's library service, the pack's own `clax` holding only `db.*` on the collections in `needs` | Works |
 | The open page | What only the running page knows; asking the person | The browser of whoever has the clax open | The run waits, or the call answers `unavailable` |
 
 - **One answerer each.** The library's static exports must equal the
@@ -464,7 +481,7 @@ on Clax for:
   several, and each is all-or-nothing by itself.
 - **In the owner's own runs the clax's document rules do not narrow the
   library,** since the owner meets every level. There, `needs` is the only
-  limit, which is why it is approved.
+  limit, which is why a person can read it on the Inspect page.
 
 ### The page uses a pack
 
@@ -491,8 +508,7 @@ card.ondrop = async () => {
   them, and this does.
 - **It runs as the viewer, in the page.** No sandbox, no journal and no run:
   it is the page's own code, with the viewer's rights under the clax's
-  document rules, as any script of the page is. The page needs no approval to
-  use its own pack; approval governs what runs for the bot.
+  document rules, as any script of the page is.
 - **The page keeps its `db`** for reading and live updates.
 - **The pack is advice to the page, not a wall.** A page can still write a
   pack's collections with its own `db`, last writer wins. An author keeps a
@@ -522,8 +538,8 @@ export async function start(id) {
 
 - **A dependency is a call, not an import.** `clax.board.cards()` is the call
   a model's script would make: checked against `board`'s surface, answered by
-  `board`'s library in a fresh sandbox of its own, reaching only what `board`
-  was approved for. Packs still share no code.
+  `board`'s library in the same library service, reaching only what
+  `board`'s `needs` names. Packs still share no code.
 - **It is declared, and reads like an allow list:** which packs, and which of
   their operations. Only operations a library answers; a library never waits
   on a page.
@@ -533,59 +549,50 @@ export async function start(id) {
 - **An agent still has its own pack's operations only.** A dependency widens
   what a library may call, never what an agent may.
 
-### Approval
+### A pack is part of the clax's source
 
-Each pack is approved by the person who answers for the clax, never by an
-agent and never by publishing. One approval is one pack at one hash, the hash
-taken over the manifest and every file of the pack:
+A pack is part of the source of the clax, no different from its page's
+`lib.js` or `app.js`: it needs no approval, and nothing treats a version
+whose only changes are under `packs/` differently from any other version.
+There are no pack states. **(owner)** Two facts remain, and both are plain:
 
-| An approval records | So that |
-|---|---|
-| The pack's name and hash | A changed library, skill or agent is a different pack until someone has seen the diff |
-| Its `needs` | A pack reaches only what its own approval lists. A new or copied pack gets nothing from another pack's approval |
-| Which of its operations it may bring to ClaxBot's thread runs | Reads by default. Writes and effects only where the person ticked them |
+- **The pack in the clax's current version.** A new run (a thread run, a
+  run of a pack's agent, a page's registration, an eval) binds it, and only
+  once its cases have passed on this build of Clax: failed here, the start
+  is refused `tests_failed`; not yet passed here, `tests_inconclusive`:
+  while its suite, started once in the background when no result is kept
+  here, runs, or, once kept inconclusive, until its cases are fixed and the
+  pack published again ("Cases", below). This rule is the
+  owner's. **(owner)** A version whose pack fails its tests is never
+  published at all.
+- **An older version's pack that an unended run started with.** A run pins
+  the pack hash it started with and keeps using it until it ends, so
+  publishing never kills a run parked on the old pack. A run on an older
+  hash whose `data` is lower than the current version's pack's may read and
+  may not write (Pack API reference, 9.4).
 
-- **An unapproved hash is not in force.** A version a ClaxBot run published is
-  treated like any other: its packs wait for a person. A pack's first version
-  serves nothing until it is approved. A version whose pack fails its tests is
-  never published at all ("Cases", below).
-- **An approved hash is in one of three states,** so that approving a new hash
-  never kills the runs parked on the old one:
-
-  | State | New runs bind it | Runs pinned to it may call it |
-  |---|---|---|
-  | **In force:** the newest published hash that is approved | Yes | Yes |
-  | **Serving:** an older approved hash that unended runs still pin | No | Yes, until it is withdrawn or its last run ends |
-  | **Withdrawn** | No | `forbidden`, journaled as the call's outcome |
-
-- Approving a new hash moves the old one to serving. Withdrawing a pack
-  withdraws every hash of it. Every published hash has passed its tests, so a
-  hash comes into force when it is approved.
-- **The state is checked on every call,** not only when a run starts: is the
-  hash this run pinned in force or serving? Withdraw the pack, or narrow the
-  person's share of the clax, and the next call of a run in flight, parked or
+- **What a run holds.** A thread run holds every operation the pack's
+  library defines; a pack's own agents hold what their `allow` names; page
+  operations are answered by the page. **(owner)**
+- **What the store records at publish,** per version and pack, is what
+  binding needs, derived from the version's files: the library's
+  operations, the hashes of the packs it depends on, and the pack's file
+  texts by hash (`cases/` excluded).
+- **Checked on every call:** may the run's person still reach the clax?
+  Narrow their share of it, and the next call of a run in flight, parked or
   not, answers `forbidden`. Answers already journaled stay: they are what
   happened.
-- **What a person is shown:** for a new pack, its description, its needs, its
-  operations that write, and each agent's operations and model tier; for a
-  changed one, the diff since the hash they last approved, with any collection
-  two packs both write marked.
-- **A pack is in force only while every pack it depends on is.** Its hash
-  covers the hashes of those packs, so a change to a pack asks again for the
-  packs that depend on it, and a person is shown what each pack calls.
-- **Keeping an older hash in force is new.** Today's capability approval is
-  one row an artifact, holding the approved declaration
-  (`capability_approvals`); what is in force is always the current version's
-  declaration less what waits, and no earlier version is ever served. A
-  serving hash means Clax keeps that hash's files reachable after the
-  version that carried them stops being current.
-- **Every change asks.** No later hash comes into force unasked, whatever it
-  changes and whoever published it: Clax cannot tell a person's edit from
-  their agent's, and a run can leave text in a draft a person then publishes.
-  Approval of a change is one click on a diff. A grant that lets changes to
-  skills and cases alone come into force unasked is left out of the first
-  version. Both are data, so it would be safe; it would never cover `lib.js`,
-  the surface, the manifest or an agent file.
+- **What a person can read.** The Inspect page lists each pack of the
+  current version (its hash, its cases' result on this build and whether
+  it binds, its needs, operations, dependencies and files, and the agents
+  and skills its files define) and each older pack unended runs still use;
+  its Files part compares any file between two versions, so a pack's change
+  is read as an ordinary file diff (`GET /api/artifacts/<id>/packs`,
+  `docs/contract.md`).
+- **Keeping an older hash reachable is new.** What a page serves is always
+  the current version; a run on an older hash means Clax keeps that hash's
+  recorded files reachable after the version that carried them stops being
+  current.
 
 ### Skills
 
@@ -617,16 +624,18 @@ taken over the manifest and every file of the pack:
 An agent file (section 4) belongs to one pack and is named through it:
 `board/groomer`. It has that pack's operations, narrowed by `allow`, and its
 `kind` is one of the pack's kinds, so its result has a type. It is part of the
-pack's hash, so a new or changed agent asks a person. In the first version an
+pack's hash, so a new or changed agent is a new version of the pack, tested
+as any is. In the first version an
 agent uses its own pack only; an agent that composes several is a later
 addition.
 
 ### Agents made while the clax is in use: variants
 
-The first thing asked for was a clax that creates its own agents. Approval by
-hash covers a pack's agents, so an agent written while the clax is in use
-needs a lane that asks no one and widens nothing. A **variant** is that lane:
-a document that names an approved agent and can only **narrow** it.
+The first thing asked for was a clax that creates its own agents. A pack's
+agents change only with a published version, so an agent written while the
+clax is in use needs a lane that needs no publish and widens nothing. A
+**variant** is that lane: a document that names a pack's agent and can only
+**narrow** it.
 
 ```jsonc
 // the document clax:agents/triage-mine
@@ -647,8 +656,9 @@ a document that names an approved agent and can only **narrow** it.
 | `words` | Text of a bounded size, never a reference to a file |
 | Anything else | Refused. A variant cannot add an operation, a skill, a kind or code |
 
-- **It needs no approval,** because it can only do less than something a
-  person approved. It needs no publish and no tests, and changes no hash.
+- **It needs no publish,** because it can only do less than its base, which
+  the clax's published source defines. It needs no tests, and changes no
+  hash.
 - **It lives in one reserved collection,** `clax:agents`, where Clax validates
   every write from any writer and stores nothing invalid. Who may write there
   is the clax's own document rules.
@@ -657,13 +667,13 @@ a document that names an approved agent and can only **narrow** it.
   in beside the request. So every variant of one agent on one model tier
   shares one cached prompt, which the agent files of section 4 cannot. This is
   what makes hundreds cheap: a hundred variants are a hundred small documents
-  over one approved, cached agent. The cost: a variant that narrows its base
+  over one cached agent. The cost: a variant that narrows its base
   is shown operations and skills it does not hold. Clax names the operations
   the run holds beside the request, and a call to any other answers
   `forbidden`.
 - **Its words are data, in every run.** They are shown to the model as a
-  description someone wrote, and can steer a run only within what was
-  approved, since the run holds only the base's operations, narrowed. No
+  description someone wrote, and can steer a run only within its base,
+  since the run holds only the base's operations, narrowed. No
   writer's words are an instruction, the run's own person's included, so Clax
   needs no record of who wrote a variant.
 - **A run pins a variant by copying it:** its bytes and their hash are kept
@@ -815,8 +825,7 @@ state, or parts of one. None of this is a kind of object Clax has to know.
 
 **Evals, when they come,** need one thing built first: a **fixture scope**, a
 run whose pack is bound over a scratch store instead of an artifact. An eval
-run is then made under the pack's own approval as a grant derived from it and
-withdrawn with it; it runs in a lane of its own, so it never queues with the
+run binds the pack of the clax's current version as any new run does; it runs in a lane of its own, so it never queues with the
 person's real runs; it is never listed among their claxen; and it is paid for
 by whoever asked for it.
 
@@ -861,24 +870,25 @@ unless all of this holds. Each is decidable from the files alone.
 | Not knowable from the files | Checked |
 |---|---|
 | The tests pass | By the publish, which runs them before it accepts the version |
-| The pack is approved at this hash, and the person may reach its collections | On every call |
+| The pack's cases passed on this build | When a new run binds it |
+| The person may reach its collections | On every call |
 | The agent's model tier exists here, and its limits sit within this Clax's | When a run starts: they are this instance's settings, not the file's |
 | There are credits | At every step, as today |
 
 ### How a pack reaches a run
 
-An approved pack **binds as a host's surface binds**: a binding with a scope,
+A pack **binds as a host's surface binds**: a binding with a scope,
 settings and an allow list, served by a provider, which here is the library.
 It is not a registration in the hub that hosts use. That hub holds 32
 registrations in memory, 8 of a name and 16 unended runs each, and frees room
 only by dropping one that is not connected; packs that never disconnect would
-fill it and lock ClaxShell out. A pack's binding is resolved from its stored
-approval and pinned files, has no lease, and is limited per clax by the
+fill it and lock ClaxShell out. A pack's binding is resolved from what the
+store recorded for the version at publish and the pinned files, has no lease, and is limited per clax by the
 environment.
 
 | The run is | It gets | Needs built |
 |---|---|---|
-| ClaxBot's own thread run on the clax, started by a comment | The pack's operations that its approval brings to thread runs, and their skills, beside `clax.files` and `clax.db` | The pack binding and the library provider |
+| ClaxBot's own thread run on the clax, started by a comment | Every operation the pack's library defines, and their skills, beside `clax.files` and `clax.db` **(owner)** | The pack binding and the library provider |
 | A run of a pack's agent, started by the owner's agent | The agent's operations and nothing of Clax's own | A run of a host's kind on an artifact: `bind`, refused `not_yet` today |
 | The same, started by the open page | The same | The `bot` capability and its page-scoped routes (section 3) |
 
@@ -904,18 +914,18 @@ environment.
 - **Which packs bind is fixed by name order,** never by the order anything was
   read.
 - **This changes one row of the surfaces design,** which says a surface a page
-  declares joins no other run. A pack may join its own clax's thread runs, by
-  the approval's word. This design amends that row.
+  declares joins no other run. A pack joins its own clax's thread runs, as
+  part of the clax's source. This design amends that row.
 
 ### A pack after its first day
 
 | When | What happens |
 |---|---|
-| A version is published without a pack, while runs of it are parked | Its hash moves to serving and those runs finish on it. No new run binds it |
+| A version is published without a pack, while runs of it are parked | Those runs keep the hash they started with and finish on it. No new run binds it |
 | The clax is deleted | Its unended runs are cancelled. Today a run outlives its artifact and its next call would find no documents |
 | A new library changes the shape of the documents | The manifest carries a number, `data`, that the author raises when the stored shape changes. Hashes with an older number may then read and may no longer write, so a run parked on the old library cannot write the old shape over the new. Such a run fails its next write and cannot finish |
-| A pack's hash changes, or returns to an earlier one | Approvals and test results are kept per hash; a hash that comes back finds its own |
-| Clax itself is upgraded | Tests run again, since a library's behaviour depends on the build. They use scratch stores, so a new build runs them before it serves anything: on a person's own Clax before the upgrade is taken, on a hosted Clax by the operator before a deploy. A pack that still fails on a build already serving has no earlier version to fall back on, and is out of force until a passing version is published |
+| A pack's hash changes, or returns to an earlier one | Test results are kept per hash; a hash that comes back finds its own |
+| Clax itself is upgraded | Tests run again, since a library's behaviour depends on the build. They use scratch stores, so a new build runs them before it serves anything: on a person's own Clax before the upgrade is taken, on a hosted Clax by the operator before a deploy. A pack that still fails on a build already running binds into no new run until a passing version is published, and there is no earlier version to fall back on |
 
 **What a pack's author sees.** In their own runs: each library call with its
 arguments, its inner calls, anything the library logged and, on an error, the
@@ -926,8 +936,8 @@ else's run sees operation names and outcomes only.
 ### Sharing packs between claxen
 
 A pack is a directory, so it is copied, never linked. The copy is this clax's
-own: it has no approval until a person here approves it at its hash, and it
-reaches nothing until then. Where a copy came from is recorded by Clax when it
+own, part of its source like any file copied into it, and is published and
+tested here at its own hash. Where a copy came from is recorded by Clax when it
 copies, outside the pack's files, where the pack cannot claim an origin it
 does not have. Nothing a run needs lives in another clax. `clax pack add` is a
 convenience for later; copying the directory by hand is the same thing.
@@ -946,18 +956,18 @@ convenience for later; copying the directory by hand is the same thing.
 - **A model judging an eval.**
 - **Viewers other than the owner, and the hosted Worker.** They wait on
   what section 7 says they wait on. The hosted Worker publishes, tests and
-  approves packs and serves their libraries to the page, and binds none
-  into a thread run, serves no page's `bot` and no agent run until that is
-  built there; a native daemon in hosted mode runs them fully, the clax's
-  maker in the owner's place.
+  records packs, serves their libraries to the page, binds them into
+  thread runs, serves the page's `bot`, and runs agent runs and evals, as a
+  native daemon does; a native daemon in hosted mode runs them fully, the
+  clax's maker in the owner's place.
 
 ### Build order
 
 |  | Step | Done when | Size |
 |---|---|---|---|
 | 1 | The format and its static validator; `clax pack check` (a new crate `clax-pack` over `clax-core` and `clax-surface`, taking `oxc_parser` directly, since `clax-commands` may not depend on `clax-bot-sandbox`) | The board pack of the Pack API reference reads, and thirty broken ones are each refused with their reason | Medium |
-| 2 | The library provider: a fresh sandbox per call, `needs` enforced, results checked, its own compute line; `clax pack test` | The board pack's library tests pass from the command line, and a library that reads a collection outside `needs` is refused | Large |
-| 3 | Approval per pack and hash, with its three states; the pack binding; thread runs on the clax hold its approved operations; ClaxBot's words for a pack | A comment to ClaxBot on a clax with an approved pack moves a card through the pack; withdrawing the approval makes the next call `forbidden` | Large |
+| 2 | The library provider: the clax's library service, `needs` enforced, results checked, its own compute line; `clax pack test` | The board pack's library tests pass from the command line, and a library that reads a collection outside `needs` is refused | Large |
+| 3 | The pack binding: a new run binds the current version's pack; thread runs on the clax hold its operations; ClaxBot's words for a pack | A comment to ClaxBot on a clax with a pack moves a card through the pack; narrowing the person's share of the clax makes the next call `forbidden` | Large |
 | 4 | The page uses a pack: `claude.pack`, with the library's data operations in the page; dependencies between packs | The board's page moves a card through the pack, and of two tabs moving one card the second gets `conflict`; a second pack calls `board.move` | Large |
 | 5 | Skills: listed by operation in the prompt, read as data | A run with `board.move` is told of `wip-limits`; a run without it is not | Medium |
 | 6 | Tests in the publish: a version is accepted only when its packs pass | A publish with a failing test is refused with the failing cases, and the previous version stays current | Medium |
@@ -990,13 +1000,13 @@ KiB where a result may be 1 MiB; nothing makes the relay exactly-once.
 
 | Cost | Why it is near zero | Needs |
 |---|---|---|
-| **Defining an agent** | A variant is a 1 KB document: no registration, no process, no approval. An agent file is as small, and is approved with its pack | Agent files and variants |
+| **Defining an agent** | A variant is a 1 KB document: no registration, no process, no publish. An agent file is as small, and is published with its pack | Agent files and variants |
 | **An agent that exists and is idle** | Nothing runs. A waiting run is a parked row: no driver, no sandbox, no charge | Nothing: built |
 | **Starting one (input tokens)** | A small saving, not the main one. Agents with the same kind result, operations, model and limits can share a cached prefix of about 1,500 tokens for a 10-operation surface: roughly $0.10 against $0.44 for a hundred starts | The shared part as a system block of its own, with the agent's words in a second block after it. Today the system prompt is one block with one breakpoint, `{kind}` is its second paragraph, and two kinds share about 20 tokens |
 | **Each turn** | Code mode: one script makes many calls, and the model reads only what the script returns. A hundred operations cost a declaration once, not a schema per tool per turn | Nothing: built |
 | **The model** | Most of a hundred agents are small. `model: quick` per agent, as `sample`'s `model_tier` has | Model and limits per run from the agent file (`RunPolicy::settings(run)` is already per run) |
 | **Answering calls** | A library call starts a small sandbox for that call. An open-page call is one message each way | The two providers |
-| **Many at once** | Kinds of agent and live runs are different numbers. A clax may have 300 agent files and three runs | A per-clax cap on live runs and spend, in its approval, in place of 16 per registration |
+| **Many at once** | Kinds of agent and live runs are different numbers. A clax may have 300 agent files and three runs | A per-clax cap on live runs and spend, in its `clax.json`, in place of 16 per registration |
 
 **Checked against the code:**
 
@@ -1026,7 +1036,7 @@ gives it one.
 | Ability | Granted by | Note |
 |---|---|---|
 | The clax's own open-page operations | Nothing more than serving them | They are the page calling itself in that viewer's browser. They widen nothing |
-| `clax.db` on this clax | Each pack's own approval, at its hash, for the collections its `needs` names (section 5); at the viewer's level, by the clax's own db rules | The library's only way to data. Needs `bind`, refused `not_yet` today |
+| `clax.db` on this clax | Each pack's own `needs`, at the hash the run binds, for the collections it names (section 5); at the viewer's level, by the clax's own db rules | The library's only way to data. Needs `bind`, refused `not_yet` today |
 | `clax.web` | Declared and approved, like `net` | Spends |
 | Spending on a model | The clax's author decides who pays, and declares it: the author's own budget for the clax's viewers, or each viewer's own credits. A viewer is told that a run will spend their credits, and consents, before any are spent: once per app, as `sample` asks it, under a cap. Either way a daily cap per clax applies, which is a new meter (ClaxBot's runs spend ClaxBot's own key and credits, not `sample`'s) | Both are grants. When the author pays, the author's budget stands behind strangers' requests, so it needs a cap per viewer as well |
 | The clax's files, draft and threads | Never, from a page-started run | A clax is edited through ClaxBot's thread runs, started by a comment, never by a run its page starts |
@@ -1062,20 +1072,20 @@ are the design's and are written above as if so.
 | Question | Answer | Because |
 |---|---|---|
 | Is an agent a kind, or a file over a kind? | A file | A kind per persona makes every new persona a new surface hash, and runs into the 64-kind limit |
-| May Clax run a clax's own JavaScript server-side? | Yes, each call in a fresh sandbox apart from the model's script **(owner)** | ClaxBot already runs scripts a model wrote, in the same sandbox with more operations. A library has only `db` on the collections a person approved. It is also the only provider that needs no one connected |
-| What does an approval cover? | One pack at one hash, with its needs and the writes it brings to thread runs | A ClaxBot run can publish, so anything less lets unapproved code and words reach other people's runs |
-| May later changes come into force unasked? | No. Every change asks | One click on a diff is cheap, and a grant is one more thing that can be wrong. A grant for skills and cases can be added later without changing a pack |
+| May Clax run a clax's own JavaScript server-side? | Yes, in a sandbox apart from the model's script **(owner)**: one library service for the clax's libraries, which the step's script calls as it would a service, started by its first library call and ended with the script execution; a library's memory is a cache, never the record **(owner, 2026-12-02)** | ClaxBot already runs scripts a model wrote, in the same sandbox with more operations. A library has only `db` on the collections its `needs` names. It is also the only provider that needs no one connected. A sandbox per call, which this answer first read the decision as, started an isolate for every call and every dependency call; one service per script execution starts at most one |
+| Does a pack need approval? | No. A pack is part of the clax's source, no different from its page's files, and a version whose only changes are under `packs/` is a version like any other. There are no pack states: a new run binds the pack of the clax's current version, and a run keeps the hash it started with until it ends **(owner)** | Approving what the clax's own source says, apart from the rest of that source, protected nothing the publish does not, and made every pack change wait for a click |
+| When does a new run bind a pack? | When its cases have passed on this build of Clax: else `tests_failed`, or `tests_inconclusive` while its suite runs or once it is kept inconclusive **(owner)** | A library whose behaviour on this build is unknown runs no model's calls |
 | Are a variant's words ever the person's own instruction? | No. Always data | It loses nothing in safety, and needs no record of who wrote what, which Clax does not keep |
 | How do the page and the pack share functions? | Packs stay pure; the page and other packs depend on them | A pack imports nothing. The page calls a pack's library directly, with the library's data operations, and a pack calls other packs of its clax by declared, checked calls. **(owner)** |
 | Who pays when the viewer is not the owner? | The author decides | The author declares whether their own budget or the viewer's credits pay. A viewer is told before their credits are spent. **(owner)** |
-| May a clax's agent edit the clax itself? | No | A run the page starts reaches the clax's data and never its files, so it cannot change what a person approved. Edits keep one path, a comment to ClaxBot. **(owner)** |
+| May a clax's agent edit the clax itself? | No | A run the page starts reaches the clax's data and never its files, so it cannot change the clax's source. Edits keep one path, a comment to ClaxBot. **(owner)** |
 | What are the levels of state called, and how does a script reach them? | Two globals: `state` for the run, `kept` for the long-lived, and a start option `kept` | The two levels are written differently, by assignment and by transactions, so two names also say which rules apply; pull request 144's `state` stays as it is **(owner)** |
-| Are packs the unit, and is "pack" the name? | Yes, and yes | One directory gives one thing to validate, approve, pin on a run, copy and test. The name: **(owner)** |
-| Must a pack's library tests pass? | Yes: a version is published only when its packs pass | A failing publish is refused and whoever published fixes it; the previous version stays current, page and pack together. After a Clax upgrade a pack that fails is out of force until fixed. **(owner)** |
-| May a clax's packs join ClaxBot's own thread runs on that clax? | Yes, by the pack's approval, reads by default | It is the first use and needs no page code. It amends the surfaces design, which says a surface a page declares joins nothing |
-| Are packs shared by copying? | Yes, with no live link between claxen | A copy is approved here at its own hash and cannot change under a run. A fix upstream reaches no one until they take it |
+| Are packs the unit, and is "pack" the name? | Yes, and yes | One directory gives one thing to validate, pin on a run, copy and test. The name: **(owner)** |
+| Must a pack's library tests pass? | Yes: a version is published only when its packs pass | A failing publish is refused and whoever published fixes it; the previous version stays current, page and pack together. After a Clax upgrade a pack that fails binds into no new run until fixed. **(owner)** |
+| May a clax's packs join ClaxBot's own thread runs on that clax? | Yes, with every operation the pack's library defines **(owner)** | It is the first use and needs no page code. It amends the surfaces design, which says a surface a page declares joins nothing |
+| Are packs shared by copying? | Yes, with no live link between claxen | A copy is published and tested here at its own hash and cannot change under a run. A fix upstream reaches no one until they take it |
 | Does a pack carry a version of its own contents? | Not yet | Its identity is its hash. A release number can be added as an optional field when sharing needs it |
-| Are run-time agents variants? | Yes | It is the only form found that needs no approval and widens nothing. A clax that wants an agent with new operations asks for a new pack version |
+| Are run-time agents variants? | Yes | It is the only form found that needs no publish and widens nothing. A clax that wants an agent with new operations asks for a new pack version |
 | Is a library held to one all-or-nothing write a call? | Yes, enforced | Half a change becomes impossible and replay stays simple. A lint would let a careless library corrupt its own data |
 | Is a batch that guards only what it writes enough? | Yes, for the first version | A rule over several documents is kept by writing one shared document, pinned. Pins on unwritten documents and on collections are store work that can follow |
 | May a raised `data` number stop writes from runs pinned to an older library? | Yes | A parked run that cannot finish is better than an old shape written over a new one |
@@ -1105,7 +1115,7 @@ change to `sample`, not to packs, made on a branch of its own
 | 2 | **The pack is advice to the page.** A page can still write a pack's collections with its own `db`, last writer wins | A rule holds for a person's click only where the author sent the write through the pack | Accepted for the first version |
 | 3 | **An agent cannot be held to one object.** `allow` narrows by operation, so a run for one card may still move any card | "One agent per thing" is safe only if each can touch only its thing | Not designed |
 | 4 | **The Pack API reference is untried.** Its schemas have not been run through a validator, and nobody has written a pack from it alone | It is what an author and an implementer would build from | Step 1 of the build order tests it |
-| 5 | **The later parts were not checked against the code.** The providers, agent files and cases were ("Checked against the code", sections 3 and 6). Approval by hash and its states, the batch rule, variants, the page's use of a pack, dependencies, tests in the publish and long-lived state were not | Each part that was checked had claims corrected by the check | One review before step 1 |
+| 5 | **The later parts were not checked against the code.** The providers, agent files and cases were ("Checked against the code", sections 3 and 6). Binding by hash, the batch rule, variants, the page's use of a pack, dependencies, tests in the publish and long-lived state were not | Each part that was checked had claims corrected by the check | One review before step 1 |
 | 6 | **Long-lived state rests on run state,** which is pull request 144's and not merged | If run state changes before it lands, the long-lived level changes with it | Follow that pull request |
 
 ## Sources

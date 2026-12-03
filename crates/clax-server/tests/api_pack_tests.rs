@@ -5,7 +5,7 @@
 //! answers for the clax accepts it (`PUT /api/artifacts/<id>/pack-tests/<hash>`),
 //! results are kept by hash and build so an unchanged pack runs nothing
 //! again, a hosted daemon tests packs as a local one does, and only a hash
-//! whose tests passed on this build is approved or bound.
+//! whose tests passed on this build is bound into a run.
 
 use clax_core::ArtifactId;
 use clax_core::packs::{Bindable, VersionCheck};
@@ -495,11 +495,11 @@ async fn no_agent_page_other_origin_or_person_publishes_anyway_and_a_decided_has
 }
 
 /// A hosted daemon checks, tests and records a version's packs as a local
-/// one does: the board a member made passes its cases on this build, its
-/// maker approves it, and a new run binds it; the instance's admin and
-/// another person, who did not make it, approve nothing of it.
+/// one does: the board a member made passes its cases on this build, and
+/// a new run binds it; the instance's admin and another person, who did
+/// not make it, find no such clax until it is shared with them.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_hosted_daemon_tests_packs_and_their_maker_approves_them() {
+async fn a_hosted_daemon_tests_packs_and_a_new_run_binds_them() {
     let h = Hosted::new("2026-12-01T10:00:00Z", |_| {}).await;
     let admin = h.owner().await;
     let mia = h.person(&admin, "Mia", None).await;
@@ -515,24 +515,19 @@ async fn a_hosted_daemon_tests_packs_and_their_maker_approves_them() {
             .unwrap()
             .expect("its cases ran here");
     assert_eq!(kept.status, TestStatus::Passed);
-    let approve = format!("/api/artifacts/{aid}/pack-approvals/board");
-    let body = json!({"version": 1, "hash": BOARD_HASH});
-    // Beyond their reach, the admin and Bo find no such clax; shared with
-    // them to edit, they still may not approve it.
+    let read = format!("/api/artifacts/{aid}/packs");
     for (who, b) in [("the admin", &admin), ("Bo", &bo)] {
-        let (s, v) = h.api(b, Method::PUT, &approve, Some(body.clone())).await;
+        let (s, v) = h.api(b, Method::GET, &read, None).await;
         assert_eq!(s, 404, "{who}: {v}");
-        h.share(&mia, &aid, b, "editor").await;
-        let (s, v) = h.api(b, Method::PUT, &approve, Some(body.clone())).await;
-        assert_eq!((s, code(&v)), (403, "admin_only"), "{who}: {v}");
     }
-    let (s, v) = h.api(&mia, Method::PUT, &approve, Some(body)).await;
+    let (s, v) = h.api(&mia, Method::GET, &read, None).await;
     assert_eq!(s, 200, "{v}");
-    assert_eq!(v["approval"]["by"], format!("person:{}", mia.pid), "{v}");
+    assert_eq!(v["packs"][0]["hash"], BOARD_HASH, "{v}");
+    assert_eq!(v["packs"][0]["tests"]["binds"], true, "{v}");
     let id = ArtifactId::parse(&aid).unwrap();
     let (bound, binds) = clax_server::agent_runs::bindable_pack(&h.ts.store, &id, "board")
         .unwrap()
-        .expect("in force");
+        .expect("the current version carries it");
     assert_eq!((bound.hash.as_str(), binds), (BOARD_HASH, Bindable::Binds));
 }
 
@@ -778,12 +773,12 @@ impl PackTests for FailsOn {
     }
 }
 
-/// On a new build, a pack in force with no result there binds into no new
-/// run until its suite passes there: the first request that needs it
+/// On a new build, a pack of the current version with no result there
+/// binds into no new run until its suite passes there: the first request that needs it
 /// starts the suite once in the background, and meanwhile it is
 /// undecided; once it fails there, it stays out and nothing runs again.
 #[tokio::test]
-async fn on_a_new_build_a_pack_in_force_is_decided_once_and_left_out_when_it_fails() {
+async fn on_a_new_build_a_current_pack_is_decided_once_and_left_out_when_it_fails() {
     let ts = TestServer::spawn().await;
     let (s, v) = publish(&ts, None, 0, "<p>1", &[]).await;
     assert_eq!(s, 201, "{v}");
@@ -825,6 +820,106 @@ async fn on_a_new_build_a_pack_in_force_is_decided_once_and_left_out_when_it_fai
     );
 }
 
+/// [`OutOfCpu`] on another build, each library test held until `gate` gives
+/// a permit or is closed: a suite stays in flight while requests arrive.
+struct HeldOutOfCpu {
+    build: &'static str,
+    gate: Arc<tokio::sync::Semaphore>,
+}
+
+#[async_trait::async_trait]
+impl PackTests for HeldOutOfCpu {
+    fn build(&self) -> String {
+        self.build.to_string()
+    }
+
+    async fn run(&self, pack: &ValidPack, packs: &[ValidPack], names: &[String]) -> CaseResults {
+        // Closed, the gate lets every case through.
+        let _held = self.gate.acquire().await;
+        OutOfCpu.run(pack, packs, names).await
+    }
+}
+
+/// The message of a refused start, `v`'s.
+fn message(v: &Value) -> &str {
+    v["error"]["message"].as_str().unwrap_or_default()
+}
+
+/// On a new build, however many requests ask for a pack with no result
+/// there, one suite runs, and the requests that arrive while it runs start
+/// nothing; each is told to try again. Once that suite ends inconclusive,
+/// requests start nothing: each is told the pack's cases must be fixed and
+/// the pack published again.
+#[tokio::test]
+async fn a_new_build_decides_a_pack_once_and_an_inconclusive_result_is_not_run_again_by_requests() {
+    let ts = TestServer::spawn().await;
+    let (s, v) = publish(&ts, None, 0, "<p>1", &[]).await;
+    assert_eq!(s, 201, "{v}");
+    let aid = v["artifact"]["id"].as_str().unwrap().to_string();
+    let id = ArtifactId::parse(&aid).unwrap();
+    let pack = ts.store.version_packs(&id, 1).unwrap().remove(0);
+    provider_key(&ts).await;
+    let next = "0.0.0+lib.1+next";
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let suites = install(
+        &ts,
+        HeldOutOfCpu {
+            build: next,
+            gate: gate.clone(),
+        },
+    );
+    let start = || {
+        send(
+            authed(
+                &ts,
+                Method::POST,
+                &format!("/api/artifacts/{aid}/agent-runs"),
+            )
+            .json(&json!({"agent": "board/groomer", "request": {"ask": "Tidy"}})),
+        )
+    };
+    // No result on the new build: concurrent requests, one suite.
+    for _ in 0..4 {
+        assert_eq!(
+            ts.store.pack_bindable(&id, 1, &pack).unwrap(),
+            Bindable::Undecided
+        );
+    }
+    let refused = futures::future::join_all((0..4).map(|_| start())).await;
+    for (s, v) in &refused {
+        assert_eq!((*s, code(v)), (409, "tests_inconclusive"), "{v}");
+        assert!(
+            message(v).contains("they are being run now: start it again once they pass"),
+            "{v}"
+        );
+    }
+    gate.close();
+    let kept = clax_testkit::until("the suite on the new build", || async {
+        ts.store
+            .pack_test_result(&pack.hash, &pack.clax_pack, next)
+            .unwrap()
+    })
+    .await;
+    assert_eq!(kept.status, TestStatus::Inconclusive);
+    assert_eq!(suites.runs(), 1, "one suite for every request");
+    // Kept inconclusive: no request runs it again.
+    for _ in 0..4 {
+        assert_eq!(
+            ts.store.pack_bindable(&id, 1, &pack).unwrap(),
+            Bindable::Inconclusive
+        );
+    }
+    let refused = futures::future::join_all((0..4).map(|_| start())).await;
+    for (s, v) in &refused {
+        assert_eq!((*s, code(v)), (409, "tests_inconclusive"), "{v}");
+        assert!(
+            message(v).contains("fix its cases so they pass and publish the pack again"),
+            "{v}"
+        );
+    }
+    assert_eq!(suites.runs(), 1, "nothing runs again");
+}
+
 /// The daemon's sandbox under another build's name: what a new build of
 /// Clax under which the board's cases still pass answers.
 struct PassesOn(&'static str, SandboxTests);
@@ -840,8 +935,8 @@ impl PackTests for PassesOn {
     }
 }
 
-/// After an upgrade (a new build key) a pack in force binds nothing until
-/// its suite has passed on the new build: a start of its agent is refused
+/// After an upgrade (a new build key) the current version's pack binds
+/// nothing until its suite has passed on the new build: a start of its agent is refused
 /// 409 `tests_inconclusive`, which starts the suite; once it passes there,
 /// the same start runs.
 #[tokio::test]
@@ -852,16 +947,6 @@ async fn after_a_new_build_a_pack_binds_only_once_its_suite_passes_there() {
     let aid = v["artifact"]["id"].as_str().unwrap().to_string();
     let id = ArtifactId::parse(&aid).unwrap();
     let pack = ts.store.version_packs(&id, 1).unwrap().remove(0);
-    let (s, v) = send(
-        authed(
-            &ts,
-            Method::PUT,
-            &format!("/api/artifacts/{aid}/pack-approvals/board"),
-        )
-        .json(&json!({"version": 1, "hash": BOARD_HASH})),
-    )
-    .await;
-    assert_eq!(s, 200, "{v}");
     provider_key(&ts).await;
     let next = "0.0.0+lib.1+next";
     let suites = install(&ts, PassesOn(next, SandboxTests::for_daemon()));
@@ -909,12 +994,12 @@ async fn provider_key(ts: &TestServer) {
 }
 
 /// A hash published with its undecided tests accepted ("publish anyway")
-/// is published, but not approved: the approval is refused 409
-/// `tests_inconclusive`, the approval read says so, and the refusal starts
-/// its suite again; once that passes on this build, the same approval
-/// goes through.
+/// is published, but binds into no run: the packs read says so, and a
+/// start of its agent is refused 409 `tests_inconclusive`, telling the
+/// starter to fix the pack's cases and publish it again; no request runs
+/// its tests again on this build.
 #[tokio::test]
-async fn a_hash_published_anyway_is_approved_only_once_its_tests_pass() {
+async fn a_hash_published_anyway_binds_nothing_and_no_request_runs_its_tests_again() {
     let ts = TestServer::spawn().await;
     install(&ts, OutOfCpu);
     let (s, v) = publish(
@@ -933,50 +1018,58 @@ async fn a_hash_published_anyway_is_approved_only_once_its_tests_pass() {
     assert_eq!(send(authed(&ts, Method::PUT, &accept)).await.0, 200);
     let (s, v) = publish(&ts, Some(&aid), 1, "<p>3", &[]).await;
     assert_eq!(s, 201, "{v}");
-    let read = format!("/api/artifacts/{aid}/pack-approvals");
+    let read = format!("/api/artifacts/{aid}/packs");
     let (_, v) = send(authed(&ts, Method::GET, &read)).await;
+    let tests = &v["packs"][0]["tests"];
     assert_eq!(
-        v["packs"][0]["tests"]["refused"], "tests_inconclusive",
+        (&tests["binds"], &tests["why"]),
+        (&json!(false), &json!("tests_inconclusive")),
         "{v}"
     );
-    let approve = || {
+    provider_key(&ts).await;
+    let start = || {
         send(
             authed(
                 &ts,
-                Method::PUT,
-                &format!("/api/artifacts/{aid}/pack-approvals/board"),
+                Method::POST,
+                &format!("/api/artifacts/{aid}/agent-runs"),
             )
-            .json(&json!({"version": 2, "hash": BOARD_HASH})),
+            .json(&json!({"agent": "board/groomer", "request": {"ask": "Tidy"}})),
         )
     };
-    // The cases, run again in the background, now pass on this build.
+    // Cases that would pass now are not run by a request: the kept
+    // result stays inconclusive.
     let suites = install(&ts, SandboxTests::for_daemon());
-    let (s, v) = approve().await;
-    assert_eq!((s, code(&v)), (409, "tests_inconclusive"), "{v}");
-    clax_testkit::until("the suite passes on this build", || async {
+    for _ in 0..3 {
+        let (s, v) = start().await;
+        assert_eq!((s, code(&v)), (409, "tests_inconclusive"), "{v}");
+        assert!(
+            message(&v).contains("fix its cases so they pass and publish the pack again"),
+            "{v}"
+        );
+    }
+    assert_eq!(suites.runs(), 0);
+    assert_eq!(
         ts.store
             .pack_test_result(BOARD_HASH, "1.0", &daemon_build())
             .unwrap()
-            .filter(|r| r.status == TestStatus::Passed)
-    })
-    .await;
-    assert_eq!(suites.runs(), 1);
-    let (_, v) = send(authed(&ts, Method::GET, &read)).await;
-    assert_eq!(v["packs"][0]["tests"]["refused"], Value::Null, "{v}");
-    let (s, v) = approve().await;
-    assert_eq!(s, 200, "{v}");
+            .unwrap()
+            .status,
+        TestStatus::Inconclusive
+    );
 }
 
-/// A hash whose tests failed on this build is not approved: 400
-/// `tests_failed`.
+/// A hash whose tests failed on this build binds into no run: the packs
+/// read says so, and a start of its agent is refused 400 `tests_failed`,
+/// nothing run again.
 #[tokio::test]
-async fn a_hash_whose_tests_failed_here_is_not_approved() {
+async fn a_hash_whose_tests_failed_here_does_not_bind() {
     let ts = TestServer::spawn().await;
     let (s, v) = publish(&ts, None, 0, "<p>1", &[]).await;
     assert_eq!(s, 201, "{v}");
     let aid = v["artifact"]["id"].as_str().unwrap().to_string();
     let next = "0.0.0+lib.1+next";
-    install(&ts, FailsOn(next));
+    let suites = install(&ts, FailsOn(next));
     ts.store
         .keep_pack_test_result(
             BOARD_HASH,
@@ -987,24 +1080,49 @@ async fn a_hash_whose_tests_failed_here_is_not_approved() {
             8,
         )
         .unwrap();
+    let ran = suites.runs();
+    let (_, v) = send(authed(
+        &ts,
+        Method::GET,
+        &format!("/api/artifacts/{aid}/packs"),
+    ))
+    .await;
+    let tests = &v["packs"][0]["tests"];
+    assert_eq!(
+        (
+            &tests["build"],
+            &tests["status"],
+            &tests["binds"],
+            &tests["why"]
+        ),
+        (
+            &json!(next),
+            &json!("failed"),
+            &json!(false),
+            &json!("tests_failed")
+        ),
+        "{v}"
+    );
+    provider_key(&ts).await;
     let (s, v) = send(
         authed(
             &ts,
-            Method::PUT,
-            &format!("/api/artifacts/{aid}/pack-approvals/board"),
+            Method::POST,
+            &format!("/api/artifacts/{aid}/agent-runs"),
         )
-        .json(&json!({"version": 1, "hash": BOARD_HASH})),
+        .json(&json!({"agent": "board/groomer", "request": {"ask": "Tidy"}})),
     )
     .await;
     assert_eq!((s, code(&v)), (400, "tests_failed"), "{v}");
+    assert_eq!(suites.runs(), ran, "nothing runs again");
 }
 
-/// A pack that fails its tests on a new build goes out of force alone: the
-/// clax still takes versions that carry it unchanged (nothing runs at
+/// A pack that fails its tests on a new build is left out of new runs
+/// alone: the clax still takes versions that carry it unchanged (nothing runs at
 /// their publish), while new runs leave it out; a version that changes it
 /// is tested, and refused.
 #[tokio::test]
-async fn a_pack_failed_on_a_new_build_is_out_of_force_and_the_clax_still_publishes() {
+async fn a_pack_failed_on_a_new_build_binds_nothing_and_the_clax_still_publishes() {
     let ts = TestServer::spawn().await;
     let (s, v) = publish(&ts, None, 0, "<p>1", &[]).await;
     assert_eq!(s, 201, "{v}");
@@ -1029,7 +1147,7 @@ async fn a_pack_failed_on_a_new_build_is_out_of_force_and_the_clax_still_publish
         Bindable::Failed
     );
     // A page-only edit, the pack unchanged: published, nothing run, and the
-    // pack still out of force.
+    // pack still left out of new runs.
     let (s, v) = publish(&ts, Some(&aid), 1, "<p>2", &[]).await;
     assert_eq!(s, 201, "{v}");
     assert_eq!(suites.runs(), 0);
@@ -1053,21 +1171,22 @@ async fn a_pack_failed_on_a_new_build_is_out_of_force_and_the_clax_still_publish
     assert_eq!(current(&ts, &aid), 2);
 }
 
-/// The approval screen's read says what this build knows of each pack's
-/// tests: passed with its count, or undecided and accepted, by whom.
+/// The packs read says what this build knows of each pack's tests: passed
+/// with its count, binding new runs, or undecided and accepted, by whom,
+/// binding none.
 #[tokio::test]
-async fn the_approval_read_says_each_packs_test_result_and_acceptance() {
+async fn the_packs_read_says_each_pack_s_test_result_and_acceptance() {
     let ts = TestServer::spawn().await;
     let (s, v) = publish(&ts, None, 0, "<p>1", &[]).await;
     assert_eq!(s, 201, "{v}");
     let aid = v["artifact"]["id"].as_str().unwrap().to_string();
-    let read = format!("/api/artifacts/{aid}/pack-approvals");
+    let read = format!("/api/artifacts/{aid}/packs");
     let (s, v) = send(authed(&ts, Method::GET, &read)).await;
     assert_eq!(s, 200, "{v}");
     assert_eq!(
         v["packs"][0]["tests"],
         json!({"build": daemon_build(), "status": "passed", "passed": 2, "total": 2,
-               "accepted": null, "refused": null})
+               "accepted": null, "binds": true, "why": null})
     );
     // Undecided, and accepted.
     let ts = TestServer::spawn().await;
@@ -1088,12 +1207,38 @@ async fn the_approval_read_says_each_packs_test_result_and_acceptance() {
     assert_eq!(send(authed(&ts, Method::PUT, &path)).await.0, 200);
     let (s, v) = publish(&ts, Some(&aid), 1, "<p>3", &[]).await;
     assert_eq!(s, 201, "{v}");
-    let read = format!("/api/artifacts/{aid}/pack-approvals");
+    let read = format!("/api/artifacts/{aid}/packs");
     let (_, v) = send(authed(&ts, Method::GET, &read)).await;
     let tests = &v["packs"][0]["tests"];
     assert_eq!(tests["status"], "inconclusive", "{v}");
     assert_eq!(tests["accepted"]["by"], "owner", "{v}");
     assert_eq!(tests["accepted"]["via"], Value::Null, "{v}");
+    assert_eq!(tests["binds"], false, "{v}");
+    assert_eq!(tests["why"], "tests_inconclusive", "{v}");
+}
+
+/// Under a check that runs no tests every pack binds, and the packs read
+/// says so, as a start reads it (`Store::pack_bindable`).
+#[tokio::test]
+async fn the_packs_read_binds_a_pack_under_a_check_that_runs_no_tests() {
+    let ts = TestServer::spawn().await;
+    ts.store
+        .set_version_check(Arc::new(PackCheck::for_daemon()));
+    let (s, v) = publish(&ts, None, 0, "<p>1", &[]).await;
+    assert_eq!(s, 201, "{v}");
+    let aid = v["artifact"]["id"].as_str().unwrap().to_string();
+    let (_, v) = send(authed(
+        &ts,
+        Method::GET,
+        &format!("/api/artifacts/{aid}/packs"),
+    ))
+    .await;
+    let tests = &v["packs"][0]["tests"];
+    assert_eq!(
+        (&tests["binds"], &tests["why"]),
+        (&json!(true), &Value::Null),
+        "{v}"
+    );
 }
 
 /// An agent's run asks what a thread run asks of its pack's tests on this
@@ -1108,16 +1253,6 @@ async fn an_agent_s_start_follows_its_pack_s_tests_on_this_build() {
     let aid = v["artifact"]["id"].as_str().unwrap().to_string();
     let id = ArtifactId::parse(&aid).unwrap();
     let pack = ts.store.version_packs(&id, 1).unwrap().remove(0);
-    let (s, v) = send(
-        authed(
-            &ts,
-            Method::PUT,
-            &format!("/api/artifacts/{aid}/pack-approvals/board"),
-        )
-        .json(&json!({"version": 1, "hash": BOARD_HASH})),
-    )
-    .await;
-    assert_eq!(s, 200, "{v}");
     let r = ts
         .client
         .put(format!("{}/api/admin/provider/key", ts.base))

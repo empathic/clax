@@ -1,6 +1,6 @@
 //! `lib.js`, the pack's library (Pack API reference, sections 8.1, 8.3
 //! and 8.4): parsed as a module and never run, its exports, and the
-//! transform that makes of it the body the sandbox runs.
+//! transform that makes of it the module a library service loads.
 //!
 //! The text is parsed by oxc's parser, the one the sandbox's body check
 //! uses, as an ECMAScript module. Nothing here runs it.
@@ -14,17 +14,12 @@ use oxc_ast::ast::{
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
-use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// The globals a library may not declare a top-level binding of: `JSON`,
-/// which the call line of the transform uses (section 8.4), and `clax`,
-/// which a library is given.
+/// which the page's call line uses (section 8.11), and `clax`, which a
+/// library is given.
 pub const SHADOWED: &[&str] = &["JSON", "clax"];
-
-/// What the directive the body starts with is: the 14 bytes of
-/// `"use strict";` and one space (section 8.4).
-pub const BODY_PREFIX: &str = "\"use strict\"; ";
 
 /// One static export of a library: an operation's name below its
 /// surface, bound to a top-level `async function`.
@@ -69,21 +64,54 @@ impl Library {
         &self.stripped
     }
 
-    /// The body the sandbox runs for one call of the operation named
-    /// `op` below the surface with the checked arguments `args`
-    /// ([`library_body`]), when the library exports `op`.
-    #[must_use]
-    pub fn body(&self, op: &str, args: &[Value]) -> Option<String> {
-        self.local(op)
-            .map(|local| library_body(&self.stripped, local, args))
-    }
-
     /// The module the clax's own page runs the library as (section
     /// 8.11): [`page_module`] of S′ and the exports.
     #[must_use]
     pub fn page_module(&self) -> String {
         page_module(&self.stripped, &self.exports)
     }
+
+    /// The module a library service loads (section 8.4): [`service_module`]
+    /// of S′ and the exports.
+    #[must_use]
+    pub fn service_module(&self) -> String {
+        service_module(&self.stripped, &self.exports)
+    }
+}
+
+/// The module a library service loads as `packs/<pack>/lib.js` (section
+/// 8.4), from S′ (`stripped`) and the exports: S′, a line feed, and a
+/// default export, an object with no prototype mapping each export's name
+/// to the function it is bound to:
+///
+/// ```js
+/// <S′>
+/// export default { __proto__: null, "cards": cards, "columns.list": listColumns };
+/// ```
+///
+/// Line N of `lib.js` is line N of the module. The module is evaluated
+/// once in its service, so its top level runs once while the service
+/// lives; a default export is the one export no binding of the library
+/// can collide with, and string export names, which not every engine
+/// takes, are not needed.
+#[must_use]
+pub fn service_module(stripped: &str, exports: &BTreeMap<String, Export>) -> String {
+    let table: Vec<String> = exports
+        .iter()
+        .map(|(name, e)| {
+            // An export name is an operation's name, a JSON string literal
+            // a JavaScript one.
+            format!(
+                "{}: {}",
+                serde_json::to_string(name).unwrap_or_default(),
+                e.local
+            )
+        })
+        .collect();
+    format!(
+        "{stripped}\nexport default {{ __proto__: null, {} }};\n",
+        table.join(", ")
+    )
 }
 
 /// What the page module's default export starts with, before S′ (its
@@ -130,21 +158,6 @@ pub fn page_module(stripped: &str, exports: &BTreeMap<String, Export>) -> String
     format!(
         "{MODULE_PREFIX}{stripped}\n{call}\nthrow new TypeError(\"no library operation \" + arguments[1]);\n}}\n"
     )
-}
-
-/// The body `B` of section 8.4, step 3, from S′ (`stripped`), the local
-/// name `local` of the function to call, and the checked arguments
-/// `args`: `"use strict"; `, S′, a line feed, `return await
-/// <local>(...JSON.parse(<Q>));` where `Q` is the JSON text of `args`
-/// as a JavaScript string literal, and a line feed.
-#[must_use]
-pub fn library_body(stripped: &str, local: &str, args: &[Value]) -> String {
-    let json = serde_json::to_string(args).unwrap_or_else(|_| "[]".to_string());
-    // A JSON string literal is a JavaScript one, and is what
-    // `JSON.stringify` makes of the text: the same escapes, `\u00XX` in
-    // lowercase for the other control characters.
-    let q = serde_json::to_string(&json).unwrap_or_else(|_| "\"[]\"".to_string());
-    format!("{BODY_PREFIX}{stripped}\nreturn await {local}(...JSON.parse({q}));\n")
 }
 
 /// S′ of `text` (section 8.4, step 2), when `text` is a library that

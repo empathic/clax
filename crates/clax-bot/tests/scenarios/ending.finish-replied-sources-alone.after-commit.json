@@ -582,6 +582,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "web.fetch",
+            "seq": 0,
             "target": null,
             "web": {
               "source": "comment",
@@ -593,6 +594,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "threads.reply",
+            "seq": 1,
             "target": "<thread-1>"
           }
         ],

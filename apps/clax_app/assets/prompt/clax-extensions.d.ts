@@ -605,7 +605,7 @@ declare namespace ClaxExtensions {
    *   served last.
    * - `start(agent, request, options)` starts an agent (`board/groomer`)
    *   or a variant (`clax:agents/triage-mine`) of this clax as the viewer,
-   *   holding at most what the agent and the pack's approval allow,
+   *   holding at most what the agent allows,
    *   narrowed by `options.allow`, and never this clax's own files or
    *   versions. A variant's run is heard of through the one pack the page
    *   serves.
@@ -639,7 +639,7 @@ declare namespace ClaxExtensions {
      * - `not_declared`, `not_approved`, `owner_only`: `bot` is not this
      *   page's now.
      * - `not_page_operation`, `unknown_pack`: a handler for an operation no
-     *   pack in force gives the page.
+     *   pack of the current version gives the page.
      * - `unknown_agent`, `agent_stale`, `agent_widens`, `invalid_settings`,
      *   `invalid_request`, `invalid_name`, `forbidden`,
      *   `credits_exhausted`, `no_flag`, `not_configured`, `too_many_runs`:

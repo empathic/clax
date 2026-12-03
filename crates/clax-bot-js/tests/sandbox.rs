@@ -145,6 +145,20 @@ async fn the_conformance_suite_passes() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_service_conformance_suite_passes() {
+    let sandbox = sandbox();
+    let failures: Vec<String> = within(
+        "the service conformance suite ends",
+        clax_bot_sandbox::service_conformance::run_all(&sandbox),
+    )
+    .await
+    .into_iter()
+    .filter_map(|(name, r)| r.err().map(|e| format!("{name}: {e}")))
+    .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 #[tokio::test]
 async fn an_infinite_loop_runs_out_of_cpu_on_an_injected_clock() {
     let sandbox = sandbox().with_clock(Arc::new(TickClock {

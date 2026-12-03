@@ -161,19 +161,19 @@ pub fn bindings_with(artifact_id: &str, web: &str, joined: Vec<StoredBinding>) -
 }
 
 /// A pack the clax's current version carries that a run made on it does
-/// not bind, and why: its hash waits for approval, or its approval was
-/// withdrawn, or a host's join of the same name took its place.
+/// not bind, and why: its tests have not passed on this build, or a
+/// host's join of the same name took its place.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PackLeftOut {
     pub name: String,
-    /// `waiting`, `withdrawn`, `name_taken`, `limit`, `unsupported`,
-    /// `tests_failed` (its tests fail on this build of Clax) or
+    /// `name_taken`, `limit`, `unsupported`, `tests_failed` (its tests fail on this build of Clax) or
     /// `tests_inconclusive` (its tests have not passed on this build yet:
-    /// they are being run).
+    /// being run, or kept inconclusive until the pack is fixed and
+    /// published again).
     pub why: String,
 }
 
-/// [`bindings_with`], with the packs in force on the clax bound after the
+/// [`bindings_with`], with the packs of the clax's current version bound after the
 /// joins (`packs`, each a [`crate::library::pack_binding`], in name
 /// order), and the packs left out named in the `clax` binding's scope
 /// (`{"artifact": "<ID>", "packs_left_out": [{"name", "why"}]}`), which
@@ -183,7 +183,7 @@ pub struct PackLeftOut {
 /// for no join, no pack and none left out (the run is made with bindings
 /// of version 1).
 ///
-/// `skills` are the skills of the packs in force that a run would be
+/// `skills` are the skills of the packs bound that a run would be
 /// told of ([`crate::skills::Listed`]): those of the packs bound, by the
 /// hash each is bound by, are listed in a binding of
 /// [`crate::skills::SKILLS_SURFACE`] after the others
@@ -539,7 +539,7 @@ mod tests {
         let packs: Vec<StoredBinding> = ["board", "p1", "p2", "p3"].into_iter().map(pack).collect();
         let waiting = [PackLeftOut {
             name: "w".into(),
-            why: "waiting".into(),
+            why: "tests_failed".into(),
         }];
         let made = bindings_of("a1", "", hosts, packs, &waiting, Vec::new()).unwrap();
         let names: Vec<&str> = made.all().iter().map(StoredBinding::surface).collect();
@@ -548,7 +548,7 @@ mod tests {
         assert_eq!(
             clax.scope()["packs_left_out"],
             serde_json::json!([
-                {"name": "w", "why": "waiting"},
+                {"name": "w", "why": "tests_failed"},
                 {"name": "board", "why": "name_taken"},
                 {"name": "p3", "why": "limit"},
             ])

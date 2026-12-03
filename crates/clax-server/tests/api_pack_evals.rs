@@ -116,7 +116,7 @@ impl Daemon {
     }
 
     /// A clax carrying the board pack of 1.1 with `evals`, its own
-    /// documents set apart from any fixture's, its pack approved: its ID.
+    /// documents set apart from any fixture's: its ID.
     async fn board(&self, evals: &[(&str, &str)]) -> String {
         self.board_of(board_evals_files(evals)).await
     }
@@ -150,22 +150,6 @@ impl Daemon {
                 .await;
             assert_eq!(s, 200, "{path}: {v}");
         }
-        let (_, packs) = self
-            .send(
-                Method::GET,
-                &format!("/api/artifacts/{aid}/pack-approvals"),
-                None,
-            )
-            .await;
-        let hash = packs["packs"][0]["hash"].as_str().unwrap().to_string();
-        let (s, v) = self
-            .send(
-                Method::PUT,
-                &format!("/api/artifacts/{aid}/pack-approvals/board"),
-                Some(json!({"version": 1, "hash": hash})),
-            )
-            .await;
-        assert_eq!(s, 200, "{v}");
         aid
     }
 
@@ -445,7 +429,7 @@ async fn a_start_runs_only_the_plan_its_starter_was_told() {
         "its runs may now spend at most {most} credits, not {}",
         most + 1
     );
-    let hashes = format!("the pack's hash in force is now {hash}, not {other}");
+    let hashes = format!("the current version's hash of the pack is now {hash}, not {other}");
     for (told, changed) in [
         (
             json!({"hash": hash, "max_credits": most + 1}),
@@ -602,35 +586,6 @@ async fn page_calls_are_answered_by_the_case_s_script() {
         json!({"a": ["c1"], "b": [], "c": "unavailable", "d": "yes", "e": "first", "f": "declined"}),
         "{run}"
     );
-}
-
-/// The pack's approval withdrawn while an eval waits changes nothing:
-/// a pack is in force with the version that carries it, so the trial's
-/// next call is answered.
-#[tokio::test]
-async fn withdrawing_the_pack_leaves_a_trial_s_next_call_answered() {
-    const TRY: &str = "try { await clax.board.move(\"c1\", \"Done\"); return \"moved\"; } \
-        catch (e) { return e.code ?? e.name; }";
-    let fake = FakeMessages::start(vec![
-        Turn::script("tu_1", "Move", TRY),
-        Turn::finish_with(nothing()),
-    ])
-    .await;
-    let d = daemon(&fake).await;
-    let aid = d.board(&[("groom", &groom_eval(1, &["quick"]))]).await;
-    let (s, v) = d.go(&aid, json!({})).await;
-    assert_eq!(s, 201, "{v}");
-    let rid = v["eval"]["trials"][0]["run"].as_str().unwrap().to_string();
-    let (s, _) = d
-        .send(
-            Method::DELETE,
-            &format!("/api/artifacts/{aid}/pack-approvals/board"),
-            None,
-        )
-        .await;
-    assert_eq!(s, 200);
-    d.driver.run_until_idle(BUDGET).await;
-    assert_eq!(d.script_value(&rid).await, "moved");
 }
 
 /// A trial's library call whose batch landed in its scratch store and
@@ -1077,8 +1032,8 @@ async fn who_may_start_an_eval_and_what_is_refused() {
         ),
         (
             409,
-            Some("not_in_force"),
-            Some("this clax has no pack `other`")
+            Some("no_pack"),
+            Some("this clax's current version has no pack `other`")
         ),
         "{v}"
     );
@@ -1219,26 +1174,7 @@ async fn on_a_hosted_clax_the_maker_alone_runs_a_pack_s_evals() {
         async move {
             let mut files = board_evals_files(&[("groom", &groom_eval(1, &["quick"]))]);
             files["index.html"] = json!({"content": "<p>board</p>"});
-            let aid = h.made_by(&maker, "Board", files).await.unwrap();
-            let (_, packs) = h
-                .api(
-                    &maker,
-                    Method::GET,
-                    &format!("/api/artifacts/{aid}/pack-approvals"),
-                    None,
-                )
-                .await;
-            let hash = packs["packs"][0]["hash"].as_str().unwrap().to_string();
-            let (s, v) = h
-                .api(
-                    &maker,
-                    Method::PUT,
-                    &format!("/api/artifacts/{aid}/pack-approvals/board"),
-                    Some(json!({"version": 1, "hash": hash})),
-                )
-                .await;
-            assert_eq!(s, 200, "{v}");
-            aid
+            h.made_by(&maker, "Board", files).await.unwrap()
         }
     };
     let aid = board(&mia).await;

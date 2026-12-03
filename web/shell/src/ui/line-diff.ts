@@ -1,5 +1,5 @@
-// A line diff of two texts, for the pack approval dialog's changes since the
-// hash approved last. The common head and tail are matched first; what is
+// A line diff of two texts, for the Inspect page's Files compared between
+// two versions (inspect/InspectFiles.svelte). The common head and tail are matched first; what is
 // left between is matched by a longest common subsequence of lines. When
 // that middle is too large to match (more than `limit` cells), every line
 // of it is shown as removed and then added: the diff is coarser, never
@@ -8,7 +8,8 @@
 /** One line of a diff: kept (`same`), only in the text before (`del`), or only in the text after (`add`). */
 export type DiffLine = { kind: "same" | "del" | "add"; text: string };
 
-const lines = (t: string): string[] => (t === "" ? [] : t.replace(/\r\n/g, "\n").split("\n"));
+// A final newline ends the last line rather than starting another.
+const lines = (t: string): string[] => (t === "" ? [] : t.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n"));
 
 /** The lines of `before` and `after` as a diff, in order. */
 export function lineDiff(before: string, after: string, limit = 4_000_000): DiffLine[] {

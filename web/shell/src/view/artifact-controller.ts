@@ -65,7 +65,7 @@ export type ViewState = {
   approvalHidden: string | null;
   /** An approval is in flight. */
   approving: boolean;
-  /** How many `permissions` events this view has heard: what the packs' approval reads again on (PackReview). */
+  /** How many `permissions` events this view has heard: what the Permissions panel reads again on. */
   permissionsSeen: number;
   /** The declaration in force gained something since the frame was served: the top bar offers Reload. */
   declarationStale: boolean;
@@ -1922,7 +1922,7 @@ export class ArtifactController {
     nav.assign(this.here(this.pinnedVersion));
   }
   /** Another view, or an agent's publish, changed what is approved: count
-   * the event (`permissionsSeen`, on which the packs' approval reads again),
+   * the event (`permissionsSeen`, on which the Permissions panel reads again),
    * refetch the artifact and judge the declaration in force against the one
    * the frame was served (`takeApproval`). */
   permissionsChanged(): void { this.set(s => ({ permissionsSeen: s.permissionsSeen + 1 })); void this.refetchArtifact(); }

@@ -1026,6 +1026,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "files.replace",
+            "seq": 0,
             "target": "index.html"
           },
           {
@@ -1033,6 +1034,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "draft.publish",
+            "seq": 1,
             "target": "<artifact>"
           }
         ],
@@ -1135,6 +1137,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "files.read",
+            "seq": 0,
             "target": "index.html"
           },
           {
@@ -1142,6 +1145,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "files.write",
+            "seq": 1,
             "target": "extra.css"
           },
           {
@@ -1149,6 +1153,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "draft.publish",
+            "seq": 2,
             "target": "<artifact>"
           },
           {
@@ -1156,6 +1161,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "files.list",
+            "seq": 3,
             "target": null
           }
         ],

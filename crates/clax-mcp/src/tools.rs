@@ -968,49 +968,11 @@ pub fn withheld_note(n: u64, name: &str) -> Option<Value> {
 }
 
 /// The line a publish result carries when the answer's
-/// `pending_capabilities` or `pending_packs` says what waits for approval,
-/// `None` when nothing does: what waits, the capabilities described, then
-/// the pack or packs by name and hash, and where a pack is approved.
-/// Capabilities alone: `Waiting for approval in Clax: the internet
-/// (api.example.com).`. With packs: `Waiting for approval in Clax: ClaxBot
-/// agents, and the packs `a` at sha256:… and `b` at sha256:…. The person
-/// approves each pack on …`.
-fn waiting_line(pending: &Value, packs: &Value) -> Option<String> {
-    let caps = capabilities_waiting(pending);
-    let packs: Vec<String> = packs
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|p| {
-            Some(format!(
-                "`{}` at {}",
-                p["name"].as_str()?,
-                p["hash"].as_str()?
-            ))
-        })
-        .collect();
-    let packs = match packs.as_slice() {
-        [] => None,
-        [one] => Some((format!("the pack {one}"), "the pack")),
-        [first @ .., last] => Some((
-            format!("the packs {} and {last}", first.join(", ")),
-            "each pack",
-        )),
-    };
-    let waits = match (caps, &packs) {
-        (None, None) => return None,
-        (Some(caps), None) => caps,
-        (None, Some((packs, _))) => packs.clone(),
-        (Some(caps), Some((packs, _))) => format!("{caps}, and {packs}"),
-    };
-    let mut line = format!("Waiting for approval in Clax: {waits}.");
-    if let Some((_, which)) = packs {
-        line.push_str(&format!(
-            " The person approves {which} on the artifact's page in Clax: Review, on the bar \
-             that names the packs that wait."
-        ));
-    }
-    Some(line)
+/// `pending_capabilities` says what waits for approval, `None` when
+/// nothing does: `Waiting for approval in Clax: the internet
+/// (api.example.com).`.
+fn waiting_line(pending: &Value) -> Option<String> {
+    capabilities_waiting(pending).map(|caps| format!("Waiting for approval in Clax: {caps}."))
 }
 
 /// What `pending` (a publish answer's `pending_capabilities`) says waits,
@@ -2251,14 +2213,8 @@ impl ClaxTools {
             "addressed": res["version"]["addresses"],
             "tags": tag_names(&res["artifact"]["tags"]),
         });
-        if let Some(waiting) = waiting_line(&res["pending_capabilities"], &res["pending_packs"]) {
+        if let Some(waiting) = waiting_line(&res["pending_capabilities"]) {
             out["waiting"] = json!(waiting);
-        }
-        if res["pending_packs"]
-            .as_array()
-            .is_some_and(|p| !p.is_empty())
-        {
-            out["packs_waiting"] = res["pending_packs"].clone();
         }
         // The version is published whatever the tags' fate: a refusal is
         // reported beside it, never as the publish's failure.
@@ -5490,45 +5446,18 @@ impl ServerHandler for ClaxTools {
 mod tests {
     use super::*;
 
-    /// The waiting line reads for one pack and for several, with and
-    /// without capabilities; capabilities alone are said as before.
+    /// The waiting line says the capabilities that wait, and nothing when
+    /// none does.
     #[test]
-    fn the_waiting_line_reads_for_each_pack_and_capability() {
-        let caps = json!({"capabilities": ["bot"], "hosts": []});
-        let pack = |n: &str| json!({"name": n, "hash": format!("sha256:{n}")});
-        let one = json!([pack("a")]);
-        let three = json!([pack("a"), pack("b"), pack("c")]);
-        let at = " on the artifact's page in Clax: Review, on the bar that names the packs \
-                  that wait.";
-        assert_eq!(waiting_line(&Value::Null, &json!([])), None);
+    fn the_waiting_line_reads_for_each_capability() {
+        assert_eq!(waiting_line(&Value::Null), None);
         assert_eq!(
-            waiting_line(
-                &json!({"capabilities": [], "hosts": ["api.clax.invalid"]}),
-                &json!([])
-            )
-            .unwrap(),
+            waiting_line(&json!({"capabilities": [], "hosts": ["api.clax.invalid"]})).unwrap(),
             "Waiting for approval in Clax: the internet (api.clax.invalid)."
         );
         assert_eq!(
-            waiting_line(&Value::Null, &one).unwrap(),
-            format!(
-                "Waiting for approval in Clax: the pack `a` at sha256:a. The person approves \
-                 the pack{at}"
-            )
-        );
-        assert_eq!(
-            waiting_line(&Value::Null, &three).unwrap(),
-            format!(
-                "Waiting for approval in Clax: the packs `a` at sha256:a, `b` at sha256:b and \
-                 `c` at sha256:c. The person approves each pack{at}"
-            )
-        );
-        assert_eq!(
-            waiting_line(&caps, &one).unwrap(),
-            format!(
-                "Waiting for approval in Clax: ClaxBot agents, and the pack `a` at sha256:a. \
-                 The person approves the pack{at}"
-            )
+            waiting_line(&json!({"capabilities": ["bot"], "hosts": []})).unwrap(),
+            "Waiting for approval in Clax: ClaxBot agents."
         );
     }
 

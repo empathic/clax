@@ -1033,6 +1033,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "files.write",
+            "seq": 0,
             "target": "extra.css"
           },
           {
@@ -1040,6 +1041,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "draft.publish",
+            "seq": 1,
             "target": "<artifact>"
           }
         ],
@@ -1620,6 +1622,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "files.write",
+            "seq": 0,
             "target": "more.css"
           },
           {
@@ -1627,6 +1630,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "draft.publish",
+            "seq": 1,
             "target": "<artifact>"
           }
         ],

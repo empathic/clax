@@ -9,7 +9,8 @@
 //!   when the result kept for the hash on this build is `passed` or
 //!   `failed`, or no result is kept.
 //!
-//! Who may: those who approve the artifact's packs, refused as those
+//! Who may: whoever answers for the clax (those who approve its
+//! capabilities, `crate::routes::permissions::approver`), refused as those
 //! routes refuse (`crate::routes::permissions`: 403 `not_for_agents`,
 //! `not_for_pages`, `admin_only`; 403 `forbidden_origin` from another
 //! origin); 404 for an unknown artifact. It is recorded as

@@ -723,6 +723,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "artifacts.create",
+            "seq": 0,
             "target": null
           }
         ],
@@ -816,6 +817,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "artifacts.create",
+            "seq": 0,
             "target": null
           }
         ],
