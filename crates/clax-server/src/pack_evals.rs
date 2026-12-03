@@ -20,8 +20,11 @@
 //! Every trial is made at the start, in one transaction with the eval
 //! (`clax_store::Store::create_eval`), each run queued in the driver's
 //! eval lane (`started_by` `eval:<eval ID>`). Before it, each trial's
-//! scratch store is made and seeded from its case's fixture, a file of its
-//! own under the home ([`scratch_path`]); a start that fails removes them.
+//! scratch store is made and seeded from its case's fixture, a store of
+//! its own where the host keeps them (`AppState::trial_stores`,
+//! `clax_pack_run::TrialStores`: natively a file under the home,
+//! [`scratch_path`]; on the Worker a database in the instance object's
+//! storage); a start that fails removes them.
 //!
 //! # What a trial reaches
 //!
@@ -48,14 +51,21 @@
 //! run's row and the store, never from memory. A trial whose run or store
 //! cannot be read is inconclusive, never passed.
 //!
-//! An eval is settled when a trial's run ends (the run's events, followed
-//! by [`follow`]), when its state is read, and when a daemon starts
-//! ([`follow_running`]), until every trial is judged, a cancelled eval's
-//! too. Once every trial is judged a running eval is `ended`, and the
-//! scratch stores are removed. Deleting the clax stops its evals' runs
+//! An eval is settled when its state is read, and by [`settle_due`],
+//! which settles every eval with a trial still to judge
+//! (`clax_store::Store::pack_evals_to_settle`), a cancelled eval's too,
+//! from its trials' runs and stores as they are then: no task follows an
+//! eval, and nothing is judged from memory. The native daemon drives it
+//! ([`drive`]) when it starts, when an eval starts, when a trial's run
+//! ends (its events), and while any eval is to settle at most the longest
+//! a read of its state waits apart ([`max_wait_ms`]), so a run that ended
+//! with no event is judged too; the Worker drives it from its alarm,
+//! which it keeps set while any eval is to settle. Once every trial is
+//! judged a running eval is `ended`, and the scratch stores are removed.
+//! Deleting the clax stops its evals' runs
 //! (`clax_store::Store::delete_artifact`) and its evals go; their scratch
-//! stores are removed by their followers, or by the sweep of a daemon that
-//! starts.
+//! stores are removed by the next [`settle_due`], which removes every
+//! store no kept eval names.
 
 use crate::agent_runs::{ResolvedAgent, StartRefusal, resolve_agent};
 use clax_bot::library::Fixture;
@@ -64,6 +74,7 @@ use clax_core::{ArtifactId, CoreError, Home};
 use clax_http::error::ApiError;
 use clax_http::state::AppState;
 use clax_pack::{EvalCase, EvalObserved, Status, TrialVerdict as Judged};
+use clax_pack_run::TrialStores;
 use clax_store::Store;
 use clax_store::bot_runs::{EVAL_STARTED_BY, NewEvalRun, Run, RunStatus, StepKind};
 use clax_store::credits::KeySource;
@@ -81,40 +92,53 @@ pub fn kept_evals() -> usize {
     crate::packs::cached()
 }
 
+/// The limits of the hub a page's runs and `serve` go through, which
+/// bound an eval's runs and its state's long poll: the pages' hub's
+/// (`AppState::bot_pages`), which a daemon and a Worker each keep.
+fn hub_limits(s: &AppState) -> clax_bot::bot_surfaces::HubLimits {
+    s.bot_pages.limits()
+}
+
 /// The longest a read of an eval's state waits for its next trial to
 /// end (`wait_ms`): as long as a page's `serve` is held
 /// ([`clax_bot::bot_surfaces::HubLimits::serve_wait_ms`]), the daemon's
 /// other long poll of a run's progress.
 #[must_use]
 pub fn max_wait_ms(s: &AppState) -> u64 {
-    s.bot_surfaces.limits().serve_wait_ms
-}
-
-/// The directory of eval `id`'s scratch stores.
-fn eval_dir(home: &Home, id: &str) -> PathBuf {
-    home.root().join("evals").join(id)
+    hub_limits(s).serve_wait_ms
 }
 
 /// The file of the scratch store of the trial `trial`
-/// (`<eval ID>/<ordinal>`): `<home>/evals/<eval ID>/<ordinal>.sqlite`;
-/// `None` for a trial that is not well formed (`Fixture::parts`), which
-/// names no file.
+/// (`<eval ID>/<ordinal>`) on a daemon that keeps them as files under its
+/// home ([`clax_pack_run::FileTrialStores::of_home`]):
+/// `<home>/evals/<eval ID>/<ordinal>.sqlite`; `None` for a trial that is
+/// not well formed (`Fixture::parts`), which names no file.
 #[must_use]
 pub fn scratch_path(home: &Home, trial: &str) -> Option<PathBuf> {
     let (eval, n) = Fixture::parts(trial)?;
-    Some(eval_dir(home, eval).join(format!("{n}.sqlite")))
+    Some(clax_pack_run::FileTrialStores::of_home(home).path(eval, n))
 }
 
-/// Removes eval `id`'s scratch stores, on a blocking thread; one already
-/// gone is no error.
-async fn remove_stores(home: &Home, id: &str) {
-    let (dir, id) = (eval_dir(home, id), id.to_string());
-    let removed = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(dir)).await;
-    match removed {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Ok(Err(e)) => tracing::warn!("clax-server: the scratch stores of eval {id} stay: {e}"),
-        Err(e) => tracing::warn!("clax-server: the scratch stores of eval {id} stay: {e}"),
+/// `f` on the host's trial stores (`AppState::trial_stores`), on a
+/// blocking thread where the host has them: every make, removal and
+/// listing of a trial's store goes through here, and every open through
+/// the same stores.
+async fn on_stores<T: Send + 'static>(
+    s: &AppState,
+    f: impl FnOnce(&dyn TrialStores) -> clax_core::Result<T> + Send + 'static,
+) -> clax_core::Result<T> {
+    let stores = s.trial_stores.clone();
+    clax_rt::spawn_blocking(move || f(&*stores))
+        .await
+        .map_err(|e| CoreError::InvalidContext(format!("the trials' scratch stores: {e}")))?
+}
+
+/// Removes eval `id`'s scratch stores; a failure is logged, and what
+/// stays is removed by a later [`settle_due`].
+async fn remove_stores(s: &AppState, id: &str) {
+    let id2 = id.to_string();
+    if let Err(e) = on_stores(s, move |t| t.remove(&id2)).await {
+        tracing::warn!("clax-server: the scratch stores of eval {id} stay: {e}");
     }
 }
 
@@ -528,7 +552,7 @@ pub async fn plan(
     // More runs than a person may have live is refused before anything is
     // made, a dry run too; the start's transaction checks the bound again
     // with the person's live runs (`clax_store::Store::create_eval`).
-    let max_live = s.bot_surfaces.limits().runs_per_registration;
+    let max_live = hub_limits(s).runs_per_registration;
     if plan.runs() > max_live {
         return Err(ApiError::new(
             axum::http::StatusCode::TOO_MANY_REQUESTS,
@@ -545,8 +569,8 @@ pub async fn plan(
 
 /// Makes the eval `plan` says, started by `by`: each trial's scratch
 /// store, then the eval with every trial and its run (see the [module
-/// docs](self)); tells the driver of each run and follows the eval. The
-/// eval and its trials as made.
+/// docs](self)); tells the driver of each run, and the native daemon's
+/// [`drive`] of the eval. The eval and its trials as made.
 ///
 /// It runs as a task of its own, which this awaits: a caller that goes
 /// away (a dropped request) leaves it to finish, so no scratch store is
@@ -564,7 +588,7 @@ pub async fn start(
     by: &str,
 ) -> Result<(Eval, Vec<Trial>), ApiError> {
     let (s, aid, by) = (s.clone(), aid.clone(), by.to_string());
-    tokio::spawn(async move { start_now(&s, ctx, &aid, plan, &by).await })
+    clax_rt::spawn(async move { start_now(&s, ctx, &aid, plan, &by).await })
         .await
         .map_err(|e| ApiError::from(CoreError::InvalidContext(format!("an eval's start: {e}"))))?
 }
@@ -579,7 +603,6 @@ async fn start_now(
 ) -> Result<(Eval, Vec<Trial>), ApiError> {
     let id = clax_core::new_ulid();
     let _starting = Starting::new(&id);
-    let home = s.home.clone();
     let mut trials: Vec<(
         String,
         EvalCase,
@@ -604,31 +627,25 @@ async fn start_now(
             }
         }
     }
-    // The scratch stores, before anything names them, made on a blocking
-    // thread.
-    let seeds: Vec<(String, clax_pack::Store)> = trials
+    // The scratch stores, before anything names them.
+    let seeds: Vec<clax_pack::Store> = trials
         .iter()
-        .enumerate()
-        .map(|(i, (_, case, ..))| (format!("{id}/{}", i + 1), case.fixture.clone()))
+        .map(|(_, case, ..)| case.fixture.clone())
         .collect();
-    let home2 = home.clone();
-    let made = tokio::task::spawn_blocking(move || {
-        for (trial, seed) in &seeds {
-            let path = scratch_path(&home2, trial)
-                .ok_or(CoreError::InvalidContext(format!("no store for {trial}")))?;
-            clax_pack_run::ScratchDocs::at(&path, seed)?;
+    let id2 = id.clone();
+    let made = on_stores(s, move |t| {
+        for (n, seed) in (1..).zip(&seeds) {
+            t.make(&id2, n, seed)?;
         }
-        Ok::<(), CoreError>(())
+        Ok(())
     })
-    .await
-    .map_err(|e| CoreError::InvalidContext(format!("the scratch stores: {e}")))
-    .and_then(|r| r);
+    .await;
     if let Err(e) = made {
-        remove_stores(&home, &id).await;
+        remove_stores(s, &id).await;
         return Err(e.into());
     }
     let (aid2, id2, by2) = (aid.clone(), id.clone(), by.to_string());
-    let max_live = s.bot_surfaces.limits().runs_per_registration;
+    let max_live = hub_limits(s).runs_per_registration;
     let made = s
         .store_call(move |st| {
             let mut new_trials = Vec::with_capacity(trials.len());
@@ -642,7 +659,7 @@ async fn start_now(
                 let mut resolved = resolved;
                 resolved.tier = tier;
                 let held = resolved.ops.clone();
-                let bindings = crate::routes::agent_runs::bindings_of(
+                let bindings = crate::agent_runs::bindings_of(
                     st,
                     &aid2,
                     &resolved,
@@ -687,7 +704,7 @@ async fn start_now(
     let (eval, runs, trials) = match made {
         Ok(made) => made,
         Err(mut e) => {
-            remove_stores(&home, &id).await;
+            remove_stores(s, &id).await;
             if e.code == clax_store::bot_runs::CODE_TOO_MANY_RUNS {
                 e.status = axum::http::StatusCode::TOO_MANY_REQUESTS;
             }
@@ -697,7 +714,7 @@ async fn start_now(
     for r in &runs {
         s.bot.runs.started(&r.id);
     }
-    tokio::spawn(follow(s.clone(), eval.id.clone()));
+    s.evals_started.notify_one();
     Ok((eval, trials))
 }
 
@@ -730,7 +747,7 @@ fn end_of(run: &Run, limit: Option<&str>) -> clax_pack::End {
 /// trial is judged when it is settled again.
 fn observe(
     st: &Store,
-    home: &Home,
+    stores: &dyn TrialStores,
     eval: &Eval,
     t: &Trial,
 ) -> clax_core::Result<Option<(EvalObserved, i64)>> {
@@ -764,12 +781,7 @@ fn observe(
         .find(|s| s.kind == StepKind::Finish)
         .and_then(|s| s.payload.as_ref())
         .and_then(|p| p.get("result").cloned());
-    let trial = format!("{}/{}", eval.id, t.ordinal);
-    let documents = match scratch_path(home, &trial)
-        .ok_or(CoreError::NotFound)
-        .and_then(|p| clax_pack_run::ScratchDocs::existing(&p))
-        .and_then(|d| d.documents())
-    {
+    let documents = match stores.open(&eval.id, t.ordinal).and_then(|d| d.documents()) {
         Ok(docs) => docs,
         Err(CoreError::NotFound) => {
             end = End::Inconclusive("its scratch store could not be read: it is gone".into());
@@ -849,11 +861,11 @@ pub async fn settle(s: &AppState, id: &str) -> clax_core::Result<(Eval, Vec<Tria
                 move |st| async move { cases_at(&st, &aid, e2.version, &e2.pack, &hash).await },
             )
             .await?;
-        let (e2, home) = (eval.clone(), s.home.clone());
+        let (e2, stores) = (eval.clone(), s.trial_stores.clone());
         s.store
             .call(move |st| {
                 for t in trials.iter().filter(|t| t.verdict.is_none()) {
-                    let (seen, credits) = match observe(st, &home, &e2, t) {
+                    let (seen, credits) = match observe(st, &*stores, &e2, t) {
                         Ok(Some(seen)) => seen,
                         Ok(None) => continue,
                         // Another settle may have judged it and removed the
@@ -901,87 +913,58 @@ pub async fn settle(s: &AppState, id: &str) -> clax_core::Result<(Eval, Vec<Tria
                 .call(move |st| st.end_pack_eval(&id2, EvalStatus::Ended))
                 .await?;
         }
-        remove_stores(&s.home, id).await;
+        remove_stores(s, id).await;
     }
     Ok((eval, trials))
 }
 
-/// Waits for the first trial of `trials` whose run has not ended to end,
-/// on the run's events (`run_end`): their subscription ends with the run.
-/// With `wait_ms`, at most that long.
-pub async fn wait_for_next(s: &AppState, trials: &[Trial], wait_ms: Option<u64>) {
-    let Some(rid) = trials
+/// Waits for the run of `rid` to end, on its events (`run_end`): their
+/// subscription ends with the run. A run that is not kept ends the wait.
+async fn run_ended(s: &AppState, rid: String) {
+    let events = s.bot.events.clone();
+    let store = s.store.clone();
+    loop {
+        let Ok(mut sub) = events.subscribe(&store, &rid, None) else {
+            return;
+        };
+        loop {
+            match sub.next().await {
+                Ok(Some(_)) => {}
+                Ok(None) => return,
+                Err(_) => break,
+            }
+        }
+    }
+}
+
+/// The run of the first trial of `trials` that is not judged.
+fn next_run(trials: &[Trial]) -> Option<String> {
+    trials
         .iter()
         .filter(|t| t.verdict.is_none())
         .find_map(|t| t.run_id.clone())
-    else {
+}
+
+/// Waits for the first trial of `trials` whose run has not ended to end,
+/// on the run's events (`run_end`). With `wait_ms`, at most that long.
+pub async fn wait_for_next(s: &AppState, trials: &[Trial], wait_ms: Option<u64>) {
+    let Some(rid) = next_run(trials) else {
         return;
     };
-    let events = s.bot.events.clone();
-    let store = s.store.clone();
-    let ended = async move {
-        loop {
-            let Ok(mut sub) = events.subscribe(&store, &rid, None) else {
-                return;
-            };
-            loop {
-                match sub.next().await {
-                    Ok(Some(_)) => {}
-                    Ok(None) => return,
-                    Err(_) => break,
-                }
-            }
-        }
-    };
+    let ended = run_ended(s, rid);
     match wait_ms {
         Some(ms) => {
-            let _ = tokio::time::timeout(std::time::Duration::from_millis(ms), ended).await;
+            let _ = clax_rt::time::timeout(std::time::Duration::from_millis(ms), ended).await;
         }
         None => ended.await,
     }
 }
 
-/// Settles eval `id` each time one of its trials' runs ends, until every
-/// trial is judged, whatever the eval's status (a cancelled eval's trials
-/// are judged as their runs end); a daemon's task. A settle that fails is
-/// tried again when the next of its runs ends, or after the longest a
-/// read of its state waits. An eval that is gone (its clax deleted) has
-/// its runs' drivers told they were asked to stop, and its scratch
-/// stores removed.
-pub async fn follow(s: AppState, id: String) {
-    let mut last: Vec<Trial> = Vec::new();
-    loop {
-        match settle(&s, &id).await {
-            Ok((_, trials)) if trials.iter().all(|t| t.verdict.is_some()) => return,
-            Ok((_, trials)) => {
-                wait_for_next(&s, &trials, None).await;
-                last = trials;
-            }
-            Err(CoreError::NotFound) => {
-                for rid in last
-                    .iter()
-                    .filter(|t| t.verdict.is_none())
-                    .filter_map(|t| t.run_id.as_deref())
-                {
-                    s.bot.runs.cancelled(rid);
-                }
-                remove_stores(&s.home, &id).await;
-                return;
-            }
-            Err(e) => {
-                tracing::warn!("clax-server: eval {id} could not be settled, tried again: {e}");
-                if last.iter().any(|t| t.verdict.is_none()) {
-                    wait_for_next(&s, &last, Some(max_wait_ms(&s))).await;
-                } else {
-                    tokio::time::sleep(std::time::Duration::from_millis(max_wait_ms(&s))).await;
-                }
-            }
-        }
-    }
-}
-
 /// The IDs of the evals whose start is making their scratch stores, before
-/// their rows are written: [`follow_running`]'s sweep leaves them.
+/// their rows are written: [`settle_due`]'s sweep leaves them. A start
+/// runs in the process (on the Worker, the isolate) that holds its ID
+/// here, and a start cut short by the process's end leaves stores no kept
+/// eval names, which the next [`settle_due`] removes.
 static STARTING: std::sync::LazyLock<Mutex<std::collections::BTreeSet<String>>> =
     std::sync::LazyLock::new(|| Mutex::new(std::collections::BTreeSet::new()));
 
@@ -1008,22 +991,10 @@ impl Drop for Starting {
 }
 
 /// Removes the scratch stores no kept eval names (an eval removed with its
-/// clax, or pruned, while no follower was there to remove them), but those
-/// of a start making its eval.
+/// clax, or pruned, or a start cut short), but those of a start making its
+/// eval.
 async fn sweep(s: &AppState) -> clax_core::Result<()> {
-    let dir = s.home.root().join("evals");
-    let names = tokio::task::spawn_blocking(move || -> std::io::Result<Vec<String>> {
-        match std::fs::read_dir(&dir) {
-            Ok(entries) => Ok(entries
-                .filter_map(|e| e.ok()?.file_name().into_string().ok())
-                .collect()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-            Err(e) => Err(e),
-        }
-    })
-    .await
-    .map_err(|e| CoreError::InvalidContext(format!("the evals' directory: {e}")))?
-    .map_err(|e| CoreError::InvalidContext(format!("the evals' directory: {e}")))?;
+    let names = on_stores(s, |t| t.evals()).await?;
     // A start's ID is in STARTING from before its stores are made until
     // after its eval is written: asked first, a name absent from both is
     // no start's.
@@ -1047,30 +1018,116 @@ async fn sweep(s: &AppState) -> clax_core::Result<()> {
         })
         .await?;
     for id in orphans {
-        remove_stores(&s.home, &id).await;
+        remove_stores(s, &id).await;
     }
     Ok(())
 }
 
-/// What a daemon that starts does for evals: removes the scratch stores no
-/// kept eval names, then follows every eval still to be settled (running,
-/// or stopped with a trial not judged), each settled from its trials' runs
-/// and the store as they are now.
-pub fn follow_running(s: &AppState) -> tokio::task::JoinHandle<()> {
+/// What a [`settle_due`] left.
+#[derive(Debug, Default)]
+pub struct Unsettled {
+    /// Of each eval still to settle, the trials of its last settle: each
+    /// trial not judged has a run that had not ended.
+    pub evals: Vec<Vec<Trial>>,
+    /// Whether a settle, the sweep or the list of evals to settle failed:
+    /// what it left is tried again by the next [`settle_due`].
+    pub failed: bool,
+}
+
+impl Unsettled {
+    /// Whether nothing is left to settle.
+    #[must_use]
+    pub fn is_done(&self) -> bool {
+        self.evals.is_empty() && !self.failed
+    }
+
+    /// The runs whose end the evals left wait for: the first trial's not
+    /// judged of each.
+    #[must_use]
+    pub fn runs(&self) -> Vec<String> {
+        self.evals.iter().filter_map(|t| next_run(t)).collect()
+    }
+}
+
+/// Settles every eval with a trial still to judge, running or not
+/// (`clax_store::Store::pack_evals_to_settle`), from its trials' runs and
+/// stores as they are now ([`settle`]: a cancelled eval's trials too, and
+/// an eval whose every trial is judged ends and loses its stores); then
+/// removes the scratch stores no kept eval names. What is left.
+///
+/// The one way evals are settled but for a read of an eval's state, on
+/// both targets: the native daemon's [`drive`] calls it, and the Worker's
+/// alarm, which it keeps wanted while [`Unsettled::is_done`] is false.
+/// Each failure is logged and tried again by the next call.
+pub async fn settle_due(s: &AppState) -> Unsettled {
+    let mut left = Unsettled::default();
+    match s.store.call(|st| st.pack_evals_to_settle()).await {
+        Ok(evals) => {
+            for e in evals {
+                match settle(s, &e.id).await {
+                    Ok((_, trials)) if trials.iter().all(|t| t.verdict.is_some()) => {}
+                    Ok((_, trials)) => left.evals.push(trials),
+                    // Gone since it was listed (its clax deleted): its
+                    // stores are the sweep's.
+                    Err(CoreError::NotFound) => {}
+                    Err(err) => {
+                        tracing::warn!("clax-server: eval {} could not be settled: {err}", e.id);
+                        left.failed = true;
+                    }
+                }
+            }
+        }
+        Err(e) => {
+            tracing::warn!("clax-server: the evals to settle could not be read: {e}");
+            left.failed = true;
+        }
+    }
+    if let Err(e) = sweep(s).await {
+        tracing::warn!("clax-server: the evals' scratch stores were not swept: {e}");
+        left.failed = true;
+    }
+    left
+}
+
+/// The native daemon's drive of [`settle_due`], for as long as it runs:
+/// at once, then each time an eval starts (`AppState::evals_started`), one
+/// of the runs it left waiting ends, or, while anything is left, the
+/// longest a read of an eval's state waits ([`max_wait_ms`]) has passed
+/// since the last, so a run that ends with no event, and a settle that
+/// failed, are settled too. It holds no eval of its own between calls.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn drive(s: &AppState) -> tokio::task::JoinHandle<()> {
     let s = s.clone();
     tokio::spawn(async move {
-        if let Err(e) = sweep(&s).await {
-            tracing::warn!("clax-server: the evals' scratch stores were not swept: {e}");
-        }
-        let unsettled = match s.store.call(|st| st.pack_evals_to_settle()).await {
-            Ok(r) => r,
-            Err(e) => {
-                tracing::warn!("clax-server: the evals to settle could not be read: {e}");
-                return;
+        loop {
+            // Asked for before the settle, so a start during it is not
+            // missed.
+            let started = s.evals_started.notified();
+            tokio::pin!(started);
+            started.as_mut().enable();
+            let left = settle_due(&s).await;
+            if left.is_done() {
+                started.await;
+                continue;
             }
-        };
-        for e in unsettled {
-            tokio::spawn(follow(s.clone(), e.id));
+            let ends: Vec<_> = left
+                .runs()
+                .into_iter()
+                .map(|rid| Box::pin(run_ended(&s, rid)))
+                .collect();
+            let ended = async move {
+                if ends.is_empty() {
+                    std::future::pending::<()>().await;
+                } else {
+                    futures::future::select_all(ends).await;
+                }
+            };
+            let again = tokio::time::sleep(std::time::Duration::from_millis(max_wait_ms(&s)));
+            tokio::select! {
+                () = started => {}
+                () = ended => {}
+                () = again => {}
+            }
         }
     })
 }

@@ -251,8 +251,8 @@ impl Store {
                     caps.to_string(),
                 ],
             )?;
-            super::packs::record_in(tx, &id, 1, &packs)?;
-            super::pack_tests::carry_in(self, tx, ctx, &id, &packs, Some(from))?;
+            super::packs::record_in(tx, &id, 1, &packs, &now)?;
+            super::pack_tests::carry_in(self, tx, ctx, &id, &packs.0, Some(from))?;
             super::inbox::note_version(tx, id.as_str(), 1, session_id, Some(&note), &now)?;
             let a = tx.query_row(
                 &format!("{SELECT} WHERE id = ?1"),

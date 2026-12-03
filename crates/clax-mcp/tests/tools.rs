@@ -368,49 +368,74 @@ async fn publish_says_what_waits_for_approval() {
     );
 }
 
-/// A version that carries a pack whose hash waits says so: the pack by
-/// name and hash, after the capabilities, and where it is approved.
+/// A version that carries a pack names no pack as waiting: the pack is in
+/// force once the version is current. The `bot` capability the page
+/// declares waits once, as any capability; a later version that changes
+/// only its pack asks for nothing.
 #[tokio::test]
-async fn publish_names_each_pack_that_waits_for_approval() {
+async fn publish_names_no_pack_and_a_pack_change_asks_for_nothing() {
     let ts = TestServer::spawn().await;
     let t = tools_for(&ts);
-    let files: BTreeMap<String, Option<FileArg>> = clax_testkit::packs::BOARD
-        .iter()
-        .map(|(path, text)| {
-            // With `bot` declared, which waits too.
-            let text = if *path == "clax.json" {
-                r#"{"capabilities": {"db": {}, "bot": {}}, "bot": {"packs": ["board"]}}"#
-            } else {
-                text
-            };
-            let arg = FileArg {
-                content: Some(text.to_string()),
-                ..Default::default()
-            };
-            ((*path).to_string(), Some(arg))
-        })
-        .collect();
-    let waits = ok(t
+    let files = |lib_tail: &str| -> BTreeMap<String, Option<FileArg>> {
+        clax_testkit::packs::BOARD
+            .iter()
+            .map(|(path, text)| {
+                // With `bot` declared, which waits once.
+                let text = match *path {
+                    "clax.json" => {
+                        r#"{"capabilities": {"db": {}, "bot": {}}, "bot": {"packs": ["board"]}}"#
+                            .to_string()
+                    }
+                    "packs/board/lib.js" => format!("{text}{lib_tail}"),
+                    _ => (*text).to_string(),
+                };
+                let arg = FileArg {
+                    content: Some(text),
+                    ..Default::default()
+                };
+                ((*path).to_string(), Some(arg))
+            })
+            .collect()
+    };
+    let first = ok(t
         .publish(Parameters(PublishArgs {
-            files: Some(files),
+            files: Some(files("")),
             ..html("Board", "<p>1")
         }))
         .await);
-    let hash = clax_testkit::packs::BOARD_HASH;
     assert_eq!(
-        waits["waiting"],
-        format!(
-            "Waiting for approval in Clax: ClaxBot agents, and the pack `board` at {hash}. \
-             The person approves the pack on the artifact's page in Clax: Review, on the bar \
-             that names the packs that wait."
-        ),
-        "{waits}"
+        first["waiting"], "Waiting for approval in Clax: ClaxBot agents.",
+        "{first}"
     );
-    assert_eq!(
-        waits["packs_waiting"],
-        serde_json::json!([{"name": "board", "hash": hash}]),
-        "{waits}"
-    );
+    assert!(first["packs_waiting"].is_null(), "{first}");
+    let id = first["artifact_id"].as_str().unwrap().to_string();
+    let aid = clax_core::ArtifactId::parse(&id).unwrap();
+    let pending = ts.store.pending_capabilities(&aid).unwrap().unwrap();
+    ts.store
+        .approve_capabilities(
+            &clax_core::audit::AuditCtx::DAEMON,
+            &aid,
+            pending.version,
+            &pending.declaration_sha256,
+            "owner",
+            false,
+        )
+        .unwrap();
+    // The pack changed (a new hash), the declaration did not.
+    let second = ok(t
+        .publish(Parameters(PublishArgs {
+            id: Some(id.clone()),
+            if_version: Some(1),
+            files: Some(files("\n// changed\n")),
+            ..html("Board", "<p>2")
+        }))
+        .await);
+    assert!(second["waiting"].is_null(), "{second}");
+    assert!(second["packs_waiting"].is_null(), "{second}");
+    let in_force = ts.store.packs_in_force(&aid).unwrap();
+    assert_eq!(in_force.len(), 1);
+    assert_ne!(in_force[0].hash, clax_testkit::packs::BOARD_HASH);
+    assert_eq!(in_force[0].version, 2);
 }
 
 #[tokio::test]

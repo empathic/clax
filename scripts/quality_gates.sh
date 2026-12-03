@@ -102,7 +102,8 @@ lane_e2e() {
     run "web e2e"               bash -c 'cd web && pnpm run e2e' &&
     await worker-built worker &&
     run "worker e2e"            bash -c 'cd crates/clax-worker && node e2e.mjs --no-build' &&
-    run "worker hosted e2e"     bash -c 'cd crates/clax-worker && node e2e-hosted.mjs --no-build'
+    run "worker hosted e2e"     bash -c 'cd crates/clax-worker && node e2e-hosted.mjs --no-build' &&
+    run "worker pages e2e"      bash -c 'cd crates/clax-worker && node e2e-pages.mjs --no-build'
 }
 # The Rust tests are built before clippy runs, so they start running as soon
 # as they can: cargo builds one thing at a time in target/, and clippy's
@@ -147,7 +148,8 @@ lane_lint() {
 # dev --local` across a restart (test-wasm.mjs).
 # The e2e lane then runs the Clax instance in two browsers on that build
 # (e2e.mjs), then as a hosted Clax with its site hosts (e2e-hosted.mjs),
-# after the other browser suites.
+# then a clax's page using `bot` on it (e2e-pages.mjs), after the other
+# browser suites.
 lane_worker() {
     run "worker pnpm install"   scripts/pnpm-install-stamped.sh crates/clax-worker --silent &&
     run "worker deploy config"  bash -c 'cd crates/clax-worker && node test-deploy-config.mjs' &&

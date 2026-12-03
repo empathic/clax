@@ -470,6 +470,8 @@ async fn whoami_names_the_caller() {
     assert_eq!(v["name"], "Ada");
     assert_eq!(v["can_edit"], true);
     assert_eq!(v["level"], "admin");
+    // The owner made it: its page's `bot` is served to them.
+    assert_eq!(v["answers_for"], true, "{v}");
     // A person the artifact is shared with, as a viewer.
     let invite: Value = serde_json::from_str(
         &signed_in(
@@ -527,9 +529,10 @@ async fn whoami_names_the_caller() {
         (
             v["kind"].as_str(),
             v["id"].as_str(),
-            v["can_edit"].as_bool()
+            v["can_edit"].as_bool(),
+            v["answers_for"].as_bool()
         ),
-        (Some("person"), Some(pid.as_str()), Some(false)),
+        (Some("person"), Some(pid.as_str()), Some(false), Some(false)),
         "{v}"
     );
     // Anyone, once the site is open to the world.
@@ -540,9 +543,10 @@ async fn whoami_names_the_caller() {
         (
             v["kind"].as_str(),
             v["level"].as_str(),
-            v["can_edit"].as_bool()
+            v["can_edit"].as_bool(),
+            v["answers_for"].as_bool()
         ),
-        (Some("visitor"), Some("public"), Some(false)),
+        (Some("visitor"), Some("public"), Some(false), Some(false)),
         "{v}"
     );
     assert!(v.get("name").is_none());

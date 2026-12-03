@@ -18,6 +18,7 @@ mod events;
 pub mod fake_host;
 pub mod fake_messages;
 mod fixture;
+pub mod hosted;
 pub mod mcp;
 pub mod opener;
 pub mod packs;

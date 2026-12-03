@@ -1,10 +1,10 @@
 //! One library call, start to end (the Pack API reference, sections 8.4,
 //! 8.8 and 8.9).
 
-use crate::deps::{Deps, Flat, Tree};
+use crate::deps::{Deps, Flat, Tree, chain_levels};
 use crate::docs::LibraryDocs;
 use crate::host::{Gate, LIBRARY_OPS, LibraryHost, Nest};
-use crate::journal::{InnerJournal, MAX_INNER_CALLS};
+use crate::journal::{InnerJournal, MAX_INNER_CALLS, PLACE_LEVELS};
 use crate::settle::{CODE_PROVIDER_ERROR, HostEnd, cut, settle};
 use clax_bot_sandbox::{CallRecord, CancelToken, ErrorKind, HostError, Limits, Sandbox, Script};
 use clax_pack::ValidPack;
@@ -169,6 +169,22 @@ pub async fn call_library(
     call_library_at(call, Nest::new(deps, &level, call.now_ms, call.seed, &tree)).await
 }
 
+/// How many libraries `pack`'s library, called at `nest`'s level, may
+/// start one inside another below it: its dependencies' longest chain
+/// among `nest.deps.packs` ([`chain_levels`] less its own), within the
+/// levels the places have left below this one. The outermost call of a
+/// tree (a pack's case, alone in its sandbox) reserves its chain by it;
+/// a nested call runs in its chain's room whatever it says.
+fn nests_below(pack: &ValidPack, nest: &Nest<'_>) -> u8 {
+    let left = u8::try_from(PLACE_LEVELS)
+        .unwrap_or(u8::MAX)
+        .saturating_sub(1)
+        .saturating_sub(nest.depth);
+    chain_levels(&pack.name, nest.deps.packs)
+        .saturating_sub(1)
+        .min(left)
+}
+
 /// [`call_library`] at a level of a call tree (section 8.10): the
 /// library's journal, documents and gate are `nest.level`'s, and its
 /// `clax.<dep>.<op>` calls, for each operation its `needs.packs`
@@ -214,7 +230,12 @@ pub async fn call_library_at<'a>(call: &'a LibraryCall<'a>, nest: Nest<'a>) -> L
             ),
         )
         .with_clax_error()
-        .with_determinism(call.now_ms, call.seed);
+        .with_determinism(call.now_ms, call.seed)
+        .with_nests(nests_below(pack, &nest))
+        // A body made from a `lib.js` the validator accepted passes
+        // `check_body` (the Pack API reference, 8.4): a sandbox that
+        // checks a script's code before its run parses it no more.
+        .with_checked_body();
     // A call of an operation tagged `@read` writes nothing, nor does
     // anything below it.
     let reads = pack

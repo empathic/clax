@@ -32,6 +32,18 @@
 //!    call of another pack's library it made, at the larger of its
 //!    memory limit and peak.
 //!
+//! A step's library calls share the CPU limit of the step's own script
+//! ([`StepCompute`], the attempt's, through its [`Claim`]): each runs
+//! under the least of its own limit and what the step has left, and once
+//! nothing is left a call is not run and settles `provider_error`, as a
+//! library that runs out of CPU does (a call an earlier attempt began
+//! still runs, under its own limit: its write may have landed). So one
+//! step's library compute is bounded by the script's CPU limit, not by
+//! its call limit times a library's; see the Pack API reference, 8.9.
+//! The script's sandbox is given room for the libraries its calls may
+//! start one inside another ([`SurfaceProvider::nests`]: the bound pack's
+//! longest chain of dependencies, `clax_pack_run::chain_levels`).
+//!
 //! A call of an operation the pack's manifest gives the open page (`page`,
 //! and every operation tagged `@waits`, reference 2.1) is no library
 //! call: it goes to an open page of the clax through the resolver's page
@@ -67,8 +79,8 @@ use crate::page_calls::{PageCall, PageCalls};
 use crate::registry::Resolver;
 use crate::scripted_page::{PageAnswers, ScriptedPage};
 use crate::surface::{
-    Answer, BindingAsStored, Call, CallPlace, Claim, End, Fields, Progress, RunInfo, StepCx,
-    StepEnd, StepParts, StepSession, SurfaceProvider, err_json, recorded,
+    Answer, BindingAsStored, Call, CallPlace, Claim, End, Fields, Progress, RunInfo, StepCompute,
+    StepCx, StepEnd, StepParts, StepSession, SurfaceProvider, err_json, recorded,
 };
 use clax_bot_sandbox::{HostError, MaybeSendSync, Sandbox};
 use clax_core::ArtifactId;
@@ -1306,6 +1318,13 @@ impl SurfaceProvider for LibraryProvider {
         self.agent.as_ref().map(|a| a.limits).unwrap_or_default()
     }
 
+    /// The libraries a call of the pack passes through at most: its own
+    /// and its dependencies' longest chain, as the approvals pinned them
+    /// (`clax_pack_run::chain_levels`, at most `PLACE_LEVELS`).
+    fn nests(&self) -> u8 {
+        clax_pack_run::chain_levels(&self.pin.name, &self.tree.packs)
+    }
+
     /// The agent a run of one of the pack's agents is of
     /// ([`crate::prompt::AgentWords`]): its words from the files kept for
     /// the pinned hash, a variant's from the copy kept when the run was
@@ -1609,42 +1628,60 @@ impl StepSession for LibrarySession<'_> {
             place.step,
             place.seq
         ));
-        let limits = self.limits;
-        let library = LibraryCall {
-            pack: p.pack(),
-            op,
-            args: call.args.to_vec(),
-            now_ms: self.now_ms,
-            seed,
-            limits,
+        // The step's library calls share the script's CPU limit
+        // (`StepCompute`): a call runs under what its step has left, and
+        // with none left is refused as one that ran out of CPU, without
+        // running. A call an earlier attempt began runs under its own
+        // limit (its write may have landed, and only running it answers
+        // it); what it uses is spent all the same.
+        let meter = self.cx.claim.compute();
+        let left = meter.filter(|_| !begun).map(StepCompute::left_ms);
+        let out = if let (Some(0), Some(meter)) = (left, meter) {
+            step_spent(&format!("{}.{op}", pin.name), meter.budget_ms())
+        } else {
+            let mut limits = self.limits;
+            if let Some(left) = left {
+                limits.0.cpu_ms = limits.0.cpu_ms.min(left);
+            }
+            let library = LibraryCall {
+                pack: p.pack(),
+                op,
+                args: call.args.to_vec(),
+                now_ms: self.now_ms,
+                seed,
+                limits,
+            };
+            let level = RunLevel::new(
+                &*p.env,
+                &p.store,
+                &self.row,
+                &p.tree,
+                pin,
+                Vec::new(),
+                self.cx.claim,
+                place,
+                Path::default(),
+                p.fixture.as_deref(),
+            )
+            .await;
+            let tree = Tree::new(limits);
+            if begun {
+                tree.began();
+            }
+            let deps = Deps {
+                packs: &p.tree.packs,
+                sandbox: &*p.sandbox,
+                cancel: self.cx.cancel,
+            };
+            clax_pack_run::call_library_at(
+                &library,
+                Nest::new(deps, &level, self.now_ms, seed, &tree),
+            )
+            .await
         };
-        let level = RunLevel::new(
-            &*p.env,
-            &p.store,
-            &self.row,
-            &p.tree,
-            pin,
-            Vec::new(),
-            self.cx.claim,
-            place,
-            Path::default(),
-            p.fixture.as_deref(),
-        )
-        .await;
-        let tree = Tree::new(limits);
-        if begun {
-            tree.began();
+        if let Some(meter) = meter {
+            meter.spend(out.usage.cpu_us);
         }
-        let deps = Deps {
-            packs: &p.tree.packs,
-            sandbox: &*p.sandbox,
-            cancel: self.cx.cancel,
-        };
-        let out = clax_pack_run::call_library_at(
-            &library,
-            Nest::new(deps, &level, self.now_ms, seed, &tree),
-        )
-        .await;
         match out.end {
             LibraryEnd::Interrupted => {
                 let e = out.settled.err().unwrap_or_else(|| {
@@ -1698,12 +1735,15 @@ impl StepSession for LibrarySession<'_> {
             )
             .with("ok", out.settled.is_ok());
         let (row, driver) = (self.row.clone(), self.cx.claim.driver().clone());
+        // A call refused for its step's spent compute ran no sandbox:
+        // nothing to charge.
+        let ran = !matches!((left, meter), (Some(0), Some(_)));
         let (usage, pack) = (out.usage, pin.name.clone());
         let spent = p
             .store
             .call(move |st| {
                 let key_source = st.key_source_of(&row.person).unwrap_or(row.key_source);
-                let usage = usage.metered(&pack, key_source);
+                let usage = ran.then(|| usage.metered(&pack, key_source));
                 let mut audit = audit;
                 audit.at = st.now();
                 st.spend_journaled(
@@ -1711,7 +1751,7 @@ impl StepSession for LibrarySession<'_> {
                     &driver,
                     Spend {
                         entry,
-                        usage: Some(usage),
+                        usage,
                         page: None,
                         audit,
                     },
@@ -1729,6 +1769,26 @@ impl StepSession for LibrarySession<'_> {
 
     fn finish(self: Box<Self>, _end: StepEnd) -> StepParts {
         StepParts::default()
+    }
+}
+
+/// The outcome of a call of `dotted` (`<pack>.<op>`) made once its step's
+/// library calls used all of their `budget_ms` of CPU ([`StepCompute`]):
+/// as a library that runs out of CPU ends, `provider_error`, and nothing
+/// ran or was written.
+fn step_spent(dotted: &str, budget_ms: u64) -> clax_pack_run::LibraryOutcome {
+    clax_pack_run::LibraryOutcome {
+        settled: Err(HostError::new(
+            clax_pack_run::CODE_PROVIDER_ERROR,
+            format!(
+                "{dotted} was not run: this step's library calls used all of their {budget_ms} ms of CPU (the script's own CPU limit, which they share)"
+            ),
+        )),
+        end: LibraryEnd::OutOfCompute(clax_bot_sandbox::ErrorKind::CpuLimit),
+        logs: Vec::new(),
+        calls: Vec::new(),
+        usage: clax_pack_run::LibraryUsage::default(),
+        landed: false,
     }
 }
 

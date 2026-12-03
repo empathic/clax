@@ -45,9 +45,21 @@
 //! will not reserve it, the thread is not made and the text is refused
 //! ([`Refused`]); the parse never runs on the caller's stack instead.
 //!
-//! On wasm32 (the hosted Worker) there are no threads and the stack is
-//! fixed: [`on_stack`] calls the function where it is, and a deep enough
-//! text overflows there as it would without this crate.
+//! # On wasm32
+//!
+//! The hosted Worker has no threads, and a parse there runs on two stacks
+//! it cannot size from the text: the module's own, fixed when it is
+//! linked, and the runtime's machine stack, which holds the module's
+//! frames and which the module can neither size nor read. A deep text
+//! overflows one or the other, and either ends the module's call in
+//! progress with its state half written. So on wasm32 nothing here runs a
+//! parse: [`apart`] hands the text to the checker module (crates/clax-checker),
+//! a wasm module of its own that holds only the parsing checks, run in an
+//! instance of its own by the Worker's glue (bazel/wasm/checker_glue.mjs).
+//! An overflow there, of either stack, ends that instance's call only; the
+//! glue makes a fresh instance for the next text and the text is refused
+//! ([`Refused`]). It needs no bound of its own: whatever stack the checker
+//! has, a text too deep for it is refused instead of trapping the Worker.
 
 /// How many times over the measured costs a byte is charged: the margin
 /// for frames the measurements did not meet (another oxc release, another
@@ -77,25 +89,75 @@ pub const HEAVY: &[u8] = b"([{`$";
 /// its tree without overflowing (the crate's documentation says why).
 #[must_use]
 pub fn javascript(text: &str) -> usize {
+    FLOOR.saturating_add(charge(text))
+}
+
+/// What `text`'s bytes are charged, without [`FLOOR`]: the stack for the
+/// text's part of a parse of a longer source, which [`javascript`] of
+/// another part already counts the floor of.
+#[must_use]
+pub fn charge(text: &str) -> usize {
     let heavy = text.bytes().filter(|b| HEAVY.contains(b)).count();
     let light = text.len() - heavy;
-    FLOOR
-        .saturating_add(heavy.saturating_mul(HEAVY_BYTE))
+    heavy
+        .saturating_mul(HEAVY_BYTE)
         .saturating_add(light.saturating_mul(LIGHT_BYTE))
 }
 
-/// Why [`on_stack`] did not run its function: the system would not make a
-/// thread with the stack asked for.
+/// Why a parse did not run, or did not end: natively, the system would
+/// not make a thread with the stack asked for; on wasm32, the checker
+/// module's call ended without an answer ([`apart`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refused {
-    /// The bytes of stack asked for.
+    /// The bytes of stack asked for; 0 when none was.
     pub stack: usize,
     /// What the system said.
     pub message: String,
 }
 
+/// Runs the checker module's check `check` (`check_body`,
+/// `read_library`) on `text` in an instance of its own, and answers the
+/// check's answer as it serialised it (crates/clax-checker). Nothing of
+/// the parse is on this module's stacks.
+///
+/// # Errors
+/// The checker's call ended without an answer: its instance trapped (its
+/// own stack overflowed, or the parse panicked) or the runtime's machine
+/// stack ran out under it. That instance is dropped; the next call gets a
+/// fresh one.
+#[cfg(target_arch = "wasm32")]
+pub fn apart(check: &str, text: &str) -> Result<String, Refused> {
+    glue::clax_check(check, text).map_err(|e| Refused {
+        stack: 0,
+        message: format!(
+            "the parse ran out of stack or failed ({})",
+            e.as_string().unwrap_or_default()
+        ),
+    })
+}
+
+/// The Worker's glue (bazel/wasm/checker_glue.mjs), which the bundle
+/// resolves `clax-checker` to.
+#[cfg(target_arch = "wasm32")]
+mod glue {
+    use wasm_bindgen::prelude::*;
+
+    #[wasm_bindgen(module = "clax-checker")]
+    extern "C" {
+        /// The answer of the checker's `check` for `text`; a thrown
+        /// string says why there is none.
+        #[wasm_bindgen(catch)]
+        pub fn clax_check(check: &str, text: &str) -> Result<String, JsValue>;
+    }
+}
+
 impl std::fmt::Display for Refused {
+    /// What the system said, after the stack asked for when there was one
+    /// (a `stack` of 0 asked for none: the message says why).
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.stack == 0 {
+            return f.write_str(&self.message);
+        }
         write!(
             f,
             "checking it needs {} MiB of stack, which the system would not reserve: {}",
@@ -211,8 +273,6 @@ pub fn waiting() -> usize {
 /// such parse runs. An async caller uses [`on_stack_async`], which waits
 /// without blocking.
 ///
-/// On wasm32, which has no threads, runs `f` where it is.
-///
 /// # Errors
 /// The system would not make the thread: `f` did not run.
 #[cfg(not(target_arch = "wasm32"))]
@@ -234,16 +294,6 @@ pub fn on_stack<T: Send>(stack: usize, f: impl FnOnce() -> T + Send) -> Result<T
     })
 }
 
-/// Runs `f` where it is: wasm32 has no threads, and its stack is fixed.
-///
-/// # Errors
-/// None on wasm32.
-#[cfg(target_arch = "wasm32")]
-pub fn on_stack<T: Send>(stack: usize, f: impl FnOnce() -> T + Send) -> Result<T, Refused> {
-    let _ = stack;
-    Ok(f())
-}
-
 /// [`on_stack`] for an async caller: it waits for the gate (a `stack`
 /// over [`SMALL`]) and for the parse without blocking its thread. Dropped
 /// while it waits for the gate, it takes nothing; dropped while `f` runs,
@@ -251,8 +301,8 @@ pub fn on_stack<T: Send>(stack: usize, f: impl FnOnce() -> T + Send) -> Result<T
 /// panic in `f` answers [`Refused`] naming it.
 ///
 /// A small parse (a `stack` of at most [`SMALL`]) runs to its end within
-/// the first poll. On wasm32 every parse runs where it is, when first
-/// polled.
+/// the first poll.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn on_stack_async<T: Send + 'static>(
     stack: usize,
     f: impl FnOnce() -> T + Send + 'static,
@@ -268,12 +318,14 @@ pub fn on_stack_async<T: Send + 'static>(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct Slot<T> {
     value: Option<Result<T, Refused>>,
     waker: Option<std::task::Waker>,
 }
 
 /// The future of [`on_stack_async`].
+#[cfg(not(target_arch = "wasm32"))]
 pub struct OnStack<T> {
     stack: usize,
     f: Option<Box<dyn FnOnce() -> T + Send>>,
@@ -282,15 +334,16 @@ pub struct OnStack<T> {
     waiting: bool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl<T> Drop for OnStack<T> {
     fn drop(&mut self) {
-        #[cfg(not(target_arch = "wasm32"))]
         if self.waiting {
             gate::GATE.lock().waiting -= 1;
         }
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl<T: Send + 'static> std::future::Future for OnStack<T> {
     type Output = Result<T, Refused>;
 
@@ -301,12 +354,6 @@ impl<T: Send + 'static> std::future::Future for OnStack<T> {
         use std::task::Poll;
         let this = &mut *self;
         if let Some(f) = this.f.take() {
-            #[cfg(target_arch = "wasm32")]
-            {
-                let _ = (this.stack, this.waiting, &this.slot, cx);
-                return Poll::Ready(Ok(f()));
-            }
-            #[cfg(not(target_arch = "wasm32"))]
             {
                 // A small parse waits for nothing: it runs within this
                 // poll, as `on_stack` runs it.
@@ -398,6 +445,13 @@ mod tests {
             javascript("'(' //["),
             FLOOR + 2 * HEAVY_BYTE + 5 * LIGHT_BYTE
         );
+    }
+
+    #[test]
+    fn a_part_is_charged_its_bytes_without_the_floor() {
+        assert_eq!(charge(""), 0);
+        assert_eq!(charge("(a"), HEAVY_BYTE + LIGHT_BYTE);
+        assert_eq!(javascript("(a"), FLOOR + charge("(a"));
     }
 
     #[test]

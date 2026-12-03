@@ -141,9 +141,9 @@ fn unknown(message: impl Into<String>) -> StartRefusal {
 /// The hash of pack `name` on `aid` a new run of one of its agents
 /// binds: the hash in force, when it has one, and whether it binds on
 /// this build ([`crate::routes::bot::pack_binds`], as a thread run asks
-/// it: its tests are not decided failed here, and with no result here
-/// they are started in the background). A resumed run keeps the hash its
-/// binding pinned and never asks this.
+/// it: only once its tests passed here; not yet passed, they are started
+/// in the background). A resumed run keeps the hash its binding pinned
+/// and never asks this.
 ///
 /// # Errors
 /// The store's; the version check's.
@@ -151,7 +151,7 @@ pub fn bindable_pack(
     st: &Store,
     aid: &ArtifactId,
     name: &str,
-) -> clax_core::Result<Option<(BindablePack, bool)>> {
+) -> clax_core::Result<Option<(BindablePack, clax_core::packs::Bindable)>> {
     let Some(p) = st.packs_in_force(aid)?.into_iter().find(|p| p.name == name) else {
         return Ok(None);
     };
@@ -260,7 +260,7 @@ pub async fn resolve_agent(
         .call(move |st| {
             let bound = bindable_pack(st, &aid2, &pack2)?;
             let (texts, why) = match &bound {
-                Some((b, true)) => (st.pack_text(&b.hash)?, None),
+                Some((b, binds)) if binds.binds() => (st.pack_text(&b.hash)?, None),
                 Some(_) => (None, None),
                 None => (None, Some(not_in_force(st, &aid2, &pack2)?)),
             };
@@ -271,7 +271,7 @@ pub async fn resolve_agent(
         None => {
             return Err(unknown(format!("{base_name}: {}", why.unwrap_or_default())));
         }
-        Some((b, false)) => {
+        Some((b, clax_core::packs::Bindable::Failed)) => {
             return Err(StartRefusal::Refused(StartRefused {
                 code: StartCode::TestsFailed,
                 message: format!(
@@ -280,7 +280,16 @@ pub async fn resolve_agent(
                 ),
             }));
         }
-        Some((b, true)) => b,
+        Some((b, clax_core::packs::Bindable::Undecided)) => {
+            return Err(StartRefusal::Refused(StartRefused {
+                code: StartCode::TestsInconclusive,
+                message: format!(
+                    "{base_name}: the tests of the pack `{pack}` at {} have not passed on this build of Clax, so no new run binds it; they are being run now: start it again once they pass",
+                    b.hash
+                ),
+            }));
+        }
+        Some((b, clax_core::packs::Bindable::Binds)) => b,
     };
     let Some(texts) = texts else {
         return Err(unknown(format!(
@@ -346,7 +355,8 @@ async fn read_variant(
         path: path.clone(),
         caller: WireCaller::from(caller),
     };
-    let doc = match state.app_data.call(aid, op).await {
+    // The Worker's store host is not `Send` (`clax_rt::sendable`).
+    let doc = match clax_rt::sendable(state.app_data.call(aid, op)).await {
         Ok(reply) => reply.into_doc()?,
         // An artifact with no store holds no variant.
         Err(clax_core::CoreError::NotFound) => None,
@@ -381,4 +391,104 @@ async fn read_variant(
         },
         v,
     ))
+}
+
+/// The run's bindings: its pack's, pinned to the hash in force with its
+/// agent ([`clax_bot::library::agent_binding`]) and the operations it
+/// holds (`held`: its library's, and those the open page answers), naming
+/// the page that started it when one did
+/// ([`clax_bot::library::page_scope`]); the skills it is told of for
+/// them, when there are any; its long-lived state, when it is started on
+/// one. Never Clax's own surface: no run of a clax's agent edits the clax.
+///
+/// For an eval's trial (`fixture`), the pack's binding names the trial
+/// ([`clax_bot::library::fixture_binding`]): its documents are the
+/// trial's scratch store, and the operations the open page answers are
+/// the case's script's to answer.
+///
+/// # Errors
+/// The pack's tree does not read (`internal`); the store's.
+pub(crate) fn bindings_of(
+    st: &Store,
+    aid: &ArtifactId,
+    resolved: &ResolvedAgent,
+    held: Vec<String>,
+    kept: Option<&str>,
+    page: Option<&str>,
+    fixture: Option<&clax_bot::library::Fixture>,
+) -> clax_core::Result<clax_store::bot_runs::Bindings> {
+    let p = &resolved.pack;
+    let pin = clax_bot::library::PackPin {
+        artifact: aid.as_str().to_string(),
+        name: p.name.clone(),
+        hash: p.hash.clone(),
+        version: p.version,
+        data: p.data,
+    };
+    let agent = clax_bot::library::AgentPin {
+        name: resolved.agent.clone(),
+        sha256: resolved.agent_sha256.clone(),
+        declares: resolved.base_ops.clone(),
+        limits: clax_bot::surface::SurfaceLimits {
+            max_effects: None,
+            max_steps: resolved.limits.max_steps,
+            max_run_minutes: resolved.limits.max_run_minutes,
+            max_run_credits: resolved.limits.max_run_credits.map(u64::from),
+        },
+        tier: Some(resolved.tier.as_str().to_string()),
+        variant: resolved
+            .variant
+            .as_ref()
+            .map(|v| clax_bot::library::VariantPin {
+                path: v.path.clone(),
+                version: v.version,
+                sha256: v.sha256.clone(),
+            }),
+    };
+    // The pack with the packs its library calls (reference 8.10), as
+    // their approvals kept them: a pack that depends on another reads only
+    // with it.
+    let tree = clax_bot::library::read_tree(st, &pin).map_err(|why| {
+        clax_core::CoreError::invalid(
+            "internal",
+            format!("the pack {} does not read: {why}", p.name),
+        )
+    })?;
+    let pack = tree
+        .pack(&p.name)
+        .cloned()
+        .ok_or(clax_core::CoreError::NotFound)?;
+    // Every operation of the pack's surface is answered: by its library,
+    // or by an open page (`clax_bot::page_calls`).
+    let held: Vec<String> = held
+        .into_iter()
+        .filter(|op| pack.surface.operation(op).is_some())
+        .collect();
+    let mut binding = match fixture {
+        Some(f) => clax_bot::library::fixture_binding(&pin, &agent, f, held.clone()),
+        None => clax_bot::library::agent_binding(&pin, &agent, held.clone()),
+    };
+    if let Some(registration) = page {
+        let mut scope = binding.scope().clone();
+        clax_bot::library::page_scope(&mut scope, registration);
+        binding = clax_store::bot_runs::StoredBinding::bound(
+            binding.surface().to_string(),
+            binding.hash().map(str::to_string),
+            None,
+            None,
+            scope,
+            held.clone(),
+        );
+    }
+    let mut all = vec![binding];
+    let told = clax_bot::skills::skills_told(&pack, &p.hash, &held);
+    all.extend(clax_bot::skills::skills_binding(told));
+    if let Some(name) = kept {
+        all.push(clax_store::bot_runs::StoredBinding::kept(
+            aid.as_str(),
+            name,
+        ));
+    }
+    clax_store::bot_runs::Bindings::bound(all)
+        .map_err(|e| clax_core::CoreError::invalid("run_invalid", format!("{e:?}")))
 }

@@ -21,7 +21,7 @@ import { originRoom } from "./room-socket";
 import { MIGRATE_FRAME } from "../protocol";
 import { RETRY_MS } from "./retry";
 
-export type Whoami = { kind: string; id?: string; name?: string; level: string; can_edit: boolean };
+export type Whoami = { kind: string; id?: string; name?: string; level: string; can_edit: boolean; answers_for?: boolean };
 type Declared = Record<string, Record<string, unknown> | undefined>;
 type Shell = Pick<Rpc, "use" | "call" | "on">;
 type Transport = Pick<Rpc, "call" | "on">;

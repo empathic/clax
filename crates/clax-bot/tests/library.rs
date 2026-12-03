@@ -564,3 +564,206 @@ async fn a_run_cancelled_during_a_library_call_writes_nothing_and_is_made_again(
         "written once"
     );
 }
+
+/// A sandbox over the tests' own that keeps, for each script it is given,
+/// its title, its `nests` and the CPU limit it was given, and reports a
+/// library's script (`<pack>/lib.js`) as having used `library_cpu_us`.
+/// Every script runs under a CPU limit no test meets, so what a test
+/// reads is these figures alone, whatever the machine's load.
+struct Metered {
+    inner: Arc<dyn Sandbox>,
+    library_cpu_us: u64,
+    seen: std::sync::Mutex<Vec<(String, u8, u64)>>,
+}
+
+#[async_trait]
+impl Sandbox for Metered {
+    async fn run(
+        &self,
+        script: &clax_bot_sandbox::Script,
+        host: &dyn clax_bot_sandbox::Host,
+        limits: &clax_bot_sandbox::Limits,
+        cancel: &clax_bot_sandbox::CancelToken,
+    ) -> clax_bot_sandbox::ScriptOutcome {
+        self.seen
+            .lock()
+            .unwrap()
+            .push((script.title.clone(), script.nests, limits.cpu_ms));
+        let roomy = clax_bot_sandbox::Limits {
+            cpu_ms: 60_000,
+            ..*limits
+        };
+        let mut out = self.inner.run(script, host, &roomy, cancel).await;
+        if script.title.ends_with("/lib.js") {
+            out.cpu_us = self.library_cpu_us;
+        }
+        out
+    }
+}
+
+/// A thread run bound to the pack `t` as `approved` puts it in force,
+/// and deps whose sandbox is `sandbox` and whose resolver serves the
+/// pack's library over one empty scratch store.
+fn bound_run(env: &Env, sandbox: Arc<dyn Sandbox>) -> (String, clax_bot::Deps) {
+    let (pin, _) = approved(env);
+    let bindings = clax_bot::joins::bindings_of(
+        &env.aid,
+        "",
+        Vec::new(),
+        vec![pack_binding(
+            &pin,
+            vec!["t.count".into(), "t.add".into(), "t.refuse".into()],
+        )],
+        &[],
+        Vec::new(),
+    )
+    .unwrap();
+    let run = env
+        .store
+        .create_run_exclusive_bound(
+            &clax_bot::run::bot_ctx(clax_store::roles::OWNER),
+            clax_store::bot_runs::NewRun {
+                artifact_id: env.aid.clone(),
+                person: clax_store::roles::OWNER.into(),
+                request: clax_store::bot_runs::RequestKind::Thread,
+                thread_ids: vec![env.t1.clone()],
+                model: "claude-sonnet-5-5".into(),
+                key_source: clax_store::credits::KeySource::Instance,
+                base_version: pin.version,
+                agent_grant: None,
+                web: String::new(),
+            },
+            &bindings,
+        )
+        .unwrap()
+        .unwrap()
+        .id;
+    let fake = Arc::new(FakeEnv {
+        docs: Arc::new(ScratchDocs::new(&BTreeMap::new()).unwrap()),
+        fail_read: Arc::new(AtomicBool::new(false)),
+        ran: AtomicU64::new(0),
+        cancel_next: std::sync::Mutex::new(None),
+    });
+    let mut deps = env.deps_with(sandbox.clone());
+    deps.providers
+        .set_resolver(Arc::new(clax_bot::library::LibraryResolver::new(
+            env.store.clone(),
+            fake,
+            sandbox,
+        )));
+    (run, deps)
+}
+
+/// The value of run `run`'s committed script step, and its calls at the
+/// script's own places: each op and whether it was answered.
+fn script_step(env: &Env, run: &str) -> (Value, Vec<(String, bool)>) {
+    let steps = env.store.run_with_steps(run).unwrap().unwrap().1;
+    let step = steps
+        .iter()
+        .find(|s| s.kind == clax_store::bot_runs::StepKind::Script)
+        .expect("a script step");
+    let calls = env
+        .store
+        .bot_calls(run, step.n)
+        .unwrap()
+        .iter()
+        .filter(|c| c.seq() < clax_bot::host::NOTICE_SEQ)
+        .map(|c| (c.op().to_string(), c.ok()))
+        .collect();
+    (
+        step.payload.as_ref().unwrap()["outcome"]["value"].clone(),
+        calls,
+    )
+}
+
+/// A step's library calls share the script's own CPU limit: each runs
+/// under what the step has left of it, and one made with nothing left is
+/// not run and answers `provider_error`, journaled and charged nothing.
+#[tokio::test]
+async fn a_step_s_library_calls_share_the_script_s_cpu_limit() {
+    let env = Env::new().await;
+    // 5 ms for the step's library calls, each of which uses 3 ms.
+    env.set(|s| s.script_cpu_ms = 5);
+    let sandbox = Arc::new(Metered {
+        inner: env.sandbox.clone(),
+        library_cpu_us: 3_000,
+        seen: std::sync::Mutex::new(Vec::new()),
+    });
+    let (run, deps) = bound_run(&env, sandbox.clone());
+    env.api.push(env.script_turn(
+        "tu_1",
+        "Script",
+        "const out = [];\nfor (let i = 0; i < 3; i++) {\n  try { out.push(await clax.t.count()); } catch (e) { out.push(e.code); }\n}\nreturn out;",
+    ));
+    env.api.push(finish_turn("done"));
+    env.drive(&deps, &run, &clax_store::bot_runs::DriverId::mint())
+        .await;
+    let (value, calls) = script_step(&env, &run);
+    assert_eq!(value, json!([0, 0, "provider_error"]));
+    assert_eq!(
+        calls,
+        [
+            ("t.count".to_string(), true),
+            ("t.count".to_string(), true),
+            ("t.count".to_string(), false),
+        ]
+    );
+    // The first call was given the whole 5 ms, the second the 2 ms left,
+    // and the third ran no sandbox.
+    let libraries: Vec<u64> = sandbox
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(title, _, _)| title == "t/lib.js")
+        .map(|(_, _, cpu_ms)| *cpu_ms)
+        .collect();
+    assert_eq!(libraries, [5, 2]);
+    let library_rows = env
+        .store
+        .usage_of_run(&run)
+        .unwrap()
+        .iter()
+        .filter(|r| r.line == clax_store::credits::library_line("t"))
+        .count();
+    assert_eq!(library_rows, 2, "the third charged nothing");
+}
+
+/// The step's script is given room for the libraries its calls may start
+/// one inside another: one for a pack that calls no other; a library's
+/// own script none below it; a run bound to no pack none.
+#[tokio::test]
+async fn a_step_script_nests_the_depth_of_its_bound_packs() {
+    let env = Env::new().await;
+    let sandbox = Arc::new(Metered {
+        inner: env.sandbox.clone(),
+        library_cpu_us: 1,
+        seen: std::sync::Mutex::new(Vec::new()),
+    });
+    let (run, deps) = bound_run(&env, sandbox.clone());
+    env.api
+        .push(env.script_turn("tu_1", "Script", "return await clax.t.count();"));
+    env.api.push(finish_turn("done"));
+    env.drive(&deps, &run, &clax_store::bot_runs::DriverId::mint())
+        .await;
+    let nests: Vec<(String, u8)> = sandbox
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(title, nests, _)| (title.clone(), *nests))
+        .collect();
+    assert_eq!(
+        nests,
+        [("Script".to_string(), 1), ("t/lib.js".to_string(), 0)]
+    );
+    // A run bound to no pack.
+    sandbox.seen.lock().unwrap().clear();
+    let plain = env.run();
+    env.api.push(env.script_turn("tu_2", "Plain", "return 1;"));
+    env.api.push(finish_turn("done"));
+    env.drive(&deps, &plain, &clax_store::bot_runs::DriverId::mint())
+        .await;
+    let seen = sandbox.seen.lock().unwrap().clone();
+    assert_eq!((seen[0].0.as_str(), seen[0].1), ("Plain", 0), "{seen:?}");
+}

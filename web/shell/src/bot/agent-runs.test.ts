@@ -67,6 +67,7 @@ describe("the words of an agent's run", () => {
 
   it("says why a pack was left out, and never a code it has no words for", () => {
     expect(leftOutWords({ name: "notes", why: "tests_failed" })).toBe("“notes”: its tests fail on this build of Clax");
+    expect(leftOutWords({ name: "notes", why: "tests_inconclusive" })).toBe("“notes”: its tests have not passed on this build of Clax yet");
     expect(leftOutWords({ name: "notes", why: "some_new_code" })).toBe("“notes”: left out");
   });
 

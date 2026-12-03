@@ -328,6 +328,31 @@ pub struct Script {
     /// Left out of the JSON when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept: Option<String>,
+    /// How many runs this script's host calls may start one inside
+    /// another below it (a library call, whose library calls another
+    /// pack's, and so on): 0, the default, for a host that starts none. A
+    /// sandbox that bounds the runs it has in flight at once (the
+    /// Worker's) reserves room for the script and that whole chain before
+    /// the script starts, and refuses a run started deeper than this;
+    /// one that bounds none ignores it. It is the outermost script's
+    /// figure: a run started from inside another run's host call runs in
+    /// that chain's room, whatever its own says. Left out of the JSON when
+    /// 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub nests: u8,
+    /// Whether [`Script::code`] is known to pass [`check_body`] already,
+    /// so a sandbox that would check it before a run need not parse it
+    /// again ([`Script::with_checked_body`]). Set only by the pack
+    /// library runtime (`clax_pack_run`), for a library's body made from a
+    /// `lib.js` the validator accepted, which the Pack API reference
+    /// (8.4) holds passes `check_body`; never read from or written to
+    /// JSON, so no script that crosses a wire carries it.
+    #[serde(skip)]
+    pub body_checked: bool,
+}
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
 }
 
 /// What a script's clock and random numbers are, so a script run again
@@ -354,7 +379,16 @@ impl Script {
             ops: None,
             clax_error: false,
             kept: None,
+            nests: 0,
+            body_checked: false,
         }
+    }
+
+    /// The same script, its host calls able to start runs `nests` deep
+    /// below it ([`Script::nests`]).
+    #[must_use]
+    pub fn with_nests(self, nests: u8) -> Self {
+        Script { nests, ..self }
     }
 
     /// The same script, its `clax` made of `ops` (dotted names) instead
@@ -456,6 +490,17 @@ impl Script {
             })?;
         }
         Ok(ops)
+    }
+
+    /// The same script, its code known to pass [`check_body`]
+    /// ([`Script::body_checked`]): for the pack library runtime alone,
+    /// whose bodies the Pack API reference (8.4) holds pass it.
+    #[must_use]
+    pub fn with_checked_body(self) -> Self {
+        Script {
+            body_checked: true,
+            ..self
+        }
     }
 
     /// The same script, its clock frozen at `now_ms` and its random
@@ -1141,12 +1186,12 @@ pub fn wrap(code: &str) -> String {
 }
 
 /// Why [`check_body`] refused code.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BodyError {
     /// [`ErrorKind::Syntax`] for code that does not parse;
-    /// [`ErrorKind::Unavailable`] for code that could not be checked,
-    /// the system having refused the stack its parse needs
-    /// ([`check_body`]).
+    /// [`ErrorKind::Unavailable`] for code that could not be checked: the
+    /// system refused the stack its parse needs, or on wasm32 the parse
+    /// ran out of stack in the checker module ([`check_body`]).
     pub kind: ErrorKind,
     pub message: String,
     /// The code's line the parser stopped at, when it names one.
@@ -1185,40 +1230,69 @@ impl BodyError {
 /// from the code ([`clax_stack::javascript`]) and cannot overflow; code
 /// whose stack the system will not reserve is refused
 /// [`ErrorKind::Unavailable`], and never parsed on the caller's stack. On
-/// wasm32 (the hosted Worker), which has no threads, the parse runs where
-/// it is called, as it always has: a deep enough script overflows the
-/// instance's stack there.
+/// wasm32 (the hosted Worker), which has no threads, the parse runs in the
+/// checker module, in an instance of its own ([`clax_stack::apart`]):
+/// code too deep for it is refused [`ErrorKind::Unavailable`] the same
+/// way, and the Worker's own module never parses it.
 pub fn check_body(code: &str) -> Result<(), BodyError> {
-    let stack = clax_stack::javascript(code)
-        .saturating_add(clax_stack::javascript(WRAP_PREFIX))
-        .saturating_add(clax_stack::javascript(WRAP_SUFFIX));
-    clax_stack::on_stack(stack, || check_body_here(code)).unwrap_or_else(|refused| {
-        Err(BodyError {
-            kind: ErrorKind::Unavailable,
-            message: format!("the script could not be checked: {refused}"),
-            line: None,
-        })
+    #[cfg(not(target_arch = "wasm32"))]
+    let answer = clax_stack::on_stack(body_stack(code), || check_body_here(code));
+    #[cfg(target_arch = "wasm32")]
+    let answer = clax_stack::apart("check_body", code).map(|json| body_answer_from_json(&json));
+    answer.unwrap_or_else(|refused| Err(unchecked(&refused)))
+}
+
+/// The refusal of code whose parse was refused, or ended without an
+/// answer ([`clax_stack::Refused`]).
+fn unchecked(refused: &clax_stack::Refused) -> BodyError {
+    BodyError {
+        kind: ErrorKind::Unavailable,
+        message: format!("the script could not be checked: {refused}"),
+        line: None,
+    }
+}
+
+/// [`check_body`]'s answer for `code` as JSON, parsed on the stack it is
+/// called on: the checker module's export (crates/clax-checker), which
+/// the Worker runs in an instance of its own.
+#[must_use]
+pub fn check_body_json(code: &str) -> String {
+    serde_json::to_string(&check_body_here(code)).unwrap_or_default()
+}
+
+/// The answer [`check_body_json`] wrote; text that is not one is the
+/// refusal of code that could not be checked.
+pub fn body_answer_from_json(json: &str) -> Result<(), BodyError> {
+    serde_json::from_str(json).unwrap_or_else(|e| {
+        Err(unchecked(&clax_stack::Refused {
+            stack: 0,
+            message: format!("the checker's answer does not read: {e}"),
+        }))
     })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// The stack [`check_body`] may need for `code`: [`clax_stack::javascript`]
+/// of [`wrap`]`(code)`, the source it parses.
+fn body_stack(code: &str) -> usize {
+    clax_stack::javascript(code)
+        .saturating_add(clax_stack::charge(WRAP_PREFIX))
+        .saturating_add(clax_stack::charge(WRAP_SUFFIX))
 }
 
 /// [`check_body`] for an async caller: it waits for its turn at the
 /// stack ([`clax_stack::on_stack_async`]: a large script waits while
 /// another large parse runs) without blocking its thread, and dropped
 /// while it waits, takes nothing. A sandbox runs this one; [`check_body`]
-/// blocks its caller.
+/// blocks its caller. On wasm32 it is [`check_body`], which waits for
+/// nothing.
 pub async fn check_body_async(code: String) -> Result<(), BodyError> {
-    let stack = clax_stack::javascript(&code)
-        .saturating_add(clax_stack::javascript(WRAP_PREFIX))
-        .saturating_add(clax_stack::javascript(WRAP_SUFFIX));
-    clax_stack::on_stack_async(stack, move || check_body_here(&code))
+    #[cfg(target_arch = "wasm32")]
+    return check_body(&code);
+    #[cfg(not(target_arch = "wasm32"))]
+    clax_stack::on_stack_async(body_stack(&code), move || check_body_here(&code))
         .await
-        .unwrap_or_else(|refused| {
-            Err(BodyError {
-                kind: ErrorKind::Unavailable,
-                message: format!("the script could not be checked: {refused}"),
-                line: None,
-            })
-        })
+        .unwrap_or_else(|refused| Err(unchecked(&refused)))
 }
 
 /// [`check_body`], on the stack it is called on.

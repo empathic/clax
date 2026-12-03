@@ -131,6 +131,34 @@ impl Store {
             .store(hosted, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Whether this store is a hosted daemon's ([`Store::set_hosted`]),
+    /// as `clax_http::pushes::listen` sets it from the instance's hosted
+    /// configuration when its listeners start.
+    #[must_use]
+    pub fn is_hosted(&self) -> bool {
+        self.hosted.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Tells the store how to learn whether the instance serves the
+    /// `sample` capability to pages now: whether its sample provider is
+    /// configured (`clax_sample::Sampler::available`), which a key set
+    /// while it runs changes. What ClaxBot tells a run of where it is
+    /// (`clax_bot::prompt::Here`).
+    pub fn set_sample_served(&self, served: impl Fn() -> bool + Send + Sync + 'static) {
+        *self.sample_served.write().unwrap() = Some(std::sync::Arc::new(served));
+    }
+
+    /// Whether the instance serves `sample` to pages now; `false` when
+    /// nothing told the store ([`Store::set_sample_served`]).
+    #[must_use]
+    pub fn sample_served(&self) -> bool {
+        self.sample_served
+            .read()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|served| served())
+    }
+
     /// Whether `person` (`None`: the owner) administers `id`: its maker,
     /// and on a local Clax the owner.
     fn push_administers(&self, id: &ArtifactId, person: Option<&str>) -> Result<bool> {

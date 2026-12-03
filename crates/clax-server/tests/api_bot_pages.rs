@@ -1078,17 +1078,13 @@ impl clax_server::pack_tests::PackTests for KeptOnly {
     }
 }
 
-/// A pack that failed its tests on this build is out of force for pages
-/// too: a page's registration for it is refused 400 `tests_failed`, as a
-/// start of its agents is, while the clax still takes a version that
-/// carries the pack unchanged.
+/// A page registers for its pack after the pack's approval was
+/// withdrawn: a withdrawal takes no pack out of force.
 #[tokio::test]
-async fn a_page_s_registration_for_a_withdrawn_pack_says_so() {
+async fn a_page_registers_for_its_pack_after_a_withdrawal() {
     let fake = FakeMessages::start(vec![]).await;
     let d = daemon(&fake).await;
     let aid = d.board(Some(json!({})), true).await;
-    let id = clax_core::ArtifactId::parse(&aid).unwrap();
-    let hash = d.ts.store.version_packs(&id, 1).unwrap().remove(0).hash;
     let (s, v) = d
         .api(
             Method::DELETE,
@@ -1106,21 +1102,13 @@ async fn a_page_s_registration_for_a_withdrawn_pack_says_so() {
             Some(json!({"pack": "board", "operations": []})),
         )
         .await;
-    assert_eq!(
-        (s, v["error"]["code"].as_str()),
-        (404, Some("unknown_pack")),
-        "{v}"
-    );
-    assert_eq!(
-        v["error"]["message"],
-        format!(
-            "the approval of the pack `board` at {hash} was withdrawn; approve it again in \
-             Clax to use it"
-        ),
-        "{v}"
-    );
+    assert_eq!(s, 200, "{v}");
 }
 
+/// A pack that failed its tests on this build is out of force for pages
+/// too: a page's registration for it is refused 400 `tests_failed`, as a
+/// start of its agents is, while the clax still takes a version that
+/// carries the pack unchanged.
 #[tokio::test]
 async fn a_page_does_not_register_for_a_pack_that_failed_on_this_build() {
     let fake = FakeMessages::start(vec![]).await;
@@ -1171,4 +1159,296 @@ async fn a_page_does_not_register_for_a_pack_that_failed_on_this_build() {
         )
         .await;
     assert_eq!(s, 201, "{v}");
+}
+
+/// A hosted daemon with a driver, its owner and two people: Mia, who
+/// makes the board, and Bo, a collaborator. The model is `fake`'s.
+async fn hosted(
+    fake: &FakeMessages,
+) -> (
+    clax_testkit::hosted::Hosted,
+    clax_testkit::hosted::Browser,
+    clax_testkit::hosted::Browser,
+    clax_testkit::hosted::Browser,
+) {
+    let slot = Arc::new(Mutex::new(None));
+    let kept = slot.clone();
+    let h = clax_testkit::hosted::Hosted::new(START, move |state| {
+        *kept.lock().unwrap() = Some(clax_server::bot::driver(state));
+    })
+    .await;
+    assert!(slot.lock().unwrap().is_some(), "a driver");
+    h.ts.store
+        .set_bot_settings(
+            &AuditCtx::DAEMON,
+            &[(
+                clax_store::bot_settings::Setting::BaseUrl,
+                Some(json!(fake.base)),
+            )],
+        )
+        .unwrap();
+    let admin = h.owner().await;
+    let (s, v) = h
+        .api(
+            &admin,
+            Method::PUT,
+            "/api/admin/provider/key",
+            Some(json!({"key": KEY})),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let mia = h.person(&admin, "Mia", None).await;
+    let bo = h
+        .person(&admin, "Bo", Some(json!("clax:collaborator")))
+        .await;
+    for b in [&mia, &bo] {
+        h.claxbot_for(&admin, b).await;
+    }
+    (h, admin, mia, bo)
+}
+
+/// On a hosted Clax the page's maker stands where the owner stands on a
+/// person's own Clax: Mia's page registers for her board's pack and starts
+/// its agent, the run acting for her. The instance's admin and Bo, each
+/// with a site session on her page (she shared it to edit), are refused
+/// `owner_only`, and neither reaches her registration or her run; a page
+/// of Bo's own board is his alone.
+#[tokio::test]
+async fn on_a_hosted_clax_the_page_s_maker_alone_uses_its_bot() {
+    let fake = FakeMessages::start(vec![]).await;
+    let (h, admin, mia, bo) = hosted(&fake).await;
+    let aid = h
+        .made_by(&mia, "Board", files(Some(json!({})), 1))
+        .await
+        .unwrap();
+    let approve = |b, path: String, body: Value| {
+        let h = &h;
+        async move {
+            let (s, v) = h.api(b, Method::PUT, &path, Some(body)).await;
+            assert_eq!(s, 200, "{path}: {v}");
+        }
+    };
+    approve(
+        &mia,
+        format!("/api/artifacts/{aid}/pack-approvals/board"),
+        json!({"version": 1, "hash": d_hash(&h, &aid)}),
+    )
+    .await;
+    let (_, a) = h
+        .api(&mia, Method::GET, &format!("/api/artifacts/{aid}"), None)
+        .await;
+    let p = &a["artifact"]["pending_capabilities"];
+    approve(
+        &mia,
+        format!("/api/artifacts/{aid}/capability-approval"),
+        json!({"version": p["version"], "declaration_sha256": p["declaration_sha256"]}),
+    )
+    .await;
+    h.share(&mia, &aid, &admin, "editor").await;
+    h.share(&mia, &aid, &bo, "editor").await;
+    let page = |aid: &str, cookie: String| {
+        let (h, aid) = (&h, aid.to_string());
+        move |m: Method, path: String, body: Option<Value>| {
+            let (cookie, aid) = (cookie.clone(), aid.clone());
+            async move { h.site(&aid, &cookie, m, &path, body).await }
+        }
+    };
+    let register = json!({"pack": "board", "operations": ["board.selection"]});
+    let mias = page(
+        &aid,
+        h.site_cookie(&mia, &aid).await.expect("Mia's site session"),
+    );
+    // whoami says to whom the server serves `bot`, which the bridge offers
+    // it by: the maker, a person here.
+    let (s, v) = mias(Method::GET, "whoami".into(), None).await;
+    assert_eq!(
+        (s, v["kind"].as_str(), v["answers_for"].as_bool()),
+        (200, Some("person"), Some(true)),
+        "{v}"
+    );
+    let (s, v) = mias(Method::POST, "bot/pages".into(), Some(register.clone())).await;
+    assert_eq!(s, 200, "{v}");
+    let reg = v["registration"].as_str().unwrap().to_string();
+    let (s, v) = mias(
+        Method::POST,
+        "bot/runs".into(),
+        Some(json!({"agent": "board/picker", "request": {"ask": "Pick"}, "registration": reg})),
+    )
+    .await;
+    assert_eq!(s, 201, "{v}");
+    let rid = v["run"]["id"].as_str().unwrap().to_string();
+    assert_eq!(h.ts.store.run(&rid).unwrap().unwrap().person, mia.pid);
+    for (who, b) in [("the admin", &admin), ("Bo", &bo)] {
+        let theirs = page(&aid, h.site_cookie(b, &aid).await.expect("a site session"));
+        let (s, v) = theirs(Method::GET, "whoami".into(), None).await;
+        assert_eq!(
+            (s, v["answers_for"].as_bool()),
+            (200, Some(false)),
+            "{who}: {v}"
+        );
+        let (s, v) = theirs(Method::POST, "bot/pages".into(), Some(register.clone())).await;
+        assert_eq!(
+            (s, v["error"]["code"].as_str()),
+            (403, Some("owner_only")),
+            "{who}: {v}"
+        );
+        for (m, path, body) in [
+            (
+                Method::POST,
+                format!("bot/pages/{reg}/serve"),
+                Some(json!({"wait_ms": 0})),
+            ),
+            (
+                Method::POST,
+                "bot/runs".to_string(),
+                Some(
+                    json!({"agent": "board/picker", "request": {"ask": "x"}, "registration": reg}),
+                ),
+            ),
+            (Method::GET, format!("bot/runs/{rid}"), None),
+            (Method::POST, format!("bot/runs/{rid}/cancel"), None),
+        ] {
+            let (s, v) = theirs(m.clone(), path.clone(), body).await;
+            assert_eq!(
+                (s, v["error"]["code"].as_str()),
+                (403, Some("owner_only")),
+                "{who}: {m} {path}: {v}"
+            );
+        }
+    }
+    // Bo's own board's page is his: Mia's registration is not his to go on
+    // as, nor her run his to read.
+    let bos_board = h
+        .made_by(&bo, "Bo's board", files(Some(json!({})), 1))
+        .await
+        .unwrap();
+    approve(
+        &bo,
+        format!("/api/artifacts/{bos_board}/pack-approvals/board"),
+        json!({"version": 1, "hash": d_hash(&h, &bos_board)}),
+    )
+    .await;
+    let (_, a) = h
+        .api(
+            &bo,
+            Method::GET,
+            &format!("/api/artifacts/{bos_board}"),
+            None,
+        )
+        .await;
+    let p = &a["artifact"]["pending_capabilities"];
+    approve(
+        &bo,
+        format!("/api/artifacts/{bos_board}/capability-approval"),
+        json!({"version": p["version"], "declaration_sha256": p["declaration_sha256"]}),
+    )
+    .await;
+    let bos = page(
+        &bos_board,
+        h.site_cookie(&bo, &bos_board)
+            .await
+            .expect("Bo's site session"),
+    );
+    let (s, v) = bos(Method::POST, "bot/pages".into(), Some(register.clone())).await;
+    assert_eq!(s, 200, "{v}");
+    let mut again = register.clone();
+    again["registration"] = json!(reg);
+    let (s, v) = bos(Method::POST, "bot/pages".into(), Some(again)).await;
+    assert_eq!(
+        (s, v["error"]["code"].as_str()),
+        (404, Some("unknown_registration")),
+        "{v}"
+    );
+    let (s, v) = bos(Method::GET, format!("bot/runs/{rid}"), None).await;
+    assert_eq!(
+        (s, v["error"]["code"].as_str()),
+        (404, Some("unknown_run")),
+        "{v}"
+    );
+}
+
+/// The hash of the board pack `aid`'s first version carries.
+fn d_hash(h: &clax_testkit::hosted::Hosted, aid: &str) -> String {
+    let id = clax_core::ArtifactId::parse(aid).unwrap();
+    h.ts.store.version_packs(&id, 1).unwrap().remove(0).hash
+}
+
+/// A build under which every library test of a pack fails.
+struct FailsOn(&'static str);
+
+#[async_trait::async_trait]
+impl clax_server::pack_tests::PackTests for FailsOn {
+    fn build(&self) -> String {
+        self.0.to_string()
+    }
+
+    async fn run(
+        &self,
+        pack: &clax_pack::ValidPack,
+        _: &[clax_pack::ValidPack],
+        names: &[String],
+    ) -> clax_server::pack_tests::CaseResults {
+        pack.cases
+            .iter()
+            .filter(|(name, _)| names.contains(name))
+            .filter_map(|(name, case)| case.test().map(|t| (name, t)))
+            .map(|(name, case)| {
+                let o = clax_pack::Observed {
+                    outcome: Ok(json!("not what any case expects")),
+                    documents: case.documents.clone(),
+                    logs: Vec::new(),
+                    inconclusive: None,
+                };
+                (name.clone(), clax_pack::judge_case(case, &o), o)
+            })
+            .collect()
+    }
+}
+
+/// After an upgrade (a new build key) a page's registration for a pack in
+/// force is refused 409 `tests_inconclusive` until its tests are decided
+/// on the new build, the refusal starting them; once they fail there, 400
+/// `tests_failed`.
+#[tokio::test]
+async fn after_a_new_build_a_page_registers_only_once_the_pack_s_tests_pass_there() {
+    let fake = FakeMessages::start(vec![]).await;
+    let d = daemon(&fake).await;
+    let aid = d.board(Some(json!({})), true).await;
+    let id = clax_core::ArtifactId::parse(&aid).unwrap();
+    let pack = d.ts.store.version_packs(&id, 1).unwrap().remove(0);
+    let build = "0.0.0+lib.1+next";
+    let tests = clax_server::pack_tests::Tests::new(
+        Arc::new(FailsOn(build)),
+        &d.ts.store,
+        d.clock.clone(),
+        Duration::from_secs(120),
+    );
+    let check = clax_server::packs::PackCheck::for_daemon().with_tests(tests);
+    d.ts.store.set_version_check(Arc::new(check));
+    let page = d.page(&aid).await;
+    let register = || {
+        page.send(
+            Method::POST,
+            "bot/pages",
+            Some(json!({"pack": "board", "operations": []})),
+        )
+    };
+    let (s, v) = register().await;
+    assert_eq!(
+        (s, v["error"]["code"].as_str()),
+        (409, Some("tests_inconclusive")),
+        "{v}"
+    );
+    clax_testkit::until("the suite on the new build", || async {
+        d.ts.store
+            .pack_test_result(&pack.hash, &pack.clax_pack, build)
+            .unwrap()
+    })
+    .await;
+    let (s, v) = register().await;
+    assert_eq!(
+        (s, v["error"]["code"].as_str()),
+        (400, Some("tests_failed")),
+        "{v}"
+    );
 }

@@ -81,14 +81,10 @@ pub mod host_conformance;
 pub mod images;
 pub mod joins;
 pub mod kept;
-/// A pack's library as a run's surface: native only, the hosted Worker
-/// binds no pack (its build has no library runtime).
-#[cfg(not(target_arch = "wasm32"))]
+/// A pack's library as a run's surface.
 pub mod library;
 pub mod outside;
-/// The open page as the answerer of a pack's page operations: native
-/// only, as a pack's library is.
-#[cfg(not(target_arch = "wasm32"))]
+/// The open page as the answerer of a pack's page operations.
 pub mod page_calls;
 pub mod policy;
 pub mod prompt;
@@ -99,12 +95,10 @@ pub mod script;
 #[warn(clippy::disallowed_methods)]
 #[cfg(test)]
 mod script_scenarios;
-/// Who answers a pack's page operations in a run, and an eval's script:
-/// native only, as a pack's library is.
-#[cfg(not(target_arch = "wasm32"))]
+/// Who answers a pack's page operations in a run, and an eval's script.
 pub mod scripted_page;
 /// The core surface `skills`: a clax's packs' skills, which a run reads
-/// by name. Its provider is native only, as a pack's library is.
+/// by name.
 pub mod skills;
 pub mod surface;
 pub mod web;

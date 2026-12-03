@@ -473,8 +473,10 @@ impl Store {
     /// [`Store::delete_artifact`], awaiting its content store: the mark's
     /// transaction commits, then the artifact's content is removed (a
     /// failure there is logged, and leaves only unreferenced content).
-    /// The runs of its evals the transaction asked to stop, whose drivers
-    /// the caller tells.
+    /// Every ClaxBot run of the artifact that has not ended, its evals'
+    /// among them, is asked to stop in the mark's transaction
+    /// ([`Store::cancel_run`]); their IDs are answered for the caller to
+    /// tell their drivers.
     pub async fn delete_artifact_async(
         &self,
         ctx: &AuditCtx,
@@ -483,10 +485,10 @@ impl Store {
         let _lock = self.lock_content(id).await?;
         let stopped = self.with_tx(|tx| {
             let now = self.now();
-            // Its evals go with it (a trigger on the mark): their runs that
-            // have not ended are asked to stop first.
-            let stopped =
-                super::pack_evals::stop_runs_of_artifact_in(self, tx, ctx, id.as_str())?;
+            // Its runs that have not ended are asked to stop first, its
+            // evals' among them (the evals go with it: a trigger on the
+            // mark).
+            let stopped = self.stop_runs_of_artifact_in(tx, ctx, id.as_str())?;
             // An external artifact's row goes with the mark (a trigger
             // drops it): what it was is journaled first.
             let external: Option<(String, Option<String>)> = tx
@@ -2203,8 +2205,8 @@ impl Store {
                 p.note.as_deref(),
                 &self.now(),
             )?;
-            super::packs::record_in(tx, id, n, &packs)?;
-            super::pack_tests::carry_in(self, tx, ctx, id, &packs, None)?;
+            super::packs::record_in(tx, id, n, &packs, &self.now())?;
+            super::pack_tests::carry_in(self, tx, ctx, id, &packs.0, None)?;
             // Last, so it sees the artifact as the version leaves it (its
             // capabilities among them).
             let extra = then(tx, n)?;

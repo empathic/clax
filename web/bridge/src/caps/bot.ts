@@ -136,12 +136,13 @@ export function botUse(shell: Pick<Rpc, "call"> | false): Promise<Readonly<Recor
 }
 
 /** The namespace over `client` when the site's declaration in force has
- * `bot` and its caller is the owner; else null (also when either cannot
- * be read). */
+ * `bot` and the server serves it to its caller (whoami's `answers_for`:
+ * on a person's own Clax its owner, on a hosted one the page's maker);
+ * else null (also when either cannot be read). */
 export async function botFor(client: OriginClient): Promise<Readonly<Record<string, unknown>> | null> {
   const [a, w] = await Promise.all([client.call("artifact", "get", []).catch(() => null), client.call("user", "whoami", []).catch(() => null)]);
   const declared = (a as { capabilities?: Record<string, unknown> } | null)?.capabilities;
-  if (!declared || !Object.hasOwn(declared, "bot") || (w as { kind?: string } | null)?.kind !== "owner") return null;
+  if (!declared || !Object.hasOwn(declared, "bot") || (w as { answers_for?: unknown } | null)?.answers_for !== true) return null;
   return botNamespace(client);
 }
 

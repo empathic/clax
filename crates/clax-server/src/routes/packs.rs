@@ -26,9 +26,8 @@
 //!   (`sha256`), so a Clax that makes the module otherwise serves it at
 //!   another address.
 //!
-//! Both 404 for a version that does not exist, a name that is no pack
-//! that version carries, and on the hosted Worker, where no version
-//! carries one; a module 404s for a pack without a library. A missing or
+//! Both 404 for a version that does not exist and a name that is no pack
+//! that version carries; a module 404s for a pack without a library. A missing or
 //! malformed `version` (anything but a canonical decimal from 1) is 400
 //! `invalid_argument`; a module whose `sha256` is not its text's is 404;
 //! any method but `GET` 405. Only what the version's own files hold is served: the module is
@@ -108,19 +107,6 @@ fn version_of(query: Option<&str>) -> Result<u32, ApiError> {
     n.filter(|n| *n > 0).ok_or_else(bad)
 }
 
-#[cfg(target_arch = "wasm32")]
-async fn found(
-    _s: &AppState,
-    _id: &ArtifactId,
-    _name: String,
-    _n: u32,
-    _module: Option<&str>,
-) -> Result<Response, ApiError> {
-    // The Worker's store refuses every version that lists a pack.
-    Err(ApiError::not_found())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 async fn found(
     s: &AppState,
     id: &ArtifactId,

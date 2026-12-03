@@ -235,8 +235,10 @@ pub(crate) fn dts_with(
         .iter()
         .flat_map(|surface| surface.operations())
         .any(|o| has(o.name) && o.op.waits);
+    // The core surface `skills` is Clax's, answered by no host.
     let hosts = others
         .iter()
+        .filter(|surface| surface.name() != crate::skills::SKILLS_SURFACE)
         .flat_map(|surface| surface.operations())
         .any(|o| has(o.name));
     let note = if hosts {

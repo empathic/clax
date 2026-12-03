@@ -11,6 +11,7 @@ RELEASE_FILES = [
     "//crates/clax-bot-js:Cargo.toml",
     "//crates/clax-bot-sandbox:Cargo.toml",
     "//crates/clax-bot:Cargo.toml",
+    "//crates/clax-checker:Cargo.toml",
     "//crates/clax-cli:Cargo.toml",
     "//crates/clax-commands:Cargo.toml",
     "//crates/clax-content-git:Cargo.toml",

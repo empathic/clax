@@ -1,10 +1,9 @@
-// The stage island shows the packs' approval bar only to a viewer the daemon
-// says may approve, and only for a current version that carries packs/; it
-// reads the packs again on each `permissions` event, and its Review opens
-// the pack's dialog at the stage's root.
+// The stage island asks nobody about a clax's packs: a pack is in force
+// once the version that carries it is current, so a viewer who may approve
+// sees no packs' bar and no pack dialog, and the island reads no packs.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { freshModules } from "./test/modules";
-import { HASH1, packView, packsAnswer } from "./test/packs";
+import { packsAnswer } from "./test/packs";
 
 afterEach(async () => { (await import("./caps/gesture")).unwatchShell(); vi.unstubAllGlobals(); document.body.replaceChildren(); await freshModules(); });
 
@@ -32,47 +31,15 @@ async function stage(over: { may_approve?: boolean; files?: Record<string, objec
 }
 const reads = (calls: { method: string; url: string }[]) => calls.filter(c => c.method === "GET" && c.url === "/api/artifacts/a/pack-approvals").length;
 
-describe("the packs' approval bar", () => {
-  it("names the packs that wait to a viewer who may approve, and Review opens the dialog", async () => {
-    const { m, flush } = await stage();
-    const bar = await vi.waitFor(() => { const b = m.root.querySelector("[data-pack-bar]"); expect(b).not.toBeNull(); return b!; });
-    expect(bar.textContent).toContain("v4 asks for: ClaxBot pack “board”");
-    flush(() => bar.querySelector("button")!.click());
-    const dialog = await vi.waitFor(() => { const d = m.root.querySelector("[data-pack=board]"); expect(d).not.toBeNull(); return d!; });
-    expect(dialog.querySelector("[data-hash]")!.textContent).toBe(HASH1);
-    // The dialog sits at the stage's root, outside the foot, whose pointer events are off.
-    expect(dialog.closest(".stage-foot")).toBeNull();
-    m.unmount();
-  });
-
-  it("shows a viewer who may not approve no control, and asks the daemon nothing", async () => {
-    const { m, calls } = await stage({ may_approve: false });
+describe("a clax's packs in the stage island", () => {
+  it("shows a viewer who may approve no bar and no dialog for a version that carries packs/, and reads no packs", async () => {
+    const { m, calls, state } = await stage();
+    await vi.dynamicImportSettled();
+    state.set(s => ({ permissionsSeen: s.permissionsSeen + 1 }));
     await vi.dynamicImportSettled();
     expect(m.root.querySelector("[data-pack-bar]")).toBeNull();
+    expect(m.root.querySelector("[data-pack]")).toBeNull();
     expect(reads(calls)).toBe(0);
     m.unmount();
-  });
-
-  it("asks nothing for a version that carries no packs/", async () => {
-    const { m, calls } = await stage({ files: { "index.html": {} } });
-    await vi.dynamicImportSettled();
-    expect(reads(calls)).toBe(0);
-    m.unmount();
-  });
-
-  it("reads the packs again on a permissions event", async () => {
-    const { m, calls, state } = await stage();
-    await vi.waitFor(() => expect(reads(calls)).toBe(1));
-    state.set(s => ({ permissionsSeen: s.permissionsSeen + 1 }));
-    await vi.waitFor(() => expect(reads(calls)).toBe(2));
-    m.unmount();
-  });
-
-  it("names no pack that is in force", async () => {
-    vi.resetModules();
-    const { PackReview } = await import("./ui/pack-review.svelte");
-    const r = new PackReview("a");
-    r.view = packsAnswer([packView({ state: "in_force", in_force: HASH1 })]);
-    expect(r.barPacks).toEqual([]);
   });
 });

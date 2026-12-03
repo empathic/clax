@@ -78,8 +78,8 @@ async fn the_site_describes_a_pack_and_serves_its_library_as_a_module() {
     assert_eq!(s, 200, "{v}");
     assert_eq!(v["name"], "board");
     assert_eq!(v["clax_pack"], "1.0");
-    // No hash of it is approved: none is in force, so no newer shape, and
-    // its library may write (9.4).
+    // The hash in force is this one, so no newer shape, and its library
+    // may write (9.4).
     assert_eq!(
         (&v["hash"], &v["data"], &v["pack_data_changed"]),
         (&json!(BOARD_HASH), &json!(1), &Value::Null)
@@ -507,4 +507,42 @@ async fn the_site_answers_a_library_s_requests_as_the_page_reads_them() {
         ),
         "{v}"
     );
+}
+
+/// On a hosted Clax a page loads its packs from its own site as on a
+/// person's own: Mia's board, which the hosted daemon tested and
+/// recorded, describes its pack and serves its library's module to her
+/// page; a person she did not share it with opens no session on its site.
+#[tokio::test]
+async fn on_a_hosted_clax_the_maker_s_page_loads_its_packs() {
+    let h = clax_testkit::hosted::Hosted::new("2026-12-01T10:00:00Z", |_| {}).await;
+    let admin = h.owner().await;
+    let mia = h.person(&admin, "Mia", None).await;
+    let bo = h.person(&admin, "Bo", None).await;
+    let mut files = board_files(&[]);
+    files["index.html"] = json!({"content": "<p>board"});
+    let aid = h.made_by(&mia, "Board", files).await.unwrap();
+    let cookie = h.site_cookie(&mia, &aid).await.expect("Mia's site session");
+    let (s, v) = h
+        .site(
+            &aid,
+            &cookie,
+            reqwest::Method::GET,
+            "packs/board?version=1",
+            None,
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(
+        (&v["name"], &v["hash"]),
+        (&json!("board"), &json!(BOARD_HASH))
+    );
+    let module = v["module"].as_str().unwrap().to_string();
+    let (s, _, text) = get(&h.ts, &aid, Some(&cookie), &module).await;
+    assert_eq!(s, 200, "{text}");
+    assert!(
+        text.starts_with("export default async function (clax) {"),
+        "{text}"
+    );
+    assert!(h.site_cookie(&bo, &aid).await.is_none());
 }

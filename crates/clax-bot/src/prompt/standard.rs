@@ -394,6 +394,7 @@ declare const mail: {
             others,
             images,
             messages: false,
+            here: crate::prompt::Here::OWN,
         };
         prompt.system(&run, |_, _| {})
     }

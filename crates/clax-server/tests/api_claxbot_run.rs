@@ -2028,3 +2028,68 @@ async fn a_run_whose_step_does_not_read_fails_no_usage_page_and_no_listing() {
     assert_eq!(s, 200, "{two}");
     assert_eq!(two["steps"][0]["n"], 1, "{two}");
 }
+
+/// The runs a driver was told were cancelled, in order.
+#[derive(Default)]
+struct Cancelled(std::sync::Mutex<Vec<String>>);
+
+impl clax_http::bot::Runs for Cancelled {
+    fn cancelled(&self, run: &str) {
+        self.0.lock().unwrap().push(run.to_string());
+    }
+}
+
+/// `DELETE /api/artifacts/<id>` asks each ClaxBot run of the artifact
+/// that has not ended to stop, and tells the driver of each; a run on
+/// another artifact is left as it was, and the stopped run still reads
+/// back.
+#[tokio::test]
+async fn deleting_an_artifact_stops_its_runs_and_tells_their_driver() {
+    let told = std::sync::Arc::new(Cancelled::default());
+    let t = told.clone();
+    let ts = TestServer::spawn_with(move |s| {
+        s.bot = std::sync::Arc::new(clax_http::bot::Bot {
+            runs: t,
+            ..Default::default()
+        });
+    })
+    .await;
+    let run_on = |aid: &str| {
+        ts.store
+            .create_run(
+                &AuditCtx::DAEMON,
+                clax_store::bot_runs::NewRun {
+                    artifact_id: aid.to_string(),
+                    person: clax_store::roles::OWNER.into(),
+                    request: clax_store::bot_runs::RequestKind::Thread,
+                    thread_ids: vec![],
+                    model: "claude-sonnet-5-5".into(),
+                    key_source: clax_store::credits::KeySource::Instance,
+                    base_version: 1,
+                    agent_grant: None,
+                    web: String::new(),
+                },
+            )
+            .unwrap()
+            .id
+    };
+    let aid = ts.publish("Doomed", &[("index.html", "<p>1")]).await["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let other = ts.publish("Kept", &[("index.html", "<p>1")]).await["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (rid, kept) = (run_on(&aid), run_on(&other));
+    let res = ts
+        .authed(ts.client.delete(format!("{}/api/artifacts/{aid}", ts.base)))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 204);
+    assert_eq!(*told.0.lock().unwrap(), std::slice::from_ref(&rid));
+    let status = |id: &str| ts.store.run(id).unwrap().unwrap().status;
+    assert_eq!(status(&rid), clax_store::bot_runs::RunStatus::Stopping);
+    assert_eq!(status(&kept), clax_store::bot_runs::RunStatus::Queued);
+}

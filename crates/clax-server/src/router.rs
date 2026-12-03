@@ -4,19 +4,18 @@
 //! testkit's delay middleware are here too.
 
 use crate::integrations::feedback as feedback_integration;
+use crate::routes::clax_runs;
 use crate::routes::{
-    admin, analytics, app_bundles, app_drafts, approvals, artifacts, assets, audit_trail, bot,
-    client_imports, confirmations, connect, content, discovery, docs, drafts, extension, feedback,
-    git_token, grants, health, inbox, jobs, live, live_layers, login, mcp_http, pack_approvals,
-    pack_tests, passkeys, people, perf, permissions, questions, queue_agent, queue_reporter,
-    queue_requests, queues, remote_apps, remote_artifacts, remote_requests, remotes, resolve, room,
-    sample, sessions, settings, site_signin, sites, snapshot, stream, surface, tags, threads,
-    token, toolpath, viewers, watches, working,
+    admin, agent_runs, analytics, app_bundles, app_drafts, approvals, artifacts, assets,
+    audit_trail, bot, client_imports, confirmations, connect, content, discovery, docs, drafts,
+    extension, feedback, git_token, grants, health, inbox, jobs, live, live_layers, login,
+    mcp_http, pack_approvals, pack_tests, passkeys, people, perf, permissions, questions,
+    queue_agent, queue_reporter, queue_requests, queues, remote_apps, remote_artifacts,
+    remote_requests, remotes, resolve, room, sample, sessions, settings, site_signin, sites,
+    snapshot, stream, surface, tags, threads, token, toolpath, viewers, watches, working,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use crate::routes::{
-    agent_runs, bot_content, bot_joins, bot_messages, bot_surfaces, events, mcp, net, pack_evals,
-};
+use crate::routes::{bot_content, bot_joins, bot_messages, bot_surfaces, events, mcp, net};
 use crate::shell;
 use crate::shell::get_page;
 use axum::{
@@ -53,6 +52,21 @@ fn with_timeout(router: Router<AppState>, d: Duration) -> Router<AppState> {
             })
         },
     ))
+}
+
+/// The routes of runs of a clax's own agents (`agent_runs`), mounted by a
+/// local daemon and by the Worker.
+fn agent_run_routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/artifacts/{aid}/agent-runs", post(agent_runs::start))
+        .route(
+            "/api/artifacts/{aid}/agent-runs/{run}",
+            get(agent_runs::get),
+        )
+        .route(
+            "/api/artifacts/{aid}/agent-runs/{run}/cancel",
+            post(agent_runs::cancel),
+        )
 }
 
 /// Every route, unwrapped; `shutdown`, when given, mounts `/api/admin/shutdown`.
@@ -629,6 +643,8 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
         .route("/api/bot/runs/{id}/draft/{*path}", get(bot::draft_file))
         // A clax's long-lived states (`bot::kept_list`, `bot::kept_delete`).
         .route("/api/artifacts/{aid}/kept", get(bot::kept_list))
+        // Every ClaxBot run on a clax the caller may see, of every kind (`clax_runs`).
+        .route("/api/artifacts/{aid}/runs", get(clax_runs::list))
         .route(
             "/api/artifacts/{aid}/kept/{*name}",
             delete(bot::kept_delete),
@@ -848,6 +864,8 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
         .route("/settings/{screen}", get(shell::gallery_page))
         .route("/me", get(shell::gallery_page))
         .route("/audit", get(shell::gallery_page))
+        // A clax's Inspect page.
+        .route("/inspect/{aid}", get(shell::gallery_page))
         .route("/a/{aid}", get(shell::artifact_page))
         .route("/a/{aid}/", get(shell::artifact_page))
         .route("/a/{aid}/v/{n}", get(shell::artifact_page))
@@ -986,28 +1004,6 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
                 "/api/bot/surfaces/{name}/joins",
                 put(bot_joins::put.layer(body)),
             );
-        // Runs of a clax's own agents (`agent_runs`): a local daemon's,
-        // as packs' runs are.
-        let host = host
-            .route("/api/artifacts/{aid}/agent-runs", post(agent_runs::start))
-            .route(
-                "/api/artifacts/{aid}/agent-runs/{run}",
-                get(agent_runs::get),
-            )
-            .route(
-                "/api/artifacts/{aid}/agent-runs/{run}/cancel",
-                post(agent_runs::cancel),
-            )
-            // A pack's evals (`pack_evals`): runs of its agents, as theirs
-            // are, a local daemon's alone.
-            .route(
-                "/api/artifacts/{aid}/packs/{name}/evals",
-                post(pack_evals::start).get(pack_evals::list),
-            )
-            .route(
-                "/api/artifacts/{aid}/packs/{name}/evals/{eval}",
-                get(pack_evals::get).delete(pack_evals::cancel),
-            );
         let held = Router::new().route(
             "/api/bot/surfaces/{name}/serve",
             post(bot_surfaces::serve.layer(body)),
@@ -1018,6 +1014,16 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
     } else {
         r
     };
+    // Runs of a clax's own agents (`agent_runs`): every native daemon's,
+    // local or hosted, and the Worker's, as packs' runs are.
+    let r = r.merge(with_timeout(agent_run_routes(), state.request_timeout));
+    // A pack's evals (runs of its agents, as theirs are) on a native
+    // daemon, local or hosted.
+    #[cfg(not(target_arch = "wasm32"))]
+    let r = r.merge(with_timeout(eval_routes(), state.request_timeout));
+    // A pack's evals on the Worker, which settles them from its alarm.
+    #[cfg(target_arch = "wasm32")]
+    let r = r.merge(eval_routes());
     // A ClaxBot run's events, for as long as the run and its reader last.
     let r = r.route("/api/bot/runs/{id}/events", get(bot::events));
     // A hosted server sends ClaxBot's instance key only to a public https
@@ -1248,6 +1254,21 @@ async fn test_slow_publish(
     })
     .await?;
     Ok(StatusCode::CREATED)
+}
+
+/// A pack's evals (`routes::pack_evals`): mounted on a local daemon with
+/// its agents' runs, and on the Worker.
+fn eval_routes() -> Router<AppState> {
+    use crate::routes::pack_evals;
+    Router::new()
+        .route(
+            "/api/artifacts/{aid}/packs/{name}/evals",
+            post(pack_evals::start).get(pack_evals::list),
+        )
+        .route(
+            "/api/artifacts/{aid}/packs/{name}/evals/{eval}",
+            get(pack_evals::get).delete(pack_evals::cancel),
+        )
 }
 
 /// The daemon's router.

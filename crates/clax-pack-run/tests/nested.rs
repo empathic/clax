@@ -391,3 +391,88 @@ async fn a_replayed_read_of_a_dependency_does_not_land_the_tree() {
     assert!(!again.landed);
     assert!(again.settled.unwrap_err().retryable);
 }
+
+/// A sandbox that keeps the title and `nests` of each script it is given,
+/// in the order they start, and runs it in the native sandbox.
+struct Nests {
+    seen: std::sync::Mutex<Vec<(String, u8, bool)>>,
+}
+
+#[async_trait]
+impl clax_bot_sandbox::Sandbox for Nests {
+    async fn run(
+        &self,
+        script: &clax_bot_sandbox::Script,
+        host: &dyn clax_bot_sandbox::Host,
+        limits: &clax_bot_sandbox::Limits,
+        cancel: &CancelToken,
+    ) -> clax_bot_sandbox::ScriptOutcome {
+        self.seen
+            .lock()
+            .unwrap()
+            .push((script.title.clone(), script.nests, script.body_checked));
+        clax_bot_sandbox::Sandbox::run(&sandbox(), script, host, limits, cancel).await
+    }
+}
+
+/// A library reserves the depth its dependencies can reach below it, and
+/// each one below what is left below it: `t` calls `d`, which calls
+/// nothing, so `t`'s script may start one run below it and `d`'s none.
+/// The outer call here is made as `run_case` makes a pack's case at a
+/// publish (`call_library_at` at depth 0 over the version's packs), so a
+/// case's outermost load reserves 1 + its dependency depth; each body is
+/// one the validator checked.
+#[tokio::test]
+async fn each_library_s_script_nests_the_depth_of_the_chain_below_it() {
+    let packs = packs();
+    assert_eq!(clax_pack_run::chain_levels("t", &packs), 2);
+    assert_eq!(clax_pack_run::chain_levels("d", &packs), 1);
+    assert_eq!(clax_pack_run::chain_levels("nothing", &packs), 0);
+    let docs = store();
+    let level = clax_pack_run::MemoryLevel {
+        journal: MemoryJournal::new(),
+        docs: &docs,
+    };
+    let nests = Nests {
+        seen: std::sync::Mutex::new(Vec::new()),
+    };
+    let cancel = CancelToken::new();
+    let pack = packs.iter().find(|p| p.name == "t").unwrap();
+    let call = LibraryCall {
+        pack,
+        op: "any",
+        args: vec![],
+        now_ms: 0,
+        seed: 0,
+        limits: LibraryLimits::default(),
+    };
+    let tree = Tree::new(LibraryLimits::default());
+    let deps = Deps {
+        packs: &packs,
+        sandbox: &nests,
+        cancel: &cancel,
+    };
+    let out = call_library_at(&call, Nest::new(deps, &level, 0, 0, &tree)).await;
+    assert_eq!(out.settled, Ok(json!([1, 1])));
+    assert_eq!(
+        *nests.seen.lock().unwrap(),
+        [
+            ("t/lib.js".to_string(), 1, true),
+            ("d/lib.js".to_string(), 0, true)
+        ]
+    );
+    // Called with no dependency among the packs given, `t` reserves
+    // nothing below it.
+    nests.seen.lock().unwrap().clear();
+    let alone = Deps {
+        packs: &packs[..0],
+        sandbox: &nests,
+        cancel: &cancel,
+    };
+    let tree = Tree::new(LibraryLimits::default());
+    let _ = call_library_at(&call, Nest::new(alone, &level, 0, 0, &tree)).await;
+    assert_eq!(
+        nests.seen.lock().unwrap()[0],
+        ("t/lib.js".to_string(), 0, true)
+    );
+}

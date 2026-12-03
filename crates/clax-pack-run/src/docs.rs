@@ -1,7 +1,8 @@
 //! The documents a library reaches (the Pack API reference, sections 8.5
 //! and 8.6), as the person its call acts for: [`LibraryDocs`], which a
 //! run implements over the clax's artifact store, and [`ScratchDocs`], a
-//! scratch store in memory, which a pack's test seeds (section 7.4).
+//! scratch store in memory, which a pack's test seeds (section 7.4), or
+//! an eval's trial's, which its host keeps ([`crate::TrialStores`]).
 
 use crate::host::Gate;
 use clax_bot_sandbox::{HostError, MaybeSendSync};
@@ -143,6 +144,9 @@ pub struct ScratchDocs {
     data: Mutex<AppData>,
     rules: Rules,
     caller: Caller,
+    /// What keeps the store's file open where its host keeps it
+    /// ([`ScratchDocs::on_host`]): dropped after `data`, its connection.
+    _held: Option<Box<dyn std::any::Any + Send + Sync>>,
 }
 
 impl ScratchDocs {
@@ -171,9 +175,7 @@ impl ScratchDocs {
     /// The file could not be made, opened or seeded.
     pub fn at(path: &std::path::Path, seed: &Store) -> Result<ScratchDocs> {
         let docs = ScratchDocs::on(AppData::open(path, epoch())?);
-        if docs.doc_seq()? == 0 {
-            docs.data().seed(&exported(seed))?;
-        }
+        docs.seed_once(seed)?;
         Ok(docs)
     }
 
@@ -187,11 +189,47 @@ impl ScratchDocs {
         Ok(ScratchDocs::on(AppData::open_existing(path, epoch())?))
     }
 
+    /// The clock a scratch store's [`AppData`] runs on: stopped at the
+    /// epoch. A host that opens the store's database itself
+    /// ([`ScratchDocs::on_host`]) opens its `AppData` on it.
+    #[must_use]
+    pub fn clock() -> Arc<dyn clax_core::working::Clock> {
+        epoch()
+    }
+
+    /// The scratch store over `data`, a store its host opened on a
+    /// database of its own keeping (on the clock [`ScratchDocs::clock`]),
+    /// holding `held` (what keeps that database open) for as long as the
+    /// store lives and dropping it after the store's connection. Not
+    /// seeded: [`ScratchDocs::seed_once`] seeds it.
+    #[must_use]
+    pub fn on_host(data: AppData, held: Box<dyn std::any::Any + Send + Sync>) -> ScratchDocs {
+        ScratchDocs {
+            _held: Some(held),
+            ..ScratchDocs::on(data)
+        }
+    }
+
+    /// Seeds the store from `seed`, each document at version 1, unless it
+    /// was written since it was made (its document sequence moved), as
+    /// [`ScratchDocs::at`] does: a trial that is resumed finds the
+    /// documents it left.
+    ///
+    /// # Errors
+    /// The store could not be read or seeded.
+    pub fn seed_once(&self, seed: &Store) -> Result<()> {
+        if self.doc_seq()? == 0 {
+            self.data().seed(&exported(seed))?;
+        }
+        Ok(())
+    }
+
     fn on(data: AppData) -> ScratchDocs {
         ScratchDocs {
             data: Mutex::new(data.with_check(Arc::new(clax_pack::variant::WriteCheck::default()))),
             rules: Rules::default(),
             caller: Caller::new(Level::Owner, None),
+            _held: None,
         }
     }
 

@@ -7,8 +7,7 @@
 //!   `{accepted: {hash, build, by, accepted_at}}`. 400 `invalid_args` for a
 //!   malformed hash; 409 `not_inconclusive`
 //!   when the result kept for the hash on this build is `passed` or
-//!   `failed`, or no result is kept (a hosted daemon runs no pack's tests,
-//!   so none is ever kept there).
+//!   `failed`, or no result is kept.
 //!
 //! Who may: those who approve the artifact's packs, refused as those
 //! routes refuse (`crate::routes::permissions`: 403 `not_for_agents`,
@@ -23,7 +22,6 @@ use axum::Json;
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
-use clax_core::CoreError;
 use clax_core::audit::AuditCtx;
 use clax_http::agent::DeniedToGrants;
 use clax_http::error::ApiError;
@@ -31,19 +29,6 @@ use clax_http::headers::parse_id;
 use clax_http::state::AppState;
 use clax_http::viewer::SameOrigin;
 use serde_json::{Value, json};
-
-/// The build this daemon keeps its packs' test results under; `None` where
-/// no pack's tests run (the Worker).
-fn build() -> Option<String> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        Some(crate::pack_tests::daemon_build())
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        None
-    }
-}
 
 /// `PUT /api/artifacts/<id>/pack-tests/<hash>`: accepts, for the artifact,
 /// the undecided tests of `hash` on this build (see the [module
@@ -67,12 +52,7 @@ pub async fn accept(
     }
     let caller = approver(&s, &d, &headers, &id).await?;
     let by = by(&caller);
-    let Some(build) = build() else {
-        return Err(ApiError::from(CoreError::invalid(
-            clax_store::pack_tests::CODE_NOT_INCONCLUSIVE,
-            "this Clax runs no pack's tests, so none is undecided here",
-        )));
-    };
+    let build = crate::pack_tests::daemon_build();
     let v = s
         .store_call(move |st| {
             let accepted = st.accept_pack_tests(&audit, &id, &hash, &build, &by)?;

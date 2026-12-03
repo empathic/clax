@@ -214,7 +214,7 @@ impl Core {
         state.net = Arc::new(clax_http::net_cache::daemon_net(cfg.home.root()));
         state.bot = Arc::new(local_bot(&state, cfg.catalog_url));
         // A version that lists packs is checked before it is recorded, its
-        // packs' tests run on a local daemon.
+        // packs' tests run, on a local daemon and a hosted one alike.
         crate::packs::install(&state);
         // ClaxBot's driver: the runs a previous process left, then every new one.
         let bot_driver = crate::bot::driver(&mut state);
@@ -255,10 +255,10 @@ impl Core {
         let mut tasks = background_tasks(&state, cfg.reap_interval);
         tasks.extend(listeners);
         tasks.push(crate::bot::start_driver(&bot_driver));
-        // The packs' evals a previous process left running, settled from
-        // their trials' runs as they end.
+        // The packs' evals to settle: those a previous process left, then
+        // each as its trials' runs end.
         if state.bot.packs {
-            tasks.push(crate::pack_evals::follow_running(&state));
+            tasks.push(crate::pack_evals::drive(&state));
         }
         // The registered surfaces' deadlines (`clax_http::bot_surfaces`).
         tasks.push(tokio::spawn(clax_http::bot_surfaces::run_timer(

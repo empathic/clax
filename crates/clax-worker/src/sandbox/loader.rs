@@ -17,6 +17,7 @@ use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
+use super::budget::Admission;
 use super::{
     COMPATIBILITY_DATE, DRIVER_MODULE, End, PRELUDE_MODULE, RunState, STOP_REPLY, Step,
     driver_module, job_json, module_name, ms_to_us, prelude_module, script_module,
@@ -100,6 +101,7 @@ pub(super) async fn run(
     limits: &Limits,
     mut state: RunState,
     host: &dyn Host,
+    admission: &Admission,
     cancel: &CancelToken,
     deadline_ms: u64,
     started: f64,
@@ -224,13 +226,13 @@ pub(super) async fn run(
                     args_bytes,
                 } => {
                     let t = js_sys::Date::now();
-                    let result =
-                        match select(Box::pin(host.ask(&op, args)), Box::pin(cancel.cancelled()))
-                            .await
-                        {
-                            Either::Left((r, _)) => Some(r),
-                            Either::Right(((), _)) => None,
-                        };
+                    // A run the host starts for this call is in this
+                    // run's chain (see the module docs of `budget`).
+                    let asked = admission.within(Box::pin(host.ask(&op, args)));
+                    let result = match select(asked, Box::pin(cancel.cancelled())).await {
+                        Either::Left((r, _)) => Some(r),
+                        Either::Right(((), _)) => None,
+                    };
                     let us = ms_to_us(js_sys::Date::now() - t);
                     let Some(result) = result else {
                         state.interrupted(op, args_bytes, us);

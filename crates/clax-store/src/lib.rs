@@ -222,6 +222,10 @@ type RequestListener = Arc<dyn Fn(Vec<i64>) + Send + Sync>;
 /// The installed agents listener, cloned out of its lock.
 type AgentsListener = Arc<dyn Fn(Vec<String>) + Send + Sync>;
 
+/// Whether the instance serves `sample` to pages now
+/// ([`Store::set_sample_served`]).
+type SampleServed = Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// The installed pushed versions listener, cloned out of its lock.
 pub(crate) type PushedListener =
     Arc<dyn Fn(&clax_core::model::Artifact, &clax_core::model::Version, bool) + Send + Sync>;
@@ -274,6 +278,9 @@ pub struct Store {
     /// administers an artifact for a pushed declaration
     /// ([`Store::set_hosted`]).
     hosted: AtomicBool,
+    /// Whether the instance serves `sample` to pages now
+    /// ([`Store::set_sample_served`]); none set, it does not.
+    sample_served: RwLock<Option<SampleServed>>,
     /// Where every time the store writes or compares is read
     /// ([`Store::now`]). IDs are minted from the system clock.
     clock: Arc<dyn Clock>,
@@ -461,6 +468,7 @@ impl Store {
             brief_key_locks: ArtifactLocks::default(),
             shut_down: AtomicBool::new(false),
             hosted: AtomicBool::new(false),
+            sample_served: RwLock::new(None),
             inbox_changes,
             inbox_listener: RwLock::new(None),
             request_changes,

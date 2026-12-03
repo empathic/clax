@@ -12,8 +12,12 @@ built too: the eval case, its judging, the eval lane, running evals on
 fixture scopes, their results kept and `clax pack eval`. Not built: run state (`state`, pull
 request 144), the cancelling of a deleted clax's runs (its evals' runs
 are stopped), child runs,
-viewers other than the owner and author-paid runs (section 7), and packs
-on a hosted Clax, which refuses them (`packs_unavailable`). The open
+viewers other than the owner and author-paid runs (section 7), and, on
+the hosted Worker, packs bound into thread runs, the page's `bot`
+capability and agent runs: the Worker checks, tests and approves a
+version's packs, serves their libraries to the page and runs evals. A native daemon in hosted
+mode runs packs fully, the clax's maker standing where the owner stands
+on a person's own Clax. The open
 decisions are listed in `2026-11-30-claxbot-packs/open-decisions.md`.
 
 The exact formats are in the Pack API reference beside this file,
@@ -259,9 +263,14 @@ for the library's inner calls under the outer one. **(owner)**
 - The new work is checks and billing. Results are checked today only for
   outside hosts, and a step bills only the model script's CPU; the library
   needs its own limits and its own compute line.
-- Not verified: on the Worker this is a second isolate loaded from inside a
-  host call. Nothing in Clax's loader prevents it; the platform's limits on it
-  were not checked.
+- On the Worker this is a second isolate loaded from inside a host call.
+  Under `wrangler dev --local` a chain of ten such loads, one inside the
+  other, runs to its end (`crates/clax-worker/src/sandbox/checks.rs`,
+  `worker_a_host_call_loads_isolates_as_deep_as_the_budget`). The platform
+  allows an object ten dynamic Workers in flight; `LoaderSandbox` admits
+  each load by a chain-aware budget (`crates/clax-worker/src/sandbox/budget.rs`)
+  so that outer scripts cannot take every slot and wait on nested loads.
+  The library conformance cases have not yet run through `LoaderSandbox`.
 - A run of the clax's own kind needs `bind` (refused `not_yet`) and the
   artifact taken from the binding's scope. Joining thread runs on the clax's
   own artifact avoids both and could come first.
@@ -935,10 +944,12 @@ convenience for later; copying the directory by hand is the same thing.
   fetching spends.
 - **Text read during a run that counts as instruction.**
 - **A model judging an eval.**
-- **Viewers other than the owner, and the hosted Clax.** They wait on what
-  section 7 says they wait on. A hosted Clax refuses a version whose
-  `clax.json` lists packs (`packs_unavailable`) until packs are built
-  there.
+- **Viewers other than the owner, and the hosted Worker.** They wait on
+  what section 7 says they wait on. The hosted Worker publishes, tests and
+  approves packs and serves their libraries to the page, and binds none
+  into a thread run, serves no page's `bot` and no agent run until that is
+  built there; a native daemon in hosted mode runs them fully, the clax's
+  maker in the owner's place.
 
 ### Build order
 

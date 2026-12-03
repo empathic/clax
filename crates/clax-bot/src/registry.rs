@@ -234,6 +234,18 @@ impl Providers {
         );
     }
 
+    /// Registers the core surface `skills` over [`crate::skills::GuidesOnly`]:
+    /// Clax's own guides, and no pack's skill. A daemon that binds packs
+    /// registers its own provider for `skills` in its place.
+    pub(crate) fn register_guides(&mut self) {
+        self.register(
+            crate::skills::SKILLS_SURFACE,
+            Arc::new(crate::skills::SkillsProvider::new(Arc::new(
+                crate::skills::GuidesOnly,
+            ))),
+        );
+    }
+
     /// Registers Clax's own surface again as [`Providers::register_clax`]
     /// last registered it, but sending its web calls to `web` (with
     /// none, each is refused `web_disabled`). Nothing changes when no
@@ -276,10 +288,20 @@ impl Providers {
                 format!("the request of run {} is not JSON: {e}", row.id),
             )
         })?;
-        let mut bindings = Vec::with_capacity(stored.all().len());
-        let mut providers = Vec::with_capacity(stored.all().len());
+        // A run of Clax's own kind reads Clax's own guides through the
+        // core surface `skills` (`crate::skills::builtin`): one whose
+        // stored bindings have no `skills` is bound to it with no pack's
+        // skill listed.
+        let guides = (is_draft_kind(&made.kind)
+            && !stored
+                .all()
+                .iter()
+                .any(|b| b.surface() == crate::skills::SKILLS_SURFACE))
+        .then(crate::skills::guides_binding);
+        let mut bindings = Vec::with_capacity(stored.all().len() + 1);
+        let mut providers = Vec::with_capacity(stored.all().len() + 1);
         let mut operations = Vec::new();
-        for binding in stored.all() {
+        for binding in stored.all().iter().chain(guides.iter()) {
             let kept = BindingAsStored::of(binding);
             // Settings this build does not read are no settings to run
             // under: the run's limits would be lost with them.
@@ -505,6 +527,15 @@ impl RunSurfaces {
     pub fn kind_provider(&self) -> &dyn SurfaceProvider {
         &*self.kind
     }
+}
+
+/// Whether `kind` (`<surface>.<kind>`, as a run's row keeps it) is one of
+/// Clax's own kinds, the kinds whose runs edit a draft (`clax.thread`,
+/// `clax.brief`).
+pub(crate) fn is_draft_kind(kind: &str) -> bool {
+    kind.split_once('.').is_some_and(|(surface, kind)| {
+        surface == CLAX_SURFACE && clax_store::bot_runs::RequestKind::parse(kind).is_some()
+    })
 }
 
 /// The reason a run ends `failed` for when its bindings are of a

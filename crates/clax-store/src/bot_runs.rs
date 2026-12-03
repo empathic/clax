@@ -3035,6 +3035,48 @@ impl Store {
         Ok((run, changed > 0))
     }
 
+    /// Asks every run of artifact `artifact` that has not ended to stop,
+    /// in the transaction `tx`, as [`Store::cancel_run`] does: the runs
+    /// made on it (a thread's, a brief's, an agent's, a page's), oldest
+    /// first, then the trials of its packs' evals, which are made on no
+    /// artifact, in the evals' order. Returns their IDs, whose drivers the
+    /// caller tells; a run already stopping is among them and records
+    /// nothing again.
+    ///
+    /// # Errors
+    /// The store's.
+    pub(crate) fn stop_runs_of_artifact_in(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        ctx: &AuditCtx,
+        artifact: &str,
+    ) -> Result<Vec<String>> {
+        let mut runs: Vec<String> = Vec::new();
+        for sql in [
+            format!(
+                "SELECT id FROM bot_runs WHERE artifact_id = ?1 AND status IN {LIVE}
+                  ORDER BY created_at, id"
+            ),
+            format!(
+                "SELECT t.run_id FROM pack_eval_trials t
+                   JOIN pack_evals e ON e.id = t.eval_id
+                   JOIN bot_runs r ON r.id = t.run_id
+                  WHERE e.artifact_id = ?1 AND r.status IN {LIVE}
+                  ORDER BY e.seq, t.ordinal"
+            ),
+        ] {
+            runs.extend(
+                tx.prepare_cached(&sql)?
+                    .query_map(params![artifact], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?,
+            );
+        }
+        for rid in &runs {
+            self.cancel_run_in(tx, ctx, rid)?;
+        }
+        Ok(runs)
+    }
+
     /// Records `entry` as what attempt `attempt` of run `id`'s open step
     /// `n` has used so far (replacing that attempt's earlier entry), for
     /// `driver`, which holds the run: a model call's usage as it streams,
@@ -4824,24 +4866,64 @@ mod tests {
         }
     }
 
-    /// A run keeps the artifact it was made on after the artifact is
-    /// deleted, and reads back; no new run is made on a deleted artifact.
+    /// Deleting an artifact asks every run on it that has not ended to
+    /// stop, in the delete's transaction, as cancelling one does
+    /// (`stopping`, a `bot.cancel` record), and answers their IDs for
+    /// their drivers to be told; a run on another artifact goes on. The
+    /// stopped run keeps the artifact it was made on and reads back, its
+    /// steps and bindings with it; no new run is made on a deleted
+    /// artifact.
     #[test]
-    fn a_run_reads_back_after_its_artifact_is_deleted() {
+    fn deleting_its_artifact_stops_a_run_which_still_reads_back() {
         let (_d, st) = store();
         let run = new_run(&st);
+        let other = new_run(&st);
+        let d = DriverId::named("d1");
+        st.claim_run(&run.id, &d, 60).unwrap().unwrap();
+        st.begin_step(&run.id, &d, 1, StepKind::Turn).unwrap();
+        st.commit_bot_step(
+            &bot(),
+            &run.id,
+            &d,
+            1,
+            StepCommit {
+                payload: json!({"messages": ["hi"]}),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let aid = clax_core::ArtifactId::parse(&run.artifact_id).unwrap();
-        st.delete_artifact(DAEMON, &aid).unwrap();
-        assert_eq!(st.run(&run.id).unwrap(), Some(run.clone()));
+        let stopped = st.block_on(st.delete_artifact_async(DAEMON, &aid)).unwrap();
+        assert_eq!(stopped, std::slice::from_ref(&run.id));
+        let after = st.run(&run.id).unwrap().unwrap();
+        assert_eq!(
+            (after.status, after.artifact_id.as_str()),
+            (RunStatus::Stopping, run.artifact_id.as_str())
+        );
+        assert_eq!(
+            st.run(&other.id).unwrap().unwrap().status,
+            RunStatus::Queued
+        );
         assert_eq!(
             st.runs_for_artifact(&run.artifact_id, 10).unwrap(),
-            std::slice::from_ref(&run)
+            std::slice::from_ref(&after)
         );
-        assert_eq!(st.live_runs().unwrap(), std::slice::from_ref(&run));
+        assert_eq!(st.run_with_steps(&run.id).unwrap().unwrap().1.len(), 1);
         assert_eq!(
             kept(&st, &run.id).1.bindings[0].scope,
             json!({"artifact": run.artifact_id})
         );
+        let cancels: Vec<(Option<String>, bool)> = st
+            .events_after(0, 1000)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind == "bot.cancel")
+            .map(|e| {
+                let names = e.body.contains(&format!("\"run\":\"{}\"", run.id));
+                (e.ids.artifact, names)
+            })
+            .collect();
+        assert_eq!(cancels, [(Some(run.artifact_id.clone()), true)]);
         let again = st.create_run(
             &bot(),
             NewRun {

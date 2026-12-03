@@ -1,0 +1,18 @@
+[package]
+name = "clax-checker"
+version.workspace = true
+edition.workspace = true
+license = "GPL-2.0-only OR AGPL-3.0-only"
+publish = false
+description = "The hosted Worker's parsing checks as a wasm module of their own, run in an instance apart from the Worker's so that a text too deep to parse ends only that instance"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+clax-bot-sandbox = { path = "../clax-bot-sandbox" }
+clax-pack = { path = "../clax-pack" }
+wasm-bindgen = "0.2"

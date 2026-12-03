@@ -32,6 +32,10 @@ changes), then
 - `node test-feedback.mjs`: clax.dev's own feedback path over HTTP on a
   hosted instance, from the config and token routes to the overlay's
   same-origin reporter reads (`docs/feedback.md`, "What is clax.dev's own");
+- `node test-packs.mjs`: a clax's packs on a hosted instance: checked and
+  their library tests run in the Worker Loader sandbox at a publish,
+  refused `tests_failed` for a failing case, approved by the page's maker
+  alone, and loaded by its page;
 - `node test-repos.mjs`: the repository hosts (`CLAX_TEST_JJ` names a `jj`
   for the jj clone check);
 - `node e2e.mjs`: the instance in two browsers with the owner token;
@@ -40,6 +44,11 @@ changes), then
   on its own host (`SITE_DOMAIN=localhost`), app data in each artifact's
   object, live pointers, a spectator, seats across a simulated wake, and
   a site visit counted with its country and written by the alarm;
+- `node e2e-pages.mjs`: a clax's page using `bot` on a hosted instance: it
+  answers its pack's page operations and starts the pack's agent, whose
+  runs the alarm drives, across a simulated wake and a wrangler restart
+  while a call waits on the page; a second person and the instance's
+  owner at a clax they did not make are refused;
 - `node smoke-remote.mjs --local`: the deployed instance's smoke (below)
   against a fresh hosted `wrangler dev --local` with `REPO_STORE=memory`.
 
@@ -87,12 +96,24 @@ prelude and conformance suite as the daemon's QuickJS sandbox
 (`crates/clax-bot-sandbox`). The module docs of `src/sandbox/mod.rs` say
 how a run goes and what bounds it.
 
+Cloudflare lets one Durable Object have ten dynamic Workers in flight, and
+a run's host call may load another run's isolate inside it (a pack's
+library call, and the libraries below it). `src/sandbox/budget.rs` admits
+each load so that no chain of runs can wait on a load that cannot start:
+a run reserves room for itself and the runs below it
+(`Script::nests`) before it loads, waiting its turn first come first
+served; a run started inside a host call takes a slot of that room. Its
+module docs state the invariant and why nothing deadlocks.
+
 `test-sandbox.mjs` runs the conformance suite under `wrangler dev
 --local`. Two cases end otherwise here, by how V8 differs from QuickJS
 (`PLATFORM_DIFFERENCES`), and are checked to end as documented; eight need
 the CPU or memory limit only Cloudflare puts on a dynamic Worker
 (`PLATFORM_ONLY`): workerd enforces neither, so there a script that never
 yields holds the whole runtime, and they are listed, not run.
+The Worker's own cases (`src/sandbox/checks.rs`) include a chain of ten
+isolates, each loaded from inside the host call of the one above it, and
+six chains of five on a budget of ten, of which four wait their turn.
 
 ### ClaxBot's runs
 

@@ -134,6 +134,8 @@ impl Case {
             ops: self.ops.clone(),
             clax_error: self.clax_error,
             kept: self.kept.map(kept_wire),
+            nests: 0,
+            body_checked: false,
         }
     }
 }

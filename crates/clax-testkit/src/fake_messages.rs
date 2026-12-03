@@ -2,8 +2,9 @@
 //! daemon-backed tests: `POST /v1/messages` answers each request with the
 //! next scripted turn (as the streaming format's server-sent events, or a
 //! 400 once the script is spent; a turn scripted as a refusal,
-//! [`Turn::refused`], is answered as that error), `GET /v1/models` lists
-//! two models.
+//! [`Turn::refused`], is answered as that error; one scripted as held,
+//! [`Turn::held`], is answered once the test releases it), `GET /v1/models`
+//! lists two models.
 //! Every request is kept ([`FakeMessages::requests`]). No model is called.
 
 use axum::Router;
@@ -22,6 +23,30 @@ pub struct Turn {
     /// A refusal in place of a turn: its status, error type, message and
     /// `request-id` header.
     refusal: Option<(u16, String, String, String)>,
+    /// Held: its request is told to the test, and answered once released.
+    held: Option<Arc<Hold>>,
+}
+
+/// A held turn's request ([`Turn::held`]): the test waits for it to come
+/// ([`Hold::arrived`]) and lets it be answered ([`Hold::release`]).
+#[derive(Debug, Default)]
+pub struct Hold {
+    arrived: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+impl Hold {
+    /// Returns once the held turn's request has come (at once when it has
+    /// already).
+    pub async fn arrived(&self) {
+        self.arrived.notified().await;
+    }
+
+    /// Lets the held turn be answered (a client that went away meanwhile
+    /// is answered nothing).
+    pub fn release(&self) {
+        self.release.notify_one();
+    }
 }
 
 impl Turn {
@@ -31,6 +56,7 @@ impl Turn {
             blocks: vec![json!({"type": "text", "text": text})],
             stop: "end_turn",
             refusal: None,
+            held: None,
         }
     }
 
@@ -44,6 +70,7 @@ impl Turn {
             ],
             stop: "tool_use",
             refusal: None,
+            held: None,
         }
     }
 
@@ -56,6 +83,7 @@ impl Turn {
             ],
             stop: "tool_use",
             refusal: None,
+            held: None,
         }
     }
 
@@ -69,6 +97,7 @@ impl Turn {
             ],
             stop: "tool_use",
             refusal: None,
+            held: None,
         }
     }
 
@@ -81,6 +110,7 @@ impl Turn {
             ],
             stop: "tool_use",
             refusal: None,
+            held: None,
         }
     }
 
@@ -91,7 +121,21 @@ impl Turn {
             blocks: Vec::new(),
             stop: "",
             refusal: Some((status, kind.into(), message.into(), request_id.into())),
+            held: None,
         }
+    }
+
+    /// `turn`, held: the request it answers is told to the test, which
+    /// releases it when it is to be answered (see [`Hold`]).
+    pub fn held(turn: Turn) -> (Turn, Arc<Hold>) {
+        let hold = Arc::new(Hold::default());
+        (
+            Turn {
+                held: Some(hold.clone()),
+                ..turn
+            },
+            hold,
+        )
     }
 
     /// The turn as the streaming format's events.
@@ -171,6 +215,10 @@ async fn messages(State(i): State<Arc<Inner>>, body: axum::Json<Value>) -> Respo
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .pop_front();
+    if let Some(hold) = next.as_ref().and_then(|t| t.held.clone()) {
+        hold.arrived.notify_one();
+        hold.release.notified().await;
+    }
     match next {
         Some(Turn {
             refusal: Some((status, kind, message, request_id)),
