@@ -15,7 +15,7 @@
 //!   with `documents` (each at version 1), under the clax's db rules
 //!   `rules` (whose private prefixes are `self_prefixes`): the outer
 //!   arguments are checked against the surface (`invalid_args`), then the
-//!   library runs in a fresh sandbox, as a run's call does. `expect` is
+//!   library runs in a library service of its own, as a run's call does. `expect` is
 //!   what it settles as, `{value}` or `{code}` (or `{nested: n}`, the
 //!   value `{"n": …}` nested `n` objects deep, which a JSON reader
 //!   bounded at 128 levels could not read from the fixture itself; and
@@ -34,12 +34,13 @@
 
 use crate::common::sandbox;
 use clax_bot_sandbox::HostError;
+use clax_bot_sandbox::Sandbox;
 use clax_core::db::Rules;
 use clax_core::{CoreError, Result};
 use clax_pack::ValidPack;
 use clax_pack_run::{
     Deps, Gate, InnerJournal, InnerWrite, Level, LibraryCall, LibraryDocs, LibraryLimits,
-    MemoryJournal, Nest, ScratchDocs, Tree, call_library_at,
+    MemoryJournal, Nest, ScratchDocs, Tree, call_library_at, service_spec,
 };
 use clax_store::docs::{BatchWrite, Doc, DocPage, Filter, Written};
 use clax_store::landed::WriteFailed;
@@ -292,9 +293,10 @@ async fn run_case(pack: &ValidPack, packs: &[ValidPack], case: &Value) -> (Value
                 },
             };
             let tree = Tree::new(LibraryLimits::default());
+            let service = sandbox.serve(service_spec(packs, LibraryLimits::default()));
             let deps = Deps {
                 packs,
-                sandbox: &sandbox,
+                service: &*service,
                 cancel: &cancel,
             };
             let nest = Nest::new(deps, &level, 0, 0, &tree);

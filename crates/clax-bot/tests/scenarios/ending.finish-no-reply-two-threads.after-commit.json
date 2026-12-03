@@ -541,6 +541,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "files.replace",
+            "seq": 0,
             "target": "index.html"
           },
           {
@@ -548,6 +549,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "draft.publish",
+            "seq": 1,
             "target": "<artifact>"
           }
         ],

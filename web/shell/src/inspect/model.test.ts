@@ -1,16 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { FileMeta } from "../api";
-import type { PackApprovalsView, PackView } from "../caps/pack-approval";
-import { type ClaxRun, type FileNode, TEXT_MAX, capabilityLines, docText, fileCount, fileTree, fileUrl, inspectHref, numbered, packLines, parseInspect, runRows, showAs, whoOf } from "./model";
+import { type ClaxRun, type FileNode, TEXT_MAX, capabilityLines, changeOf, comparedFiles, docText, fileCount, fileTree, fileUrl, inspectHref, numbered, parseInspect, runRows, showAs, whoOf } from "./model";
 
 const meta = (content_type: string, size = 10): FileMeta => ({ content_type, size });
 const shape = (nodes: FileNode[]): unknown[] => nodes.map(n => (n.kind === "dir" ? [n.name, shape(n.children)] : n.name));
 
 describe("the page's address", () => {
   it("reads the clax, the part and what is open in it, and writes them back", () => {
-    expect(parseInspect("/inspect/7q3k9mzx2b4t", "")).toEqual({ id: "7q3k9mzx2b4t", tab: "files", version: null, file: null, run: null, collection: null });
-    const r = parseInspect("/inspect/7q3k9mzx2b4t", "?tab=runs&v=3&file=packs%2Fboard%2Flib.js&run=R1&c=cards");
-    expect(r).toEqual({ id: "7q3k9mzx2b4t", tab: "runs", version: 3, file: "packs/board/lib.js", run: "R1", collection: "cards" });
+    expect(parseInspect("/inspect/7q3k9mzx2b4t", "")).toEqual({ id: "7q3k9mzx2b4t", tab: "files", version: null, compare: null, file: null, run: null, collection: null });
+    const r = parseInspect("/inspect/7q3k9mzx2b4t", "?tab=runs&v=3&cmp=2&file=packs%2Fboard%2Flib.js&run=R1&c=cards");
+    expect(r).toEqual({ id: "7q3k9mzx2b4t", tab: "runs", version: 3, compare: 2, file: "packs/board/lib.js", run: "R1", collection: "cards" });
     expect(parseInspect(new URL(inspectHref(r!), "http://x").pathname, new URL(inspectHref(r!), "http://x").search)).toEqual(r);
     expect(inspectHref({ id: "7q3k9mzx2b4t", tab: "files" })).toBe("/inspect/7q3k9mzx2b4t");
   });
@@ -19,7 +18,7 @@ describe("the page's address", () => {
     expect(parseInspect("/inspect/7q3k9mzx2b4t/x", "")).toBeNull();
     expect(parseInspect("/a/7q3k9mzx2b4t", "")).toBeNull();
     expect(parseInspect("/inspect/7q3k9mzx2b4t", "?tab=nope&v=0")).toMatchObject({ tab: "files", version: null });
-    expect(parseInspect("/inspect/7q3k9mzx2b4t", "?v=-2")).toMatchObject({ version: null });
+    expect(parseInspect("/inspect/7q3k9mzx2b4t", "?v=-2&cmp=x")).toMatchObject({ version: null, compare: null });
   });
 });
 
@@ -53,12 +52,25 @@ describe("a version's files", () => {
     expect(showAs("logo.svg", meta("image/svg+xml")).as).toBe("text");
     expect(showAs("logo.png", meta("image/png")).as).toBe("image");
     expect(showAs("a.bin", meta("application/octet-stream"))).toEqual({ as: "binary", note: "Not text or an image this page shows." });
-    expect(showAs("big.json", meta("application/json", TEXT_MAX + 1))).toEqual({ as: "binary", note: "Too large to show here (over 1 MiB)." });
+    expect(showAs("big.json", meta("application/json", TEXT_MAX + 1))).toEqual({ as: "binary", note: "Too large to show here (over 16 MiB)." });
+    expect(showAs("largest.json", meta("application/json", TEXT_MAX)).as).toBe("text");
   });
   it("numbers a text's lines from 1, a final newline ending the last", () => {
     expect(numbered("a\nb\n")).toEqual([{ n: 1, text: "a" }, { n: 2, text: "b" }]);
     expect(numbered("a\r\nb")).toEqual([{ n: 1, text: "a" }, { n: 2, text: "b" }]);
     expect(numbered("")).toEqual([{ n: 1, text: "" }]);
+  });
+  it("compared with another version, lists both versions' files and says what became of each", () => {
+    const a = (sha256: string, size = 10): FileMeta => ({ content_type: "text/plain", size, sha256 });
+    const before = { "same.txt": a("1"), "edited.txt": a("2"), "gone.txt": a("3") };
+    const after = { "same.txt": a("1"), "edited.txt": a("4"), "new.txt": a("5") };
+    expect(Object.keys(comparedFiles(after, before)).sort()).toEqual(["edited.txt", "gone.txt", "new.txt", "same.txt"]);
+    expect(comparedFiles(after, before)["gone.txt"]).toBe(before["gone.txt"]);
+    expect(["same.txt", "edited.txt", "gone.txt", "new.txt"].map(p => changeOf(before[p as keyof typeof before], after[p as keyof typeof after])))
+      .toEqual(["same", "changed", "removed", "added"]);
+    // Without hashes, a size tells a change; the same size tells nothing.
+    expect(changeOf(meta("text/plain", 3), meta("text/plain", 4))).toBe("changed");
+    expect(changeOf(meta("text/plain", 3), meta("text/plain", 3))).toBe("unknown");
   });
   it("reads a file from its version's route, each segment encoded", () => {
     expect(fileUrl("7q3k9mzx2b4t", 2, "packs/my pack/a#b.js")).toBe("/api/artifacts/7q3k9mzx2b4t/versions/2/files/packs/my%20pack/a%23b.js");
@@ -72,33 +84,6 @@ describe("what it declares", () => {
       { name: "net", state: "Waiting for approval" },
       { name: "sample", state: "Declared, not in force" },
     ]);
-  });
-  const pack = (state: PackView["state"], o: Partial<PackView> = {}): PackView => ({
-    name: "board", hash: `sha256:${"a".repeat(64)}`, clax_pack: "1", data: 1, state, in_force: null, approvals: [], ...o,
-  });
-  const view = (...packs: PackView[]): PackApprovalsView => ({ version: 3, packs });
-  it("names each pack's hash and says what its state means, for each of the four", () => {
-    const lines = packLines(view(pack("waiting"), pack("in_force"), pack("serving"), pack("withdrawn")));
-    expect(lines.map(l => [l.hash, l.state])).toEqual([
-      [`sha256:${"a".repeat(12)}`, "Waiting for approval"],
-      [`sha256:${"a".repeat(12)}`, "In force"],
-      [`sha256:${"a".repeat(12)}`, "Approved, not in force"],
-      [`sha256:${"a".repeat(12)}`, "Withdrawn: its calls are refused"],
-    ]);
-    expect(lines[0].words).toMatch(/^Waits for your approval/);
-    expect(lines[3].words).toMatch(/^Withdrawn/);
-    expect(lines[0].full).toBe(`sha256:${"a".repeat(64)}`);
-  });
-  it("says what its tests did on this build, and which earlier hashes still serve", () => {
-    const older = `sha256:${"b".repeat(64)}`;
-    const [l] = packLines(view(pack("waiting", {
-      in_force: older,
-      tests: { build: "b", status: "passed", passed: 2, total: 2, accepted: null },
-      approvals: [{ name: "board", hash: older, version: 1, needs: {}, deps: [], thread_ops: [], data: 1, approved_at: "t", by: "owner", withdrawn_at: null, withdrawn_by: null }],
-    })));
-    expect(l.tests).toBe("Its 2 library tests pass on this build of Clax.");
-    expect(l.serving).toEqual([`sha256:${"b".repeat(12)}: approved for v1, in force`]);
-    expect(packLines(null)).toEqual([]);
   });
 });
 

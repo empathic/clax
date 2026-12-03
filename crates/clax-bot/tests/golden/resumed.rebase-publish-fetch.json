@@ -509,6 +509,7 @@
           "ms": "<measured>",
           "ok": true,
           "op": "files.write",
+          "seq": 0,
           "target": "extra.css"
         },
         {
@@ -516,6 +517,7 @@
           "ms": "<measured>",
           "ok": true,
           "op": "draft.rebase",
+          "seq": 1,
           "target": "<artifact>"
         },
         {
@@ -523,6 +525,7 @@
           "ms": "<measured>",
           "ok": true,
           "op": "draft.publish",
+          "seq": 2,
           "target": "<artifact>"
         },
         {
@@ -530,6 +533,7 @@
           "ms": "<measured>",
           "ok": true,
           "op": "threads.reply",
+          "seq": 3,
           "target": "<thread-1>"
         },
         {
@@ -538,6 +542,7 @@
           "ms": "<measured>",
           "ok": true,
           "op": "web.fetch",
+          "seq": 4,
           "target": null,
           "web": {
             "source": "comment",
@@ -549,6 +554,7 @@
           "ms": "<measured>",
           "ok": true,
           "op": "files.list",
+          "seq": 5,
           "target": null
         }
       ],

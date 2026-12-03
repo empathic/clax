@@ -6,6 +6,7 @@
         "ms": "<measured>",
         "ok": true,
         "op": "files.list",
+        "seq": 0,
         "target": null
       },
       {
@@ -13,6 +14,7 @@
         "ms": "<measured>",
         "ok": true,
         "op": "files.read",
+        "seq": 1,
         "target": "index.html"
       },
       {
@@ -20,6 +22,7 @@
         "ms": "<measured>",
         "ok": false,
         "op": "files.read",
+        "seq": 2,
         "target": null
       },
       {
@@ -27,6 +30,7 @@
         "ms": "<measured>",
         "ok": false,
         "op": "files.read",
+        "seq": 3,
         "target": null
       },
       {
@@ -34,6 +38,7 @@
         "ms": "<measured>",
         "ok": false,
         "op": "files.read",
+        "seq": 4,
         "target": null
       },
       {
@@ -41,6 +46,7 @@
         "ms": "<measured>",
         "ok": false,
         "op": "files.read",
+        "seq": 5,
         "target": "nope.html"
       },
       {
@@ -48,6 +54,7 @@
         "ms": "<measured>",
         "ok": true,
         "op": "files.write",
+        "seq": 6,
         "target": "extra.css"
       },
       {
@@ -55,6 +62,7 @@
         "ms": "<measured>",
         "ok": false,
         "op": "files.write",
+        "seq": 7,
         "target": null
       },
       {
@@ -62,6 +70,7 @@
         "ms": "<measured>",
         "ok": true,
         "op": "files.replace",
+        "seq": 8,
         "target": "index.html"
       },
       {
@@ -69,6 +78,7 @@
         "ms": "<measured>",
         "ok": false,
         "op": "files.replace",
+        "seq": 9,
         "target": "index.html"
       },
       {
@@ -76,6 +86,7 @@
         "ms": "<measured>",
         "ok": false,
         "op": "files.replace",
+        "seq": 10,
         "target": "index.html"
       },
       {
@@ -83,6 +94,7 @@
         "ms": "<measured>",
         "ok": false,
         "op": "files.replace",
+        "seq": 11,
         "target": "index.html"
       },
       {
@@ -90,6 +102,7 @@
         "ms": "<measured>",
         "ok": false,
         "op": "files.replace",
+        "seq": 12,
         "target": "nope.html"
       },
       {
@@ -97,6 +110,7 @@
         "ms": "<measured>",
         "ok": true,
         "op": "files.delete",
+        "seq": 13,
         "target": "extra.css"
       },
       {
@@ -104,6 +118,7 @@
         "ms": "<measured>",
         "ok": false,
         "op": "files.delete",
+        "seq": 14,
         "target": "nope.css"
       },
       {
@@ -111,6 +126,7 @@
         "ms": "<measured>",
         "ok": false,
         "op": "draft.publish",
+        "seq": 15,
         "target": null
       },
       {
@@ -118,6 +134,7 @@
         "ms": "<measured>",
         "ok": false,
         "op": "draft.publish",
+        "seq": 16,
         "target": null
       },
       {
@@ -125,6 +142,7 @@
         "ms": "<measured>",
         "ok": false,
         "op": "draft.publish",
+        "seq": 17,
         "target": null
       },
       {
@@ -132,6 +150,7 @@
         "ms": "<measured>",
         "ok": false,
         "op": "draft.publish",
+        "seq": 18,
         "target": null
       },
       {
@@ -139,6 +158,7 @@
         "ms": "<measured>",
         "ok": false,
         "op": "draft.publish",
+        "seq": 19,
         "target": null
       },
       {
@@ -146,6 +166,7 @@
         "ms": "<measured>",
         "ok": false,
         "op": "threads.read",
+        "seq": 20,
         "target": "<thread-2>"
       },
       {
@@ -153,6 +174,7 @@
         "ms": "<measured>",
         "ok": false,
         "op": "threads.reply",
+        "seq": 21,
         "target": "<thread-2>"
       },
       {
@@ -160,6 +182,7 @@
         "ms": "<measured>",
         "ok": false,
         "op": "artifacts.create",
+        "seq": 22,
         "target": null
       },
       {
@@ -167,6 +190,7 @@
         "ms": "<measured>",
         "ok": true,
         "op": "draft.check",
+        "seq": 23,
         "target": "<artifact>"
       },
       {
@@ -174,6 +198,7 @@
         "ms": "<measured>",
         "ok": true,
         "op": "files.write",
+        "seq": 24,
         "target": "bad.html"
       },
       {
@@ -181,6 +206,7 @@
         "ms": "<measured>",
         "ok": true,
         "op": "draft.check",
+        "seq": 25,
         "target": "<artifact>"
       },
       {
@@ -188,6 +214,7 @@
         "ms": "<measured>",
         "ok": true,
         "op": "files.delete",
+        "seq": 26,
         "target": "bad.html"
       },
       {
@@ -195,6 +222,7 @@
         "ms": "<measured>",
         "ok": true,
         "op": "draft.publish",
+        "seq": 27,
         "target": "<artifact>"
       },
       {
@@ -202,6 +230,7 @@
         "ms": "<measured>",
         "ok": false,
         "op": "draft.publish",
+        "seq": 28,
         "target": "<artifact>"
       }
     ],

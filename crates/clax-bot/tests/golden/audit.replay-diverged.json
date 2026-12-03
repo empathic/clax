@@ -377,6 +377,7 @@
       "ms": "<measured>",
       "ok": true,
       "op": "files.list",
+      "seq": 0,
       "target": null
     },
     {
@@ -384,6 +385,7 @@
       "ms": "<measured>",
       "ok": false,
       "op": "threads.reply",
+      "seq": 1,
       "target": null
     }
   ],

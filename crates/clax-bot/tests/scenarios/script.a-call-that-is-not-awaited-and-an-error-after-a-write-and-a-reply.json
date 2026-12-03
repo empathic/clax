@@ -1003,6 +1003,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "files.write",
+            "seq": 0,
             "target": "extra.css"
           },
           {
@@ -1010,6 +1011,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "threads.reply",
+            "seq": 1,
             "target": "<thread-1>"
           }
         ],
@@ -1116,6 +1118,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "files.read",
+            "seq": 0,
             "target": "extra.css"
           }
         ],

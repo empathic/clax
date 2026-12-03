@@ -98,7 +98,7 @@ export const agentRun = (o: Partial<AgentRun> = {}): AgentRun => {
   const { steps: _steps, ...summary } = agentBotRun();
   return {
     ...summary, agent: "board/groomer", kind: "board.groom", result: null,
-    packs: [{ name: "board", hash: HASH }], packs_left_out: [{ name: "notes", why: "waiting" }], variant: null, tier: "quick", kept: null, ...o,
+    packs: [{ name: "board", hash: HASH }], packs_left_out: [{ name: "notes", why: "tests_failed" }], variant: null, tier: "quick", kept: null, ...o,
   };
 };
 /** A long-lived state as `GET /api/artifacts/<id>/kept` lists it. */

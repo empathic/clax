@@ -1256,6 +1256,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "threads.read",
+            "seq": 0,
             "target": "<thread-1>"
           },
           {
@@ -1263,6 +1264,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "db.get",
+            "seq": 1,
             "target": "notes/a"
           },
           {
@@ -1270,6 +1272,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "db.set",
+            "seq": 2,
             "target": "notes/b"
           },
           {
@@ -1277,6 +1280,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "db.update",
+            "seq": 3,
             "target": "notes/a"
           },
           {
@@ -1284,6 +1288,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "db.delete",
+            "seq": 4,
             "target": "notes/b"
           },
           {
@@ -1291,6 +1296,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "db.list",
+            "seq": 5,
             "target": "notes"
           },
           {
@@ -1298,6 +1304,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "files.write",
+            "seq": 6,
             "target": "extra.css"
           },
           {
@@ -1305,6 +1312,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "draft.publish",
+            "seq": 7,
             "target": "<artifact>"
           },
           {
@@ -1312,6 +1320,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "draft.publish",
+            "seq": 8,
             "target": "<artifact>"
           },
           {
@@ -1319,6 +1328,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "threads.reply",
+            "seq": 9,
             "target": "<thread-1>"
           },
           {
@@ -1326,6 +1336,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "db.collections",
+            "seq": 10,
             "target": null
           }
         ],

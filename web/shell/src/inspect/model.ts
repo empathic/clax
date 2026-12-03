@@ -2,15 +2,16 @@
 // holds and what it has done, as pure functions over what the daemon's
 // read routes answer. The page's address (`parseInspect`, `inspectHref`);
 // a version's files as a tree, and how each is shown (`fileTree`,
-// `showAs`, `numbered`); what the clax declares, and each pack's state
-// (`capabilityLines`, `packLines`); and its runs, one row each
-// (`runRows`). Everything a stored file, a pack or a run says is its
-// author's text: the page shows it as text, never as markup.
+// `showAs`, `numbered`), and what became of each between two versions
+// (`changeOf`, `comparedFiles`); the capabilities the clax declares
+// (`capabilityLines`; its packs are `packs.ts`'s); and its runs, one row
+// each (`runRows`).
+// Everything a stored file, a pack or a run says is its author's text: the
+// page shows it as text, never as markup.
 import type { FileMeta } from "../api";
 import type { RunSummary } from "../bot/api";
 import { bytesText } from "../bot/agent-run";
 import { credits, runStatus } from "../bot/model";
-import { type PackApprovalsView, shortHash, stateLabel, stateWords, testWords } from "../caps/pack-approval";
 import type { PermissionsView } from "../ui/permissions-model";
 import { relativeTime } from "../format";
 
@@ -26,24 +27,26 @@ export const TABS: { id: Tab; label: string }[] = [
 ];
 
 /** What the page's address names: the clax, the part shown, and within it
- * the version (null: the version in force) and file, the run, or the
- * collection open. */
-export type InspectRoute = { id: string; tab: Tab; version: number | null; file: string | null; run: string | null; collection: string | null };
+ * the version (null: the current version), the version it is compared
+ * with (null: none) and the file, the run, or the collection open. */
+export type InspectRoute = { id: string; tab: Tab; version: number | null; compare: number | null; file: string | null; run: string | null; collection: string | null };
 
 const ID = /^[0-9a-hj-km-np-tv-z]{12}$/;
 const isTab = (t: string | null): t is Tab => TABS.some(x => x.id === t);
 
-/** The route `/inspect/<id>?tab=…&v=…&file=…&run=…&c=…` names, or null for a path that is none. */
+const versionOf = (v: string | null) => (v && /^[1-9]\d{0,8}$/.test(v) ? Number(v) : null);
+
+/** The route `/inspect/<id>?tab=…&v=…&cmp=…&file=…&run=…&c=…` names, or null for a path that is none. */
 export function parseInspect(pathname: string, search: string): InspectRoute | null {
   const m = /^\/inspect\/([^/]+)\/?$/.exec(pathname);
   if (!m || !ID.test(m[1])) return null;
   const q = new URLSearchParams(search);
-  const v = q.get("v");
   const tab = q.get("tab");
   return {
     id: m[1],
     tab: isTab(tab) ? tab : "files",
-    version: v && /^[1-9]\d{0,8}$/.test(v) ? Number(v) : null,
+    version: versionOf(q.get("v")),
+    compare: versionOf(q.get("cmp")),
     file: q.get("file") || null,
     run: q.get("run") || null,
     collection: q.get("c") || null,
@@ -55,6 +58,7 @@ export function inspectHref(r: Pick<InspectRoute, "id"> & Partial<InspectRoute>)
   const q = new URLSearchParams();
   if (r.tab && r.tab !== "files") q.set("tab", r.tab);
   if (r.version) q.set("v", String(r.version));
+  if (r.compare) q.set("cmp", String(r.compare));
   if (r.file) q.set("file", r.file);
   if (r.run) q.set("run", r.run);
   if (r.collection) q.set("c", r.collection);
@@ -99,8 +103,11 @@ export function fileCount(nodes: FileNode[]): number {
   return nodes.reduce((n, x) => n + (x.kind === "file" ? 1 : fileCount(x.children)), 0);
 }
 
-/** The largest text the page shows as text; a larger file shows its size and type. */
-export const TEXT_MAX = 1024 * 1024;
+/** The largest text the page shows as text: the largest file a version
+ * holds, which is the most the file route returns of one
+ * (`clax_core::publish::MAX_FILE_BYTES`, 16 MiB). A larger file, such as an
+ * asset, shows its size and type. */
+export const TEXT_MAX = 16 * 1024 * 1024;
 /** Images the page shows as images: raster formats, which an `<img>` draws
  * and never runs. SVG is shown as its source, like any other text. */
 export const IMAGE_TYPES: ReadonlySet<string> = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp", "image/x-icon", "image/vnd.microsoft.icon"]);
@@ -128,6 +135,28 @@ export function numbered(text: string): { n: number; text: string }[] {
   return lines.map((t, i) => ({ n: i + 1, text: t }));
 }
 
+/** What became of a file from one version (`before`) to another (`after`):
+ * `added`, `removed`, `changed`, `same`, or `unknown` when both have it
+ * with the same size and no hash to tell them apart. */
+export type Change = "added" | "removed" | "changed" | "same" | "unknown";
+
+/** What became of the file whose metadata is `before` in one version and `after` in another (undefined where it is absent). */
+export function changeOf(before: FileMeta | undefined, after: FileMeta | undefined): Change {
+  if (!before) return after ? "added" : "same";
+  if (!after) return "removed";
+  if (before.sha256 && after.sha256) return before.sha256 === after.sha256 ? "same" : "changed";
+  return before.size !== after.size ? "changed" : "unknown";
+}
+
+/** The files a comparison lists: those of the version shown (`after`), and
+ * those only the version it is compared with (`before`) has, which it
+ * shows as removed. */
+export function comparedFiles(after: Record<string, FileMeta>, before: Record<string, FileMeta>): Record<string, FileMeta> {
+  const out = { ...after };
+  for (const [p, m] of Object.entries(before)) if (!Object.hasOwn(out, p)) out[p] = m;
+  return out;
+}
+
 /** The route that reads a file's stored bytes. */
 export function fileUrl(id: string, version: number, path: string): string {
   return `/api/artifacts/${encodeURIComponent(id)}/versions/${version}/files/${path.split("/").map(encodeURIComponent).join("/")}`;
@@ -144,22 +173,6 @@ export function capabilityLines(p: Pick<PermissionsView, "declared" | "in_force"
   return Object.keys(p.declared).sort().map(name => ({
     name,
     state: waiting.has(name) ? "Waiting for approval" : Object.hasOwn(p.in_force, name) ? "In force" : "Declared, not in force",
-  }));
-}
-
-/** One pack the version in force carries: its name, its hash (short and whole), its state, what that means, and its tests on this build. */
-export type PackLine = { name: string; hash: string; full: string; state: string; words: string; tests: string | null; serving: string[] };
-
-/** Each pack `v` lists, in its order. */
-export function packLines(v: PackApprovalsView | null): PackLine[] {
-  return (v?.packs ?? []).map(p => ({
-    name: p.name,
-    hash: shortHash(p.hash),
-    full: p.hash,
-    state: stateLabel(p),
-    words: stateWords(p),
-    tests: testWords(p),
-    serving: p.approvals.filter(a => a.withdrawn_at === null && a.hash !== p.hash).map(a => `${shortHash(a.hash)}: approved for v${a.version}, ${a.hash === p.in_force ? "in force" : "serving the runs that started on it"}`),
   }));
 }
 
@@ -204,8 +217,6 @@ export function runRows(runs: ClaxRun[], now: Date): RunRow[] {
 export type Doc = { path: string; id: string; data: unknown; version: number; updated_at?: string };
 /** A collection as `GET /api/artifacts/<id>/docs:collections` lists it. */
 export type Collection = { path: string; count: number };
-/** How many documents a page of a collection shows. */
-export const DOCS_PAGE = 25;
 
 /** A document's data as indented JSON text. */
 export function docText(data: unknown): string {

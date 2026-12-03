@@ -6,14 +6,15 @@
 //! same call made again over its journal answers as it did and writes
 //! nothing twice.
 
-use crate::common::sandbox;
+use crate::common::{Counting as CountingSandbox, sandbox};
 use crate::interrupted::Faulty;
 use async_trait::async_trait;
-use clax_bot_sandbox::{CancelToken, HostError};
+use clax_bot_sandbox::{CancelToken, HostError, Sandbox};
 use clax_pack::ValidPack;
 use clax_pack_run::{
     AllowAll, Deps, Gate, InnerJournal, InnerRow, Level, LibraryCall, LibraryDocs, LibraryEnd,
     LibraryLimits, LibraryOutcome, MemoryJournal, Nest, ScratchDocs, Tree, call_library_at,
+    service_spec,
 };
 use clax_store::app_data::OpId;
 use serde_json::{Value, json};
@@ -162,9 +163,10 @@ async fn run(
     if !journal.all().is_empty() {
         tree.began();
     }
+    let service = sandbox.serve(service_spec(packs, LibraryLimits::default()));
     let deps = Deps {
         packs,
-        sandbox: &sandbox,
+        service: &*service,
         cancel: &cancel,
     };
     let nest = Nest::new(deps, &level, 0, 0, &tree);
@@ -204,9 +206,9 @@ async fn a_dependency_call_answers_and_its_rows_nest_under_it() {
     let out = run(&packs, &docs, &journal, &[], &AllowAll).await;
     assert_eq!(out.settled, Ok(json!([1, 1])));
     assert!(out.landed);
-    // Two sandboxes were alive at once: the tree's memory is both.
+    // Both calls ran in the one service: the tree's memory is its.
     let one = LibraryLimits::default().0.memory_bytes;
-    assert_eq!(out.usage.memory_bytes, 2 * one);
+    assert_eq!(out.usage.memory_bytes, one);
     let rows: Vec<(Vec<u8>, String)> = journal.all().into_iter().map(|(p, r)| (p, r.op)).collect();
     assert_eq!(
         rows,
@@ -381,9 +383,10 @@ async fn a_replayed_read_of_a_dependency_does_not_land_the_tree() {
         seed: 0,
         limits: LibraryLimits::default(),
     };
+    let service = sandbox.serve(service_spec(&packs, LibraryLimits::default()));
     let deps = Deps {
         packs: &packs,
-        sandbox: &sandbox,
+        service: &*service,
         cancel: &cancel,
     };
     let again = call_library_at(&call, Nest::new(deps, &level, 0, 0, &tree)).await;
@@ -392,87 +395,43 @@ async fn a_replayed_read_of_a_dependency_does_not_land_the_tree() {
     assert!(again.settled.unwrap_err().retryable);
 }
 
-/// A sandbox that keeps the title and `nests` of each script it is given,
-/// in the order they start, and runs it in the native sandbox.
-struct Nests {
-    seen: std::sync::Mutex<Vec<(String, u8, bool)>>,
-}
-
-#[async_trait]
-impl clax_bot_sandbox::Sandbox for Nests {
-    async fn run(
-        &self,
-        script: &clax_bot_sandbox::Script,
-        host: &dyn clax_bot_sandbox::Host,
-        limits: &clax_bot_sandbox::Limits,
-        cancel: &CancelToken,
-    ) -> clax_bot_sandbox::ScriptOutcome {
-        self.seen
-            .lock()
-            .unwrap()
-            .push((script.title.clone(), script.nests, script.body_checked));
-        clax_bot_sandbox::Sandbox::run(&sandbox(), script, host, limits, cancel).await
-    }
-}
-
-/// A library reserves the depth its dependencies can reach below it, and
-/// each one below what is left below it: `t` calls `d`, which calls
-/// nothing, so `t`'s script may start one run below it and `d`'s none.
-/// The outer call here is made as `run_case` makes a pack's case at a
-/// publish (`call_library_at` at depth 0 over the version's packs), so a
-/// case's outermost load reserves 1 + its dependency depth; each body is
-/// one the validator checked.
+/// A dependency call is answered by the dependency's library in the one
+/// service its caller runs in: one service made, started once, for the
+/// call of `t` and the call of `d` it makes, and every later call of
+/// either on it.
 #[tokio::test]
-async fn each_library_s_script_nests_the_depth_of_the_chain_below_it() {
+async fn a_dependency_call_uses_the_one_service() {
     let packs = packs();
-    assert_eq!(clax_pack_run::chain_levels("t", &packs), 2);
-    assert_eq!(clax_pack_run::chain_levels("d", &packs), 1);
-    assert_eq!(clax_pack_run::chain_levels("nothing", &packs), 0);
     let docs = store();
-    let level = clax_pack_run::MemoryLevel {
-        journal: MemoryJournal::new(),
-        docs: &docs,
-    };
-    let nests = Nests {
-        seen: std::sync::Mutex::new(Vec::new()),
-    };
+    let sandbox = CountingSandbox::new();
+    let service = sandbox.serve(service_spec(&packs, LibraryLimits::default()));
     let cancel = CancelToken::new();
     let pack = packs.iter().find(|p| p.name == "t").unwrap();
-    let call = LibraryCall {
-        pack,
-        op: "any",
-        args: vec![],
-        now_ms: 0,
-        seed: 0,
-        limits: LibraryLimits::default(),
-    };
-    let tree = Tree::new(LibraryLimits::default());
-    let deps = Deps {
-        packs: &packs,
-        sandbox: &nests,
-        cancel: &cancel,
-    };
-    let out = call_library_at(&call, Nest::new(deps, &level, 0, 0, &tree)).await;
-    assert_eq!(out.settled, Ok(json!([1, 1])));
-    assert_eq!(
-        *nests.seen.lock().unwrap(),
-        [
-            ("t/lib.js".to_string(), 1, true),
-            ("d/lib.js".to_string(), 0, true)
-        ]
-    );
-    // Called with no dependency among the packs given, `t` reserves
-    // nothing below it.
-    nests.seen.lock().unwrap().clear();
-    let alone = Deps {
-        packs: &packs[..0],
-        sandbox: &nests,
-        cancel: &cancel,
-    };
-    let tree = Tree::new(LibraryLimits::default());
-    let _ = call_library_at(&call, Nest::new(alone, &level, 0, 0, &tree)).await;
-    assert_eq!(
-        nests.seen.lock().unwrap()[0],
-        ("t/lib.js".to_string(), 0, true)
-    );
+    for (k, want) in [json!([1, 1]), json!([2, 2]), json!([3, 3])]
+        .into_iter()
+        .enumerate()
+    {
+        let level = clax_pack_run::MemoryLevel {
+            journal: MemoryJournal::new(),
+            docs: &docs,
+        };
+        let call = LibraryCall {
+            pack,
+            op: "any",
+            args: vec![],
+            now_ms: 0,
+            seed: u32::try_from(k).unwrap(),
+            limits: LibraryLimits::default(),
+        };
+        let tree = Tree::new(LibraryLimits::default());
+        let deps = Deps {
+            packs: &packs,
+            service: &*service,
+            cancel: &cancel,
+        };
+        let out = call_library_at(&call, Nest::new(deps, &level, 0, 0, &tree)).await;
+        assert_eq!(out.settled, Ok(want), "{out:?}");
+    }
+    assert_eq!(sandbox.services(), 1);
+    assert_eq!(service.starts(), 1);
 }

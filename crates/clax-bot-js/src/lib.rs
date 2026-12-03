@@ -67,8 +67,10 @@
 use clax_bot_sandbox::{
     CODE_CANCELLED, CODE_INVALID_ARGS, CODE_SCRIPT_FINISHED, CODE_WAITING, CallRecord, CancelToken,
     ErrorKind, Host, HostError, HostReply, Limits, LogBuffer, Sandbox, Script, ScriptError,
-    ScriptOutcome, Thrown, check_body_async, prelude_for, validate_ops, wrap,
+    ScriptOutcome, Service, ServiceSpec, Thrown, check_body_async, prelude_for, validate_ops, wrap,
 };
+
+mod service;
 use futures_channel::mpsc;
 use futures_util::StreamExt;
 use rquickjs::context::EvalOptions;
@@ -142,7 +144,7 @@ impl Default for Watchdog {
 }
 
 impl Watchdog {
-    fn deadline(&self, cpu_ms: u64) -> Duration {
+    pub(crate) fn deadline(&self, cpu_ms: u64) -> Duration {
         Duration::from_millis(cpu_ms)
             .saturating_mul(self.factor)
             .max(self.floor)
@@ -159,7 +161,7 @@ pub struct Abandoned {
 }
 
 #[derive(Default)]
-struct Pool {
+pub(crate) struct Pool {
     state: Mutex<Abandoned>,
     ended: Condvar,
 }
@@ -171,10 +173,10 @@ struct Pool {
 pub struct QuickJs {
     ops: Arc<[String]>,
     op_set: Arc<HashSet<String>>,
-    clock: Arc<dyn CpuClock>,
-    watchdog: Watchdog,
-    abandon_cap: usize,
-    pool: Arc<Pool>,
+    pub(crate) clock: Arc<dyn CpuClock>,
+    pub(crate) watchdog: Watchdog,
+    pub(crate) abandon_cap: usize,
+    pub(crate) pool: Arc<Pool>,
 }
 
 impl std::fmt::Debug for QuickJs {
@@ -279,23 +281,23 @@ impl QuickJs {
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// What the engine thread shares with the run's caller.
-struct RunShared {
-    cancel: AtomicBool,
-    cpu_us: AtomicU64,
-    peak: AtomicU64,
-    logs: Mutex<LogBuffer>,
+pub(crate) struct RunShared {
+    pub(crate) cancel: AtomicBool,
+    pub(crate) cpu_us: AtomicU64,
+    pub(crate) peak: AtomicU64,
+    pub(crate) logs: Mutex<LogBuffer>,
     /// (abandoned, exited), changed under the pool's lock.
-    fate: Mutex<(bool, bool)>,
+    pub(crate) fate: Mutex<(bool, bool)>,
 }
 
 /// Gives up on a run's engine: tells it to stop, and counts it while it
 /// still runs.
-fn abandon(pool: &Pool, run: &RunShared) {
+pub(crate) fn abandon(pool: &Pool, run: &RunShared) {
     run.cancel.store(true, Ordering::SeqCst);
     let mut state = lock(&pool.state);
     let mut fate = lock(&run.fate);
@@ -307,9 +309,9 @@ fn abandon(pool: &Pool, run: &RunShared) {
 }
 
 /// Marks the engine thread ended, whichever way it ends.
-struct ExitGuard {
-    pool: Arc<Pool>,
-    run: Arc<RunShared>,
+pub(crate) struct ExitGuard {
+    pub(crate) pool: Arc<Pool>,
+    pub(crate) run: Arc<RunShared>,
 }
 
 impl Drop for ExitGuard {
@@ -353,7 +355,7 @@ enum ToHost {
 
 type Reply = (u32, Result<Json, HostError>);
 
-fn micros(d: Duration) -> u64 {
+pub(crate) fn micros(d: Duration) -> u64 {
     u64::try_from(d.as_micros()).unwrap_or(u64::MAX)
 }
 
@@ -598,11 +600,15 @@ impl Sandbox for QuickJs {
         outcome.wall_us = micros(started.elapsed());
         outcome
     }
+
+    fn serve(&self, spec: ServiceSpec) -> Box<dyn Service> {
+        service::serve(self, spec)
+    }
 }
 
 /// Why the engine stopped the script from outside it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Stop {
+pub(crate) enum Stop {
     Cpu,
     Calls,
     Cancelled,
@@ -632,12 +638,12 @@ struct Shared {
 
 /// The engine's own state the interrupt handler reads and writes.
 #[derive(Default)]
-struct Interrupt {
-    stop: Cell<Option<Stop>>,
+pub(crate) struct Interrupt {
+    pub(crate) stop: Cell<Option<Stop>>,
     /// Set while the engine probes the runtime for its out-of-memory
     /// state; `hit` records that the handler ran during the probe.
-    probing: Cell<bool>,
-    hit: Cell<bool>,
+    pub(crate) probing: Cell<bool>,
+    pub(crate) hit: Cell<bool>,
 }
 
 struct Engine {
@@ -659,7 +665,7 @@ fn file_name(title: &str) -> String {
     }
 }
 
-fn eval_options(file: &str) -> EvalOptions {
+pub(crate) fn eval_options(file: &str) -> EvalOptions {
     let mut options = EvalOptions::default();
     options.filename = Some(file.to_string());
     options.strict = false;
@@ -673,7 +679,7 @@ fn line_in(stack: &str, file: &str) -> Option<u64> {
 }
 
 /// The source's line of `file` named first in `stack`.
-fn source_line_in(stack: &str, file: &str) -> Option<u64> {
+pub(crate) fn source_line_in(stack: &str, file: &str) -> Option<u64> {
     let key = format!("{file}:");
     let mut from = 0;
     while let Some(at) = stack[from..].find(&key) {
@@ -913,9 +919,6 @@ impl Engine {
             if let Some(d) = self.script.determinism {
                 options.set("nowMs", d.now_ms as f64).map_err(caught)?;
                 options.set("seed", f64::from(d.seed)).map_err(caught)?;
-            }
-            if self.script.clax_error {
-                options.set("claxError", true).map_err(caught)?;
             }
             let ops: Vec<String> = self.ops.to_vec();
             let api: Object = prelude
@@ -1193,7 +1196,7 @@ impl Engine {
 }
 
 /// The bytes the runtime's allocator holds.
-fn heap_bytes(rt: &Runtime) -> u64 {
+pub(crate) fn heap_bytes(rt: &Runtime) -> u64 {
     u64::try_from(rt.memory_usage().malloc_size).unwrap_or(0)
 }
 

@@ -1,8 +1,8 @@
 //! `clax publish` of a clax with packs (the Pack API reference, 9.1 and
 //! 9.2), against a daemon of its own: a refusal for the packs' tests says
 //! each case as `clax pack test` does, and `--json` gives the daemon's
-//! whole error; a version that carries a pack says nothing waits: the
-//! pack is in force once the version is current.
+//! whole error; a version that carries a pack says nothing of it: a new
+//! run binds the pack once the version is current.
 use crate::common::Env;
 use std::path::Path;
 
@@ -124,6 +124,6 @@ fn a_version_with_a_pack_says_nothing_waits() {
     assert_eq!(code, Some(0), "{out}{err}");
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["waiting"], serde_json::Value::Null, "{v}");
-    assert_eq!(v["packs_waiting"], serde_json::json!([]), "{v}");
+    assert!(v.get("packs_waiting").is_none(), "{v}");
     e.stop();
 }

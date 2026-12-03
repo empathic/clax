@@ -12,9 +12,10 @@
 //! answered from that record before anything could refuse it; the guard
 //! is the run's write right (`bot_guard`) and the pack's
 //! (`clax_bot::library::PackGuard::unwritable_in`: for the library's pin
-//! and the pin of each library above it in the call tree, approval not
-//! withdrawn and the stored shape not moved past the hash's `data`; for
-//! each pack it depends on, approval not withdrawn); the batch is made
+//! and the pin of each library above it in the call tree, a version of the
+//! clax carries the hash and the stored shape has not moved past the
+//! hash's `data`; for each pack it depends on, a version carries its
+//! hash); the batch is made
 //! under the operation ID, and its row journaled with no guard. Then the
 //! documents' changes are announced. Its failure reaches the library host
 //! as `app_write` answered it (`WriteFailed`): a failure once the batch
@@ -30,9 +31,9 @@
 //! documents are the trial's scratch store, the one the eval's start made
 //! where the host keeps them (`AppState::trial_stores`), opened and never
 //! made here, as its owner with no db rules; its batch goes through the same
-//! `clax_store::landed::app_write`, its guard the gate (the pack's
-//! approval), and lands there alone, announcing nothing to any page. The run has no artifact, so it reaches none
-//! ([`LibraryEnv::reach`]); its pack's approval is the gate's.
+//! `clax_store::landed::app_write`, its guard the gate (a version of
+//! the clax carries the pinned hash), and lands there alone, announcing nothing to any page. The run has no artifact, so it reaches none
+//! ([`LibraryEnv::reach`]); its pinned hash is the gate's.
 //!
 //! A change announced from the store's record is one the write did not
 //! announce: a row is lost only when its journaling failed, before the
@@ -180,8 +181,8 @@ impl ServerLibraryEnv {
 /// [`clax_pack_run::ScratchDocs`] reads it, its batch made through
 /// [`clax_store::landed::app_write`] as every script write is: the
 /// journal's answer for the inner call's place, the batch the store holds
-/// under its operation ID, the gate (the pack's approval at the pinned
-/// hash), the batch under that ID, and the inner call's row with no
+/// under its operation ID, the gate (a version of the clax carries the
+/// pinned hash), the batch under that ID, and the inner call's row with no
 /// guard. A trial's write announces nothing. A call dropped between its
 /// write and its row leaves the write to be answered from the store when
 /// the call is made again.

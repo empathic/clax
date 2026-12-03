@@ -12,7 +12,7 @@
 //! 2. the write the artifact's store holds under the call's operation ID
 //!    (`AppData::applied`), when an earlier attempt landed it: answered
 //!    as it landed, before anything could refuse it;
-//! 3. the guard (the run's right, a pack's approval): the only step that
+//! 3. the guard (the run's right, a pack's pinned hash): the only step that
 //!    may refuse, and it runs before the write, never after;
 //! 4. the write, under the call's operation ID, given what the guard
 //!    produced;

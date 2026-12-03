@@ -35,8 +35,6 @@ export function tierWords(tier: Tier | null | undefined, model: string): string 
 }
 
 const LEFT_OUT: Record<string, string> = {
-  waiting: "it waits for approval",
-  withdrawn: "its approval was withdrawn",
   name_taken: "a surface joined to this clax takes its name",
   limit: "the run already had as many packs as a run may",
   unsupported: "this Clax cannot run it",

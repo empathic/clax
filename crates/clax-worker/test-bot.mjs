@@ -50,11 +50,11 @@
 // 9. a Worker that is not hosted, with a PUBLIC_ORIGIN that names no host:
 //    the admin's view reports that reason (no source, so no check of the
 //    binding replaces it);
-// 10. a thread run on a clax whose packs are in force binds them: the Pack
+// 10. a thread run on a clax binds the packs of its current version: the Pack
 //    API reference's board pack and a sprints pack whose library calls
 //    board.move, published through POST /api/artifacts (board's cases run
-//    on the Worker at the publish), in force with that version (sprints'
-//    write brought to thread runs by one approval call, record ef3fd214).
+//    on the Worker at the publish), each bringing the run every operation
+//    its library defines.
 //    A run on a clax without
 //    packs first reserves
 //    one isolate for its script; the pack run's script reserves three (its
@@ -322,16 +322,6 @@ const a = await clax.board.move("c1", "Done");
 const b = await clax.board.move("c3", "Done");
 return [a.column, b.column];
 `;
-
-/** Approves the pack `name` that clax `aid`'s current version carries, as
- * the owner, bringing `thread_ops` to thread runs: the one way a thread run
- * gets a library write until record ef3fd214's change. */
-async function approve(base, aid, name, thread_ops) {
-  const { packs } = await ok(base, "GET", `/api/artifacts/${aid}/pack-approvals`);
-  const p = packs.find((x) => x.name === name);
-  const { artifact } = await ok(base, "GET", `/api/artifacts/${aid}`);
-  await ok(base, "PUT", `/api/artifacts/${aid}/pack-approvals/${name}`, { version: artifact.current_version, hash: p.hash, thread_ops });
-}
 
 /** Opens the local binding run's first turn (8.), once the test has seen
  * the binding's check answer. */
@@ -779,12 +769,9 @@ async function main() {
       ["columns/Backlog", { position: 0 }],
       ["columns/Doing", { position: 1 }],
     ]) await ok(base, "PUT", `/api/artifacts/${pid}/docs/${path}`, { data });
-    // In force with the version that carries them, the packs bring a
-    // thread run their libraries' reads (board.cards); sprints.start is a
-    // write, which only an approval naming it brings until a thread run
-    // gets every library operation (record ef3fd214): the test's one
-    // approval call, which that change deletes.
-    await approve(base, pid, "sprints", ["sprints.start"]);
+    // Published with the version that carries them, the packs bring a
+    // thread run every operation their libraries define (sprints.start
+    // among them).
     const card = async () => (await ok(base, "GET", `/api/artifacts/${pid}/docs/cards/c1`)).doc;
     const seeded = await card();
     const pr = (await ok(base, "POST", "/api/bot/runs", { thread_ids: [await thread(base, pid, `Start the sprint, then read ${HELD}`)], artifact_id: pid })).run.id;
@@ -799,8 +786,8 @@ async function main() {
     const moved = await card();
     check(moved.data.column === "Doing" && moved.version > seeded.version, "the nested board.move's batch landed before the step committed", { seeded, moved });
     const pbudget = (await ok(base, "GET", "/_worker/packs")).budget;
-    check(pbudget.peak_reserved === 3 && pbudget.peak_in_flight === 3,
-      "the pack run's script reserved its chain (script, sprints, board) and the nested load ran in it", pbudget);
+    check(pbudget.peak_reserved === 2 && pbudget.peak_in_flight === 2,
+      "the pack run's script reserved two isolates, its own and the clax's one library service (sprints and board in it), and the service ran in it", pbudget);
     const mid10 = await run(base, pr);
     check(mid10.status === "running" && !mid10.steps.some((s) => s.kind === "script" && s.status === "done"),
       "the script step is not committed while the fetch is held", mid10.steps.map((s) => [s.kind, s.status]));

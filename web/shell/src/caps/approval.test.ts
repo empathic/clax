@@ -17,13 +17,13 @@ describe("the approval bar's copy", () => {
   it("each item says what approving lets the page do", () => {
     expect(pendingItems({ version: 1, capabilities: ["sample"], hosts: [], declaration_sha256: SHA })[0].detail)
       .toBe("Ask Claude, paid for by this machine's Anthropic API key, within a daily spending cap.");
-    // Approving `bot` says who pays before any run spends, and that it grants nothing on a pack.
+    // Approving `bot` says who pays before any run spends; a pack asks for nothing of its own.
     const bot = pendingItems({ version: 1, capabilities: ["bot"], hosts: [], declaration_sha256: SHA })[0];
     expect(bot.label).toBe("ClaxBot agents");
     expect(bot.detail).toContain("spends your ClaxBot credits");
     expect(bot.detail).toContain("without asking you again");
     expect(bot.detail).toContain("Later versions of the page keep this");
-    expect(bot.detail).toContain("Each pack is approved on its own");
+    expect(bot.detail).not.toMatch(/pack is approved/);
   });
 });
 

@@ -21,6 +21,7 @@ pub mod bot_messages;
 pub mod bot_pages;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod bot_surfaces;
+pub mod clax_packs;
 pub mod clax_runs;
 pub mod client_imports;
 pub mod confirmations;
@@ -47,7 +48,6 @@ pub mod mcp;
 pub mod mcp_http;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod net;
-pub mod pack_approvals;
 pub mod pack_evals;
 pub mod pack_tests;
 pub mod packs;

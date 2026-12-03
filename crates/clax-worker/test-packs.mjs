@@ -2,8 +2,8 @@
 // `wrangler dev --local`: a version whose clax.json lists packs is checked
 // and its packs' library tests run in the Worker Loader sandbox at the
 // publish (clax_server::packs, clax_server::pack_tests; the Pack API
-// reference, 9.2), and is in force once the version that carries it is
-// published, with no approval, and the page loads the pack (8.11). Builds the Worker (./build.sh), starts it
+// reference, 9.2), a pack is the clax's current one once the version that
+// carries it is published, and the page loads the pack (8.11). Builds the Worker (./build.sh), starts it
 // with fresh state under target/clax-worker/packs-test/,
 // `http://localhost:<port>` as the public origin and `localhost` as the
 // site domain, and checks that
@@ -20,11 +20,10 @@
 //   (crates/clax-pack/fixtures/board) with an index.html is published: its
 //   two cases pass, each on a scratch store (an in-memory SQLite database
 //   in the Worker), and the version records the pack;
-// - the pack is in force at once; Sam, the page's maker, reads its view
-//   with the pack's needs, operations, texts, its tests passed on the
-//   Worker's build, and the environment; Ada, to whom Sam shares it as an
-//   editor, and the owner token are refused `admin_only` the view and any
-//   change (an approval);
+// - the pack is current at once; Sam, the page's maker, reads its packs
+//   (`GET /api/artifacts/<id>/packs`) with the pack's needs, operations,
+//   files, its tests passed on the Worker's build, and the environment;
+//   Ada, to whom Sam shares it as an editor, reads them too;
 // - "publish anyway" for the passed hash is 409 `not_inconclusive`;
 // - the page's site, opened to the world, serves `packs/board` and its
 //   `lib.mjs`, the module at the address the descriptor names;
@@ -122,7 +121,6 @@ async function main() {
   for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => void (w ? w.stop() : Promise.resolve()).then(() => process.exit(130)));
   try {
     w = await start(dir, config, 1, port);
-    const owner = (method, path, body) => call(origin, method, path, { body, headers: { authorization: `Bearer ${TOKEN}` } });
 
     // Ada sets up; Sam joins and mints an agent token.
     const setup = await call(origin, "POST", "/api/hosted/setup", { body: { secret: SECRET, name: "Ada" }, headers: { origin } });
@@ -178,35 +176,28 @@ async function main() {
     );
     check((await listed()).length === before, "nothing was published", deep.body);
 
-    // The example's board pack passes and is in force once published.
+    // The example's board pack passes and is the current one once published.
     const made = await agent("POST", "/api/artifacts", { title: "Board", files: clax("Board") });
     check(made.status === 201, "the clax with the board pack is published: its cases pass in the Worker's sandbox", made.body);
     const aid = made.body.artifact.id;
 
-    // Its maker reads the approval view; no one else does.
-    const view = await sam("GET", `/api/artifacts/${aid}/pack-approvals`);
+    // Its maker reads its packs as Inspect does.
+    const view = await sam("GET", `/api/artifacts/${aid}/packs`);
     const pack = view.body?.packs?.[0];
-    check(view.status === 200 && view.body.packs.length === 1 && pack.name === "board" && pack.state === "in_force" && pack.in_force === pack.hash, "Sam, the page's maker, reads the pack, in force once published", view.body);
+    check(view.status === 200 && view.body.packs.length === 1 && pack.name === "board" && pack.current === true && pack.runs === 0, "Sam, the page's maker, reads the pack, current once published", view.body);
     check(
-      pack.needs?.db?.read?.join(",") === "cards,columns" && pack.operations?.some((o) => o.name === "board.move" && o.answered_by === "library") && typeof pack.texts?.["lib.js"] === "string" && pack.changes?.since === null,
-      "the view shows the pack's needs, operations, texts and changes",
+      pack.needs?.db?.read?.join(",") === "cards,columns" && pack.operations?.some((o) => o.name === "board.move" && o.answered_by === "library") && typeof pack.files?.["lib.js"] === "string",
+      "the read shows the pack's needs, operations and files",
       pack,
     );
-    check(pack.tests?.status === "passed" && pack.tests.passed === 2 && pack.tests.total === 2 && pack.tests.build === report.build, "the view shows its tests passed on the Worker's build", pack.tests);
-    check(Array.isArray(view.body.environment?.tiers) && typeof view.body.environment.max_steps === "number", "the view shows the environment", view.body.environment);
+    check(pack.tests?.status === "passed" && pack.tests.passed === 2 && pack.tests.total === 2 && pack.tests.build === report.build && pack.tests.binds === true, "the read shows its tests passed on the Worker's build, so it binds", pack.tests);
+    check(Array.isArray(view.body.environment?.tiers) && typeof view.body.environment.max_steps === "number", "the read shows the environment", view.body.environment);
     // Ada edits the page, shared with her, and still does not answer for it.
     const adaId = (await ada("GET", "/api/hosted/me")).body.person.public_id;
     const shared = await sam("PUT", `/api/hosted/artifacts/${aid}/shares`, { person: adaId, access: "editor" });
     check(shared.status === 200, "Sam shares the page with Ada as an editor", shared.body);
-    const adaView = await ada("GET", `/api/artifacts/${aid}/pack-approvals`);
-    check(adaView.status === 403 && adaView.body.error.code === "admin_only", "Ada, an editor who did not make the page, is refused the view", adaView.body);
-    const ownerView = await owner("GET", `/api/artifacts/${aid}/pack-approvals`);
-    check(ownerView.status === 403 && ownerView.body.error.code === "admin_only", "the owner token is refused the view", ownerView.body);
-    const approval = { version: view.body.version, hash: pack.hash };
-    const adaApproves = await ada("PUT", `/api/artifacts/${aid}/pack-approvals/board`, approval);
-    check(adaApproves.status === 403 && adaApproves.body.error.code === "admin_only", "Ada cannot approve it", adaApproves.body);
-    const ownerApproves = await owner("PUT", `/api/artifacts/${aid}/pack-approvals/board`, approval);
-    check(ownerApproves.status === 403 && ownerApproves.body.error.code === "admin_only", "the owner token cannot approve it", ownerApproves.body);
+    const adaView = await ada("GET", `/api/artifacts/${aid}/packs`);
+    check(adaView.status === 200 && adaView.body.packs?.[0]?.hash === pack.hash, "Ada, who may read the page's files, reads its packs too", adaView.body);
     const anyway = await sam("PUT", `/api/artifacts/${aid}/pack-tests/${pack.hash}`);
     check(anyway.status === 409 && anyway.body.error.code === "not_inconclusive", "publish anyway for a passed hash is not_inconclusive", anyway.body);
 

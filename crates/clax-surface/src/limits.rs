@@ -1,8 +1,8 @@
 //! The bounds a definition is read and used under.
 
 /// The most surfaces a join binds into one run: the design's eight
-/// surfaces a run, less Clax's own. A clax's packs in force join a run
-/// as surfaces, so a clax lists at most this many.
+/// surfaces a run, less Clax's own. The packs of a clax's current version
+/// join a run as surfaces, so a clax lists at most this many.
 pub const MAX_JOINED: usize = 7;
 
 /// How large a definition, and a value checked against it, may be. A

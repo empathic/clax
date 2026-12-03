@@ -18,7 +18,7 @@ pub const SKILLS: usize = 32;
 
 /// The most agents one pack holds (`too_many_agents`), by default. No
 /// existing bound governs how many agents a clax offers; this one keeps
-/// what an approval and the agent list show bounded.
+/// what Inspect and the agent list show bounded.
 pub const AGENTS: usize = 1024;
 
 /// The sizes and counts a pack is held to. Each is the environment's to
@@ -29,7 +29,7 @@ pub const AGENTS: usize = 1024;
 pub struct Settings {
     /// Packs in one clax (`too_many_packs`). Default
     /// [`clax_surface::MAX_JOINED`], the joined surfaces a run binds: each
-    /// pack in force joins a run as one.
+    /// pack of the current version joins a run as one.
     pub packs: usize,
     /// The bytes of `surface.d.ts`. Default the surface crate's
     /// `Limits::file_bytes`, what any `.d.ts` definition is read under.

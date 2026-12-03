@@ -58,6 +58,8 @@ mod api_caching;
 mod api_canary;
 #[cfg(any(not(clax_split), clax_split = "api_changelog"))]
 mod api_changelog;
+#[cfg(any(not(clax_split), clax_split = "api_clax_packs"))]
+mod api_clax_packs;
 #[cfg(any(not(clax_split), clax_split = "api_clax_runs"))]
 mod api_clax_runs;
 #[cfg(any(not(clax_split), clax_split = "api_claxbot"))]
@@ -138,8 +140,6 @@ mod api_net;
 mod api_notices;
 #[cfg(any(not(clax_split), clax_split = "api_owner"))]
 mod api_owner;
-#[cfg(any(not(clax_split), clax_split = "api_pack_approvals"))]
-mod api_pack_approvals;
 #[cfg(any(not(clax_split), clax_split = "api_pack_evals"))]
 mod api_pack_evals;
 #[cfg(any(not(clax_split), clax_split = "api_pack_tests"))]

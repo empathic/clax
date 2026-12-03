@@ -144,6 +144,52 @@ pub async fn call_on(
     .await
 }
 
+/// A sandbox that runs everything in the native one and counts the
+/// library services it makes.
+pub struct Counting {
+    pub inner: QuickJs,
+    services: std::sync::atomic::AtomicU32,
+}
+
+impl Counting {
+    /// Over the native sandbox.
+    pub fn new() -> Counting {
+        Counting::over(sandbox())
+    }
+
+    /// Over `inner`.
+    pub fn over(inner: QuickJs) -> Counting {
+        Counting {
+            inner,
+            services: std::sync::atomic::AtomicU32::new(0),
+        }
+    }
+
+    /// How many services it made.
+    pub fn services(&self) -> u32 {
+        self.services.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl Sandbox for Counting {
+    async fn run(
+        &self,
+        script: &clax_bot_sandbox::Script,
+        host: &dyn clax_bot_sandbox::Host,
+        limits: &clax_bot_sandbox::Limits,
+        cancel: &CancelToken,
+    ) -> clax_bot_sandbox::ScriptOutcome {
+        self.inner.run(script, host, limits, cancel).await
+    }
+
+    fn serve(&self, spec: clax_bot_sandbox::ServiceSpec) -> Box<dyn clax_bot_sandbox::Service> {
+        self.services
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.serve(spec)
+    }
+}
+
 /// One call of `op` of `pack` on `args` on the native sandbox, over a
 /// store seeded with `seed`, under the default limits.
 pub async fn call(pack: &ValidPack, op: &str, args: Vec<Value>, seed: Value) -> LibraryOutcome {

@@ -4,8 +4,9 @@
   // The Inspect page (`/inspect/<id>`, from the artifact view's more menu):
   // what a clax is, what it holds and what it has done, read-only, in four
   // parts, each a tab: Files (every file of a version, as a tree, each
-  // opening to its stored contents), Declares (its capabilities and its
-  // packs, with their states), Data (its documents by collection, and its
+  // opening to its stored contents, or compared with another version),
+  // Declares (its capabilities, each in force or waiting, and its packs:
+  // the current version's, and older ones running runs still use), Data (its documents by collection, and its
   // long-lived states) and Runs (every ClaxBot run on it the viewer may
   // see, each opening to its steps). Each part reads the daemon's routes
   // with the viewer's own rights: what they may not read is not shown, and
@@ -35,7 +36,9 @@
     route = { ...route, ...next };
     history.pushState(history.state, "", inspectHref(route));
   }
-  const tab = (t: Tab) => go({ tab: t, file: null, run: null, collection: null });
+  const tab = (t: Tab) => go({ tab: t, file: null, compare: null, run: null, collection: null });
+  /** Opens file `path` of version `n` in Files. */
+  const openFile = (n: number, path: string) => go({ tab: "files", version: n === artifact?.current_version ? null : n, compare: null, file: path, run: null, collection: null });
   const popped = () => { route = parseInspect(location.pathname, location.search); };
 
   onMount(() => {
@@ -58,7 +61,7 @@
   {#if error}
     <p class="ierr" role="alert">{error}</p>
   {:else if route && artifact}
-    <p class="isub">v{artifact.current_version} in force · {versions.length} {versions.length === 1 ? "version" : "versions"} · read-only</p>
+    <p class="isub">v{artifact.current_version} current · {versions.length} {versions.length === 1 ? "version" : "versions"} · read-only</p>
     <div class="itabs" role="tablist" aria-label="Inspect">
       {#each TABS as t (t.id)}
         <a role="tab" href={inspectHref({ id: route.id, tab: t.id })} aria-selected={route.tab === t.id}
@@ -67,9 +70,9 @@
     </div>
     <div class="ipart" role="tabpanel" aria-label={TABS.find(t => t.id === route!.tab)?.label}>
       {#if route.tab === "files"}
-        <InspectFiles id={route.id} {versions} current={artifact.current_version} version={route.version} file={route.file} onFile={f => go({ file: f })} onVersion={n => go({ version: n === artifact!.current_version ? null : n, file: route!.file })} />
+        <InspectFiles id={route.id} {versions} current={artifact.current_version} version={route.version} compare={route.compare} file={route.file} onFile={f => go({ file: f })} onVersion={n => go({ version: n === artifact!.current_version ? null : n, file: route!.file })} onCompare={n => go({ compare: n })} />
       {:else if route.tab === "declares"}
-        <InspectDeclares id={route.id} />
+        <InspectDeclares id={route.id} onOpen={openFile} />
       {:else if route.tab === "data"}
         <InspectData id={route.id} collection={route.collection} onCollection={c => go({ collection: c })} />
       {:else}

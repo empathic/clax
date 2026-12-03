@@ -1028,6 +1028,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "files.write",
+            "seq": 0,
             "target": "extra.css"
           },
           {
@@ -1035,6 +1036,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "files.delete",
+            "seq": 1,
             "target": "extra.css"
           },
           {
@@ -1042,6 +1044,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "files.write",
+            "seq": 2,
             "target": "more.css"
           },
           {
@@ -1049,6 +1052,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "draft.publish",
+            "seq": 3,
             "target": "<artifact>"
           },
           {
@@ -1056,6 +1060,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "threads.reply",
+            "seq": 4,
             "target": "<thread-2>"
           },
           {
@@ -1063,6 +1068,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "threads.resolve",
+            "seq": 5,
             "target": "<thread-1>"
           },
           {
@@ -1070,6 +1076,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "threads.list",
+            "seq": 6,
             "target": null
           },
           {
@@ -1077,6 +1084,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "artifact.get",
+            "seq": 7,
             "target": "<artifact>"
           }
         ],

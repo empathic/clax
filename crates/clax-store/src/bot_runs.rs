@@ -3216,6 +3216,38 @@ impl Store {
         })
     }
 
+    /// The rows pack libraries' calls left in run `id`'s step `n`, at the
+    /// places from [`INNER_CALLS_SEQ`], by `seq`: of each inner call its
+    /// operation, whether it succeeded and a failure's code, never its
+    /// result (a document it read is not read here); of each library
+    /// call's trace (a place whose low 32 bits are 0,
+    /// `clax_pack_run::trace_seq`) its result whole.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn bot_inner_rows(&self, id: &str, n: i64) -> Result<Vec<InnerCallRow>> {
+        self.with_read(|c| {
+            let mut q = c.prepare_cached(
+                "SELECT seq, op, ok,
+                        CASE WHEN ok = 0 AND json_type(result_json, '$.code') = 'text'
+                             THEN json_extract(result_json, '$.code') END,
+                        CASE WHEN (seq - ?3) % 4294967296 = 0 THEN result_json END
+                   FROM bot_calls WHERE run_id = ?1 AND step_n = ?2 AND seq >= ?3 ORDER BY seq",
+            )?;
+            let rows = q.query_map(params![id, n, INNER_CALLS_SEQ], |r| {
+                let trace: Option<String> = r.get(4)?;
+                Ok(InnerCallRow {
+                    seq: r.get(0)?,
+                    op: r.get(1)?,
+                    ok: r.get(2)?,
+                    code: r.get(3)?,
+                    trace: trace.and_then(|t| serde_json::from_str(&t).ok()),
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
     /// How many journal entries run `id` has, of any step, whose
     /// operation is one of `ops` and which are not a failure whose code
     /// is one of `not_done`: a success, or a failure under any other
@@ -3929,6 +3961,19 @@ pub fn args_hash(args: &Value) -> String {
 /// The first journal place of a pack library's inner calls, 2^52
 /// (`clax_pack_run::INNER_SEQ`): above every script call's and notice's.
 pub const INNER_CALLS_SEQ: i64 = 1 << 52;
+
+/// A row of a library's call in a step's journal, as
+/// [`Store::bot_inner_rows`] reads it: its place; of an inner call its
+/// operation, whether it succeeded and a failure's code; of a library
+/// call's trace its result (`trace`, `None` for an inner call).
+#[derive(Clone, Debug, PartialEq)]
+pub struct InnerCallRow {
+    pub seq: i64,
+    pub op: String,
+    pub ok: bool,
+    pub code: Option<String>,
+    pub trace: Option<Value>,
+}
 
 /// One entry of a step's call journal: a script's call `seq` (from 0)
 /// made in attempt `attempt`, its op and the SHA-256 of its arguments, and

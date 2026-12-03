@@ -5,9 +5,7 @@
 //!
 //! # A run
 //!
-//! The script's code passes [`check_body`] first, as on every sandbox,
-//! unless it is known to pass already ([`Script::body_checked`], a pack
-//! library's body). The
+//! The script's code passes [`check_body`] first, as on every sandbox. The
 //! dynamic Worker is then loaded (`LOADER.load`, a fresh isolate per
 //! script, never cached) with three modules: the driver (`driver.js`, its
 //! main module), the shared prelude ([`prelude_for`] the script) as
@@ -69,15 +67,35 @@
 //!
 //! # Isolates in flight
 //!
-//! Before its isolate is loaded a run is admitted by [`budget`]: one that
-//! no host call started reserves room for itself and the runs its host
-//! calls may start below it ([`clax_bot_sandbox::Script::nests`]), waiting
+//! Before its isolate is loaded a run is admitted by [`budget`]: a script
+//! reserves room for itself and, when it may start one
+//! ([`clax_bot_sandbox::Script::serves`]), its library service, waiting
 //! its turn while the object has [`budget::MAX_IN_FLIGHT`] in flight or
-//! promised; one started inside a run's host call takes a slot of that
-//! run's room at once, or ends [`ErrorKind::Unavailable`] when it has
-//! none. The module docs of [`budget`] state the rule's invariant and why
-//! no chain of runs can deadlock on it. A run cancelled while it waits
-//! ends [`ErrorKind::Cancelled`] and loads nothing.
+//! promised; a service started inside the script's host call takes the
+//! script's other slot at once, or ends [`ErrorKind::Unavailable`] when it
+//! has none. The module docs of [`budget`] state the rule's invariant and
+//! why no script can deadlock on it. A run cancelled while it waits ends
+//! [`ErrorKind::Cancelled`] and loads nothing.
+//!
+//! # Library services
+//!
+//! [`LoaderService`] (`clax_bot_sandbox`'s crate docs, "Library
+//! services") is one dynamic Worker, loaded at the first invocation with
+//! its driver (`service_driver.js`, its main module), the service's
+//! JavaScript ([`clax_bot_sandbox::SERVICE`]) as `clax-service.js`, and
+//! each pack's library as the ES module `packs/<pack>/lib.js`, imported the
+//! first time one of its operations is invoked. Each invocation is one
+//! request to the loaded isolate, `invoke(job, host)`, answered by the
+//! loop a script's run uses; a dependency's invocation is a request of its
+//! own while the caller's waits on its host. The isolate's `limits.cpuMs`
+//! is the service's [`Limits::cpu_ms`], the most one invocation may be
+//! given, and the platform holds each request to it; the watchdog bounds
+//! each invocation's busy time to its own `cpu_ms × 4` (at least half a
+//! second). An invocation that ends with a CPU, memory or call limit, a
+//! cancel, a watchdog, or an isolate that failed, takes the service down:
+//! its isolate is aborted (`close()`), its slot returned, and the next
+//! invocation loads it again, cold. The service is closed when dropped,
+//! so nothing a library queued runs afterwards.
 //!
 //! # Cancellation
 //!
@@ -98,11 +116,11 @@
 use std::collections::HashSet;
 
 use clax_bot_sandbox::{
-    CODE_INVALID_ARGS, CODE_SCRIPT_FINISHED, CallRecord, ErrorKind, LOGS_TRUNCATED, Limits,
-    LogBuffer, Script, ScriptError, ScriptOutcome, Thrown, prelude_for, wrap,
+    CODE_INVALID_ARGS, CODE_SCRIPT_FINISHED, CallRecord, ErrorKind, Invocation, LOGS_TRUNCATED,
+    Limits, LogBuffer, Script, ScriptError, ScriptOutcome, ServiceSpec, Thrown, prelude_for, wrap,
 };
 #[cfg(target_arch = "wasm32")]
-use clax_bot_sandbox::{CancelToken, Host, Sandbox, check_body};
+use clax_bot_sandbox::{CancelToken, Host, Sandbox, Service, check_body};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -178,7 +196,12 @@ pub const COMPATIBILITY_DATE: &str = "2026-09-25";
 pub const DRIVER_MODULE: &str = "clax-driver.js";
 /// The prelude module's name.
 pub const PRELUDE_MODULE: &str = "clax-prelude.js";
+/// A library service's driver module's name.
+pub const SERVICE_DRIVER_MODULE: &str = "clax-service-driver.js";
+/// The module of a library service's JavaScript.
+pub const SERVICE_MODULE: &str = "clax-service.js";
 const DRIVER_JS: &str = include_str!("driver.js");
+const SERVICE_DRIVER_JS: &str = include_str!("service_driver.js");
 /// What the script's CommonJS module puts before [`wrap`]`(code)`, on the
 /// wrapper's first line: shadows the CommonJS wrapper's own arguments.
 const SCRIPT_PREFIX: &str =
@@ -313,12 +336,7 @@ impl Sandbox for LoaderSandbox {
                 "the Worker has no LOADER binding (worker_loaders in wrangler.jsonc)",
             );
         };
-        // A pack library's body is known to pass already
-        // (`Script::body_checked`): it is not parsed again on the
-        // instance's one thread for every call.
-        if !script.body_checked
-            && let Err(e) = check_body(&script.code)
-        {
+        if let Err(e) = check_body(&script.code) {
             return ScriptOutcome {
                 error: Some(e.into_error()),
                 wall_us: micros_since(started),
@@ -329,7 +347,7 @@ impl Sandbox for LoaderSandbox {
             return ScriptOutcome::failed(ErrorKind::Cancelled, "the run was cancelled");
         }
         // Held until the run ends, however it ends.
-        let admission = match budget::admit(&self.budget, script.nests, cancel).await {
+        let admission = match budget::admit(&self.budget, script.serves, cancel).await {
             Ok(a) => a,
             Err(budget::Refused::Cancelled) => {
                 return ScriptOutcome {
@@ -370,6 +388,270 @@ impl Sandbox for LoaderSandbox {
         )
         .await
     }
+
+    fn serve(&self, spec: ServiceSpec) -> Box<dyn Service> {
+        Box::new(LoaderService {
+            valid: spec.validate(),
+            spec,
+            watchdog: self.watchdog,
+            budget: self.budget.clone(),
+            loader: self.loader.clone(),
+            state: std::cell::RefCell::new(Svc::default()),
+        })
+    }
+}
+
+/// A library service over the Worker Loader binding (see the module docs,
+/// "Library services").
+#[cfg(target_arch = "wasm32")]
+pub struct LoaderService {
+    spec: ServiceSpec,
+    valid: Result<(), String>,
+    watchdog: Watchdog,
+    budget: budget::Budget,
+    loader: Option<worker::send::SendWrapper<wasm_bindgen::JsValue>>,
+    state: std::cell::RefCell<Svc>,
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Default)]
+struct Svc {
+    live: Option<std::rc::Rc<Loaded>>,
+    starts: u32,
+}
+
+/// One load of a service's isolate.
+#[cfg(target_arch = "wasm32")]
+struct Loaded {
+    entrypoint: wasm_bindgen::JsValue,
+    /// Its slot in the budget, returned when it is dropped.
+    _admission: budget::Admission,
+    /// Invocations in progress.
+    depth: std::cell::Cell<u32>,
+    /// The error that took it down, once one has.
+    down: std::cell::RefCell<Option<ScriptError>>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Loaded {
+    /// Takes the service down with `error`: its isolate is aborted, and
+    /// nothing it queued runs.
+    fn take_down(&self, error: &ScriptError) {
+        let mut down = self.down.borrow_mut();
+        if down.is_none() {
+            *down = Some(error.clone());
+            if let Ok(p) = loader::call(&self.entrypoint, "close", &[]) {
+                // The abort fails the close request itself: nothing waits
+                // on it but this, which lets its failure go.
+                wasm_bindgen_futures::spawn_local(async move {
+                    let _ =
+                        wasm_bindgen_futures::JsFuture::from(js_sys::Promise::resolve(&p)).await;
+                });
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for Loaded {
+    fn drop(&mut self) {
+        self.take_down(&ScriptError::new(
+            ErrorKind::Cancelled,
+            "the library service is closed",
+        ));
+    }
+}
+
+/// A token no module's text but its own holds.
+#[cfg(target_arch = "wasm32")]
+fn token() -> String {
+    let n = || (js_sys::Math::random() * 4_294_967_296.0) as u64;
+    format!("{:08x}{:08x}{:08x}{:08x}", n(), n(), n(), n())
+}
+
+#[cfg(target_arch = "wasm32")]
+impl LoaderService {
+    /// The isolate to invoke on, loaded when none is up. `Err`: the
+    /// outcome the invocation ends with.
+    async fn loaded(&self, cancel: &CancelToken) -> Result<std::rc::Rc<Loaded>, ScriptError> {
+        if let Some(live) = self.state.borrow().live.clone() {
+            match live.down.borrow().clone() {
+                None => return Ok(live.clone()),
+                // A dependency's call into a service that went down under
+                // its caller ends as the caller does.
+                Some(error) if live.depth.get() > 0 => return Err(error),
+                Some(_) => {}
+            }
+        }
+        self.state.borrow_mut().live = None;
+        let Some(binding) = &self.loader else {
+            return Err(ScriptError::new(
+                ErrorKind::Unavailable,
+                "the Worker has no LOADER binding (worker_loaders in wrangler.jsonc)",
+            ));
+        };
+        let admission = match budget::admit(&self.budget, false, cancel).await {
+            Ok(a) => a,
+            Err(budget::Refused::Cancelled) => {
+                return Err(ScriptError::new(
+                    ErrorKind::Cancelled,
+                    "the run was cancelled",
+                ));
+            }
+            Err(budget::Refused::Unavailable(why)) => {
+                return Err(ScriptError::new(
+                    ErrorKind::Unavailable,
+                    format!("the sandbox could not take the library service: {why}"),
+                ));
+            }
+        };
+        let tokens: Vec<String> = self.spec.modules.iter().map(|_| token()).collect();
+        let entrypoint = loader::service_code(&self.spec, &tokens).and_then(|code| {
+            let stub = loader::call(binding, "load", &[code.into()])?;
+            loader::call(
+                &stub,
+                "getEntrypoint",
+                &[wasm_bindgen::JsValue::from_str("Service")],
+            )
+        });
+        let entrypoint = entrypoint.map_err(|e| {
+            platform_error(&format!("Failed to start Worker: {e}"), &self.spec.limits)
+        })?;
+        let loaded = std::rc::Rc::new(Loaded {
+            entrypoint,
+            _admission: admission,
+            depth: std::cell::Cell::new(0),
+            down: std::cell::RefCell::new(None),
+        });
+        let mut state = self.state.borrow_mut();
+        state.starts += 1;
+        state.live = Some(loaded.clone());
+        Ok(loaded)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[async_trait::async_trait(?Send)]
+impl Service for LoaderService {
+    async fn invoke(
+        &self,
+        call: &Invocation,
+        host: &dyn Host,
+        limits: &Limits,
+        cancel: &CancelToken,
+    ) -> ScriptOutcome {
+        let started = js_sys::Date::now();
+        if let Err(e) = limits.validate() {
+            return ScriptOutcome::failed(ErrorKind::InvalidLimits, e);
+        }
+        if let Err(e) = &self.valid {
+            return ScriptOutcome::failed(
+                ErrorKind::InvalidOps,
+                format!("the service's libraries are not usable: {e}"),
+            );
+        }
+        let Some(module) = self.spec.modules.iter().find(|m| m.pack == call.pack) else {
+            return ScriptOutcome::failed(
+                ErrorKind::InvalidOps,
+                format!("the service holds no library of the pack {}", call.pack),
+            );
+        };
+        if cancel.is_cancelled() {
+            return ScriptOutcome::failed(ErrorKind::Cancelled, "the run was cancelled");
+        }
+        let loaded = match self.loaded(cancel).await {
+            Ok(l) => l,
+            Err(error) => {
+                return ScriptOutcome {
+                    error: Some(error),
+                    wall_us: micros_since(started),
+                    ..ScriptOutcome::default()
+                };
+            }
+        };
+        loaded.depth.set(loaded.depth.get() + 1);
+        let state = RunState::new(&module.ops.iter().cloned().collect(), *limits);
+        let inbox = std::rc::Rc::new(std::cell::RefCell::new(loader::Inbox::default()));
+        let job = invocation_json(call, &module.ops, limits);
+        let returned = loader::call(
+            &loaded.entrypoint,
+            "invoke",
+            &[
+                wasm_bindgen::JsValue::from_str(&job),
+                loader::host_function(&inbox),
+            ],
+        );
+        let outcome = loader::drive(
+            returned,
+            &inbox,
+            state,
+            host,
+            None,
+            cancel,
+            self.watchdog.deadline_ms(limits.cpu_ms),
+            started,
+        )
+        .await;
+        loaded.depth.set(loaded.depth.get() - 1);
+        match &outcome.error {
+            Some(e)
+                if matches!(
+                    e.kind,
+                    ErrorKind::CpuLimit
+                        | ErrorKind::MemoryLimit
+                        | ErrorKind::CallLimit
+                        | ErrorKind::Cancelled
+                        | ErrorKind::Unavailable
+                ) || e.message.contains("isolate ended") =>
+            {
+                loaded.take_down(e);
+            }
+            _ => {}
+        }
+        outcome
+    }
+
+    fn starts(&self) -> u32 {
+        self.state.borrow().starts
+    }
+}
+
+/// The job a service's driver takes for one invocation, as JSON:
+/// {pack, op, args, nowMs, seed, ops, maxCalls, maxCallArgsBytes,
+/// maxLogBytes, truncated}.
+#[must_use]
+pub fn invocation_json(call: &Invocation, ops: &[String], limits: &Limits) -> String {
+    json!({
+        "pack": call.pack,
+        "op": call.op,
+        "args": call.args.to_string(),
+        "nowMs": call.determinism.now_ms,
+        "seed": call.determinism.seed,
+        "ops": ops,
+        "maxCalls": limits.max_calls,
+        "maxCallArgsBytes": limits.max_call_args_bytes,
+        "maxLogBytes": limits.max_log_bytes,
+        "truncated": LOGS_TRUNCATED,
+    })
+    .to_string()
+}
+
+/// A service's driver module: the packs' operations and tokens (`tokens`,
+/// in the order of `spec.modules`), as the service's JavaScript takes
+/// them, before the driver.
+#[must_use]
+pub fn service_driver_module(spec: &ServiceSpec, tokens: &[String]) -> String {
+    let packs: serde_json::Map<String, Value> = spec
+        .modules
+        .iter()
+        .zip(tokens)
+        .map(|(m, t)| (m.pack.clone(), json!({"ops": m.ops, "token": t})))
+        .collect();
+    format!(
+        "const PACKS = {};
+{SERVICE_DRIVER_JS}",
+        Value::Object(packs)
+    )
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -441,8 +723,7 @@ pub fn driver_module(name: &str) -> String {
 /// The job the driver's `run` takes, as JSON: the prelude's options as
 /// the native sandbox hands them, from `script`: with its
 /// [`Script::determinism`], the frozen clock and the random seed (`nowMs`,
-/// `seed`); with [`Script::clax_error`], `claxError: true`; with
-/// [`Script::kept`], the snapshot's text (`kept`) and the host calls only
+/// `seed`); with [`Script::kept`], the snapshot's text (`kept`) and the host calls only
 /// `kept.update` makes ([`Script::host_ops`], `keptOps`), which the
 /// driver accepts calls of beside `ops`.
 #[must_use]
@@ -458,9 +739,6 @@ pub fn job_json(ops: &[String], limits: &Limits, file: &str, script: &Script) ->
     if let Some(d) = script.determinism {
         job["nowMs"] = json!(d.now_ms);
         job["seed"] = json!(d.seed);
-    }
-    if script.clax_error {
-        job["claxError"] = json!(true);
     }
     if let Some(kept) = &script.kept {
         job["kept"] = json!(kept);

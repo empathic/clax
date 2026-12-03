@@ -1,5 +1,5 @@
-//! An agent, or a variant of one, resolved against the files an approval
-//! kept of its pack's hash (Pack API reference 5, 5.5, 6.5 and 11.2): what
+//! An agent, or a variant of one, resolved against the files of its
+//! pack's hash (Pack API reference 5, 5.5, 6.5 and 11.2): what
 //! a run of it holds, its tier and its limits, or the refusal of its
 //! start (`unknown_agent`, `agent_stale`, `agent_widens`,
 //! `invalid_settings`). A pure function of those files, the variant as
@@ -10,9 +10,7 @@
 //! *B*. A pattern of the agent's that the kind does not cover adds
 //! nothing (5.1). For a variant, the run holds the operations of *B* that
 //! its `allow` matches, and each of its patterns must match one of *B*
-//! (6.5 rule 2). The approval's part is every operation of the approved
-//! hash, which an approval names whole; the starter's narrows further
-//! where the run is started.
+//! (6.5 rule 2). The starter's narrows further where the run is started.
 
 use crate::Text;
 use crate::entries::LibraryTest;
@@ -31,7 +29,7 @@ use std::collections::BTreeMap;
 /// The codes a start refuses with (reference 11.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartCode {
-    /// S1: no agent of a pack in force by that name.
+    /// S1: no agent of the current version's pack by that name.
     UnknownAgent,
     /// S2: a variant's pattern matches nothing its base allows.
     AgentStale,
@@ -43,8 +41,10 @@ pub enum StartCode {
     /// tests are decided failed here (reference 9.2).
     TestsFailed,
     /// S7: the base's pack is left out of new runs on this build until its
-    /// tests pass here: not yet run on this build, or undecided. They are
-    /// being run; the same start may pass once they pass (reference 9.2).
+    /// tests pass here. Not yet run on this build: they are being run, and
+    /// the same start may pass once they pass. Kept inconclusive: nothing
+    /// runs them again until the pack is fixed and published again
+    /// (reference 9.2).
     TestsInconclusive,
 }
 
@@ -94,8 +94,7 @@ pub struct Environment {
     pub max_run_minutes: u64,
 }
 
-/// An agent file of an approved hash, read from the files the approval
-/// kept.
+/// An agent file of a pack hash, read from the hash's recorded files.
 #[derive(Clone, Debug)]
 pub struct ApprovedAgent {
     /// The pack's surface at that hash.
@@ -109,14 +108,14 @@ pub struct ApprovedAgent {
 }
 
 /// The agent `agent` of the pack `pack`, from `files`, the text an
-/// approval kept of the pack's hash, by path from the pack's directory.
+/// recorded for the pack's hash, by path from the pack's directory.
 /// `Ok(None)` when it has no such agent file.
 ///
 /// # Errors
-/// The kept files do not read as a pack that passed its check (they did
-/// when it was approved): a message for the log, never a refusal of the
+/// The recorded files do not read as a pack that passed its check (they did
+/// when their version was published): a message for the log, never a refusal of the
 /// caller's.
-pub fn approved_agent(
+pub fn agent_of_hash(
     pack: &str,
     agent: &str,
     files: &BTreeMap<String, String>,
@@ -128,14 +127,14 @@ pub fn approved_agent(
     };
     let surface_text = files
         .get("surface.d.ts")
-        .ok_or("the kept files have no surface.d.ts")?;
+        .ok_or("the recorded files have no surface.d.ts")?;
     let surface =
         read_surface(pack, surface_text, reserved, settings).map_err(|f| f.to_string())?;
     let version = files
         .get("pack.json")
         .and_then(|m| serde_json::from_str::<serde_json::Value>(m).ok())
         .and_then(|m| m["clax_pack"].as_str().and_then(Version::parse))
-        .ok_or("the kept pack.json names no Pack API version")?;
+        .ok_or("the recorded pack.json names no Pack API version")?;
     let bytes: Files = files
         .iter()
         .map(|(p, t)| (p.clone(), t.as_bytes().to_vec()))
@@ -147,7 +146,7 @@ pub fn approved_agent(
         Text::File { path, .. } => files
             .get(path)
             .cloned()
-            .ok_or_else(|| format!("the kept files have no {path}"))?,
+            .ok_or_else(|| format!("the recorded files have no {path}"))?,
     };
     Ok(Some(ApprovedAgent {
         surface,

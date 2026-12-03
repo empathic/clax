@@ -23,9 +23,8 @@
 //! - **What is recorded.** The check's answer, once it names each listed
 //!   pack exactly once with a well-formed hash ([`checked`]); any other
 //!   answer refuses the version before anything is written. With it, what
-//!   each pack brings into force ([`VersionCheck::brought`]), kept in the
-//!   same transaction (`crate::pack_approvals::keep_in`): a pack is in
-//!   force once its version is current, with no person's action.
+//!   a run needs of each pack ([`VersionCheck::for_runs`]), recorded in
+//!   the same transaction ([`record_in`], `crate::pack_runs`).
 //! - **With no check installed** ([`Store::set_version_check`]), a version
 //!   that lists packs is refused `packs_unavailable`: a store nobody
 //!   configured, and the hosted Worker, never record a pack nothing
@@ -36,11 +35,11 @@ use clax_core::content::ContentStore;
 use clax_core::manifest::MANIFEST_PATH;
 use clax_core::model::FileMeta;
 use clax_core::packs::{
-    PackBrought, TreeRead, VersionCheck, VersionPack, VersionTree, listed, packs_unavailable,
+    PackForRuns, TreeRead, VersionCheck, VersionPack, VersionTree, listed, packs_unavailable,
 };
 
-/// The packs a version carries and what each brings into force with it.
-pub(super) type ToRecord = (Vec<VersionPack>, Vec<PackBrought>);
+/// The packs a version carries and what a run needs of each.
+pub(super) type ToRecord = (Vec<VersionPack>, Vec<PackForRuns>);
 use clax_core::publish::{DecodedFile, FileChange, ValidatedPublish};
 use clax_core::{ArtifactId, CoreError, Result};
 use rusqlite::params;
@@ -85,8 +84,8 @@ impl Store {
         })
     }
 
-    /// Whether `pack`, at version `n` of `id`, may be approved, come into
-    /// force or bind into a new run on this build: the installed check's
+    /// Whether `pack`, at version `n` of `id`, may bind into a new run on
+    /// this build: the installed check's
     /// answer ([`VersionCheck::bindable`]); with none, it binds.
     ///
     /// # Errors
@@ -101,6 +100,14 @@ impl Store {
             Some(check) => check.bindable(id, n, pack),
             None => Ok(clax_core::packs::Bindable::Binds),
         }
+    }
+
+    /// The build the installed check keeps its packs' test results under
+    /// ([`VersionCheck::tests_build`]); `None` with no check, or one that
+    /// runs no tests.
+    #[must_use]
+    pub fn pack_tests_build(&self) -> Option<String> {
+        self.version_check().and_then(|c| c.tests_build())
     }
 
     /// The check installed, when one is.
@@ -194,8 +201,8 @@ impl Store {
         let n = expected + 1;
         let tree = VersionTree::new(id, n, &packs, &files, &reader).kept_only(kept_only);
         let answered = checked(&packs, check.check(&tree).await?)?;
-        let brought = check.brought(&tree, &answered).await?;
-        Ok((answered, brought))
+        let for_runs = check.for_runs(&tree, &answered).await?;
+        Ok((answered, for_runs))
     }
 
     /// The packs a fork `to` of version `n` of `from` carries as its version
@@ -223,8 +230,8 @@ impl Store {
         };
         let tree = VersionTree::new(to, 1, &packs, files, &reader).with_source(from);
         let answered = checked(&packs, check.check(&tree).await?)?;
-        let brought = check.brought(&tree, &answered).await?;
-        Ok((answered, brought))
+        let for_runs = check.for_runs(&tree, &answered).await?;
+        Ok((answered, for_runs))
     }
 
     /// Refuses a copy of version `n` of `id`, whose files are `files`, that
@@ -324,23 +331,42 @@ fn checked(listed: &[String], mut answered: Vec<VersionPack>) -> Result<Vec<Vers
     Ok(answered)
 }
 
-/// Records `packs` as version `n` of `id`'s, and keeps what each brings
-/// into force (`brought`), in the version's transaction at `now`.
+/// Records `packs` as version `n` of `id`'s, with what a run needs of
+/// each (`for_runs`), in the version's transaction at `now`.
 pub(super) fn record_in(
     tx: &rusqlite::Transaction<'_>,
     id: &ArtifactId,
     n: u32,
-    (packs, brought): &ToRecord,
+    (packs, for_runs): &ToRecord,
     now: &str,
 ) -> Result<()> {
     let mut stmt = tx.prepare_cached(
-        "INSERT INTO pack_versions (artifact_id, version_n, name, hash, clax_pack, data)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO pack_versions (artifact_id, version_n, name, hash, clax_pack, data,
+            deps_json, operations_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
     )?;
     for p in packs {
-        stmt.execute(params![id.as_str(), n, p.name, p.hash, p.clax_pack, p.data])?;
+        let runs = for_runs.iter().find(|f| f.name == p.name);
+        let deps = runs.map_or_else(
+            || "{}".to_string(),
+            |f| serde_json::to_string(&f.deps).expect("serialisable"),
+        );
+        let ops = runs.map_or_else(
+            || "[]".to_string(),
+            |f| serde_json::to_string(&f.operations).expect("serialisable"),
+        );
+        stmt.execute(params![
+            id.as_str(),
+            n,
+            p.name,
+            p.hash,
+            p.clax_pack,
+            p.data,
+            deps,
+            ops
+        ])?;
     }
-    super::pack_approvals::keep_in(tx, id, n, packs, brought, now)
+    super::pack_runs::texts_in(tx, for_runs, packs, now)
 }
 
 /// The files of a version about to be written: those `p` puts, and the rest

@@ -7,7 +7,6 @@ use clax_surface::Reserved;
 use std::collections::BTreeMap;
 
 mod answers;
-mod approved;
 mod collections;
 mod evals;
 mod example;
@@ -15,6 +14,7 @@ mod fixture;
 mod hardening;
 mod judge;
 mod library;
+mod pack_agents;
 mod refusals;
 mod variants;
 mod verdict;

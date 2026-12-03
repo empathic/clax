@@ -1784,10 +1784,6 @@ pub async fn restore(
 /// Publishing never approves, whoever publishes. An answer that withholds
 /// the declaration from its reader (`artifact.capabilities` null, as the
 /// visibility filter leaves it) says nothing of it either.
-///
-/// It sets `pending_packs` to `[]`: a pack the version carries is in force
-/// once the version is current, and waits for nobody (the Pack API
-/// reference, 9.1). The member stays for the clients that read it.
 async fn say_pending(s: &AppState, answer: &mut Value) -> Result<(), ApiError> {
     if answer["artifact"]
         .get("capabilities")
@@ -1803,7 +1799,6 @@ async fn say_pending(s: &AppState, answer: &mut Value) -> Result<(), ApiError> {
     };
     let pending = s.store_call(move |st| st.pending_capabilities(&id)).await?;
     answer["pending_capabilities"] = pending_of(&answer["version"], pending);
-    answer["pending_packs"] = json!([]);
     Ok(())
 }
 

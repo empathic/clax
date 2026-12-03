@@ -218,7 +218,6 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &Args) -> anyhow::Result<()> {
             "tags": res["tags"],
             "tags_error": res.get("tags_error"),
             "waiting": res.get("waiting"),
-            "packs_waiting": res.get("packs_waiting").cloned().unwrap_or_else(|| serde_json::json!([])),
         }),
         |j| {
             let mut text = format!(

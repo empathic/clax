@@ -1,13 +1,12 @@
 //! A clax's packs in ClaxBot's runs (the Pack API reference, sections 8
 //! and 9.1; `clax_bot::library`, `clax_server::bot::library`): a thread
-//! run on a clax binds each pack in force by its hash, its script calls
-//! the pack's operations, each answered by the pack's library over the
-//! artifact's documents as the run's person, journaled and charged; a
-//! pack is bound once the version that carries it is current, with no
-//! approval; a withdrawal changes nothing; a run keeps the hash it was
-//! bound to;
-//! and a library call stopped after its write is executed again without
-//! writing twice.
+//! run on a clax binds each pack of its current version by its hash,
+//! holding every operation the pack's library defines; its script calls
+//! them, each answered by the pack's library over the artifact's documents
+//! as the run's person, journaled and charged; a pack is bound once the
+//! version that carries it is current; a run keeps the hash it was bound
+//! to; and a library call stopped after its write is executed again
+//! without writing twice.
 
 use clax_core::audit::AuditCtx;
 use clax_core::working::ManualClock;
@@ -160,29 +159,6 @@ impl Daemon {
         aid
     }
 
-    /// Approves `board` at `hash`, carried by version `version`.
-    async fn approve(&self, aid: &str, version: u32, hash: &str) {
-        self.approve_ops(
-            aid,
-            version,
-            hash,
-            json!(["board.cards", "board.move", "board.columns.list"]),
-        )
-        .await;
-    }
-
-    /// Approves `board` at `hash` bringing `ops` to thread runs.
-    async fn approve_ops(&self, aid: &str, version: u32, hash: &str, ops: Value) {
-        let (s, v) = self
-            .send(
-                Method::PUT,
-                &format!("/api/artifacts/{aid}/pack-approvals/board"),
-                Some(json!({"version": version, "hash": hash, "thread_ops": ops})),
-            )
-            .await;
-        assert_eq!(s, 200, "{v}");
-    }
-
     /// Publishes version `n + 1` of `aid` with `pack.json` edited
     /// (`from` replaced by `to`): the new hash of `board`.
     async fn republish(&self, aid: &str, n: u32, from: &str, to: &str) -> String {
@@ -203,11 +179,7 @@ impl Daemon {
             .await;
         assert!(s == 200 || s == 201, "{s}: {v}");
         let (_, packs) = self
-            .send(
-                Method::GET,
-                &format!("/api/artifacts/{aid}/pack-approvals"),
-                None,
-            )
+            .send(Method::GET, &format!("/api/artifacts/{aid}/packs"), None)
             .await;
         packs["packs"][0]["hash"].as_str().unwrap().to_string()
     }
@@ -356,7 +328,7 @@ fn pack_binding(b: &Bindings) -> Option<&clax_store::bot_runs::StoredBinding> {
 }
 
 #[tokio::test]
-async fn a_run_moves_a_card_through_an_approved_pack_journaled_and_charged() {
+async fn a_run_moves_a_card_through_its_clax_s_pack_journaled_and_charged() {
     let fake = FakeMessages::start(vec![
         Turn::script(
             "tu_1",
@@ -368,9 +340,8 @@ async fn a_run_moves_a_card_through_an_approved_pack_journaled_and_charged() {
     .await;
     let d = daemon(&fake).await;
     let aid = d.board(None).await;
-    d.approve(&aid, 1, BOARD_HASH).await;
     let rid = d.run_on(&aid, 1).await;
-    // Bound by hash, with the approved operations.
+    // Bound by hash, with every operation of the library.
     let b = d.bindings(&rid);
     let pack = pack_binding(&b).expect("the board pack is bound");
     assert_eq!(pack.hash(), Some(BOARD_HASH));
@@ -378,7 +349,7 @@ async fn a_run_moves_a_card_through_an_approved_pack_journaled_and_charged() {
     assert_eq!(pack.scope()["pack"]["artifact"], aid.as_str());
     assert_eq!(
         pack.operations().unwrap(),
-        ["board.cards", "board.columns.list", "board.move"]
+        ["board.cards", "board.move", "board.columns.list"]
     );
     d.driver.run_until_idle(BUDGET).await;
     assert_eq!(d.status(&rid), "Finished");
@@ -404,7 +375,7 @@ async fn a_run_moves_a_card_through_an_approved_pack_journaled_and_charged() {
         .collect();
     let inner: Vec<&str> = rows
         .iter()
-        .filter(|r| r.seq() >= INNER_CALLS_SEQ)
+        .filter(|r| r.seq() >= INNER_CALLS_SEQ && r.op() != "library.trace")
         .map(|r| r.op())
         .collect();
     assert_eq!(outer, ["board.move"]);
@@ -441,8 +412,10 @@ async fn a_run_moves_a_card_through_an_approved_pack_journaled_and_charged() {
     assert_eq!(line["unit"], "cpu_gb_s", "{usage}");
 }
 
+/// A thread run holds every operation the pack's library defines, its
+/// writes included, as soon as the version that carries it is published.
 #[tokio::test]
-async fn a_pack_is_bound_once_its_version_is_published_with_no_approval() {
+async fn a_pack_is_bound_with_all_its_operations_once_its_version_is_published() {
     let fake = FakeMessages::start(vec![Turn::finish("Nothing to do.")]).await;
     let d = daemon(&fake).await;
     let aid = d.board(None).await;
@@ -466,49 +439,14 @@ async fn a_pack_is_bound_once_its_version_is_published_with_no_approval() {
         clax.scope()
     );
     d.driver.run_until_idle(BUDGET).await;
-    // Its library's reads that do not wait, and no write.
+    // Its library's reads and its write.
+    assert_eq!(
+        pack_binding(&b).unwrap().operations().unwrap(),
+        ["board.cards", "board.move", "board.columns.list"]
+    );
     let first = serde_json::to_string(&fake.requests()[0]).unwrap();
     assert!(first.contains("cards("), "{first}");
-    assert!(!first.contains("move(id: string, to: string)"), "{first}");
-}
-
-#[tokio::test]
-async fn a_withdrawal_mid_run_changes_nothing() {
-    let fake = FakeMessages::start(vec![
-        Turn::script(
-            "tu_1",
-            "Move two cards",
-            "await clax.board.move(\"c1\", \"Doing\");\n\
-             try { await clax.board.move(\"c2\", \"Doing\"); return \"moved\"; } \
-             catch (e) { return e.code; }",
-        ),
-        Turn::finish("One moved."),
-    ])
-    .await;
-    let d = daemon(&fake).await;
-    let aid = d.board(None).await;
-    d.approve(&aid, 1, BOARD_HASH).await;
-    let rid = d.run_on(&aid, 1).await;
-    // The pack is withdrawn as the first move's batch is kept.
-    let (store, id) = (
-        d.ts.store.clone(),
-        clax_core::ArtifactId::parse(&aid).unwrap(),
-    );
-    let done = Arc::new(AtomicBool::new(false));
-    let once = done.clone();
-    d.ts.store.set_record_fault(Some(Arc::new(move |e| {
-        if e.op() == "db.batch" && !once.swap(true, Ordering::SeqCst) {
-            store
-                .withdraw_pack(&AuditCtx::DAEMON, &id, "board", "owner")
-                .unwrap();
-        }
-        false
-    })));
-    d.driver.run_until_idle(BUDGET).await;
-    assert!(done.load(Ordering::SeqCst));
-    assert_eq!(d.script_value(&rid).await, "moved");
-    assert_eq!(d.doc(&aid, "cards/c1").await["data"]["column"], "Doing");
-    assert_eq!(d.doc(&aid, "cards/c2").await["data"]["column"], "Doing");
+    assert!(first.contains("move(id: string, to: string)"), "{first}");
 }
 
 #[tokio::test]
@@ -524,7 +462,7 @@ async fn a_run_keeps_the_hash_it_was_bound_to_and_a_new_run_takes_the_new() {
     let aid = d.board(None).await;
     let old = d.run_on(&aid, 1).await;
     // A version whose library answers no cards, published before the
-    // bound run is driven: in force with it, no approval asked.
+    // bound run is driven: current at once.
     let mut files = board_files(&[]);
     let lib = files["packs/board/lib.js"]["content"]
         .as_str()
@@ -543,11 +481,7 @@ async fn a_run_keeps_the_hash_it_was_bound_to_and_a_new_run_takes_the_new() {
         .await;
     assert!(s == 200 || s == 201, "{s}: {v}");
     let (_, packs) = d
-        .send(
-            Method::GET,
-            &format!("/api/artifacts/{aid}/pack-approvals"),
-            None,
-        )
+        .send(Method::GET, &format!("/api/artifacts/{aid}/packs"), None)
         .await;
     let new_hash = packs["packs"][0]["hash"].as_str().unwrap().to_string();
     assert_ne!(new_hash, BOARD_HASH);
@@ -584,7 +518,6 @@ async fn a_library_call_stopped_after_its_write_is_run_again_and_writes_once() {
         .await;
         let d = daemon(&fake).await;
         let aid = d.board(None).await;
-        d.approve(&aid, 1, BOARD_HASH).await;
         let rid = d.run_on(&aid, 1).await;
         let failed = Arc::new(AtomicBool::new(false));
         let once = failed.clone();
@@ -621,59 +554,6 @@ async fn a_library_call_stopped_after_its_write_is_run_again_and_writes_once() {
     }
 }
 
-/// A library call whose write landed and whose row was not kept, the
-/// pack withdrawn before the step runs again: the call made again is
-/// answered as the write was, never `forbidden`, and writes nothing more.
-#[tokio::test]
-async fn a_landed_write_is_answered_though_the_pack_was_withdrawn_before_the_step_ran_again() {
-    for fault in ["keep", "journal"] {
-        let fake = FakeMessages::start(vec![
-            Turn::script(
-                "tu_1",
-                "Move the card",
-                "try { return await clax.board.move(\"c1\", \"Doing\"); } catch (e) { return {code: e.code}; }",
-            ),
-            Turn::finish("Moved."),
-        ])
-        .await;
-        let d = daemon(&fake).await;
-        let aid = d.board(None).await;
-        d.approve(&aid, 1, BOARD_HASH).await;
-        let rid = d.run_on(&aid, 1).await;
-        let failed = Arc::new(AtomicBool::new(false));
-        let once = failed.clone();
-        let hook: clax_store::bot_runs::JournalFault =
-            Arc::new(move |e| e.op() == "db.batch" && !once.swap(true, Ordering::SeqCst));
-        match fault {
-            "keep" => d.ts.store.set_record_fault(Some(hook)),
-            _ => d.ts.store.set_journal_fault(Some(hook)),
-        }
-        d.driver.run_until_idle(BUDGET).await;
-        assert!(failed.load(Ordering::SeqCst), "{fault}");
-        let landed = d.doc(&aid, "cards/c1").await;
-        assert_eq!(landed["data"]["column"], "Doing", "{fault}");
-        let id = clax_core::ArtifactId::parse(&aid).unwrap();
-        d.ts.store
-            .withdraw_pack(&AuditCtx::DAEMON, &id, "board", "owner")
-            .unwrap();
-        d.clock.advance(61);
-        d.driver.run_until_idle(BUDGET).await;
-        assert_eq!(d.status(&rid), "Finished", "{fault}");
-        assert_eq!(
-            d.script_value(&rid).await,
-            json!({"id": "c1", "title": "Write the spec", "column": "Doing"}),
-            "{fault}"
-        );
-        let calls = d.calls(&rid).await;
-        assert_eq!(calls[0]["ok"], true, "{fault}: {calls:?}");
-        assert_eq!(
-            d.doc(&aid, "cards/c1").await["version"],
-            landed["version"],
-            "{fault}: written once"
-        );
-    }
-}
-
 /// The call's own row and charge cannot be written after its library ran:
 /// the step runs again, the library answered from its inner rows, and
 /// the card is written once.
@@ -690,7 +570,6 @@ async fn a_library_call_whose_own_row_fails_is_run_again_from_its_inner_rows() {
     .await;
     let d = daemon(&fake).await;
     let aid = d.board(None).await;
-    d.approve(&aid, 1, BOARD_HASH).await;
     let rid = d.run_on(&aid, 1).await;
     let failed = Arc::new(AtomicBool::new(false));
     let once = failed.clone();
@@ -748,7 +627,6 @@ async fn a_library_batch_made_again_with_other_arguments_ends_the_replay() {
     .await;
     let d = daemon(&fake).await;
     let aid = d.board(None).await;
-    d.approve(&aid, 1, BOARD_HASH).await;
     let rid = d.run_on(&aid, 1).await;
     let before = d.doc(&aid, "cards/c1").await["version"].clone();
     let failed = Arc::new(AtomicBool::new(false));
@@ -827,15 +705,6 @@ async fn a_library_s_write_of_an_invalid_variant_is_refused() {
         )
         .await;
     assert!(s == 200 || s == 201, "{s}: {v}");
-    let (_, packs) = d
-        .send(
-            Method::GET,
-            &format!("/api/artifacts/{aid}/pack-approvals"),
-            None,
-        )
-        .await;
-    let hash = packs["packs"][0]["hash"].as_str().unwrap().to_string();
-    d.approve(&aid, 2, &hash).await;
     let rid = d.run_on(&aid, 2).await;
     d.driver.run_until_idle(BUDGET).await;
     // The library's batch was refused by the store's check, as `invalid`.
@@ -869,16 +738,17 @@ async fn a_library_s_write_of_an_invalid_variant_is_refused() {
     assert_eq!(s, 404, "nothing stored");
 }
 
-/// Only the approved operations are on the script's `clax.board`.
+/// Every operation of the pack's library is on a thread run's
+/// `clax.board`, and each answers.
 #[tokio::test]
-async fn a_run_has_the_approved_operations_alone() {
+async fn a_thread_run_holds_every_operation_of_the_library() {
     let fake = FakeMessages::start(vec![
         Turn::script(
             "tu_1",
             "Probe",
-            "const out = {keys: Object.keys(clax.board), t: typeof clax.board.move};\n\
-             try { await clax[\"board\"][\"move\"](\"c1\", \"Doing\"); out.m = \"moved\"; } \
-             catch (e) { out.m = e.name; }\n\
+            "const out = {keys: Object.keys(clax.board).sort(), t: typeof clax.board.move};\n\
+             out.m = (await clax.board.move(\"c1\", \"Doing\")).column;\n\
+             out.columns = (await clax.board.columns.list()).length;\n\
              out.cards = (await clax.board.cards()).length;\n\
              return out;",
         ),
@@ -887,24 +757,22 @@ async fn a_run_has_the_approved_operations_alone() {
     .await;
     let d = daemon(&fake).await;
     let aid = d.board(None).await;
-    d.approve_ops(&aid, 1, BOARD_HASH, json!(["board.cards"]))
-        .await;
     let rid = d.run_on(&aid, 1).await;
     d.driver.run_until_idle(BUDGET).await;
     assert_eq!(
         d.script_value(&rid).await,
-        json!({"keys": ["cards"], "t": "undefined", "m": "TypeError", "cards": 2})
+        json!({"keys": ["cards", "columns", "move"], "t": "function", "m": "Doing", "columns": 2, "cards": 2})
     );
-    assert_eq!(d.doc(&aid, "cards/c1").await["data"]["column"], "Backlog");
+    assert_eq!(d.doc(&aid, "cards/c1").await["data"]["column"], "Doing");
     let first = serde_json::to_string(&fake.requests()[0]).unwrap();
-    assert!(!first.contains("move(id: string"), "{first}");
+    assert!(first.contains("move(id: string"), "{first}");
     assert!(first.contains("are this clax's own pack"), "{first}");
 }
 
-/// A run bound to a hash whose stored shape a newer approved hash moved
+/// A run bound to a hash whose stored shape a newer published hash moved
 /// on (reference 9.4): it reads, and its writes are refused.
 #[tokio::test]
-async fn a_serving_hash_whose_data_moved_on_may_not_write() {
+async fn a_run_s_hash_whose_data_moved_on_may_not_write() {
     let fake = FakeMessages::start(vec![
         Turn::script(
             "tu_1",
@@ -918,7 +786,6 @@ async fn a_serving_hash_whose_data_moved_on_may_not_write() {
     .await;
     let d = daemon(&fake).await;
     let aid = d.board(None).await;
-    d.approve(&aid, 1, BOARD_HASH).await;
     let old = d.run_on(&aid, 1).await;
     d.republish(&aid, 1, "\"data\": 1", "\"data\": 2").await;
     d.driver.run_until_idle(BUDGET).await;
@@ -931,10 +798,10 @@ async fn a_serving_hash_whose_data_moved_on_may_not_write() {
     assert_eq!(d.doc(&aid, "cards/c1").await["data"]["column"], "Backlog");
 }
 
-/// A run on a clax whose packs are all in force is told of none left
-/// out, as a run on a page with no pack.
+/// A run on a clax whose packs all bind is told of none left out, as a
+/// run on a page with no pack.
 #[tokio::test]
-async fn a_run_is_told_of_no_pack_left_out_when_its_packs_are_in_force() {
+async fn a_run_is_told_of_no_pack_left_out_when_its_packs_all_bind() {
     let fake = FakeMessages::start(vec![Turn::finish("Done."), Turn::finish("Done.")]).await;
     let d = daemon(&fake).await;
     let aid = d.board(None).await;
@@ -977,7 +844,6 @@ async fn a_person_without_document_rights_gets_through_the_pack_what_db_gives_th
     .await;
     let d = daemon_on_lan(&fake).await;
     let aid = d.board(None).await;
-    d.approve(&aid, 1, BOARD_HASH).await;
     let tid = d.ts.thread(&aid, 1, "Move it").await["id"]
         .as_str()
         .unwrap()
@@ -1025,13 +891,13 @@ async fn a_person_without_document_rights_gets_through_the_pack_what_db_gives_th
 }
 
 /// A pack whose library calls another's (reference 8.10): `sprints.start`
-/// calls `board.move`, the board at the hash the sprints approval
-/// recorded, in a sandbox of its own, its inner calls journaled one level
+/// calls `board.move`, the board at the hash the version carries, in the
+/// step's one library service, its inner calls journaled one level
 /// below the sprints call; the run is bound to both packs, none left out.
 /// The sprints clax: the board pack and the sprints pack, which calls
-/// `board.move`, both approved at version 1, the board's operations
-/// `board_ops` brought to thread runs; card `c1` in `Backlog`. Its ID.
-async fn sprints_clax(d: &Daemon, board_ops: Value) -> String {
+/// `board.move`, both carried by version 1; card `c1` in `Backlog`. Its
+/// ID.
+async fn sprints_clax(d: &Daemon) -> String {
     let mut files = board_files(&[(
         "clax.json",
         Some(r#"{"capabilities": {"db": {}}, "bot": {"packs": ["board", "sprints"]}}"#),
@@ -1076,11 +942,7 @@ async fn sprints_clax(d: &Daemon, board_ops: Value) -> String {
         assert_eq!(s, 200, "{v}");
     }
     let (_, packs) = d
-        .send(
-            Method::GET,
-            &format!("/api/artifacts/{aid}/pack-approvals"),
-            None,
-        )
+        .send(Method::GET, &format!("/api/artifacts/{aid}/packs"), None)
         .await;
     let hash = |name: &str| {
         packs["packs"]
@@ -1091,7 +953,7 @@ async fn sprints_clax(d: &Daemon, board_ops: Value) -> String {
             .unwrap()["hash"]
             .clone()
     };
-    // The read names what sprints calls, at the hash an approval pins.
+    // The read names what sprints calls, at the hash the version carries.
     let sprints = packs["packs"]
         .as_array()
         .unwrap()
@@ -1104,16 +966,7 @@ async fn sprints_clax(d: &Daemon, board_ops: Value) -> String {
     );
     // Beside what this build knows of its tests.
     assert_eq!(sprints["tests"]["status"], "passed", "{sprints}");
-    for (name, ops) in [("board", board_ops), ("sprints", json!(["sprints.start"]))] {
-        let (s, v) = d
-            .send(
-                Method::PUT,
-                &format!("/api/artifacts/{aid}/pack-approvals/{name}"),
-                Some(json!({"version": 1, "hash": hash(name), "thread_ops": ops})),
-            )
-            .await;
-        assert_eq!(s, 200, "{name}: {v}");
-    }
+    assert_eq!(sprints["tests"]["binds"], true, "{sprints}");
     aid
 }
 
@@ -1129,7 +982,7 @@ async fn a_pack_calls_another_pack_s_library_in_a_run() {
     ])
     .await;
     let d = daemon(&fake).await;
-    let aid = sprints_clax(&d, json!([])).await;
+    let aid = sprints_clax(&d).await;
     let rid = d.run_on(&aid, 1).await;
     let b = d.bindings(&rid);
     assert!(
@@ -1144,7 +997,7 @@ async fn a_pack_calls_another_pack_s_library_in_a_run() {
     let rows = d.ts.store.bot_calls(&rid, 2).unwrap();
     let inner: Vec<(i64, &str)> = rows
         .iter()
-        .filter(|r| r.seq() >= INNER_CALLS_SEQ)
+        .filter(|r| r.seq() >= INNER_CALLS_SEQ && r.op() != "library.trace")
         .map(|r| (r.seq(), r.op()))
         .collect();
     let ops: Vec<&str> = inner.iter().map(|(_, op)| *op).collect();
@@ -1170,6 +1023,199 @@ async fn a_pack_calls_another_pack_s_library_in_a_run() {
         [("library.compute.sprints".into(), 1), (SCRIPT.into(), 1)]
     );
     d.priced_as_script_compute(&rid);
+    // The step view shows the dependency call with its own inner calls
+    // nested beneath it, and the compute on the sprints line.
+    let library = library_of(&d.calls(&rid).await, "sprints.start");
+    assert_eq!(
+        library["calls"],
+        json!([
+            {"op": "board.move", "ok": true, "calls": [
+                {"op": "db.get", "ok": true, "target": "cards/c1"},
+                {"op": "db.get", "ok": true, "target": "columns/Doing"},
+                {"op": "db.batch", "ok": true, "writes": {"update": 1}},
+            ]},
+            {"op": "db.get", "ok": true, "target": "cards/c1"},
+        ]),
+        "{library}"
+    );
+    assert_eq!(library["compute"]["line"], "library.compute.sprints");
+}
+
+/// The `library` of the call of `op` among a step view's `calls`.
+fn library_of(calls: &[Value], op: &str) -> Value {
+    calls
+        .iter()
+        .find(|c| c["op"] == op)
+        .unwrap_or_else(|| panic!("no call of {op}: {calls:?}"))["library"]
+        .clone()
+}
+
+/// What the board's `move("c1", "Doing")` did, as the run's person sees
+/// it: its four inner calls, what each named and never a value.
+fn moved_c1(library: &Value) {
+    assert_eq!(
+        library["calls"],
+        json!([
+            {"op": "db.get", "ok": true, "target": "cards/c1"},
+            {"op": "db.get", "ok": true, "target": "columns/Doing"},
+            {"op": "db.query", "ok": true, "target": "cards"},
+            {"op": "db.batch", "ok": true, "writes": {"update": 2}},
+        ]),
+        "{library}"
+    );
+    let text = library.to_string();
+    for value in ["Write the spec", "Backlog", "wip_limit", "revision"] {
+        assert!(!text.contains(value), "{value}: {library}");
+    }
+    assert_eq!(library["compute"]["line"], "library.compute.board");
+    assert!(
+        library["compute"]["mib_ms"].as_i64().unwrap() > 0,
+        "{library}"
+    );
+}
+
+/// The board's `move` with a console line before its batch.
+const MOVE_LOGS: (&str, &str) = (
+    "await clax.db.batch(writes);",
+    "console.log(`moving ${id} to ${to}`); await clax.db.batch(writes);",
+);
+
+/// GET of run `rid`'s view as `viewer` (a connected person's cookie).
+async fn view_as(d: &Daemon, cookie: &str, rid: &str) -> (u16, Value) {
+    let r =
+        d.ts.client
+            .get(format!("{}/api/bot/runs/{rid}", d.ts.base))
+            .header("cookie", format!("clax_viewer={cookie}"));
+    json_of(r.send().await.unwrap()).await
+}
+
+/// A pack call's row shows what its library did: its inner calls with
+/// what each named (never a value), its logs and its compute, to the run's
+/// person and to an admin, as the step's own logs are; a reader of the
+/// artifact sees the inner calls' ops and outcomes alone, as they see the
+/// script's calls; one who may not read the artifact sees no run.
+#[tokio::test]
+async fn a_pack_call_shows_its_library_s_inner_calls_and_logs_to_whoever_sees_its_calls() {
+    let fake = FakeMessages::start(vec![
+        Turn::script(
+            "tu_1",
+            "Move the card",
+            "console.log('script line'); return await clax.board.move(\"c1\", \"Doing\");",
+        ),
+        Turn::finish("Moved."),
+    ])
+    .await;
+    let d = daemon(&fake).await;
+    let aid = d.board(Some(MOVE_LOGS)).await;
+    let rid = d.run_on(&aid, 1).await;
+    d.driver.run_until_idle(BUDGET).await;
+    assert_eq!(d.status(&rid), "Finished");
+
+    // The run's person: everything.
+    let mine = library_of(&d.calls(&rid).await, "board.move");
+    moved_c1(&mine);
+    assert_eq!(mine["logs"], json!(["moving c1 to Doing"]), "{mine}");
+
+    // A reader of the artifact: ops and outcomes, as the step's calls.
+    let rae = d.ts.person("Rae").await;
+    let (s, v) = view_as(&d, &rae.cookie, &rid).await;
+    assert_eq!(s, 200, "{v}");
+    let script = v["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["kind"] == "script")
+        .unwrap()
+        .clone();
+    assert!(script.get("logs").is_none(), "{script}");
+    let read = library_of(script["calls"].as_array().unwrap(), "board.move");
+    assert_eq!(
+        read,
+        json!({"calls": [
+            {"op": "db.get", "ok": true},
+            {"op": "db.get", "ok": true},
+            {"op": "db.query", "ok": true},
+            {"op": "db.batch", "ok": true},
+        ]}),
+        "{read}"
+    );
+
+    // An admin who is not the run's person (on a local daemon, an admin
+    // sees a run whole): what the person sees, logs included, as the
+    // step's own logs.
+    d.ts.store
+        .set_admin(&AuditCtx::DAEMON, &rae.public_id, true)
+        .unwrap();
+    let (s, v) = view_as(&d, &rae.cookie, &rid).await;
+    assert_eq!(s, 200, "{v}");
+    let script = v["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["kind"] == "script")
+        .unwrap()
+        .clone();
+    assert_eq!(script["logs"], json!(["script line"]), "{script}");
+    assert_eq!(
+        library_of(script["calls"].as_array().unwrap(), "board.move"),
+        mine
+    );
+
+    // One who may no longer read the artifact: no run at all.
+    d.ts.store
+        .set_admin(&AuditCtx::DAEMON, &rae.public_id, false)
+        .unwrap();
+    d.ts.store
+        .set_person_rights(
+            &AuditCtx::DAEMON,
+            &rae.public_id,
+            Some(clax_core::rights::Rights::parse(&json!([])).unwrap()),
+        )
+        .unwrap();
+    let (s, v) = view_as(&d, &rae.cookie, &rid).await;
+    assert_eq!(s, 404, "{v}");
+}
+
+/// A step executed again, its pack call replayed from the journal (the
+/// library does not run again), shows the inner calls, logs and compute
+/// its first execution journaled.
+#[tokio::test]
+async fn a_step_executed_again_shows_the_inner_calls_its_first_execution_journaled() {
+    let fake = FakeMessages::start(vec![
+        Turn::script(
+            "tu_1",
+            "Move and count",
+            "await clax.board.move(\"c1\", \"Doing\"); return (await clax.board.cards()).length;",
+        ),
+        Turn::finish("Moved."),
+    ])
+    .await;
+    let d = daemon(&fake).await;
+    let aid = d.board(Some(MOVE_LOGS)).await;
+    let rid = d.run_on(&aid, 1).await;
+    // The second call's row fails once: the attempt is dropped after the
+    // move was journaled.
+    let failed = Arc::new(AtomicBool::new(false));
+    let once = failed.clone();
+    d.ts.store.set_journal_fault(Some(Arc::new(move |e| {
+        e.op() == "board.cards" && !once.swap(true, Ordering::SeqCst)
+    })));
+    d.driver.run_until_idle(BUDGET).await;
+    assert!(failed.load(Ordering::SeqCst));
+    assert_ne!(d.status(&rid), "Finished");
+    d.clock.advance(61);
+    d.driver.run_until_idle(BUDGET).await;
+    assert_eq!(d.status(&rid), "Finished");
+    let calls = d.calls(&rid).await;
+    let moved = library_of(&calls, "board.move");
+    moved_c1(&moved);
+    assert_eq!(moved["logs"], json!(["moving c1 to Doing"]), "{moved}");
+    // The replayed call was not charged again; the trace keeps what was.
+    let mv = calls.iter().find(|c| c["op"] == "board.move").unwrap();
+    assert!(mv.get("cost_milli").is_none(), "{mv}");
+    // The count's own library call, run in this attempt, shows its read.
+    let counted = library_of(&calls, "board.cards");
+    assert_eq!(counted["calls"][0]["op"], "db.list", "{counted}");
 }
 
 /// One script calling two packs: each call is charged on its own pack's
@@ -1186,7 +1232,7 @@ async fn a_script_calling_two_packs_charges_each_on_its_own_line() {
     ])
     .await;
     let d = daemon(&fake).await;
-    let aid = sprints_clax(&d, json!(["board.columns.list"])).await;
+    let aid = sprints_clax(&d).await;
     let rid = d.run_on(&aid, 1).await;
     d.driver.run_until_idle(BUDGET).await;
     assert_eq!(d.status(&rid), "Finished");
@@ -1243,28 +1289,6 @@ async fn a_run_s_library_write_of_a_variant_is_checked() {
         .await;
     assert_eq!(s, 201, "{v}");
     let aid = v["artifact"]["id"].as_str().unwrap().to_string();
-    let (_, packs) = d
-        .send(
-            Method::GET,
-            &format!("/api/artifacts/{aid}/pack-approvals"),
-            None,
-        )
-        .await;
-    let hash = packs["packs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|p| p["name"] == "tune")
-        .unwrap()["hash"]
-        .clone();
-    let (s, v) = d
-        .send(
-            Method::PUT,
-            &format!("/api/artifacts/{aid}/pack-approvals/tune"),
-            Some(json!({"version": 1, "hash": hash, "thread_ops": ["tune.bad"]})),
-        )
-        .await;
-    assert_eq!(s, 200, "{v}");
     let rid = d.run_on(&aid, 1).await;
     d.driver.run_until_idle(BUDGET).await;
     assert_eq!(d.script_value(&rid).await, json!("invalid"));
@@ -1285,7 +1309,7 @@ fn system_text(fake: &FakeMessages, i: usize) -> String {
 
 /// A run holding `board.move` is told of the pack's skill `board/wip-limits`
 /// in the board's section, its binding of `skills` lists it by the hash
-/// the run is bound to, and its script reads the text the approval kept;
+/// the run is bound to, and its script reads the text recorded for it;
 /// both turns of the run are sent the same system text.
 #[tokio::test]
 async fn a_run_holding_board_move_is_told_of_wip_limits_and_reads_it() {
@@ -1301,7 +1325,6 @@ async fn a_run_holding_board_move_is_told_of_wip_limits_and_reads_it() {
     .await;
     let d = daemon(&fake).await;
     let aid = d.board(None).await;
-    d.approve(&aid, 1, BOARD_HASH).await;
     let rid = d.run_on(&aid, 1).await;
     let b = d.bindings(&rid);
     let skills = b.all().iter().find(|b| b.surface() == "skills").unwrap();
@@ -1347,38 +1370,6 @@ async fn a_run_holding_board_move_is_told_of_wip_limits_and_reads_it() {
     assert_eq!(system_text(&fake, 1), first);
 }
 
-/// A run holding only `board.columns.list`, which no skill is about, is
-/// told of none of the pack's skills and keeps no binding of `skills`;
-/// it still reads Clax's own guides through `clax.skills`, which every
-/// thread run has, and is refused the pack's skill it was not told of.
-#[tokio::test]
-async fn a_run_holding_only_board_columns_list_is_told_of_no_skill() {
-    let fake = FakeMessages::start(vec![
-        Turn::script(
-            "tu_1",
-            "Probe",
-            "let refused = null; try { await clax.skills.read(\"board/wip-limits\"); } \
-             catch (e) { refused = e.code; } \
-             return [(await clax.skills.read(\"clax/packs\")).pack, refused];",
-        ),
-        Turn::finish("Done."),
-    ])
-    .await;
-    let d = daemon(&fake).await;
-    let aid = d.board(None).await;
-    d.approve_ops(&aid, 1, BOARD_HASH, json!(["board.columns.list"]))
-        .await;
-    let rid = d.run_on(&aid, 1).await;
-    let b = d.bindings(&rid);
-    assert!(pack_binding(&b).is_some());
-    assert!(b.all().iter().all(|b| b.surface() != "skills"));
-    d.driver.run_until_idle(BUDGET).await;
-    assert_eq!(d.script_value(&rid).await, json!(["clax", "not_found"]));
-    let first = system_text(&fake, 0);
-    assert!(!first.contains("wip-limits"), "{first}");
-    assert!(first.contains("clax/<guide>"), "{first}");
-}
-
 /// Cancels the run `rid` on `driver` when the store checks the first
 /// write of a card: the run is cancelled while its library's batch is in
 /// the store, after it was sent and before it is answered.
@@ -1417,7 +1408,6 @@ async fn a_cancel_during_a_library_s_batch_keeps_its_row_and_its_event() {
     .await;
     let d = daemon(&fake).await;
     let aid = d.board(None).await;
-    d.approve(&aid, 1, BOARD_HASH).await;
     let rid = d.run_on(&aid, 1).await;
     d.ts.store.set_doc_check(Arc::new(CancelOnWrite {
         driver: d.driver.clone(),
@@ -1592,8 +1582,8 @@ impl clax_server::pack_tests::PackTests for NoCases {
     }
 }
 
-/// After an upgrade (a new build key) a thread run leaves a pack in force
-/// out while its tests have not passed on the new build, and says so
+/// After an upgrade (a new build key) a thread run leaves the current
+/// version's pack out while its tests have not passed on the new build, and says so
 /// (`tests_inconclusive`); the run start has started the suite, and once
 /// it passes there the next run binds the pack.
 #[tokio::test]
@@ -1601,7 +1591,6 @@ async fn after_a_new_build_a_run_leaves_a_pack_out_until_its_tests_pass_there() 
     let fake = FakeMessages::start(vec![Turn::finish("Done."), Turn::finish("Done.")]).await;
     let d = daemon(&fake).await;
     let aid = d.board(None).await;
-    d.approve(&aid, 1, BOARD_HASH).await;
     let next = "0.0.0+lib.1+next";
     let tests = clax_server::pack_tests::Tests::new(
         Arc::new(NoCases(next)),

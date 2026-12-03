@@ -62,14 +62,8 @@
 //! known by identity: a value made to look like one is a thrown value like
 //! any other, and ends the run with [`ErrorKind::Thrown`] and no code).
 //!
-//! A script with [`Script::clax_error`] also has `clax.error(code, message)`,
-//! which returns, and does not throw, one of the sandbox's own host errors:
-//! an `Error` whose `name` is `"HostError"`, whose `code` is `code`, whose
-//! `message` is `message` (or `code` when `message` is left out or not a
-//! string) and whose `retryable` is `false`. `code` is lowercase letters,
-//! digits and `_`, starting with a letter, at most 64 bytes; any other
-//! `code` makes `clax.error` throw a `TypeError`. A script without the flag
-//! has no `clax.error`.
+//! A script's `clax` has no `clax.error`: only a library's has it (the
+//! library service's, "Each pack's own `clax`" below).
 //!
 //! What an operation did to which target (for Toolpath) is the host's to
 //! record: the host knows each operation's meaning, the sandbox only its
@@ -266,6 +260,54 @@
 //!
 //! A sandbox bounds one run; how many runs one person (or one instance) has
 //! at once is the driver's to limit, before it calls [`Sandbox::run`].
+//!
+//! # Library services
+//!
+//! A clax's pack libraries are not scripts: [`Sandbox::serve`] makes a
+//! [`Service`], one sandbox (a QuickJS runtime natively, one dynamic
+//! Worker on the Worker) holding every library of a [`ServiceSpec`] as an
+//! ES module, `packs/<pack>/lib.js`, loaded the first time one of its
+//! operations is invoked. It lives while its owner holds it (a step's
+//! script execution), and answers [`Service::invoke`] calls one after
+//! another; an invocation made from inside a host call of another (a
+//! library calling another pack's library) is answered by the same
+//! service while the first waits, and the two form a stack.
+//!
+//! - **One realm.** Every library of the service shares one global
+//!   object. What a library keeps in its module, or anywhere else, is
+//!   seen by its later calls while the service lives: a cache, never the
+//!   record. The service may be started again cold between any two
+//!   invocations (a stop that took it down, a new owner), so a library
+//!   must answer the same whether or not it remembers earlier calls.
+//! - **Each pack's own `clax`.** A module's first statement binds its
+//!   `clax` ([`ServiceModule::text`]): the operations of
+//!   [`ServiceModule::ops`] and `clax.error(code, message)`, which returns,
+//!   and does not throw, one of the sandbox's own host errors: an `Error`
+//!   whose `name` is `"HostError"`, whose `code` is `code`, whose `message`
+//!   is `message` (or `code` when `message` is left out or not a string)
+//!   and whose `retryable` is `false`; `code` is lowercase letters, digits
+//!   and `_`, starting with a letter, at most 64 bytes, and any other makes
+//!   `clax.error` throw a `TypeError`. Its calls belong to the
+//!   invocation of that pack in progress, and reach the host given to
+//!   that invocation, one at a time in the order made; with none in
+//!   progress they reject `script_finished`. A pack's operation is never
+//!   entered while one of its operations runs: such an invocation ends
+//!   [`ErrorKind::Thrown`].
+//! - **Each invocation's own determinism.** `Date`, `performance`, the
+//!   formats of `Intl.DateTimeFormat` and `Math.random` are those of the
+//!   invocation started last that is still in progress (its
+//!   [`Determinism`]; the random sequence its own, from its seed).
+//! - **Each invocation's own limits** on its host calls, logs, result and
+//!   arguments, as a script's, and on its CPU: the time the engine runs
+//!   while it is the innermost invocation in progress. Running past its
+//!   CPU, its host calls or the service's memory, a watchdog stopping it,
+//!   or its cancel token, takes the whole service down: every invocation
+//!   in progress ends with that error, and the next invocation starts the
+//!   service again, cold ([`Service::starts`]). A thrown error, a result
+//!   refused or a body that never settles ends that invocation alone.
+//! - **Metering.** An invocation's outcome carries the CPU and busy time
+//!   it was charged with, as a script's; its memory peak is the
+//!   service's.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -276,6 +318,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 pub mod conformance;
+pub mod service_conformance;
 
 /// `Send + Sync` natively, where a run is a `Send` future driven on any
 /// thread; nothing on wasm32, where the Worker has one thread and its
@@ -307,12 +350,6 @@ pub struct Script {
     /// the JSON when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ops: Option<Vec<String>>,
-    /// Whether this script's `clax` has `clax.error(code, message)`, which
-    /// makes one of the sandbox's own host errors (the crate docs, "Host
-    /// calls"). Its `clax` then has no operation or namespace named
-    /// `error` ([`Script::ops_or`]). Left out of the JSON when false.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub clax_error: bool,
     /// The snapshot of the long-lived state this script was given, as the
     /// JSON text of an object from each part's name to that part's value,
     /// as it was last committed, written as JSON text in a string:
@@ -328,31 +365,15 @@ pub struct Script {
     /// Left out of the JSON when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept: Option<String>,
-    /// How many runs this script's host calls may start one inside
-    /// another below it (a library call, whose library calls another
-    /// pack's, and so on): 0, the default, for a host that starts none. A
-    /// sandbox that bounds the runs it has in flight at once (the
-    /// Worker's) reserves room for the script and that whole chain before
-    /// the script starts, and refuses a run started deeper than this;
-    /// one that bounds none ignores it. It is the outermost script's
-    /// figure: a run started from inside another run's host call runs in
-    /// that chain's room, whatever its own says. Left out of the JSON when
-    /// 0.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub nests: u8,
-    /// Whether [`Script::code`] is known to pass [`check_body`] already,
-    /// so a sandbox that would check it before a run need not parse it
-    /// again ([`Script::with_checked_body`]). Set only by the pack
-    /// library runtime (`clax_pack_run`), for a library's body made from a
-    /// `lib.js` the validator accepted, which the Pack API reference
-    /// (8.4) holds passes `check_body`; never read from or written to
-    /// JSON, so no script that crosses a wire carries it.
-    #[serde(skip)]
-    pub body_checked: bool,
-}
-
-fn is_zero(n: &u8) -> bool {
-    *n == 0
+    /// Whether this script's host calls may start a library service
+    /// ([`Sandbox::serve`]): a script of a run that binds a clax's packs,
+    /// whose first library call starts the clax's one service. A sandbox
+    /// that bounds the isolates it has in flight at once (the Worker's)
+    /// reserves room for the script and that service before the script
+    /// starts; one that bounds none ignores it. Left out of the JSON when
+    /// false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub serves: bool,
 }
 
 /// What a script's clock and random numbers are, so a script run again
@@ -377,18 +398,19 @@ impl Script {
             code: code.into(),
             determinism: None,
             ops: None,
-            clax_error: false,
             kept: None,
-            nests: 0,
-            body_checked: false,
+            serves: false,
         }
     }
 
-    /// The same script, its host calls able to start runs `nests` deep
-    /// below it ([`Script::nests`]).
+    /// The same script, its host calls able to start a library service
+    /// ([`Script::serves`]).
     #[must_use]
-    pub fn with_nests(self, nests: u8) -> Self {
-        Script { nests, ..self }
+    pub fn with_service(self) -> Self {
+        Script {
+            serves: true,
+            ..self
+        }
     }
 
     /// The same script, its `clax` made of `ops` (dotted names) instead
@@ -401,16 +423,6 @@ impl Script {
     {
         Script {
             ops: Some(ops.into_iter().map(Into::into).collect()),
-            ..self
-        }
-    }
-
-    /// The same script, its `clax` given `clax.error`
-    /// ([`Script::clax_error`]).
-    #[must_use]
-    pub fn with_clax_error(self) -> Self {
-        Script {
-            clax_error: true,
             ..self
         }
     }
@@ -446,8 +458,7 @@ impl Script {
     /// # Errors
     /// The [`ErrorKind::InvalidOps`] error the run ends with, nothing of
     /// it run, when the script's own list fails [`validate_ops`]; when the
-    /// script has [`Script::clax_error`] and the list names an operation
-    /// or a namespace `error`; when the list names [`KEPT_READ`] or
+    /// list names [`KEPT_READ`] or
     /// [`KEPT_COMMIT`], which no `clax` has; or when the script's
     /// [`Script::kept`] is not a usable snapshot.
     pub fn ops_or<'a>(&'a self, own: &'a [String]) -> Result<&'a [String], ScriptError> {
@@ -463,16 +474,6 @@ impl Script {
                 }
             },
         };
-        if self.clax_error
-            && let Some(op) = ops.iter().find(|op| op.split('.').next() == Some("error"))
-        {
-            return Err(ScriptError::new(
-                ErrorKind::InvalidOps,
-                format!(
-                    "the script's operations are not usable: {op} takes the place of clax.error"
-                ),
-            ));
-        }
         if let Some(op) = ops.iter().find(|op| *op == KEPT_READ || *op == KEPT_COMMIT) {
             return Err(ScriptError::new(
                 ErrorKind::InvalidOps,
@@ -490,17 +491,6 @@ impl Script {
             })?;
         }
         Ok(ops)
-    }
-
-    /// The same script, its code known to pass [`check_body`]
-    /// ([`Script::body_checked`]): for the pack library runtime alone,
-    /// whose bodies the Pack API reference (8.4) holds pass it.
-    #[must_use]
-    pub fn with_checked_body(self) -> Self {
-        Script {
-            body_checked: true,
-            ..self
-        }
     }
 
     /// The same script, its clock frozen at `now_ms` and its random
@@ -955,7 +945,165 @@ pub trait Sandbox: MaybeSendSync {
         limits: &Limits,
         cancel: &CancelToken,
     ) -> ScriptOutcome;
+
+    /// A library service over `spec`'s modules (the crate docs, "Library
+    /// services"). Nothing starts until its first invocation. A sandbox
+    /// that serves no libraries answers every invocation
+    /// [`ErrorKind::Unavailable`], as this default does.
+    fn serve(&self, spec: ServiceSpec) -> Box<dyn Service> {
+        let _ = spec;
+        Box::new(NoService)
+    }
 }
+
+/// One pack's library in a [`ServiceSpec`]: the module
+/// `packs/<pack>/lib.js` ([`ServiceModule::path`]), `source` its text
+/// (`clax_pack_run` makes it from `lib.js`: the library with its export
+/// syntax blanked and, after it, a default export mapping each
+/// operation's name below the surface to its function), and the dotted
+/// operations of its `clax` (its five `db` operations and its
+/// dependencies'), beside which it has `clax.error`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceModule {
+    pub pack: String,
+    pub source: String,
+    pub ops: Vec<String>,
+}
+
+impl ServiceModule {
+    /// The module's path in the clax: `packs/<pack>/lib.js`.
+    #[must_use]
+    pub fn path(&self) -> String {
+        format!("packs/{}/lib.js", self.pack)
+    }
+
+    /// The text an engine loads: [`ServiceModule::source`] with, before
+    /// its first line and on it, the statement that binds the module's
+    /// `clax`, `const clax = __claxPack(<pack>, <token>); `, so line `N`
+    /// of the module is line `N` of `lib.js`. `token` is the engine's own
+    /// for this pack in this start of the service: [`SERVICE`]'s global
+    /// `__claxPack`, which no code can replace, gives a pack's `clax` only
+    /// for it, and no other module's text holds it.
+    #[must_use]
+    pub fn text(&self, token: &str) -> String {
+        format!(
+            "const clax = __claxPack({}, {}); {}",
+            Value::String(self.pack.clone()),
+            Value::String(token.to_string()),
+            self.source
+        )
+    }
+}
+
+/// What a library service holds: the modules of a clax's pack libraries,
+/// and the limits of the service as a whole: its memory
+/// ([`Limits::memory_bytes`], the most its one heap holds) and the most
+/// CPU any one invocation may be given ([`Limits::cpu_ms`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceSpec {
+    pub modules: Vec<ServiceModule>,
+    pub limits: Limits,
+}
+
+impl ServiceSpec {
+    /// Why the spec cannot be served, if it cannot: a pack named twice, a
+    /// name that is not a pack's, or an operation list [`validate_ops`]
+    /// refuses (or one naming `error`, which `clax.error` takes).
+    ///
+    /// # Errors
+    /// What is wrong with it.
+    pub fn validate(&self) -> Result<(), String> {
+        self.limits.validate()?;
+        let mut seen = std::collections::BTreeSet::new();
+        for m in &self.modules {
+            let ok = !m.pack.is_empty()
+                && m.pack.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'
+                });
+            if !ok || !seen.insert(m.pack.as_str()) {
+                return Err(format!(
+                    "{} is not a pack the service can hold",
+                    shown(&m.pack)
+                ));
+            }
+            validate_ops(&m.ops)?;
+            if let Some(op) = m
+                .ops
+                .iter()
+                .find(|op| op.split('.').next() == Some("error"))
+            {
+                return Err(format!("{op} takes the place of clax.error"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One call of a library operation a [`Service`] answers: operation `op`
+/// (its name below the surface) of `pack` on `args` (the JSON array of its
+/// arguments), its clock and random numbers `determinism`'s.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Invocation {
+    pub pack: String,
+    pub op: String,
+    pub args: Value,
+    pub determinism: Determinism,
+}
+
+/// A library service: one sandbox holding a clax's pack libraries, which
+/// answers their operations while it lives (the crate docs, "Library
+/// services"). Dropped, it is torn down, and nothing it queued runs.
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+pub trait Service: MaybeSendSync {
+    /// Runs `call` to its end under `limits` (the call's own: its CPU, its
+    /// host calls, its logs, its result and each call's arguments; not its
+    /// memory, which is the service's), its host calls through `host`,
+    /// until it ends or `cancel` is cancelled; starting the service cold
+    /// when it is not running. Made from inside a host call of another
+    /// invocation of the same service, it is a dependency's call, answered
+    /// by the same service while the other waits. Never panics on anything
+    /// the library does: every failure is in the outcome's
+    /// [`ScriptOutcome::error`].
+    async fn invoke(
+        &self,
+        call: &Invocation,
+        host: &dyn Host,
+        limits: &Limits,
+        cancel: &CancelToken,
+    ) -> ScriptOutcome;
+
+    /// How many times the service has been started, cold: once at its
+    /// first invocation, and once more after each stop that took it down.
+    fn starts(&self) -> u32;
+}
+
+/// The [`Service`] of a sandbox that serves no libraries.
+struct NoService;
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+impl Service for NoService {
+    async fn invoke(
+        &self,
+        _call: &Invocation,
+        _host: &dyn Host,
+        _limits: &Limits,
+        _cancel: &CancelToken,
+    ) -> ScriptOutcome {
+        ScriptOutcome::failed(ErrorKind::Unavailable, "this sandbox serves no libraries")
+    }
+
+    fn starts(&self) -> u32 {
+        0
+    }
+}
+
+/// The JavaScript every engine runs once in a library service, before any
+/// library's code: one function expression, called as
+/// `service(natives, packs)` (the comment at the top of `src/service.js`
+/// says what it takes and returns).
+pub const SERVICE: &str = include_str!("service.js");
 
 /// One host call the script made, in order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1111,9 +1259,7 @@ pub const LOGS_TRUNCATED: &str = "[logs truncated]";
 /// - `options`: `{maxCallArgsBytes, maxCalls}`, from [`Limits`]
 ///   ([`Limits::max_call_args_bytes`], [`Limits::max_calls`]); `nowMs`
 ///   and `seed` from the script's [`Determinism`] when it has one (else
-///   left out: the engine's own clock and random numbers); `claxError:
-///   true` when the script has [`Script::clax_error`] (else left out: no
-///   `clax.error`); and `kept`, the snapshot's JSON text, when the script
+///   left out: the engine's own clock and random numbers); and `kept`, the snapshot's JSON text, when the script
 ///   has [`Script::kept`] (else left out: no global `kept`). The prelude
 ///   that takes `kept` is [`prelude_for`]'s, and needs `maxCalls`.
 ///
@@ -1705,21 +1851,6 @@ mod tests {
     }
 
     #[test]
-    fn a_script_with_clax_error_has_no_operation_in_its_place() {
-        let own = vec!["error".to_string(), "errors.list".to_string()];
-        let plain = Script::new("t", "return 1");
-        assert_eq!(plain.ops_or(&own), Ok(own.as_slice()));
-        let script = plain.with_clax_error();
-        assert_eq!(script.ops_or(&own).unwrap_err().kind, ErrorKind::InvalidOps);
-        for clash in ["error", "error.make"] {
-            let s = script.clone().with_ops(["echo", clash]);
-            assert_eq!(s.ops_or(&[]).unwrap_err().kind, ErrorKind::InvalidOps);
-        }
-        let fine = script.with_ops(["errors.list", "db.error"]);
-        assert!(fine.ops_or(&[]).is_ok());
-    }
-
-    #[test]
     fn a_script_without_ops_serialises_as_before() {
         let script = Script::new("t", "return 1").with_determinism(5, 7);
         let json = serde_json::to_value(&script).unwrap();
@@ -1732,13 +1863,7 @@ mod tests {
         assert_eq!(back, with);
         let old: Script = serde_json::from_value(json).unwrap();
         assert_eq!(old, script);
-        let flagged = script.with_clax_error();
-        let json = serde_json::to_value(&flagged).unwrap();
-        assert_eq!(json["clax_error"], true);
-        assert!(json.get("kept").is_none());
-        let back: Script = serde_json::from_value(json).unwrap();
-        assert_eq!(back, flagged);
-        let given = flagged.with_kept(r#"{"seen":[1]}"#);
+        let given = script.with_kept(r#"{"seen":[1]}"#);
         let json = serde_json::to_value(&given).unwrap();
         assert_eq!(json["kept"], r#"{"seen":[1]}"#);
         let back: Script = serde_json::from_value(json).unwrap();
