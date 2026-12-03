@@ -237,6 +237,25 @@ mod tests {
             .collect()
     }
 
+    /// A publish refused for its packs keeps every member of the daemon's
+    /// error, its `refusals` among them.
+    #[test]
+    fn a_pack_refusal_passes_on_its_refusals() {
+        let error = json!({"code": "invalid_pack", "message": "a pack of this clax is refused",
+            "refusals": [{"file": "packs/board/pack.json", "place": "/needs/db/read/2",
+                          "code": "invalid_path", "message": "m"}]});
+        let r = client_error(
+            ClientError::Api {
+                status: 400,
+                error: error.clone(),
+            },
+            DaemonLog::Served,
+        );
+        let v: Value = serde_json::from_str(&texts(&r)[0]).unwrap();
+        assert_eq!(v["error"], error);
+        assert_eq!(r.is_error, Some(true));
+    }
+
     #[test]
     fn an_unreachable_remote_daemon_names_no_local_log() {
         let err = |log| {

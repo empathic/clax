@@ -2013,6 +2013,11 @@ impl Store {
             }
             None => p,
         };
+        // The packs it carries, checked before anything of it is written
+        // (`crate::packs`).
+        let packs = self
+            .version_packs_to_record(id, expected, p, &carried, prev)
+            .await?;
         self.clear_stray_locked(id, n, p.step.as_deref()).await?;
         // The step's mark as the store holds it now: a new one once its
         // own stray was removed.
@@ -2182,6 +2187,7 @@ impl Store {
                 p.note.as_deref(),
                 &self.now(),
             )?;
+            super::packs::record_in(tx, id, n, &packs)?;
             // Last, so it sees the artifact as the version leaves it (its
             // capabilities among them).
             let extra = then(tx, n)?;
@@ -2879,6 +2885,7 @@ mod tests {
         use clax_core::manifest::{Bot, Manifest};
         use serde_json::json;
         let (_d, store) = store();
+        crate::packs::fake::accept(&store);
         let manifest = |id: &clax_core::ArtifactId, n: u32| {
             let (bytes, meta) = store.read_file(id, n, "clax.json").unwrap().unwrap();
             assert_eq!(meta.content_type, "application/json");

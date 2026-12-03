@@ -28,7 +28,10 @@
 //!   variant (section 6.4);
 //! - [`CollectionPattern`] and [`covered`] are `needs.db`'s patterns and
 //!   whether they reach a collection (section 3);
-//! - [`pack_hash`] is the pack hash.
+//! - [`pack_hash`] is the pack hash;
+//! - [`judge_case`] judges a case by what its call was [`Observed`] to
+//!   do, with section 7.4's [`json_equal`] and [`documents_diff`],
+//!   into a [`Verdict`] (running the call is `clax-pack-run`'s).
 //!
 //! It holds no file, clock or thread of its own, and builds for wasm32:
 //! reading a directory from disk is its caller's.
@@ -45,13 +48,16 @@ mod settings;
 mod surface;
 pub mod text;
 pub mod variant;
+mod verdict;
 pub mod version;
 
 #[cfg(test)]
 #[warn(clippy::disallowed_methods)]
 mod tests;
 
-pub use check::{CLAX_JSON, PACKS_DIR, Pack, Report, ValidPack, check};
+pub use check::{
+    CLAX_JSON, Disk, PACKS_DIR, Pack, Report, ValidPack, check, check_read, file_limit, too_large,
+};
 pub use collection::{CollectionPattern, PatternError, covered};
 pub use entries::{
     Agent, Case, Documents, Files, Limits, Outcome, Skill, Store, Text, read_agent, read_case,
@@ -66,4 +72,7 @@ pub use refusal::{Code, Fail, Place, Refusal, Step};
 pub use settings::Settings;
 pub use surface::{Answerers, PASSED_ON, PackSurface, below, read_surface};
 pub use variant::{VARIANTS, Variant};
+pub use verdict::{
+    Differ, DocsDiff, Observed, Status, Verdict, documents_diff, json_equal, judge_case,
+};
 pub use version::{SPOKEN, Version};

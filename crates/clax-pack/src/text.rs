@@ -7,6 +7,9 @@ use clax_surface::json::quoted;
 /// The longest segment of a path in a pack, and the longest name of a
 /// pack, skill, agent or case, in bytes.
 pub const NAME_BYTES: usize = 64;
+/// The longest name of a skill, an agent or a case: its file,
+/// `<name>.json`, is one segment of at most [`NAME_BYTES`] bytes.
+pub const ENTRY_NAME_BYTES: usize = NAME_BYTES - ".json".len();
 /// The most segments of a path below a pack's directory.
 pub const PATH_SEGMENTS: usize = 8;
 
@@ -67,23 +70,46 @@ pub fn text(bytes: &[u8]) -> Result<&str, Fail> {
             message,
         ));
     }
-    if let Some((i, c)) = s.char_indices().find(|&(_, c)| clax_surface::hidden(c)) {
+    if let Some((i, c)) = s.char_indices().find(|&(_, c)| refused_char(c)) {
         return Err(Fail::new(
             Step::B6,
             Code::HiddenCharacter,
             Place::Line(line_of(bytes, i)),
             format!(
-                "the file holds U+{:04X}, a character that shows nothing or changes the direction of text: what a model or a library reads must be what a reviewer sees",
-                c as u32
+                "the file holds U+{:04X}, {}: what a model or a library reads must be what a reviewer sees",
+                c as u32,
+                what_it_does(c)
             ),
         ));
     }
     Ok(s)
 }
 
-/// The first character of `s` that [`clax_surface::hidden`] refuses.
+/// The line and paragraph separators, U+2028 and U+2029: JavaScript ends
+/// a line at each (a `//` comment ends there, and the code after it
+/// runs), though an editor may show the line going on.
+pub const LINE_SEPARATORS: &[char] = &['\u{2028}', '\u{2029}'];
+
+/// Whether a pack's text refuses `c` as `hidden_character` (section 1.2):
+/// [`clax_surface::hidden`] refuses it, or it is one of
+/// [`LINE_SEPARATORS`].
+fn refused_char(c: char) -> bool {
+    clax_surface::hidden(c) || LINE_SEPARATORS.contains(&c)
+}
+
+/// What a refused character does, as a message says it.
+pub(crate) fn what_it_does(c: char) -> &'static str {
+    if LINE_SEPARATORS.contains(&c) {
+        "a line separator, which ends a line in JavaScript though an editor may show none"
+    } else {
+        "a character that shows nothing or changes the direction of text"
+    }
+}
+
+/// The first character of `s` that a pack's text refuses as
+/// `hidden_character`.
 pub(crate) fn hidden_in(s: &str) -> Option<char> {
-    s.chars().find(|&c| clax_surface::hidden(c))
+    s.chars().find(|&c| refused_char(c))
 }
 
 /// Whether `seg` is a segment of a path in a pack (section 1.2): ASCII
@@ -126,7 +152,10 @@ impl NameOf {
             NameOf::Pack => {
                 "a pack's name is one lowercase word, `^[a-z][a-z0-9]*$`, at most 64 bytes"
             }
-            NameOf::Skill | NameOf::Agent | NameOf::Case | NameOf::Variant => {
+            NameOf::Skill | NameOf::Agent | NameOf::Case => {
+                "a name is lowercase words of letters and digits joined by `-`, `^[a-z][a-z0-9]*(-[a-z0-9]+)*$`, at most 59 bytes, so that its file `<name>.json` is one path segment of at most 64"
+            }
+            NameOf::Variant => {
                 "a name is lowercase words of letters and digits joined by `-`, `^[a-z][a-z0-9]*(-[a-z0-9]+)*$`, at most 64 bytes"
             }
         }
@@ -139,7 +168,11 @@ impl NameOf {
 #[must_use]
 pub fn name_ok(name: &str, of: NameOf) -> bool {
     let b = name.as_bytes();
-    if b.is_empty() || b.len() > NAME_BYTES || !b[0].is_ascii_lowercase() {
+    let longest = match of {
+        NameOf::Skill | NameOf::Agent | NameOf::Case => ENTRY_NAME_BYTES,
+        NameOf::Pack | NameOf::Variant => NAME_BYTES,
+    };
+    if b.is_empty() || b.len() > longest || !b[0].is_ascii_lowercase() {
         return false;
     }
     match of {

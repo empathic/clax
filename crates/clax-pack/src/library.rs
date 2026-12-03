@@ -325,12 +325,34 @@ fn export_name(name: &ModuleExportName<'_>) -> String {
 /// module syntax section 8.3 refuses (`library_module`, `E6`): an
 /// import of any form, `export default`, a re-export, an export that is
 /// not an `async function` declaration or a clause naming one, a
-/// top-level binding named `JSON` or `clax`, a hashbang. Each refusal
-/// names the line of the first such construct.
+/// top-level binding named `JSON` or `clax`, a hashbang, an HTML-like
+/// comment. Each refusal names the line of the first such construct.
+///
+/// oxc's parser, and the walks of its tree here, recurse once for each
+/// level of nesting with no bound of their own, so natively they run on
+/// a thread whose stack is sized from the text
+/// ([`clax_stack::javascript`]) and cannot overflow; a text whose stack
+/// the system will not reserve is refused `too_large` at step `E5`, and
+/// never read on the caller's stack. On wasm32, which has no threads,
+/// they run where they are called.
 ///
 /// # Errors
 /// The refusal, at its line.
 pub fn read_library(text: &str) -> Result<Library, Fail> {
+    clax_stack::on_stack(clax_stack::javascript(text), || read_library_here(text)).unwrap_or_else(
+        |refused| {
+            Err(Fail::new(
+                Step::E5,
+                Code::TooLarge,
+                Place::Whole,
+                format!("`lib.js` cannot be read: {refused}"),
+            ))
+        },
+    )
+}
+
+/// [`read_library`], on the stack it is called on.
+pub(crate) fn read_library_here(text: &str) -> Result<Library, Fail> {
     let allocator = oxc_allocator::Allocator::default();
     let options = oxc_parser::ParseOptions {
         allow_return_outside_function: false,
@@ -338,6 +360,7 @@ pub fn read_library(text: &str) -> Result<Library, Fail> {
     };
     let parsed = oxc_parser::Parser::new(&allocator, text, oxc_span::SourceType::mjs())
         .with_options(options)
+        .with_config(oxc_parser::config::TokensParserConfig)
         .parse();
     let syntax = |line: usize, message: String| {
         Fail::new(
@@ -347,6 +370,22 @@ pub fn read_library(text: &str) -> Result<Library, Fail> {
             format!("`lib.js` does not parse as a module: {message}"),
         )
     };
+    // `<!--` in an expression: a module reads it as `<`, `!`, `--`, the
+    // script of section 8.4 as the start of a comment. Found as the
+    // module's tokens, so never in a string, a template, a regular
+    // expression or a comment. (oxc refuses `<!--` at a line's start in a
+    // module itself, and a `-->` there is a syntax error in a module.)
+    for token in &parsed.tokens {
+        let at = token.start() as usize;
+        if token.kind() == oxc_parser::Kind::LAngle && text[at..].starts_with("<!--") {
+            return Err(Fail::new(
+                Step::E6,
+                Code::LibraryModule,
+                Place::Line(line_at(text, at)),
+                "`lib.js` uses module syntax a library may not: `<!--`, which a module reads as operators and the script a library runs as the start of a comment",
+            ));
+        }
+    }
     if let Some(d) = parsed.diagnostics.first() {
         // Where the parser found the mistake: the last place a
         // diagnostic names (a name exported twice, where it is again).
@@ -356,6 +395,20 @@ pub fn read_library(text: &str) -> Result<Library, Fail> {
             .map(|l| l.offset() as usize)
             .max()
             .unwrap_or(0);
+        // oxc refuses an HTML-like comment in a module itself; 8.3 calls
+        // it module syntax a library may not use.
+        if let Some(html) = parsed.diagnostics.iter().find(|d| {
+            d.message
+                .contains("HTML comments are not allowed in modules")
+        }) {
+            let at = html.labels.first().map_or(0, |l| l.offset() as usize);
+            return Err(Fail::new(
+                Step::E6,
+                Code::LibraryModule,
+                Place::Line(line_at(text, at)),
+                "`lib.js` uses module syntax a library may not: an HTML-like comment (`<!--`, or `-->` at a line's start), which a module does not take and the script a library runs reads as a comment",
+            ));
+        }
         return Err(syntax(line_at(text, offset), d.message.to_string()));
     }
     if parsed.panicked {

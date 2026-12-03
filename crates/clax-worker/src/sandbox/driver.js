@@ -7,7 +7,9 @@
 //
 // The Worker's instance calls `run(job, host)` once: `job` is the JSON of
 // {ops, maxCalls, maxCallArgsBytes, maxLogBytes, truncated, file, nowMs?,
-// seed?} (the last two for a determined script), `host` a
+// seed?, claxError?, kept?, keptOps?} (nowMs and seed for a determined
+// script; kept, the snapshot's text, and keptOps, the host calls only
+// kept.update makes, for a script given a snapshot), `host` a
 // function back into the instance that takes one JSON message and answers
 // one JSON text. Messages:
 //
@@ -145,6 +147,11 @@ const record = (op, code, bytes) => {
 const begin = (job, host, resolveRun) => {
   const opSet = create(null);
   for (let i = 0; i < job.ops.length; i++) opSet[job.ops[i]] = true;
+  // The host calls only kept.update makes, for a script given a snapshot:
+  // accepted here, never part of the script's clax.
+  if (typeof job.kept === "string") {
+    for (let i = 0; i < job.keptOps.length; i++) opSet[job.keptOps[i]] = true;
+  }
   const queue = list();
   let head = 0;
   let calls = 0;
@@ -328,6 +335,9 @@ const begin = (job, host, resolveRun) => {
 
   const options = create(null);
   options.maxCallArgsBytes = job.maxCallArgsBytes;
+  options.maxCalls = job.maxCalls;
+  // A script given a snapshot of a long-lived state (Script::kept).
+  if (typeof job.kept === "string") options.kept = job.kept;
   // A determined script's frozen clock and seed, as the prelude takes them.
   if (typeof job.nowMs === "number") options.nowMs = job.nowMs;
   if (typeof job.seed === "number") options.seed = job.seed;

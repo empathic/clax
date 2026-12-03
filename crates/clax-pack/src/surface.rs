@@ -276,8 +276,11 @@ impl PackSurface for Answers<'_> {
         let Some(op) = self.def.operation(&case.test) else {
             return Ok(());
         };
+        // The surface crate names an operation as a script calls it,
+        // `clax.board.move`; a pack writes `board.move`.
+        let unclaxed = |m: &str| m.strip_prefix("clax.").unwrap_or(m).to_string();
         op.check_args(&case.args).map_err(|e| {
-            crate::doc::at(Step::H10, Code::InvalidArgs, "/args", e.message.clone())
+            crate::doc::at(Step::H10, Code::InvalidArgs, "/args", unclaxed(&e.message))
         })?;
         match &case.outcome {
             // A library's result holds no `Content` (step `E9`), so what
@@ -288,7 +291,7 @@ impl PackSurface for Answers<'_> {
                     Step::H11,
                     Code::InvalidResult,
                     "/expect/result",
-                    e.message.clone(),
+                    unclaxed(&e.message),
                 )
             }),
             Outcome::Error(code) => {

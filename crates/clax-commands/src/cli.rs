@@ -174,7 +174,7 @@ pub enum Cmd {
     #[command(subcommand)]
     Bot(commands::bot::Cmd),
     /// Tools for the author of a clax's packs: check them as a publish
-    /// does, and say each valid pack's hash.
+    /// does, and say each valid pack's hash; run their cases.
     #[command(subcommand)]
     Pack(commands::pack::Cmd),
     /// Print a haiku about Clax, one of ten, chosen at random.

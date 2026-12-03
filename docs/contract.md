@@ -266,8 +266,18 @@ forked and pushed like any other. `bot.packs` names the packs (directories
 under `packs/`) ClaxBot may use on the artifact: each a lowercase word, a
 letter then letters and digits, at most 64 bytes, none named twice. `bot`
 holds `packs` and nothing else; a file with `bot` may leave `capabilities`
-out, and declares `{}`. Clax checks this shape only: it neither reads the
-packs `bot` names nor gives them to ClaxBot yet. A publish whose
+out, and declares `{}`. A version whose `bot.packs` names a pack is
+checked before it is recorded, on every way a version is made (a
+publish, ClaxBot's `draft.publish`, a draft, a restore, a fork, a job's
+publish step and a push): the daemon reads `clax.json` and every file
+under `packs/`, carried ones too, and checks them as the Pack API
+reference's section 11 says (`clax pack check` runs the same check). A
+version with any refusal is 400 `invalid_pack` (below) and nothing is
+published; one that passes records each pack's hash with the version.
+A version with no `bot`, or an empty `bot.packs`, is not checked: a
+`packs/` directory beside it is ordinary files. A Clax that cannot check
+packs (the hosted Worker today) refuses a version that lists one, 400
+`packs_unavailable`. Clax does not yet give packs to ClaxBot. A publish whose
 `files` carry `clax.json` declares what it says; other top-level keys, a
 `bot` of another shape, a file with neither `capabilities` nor `bot`, or
 a file that is not such an object, are 400 `invalid_manifest`, and a
@@ -278,7 +288,7 @@ trailing newline) over the previous version's: that file's `bot` is kept
 as it was, and only `capabilities` changes. With `"clax.json": null` and
 `capabilities`, the daemon writes a new file holding `capabilities` alone.
 A draft (`POST /api/drafts`) with `capabilities` and no `clax.json` gets
-one written the same way over its app's current `clax.json`. Naming neither carries the
+one written the same way over its app's current `clax.json`; a draft whose `clax.json` lists packs also holds its app's `packs/` files it does not send, as the app's next version would. Naming neither carries the
 previous version's `clax.json` forward with its declaration, and
 `"clax.json": null` without `capabilities` clears the declaration to `{}`.
 A page published before `clax.json` has none until a publish declares.
@@ -301,7 +311,9 @@ commit whose `clax.json` is not a manifest or does not validate, or that
 changes the declaration or its `bot` when its pusher does not administer
 the page, is no version
 (`version.push_refused`, reason `invalid_manifest`,
-`invalid_capabilities` or `admin_only`) and stays in git. A restore's
+`invalid_capabilities` or `admin_only`) and stays in git; so is one whose
+packs are refused (reason `invalid_pack` or `packs_unavailable`, the
+record's `detail` keeping the message and `refusals`). A restore's
 `capabilities` is written as the restored version's `clax.json`, over the
 restored file, keeping its `bot`.
 `clax.json` is in no content hash (`content_sha256`), so a version the
@@ -463,6 +475,17 @@ Errors:
 - `body_too_large`: the files together exceed 64 MiB decoded, or the request
   body exceeds 96 MiB.
 - `label_too_long`: `label` exceeds 60 characters.
+- `invalid_pack`: a pack `clax.json`'s `bot.packs` names breaks a rule of
+  the Pack API (above). The message names the first refusal, or how many
+  there are and the first; extra field `refusals` lists each, in the
+  reference's order, as `{file, place, code, message}`: `file` from the
+  artifact's root (`packs/board/pack.json`), `place` the JSON Pointer of
+  the value refused (`/needs/db/read/2`; `""` for the document), `line
+  <n>`, or `null` for the whole file, `code` the reference's code
+  (`invalid_path`, `missing_file`, …). `unread`, when present, counts the
+  files whose refusals are left out past the first 64.
+- `packs_unavailable`: `clax.json` lists packs and this Clax cannot check
+  them.
 - `invalid_icon`: `icon.svg` breaks a rule of the icon subset ("Page
   contract"). The message is the sentence to act on; extra field `rule`
   names the rule: `too_large`, `not_xml`, `doctype`, `nesting`,
@@ -10011,7 +10034,7 @@ the body below.
 |---|---|---|
 | `artifact.create` | `title, kind (html\|live), icon, capabilities, contract_version`; `forked_from{artifact_id, n}` on a fork | first publish, a fork, or a live page's creation |
 | `version.publish` | `n, label, note, title, files{path:{sha256,size,content_type}}, content_sha256, carried[paths], addresses[thread IDs], by_page`; `source{artifact_id, n}` on a fork's version 1; `restored_from` (the version restored) for a restore | every version write, a restore (`versions:restore`) included; for a restore, `carried` names only the files (other than `index.html`) whose bytes equal the previous version's |
-| `version.push_refused` | `commit, person, session, reason (unknown_person\|person_revoked\|not_a_person\|no_right\|session_ended\|foreign_session\|grant_ended\|push_too_large\|invalid_manifest\|invalid_capabilities\|admin_only)` (`system:daemon`) | a commit pushed to an artifact's repository left unrecorded because its pusher may not publish the artifact, its trees are too large, or its `clax.json` is not a valid manifest or changes the declaration or `bot` its pusher does not administer; once per commit |
+| `version.push_refused` | `commit, person, session, reason (unknown_person\|person_revoked\|not_a_person\|no_right\|session_ended\|foreign_session\|grant_ended\|push_too_large\|invalid_manifest\|invalid_capabilities\|admin_only\|invalid_pack\|packs_unavailable)`, and `detail` (`{message, refusals, unread?, cut?}`, at most 16 KiB) for a pack refusal (`system:daemon`) | a commit pushed to an artifact's repository left unrecorded because its pusher may not publish the artifact, its trees are too large, its `clax.json` is not a valid manifest or changes the declaration or `bot` its pusher does not administer, or the packs it lists are refused; once per commit |
 | `artifact.update` | `fields{title?, description?, icon?, pinned?, capabilities?, db_read_grants?, tags?, share?{op (set\|remove), id, person, github_login, access?, reason? (owner)}}`; `db_read_grants` is `{"grant": <source ID>}` or `{"revoke": <source ID>}`, with the source as `artifact2_id` | pin, unpin, metadata edits, the owner's cross-app read grants (see "Reading another app's documents"); a change to its tags (`tags`: the names it carries after); a share set or removed (`reason: owner` when a share is dropped because it reached the owner, at the owner's GitHub sign-in or a viewer folded into the owner) |
 | `artifact.delete` | `title, current_version` | delete |
 | `asset.upload` | `asset_id, path, sha256, size, content_type`; `forked_from{artifact_id, asset_id}` on a fork's copy | asset store writes, and each asset a fork copies |

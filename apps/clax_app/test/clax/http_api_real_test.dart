@@ -512,6 +512,14 @@ void main() {
           files: {
             'index.html': '<p>one</p>',
             'clax.json': '{"bot": {"packs": ["board"]}}',
+            // The pack it names, which the core checks before it publishes.
+            'packs/board/pack.json': '{"clax_pack": "1.0", "page": ["ping"]}\n',
+            'packs/board/surface.d.ts':
+                '/** A pack for tests. */\n'
+                'declare const board: {\n'
+                '  /** Answers. @read */\n'
+                '  ping(): Promise<string>;\n'
+                '};\n',
           },
         ),
       );

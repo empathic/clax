@@ -15,9 +15,11 @@ cargo_package(
     # older builds' migrations tests/api_threads.rs includes, the SDK's
     # error codes tests/api_queue_reporter.rs checks refusals against, and
     # the ClaxBot surfaces contract fixture tests/api_bot_surfaces.rs
-    # replays.
+    # replays, and the Pack API reference's example clax src/packs/tests.rs
+    # checks.
     test_compile_data = glob(["tests/fixtures/**"]) + [
         "//crates/clax-core:toolpath_vectors",
+        "//crates/clax-pack:board_fixture",
         "//crates/clax-http:rust_sources",
         "//crates/clax-store:old_migrations",
         "//docs:claxbot_surfaces_contract",

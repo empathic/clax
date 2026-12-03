@@ -1,5 +1,6 @@
 //! The crate's tests: the reference's example pack and its hash, each
-//! refusal of each rule, `needs.db`'s patterns and variants.
+//! refusal of each rule, `needs.db`'s patterns, variants and the
+//! judging of a case.
 
 use crate::{Place, Refusal, Report, Settings};
 use clax_surface::Reserved;
@@ -9,9 +10,11 @@ mod answers;
 mod collections;
 mod example;
 mod fixture;
+mod hardening;
 mod library;
 mod refusals;
 mod variants;
+mod verdict;
 
 /// The Pack API reference, which holds the example pack.
 const REFERENCE: &str =

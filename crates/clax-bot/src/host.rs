@@ -47,7 +47,7 @@ use clax_core::{ArtifactId, CoreError};
 use clax_store::app_data::JournaledDoc;
 use clax_store::app_data::shim::Docs;
 use clax_store::bot_runs::{CallEntry, RequestKind, Run, RunStatus};
-use clax_store::docs::{BatchOp, BatchWrite};
+use clax_store::docs::BatchWrite;
 use clax_store::{Journaled, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -69,6 +69,13 @@ pub fn host_error(e: &CoreError) -> HostError {
         return HostError::new(code, message);
     }
     match e {
+        // A version refused for its packs: `invalid`, which `draft.publish`
+        // declares, with the code and each refusal in the message.
+        CoreError::PackRefused(r) => HostError::new("invalid", pack_refusal_text(r)),
+        CoreError::Invalid {
+            code: code @ clax_core::packs::CODE_PACKS_UNAVAILABLE,
+            message,
+        } => HostError::new("invalid", format!("{code}: {message}")),
         CoreError::Invalid { code, message } => HostError::new(*code, message.clone()),
         CoreError::NotFound => HostError::new("not_found", "not found"),
         CoreError::Conflict { current } => HostError::new(
@@ -79,43 +86,46 @@ pub fn host_error(e: &CoreError) -> HostError {
     }
 }
 
-/// The SHA-256 of `args` as canonical JSON (object keys sorted), the
-/// journal's check that a call is the one recorded.
+/// The most bytes of a pack refusal's text a script is given
+/// ([`pack_refusal_text`]).
+pub const PACK_REFUSAL_BYTES: usize = 4 * 1024;
+
+/// A version's pack refusal as one text a script and the model read: its
+/// code and sentence, then each of its `refusals` on a line of its own
+/// (`<file>: <place>: <code>: <message>`, the place left out for a whole
+/// file), cut at a character boundary to [`PACK_REFUSAL_BYTES`].
 #[must_use]
-pub fn args_hash(args: &Value) -> String {
-    fn canon(v: &Value, out: &mut String) {
-        match v {
-            Value::Object(o) => {
-                let mut keys: Vec<&String> = o.keys().collect();
-                keys.sort();
-                out.push('{');
-                for (i, k) in keys.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    out.push_str(&Value::String((*k).clone()).to_string());
-                    out.push(':');
-                    canon(&o[*k], out);
-                }
-                out.push('}');
-            }
-            Value::Array(a) => {
-                out.push('[');
-                for (i, x) in a.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    canon(x, out);
-                }
-                out.push(']');
-            }
-            other => out.push_str(&other.to_string()),
+pub fn pack_refusal_text(r: &clax_core::packs::PackRefused) -> String {
+    let mut text = format!("{}: {}", r.code, r.message);
+    let refusals = r.detail.get("refusals").and_then(Value::as_array);
+    for f in refusals.into_iter().flatten() {
+        let s = |k: &str| f.get(k).and_then(Value::as_str).unwrap_or("");
+        text.push('\n');
+        text.push_str(s("file"));
+        if let Some(place) = f.get("place").and_then(Value::as_str) {
+            text.push_str(": ");
+            text.push_str(if place.is_empty() {
+                "the document"
+            } else {
+                place
+            });
         }
+        text.push_str(&format!(": {}: {}", s("code"), s("message")));
     }
-    let mut s = String::new();
-    canon(args, &mut s);
-    clax_core::audit::sha256_hex(s.as_bytes())
+    if text.len() > PACK_REFUSAL_BYTES {
+        let mut end = PACK_REFUSAL_BYTES;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+    }
+    text
 }
+
+/// The SHA-256 of `args` as canonical JSON, the journal's check that a
+/// call is the one recorded: the store's, which a pack library's inner
+/// calls share.
+pub use clax_store::bot_runs::args_hash;
 
 /// The call one operation is, for the host.
 #[derive(Clone, Debug)]
@@ -187,76 +197,17 @@ pub async fn run_plan(plan: WritePlan<'_>, entry: CallEntry) -> Result<Value, Ho
 /// one the store takes) are made here too, so a batch they refuse is
 /// refused before it is planned, as the store would refuse it.
 ///
+/// The store's reading of them, [`clax_store::docs::batch_writes`], which
+/// a pack library's `db.batch` shares.
+///
 /// # Errors
 /// `invalid` (or `too_large` for a body), naming the write by its index
 /// and path as the store does ([`host_error`]).
 pub fn batch_writes(args: &[Value]) -> Result<Vec<BatchWrite>, HostError> {
-    let list = args
-        .first()
-        .and_then(Value::as_array)
-        .map_or(&[][..], Vec::as_slice);
-    let mut writes = Vec::with_capacity(list.len());
-    for (i, w) in list.iter().enumerate() {
-        let s = |k: &str| w.get(k).and_then(Value::as_str).unwrap_or("");
-        let path = format!("{}/{}", s("collection"), s("id"));
-        let refuse = |m: String| {
-            host_error(&CoreError::InBatch {
-                op: i,
-                path: path.clone(),
-                error: Box::new(clax_core::db::invalid_argument(m)),
-            })
-        };
-        let if_version = w.get("if_version").and_then(Value::as_u64);
-        let op = match (s("op"), w.get("data").cloned()) {
-            ("set", Some(d)) => BatchOp::Set(d),
-            ("update", Some(d)) => BatchOp::Update(d),
-            ("delete", None) => BatchOp::Delete,
-            ("set" | "update", None) => {
-                return Err(refuse("a set or an update carries data".into()));
-            }
-            ("delete", Some(_)) => return Err(refuse("a delete carries no data".into())),
-            (other, _) => {
-                return Err(refuse(format!(
-                    "op is set, update or delete, not {other:?}"
-                )));
-            }
-        };
-        if if_version.is_none() && !matches!(op, BatchOp::Set(_)) {
-            return Err(refuse(
-                "an update or a delete pins if_version to the version you read".into(),
-            ));
-        }
-        writes.push(BatchWrite {
-            path,
-            op,
-            if_version,
-        });
-    }
-    clax_store::app_data::check_batch(&writes, true).map_err(|e| host_error(&e))?;
-    Ok(writes)
+    clax_store::docs::batch_writes(args).map_err(|e| host_error(&e))
 }
 
-/// What a `db.batch` of `writes` answers once the store wrote them
-/// (`written`, in the same order): `{id, version}` for each write, a
-/// set's and an update's the version written, a delete's the version it
-/// deleted, which is its pin (a delete lands only at the version it
-/// pins).
-#[must_use]
-pub fn batch_answer(writes: &[BatchWrite], written: &[clax_store::docs::Written]) -> Value {
-    Value::Array(
-        writes
-            .iter()
-            .zip(written)
-            .map(|(w, d)| match &d.doc {
-                Some(doc) => json!({"id": doc.id, "version": doc.version}),
-                None => json!({
-                    "id": w.path.rsplit('/').next().unwrap_or_default(),
-                    "version": w.if_version,
-                }),
-            })
-            .collect(),
-    )
-}
+pub use clax_store::docs::batch_answer;
 
 /// A file of a draft to publish.
 #[derive(Clone, Debug, PartialEq, Eq)]

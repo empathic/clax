@@ -178,8 +178,9 @@ fn readable(s: &str, here: &str, step: Step) -> Result<(), Fail> {
             Code::HiddenCharacter,
             here,
             format!(
-                "the text holds U+{:04X}, a character that shows nothing or changes the direction of text",
-                c as u32
+                "the text holds U+{:04X}, {}",
+                c as u32,
+                crate::text::what_it_does(c)
             ),
         ));
     }
@@ -565,25 +566,33 @@ fn store_paths(shape: &Shape<'_>) -> Result<(), Fail> {
     Ok(())
 }
 
-/// A store's bodies (step `H9`), as far as this crate can tell a
-/// document: a JSON object.
+/// A store's bodies (step `H9`): each a document the store takes, as
+/// `clax_core::db::check_body` checks it before a write (a JSON object at
+/// most 32 levels deep and 256 KiB as JSON, with no delete marker).
 fn store_bodies(shape: &Shape<'_>) -> Result<Store, Fail> {
     let mut out = Store::new();
     for (_, path, docs) in shape {
         let collection = out.entry((*path).to_string()).or_default();
         for (at_, id, body) in docs {
-            match body.to_value() {
-                Value::Object(m) => {
-                    collection.insert((*id).to_string(), m);
-                }
-                _ => {
-                    return Err(at(
-                        Step::H9,
-                        Code::InvalidDocument,
-                        at_,
-                        format!("a document's body is a JSON object, not {}", body.what()),
-                    ));
-                }
+            let v = body.to_value();
+            if !v.is_object() {
+                return Err(at(
+                    Step::H9,
+                    Code::InvalidDocument,
+                    at_,
+                    format!("a document's body is a JSON object, not {}", body.what()),
+                ));
+            }
+            if let Err(e) = clax_core::db::check_body(&v, false) {
+                return Err(at(
+                    Step::H9,
+                    Code::InvalidDocument,
+                    at_,
+                    format!("the store does not take this document: {e}"),
+                ));
+            }
+            if let Value::Object(m) = v {
+                collection.insert((*id).to_string(), m);
             }
         }
     }
@@ -592,8 +601,7 @@ fn store_bodies(shape: &Shape<'_>) -> Result<Store, Fail> {
 
 /// Reads a case file's text and checks it, in the order of section 11's
 /// rows `H1` to `H12`, against the pack's surface. A document body is
-/// checked to be an object; the store's own check of a body (its depth,
-/// its size, the delete marker) is not made here.
+/// checked as the store checks one before a write.
 ///
 /// # Errors
 /// The first refusal, in that order.

@@ -60,7 +60,13 @@ impl Pack {
 /// A pack that passed every check of section 11, and every pack it
 /// depends on too: what a later step runs, binds, approves and tests.
 /// Only [`check`] makes one, and only a valid pack has a [`PackHash`].
+///
+/// Only [`check`] and [`check_read`] make one: it is `#[non_exhaustive]`,
+/// so no other crate can build one, and a `ValidPack` another crate holds
+/// came from a check. Its fields are public to read; a caller that changes
+/// one has a value the checks did not make.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct ValidPack {
     /// Its name, its directory's and its surface's.
     pub name: String,
@@ -169,6 +175,30 @@ enum Role {
 /// and `B3`).
 fn role(rel: &str) -> Result<Role, Fail> {
     let unexpected = |why: &str| Fail::new(Step::B1, Code::UnexpectedFile, Place::Whole, why);
+    // An entry whose name is too long for its file to be one segment is
+    // refused for its name, not its path.
+    if let Some((dir, file)) = rel.split_once('/')
+        && let Some(name) = file.strip_suffix(".json")
+        && !name.contains('/')
+        && !name.starts_with('.')
+        && let Some(of) = match dir {
+            "skills" => Some(NameOf::Skill),
+            "agents" => Some(NameOf::Agent),
+            "cases" => Some(NameOf::Case),
+            _ => None,
+        }
+        && file.len() > crate::text::NAME_BYTES
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    {
+        return Err(Fail::new(
+            Step::B3,
+            Code::InvalidName,
+            Place::Whole,
+            bad_name(name, of),
+        ));
+    }
     if !path_ok(rel) {
         return Err(unexpected(
             "the path breaks a pack's path rules: segments of ASCII letters, digits, `_`, `-` and `.`, none starting with `.`, each at most 64 bytes, at most 8 below the pack",
@@ -243,28 +273,53 @@ fn limit(role: &Role, settings: &Settings) -> usize {
     }
 }
 
+/// The size limit of the file at `path` from the clax's root
+/// (`packs/board/lib.js`), under `settings`: what step `B4` holds it to.
+/// `None` for a path outside a pack's directory or with no place in its
+/// layout, which a check refuses whatever its size. A reader of a
+/// directory reads a file up to one byte past it, enough to have it
+/// refused for its size ([`Disk::cut`]).
+#[must_use]
+pub fn file_limit(path: &str, settings: &Settings) -> Option<usize> {
+    let rest = path.strip_prefix(PACKS_DIR)?.strip_prefix('/')?;
+    let (_, rel) = rest.split_once('/')?;
+    role(rel).ok().map(|r| limit(&r, settings))
+}
+
+/// The message of step `B4`'s refusal of a file of `size` bytes over the
+/// limit `max`.
+#[must_use]
+pub fn too_large(size: usize, max: usize) -> String {
+    format!("the file is {size} bytes, and the limit is {max}")
+}
+
 /// What a check reads of `clax.json`.
 #[derive(Default)]
 struct Listing {
     /// The names `bot.packs` lists, in its order.
     names: Vec<String>,
     /// Whether `capabilities` declares `db`, which a pack that reaches
-    /// documents needs (step `C16`).
-    db: bool,
+    /// documents needs (step `C16`); `None` when a publish refuses the
+    /// file, and so what it declares is not known.
+    db: Option<bool>,
+    /// Why a publish refuses the file, as `clax_core::manifest::read` or
+    /// `clax_core::capabilities::validate` says it, when it does: a
+    /// refusal at `A1` unless a more precise one of `A2` or `A3` is made.
+    refused: Option<String>,
 }
 
 /// The names `clax.json` lists in `bot.packs`, in its order (step `A1`),
-/// and whether it declares the `db` capability. No `clax.json`, no `bot`
-/// and no `bot.packs` each list none. The capabilities are checked when
-/// the clax is published, not here: a `capabilities` that is an object
-/// with a member `db` declares it.
+/// whether it declares the `db` capability, and why a publish would
+/// refuse it. No `clax.json` lists none. The file is read as strictly as
+/// a publish reads it, and more: a key repeated in an object is refused
+/// here (`invalid_json`), where Clax's reader takes the last.
 fn listing(bytes: Option<&Vec<u8>>, settings: &Settings) -> Result<Listing, Fail> {
     let Some(bytes) = bytes else {
         return Ok(Listing::default());
     };
     // As Clax reads it: one byte-order mark skipped.
-    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-    let text = std::str::from_utf8(bytes).map_err(|_| {
+    let unmarked = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    let text = std::str::from_utf8(unmarked).map_err(|_| {
         Fail::new(
             Step::A1,
             Code::InvalidJson,
@@ -274,30 +329,35 @@ fn listing(bytes: Option<&Vec<u8>>, settings: &Settings) -> Result<Listing, Fail
     })?;
     let node = doc::read(text, Step::A1, settings.json_nesting)?;
     let root = object(&node, "", Step::A1, "`clax.json`")?;
-    let db = matches!(
-        doc::get(root, "capabilities"),
-        Some(clax_surface::json::Node::Obj(caps)) if doc::get(caps, "db").is_some()
-    );
-    let Some(bot) = doc::get(root, "bot") else {
-        return Ok(Listing {
-            names: Vec::new(),
-            db,
-        });
+    let mut names = Vec::new();
+    if let Some(bot) = doc::get(root, "bot") {
+        let bot = object(bot, "/bot", Step::A1, "`bot`")?;
+        if let Some(packs) = doc::get(bot, "packs") {
+            let items = array(packs, "/bot/packs", Step::A1)?;
+            names = items
+                .iter()
+                .enumerate()
+                .map(|(i, n)| string(n, &idx("/bot/packs", i), Step::A1).map(str::to_string))
+                .collect::<Result<_, _>>()?;
+        }
+    }
+    // What a publish takes: Clax's own reader, and the capabilities'
+    // validator, which decides what declares `db`.
+    let (db, refused) = match clax_core::manifest::read(bytes) {
+        Err(e) => (None, Some(e.to_string())),
+        Ok(m) => match clax_core::capabilities::validate(&m.capabilities) {
+            Err(e) => (None, Some(e.to_string())),
+            Ok(()) => (
+                Some(
+                    m.capabilities
+                        .get("db")
+                        .is_some_and(serde_json::Value::is_object),
+                ),
+                None,
+            ),
+        },
     };
-    let bot = object(bot, "/bot", Step::A1, "`bot`")?;
-    let Some(packs) = doc::get(bot, "packs") else {
-        return Ok(Listing {
-            names: Vec::new(),
-            db,
-        });
-    };
-    let items = array(packs, "/bot/packs", Step::A1)?;
-    let names = items
-        .iter()
-        .enumerate()
-        .map(|(i, n)| string(n, &idx("/bot/packs", i), Step::A1).map(str::to_string))
-        .collect::<Result<_, _>>()?;
-    Ok(Listing { names, db })
+    Ok(Listing { names, db, refused })
 }
 
 /// The refusal of `clax.json`'s listing, beyond its reading (steps `A2`,
@@ -396,6 +456,33 @@ pub fn check(
     settings: &Settings,
     reserved: &Reserved,
 ) -> Report {
+    check_read(files, &Disk::default(), settings, reserved)
+}
+
+/// What a reader of a clax's directory saw that a map of files cannot
+/// hold: paths that are not regular files, and files it read only in
+/// part, being larger than their limit ([`file_limit`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Disk {
+    /// Paths from the clax's root, under `packs/`, of what is not a
+    /// regular file (a symbolic link, a FIFO), not read: each is refused
+    /// `unexpected_file` at step `B1`, and its pack has no hash.
+    pub not_regular: BTreeSet<String>,
+    /// Paths from the clax's root of files whose map entry holds only
+    /// their first bytes, with each one's whole size, which a refusal of
+    /// its size (`B4`) says.
+    pub cut: BTreeMap<String, u64>,
+}
+
+/// [`check`], over files read from a directory: `disk` says what the
+/// reader could not put in `files`.
+#[must_use]
+pub fn check_read(
+    files: &BTreeMap<String, Vec<u8>>,
+    disk: &Disk,
+    settings: &Settings,
+    reserved: &Reserved,
+) -> Report {
     let mut clax_refusals: Vec<Refusal> = Vec::new();
 
     // A: the clax.
@@ -407,6 +494,18 @@ pub fn check(
     };
     let names = listing.names;
     let (fail, keep) = listed(&names, settings);
+    // A2 and A3 say more than Clax's reader, which refuses the same; any
+    // other reason it refuses the file is A1's.
+    let fail = match (fail, listing.refused) {
+        (Some(f), _) if f.step < Step::A6 => Some(f),
+        (_, Some(why)) => Some(at(
+            Step::A1,
+            Code::InvalidField,
+            "",
+            format!("a publish refuses `clax.json`: {why}"),
+        )),
+        (f, None) => f,
+    };
     if let Some(fail) = fail {
         clax_refusals.push(fail.of(CLAX_JSON));
     }
@@ -415,6 +514,33 @@ pub fn check(
 
     let prefix = format!("{PACKS_DIR}/");
     let mut dirs: BTreeMap<String, Files> = BTreeMap::new();
+    // Paths that are not regular files: refused where they are.
+    let not_regular = |why_path: &str| {
+        Fail::new(
+            Step::B1,
+            Code::UnexpectedFile,
+            Place::Whole,
+            "a symbolic link, or another file that is not a regular file: a pack holds regular files only",
+        )
+        .of(why_path.to_string())
+    };
+    let mut odd: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut odd_dirs: BTreeSet<String> = BTreeSet::new();
+    for path in &disk.not_regular {
+        match path.strip_prefix(&prefix).map(|r| r.split_once('/')) {
+            Some(Some((dir, rel))) => {
+                odd.entry(dir.to_string())
+                    .or_default()
+                    .insert(rel.to_string());
+                dirs.entry(dir.to_string()).or_default();
+            }
+            Some(None) => {
+                odd_dirs.insert(path[prefix.len()..].to_string());
+                clax_refusals.push(not_regular(path));
+            }
+            None => clax_refusals.push(not_regular(path)),
+        }
+    }
     for (path, bytes) in files.range(prefix.clone()..) {
         let Some(rest) = path.strip_prefix(&prefix) else {
             break;
@@ -437,13 +563,13 @@ pub fn check(
         }
     }
     for name in &keep {
-        if !dirs.contains_key(name) {
+        if !dirs.contains_key(name) && !odd_dirs.contains(name) {
             clax_refusals.push(
                 Fail::new(
                     Step::A4,
                     Code::MissingPack,
                     Place::Whole,
-                    format!("`clax.json` lists the pack `{name}`, and there is no directory `packs/{name}/`"),
+                    format!("`clax.json` lists the pack `{name}`, and there is no directory `packs/{name}/` holding a file: a directory with no file is not part of a clax's packs"),
                 )
                 .of(format!("{PACKS_DIR}/{name}")),
             );
@@ -488,7 +614,23 @@ pub fn check(
             refused: BTreeSet::new(),
             refusals: Vec::new(),
         };
-        files_stage(&mut w, settings);
+        for rel in odd.remove(&w.pack.name).unwrap_or_default() {
+            let file = format!("{PACKS_DIR}/{}/{rel}", w.pack.name);
+            let mut fail = not_regular(&file);
+            fail.file = file;
+            if w.refused.insert(rel) {
+                w.refusals.push(fail);
+            }
+        }
+        let cut: BTreeMap<String, u64> = disk
+            .cut
+            .iter()
+            .filter_map(|(p, n)| {
+                p.strip_prefix(&format!("{PACKS_DIR}/{}/", w.pack.name))
+                    .map(|r| (r.to_string(), *n))
+            })
+            .collect();
+        files_stage(&mut w, settings, &cut);
         if let Some(text) = w.text("pack.json") {
             match manifest::read(text, settings, &listed_ok) {
                 Ok(m) => w.pack.manifest = Some(m),
@@ -637,6 +779,32 @@ pub fn check(
         }
     }
 
+    // C17: a pack that passed its own checks is refused with the first
+    // pack it depends on that is not valid.
+    for w in &mut work {
+        if hashes.contains_key(&w.pack.name) || !w.refusals.is_empty() {
+            continue;
+        }
+        let dep = w
+            .pack
+            .manifest
+            .as_ref()
+            .and_then(|m| m.packs.keys().find(|d| !hashes.contains_key(*d)).cloned());
+        if let Some(dep) = dep {
+            w.refuse(
+                "pack.json",
+                at(
+                    Step::C17,
+                    Code::DependencyRefused,
+                    &ptr("/needs/packs", &dep),
+                    format!(
+                        "the pack `{dep}`, which this one depends on, is refused: a pack is valid only with every pack it depends on"
+                    ),
+                ),
+            );
+        }
+    }
+
     let mut packs = Vec::with_capacity(work.len());
     let mut in_order = Vec::new();
     let mut refusals = clax_refusals;
@@ -657,7 +825,7 @@ pub fn check(
 /// `C14` to `C16`): an operation another pack does not have, one its
 /// page answers, and documents reached without the `db` capability. A
 /// pack depended on whose surface was not read is not checked against.
-fn needs_fail(m: &Manifest, work: &[Work], db: bool) -> Option<Fail> {
+fn needs_fail(m: &Manifest, work: &[Work], db: Option<bool>) -> Option<Fail> {
     let other = |name: &str| work.iter().find(|w| w.pack.name == name);
     let mut c15 = None;
     for (dep, ops) in &m.packs {
@@ -692,7 +860,7 @@ fn needs_fail(m: &Manifest, work: &[Work], db: bool) -> Option<Fail> {
     if c15.is_some() {
         return c15;
     }
-    if !db && (!m.read.is_empty() || !m.write.is_empty()) {
+    if db == Some(false) && (!m.read.is_empty() || !m.write.is_empty()) {
         return Some(at(
             Step::C16,
             Code::MissingCapability,
@@ -841,7 +1009,7 @@ fn finish(
 }
 
 /// The checks of each file by itself (steps `B1` to `B6`).
-fn files_stage(w: &mut Work, settings: &Settings) {
+fn files_stage(w: &mut Work, settings: &Settings, cut: &BTreeMap<String, u64>) {
     let paths: Vec<String> = w.pack.files.keys().cloned().collect();
     for rel in &paths {
         let role = match role(rel) {
@@ -851,17 +1019,20 @@ fn files_stage(w: &mut Work, settings: &Settings) {
                 continue;
             }
         };
-        let size = w.pack.files[rel].len();
+        let size = cut
+            .get(rel)
+            .copied()
+            .unwrap_or(w.pack.files[rel].len() as u64);
         let max = limit(&role, settings);
         w.roles.insert(rel.clone(), role);
-        if size > max {
+        if size > max as u64 {
             w.refuse(
                 rel,
                 Fail::new(
                     Step::B4,
                     Code::TooLarge,
                     Place::Whole,
-                    format!("the file is {size} bytes, and the limit is {max}"),
+                    too_large(usize::try_from(size).unwrap_or(usize::MAX), max),
                 ),
             );
             continue;

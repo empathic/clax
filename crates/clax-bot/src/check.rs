@@ -295,6 +295,37 @@ fn contract_problems(path: &str, s: &Scan, css: &str, out: &mut Vec<Problem>) {
 /// contract's engine-independent check ([`clax_bot_sandbox::check_body`]),
 /// as the body a script would be: it runs nothing.
 pub fn check(draft: &Draft) -> Report {
+    check_with(draft, &|code| clax_bot_sandbox::check_body(code))
+}
+
+/// [`check`] for an async caller: each inline script is checked with
+/// [`clax_bot_sandbox::check_body_async`], which waits for its turn at a
+/// large stack without blocking this thread.
+pub async fn check_async(draft: &Draft) -> Report {
+    let mut checked: std::collections::HashMap<String, Result<(), clax_bot_sandbox::BodyError>> =
+        std::collections::HashMap::new();
+    for (path, entry) in draft.files() {
+        if !(path.ends_with(".html") || path.ends_with(".htm")) {
+            continue;
+        }
+        let Ok(text) = std::str::from_utf8(&entry.content) else {
+            continue;
+        };
+        for (_, code) in scan(text).scripts {
+            if let std::collections::hash_map::Entry::Vacant(slot) = checked.entry(code) {
+                let result = clax_bot_sandbox::check_body_async(slot.key().clone()).await;
+                slot.insert(result);
+            }
+        }
+    }
+    check_with(draft, &|code| checked.get(code).cloned().unwrap_or(Ok(())))
+}
+
+/// [`check`], with `body` checking each inline script.
+fn check_with(
+    draft: &Draft,
+    body: &dyn Fn(&str) -> Result<(), clax_bot_sandbox::BodyError>,
+) -> Report {
     let mut problems = Vec::new();
     let files = draft.files();
     for (path, entry) in files {
@@ -346,7 +377,7 @@ pub fn check(draft: &Draft) -> Report {
             }
         }
         for (line, code) in &s.scripts {
-            if let Err(e) = clax_bot_sandbox::check_body(code) {
+            if let Err(e) = body(code) {
                 problems.push(Problem {
                     path: path.clone(),
                     line: Some(line + e.line.unwrap_or(1) - 1),
