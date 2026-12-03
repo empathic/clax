@@ -4,7 +4,8 @@ Results are one JSON object in a text block, with a `feedback` array: comments
 sent to you since your last tool call (usually empty). When it is not empty, a
 second text block follows the JSON, starting with `---` and
 `[clax] N comments sent to you:`; see "Comment loop". Failures are `{"error": {"code", "message", ...}}` with the
-tool result marked as an error.
+tool result marked as an error. Use absolute paths for every local file
+argument.
 
 ### publish
 
@@ -12,10 +13,10 @@ Publishes an HTML page as a new artifact or as a new version of an existing one.
 
 Arguments:
 
-- `html` (string) or `file_path` (path to a local HTML file): exactly
+- `html` (string) or `file_path` (absolute path to a local HTML file): exactly
   one. Published as `index.html`.
 - `files` (object, optional): supporting files keyed by published relative path.
-  Each value is `{ "path": "<local file>" }` or
+  Each value is `{ "path": "<absolute local file>" }` or
   `{ "content": "...", "encoding": "utf8" | "base64" }` (exactly one of `path`
   and `content`), plus optional `content_type` (inferred from the extension
   otherwise). A `null` value removes a file carried forward from the previous
@@ -96,7 +97,7 @@ Returns `artifact_id` and `pinned`.
 Uploads local files (images, video, fonts, data) as assets of an artifact.
 
 Arguments: `url_or_id` (required), and `file_path` or `file_paths`
-(local paths). Returns `assets`: objects with `id`, `url`, `content_type`,
+(absolute paths). Returns `assets`: objects with `id`, `url`, `content_type`,
 `size`. Reference an asset from a page by the `url` exactly as returned. Use
 `files` in `publish` instead for files that belong to a version (styles,
 scripts, small images).

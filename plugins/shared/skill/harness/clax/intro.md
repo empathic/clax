@@ -8,5 +8,3 @@ ask the person for permission, often while they are away. The tools run
 outside the sandbox. Codex runs the read-only and additive tools without
 asking; it asks before `delete` and the `db_*` writes unless the person
 approved them (`clax init --agent codex` offers that once).
-
-Use absolute paths for every local file argument.

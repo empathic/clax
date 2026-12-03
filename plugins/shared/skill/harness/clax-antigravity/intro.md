@@ -26,5 +26,3 @@ in their own terminal (`clax init` also installs the extension).
 Antigravity asks the person before each Clax tool call unless they allowed
 them all with the rule `mcp(clax-antigravity_clax/*)` (`clax init --agent
 antigravity` offers to add it).
-
-Use absolute paths for every local file argument.

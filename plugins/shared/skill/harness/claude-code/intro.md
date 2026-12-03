@@ -7,5 +7,3 @@ Grok Build also loads this plugin when it is enabled there; in Grok it does
 nothing, and Clax runs from the clax-grok plugin instead. The same holds in
 Antigravity after `agy plugin import claude`: there Clax runs from the
 clax-antigravity plugin.
-
-Use absolute paths for every local file argument.

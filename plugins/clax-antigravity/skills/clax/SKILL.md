@@ -51,8 +51,6 @@ Antigravity asks the person before each Clax tool call unless they allowed
 them all with the rule `mcp(clax-antigravity_clax/*)` (`clax init --agent
 antigravity` offers to add it).
 
-Use absolute paths for every local file argument.
-
 ## Reference files
 
 Antigravity loads only the start of a long skill, so the rest of this one
