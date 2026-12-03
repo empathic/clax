@@ -266,6 +266,10 @@ impl From<CoreError> for ApiError {
                 message,
             } => ApiError::forbidden("draft", message),
             CoreError::Invalid { code, message } => ApiError::bad_request(code, message),
+            // A body over the size limit is one of a body's problems.
+            e @ CoreError::DocTooLarge { .. } => {
+                ApiError::bad_request("invalid_argument", e.to_string())
+            }
             // The rule broken rides beside the sentence (`docs/contract.md`).
             CoreError::InvalidIcon(p) => {
                 let mut err = ApiError::bad_request("invalid_icon", p.to_string());
@@ -545,6 +549,22 @@ mod tests {
             (e.status, e.code, e.extra["current"].as_u64()),
             (StatusCode::BAD_REQUEST, "if_version_required", Some(2))
         );
+    }
+
+    /// A body over the size limit answers as it did when it was an
+    /// `invalid_argument`: 400, that code, the limit in the message.
+    #[test]
+    fn a_document_too_large_is_an_invalid_argument() {
+        let e = ApiError::from(CoreError::DocTooLarge { max: 262_144 });
+        assert_eq!(
+            (e.status, e.code, e.message.as_str()),
+            (
+                StatusCode::BAD_REQUEST,
+                "invalid_argument",
+                "a document is at most 262144 bytes as JSON"
+            )
+        );
+        assert!(e.extra.is_empty());
     }
 
     #[test]

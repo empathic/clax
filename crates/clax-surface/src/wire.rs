@@ -317,6 +317,14 @@ pub struct RunSettings {
         skip_serializing_if = "Option::is_none"
     )]
     pub max_run_minutes: Option<Bound>,
+    /// The most credits (not milli-credits) one run may spend: the run
+    /// takes the lesser of this and the instance's `max_run_credits`.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_run_credits: Option<Bound>,
 }
 
 /// A limit: a whole number, or `"none"` for no limit.

@@ -324,6 +324,33 @@ impl<'a> Docs<'a> {
         self.st.journal_app_write(entry, guard, written.doc_ref())
     }
 
+    /// ClaxBot's journaled batch of document `writes` as `caller` (each
+    /// pinned as it says, `lww` off), journaled as `entry` with `guard` as
+    /// [`Docs::doc_write_journaled`] is: the journal's answer when it holds
+    /// the entry; else the batch under the entry's operation ID, then its
+    /// entry, whose value is `answer` of what the store wrote.
+    #[allow(clippy::too_many_arguments)]
+    pub fn doc_batch_journaled(
+        &self,
+        ctx: &AuditCtx,
+        id: &ArtifactId,
+        writes: Vec<BatchWrite>,
+        caller: &Caller,
+        entry: &CallEntry,
+        guard: Guard<'_>,
+        answer: impl FnOnce(&[Written]) -> Value,
+    ) -> Result<Journaled> {
+        if let Some(prev) = self.st.app_write_begin(entry, guard)? {
+            return Ok(prev);
+        }
+        let rules = self.rules(id)?;
+        let w = self.ctx(ctx, id, caller)?.with_op(entry.op_id());
+        let written = self
+            .data(id)?
+            .doc_batch(&w, &rules, writes, false, caller)?;
+        self.st.journal_app_write(entry, guard, answer(&written))
+    }
+
     /// How many rows artifact `id`'s store's `table` holds.
     #[cfg(test)]
     #[warn(clippy::disallowed_methods)]

@@ -53,9 +53,19 @@
 //! `name` is `"HostError"`, whose `code` is [`HostError::code`], whose
 //! `message` is [`HostError::message`] and whose `retryable` is
 //! [`HostError::retryable`] (always a boolean). The script may catch it; a host
-//! error it does not catch ends the run with [`ErrorKind::HostError`]
-//! (only the sandbox's own host errors count: a value made to look like one
-//! is a thrown value like any other).
+//! error it does not catch ends the run with [`ErrorKind::HostError`] and its
+//! code in [`ScriptError::code`] (only the sandbox's own host errors count,
+//! known by identity: a value made to look like one is a thrown value like
+//! any other, and ends the run with [`ErrorKind::Thrown`] and no code).
+//!
+//! A script with [`Script::clax_error`] also has `clax.error(code, message)`,
+//! which returns, and does not throw, one of the sandbox's own host errors:
+//! an `Error` whose `name` is `"HostError"`, whose `code` is `code`, whose
+//! `message` is `message` (or `code` when `message` is left out or not a
+//! string) and whose `retryable` is `false`. `code` is lowercase letters,
+//! digits and `_`, starting with a letter, at most 64 bytes; any other
+//! `code` makes `clax.error` throw a `TypeError`. A script without the flag
+//! has no `clax.error`.
 //!
 //! What an operation did to which target (for Toolpath) is the host's to
 //! record: the host knows each operation's meaning, the sandbox only its
@@ -161,6 +171,12 @@ pub struct Script {
     /// the JSON when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ops: Option<Vec<String>>,
+    /// Whether this script's `clax` has `clax.error(code, message)`, which
+    /// makes one of the sandbox's own host errors (the crate docs, "Host
+    /// calls"). Its `clax` then has no operation or namespace named
+    /// `error` ([`Script::ops_or`]). Left out of the JSON when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clax_error: bool,
 }
 
 /// What a script's clock and random numbers are, so a script run again
@@ -181,6 +197,7 @@ impl Script {
             code: code.into(),
             determinism: None,
             ops: None,
+            clax_error: false,
         }
     }
 
@@ -198,24 +215,49 @@ impl Script {
         }
     }
 
+    /// The same script, its `clax` given `clax.error`
+    /// ([`Script::clax_error`]).
+    #[must_use]
+    pub fn with_clax_error(self) -> Self {
+        Script {
+            clax_error: true,
+            ..self
+        }
+    }
+
     /// The operations this script's `clax` has on a sandbox whose own are
     /// `own` (already checked, when the sandbox was built): the script's
     /// own list once [`validate_ops`] passes it, else `own`.
     ///
     /// # Errors
     /// The [`ErrorKind::InvalidOps`] error the run ends with, nothing of
-    /// it run, when the script's own list fails [`validate_ops`].
+    /// it run, when the script's own list fails [`validate_ops`], or when
+    /// the script has [`Script::clax_error`] and the list names an
+    /// operation or a namespace `error`.
     pub fn ops_or<'a>(&'a self, own: &'a [String]) -> Result<&'a [String], ScriptError> {
-        match &self.ops {
-            None => Ok(own),
+        let ops = match &self.ops {
+            None => own,
             Some(ops) => match validate_ops(ops) {
-                Ok(()) => Ok(ops),
-                Err(e) => Err(ScriptError::new(
-                    ErrorKind::InvalidOps,
-                    format!("the script's operations are not usable: {e}"),
-                )),
+                Ok(()) => ops,
+                Err(e) => {
+                    return Err(ScriptError::new(
+                        ErrorKind::InvalidOps,
+                        format!("the script's operations are not usable: {e}"),
+                    ));
+                }
             },
+        };
+        if self.clax_error
+            && let Some(op) = ops.iter().find(|op| op.split('.').next() == Some("error"))
+        {
+            return Err(ScriptError::new(
+                ErrorKind::InvalidOps,
+                format!(
+                    "the script's operations are not usable: {op} takes the place of clax.error"
+                ),
+            ));
         }
+        Ok(ops)
     }
 
     /// The same script, its clock frozen at `now_ms` and its random
@@ -678,13 +720,21 @@ pub struct ScriptError {
     /// What happened, with the script's line number where there is one
     /// (`… (line 3)`).
     pub message: String,
+    /// The [`HostError::code`] of the host error the script did not catch
+    /// ([`ErrorKind::HostError`]): one of the sandbox's own, known by
+    /// identity, whether a host call rejected with it or `clax.error` made
+    /// it. `None` for every other error. Left out of the JSON when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
 }
 
 impl ScriptError {
+    /// An error with no code.
     pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
         ScriptError {
             kind,
             message: message.into(),
+            code: None,
         }
     }
 }
@@ -757,9 +807,11 @@ pub const LOGS_TRUNCATED: &str = "[logs truncated]";
 ///   `done(true, json)` with the returned value's JSON (or `undefined`
 ///   when there is none), or `done(false, errorJson)` with the JSON of
 ///   [`Thrown`] for what it threw;
-/// - `options`: `{maxCallArgsBytes}`, from [`Limits`], and `nowMs` and
+/// - `options`: `{maxCallArgsBytes}`, from [`Limits`]; `nowMs` and
 ///   `seed` from the script's [`Determinism`] when it has one (else left
-///   out: the engine's own clock and random numbers).
+///   out: the engine's own clock and random numbers); and `claxError:
+///   true` when the script has [`Script::clax_error`] (else left out: no
+///   `clax.error`).
 ///
 /// It defines the globals `clax` and `console` and returns an object of
 /// four functions, which capture every built-in they use before the
@@ -927,13 +979,16 @@ pub struct Thrown {
 }
 
 impl Thrown {
-    /// The [`ScriptError`] the run ends with.
+    /// The [`ScriptError`] the run ends with: for one of the sandbox's own
+    /// host errors, [`ErrorKind::HostError`] with its code in
+    /// [`ScriptError::code`]; for anything else, [`ErrorKind::Thrown`] and
+    /// no code.
     #[must_use]
     pub fn into_error(self) -> ScriptError {
-        let kind = if self.host {
-            ErrorKind::HostError
+        let (kind, code) = if self.host {
+            (ErrorKind::HostError, self.code.clone())
         } else {
-            ErrorKind::Thrown
+            (ErrorKind::Thrown, None)
         };
         let mut message = match (self.name.as_str(), &self.code) {
             ("", _) => self.message,
@@ -944,7 +999,10 @@ impl Thrown {
         if let Some(line) = self.line {
             message.push_str(&format!(" (line {line})"));
         }
-        ScriptError::new(kind, message)
+        ScriptError {
+            code,
+            ..ScriptError::new(kind, message)
+        }
     }
 }
 
@@ -1059,11 +1117,23 @@ mod tests {
             host: true,
         };
         assert_eq!(
-            host.into_error(),
-            ScriptError::new(
-                ErrorKind::HostError,
-                "HostError not_found: no such file (line 2)"
-            )
+            host.clone().into_error(),
+            ScriptError {
+                code: Some("not_found".into()),
+                ..ScriptError::new(
+                    ErrorKind::HostError,
+                    "HostError not_found: no such file (line 2)"
+                )
+            }
+        );
+        let look_alike = Thrown {
+            host: false,
+            line: None,
+            ..host
+        };
+        assert_eq!(
+            look_alike.into_error(),
+            ScriptError::new(ErrorKind::Thrown, "HostError not_found: no such file")
         );
         let plain = Thrown {
             message: "oops".into(),
@@ -1073,6 +1143,24 @@ mod tests {
             plain.into_error(),
             ScriptError::new(ErrorKind::Thrown, "oops")
         );
+    }
+
+    #[test]
+    fn a_script_error_has_a_code_in_its_json_only_when_it_has_one() {
+        let plain = ScriptError::new(ErrorKind::Thrown, "oops");
+        let json = serde_json::to_value(&plain).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"kind": "thrown", "message": "oops"})
+        );
+        assert_eq!(serde_json::from_value::<ScriptError>(json).unwrap(), plain);
+        let coded = ScriptError {
+            code: Some("wip_limit".into()),
+            ..ScriptError::new(ErrorKind::HostError, "HostError wip_limit: full")
+        };
+        let json = serde_json::to_value(&coded).unwrap();
+        assert_eq!(json["code"], "wip_limit");
+        assert_eq!(serde_json::from_value::<ScriptError>(json).unwrap(), coded);
     }
 
     #[test]
@@ -1196,6 +1284,21 @@ mod tests {
     }
 
     #[test]
+    fn a_script_with_clax_error_has_no_operation_in_its_place() {
+        let own = vec!["error".to_string(), "errors.list".to_string()];
+        let plain = Script::new("t", "return 1");
+        assert_eq!(plain.ops_or(&own), Ok(own.as_slice()));
+        let script = plain.with_clax_error();
+        assert_eq!(script.ops_or(&own).unwrap_err().kind, ErrorKind::InvalidOps);
+        for clash in ["error", "error.make"] {
+            let s = script.clone().with_ops(["echo", clash]);
+            assert_eq!(s.ops_or(&[]).unwrap_err().kind, ErrorKind::InvalidOps);
+        }
+        let fine = script.with_ops(["errors.list", "db.error"]);
+        assert!(fine.ops_or(&[]).is_ok());
+    }
+
+    #[test]
     fn a_script_without_ops_serialises_as_before() {
         let script = Script::new("t", "return 1").with_determinism(5, 7);
         let json = serde_json::to_value(&script).unwrap();
@@ -1208,6 +1311,11 @@ mod tests {
         assert_eq!(back, with);
         let old: Script = serde_json::from_value(json).unwrap();
         assert_eq!(old, script);
+        let flagged = script.with_clax_error();
+        let json = serde_json::to_value(&flagged).unwrap();
+        assert_eq!(json["clax_error"], true);
+        let back: Script = serde_json::from_value(json).unwrap();
+        assert_eq!(back, flagged);
     }
 
     #[test]

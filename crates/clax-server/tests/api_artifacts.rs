@@ -763,6 +763,103 @@ async fn a_capabilities_argument_alone_writes_clax_json() {
 }
 
 #[tokio::test]
+async fn a_clax_json_naming_packs_keeps_them_through_every_rewrite() {
+    let ts = TestServer::spawn().await;
+    let manifest = |v: Vec<u8>| clax_core::manifest::read(&v).unwrap();
+    let packs = || {
+        Some(clax_core::manifest::Bot {
+            packs: vec!["board".into()],
+        })
+    };
+    let file = async |aid: &str, n: u32| {
+        manifest(
+            version_file(&ts, aid, n, "clax.json")
+                .await
+                .bytes()
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+    };
+    let sent = r#"{"bot": {"packs": ["board"]}}"#;
+    let (s, v) = publish_body(
+        &ts,
+        None,
+        0,
+        json!({"files": {"index.html": {"content": "<p>"}, "clax.json": {"content": sent}}}),
+    )
+    .await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(v["artifact"]["capabilities"], json!({}), "{v}");
+    let aid = v["artifact"]["id"].as_str().unwrap().to_string();
+    // A bot of the wrong shape is no manifest.
+    let (s, v) = publish_body(
+        &ts,
+        Some(&aid),
+        1,
+        json!({"files": {"index.html": {"content": "<p>"},
+                         "clax.json": {"content": r#"{"bot": {"packs": ["a", "a"]}}"#}}}),
+    )
+    .await;
+    assert_eq!(
+        (s, v["error"]["code"].as_str()),
+        (400, Some("invalid_manifest")),
+        "{v}"
+    );
+    // The page's own publish (artifact.publish) and the CLI send neither:
+    // the file is carried.
+    let (s, v) = publish_body(
+        &ts,
+        Some(&aid),
+        1,
+        json!({"files": {"index.html": {"content": "<p>2"}}}),
+    )
+    .await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(
+        version_file(&ts, &aid, 2, "clax.json")
+            .await
+            .text()
+            .await
+            .unwrap(),
+        sent
+    );
+    // A capabilities argument alone (MCP, the Clax app) is written over it.
+    let (s, v) = publish_body(
+        &ts,
+        Some(&aid),
+        2,
+        json!({"capabilities": {"db": {}}, "files": {"index.html": {"content": "<p>3"}}}),
+    )
+    .await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(v["artifact"]["capabilities"], json!({"db": {}}), "{v}");
+    assert_eq!(file(&aid, 3).await.bot, packs());
+    assert_eq!(file(&aid, 3).await.capabilities, json!({"db": {}}));
+    // The file owns the declaration.
+    let res = patch(&ts, &aid, json!({"capabilities": {"user": {}}})).await;
+    assert_eq!(res.status(), 400);
+    // A restore with a declaration writes it over the restored file.
+    let res = ts
+        .authed(
+            ts.client
+                .post(format!("{}/api/artifacts/{aid}/versions:restore", ts.base)),
+        )
+        .json(&json!({"version": 1, "if_version": 3, "capabilities": {"user": {}}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 201, "{}", res.text().await.unwrap());
+    assert_eq!(
+        file(&aid, 4).await,
+        clax_core::manifest::Manifest {
+            capabilities: json!({"user": {}}),
+            bot: packs(),
+        }
+    );
+}
+
+#[tokio::test]
 async fn clax_json_carries_forward_when_a_publish_names_neither() {
     let ts = TestServer::spawn().await;
     let (_, v) = publish_body(

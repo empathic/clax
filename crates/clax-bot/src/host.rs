@@ -27,7 +27,7 @@
 //! and [`Store::with_bot_journal`]
 //! for a write over [`clax_store::Tx`]. A key the journal holds is answered
 //! from it without writing; one reused for another call is `key_reused`.
-//! A document write (`db.set`, `db.update`, `db.delete`) lands in the
+//! A document write (`db.set`, `db.update`, `db.delete`, `db.batch`) lands in the
 //! artifact's own store, which no instance transaction reaches: it goes
 //! through [`Store::app_write_begin`] (the journal's answer, or the guard),
 //! the write under the entry's operation ID ([`CallEntry::op_id`]), which
@@ -47,6 +47,7 @@ use clax_core::{ArtifactId, CoreError};
 use clax_store::app_data::JournaledDoc;
 use clax_store::app_data::shim::Docs;
 use clax_store::bot_runs::{CallEntry, RequestKind, Run, RunStatus};
+use clax_store::docs::{BatchOp, BatchWrite};
 use clax_store::{Journaled, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -55,9 +56,18 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
-/// The host error for a store error.
+/// The host error for a store error, with the codes `src/clax.d.ts`
+/// declares: a document operation's error as
+/// [`clax_store::docs::script_failure`] gives it (`conflict`,
+/// `not_found`, `forbidden`, `too_large`, `invalid`, `quota_exceeded`,
+/// a batch's naming its write); any other `Invalid` with its own code
+/// (`forbidden`, `key_reused`); `NotFound` and a publish's `Conflict`;
+/// anything else `internal`.
 #[must_use]
 pub fn host_error(e: &CoreError) -> HostError {
+    if let Some((code, message)) = clax_store::docs::script_failure(e) {
+        return HostError::new(code, message);
+    }
     match e {
         CoreError::Invalid { code, message } => HostError::new(*code, message.clone()),
         CoreError::NotFound => HostError::new("not_found", "not found"),
@@ -165,6 +175,87 @@ pub async fn run_plan(plan: WritePlan<'_>, entry: CallEntry) -> Result<Value, Ho
         .await
         .map(Journaled::into_value)
         .map_err(|e| host_error(&e))
+}
+
+/// The writes of a `db.batch` call (`args[0]`, checked against
+/// `src/clax.d.ts`) as the store takes them: each at `collection/id`,
+/// with its op and pin. Each update and delete pins `if_version`, as
+/// `db.update` and `db.delete` must, and a set may; a set and an update
+/// carry `data`, a delete none. The checks of a batch that need no store
+/// ([`clax_store::app_data::check_batch`]: 1 to
+/// [`clax_store::docs::MAX_BATCH`] writes, each document once, each body
+/// one the store takes) are made here too, so a batch they refuse is
+/// refused before it is planned, as the store would refuse it.
+///
+/// # Errors
+/// `invalid` (or `too_large` for a body), naming the write by its index
+/// and path as the store does ([`host_error`]).
+pub fn batch_writes(args: &[Value]) -> Result<Vec<BatchWrite>, HostError> {
+    let list = args
+        .first()
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let mut writes = Vec::with_capacity(list.len());
+    for (i, w) in list.iter().enumerate() {
+        let s = |k: &str| w.get(k).and_then(Value::as_str).unwrap_or("");
+        let path = format!("{}/{}", s("collection"), s("id"));
+        let refuse = |m: String| {
+            host_error(&CoreError::InBatch {
+                op: i,
+                path: path.clone(),
+                error: Box::new(clax_core::db::invalid_argument(m)),
+            })
+        };
+        let if_version = w.get("if_version").and_then(Value::as_u64);
+        let op = match (s("op"), w.get("data").cloned()) {
+            ("set", Some(d)) => BatchOp::Set(d),
+            ("update", Some(d)) => BatchOp::Update(d),
+            ("delete", None) => BatchOp::Delete,
+            ("set" | "update", None) => {
+                return Err(refuse("a set or an update carries data".into()));
+            }
+            ("delete", Some(_)) => return Err(refuse("a delete carries no data".into())),
+            (other, _) => {
+                return Err(refuse(format!(
+                    "op is set, update or delete, not {other:?}"
+                )));
+            }
+        };
+        if if_version.is_none() && !matches!(op, BatchOp::Set(_)) {
+            return Err(refuse(
+                "an update or a delete pins if_version to the version you read".into(),
+            ));
+        }
+        writes.push(BatchWrite {
+            path,
+            op,
+            if_version,
+        });
+    }
+    clax_store::app_data::check_batch(&writes, true).map_err(|e| host_error(&e))?;
+    Ok(writes)
+}
+
+/// What a `db.batch` of `writes` answers once the store wrote them
+/// (`written`, in the same order): `{id, version}` for each write, a
+/// set's and an update's the version written, a delete's the version it
+/// deleted, which is its pin (a delete lands only at the version it
+/// pins).
+#[must_use]
+pub fn batch_answer(writes: &[BatchWrite], written: &[clax_store::docs::Written]) -> Value {
+    Value::Array(
+        writes
+            .iter()
+            .zip(written)
+            .map(|(w, d)| match &d.doc {
+                Some(doc) => json!({"id": doc.id, "version": doc.version}),
+                None => json!({
+                    "id": w.path.rsplit('/').next().unwrap_or_default(),
+                    "version": w.if_version,
+                }),
+            })
+            .collect(),
+    )
 }
 
 /// A file of a draft to publish.
@@ -655,6 +746,11 @@ impl BotHost for FakeBotHost {
         if op == "threads.resolve" {
             self.thread(cx.run, &s(0))?;
         }
+        let batch = if op == "db.batch" {
+            batch_writes(args)?
+        } else {
+            Vec::new()
+        };
         let (ctx, key, person) = (cx.audit.clone(), cx.key.clone(), cx.run.person.clone());
         let (op, args) = (op.to_string(), args.to_vec());
         let aid = self.artifact(cx.run)?;
@@ -662,15 +758,14 @@ impl BotHost for FakeBotHost {
             Box::pin(async move {
                 let guard = |_: &clax_store::Tx<'_>| self.may_write(&person);
                 let path = doc_path(&args);
-                let pin = |i: usize| {
-                    let v = args
+                // As the daemon's: never last-writer-wins, so an unpinned
+                // set over an existing document is a conflict.
+                let pin = |i: usize| clax_store::docs::Pin {
+                    if_version: args
                         .get(i)
                         .and_then(|o| o.get("if_version"))
-                        .and_then(Value::as_u64);
-                    clax_store::docs::Pin {
-                        if_version: v,
-                        lww: v.is_none(),
-                    }
+                        .and_then(Value::as_u64),
+                    lww: false,
                 };
                 let j = match op.as_str() {
                     "threads.resolve" => self.store.resolve_thread_journaled(
@@ -697,6 +792,15 @@ impl BotHost for FakeBotHost {
                             &guard,
                         )?
                     }
+                    "db.batch" => Docs::of(&self.store).doc_batch_journaled(
+                        &ctx,
+                        &aid,
+                        batch.clone(),
+                        &caller(),
+                        &entry,
+                        &guard,
+                        |written| batch_answer(&batch, written),
+                    )?,
                     "artifacts.create" => {
                         let spec = &args[0];
                         let req: clax_core::publish::PublishRequest =
@@ -801,5 +905,93 @@ impl BotHost for FakeBotHost {
     async fn start_waiting(&self) -> clax_core::Result<usize> {
         self.lock().started_waiting += 1;
         Ok(0)
+    }
+}
+
+#[cfg(test)]
+#[warn(clippy::disallowed_methods)]
+mod tests {
+    use super::*;
+
+    fn of(e: CoreError) -> (String, String) {
+        let h = host_error(&e);
+        (h.code, h.message)
+    }
+
+    #[test]
+    fn a_document_error_keeps_the_code_the_declaration_gives_it() {
+        let path = || "notes/a".to_string();
+        assert_eq!(
+            of(CoreError::DocConflict {
+                path: path(),
+                current: Some(7)
+            }),
+            (
+                "conflict".into(),
+                "document notes/a is at version 7; read it again and redo the write".into()
+            )
+        );
+        assert_eq!(
+            of(CoreError::DocConflict {
+                path: path(),
+                current: None
+            }),
+            (
+                "conflict".into(),
+                "document notes/a does not exist; read it again and redo the write".into()
+            )
+        );
+        assert_eq!(of(CoreError::DocNotFound { path: path() }).0, "not_found");
+        let (code, message) = of(CoreError::DocPinRequired {
+            path: path(),
+            current: 3,
+        });
+        assert_eq!(code, "conflict");
+        assert!(
+            message.contains("notes/a")
+                && message.contains("version 3")
+                && message.contains("another writer created it"),
+            "{message}"
+        );
+        assert_eq!(
+            of(CoreError::DocWithheld {
+                path: path(),
+                authors: vec![]
+            })
+            .0,
+            "forbidden"
+        );
+        assert_eq!(
+            of(clax_core::db::invalid_argument(
+                "a document body is a JSON object"
+            ))
+            .0,
+            "invalid"
+        );
+        assert_eq!(of(CoreError::DocTooLarge { max: 262_144 }).0, "too_large");
+        assert_eq!(
+            of(CoreError::invalid("quota_exceeded", "full")).0,
+            "quota_exceeded"
+        );
+    }
+
+    #[test]
+    fn a_batch_error_is_its_writes_naming_the_write() {
+        let e = CoreError::InBatch {
+            op: 2,
+            path: "notes/b".into(),
+            error: Box::new(CoreError::DocConflict {
+                path: "notes/b".into(),
+                current: Some(4),
+            }),
+        };
+        assert_eq!(
+            of(e),
+            (
+                "conflict".into(),
+                "batch write 2 (notes/b): document notes/b is at version 4; read it again and redo the write"
+                    .into()
+            )
+        );
     }
 }

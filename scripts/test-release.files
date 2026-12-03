@@ -22,6 +22,7 @@ crates/clax-content-git/Cargo.toml
 crates/clax-bot/Cargo.toml
 crates/clax-bot-sandbox/Cargo.toml
 crates/clax-surface/Cargo.toml
+crates/clax-pack/Cargo.toml
 crates/clax-bot-js/Cargo.toml
 third_party/clax-rquickjs-sys/Cargo.toml
 third_party/clax-rquickjs-core/Cargo.toml

@@ -4,7 +4,7 @@
 
 use super::manifest::{Family, Rng, manifest};
 use super::{host, own, review, shell};
-use crate::manifest::{Node, tree};
+use crate::json::{Node, read};
 use crate::{Definition, Limits, canonical_manifest, print_manifest};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -24,7 +24,7 @@ fn copy(node: &Node) -> Node {
     match node {
         Node::Null => Node::Null,
         Node::Bool(b) => Node::Bool(*b),
-        Node::Num(n) => Node::Num(*n),
+        Node::Num(n) => Node::Num(n.clone()),
         Node::Str(s) => Node::Str(s.clone()),
         Node::Arr(items) => Node::Arr(items.iter().map(copy).collect()),
         Node::Obj(pairs) => Node::Obj(pairs.iter().map(|(k, v)| (k.clone(), copy(v))).collect()),
@@ -170,7 +170,7 @@ fn respelled_fields(r: &mut Rng, m: &mut Members) {
 /// operations, interfaces, fields, alternatives and kinds is kept: it
 /// is the definition's.
 fn respelled(r: &mut Rng, canonical: &str) -> String {
-    let document = tree(canonical, usize::MAX, usize::MAX).unwrap();
+    let document = read(canonical, "manifest", usize::MAX, usize::MAX).unwrap();
     let mut m = Members::of(&document);
     let Some(Node::Arr(entries)) = m.take("operations") else {
         panic!("operations");
@@ -336,7 +336,7 @@ impl Layout {
             Node::Null => out.push_str("null"),
             Node::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
             Node::Num(n) => {
-                let _ = write!(out, "{}", n.unwrap_or(0));
+                let _ = write!(out, "{n}");
             }
             Node::Str(s) => self.string(out, s),
             Node::Arr(items) => {
@@ -615,7 +615,11 @@ fn the_canonical_form_is_fixed() {
                 ascii: false,
                 around: ("", ""),
             }
-            .write(&mut out, &tree(text, usize::MAX, usize::MAX).unwrap(), 0);
+            .write(
+                &mut out,
+                &read(text, "manifest", usize::MAX, usize::MAX).unwrap(),
+                0,
+            );
             out
         };
         assert_eq!(same(&laid_out), canonical);

@@ -63,6 +63,14 @@ interface DocRef {
 interface IfVersion {
   if_version: number;
 }
+interface DocWrite {
+  op: "set" | "update" | "delete";
+  collection: string;
+  id: string;
+  /** A set's document, an update's fields; none for a delete. */
+  data?: Record<string, unknown>;
+  if_version?: number;
+}
 interface ThreadSummary {
   id: string;
   resolved: boolean;
@@ -143,18 +151,20 @@ declare const clax: {
   db: {
     /** The artifact's document collections. Errors: forbidden. */
     collections(): Promise<string[]>;
-    /** A page of a collection's documents. Errors: forbidden, not_found. */
+    /** A page of a collection's documents. Errors: forbidden, not_found, invalid. */
     list(collection: string, opts?: { limit?: number; cursor?: string }): Promise<DocPage>;
-    /** One document, or null. Errors: forbidden. */
+    /** One document, or null. Errors: forbidden, invalid. */
     get(collection: string, id: string): Promise<Doc | null>;
     /** The documents matching a query (field equality: {field: value}). Errors: forbidden, invalid. */
     query(collection: string, q: Record<string, unknown>): Promise<Doc[]>;
-    /** Writes a document whole, at once (not on the draft); pin `if_version` to the version you read when it exists. (writes) Errors: forbidden, conflict, too_large, invalid. */
+    /** Writes a document whole, at once (not on the draft); pin `if_version` to the version you read when it exists. `conflict` when it is at another version or gone, or exists and you did not pin. (writes) Errors: forbidden, conflict, not_found, too_large, quota_exceeded, invalid. */
     set(collection: string, id: string, data: unknown, opts?: IfVersionOpt): Promise<DocRef>;
-    /** Merges fields into a document at the version you read, at once (not on the draft). (writes) Errors: forbidden, conflict, not_found, invalid. */
+    /** Merges fields into a document at the version you read, at once (not on the draft). `conflict` when it is at another version or gone. (writes) Errors: forbidden, conflict, not_found, too_large, invalid. */
     update(collection: string, id: string, patch: Record<string, unknown>, opts: IfVersion): Promise<DocRef>;
-    /** Deletes a document at the version you read, at once (not on the draft). (writes) Errors: forbidden, conflict, not_found. */
+    /** Deletes a document at the version you read, at once (not on the draft). `conflict` when it is at another version or gone. (writes) Errors: forbidden, conflict, not_found, invalid. */
     delete(collection: string, id: string, opts: IfVersion): Promise<null>;
+    /** Writes 1 to 50 documents, each once: all land or none do. Updates and deletes pin `if_version`; a set pins it when the document exists. Answers `{id, version}` per write, in order (a delete's: the version deleted). A refusal names the write's index. (writes) Errors: forbidden, conflict, not_found, too_large, quota_exceeded, invalid. */
+    batch(writes: DocWrite[]): Promise<DocRef[]>;
   };
   threads: {
     /** The request's threads (open ones unless include_resolved). Errors: forbidden. */

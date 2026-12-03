@@ -193,6 +193,50 @@ async fn publish_declares_through_clax_json_and_writes_it_from_capabilities() {
 }
 
 #[tokio::test]
+async fn publish_with_capabilities_alone_keeps_the_packs_clax_json_names() {
+    let ts = TestServer::spawn().await;
+    let t = tools_for(&ts);
+    let mut files = BTreeMap::new();
+    files.insert(
+        "clax.json".to_string(),
+        Some(FileArg {
+            content: Some(r#"{"bot": {"packs": ["board"]}}"#.into()),
+            ..Default::default()
+        }),
+    );
+    let pub1 = ok(t
+        .publish(Parameters(PublishArgs {
+            files: Some(files),
+            ..html("Packs", "<p>1")
+        }))
+        .await);
+    let id = pub1["artifact_id"].as_str().unwrap().to_string();
+    ok(t.publish(Parameters(PublishArgs {
+        id: Some(id.clone()),
+        if_version: Some(1),
+        capabilities: Some(serde_json::json!({"db": {}})),
+        ..html("Packs", "<p>2")
+    }))
+    .await);
+    let read = ok(t
+        .read(Parameters(ReadArgs {
+            url_or_id: id,
+            path: Some("clax.json".into()),
+            ..Default::default()
+        }))
+        .await);
+    assert_eq!(
+        clax_core::manifest::read(read["content"].as_str().unwrap().as_bytes()).unwrap(),
+        clax_core::manifest::Manifest {
+            capabilities: serde_json::json!({"db": {}}),
+            bot: Some(clax_core::manifest::Bot {
+                packs: vec!["board".into()]
+            }),
+        }
+    );
+}
+
+#[tokio::test]
 async fn publish_says_what_waits_for_approval() {
     let ts = TestServer::spawn().await;
     let t = tools_for(&ts);

@@ -2833,7 +2833,7 @@ impl Store {
     }
 
     /// The first half of a write to an artifact's own store journaled as
-    /// `entry` (ClaxBot's `db.set`, `db.update` and `db.delete`): the
+    /// `entry` (ClaxBot's `db.set`, `db.update`, `db.delete` and `db.batch`): the
     /// journal's answer when it holds `entry`'s key (the caller writes
     /// nothing), else `None` once `guard` passed in a transaction of its
     /// own. The caller then writes under [`CallEntry::op_id`], which the

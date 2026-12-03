@@ -697,6 +697,9 @@ mod tests {
                 current: 2,
             },
             CoreError::DocNotFound { path: "c/1".into() },
+            CoreError::DocTooLarge {
+                max: clax_store::docs::MAX_DOC_BYTES,
+            },
             CoreError::NotFound,
             CoreError::invalid("invalid_argument", "bad"),
             CoreError::invalid("quota_exceeded", "full"),

@@ -45,6 +45,52 @@ void main() {
     expect(api.filesOf(aid, 3), {'index.html': '<p>1</p>', 'app.js': 'x()'});
   });
 
+  test('a declaration sent alone keeps the packs clax.json names, as the '
+      'daemon does', () async {
+    await api.registerAppSession(installId: 'i', pid: 1);
+    final r = await api.createArtifact(
+      PublishRequest(
+        title: 'Packs',
+        files: {
+          'index.html': '<p>1</p>',
+          'clax.json': '{"bot": {"packs": ["board"]}}',
+        },
+      ),
+    );
+    final aid = r.artifact.id;
+    expect(api.capabilitiesOf(aid), <String, Object?>{});
+    await expectLater(
+      api.publish(
+        aid,
+        PublishRequest(
+          ifVersion: 1,
+          files: {
+            'index.html': '<p>x</p>',
+            'clax.json': '{"bot": {"packs": ["a", "a"]}}',
+          },
+        ),
+      ),
+      apiError('invalid_manifest'),
+    );
+    await api.publish(
+      aid,
+      PublishRequest(
+        ifVersion: 1,
+        capabilities: {'db': <String, Object?>{}},
+        files: {'index.html': '<p>2</p>'},
+      ),
+    );
+    await api.restoreVersion(aid, 1, ifVersion: 2, capabilities: {});
+    for (final (n, caps) in [(2, {'db': {}}), (3, {})]) {
+      expect(jsonDecode(api.filesOf(aid, n)['clax.json']!), {
+        'capabilities': caps,
+        'bot': {
+          'packs': ['board'],
+        },
+      }, reason: 'version $n');
+    }
+  });
+
   test(
     'create needs a title and index.html and is owned by the session',
     () async {

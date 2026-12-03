@@ -29,6 +29,10 @@ pub enum CoreError {
         path: String,
         authors: Vec<crate::visibility::Author>,
     },
+    /// A document body over `max` bytes as JSON. The HTTP routes answer it
+    /// as an `invalid_argument`, as every other body problem.
+    #[error("a document is at most {max} bytes as JSON")]
+    DocTooLarge { max: usize },
     /// A write to an existing document without `if_version` and without `lww`.
     #[error("document {path} exists at version {current}; read it and pass if_version")]
     DocPinRequired { path: String, current: u64 },

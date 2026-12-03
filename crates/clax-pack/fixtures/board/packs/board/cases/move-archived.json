@@ -1,0 +1,9 @@
+{
+  "test": "board.move",
+  "documents": {
+    "cards": { "c1": { "title": "Old", "column": "Done", "archived": true } },
+    "columns": { "Doing": { "position": 1 }, "Done": { "position": 2 } }
+  },
+  "args": ["c1", "Doing"],
+  "expect": { "error": "not_found", "documents": "unchanged" }
+}

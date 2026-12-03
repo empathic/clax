@@ -226,25 +226,39 @@ impl Bot {
     }
 
     /// Why a run for `person` may not start now (`bot.refused`'s
-    /// reason), or `None` when it may: [`clax_bot::refusal`] on the
-    /// settings in effect and the default model, a disabled instance
-    /// reading as `not_configured`.
+    /// reason), or `None` when it may: [`Bot::refusal_on`] the default
+    /// model.
     ///
     /// # Errors
     /// The store's.
     pub fn refusal(&self, st: &Store, person: &str) -> clax_core::Result<Option<&'static str>> {
+        let settings = clax_bot::RunSettings::from_store(st)?;
+        let model = settings.models.default.clone();
+        self.refusal_on(st, person, settings, &model)
+    }
+
+    /// Why a run for `person` on `model` may not start now
+    /// (`bot.refused`'s reason), or `None` when it may:
+    /// [`clax_bot::refusal`] on `settings`, the instance settings the
+    /// caller read ([`clax_bot::RunSettings::from_store`]), a disabled
+    /// instance reading as `not_configured`.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn refusal_on(
+        &self,
+        st: &Store,
+        person: &str,
+        settings: clax_bot::RunSettings,
+        model: &str,
+    ) -> clax_core::Result<Option<&'static str>> {
         let settings = clax_bot::RunSettings {
             enabled: self.enabled,
-            ..clax_bot::RunSettings::from_store(st)?
+            ..settings
         };
-        let model = st
-            .bot_setting(clax_store::bot_settings::Setting::ModelDefault)?
-            .as_str()
-            .unwrap_or_default()
-            .to_string();
         let clock = StoreClock(st);
         Ok(
-            clax_bot::refusal(st, &settings, &self.keys(), &clock, person, &model)?.map(
+            clax_bot::refusal(st, &settings, &self.keys(), &clock, person, model)?.map(
                 |r| match r {
                     clax_bot::Refusal::Disabled => "not_configured",
                     other => other.code(),
@@ -284,6 +298,7 @@ const CONFIGURED: &[(&str, clax_store::bot_settings::Setting, i64)] = {
         ("max_run_credits", MaxRunCredits, 1),
         ("max_run_minutes", MaxRunMinutes, 1),
         ("concurrency", Concurrency, 1),
+        ("per_person_concurrency", PerPersonConcurrency, 1),
         ("script.cpu_ms", ScriptCpuMs, 1),
         ("script.memory_mib", ScriptMemoryMib, 1),
         ("script.max_calls", ScriptMaxCalls, 1),
@@ -793,5 +808,32 @@ mod tests {
         // Keys are digests, never the raw subject.
         let seen = l.seen.lock().unwrap();
         assert!(seen.keys().all(|k| k.len() == 64 && !k.contains("secret")));
+    }
+
+    #[test]
+    fn per_person_concurrency_reaches_the_run_settings_from_the_configuration() {
+        use clax_bot::SettingsSource;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&clax_core::Home::at(dir.path().join("ax"))).unwrap());
+        let settings = Settings {
+            store: store.clone(),
+            enabled: true,
+            model_takes_images: false,
+        };
+        let per_person = |toml: &str| {
+            let cfg = clax_core::config::HomeConfig::from_text(
+                "/h/config.toml".into(),
+                toml,
+                std::iter::empty(),
+            )
+            .unwrap();
+            let (ov, enabled) = configured(&cfg);
+            assert!(enabled);
+            store.set_bot_overrides(ov);
+            settings.settings().unwrap().per_person_concurrency
+        };
+        assert_eq!(per_person(""), 1, "the default");
+        assert_eq!(per_person("[bot]\nper_person_concurrency = 3\n"), 3);
+        assert_eq!(per_person("[bot]\nconcurrency = 8\n"), 1);
     }
 }

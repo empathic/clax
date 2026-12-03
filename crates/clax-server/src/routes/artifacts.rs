@@ -1097,32 +1097,49 @@ pub async fn get(
     }
 }
 
-/// 403 `admin_only` when `pinned` or `capabilities` would change artifact
-/// `id`'s and `caller` does not administer it
-/// ([`clax_http::agent::administers`]): an editor changes contents alone. A
-/// value equal to the stored one is no change, so an editor's publish that
-/// sends the page's capabilities as they are passes.
+/// 403 `admin_only` when `pinned` or the manifest in force (`capabilities`
+/// with `manifest`, its `clax.json`'s change: [`clax_core::manifest::changes`],
+/// `bot` included) would change artifact `id`'s and `caller` does not
+/// administer it ([`clax_http::agent::administers`]): an editor changes
+/// contents alone. A value equal to the stored one is no change, so an
+/// editor's publish that sends the page's capabilities and `clax.json` as
+/// they are passes.
 pub(crate) async fn admin_change(
     s: &AppState,
     caller: &clax_http::auth::Caller,
     id: &ArtifactId,
     pinned: Option<bool>,
     capabilities: Option<Value>,
+    manifest: clax_core::manifest::ManifestChange,
 ) -> Result<(), ApiError> {
-    if pinned.is_none() && capabilities.is_none() {
+    use clax_core::manifest::ManifestChange;
+    if pinned.is_none() && capabilities.is_none() && manifest == ManifestChange::Kept {
         return Ok(());
     }
     let (caller, id) = (caller.clone(), id.clone());
     let hosted = s.hosted.is_some();
     let allowed = s
-        .store_call(move |st| {
+        .store_call_async(move |st| async move {
             // No such artifact is the edit's own answer.
             let Some(cur) = st.get_artifact(&id)? else {
                 return Ok(true);
             };
+            // Kept, the file's other members are the same before and after.
+            let file = match manifest {
+                ManifestChange::Kept => None,
+                _ => st
+                    .read_file_async(&id, cur.current_version, clax_core::manifest::MANIFEST_PATH)
+                    .await?
+                    .map(|(bytes, _)| bytes),
+            };
             let same = pinned.is_none_or(|p| p == cur.pinned)
-                && capabilities.as_ref().is_none_or(|c| *c == cur.capabilities);
-            Ok(same || clax_http::agent::administers(st, &caller, id.as_str(), hosted)?)
+                && !clax_core::manifest::changes(
+                    &cur.capabilities,
+                    file.as_deref(),
+                    capabilities.as_ref(),
+                    &manifest,
+                );
+            Ok(same || clax_http::agent::administers(&st, &caller, id.as_str(), hosted)?)
         })
         .await?;
     if allowed {
@@ -1354,7 +1371,15 @@ pub async fn patch(
     if let Some(caps) = b.capabilities.clone() {
         manifest_owned(&s, &id, caps).await?;
     }
-    admin_change(&s, &a.caller, &id, b.pinned, b.capabilities.clone()).await?;
+    admin_change(
+        &s,
+        &a.caller,
+        &id,
+        b.pinned,
+        b.capabilities.clone(),
+        clax_core::manifest::ManifestChange::Kept,
+    )
+    .await?;
     if let Some(change) = change {
         match super::setting_change::admit(&s, &a.caller, deferred, &id, change, qid).await? {
             // Waiting on the person: nothing of the patch is applied.
@@ -1526,7 +1551,8 @@ pub async fn publish(
     }
     p.by_page = by_page;
     p.person = publisher(&a.caller);
-    admin_change(&s, &a.caller, &id, None, p.capabilities.clone()).await?;
+    let change = p.manifest_change()?;
+    admin_change(&s, &a.caller, &id, None, p.capabilities.clone(), change).await?;
     // A person's agent's publish leaves the owner's agents' untargeted
     // feedback where it is: it is not the person's agent's to take.
     let retarget = grant.is_none();
@@ -1667,24 +1693,40 @@ pub async fn restore(
         ));
     };
     let (declaration, truncated) = b.declaration.validated()?;
-    // A restore that declares none takes the restored version's: that is a
-    // change of capabilities when it differs from the current one.
-    let capabilities = match declaration.capabilities.clone() {
-        Some(c) => Some(c),
-        None => {
-            let aid = id.as_str().to_string();
-            s.store_call(move |st| match st.version_capabilities(&aid, n) {
-                Ok(c) => Ok(Some(c)),
-                // The restore itself answers an unknown artifact or version.
-                Err(clax_core::CoreError::NotFound) => Ok(None),
-                Err(e) => Err(e),
-            })
-            .await?
-        }
+    // A restore that declares none takes the restored version's, and its
+    // clax.json comes back with the restored files, `bot` and all (kept
+    // under a declaration given): a change of the manifest when it differs
+    // from the current one.
+    let restored = {
+        let (aid, id, declared) = (
+            id.as_str().to_string(),
+            id.clone(),
+            declaration.capabilities.clone(),
+        );
+        s.store_call_async(move |st| async move {
+            let capabilities = match declared {
+                Some(c) => c,
+                None => match st.version_capabilities(&aid, n) {
+                    Ok(c) => c,
+                    // The restore itself answers an unknown artifact or version.
+                    Err(clax_core::CoreError::NotFound) => return Ok(None),
+                    Err(e) => return Err(e),
+                },
+            };
+            let path = clax_core::manifest::MANIFEST_PATH;
+            let bot = st
+                .read_file_async(&id, n, path)
+                .await?
+                .and_then(|(bytes, _)| clax_core::manifest::read(&bytes).ok())
+                .and_then(|m| m.bot);
+            Ok(Some(clax_core::manifest::Manifest { capabilities, bot }))
+        })
+        .await?
     };
-    if capabilities.is_some() {
+    if let Some(m) = restored {
         let caller = d.caller(&s).await?;
-        admin_change(&s, &caller, &id, None, capabilities).await?;
+        let change = clax_core::manifest::ManifestChange::Written(m);
+        admin_change(&s, &caller, &id, None, None, change).await?;
     }
     let session = session_header(&headers)?;
     let events = s.events.clone();

@@ -730,10 +730,16 @@ impl BotHost for ServerHost {
                     }) as PlanFuture<'s>
                 }))
             }
-            "db.set" | "db.update" | "db.delete" => {
+            "db.set" | "db.update" | "db.delete" | "db.batch" => {
                 let (me, r) = (self.me(), run.clone());
                 self.on_store(move |st| me.check_write(st, &r, RightType::Db, "write"))
                     .await?;
+                // A batch's writes, checked as every store checks them.
+                let batch = if op == "db.batch" {
+                    Some(clax_bot::host::batch_writes(args)?)
+                } else {
+                    None
+                };
                 let (state, ctx, op, args) = (
                     self.state.clone(),
                     cx.audit.clone(),
@@ -775,6 +781,14 @@ impl BotHost for ServerHost {
                         let w = clax_store::app_data::WriteCtx::of(&ctx).with_op(entry.op_id());
                         let caller = clax_store::app_data::WireCaller::from(&caller);
                         let data_op = match op.as_str() {
+                            "db.batch" => clax_store::app_data::AppDataOp::Batch {
+                                ctx: w,
+                                caps,
+                                writes: batch.clone().unwrap_or_default(),
+                                lww: false,
+                                caller,
+                                view: None,
+                            },
                             "db.set" => clax_store::app_data::AppDataOp::Set {
                                 ctx: w,
                                 caps,
@@ -800,15 +814,33 @@ impl BotHost for ServerHost {
                                 caller,
                             },
                         };
-                        let written = state.app_data.call(&id, data_op).await?.into_written()?;
+                        let reply = state.app_data.call(&id, data_op).await?;
+                        // The answer to journal, and the changes to announce.
+                        let (answer, changes) = match &batch {
+                            Some(writes) => {
+                                let written = reply.into_batch()?;
+                                let answer = clax_bot::host::batch_answer(writes, &written);
+                                (
+                                    answer,
+                                    written.into_iter().filter_map(|w| w.change).collect(),
+                                )
+                            }
+                            None => {
+                                let written = reply.into_written()?;
+                                (
+                                    written.doc_ref(),
+                                    written.change.into_iter().collect::<Vec<_>>(),
+                                )
+                            }
+                        };
                         let events = state.events.clone();
                         let r = run.clone();
                         state
                             .store
                             .call(move |st| {
                                 let guard = bot_guard(st, &r);
-                                let j = st.journal_app_write(&entry, &guard, written.doc_ref())?;
-                                if let Some(c) = written.change {
+                                let j = st.journal_app_write(&entry, &guard, answer)?;
+                                for c in changes {
                                     events.publish(clax_core::Event::Doc {
                                         artifact_id: id.as_str().to_string(),
                                         path: c.path,
@@ -938,16 +970,46 @@ impl BotHost for ServerHost {
         .map_err(|e| HostError::new("invalid_args", e.to_string()))?;
         let p = clax_core::publish::validate(req).map_err(|e| host_error(&e))?;
         // A clax.json the draft changes or removes declares, and a change of
-        // the declaration is its maker's, as a publish's (`admin_change`).
-        if let Some(caps) = p.capabilities.clone() {
+        // the manifest (its capabilities, its bot) is its maker's, as a
+        // publish's (`admin_change`).
+        let change = p.manifest_change().map_err(|e| host_error(&e))?;
+        if change != clax_core::manifest::ManifestChange::Kept || p.capabilities.is_some() {
+            let caps = p.capabilities.clone();
             let (aid, person) = (run.artifact_id.clone(), run.person.clone());
             let hosted = self.state.hosted.is_some();
+            let id = ArtifactId::parse(&aid).map_err(|e| host_error(&e))?;
+            // The current version's clax.json, whose other members a kept
+            // file keeps.
+            let file = match change {
+                clax_core::manifest::ManifestChange::Kept => None,
+                _ => {
+                    let id = id.clone();
+                    self.state
+                        .store
+                        .call_async(move |st| async move {
+                            let Some(cur) = st.get_artifact(&id)? else {
+                                return Ok(None);
+                            };
+                            let path = clax_core::manifest::MANIFEST_PATH;
+                            Ok(st
+                                .read_file_async(&id, cur.current_version, path)
+                                .await?
+                                .map(|(bytes, _)| bytes))
+                        })
+                        .await
+                        .map_err(|e| host_error(&e))?
+                }
+            };
             self.on_store(move |st| {
-                let id = ArtifactId::parse(&aid).map_err(|e| host_error(&e))?;
                 let Some(cur) = st.get_artifact(&id).map_err(|e| host_error(&e))? else {
                     return Ok(());
                 };
-                if caps == cur.capabilities {
+                if !clax_core::manifest::changes(
+                    &cur.capabilities,
+                    file.as_deref(),
+                    caps.as_ref(),
+                    &change,
+                ) {
                     return Ok(());
                 }
                 let administers = if person == OWNER {
