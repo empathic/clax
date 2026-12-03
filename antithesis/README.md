@@ -55,7 +55,8 @@ or got a 5xx is kept as unknown: it may have taken effect.
   another tenant's artifact; a browser write from another origin and a
   publish with no credential are refused.
 - Errors: no request is answered 500; no publish is refused with
-  `version_present`; no instance fails to start on its own shard.
+  `version_present`; no instance fails to start on its own shard; a host
+  is answered by the instance whose origin it is.
 - Once faults stop: every pod is ready and serves every instance; every
   acknowledged version is served with its content; every artifact takes a
   publish pinned to its current version; a deleted artifact stays deleted.
@@ -83,4 +84,12 @@ needs several GB: `--build-arg JOBS=<n>` (3 by default) bounds how many
 compile at once.
 
 **Findings** are qualifier records on the code they concern
-(`qualifier threads --tag antithesis`).
+(`qualifier threads --tag antithesis`). Each known one has an assertion of
+its own in the driver, which fails in every run until the code is fixed,
+so that a new kind of failure is not lost among them:
+
+| assertion | finding |
+|---|---|
+| `no publish that races its artifact's delete is answered 500` | a publish re-checks the version, not the deletion, under the content lock (`crates/clax-store/src/artifacts.rs`); also fails in `local.sh` |
+| `no request to an instance that is stopping is answered 500` | a request in flight when the store shuts gets `storage task failed` (`crates/clax-store/src/exec.rs`) |
+| `a publish is refused because a version's directory holds content no version records` | a process killed between a publish's content write and its row leaves the artifact refusing every publish (`crates/clax-store/src/artifacts.rs`) |
