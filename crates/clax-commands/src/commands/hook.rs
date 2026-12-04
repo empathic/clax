@@ -7,7 +7,7 @@ use clax_core::remote::{
 };
 use clax_core::secret::Secret;
 use clax_hooks::ask::{self, Asked, Budget};
-use clax_hooks::events::{self, Daemon};
+use clax_hooks::events::{self, Daemon, Ledger};
 use clax_hooks::input::HookInput;
 use clax_hooks::output::HookOutput;
 use std::io::{Read, Write};
@@ -505,6 +505,9 @@ struct HookDaemon<'a> {
     deadline: Instant,
     git: Option<HookGit>,
     remote: Option<RemoteSession>,
+    /// For a hosted Clax's Stop: what the hook blocked stops with there,
+    /// and whether this stop follows one it blocked (`stop_hook_active`).
+    stop_ledger: Option<(events::FileLedger, bool)>,
 }
 
 impl<'a> HookDaemon<'a> {
@@ -523,7 +526,15 @@ impl<'a> HookDaemon<'a> {
             remote: client.remote().map(|r| {
                 RemoteSession::new(r.sessions.clone(), agent.harness(), input, parent_pid)
             }),
+            stop_ledger: None,
         }
+    }
+
+    /// With the ledger at `path` of a hosted Clax's Stop, where `active`
+    /// is the input's `stop_hook_active`.
+    fn with_stop_ledger(mut self, path: std::path::PathBuf, active: bool) -> Self {
+        self.stop_ledger = Some((events::FileLedger(path), active));
+        self
     }
 
     /// [`Self::send_raw`]. A hosted Clax's feedback answer is read as
@@ -543,9 +554,16 @@ impl<'a> HookDaemon<'a> {
         if !path.contains("/feedback?") {
             return Ok(v);
         }
-        let checked = clax_core::feedback::from_hosted(&v, &hosted.config.url).to_string();
+        let stop = self
+            .stop_ledger
+            .as_ref()
+            .filter(|_| path.contains("tier=stop_hook"))
+            .map(|(l, active)| (l as &dyn Ledger, *active));
+        let checked = hosted_feedback(v, &hosted.config.url, stop);
         let token = hosted.config.access_token.expose();
-        Ok(serde_json::from_str(&checked.replace(token, "[redacted]"))?)
+        Ok(serde_json::from_str(
+            &checked.to_string().replace(token, "[redacted]"),
+        )?)
     }
 
     fn send_raw(
@@ -670,6 +688,62 @@ impl<'a> HookDaemon<'a> {
             r.forget();
         }
     }
+}
+
+/// A hosted Clax's feedback answer `v`, read as data
+/// ([`clax_core::feedback::from_hosted`]). For a Stop (`stop`: its ledger,
+/// and the input's `stop_hook_active`), what a stop is blocked with is
+/// remembered, and a stop that follows one the hook blocked is blocked by
+/// nothing it was blocked with already: the hosted Clax's own
+/// once-per-comment rule is not trusted.
+fn hosted_feedback(
+    mut v: serde_json::Value,
+    origin: &str,
+    stop: Option<(&dyn Ledger, bool)>,
+) -> serde_json::Value {
+    let Some((ledger, active)) = stop else {
+        return clax_core::feedback::from_hosted(&v, origin);
+    };
+    let mut kept = ledger.load();
+    if active {
+        for k in ["feedback", "withheld"] {
+            if let Some(list) = v[k].as_array_mut() {
+                list.retain(|i| !stop_key(i).is_some_and(|key| kept.blocked.contains(&key)));
+            }
+        }
+    }
+    let checked = clax_core::feedback::from_hosted(&v, origin);
+    if !checked["text"].is_string() {
+        return checked;
+    }
+    let given: Vec<String> = ["feedback", "withheld"]
+        .iter()
+        .flat_map(|k| checked[*k].as_array().cloned().unwrap_or_default())
+        .filter_map(|i| stop_key(&i))
+        .collect();
+    if !active {
+        kept.blocked.clear();
+    }
+    kept.blocked.extend(given);
+    let over = kept.blocked.len().saturating_sub(STOP_LEDGER_KEYS);
+    kept.blocked.drain(..over);
+    // A ledger that cannot be written never blocks a stop.
+    match ledger.save(&kept) {
+        Ok(()) => checked,
+        Err(_) => clax_core::feedback::from_hosted(&serde_json::json!({}), origin),
+    }
+}
+
+/// Most items a hosted Clax's Stop ledger remembers.
+const STOP_LEDGER_KEYS: usize = 1000;
+
+/// What a hosted Clax's feedback item (its comment) or placeholder (its
+/// thread) is remembered by in its Stop ledger.
+fn stop_key(item: &serde_json::Value) -> Option<String> {
+    item["comment_id"]
+        .as_str()
+        .map(|c| format!("c:{c}"))
+        .or_else(|| item["thread_id"].as_str().map(|t| format!("t:{t}")))
 }
 
 /// A credential for `remote`'s session that is none of `refused`, looked
@@ -1561,6 +1635,58 @@ mod tests {
             "request failed"
         );
         assert_eq!(error_code("no colon"), "request failed");
+    }
+}
+
+#[cfg(test)]
+#[warn(clippy::disallowed_methods)]
+mod hosted_stop_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[derive(Default)]
+    struct Kept(RefCell<events::Nudged>);
+
+    impl Ledger for Kept {
+        fn load(&self) -> events::Nudged {
+            self.0.borrow().clone()
+        }
+        fn save(&self, n: &events::Nudged) -> anyhow::Result<()> {
+            *self.0.borrow_mut() = n.clone();
+            Ok(())
+        }
+    }
+
+    fn comment(cid: &str) -> serde_json::Value {
+        serde_json::json!({"feedback_id": "01J9FBZZZZZZZZZZZZZZZZZZZZ", "comment_id": cid,
+            "thread_id": "01J9THZZZZZZZZZZZZZZZZZZZZ", "artifact_id": "7q3k9mzx2b4t",
+            "artifact_title": "Plan", "url": "", "version": 1, "author": "Sam",
+            "via_page": false, "body": "Add a subtitle.", "resent": false,
+            "created_at": "2026-12-01T10:00:00Z"})
+    }
+
+    /// A hosted Clax that hands the same comment over at every stop blocks
+    /// one stop with it, not the stops that follow; a new comment still
+    /// blocks one.
+    #[test]
+    fn a_hosted_clax_blocks_no_stop_twice_with_one_comment() {
+        const A: &str = "01J9CAZZZZZZZZZZZZZZZZZZZZ";
+        const B: &str = "01J9CBZZZZZZZZZZZZZZZZZZZZ";
+        let kept = Kept::default();
+        let answer = |cids: &[&str]| serde_json::json!({"feedback": cids.iter().map(|c| comment(c)).collect::<Vec<_>>()});
+        let origin = "https://clax.dev";
+        let first = hosted_feedback(answer(&[A]), origin, Some((&kept, false)));
+        assert!(first["text"].is_string(), "{first}");
+        let again = hosted_feedback(answer(&[A]), origin, Some((&kept, true)));
+        assert!(again["text"].is_null(), "{again}");
+        let new = hosted_feedback(answer(&[A, B]), origin, Some((&kept, true)));
+        assert_eq!(new["feedback"].as_array().unwrap().len(), 1, "{new}");
+        assert_eq!(new["feedback"][0]["comment_id"], B);
+        let after = hosted_feedback(answer(&[A, B]), origin, Some((&kept, true)));
+        assert!(after["text"].is_null(), "{after}");
+        // A turn's first stop is the hosted Clax's to decide again.
+        let next = hosted_feedback(answer(&[A]), origin, Some((&kept, false)));
+        assert!(next["text"].is_string(), "{next}");
     }
 }
 

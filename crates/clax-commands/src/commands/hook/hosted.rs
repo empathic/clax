@@ -51,9 +51,13 @@ pub(super) fn ask(
     for s in sign_ins {
         waiting.push(s.origin.clone());
         let (tx, stdin, remote) = (tx.clone(), stdin.to_string(), Arc::new(s.remote(home)));
+        let home = home.clone();
         std::thread::spawn(move || {
             let input = HookInput::parse(&stdin);
-            let answer = answer(remote, agent, event, &input, parent_pid, deadline)
+            let ledger = input.session_id.as_deref().and_then(|hsid| {
+                clax_core::hosted::stop_ledger(&home, &s.origin, agent.harness(), hsid)
+            });
+            let answer = answer(remote, agent, event, &input, parent_pid, deadline, ledger)
                 .map(|a| a.map_err(|e| format!("{e:#}").replace(s.token.expose(), "[redacted]")));
             let _ = tx.send((s.origin, answer));
         });
@@ -70,6 +74,7 @@ fn answer(
     input: &HookInput,
     parent_pid: u32,
     deadline: Instant,
+    stop_ledger: Option<std::path::PathBuf>,
 ) -> Option<anyhow::Result<HookOutput>> {
     let harness = agent.harness();
     let session = RemoteSession::new(remote.sessions.clone(), harness, input, parent_pid);
@@ -80,7 +85,10 @@ fn answer(
         .agent_channel()
         .with_timeout(request_timeout(agent, event, |k| std::env::var(k).ok()))
         .with_via(VIA);
-    let daemon = HookDaemon::new(&client, event, input, agent, parent_pid, deadline);
+    let mut daemon = HookDaemon::new(&client, event, input, agent, parent_pid, deadline);
+    if let (Event::Stop, Some(path)) = (event, stop_ledger) {
+        daemon = daemon.with_stop_ledger(path, input.stop_hook_active.unwrap_or(false));
+    }
     Some(match event {
         Event::Stop => events::stop_with(
             harness,

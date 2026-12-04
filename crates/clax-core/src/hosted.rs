@@ -263,6 +263,23 @@ pub fn sessions(home: &Home, origin: &str) -> SessionFiles {
     )
 }
 
+/// Where the Stop hook of harness session `hsid` of `harness` remembers
+/// what it blocked a stop with from the hosted Clax at `origin`; `None`
+/// for an origin that is no hosted Clax's, or an ID that is no plain
+/// file name.
+pub fn stop_ledger(home: &Home, origin: &str, harness: &str, hsid: &str) -> Option<PathBuf> {
+    let plain = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 128
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    };
+    (plain(harness) && plain(hsid) && !hsid.starts_with('.'))
+        .then(|| dir(home, origin))
+        .flatten()
+        .map(|d| d.join("stops").join(format!("{harness}-{hsid}.json")))
+}
+
 /// Marks the sign-in `remote` was made from ([`SignIn::remote`]) refused:
 /// the hosted Clax answered its token `invalid_token` (revoked there).
 /// [`SignIn::load`] and [`SignIn::all`] give it no more, so no client
