@@ -167,8 +167,8 @@ js_test(
 
 # An agent's work on a hosted Clax's artifacts, made by the built `clax`
 # straight to the Worker: its MCP shim, `clax feedback follow` and the Stop
-# hook publish, read and take comments there, with no daemon in the home
-# (test-direct.mjs).
+# hook work on a page the person made there and take its comments, beside
+# a daemon in the home (test-direct.mjs).
 js_test(
     name = "direct_test",
     args = ["--no-build"],

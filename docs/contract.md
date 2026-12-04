@@ -168,11 +168,9 @@ These come from the tool layer itself, not the daemon:
 - `remote_sign_in_required` (MCP tools and Pi): a `url_or_id` on a Clax
   instance this home is not connected to (**Resolving a URL**), or on a
   connected one that refused this home's token (revoked there: **Remote
-  artifacts**); for the MCP tools also a call that names no artifact
-  while `[artifacts] new` names a hosted Clax this machine is not signed
-  in to (**Hosted artifacts, directly**). Extra fields `origin`, `name`,
-  `request` (the daemon's `{tool, command}`: how to ask the person to
-  connect it) and `next`, which names the `connect_instance` tool.
+  artifacts**). Extra fields `origin`, `name`, `request` (the daemon's
+  `{tool, command}`: how to ask the person to connect it) and `next`,
+  which names the `connect_instance` tool.
 - `on_hosted` (MCP tools): `publish_public` on an artifact that is on a
   hosted Clax already (**Hosted artifacts, directly**).
 - `sign_in_pending`, `sign_in_denied`, `sign_in_expired`,
@@ -1305,11 +1303,12 @@ the local daemon. Pi's tools do not: they use **Remote artifacts**, below.
   (the public copy of an artifact it pushed) keeps the call local, and its
   `remote` answer names the hosted Clax of a site address. An ID alone is
   on the hosted Clax the session saw it on (a result or a comment from
-  there), else local. A call that names no artifact, of `publish`,
-  `list` (whose result then carries `on`, the origin), `tags`, `ask`,
-  `where_to_ask` and `status`, goes where `[artifacts] new` says.
-  `publish_public` on a hosted artifact is `on_hosted`. An artifact made
-  there is made with no sharing.
+  there); else, when the local Clax does not hold it (this home has no
+  store, or its daemon answers 404), on the first signed-in hosted Clax
+  whose `GET /api/artifacts/<ID>` answers it; else local. A call that
+  names no artifact is local. `list` on a hosted Clax's tools carries
+  `on`, the origin. `publish_public` on a hosted artifact is
+  `on_hosted`.
 - *The session.* The first call to a hosted Clax registers the agent
   session there (`POST /api/sessions`, the registration the local daemon
   gets), and keeps its secret in `<home>/hosted/<host>/sessions/`, as a
@@ -1348,15 +1347,6 @@ the local daemon. Pi's tools do not: they use **Remote artifacts**, below.
   off for 24 hours (`sign_in_held_off`). For any other address the tools
   answer `remote_sign_in_required`, and `connect_instance` asks the
   person in their own Clax (**Connection requests**).
-- *Keeping new artifacts there.* `connect_instance` with `new_artifacts:
-  true` sends `ask_home: true` with the device sign-in to the public Clax
-  alone, signed in there already or not: its approval page asks the
-  person, and only its token answer's `home: true` writes `[artifacts]
-  new`. A public Clax that refuses `ask_home` as a field it does not know
-  is asked again without it, and the result says the setting was not
-  changed. Any other hosted Clax is never asked: connected as before (its
-  connection request, or the sign-in held), the result's `note` gives the
-  person `clax remote new-artifacts <origin>` to run.
 
 **Remote artifacts.** A local daemon reads and comments on a connected
 remote's artifacts through that remote's REST API, with the agent token
@@ -1565,13 +1555,10 @@ MCP tool `connect_instance` makes no connection request: the tools sign
 in themselves (**Hosted artifacts, directly**), and its result is
 `{origin, status, call_again}` with `status` `connected` (and `watch`),
 `open` (with `opened`, and a `note`; call again with the same arguments),
-`dismissed`, `expired` or `not_now` (with `until`). With `new_artifacts:
-true` a `connected` result also has `new_artifacts` (the setting now),
-`new_artifacts_changed` and, when it did not change, a `note` saying why;
-so does a connection request's, which never changes it.
+`dismissed`, `expired` or `not_now` (with `until`).
 
 For any other address, the MCP tool `connect_instance {url_or_origin |
-request_id, reason?, timeout_s?, new_artifacts?}` posts the request and
+request_id, reason?, timeout_s?}` posts the request and
 waits for its answer in polls of at
 most 50 s (up to `timeout_s`: 600 by default, 50 under Codex), returning
 the route's answer with `waited_s` and `call_again`; while it is open,

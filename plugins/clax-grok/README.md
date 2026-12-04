@@ -67,9 +67,9 @@ skill and no hooks, so comments reach it on tool results and in
 `wait_for_feedback`.
 
 To keep the skill and the hooks, use this plugin: it works on a hosted
-Clax's pages too. Give the agent a page's URL on clax.dev, or tell it "keep
-my Clax pages on clax.dev"; you approve this machine once, on clax.dev
-(docs/usage.md, "Working on a hosted Clax from an agent").
+Clax's pages too. Give the agent a page's URL on clax.dev; you approve this
+machine once, on clax.dev (docs/usage.md, "Working on a hosted Clax from an
+agent").
 
 ## What it adds
 

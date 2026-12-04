@@ -371,7 +371,6 @@ clax push <ID> --new                   # or publish it again as a new public art
 clax remote comments <ID> download-only  # keep threads started here local (two-way is the default)
 clax remote unlink <ID>                # end an artifact's link; its threads stay here, read-only
 clax remote remove clax.example        # forget it, revoking its token there
-clax remote new-artifacts clax.example # make new artifacts there (`local`: here)
 ```
 
 `clax remote add` asks the public Clax for a sign-in naming this machine,
@@ -419,22 +418,10 @@ The page's address decides, so one session can work on local pages and
 hosted ones. The public copy of a page you pushed is still the local
 page: its URL names the local artifact, and changes go up by push.
 `publish_public` is refused for a page that is on a hosted Clax already.
-
-One setting says where a new artifact goes, `[artifacts] new` in
-`config.toml`: `local` (the default) or a hosted Clax's address.
-
-```
-clax remote new-artifacts                    # where they go now
-clax remote new-artifacts https://clax.dev   # new artifacts go to clax.dev
-clax remote new-artifacts local              # back to this machine
-```
-
-With a hosted Clax there, `publish`, `list`, `tags`, `ask`, `where_to_ask`
-and `status` with no page named go to it, and an agent that works only
-there starts no daemon here. An agent cannot set it itself: tell yours
-"keep my Clax pages on clax.dev" and it asks you on clax.dev's approval
-page, where your yes sets it. For any other hosted Clax it connects it
-and gives you the `clax remote new-artifacts` command to run.
+A page's ID alone also works: one this machine's Clax does not hold is
+looked for on the hosted Clax instances it is signed in to. A new page is
+made on this machine; make one on a hosted Clax with New in its gallery,
+choosing your agent.
 
 You sign in once per hosted Clax, the first time something needs it, and
 the daemon publishes with the same sign-in. For clax.dev the approval page

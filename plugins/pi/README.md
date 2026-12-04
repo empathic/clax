@@ -84,9 +84,7 @@ Clax on your machine and publish from there: sign that Clax in to clax.dev
 artifact), then publish a page with Publish to clax.dev in the browser,
 `clax push <ID>`, or the `clax_publish_public` tool, which asks you first.
 Comments people leave on the public copy come back to the local page and
-reach Pi as any local comment does. Where new artifacts go
-(`clax remote new-artifacts`) is the other harnesses' setting: Pi always
-publishes to the Clax on your machine.
+reach Pi as any local comment does.
 
 ## The comment loop
 
