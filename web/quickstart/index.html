@@ -251,14 +251,26 @@
       ],
       body: `${fold("Fewer prompts", `Claude Code asks before each tool call. To allow Clax's, add <code>"mcp__plugin_clax_clax__*"</code> to <code>permissions.allow</code> in <code>~/.claude/settings.json</code>.`)}` },
     "install-codex": { kind: "small", agent: "codex", kicker: "Install · Codex", title: "Codex",
-      body: `<p>In a terminal, run:</p>
-        ${cmd("codex plugin marketplace add empathic/clax &amp;&amp; codex plugin add clax@clax")}
-        <p>Then start a new Codex session.</p>` },
+      ways: [
+        { label: "Terminal", body: `<p>In a terminal, run:</p>
+          ${cmd("codex plugin marketplace add empathic/clax &amp;&amp; codex plugin add clax@clax")}
+          <p>Then start a new Codex session.</p>` },
+        { label: "In Codex", body: `<p>In Codex, run:</p>
+          ${cmd("/plugins")}
+          <p>Choose <b>Add Marketplace</b> and enter <code>empathic/clax</code>. Then select <b>Clax</b> and press Enter to install it.</p>
+          <p>Then start a new Codex session.</p>` },
+      ],
+      body: "" },
     "install-grok": { kind: "small", agent: "grok", kicker: "Install · Grok Build", title: "Grok Build",
-      body: `<p>In a terminal, run:</p>
-        ${cmd("grok plugin install empathic/clax#plugins/clax-grok --trust")}
-        <p>Then start a new Grok session.</p>
-        ${fold("Fewer prompts", "Grok asks before every tool call. For headless runs, pass <code>--always-approve</code>.")}` },
+      ways: [
+        { label: "Terminal", body: `<p>In a terminal, run:</p>
+          ${cmd("grok plugin install empathic/clax#plugins/clax-grok --trust")}
+          <p>Then start a new Grok session.</p>` },
+        { label: "In Grok", body: `<p>In Grok, run:</p>
+          ${cmd("/plugins install empathic/clax#plugins/clax-grok")}
+          <p>Then start a new Grok session.</p>` },
+      ],
+      body: `${fold("Fewer prompts", "Grok asks before every tool call. For headless runs, pass <code>--always-approve</code>.")}` },
     "install-antigravity": { kind: "small", agent: "antigravity", kicker: "Install · Antigravity", title: "Antigravity",
       body: `<p>In a terminal, run:</p>
         ${cmd("agy plugin install https://github.com/empathic/clax/tree/main/plugins/clax-antigravity")}
