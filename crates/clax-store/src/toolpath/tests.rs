@@ -351,7 +351,7 @@ pub(super) fn segment(h: &History, closed: bool) -> String {
 }
 
 /// The `seq` of the golden history's last row (`tests/toolpath/history.json`).
-const LAST_SEQ: i64 = 131;
+const LAST_SEQ: i64 = 141;
 
 #[test]
 fn a_cloudflare_token_change_is_not_called_a_model_key() {
@@ -2303,8 +2303,13 @@ fn export_has_no_session_paths() {
         assert_eq!(p["meta"]["kind"], KIND_URI);
         let seqs = seqs_of(p);
         assert!(seqs.windows(2).all(|w| w[0] < w[1]));
+        // Linear but for candidates, which branch
+        // (`candidates_branch_and_a_refused_one_is_a_dead_end`): each step's
+        // only parent is the path's previous step.
+        if p["path"]["id"] == "clax-artifact-b4ckf1llart0" {
+            continue;
+        }
         assert_eq!(p["path"]["head"], step_id(*seqs.last().unwrap()));
-        // Linear: each step's only parent is the path's previous step.
         let steps = p["steps"].as_array().unwrap();
         assert!(steps[0]["step"].get("parents").is_none());
         for w in steps.windows(2) {
@@ -3032,5 +3037,86 @@ fn a_whole_artifact_thread_is_recorded_and_exported_under_every_redaction() {
             "{redaction:?}"
         );
         assert_eq!(change["structural"]["anchor"]["file"], "");
+    }
+}
+
+/// A candidate's steps branch off the version it was based on: a refused
+/// one is a dead end off the head's ancestry, a published one joins the
+/// trunk at its version, which has both as parents. The journal shape
+/// stays one chain.
+#[test]
+fn candidates_branch_and_a_refused_one_is_a_dead_end() {
+    let h = history();
+    let export = export_graph(&h, &Redaction::NONE);
+    let path = export["paths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["path"]["id"] == "clax-artifact-b4ckf1llart0")
+        .unwrap();
+    let steps: BTreeMap<String, &Value> = path["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["step"]["id"].as_str().unwrap().to_string(), s))
+        .collect();
+    let parents = |id: &str| -> Vec<String> {
+        steps[id]["step"]["parents"]
+            .as_array()
+            .map(|p| p.iter().map(|x| x.as_str().unwrap().to_string()).collect())
+            .unwrap_or_default()
+    };
+    let by_kind = |kind: &str| -> Vec<String> {
+        steps
+            .iter()
+            .filter(|(_, s)| s["meta"]["clax"]["kind"] == kind)
+            .map(|(id, _)| id.clone())
+            .collect()
+    };
+    // Version 1's step is the parent of both proposals.
+    let v1 = step_id(3);
+    let proposals = by_kind("version.propose");
+    assert_eq!(proposals.len(), 2);
+    for p in &proposals {
+        assert_eq!(parents(p), vec![v1.clone()], "{p}");
+    }
+    // The published version has the trunk's step and the branch's last.
+    let publish: Vec<String> = by_kind("version.publish")
+        .into_iter()
+        .filter(|id| *id != v1)
+        .collect();
+    let joined = parents(&publish[0]);
+    assert_eq!(joined.len(), 2, "{joined:?}");
+    assert_eq!(steps[&joined[1]]["meta"]["clax"]["kind"], "check.result");
+    // The head's ancestry holds the published candidate's steps and none
+    // of the refused one's.
+    let head = path["path"]["head"].as_str().unwrap().to_string();
+    let mut seen = BTreeSet::new();
+    let mut todo = vec![head];
+    while let Some(id) = todo.pop() {
+        if steps.contains_key(&id) && seen.insert(id.clone()) {
+            todo.extend(parents(&id));
+        }
+    }
+    let refuse = by_kind("version.refuse");
+    assert_eq!(refuse.len(), 1);
+    let dead: Vec<&String> = steps.keys().filter(|id| !seen.contains(*id)).collect();
+    assert_eq!(
+        dead,
+        vec![&proposals[0], &step_id(133), &step_id(134), &refuse[0]],
+        "the refused candidate's four steps"
+    );
+    // The journal shape stays one chain: each step's only parent the one
+    // before it.
+    let req = project::Export {
+        shape: project::Shape::Journal,
+        ..Default::default()
+    };
+    let mut out = Vec::new();
+    project::export(&history_source(&h), &req, &export_env(&h), &mut out).unwrap();
+    let doc: Value = serde_json::from_slice(&out).unwrap();
+    let chain = doc["paths"][0]["steps"].as_array().unwrap();
+    for pair in chain.windows(2) {
+        assert_eq!(pair[1]["step"]["parents"], json!([pair[0]["step"]["id"]]));
     }
 }

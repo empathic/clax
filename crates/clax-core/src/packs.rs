@@ -285,6 +285,71 @@ pub trait VersionCheck: Send + Sync {
     fn tests_build(&self) -> Option<String> {
         None
     }
+
+    /// The packs of `tree` whose cases must run before it is accepted,
+    /// running none: a pack it brings in or changes with no decided
+    /// result on this build ([`Due`]). A version with none due is checked
+    /// in one step ([`check`](Self::check)); one with some is proposed as
+    /// a candidate whose checks run them (`clax_store`'s `candidates`).
+    /// By default none is.
+    ///
+    /// # Errors
+    /// The version's refusal, as [`check`](Self::check) gives it, when its
+    /// static checks refuse it or a pack's kept result is failed; who
+    /// pays's refusal (`credits_exhausted`) when some are due and they
+    /// cannot pay; the content store's.
+    async fn due(&self, tree: &VersionTree<'_>) -> Result<Due> {
+        let _ = tree;
+        Ok(Due::default())
+    }
+
+    /// Runs the cases of `pack`, one of `tree`'s [`Due`] packs, within the
+    /// suite's budget measured from `started`, charges who pays for them,
+    /// and keeps the result as [`check`](Self::check) keeps one.
+    ///
+    /// # Errors
+    /// `credits_exhausted` when who pays cannot; the content store's and
+    /// the store's. By default `packs_unavailable`.
+    async fn run_cases(
+        &self,
+        tree: &VersionTree<'_>,
+        pack: &str,
+        started: chrono::DateTime<chrono::Utc>,
+    ) -> Result<CasesRun> {
+        let _ = (tree, pack, started);
+        Err(packs_unavailable())
+    }
+}
+
+/// The packs of a version whose cases must run before it is accepted
+/// ([`VersionCheck::due`]), and the build their results are kept under.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Due {
+    pub packs: Vec<VersionPack>,
+    pub build: String,
+}
+
+/// What one pack's cases came to ([`VersionCheck::run_cases`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CasesOutcome {
+    Passed,
+    Failed,
+    Inconclusive,
+}
+
+/// One pack's cases, run ([`VersionCheck::run_cases`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CasesRun {
+    pub outcome: CasesOutcome,
+    pub passed: u32,
+    pub total: u32,
+    /// Each case that did not pass, by name, and its status (`failed`,
+    /// `inconclusive`).
+    pub failing: Vec<(String, String)>,
+    /// The compute they used (MiB·ms), charged to who pays.
+    pub compute: i64,
+    /// The credits that charge came to (thousandths).
+    pub credits_milli: i64,
 }
 
 /// What a pack hash's tests on this build allow ([`VersionCheck::bindable`]):

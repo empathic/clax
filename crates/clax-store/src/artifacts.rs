@@ -18,6 +18,22 @@ use rusqlite::{OptionalExtension, Row, params};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+pub use super::candidates::BotProposed;
+
+/// A ClaxBot call that proposes a version: its journal entry and the
+/// guard its write runs under ([`Store::propose_version_journaled`]).
+struct BotCall<'a> {
+    entry: &'a super::bot_runs::CallEntry,
+    guard: super::bot_runs::Guard<'a>,
+}
+
+/// What a proposal made once a runner is installed: the version (and,
+/// for a ClaxBot call, its journal entry), or a checking candidate.
+enum Made {
+    Published(Artifact, Version, Option<super::bot_runs::Journaled>),
+    Checking(super::candidates::Candidate, Vec<super::candidates::Check>),
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct MetaPatch {
     pub title: Option<String>,
@@ -663,6 +679,13 @@ impl Store {
             let Ok(id) = ArtifactId::parse(&id) else {
                 continue;
             };
+            // A moved artifact's `versions/` is the old copy, which only
+            // `clax content cleanup` removes.
+            if let Some(native) = self.native_content()
+                && native.in_git(&id)?
+            {
+                continue;
+            }
             let versions = self.home.artifact_dir(&id).join("versions");
             for path in super::assets::read_dir_or_empty(&versions)? {
                 if !path.is_dir() {
@@ -965,6 +988,11 @@ pub(super) enum VersionStep<'a> {
     /// record's `carried` is `unchanged` (the paths whose bytes equal the
     /// previous version's) and it adds `restored_from`.
     Restore { from: u32, unchanged: &'a [String] },
+    /// A candidate accepted: written as [`VersionStep::Write`] is, from a
+    /// publish of the files read from its branch and checked against its
+    /// record, its packs answered from the results its checks kept
+    /// (`crate::candidates`).
+    Candidate,
 }
 
 /// The paths of `prev` a new version made from `p` carries: every one `p`
@@ -1471,7 +1499,7 @@ impl Store {
 
     /// Records `p`'s idempotency key, when it names one, as having made
     /// version `n` of `id`, in `tx`: the version's transaction.
-    fn record_key_in(
+    pub(super) fn record_key_in(
         &self,
         tx: &rusqlite::Transaction<'_>,
         p: &ValidatedPublish,
@@ -1558,6 +1586,342 @@ impl Store {
             },
         )
         .await
+    }
+
+    /// Proposes `p` as the next version of `id`
+    /// (docs/superpowers/specs/2026-12-03-proposed-versions-design.md): as
+    /// [`Store::publish_version_async`] publishes it, unless the packs it
+    /// lists have cases to run ([`clax_core::packs::VersionCheck::due`])
+    /// and a runner settles candidates here ([`Store::set_candidate_runner`]).
+    /// Then its files are written as a branch of the artifact's content,
+    /// off the current version, and it is recorded as a candidate whose
+    /// checks run those cases (`crate::candidates`), handed to the runner
+    /// once the content lock is let go; the version is made when they pass
+    /// ([`Store::settle_candidate_async`]).
+    ///
+    /// # Errors
+    /// [`Store::publish_version_async`]'s, the refusals included that need
+    /// no case to run: the static checks', a pack's kept failed result, and
+    /// `credits_exhausted` for a payer who cannot pay for the cases.
+    pub async fn propose_version_async(
+        &self,
+        ctx: &AuditCtx,
+        id: &ArtifactId,
+        p: ValidatedPublish,
+        session_id: Option<&str>,
+    ) -> Result<super::candidates::Proposed> {
+        use super::candidates::Proposed;
+        let Some(runner) = self.candidate_runner() else {
+            return self
+                .publish_version_async(ctx, id, p, session_id)
+                .await
+                .map(|(a, v)| Proposed::Published(a, v));
+        };
+        Ok(
+            match self
+                .propose_with(ctx, id, p, session_id, None, &runner)
+                .await?
+            {
+                Made::Published(a, v, _) => Proposed::Published(a, v),
+                Made::Checking(c, checks) => Proposed::Checking(c, checks),
+            },
+        )
+    }
+
+    /// [`Store::propose_version_async`] for ClaxBot's `draft.publish`,
+    /// journaled as `entry` (docs/superpowers/specs/2026-12-03-proposed-versions-design.md,
+    /// section 6): the version is paid for by `entry`'s run on its step
+    /// and records that run as its publisher (`versions.bot_run`), and
+    /// `guard` runs in the transaction that publishes it or proposes it.
+    ///
+    /// - The journal holds `entry`'s place: its answer, nothing proposed
+    ///   ([`BotProposed::Journaled`]).
+    /// - A candidate was proposed at `entry`'s place before (an earlier
+    ///   attempt of the step): still checking, [`BotProposed::Checking`];
+    ///   published, its answer `{version}` journaled now; refused, its
+    ///   refusal ([`crate::candidates::refusal_error`]), for the caller to
+    ///   journal as the call's failure. Nothing is proposed again.
+    /// - Nothing to check (or no runner installed): published and
+    ///   journaled `{version}` in the version's own transaction, as
+    ///   [`Store::publish_version_journaled`].
+    /// - Cases to run: a candidate whose `call_json` names `entry`'s place
+    ///   (`seq`, `attempt`, `op`, `args_hash`), [`BotProposed::Checking`].
+    ///   Its settling journals the call's answer at that place and makes
+    ///   the run due ([`Store::settle_candidate_async`]).
+    ///
+    /// # Errors
+    /// [`Store::propose_version_async`]'s; `key_reused`; a refused
+    /// candidate's refusal.
+    pub async fn propose_version_journaled(
+        &self,
+        ctx: &AuditCtx,
+        id: &ArtifactId,
+        mut p: ValidatedPublish,
+        session_id: Option<&str>,
+        entry: &super::bot_runs::CallEntry,
+        guard: super::bot_runs::Guard<'_>,
+    ) -> Result<BotProposed> {
+        use super::candidates::CandidateState;
+        if let Some(prev) = self.journaled(entry)? {
+            return Ok(BotProposed::Journaled(prev));
+        }
+        if let Some(cand) = self.candidate_at_call(entry)? {
+            return match cand.state {
+                CandidateState::Checking => Ok(BotProposed::Checking(Box::new(cand))),
+                CandidateState::Published => {
+                    let n = cand.version_n.unwrap_or(cand.base + 1);
+                    self.with_tx(|tx| self.journal_in(tx, entry, serde_json::json!({"version": n})))
+                        .map(BotProposed::Journaled)
+                }
+                CandidateState::Refused => Err(super::candidates::refusal_error(&cand)),
+            };
+        }
+        let Some(runner) = self.candidate_runner() else {
+            return self
+                .publish_version_journaled(ctx, id, p, session_id, entry, guard)
+                .await
+                .map(BotProposed::Journaled);
+        };
+        p.run = Some((entry.run_id().to_string(), entry.step_n()));
+        let bot = BotCall { entry, guard };
+        match self
+            .propose_with(ctx, id, p, session_id, Some(bot), &runner)
+            .await?
+        {
+            Made::Published(_, _, Some(j)) => Ok(BotProposed::Journaled(j)),
+            Made::Published(_, _, None) => Err(CoreError::invalid(
+                "internal",
+                "a journaled publish was recorded without its journal entry",
+            )),
+            Made::Checking(c, _) => Ok(BotProposed::Checking(Box::new(c))),
+        }
+    }
+
+    /// The proposal of [`Store::propose_version_async`] and
+    /// [`Store::propose_version_journaled`] once a runner is installed.
+    async fn propose_with(
+        &self,
+        ctx: &AuditCtx,
+        id: &ArtifactId,
+        p: ValidatedPublish,
+        session_id: Option<&str>,
+        bot: Option<BotCall<'_>>,
+        runner: &super::candidates::Runner,
+    ) -> Result<Made> {
+        let current = self.get_artifact(id)?.ok_or(CoreError::NotFound)?;
+        for path in put_paths(&p) {
+            clax_core::publish::check_path_for(path, current.legacy_paths)?;
+        }
+        let Some(expected) = p.if_version else {
+            return Err(CoreError::invalid(
+                "if_version_required",
+                "if_version is required when updating an artifact",
+            ));
+        };
+        if expected != current.current_version {
+            return Err(CoreError::Conflict {
+                current: current.current_version,
+            });
+        }
+        let prev = self
+            .get_version(id, expected)?
+            .map(|v| v.files)
+            .unwrap_or_default();
+        check_collisions(
+            carried_of(&prev, &p, false)
+                .into_iter()
+                .chain(put_paths(&p)),
+        )?;
+        let proposed = {
+            let _lock = self.lock_content(id).await?;
+            if expected > 0 && self.current_version_of(id)? == Some(expected) {
+                self.clear_stray_locked(id, expected + 1, None).await?;
+            }
+            if expected > 0 {
+                match self
+                    .record_pushes_locked(&AuditCtx::DAEMON, id, &super::pushes::Pusher::default())
+                    .await
+                {
+                    Ok(r) => {
+                        if let Some(commit) = r.blocked
+                            && self.current_version_of(id)? == Some(expected)
+                        {
+                            return Err(super::pushes::push_refused(&commit));
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!(artifact = id.as_str(), error = %e, "could not record pushed commits")
+                    }
+                }
+            }
+            if let Some(current) = self.current_version_of(id)?
+                && current != expected
+            {
+                return Err(CoreError::Conflict { current });
+            }
+            let p = match self.manifest_over(id, expected, &p, &prev).await? {
+                Some(q) => q,
+                None => p,
+            };
+            let carried = carried_of(&prev, &p, false);
+            let due = self
+                .version_packs_due(ctx, id, expected, &p, &carried, &prev)
+                .await?;
+            if due.packs.is_empty() {
+                let (a, v, j) = self
+                    .record_version_locked(
+                        ctx,
+                        id,
+                        expected,
+                        &p,
+                        &prev,
+                        session_id,
+                        VersionStep::Write,
+                        |tx, n| {
+                            self.record_key_in(tx, &p, id, n)?;
+                            let Some(bot) = &bot else {
+                                return Ok(None);
+                            };
+                            (bot.guard)(&super::bot_runs::Tx(tx))?;
+                            super::packs::published_by_run_in(tx, id, n, bot.entry.run_id())?;
+                            self.journal_in(tx, bot.entry, serde_json::json!({"version": n}))
+                                .map(Some)
+                        },
+                    )
+                    .await?;
+                return Ok(Made::Published(a, v, j));
+            }
+            self.write_candidate_locked(
+                ctx,
+                id,
+                expected,
+                &p,
+                &prev,
+                &carried,
+                session_id,
+                &due,
+                bot.as_ref(),
+            )
+            .await?
+        };
+        runner(id, &proposed.0.id);
+        Ok(Made::Checking(proposed.0, proposed.1))
+    }
+
+    /// The candidate proposed at `entry`'s journal place (its run, step
+    /// and `seq`), when an earlier attempt of the step proposed one.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn candidate_at_call(
+        &self,
+        entry: &super::bot_runs::CallEntry,
+    ) -> Result<Option<super::candidates::Candidate>> {
+        self.candidate_at_place(entry.run_id(), entry.step_n(), entry.seq())
+    }
+
+    /// Writes `p`'s files as the branch of a new candidate of `id` off
+    /// version `expected` (whose files are `prev`, `carried` of them
+    /// carried) and records the candidate with a check of each of `due`'s
+    /// packs; the branch goes again when the record fails. Under `id`'s
+    /// content lock. Proposed by a ClaxBot call (`bot`), the candidate
+    /// keeps the call's place and its guard runs in the record's
+    /// transaction.
+    #[allow(clippy::too_many_arguments)]
+    async fn write_candidate_locked(
+        &self,
+        ctx: &AuditCtx,
+        id: &ArtifactId,
+        expected: u32,
+        p: &ValidatedPublish,
+        prev: &BTreeMap<String, FileMeta>,
+        carried: &[&String],
+        session_id: Option<&str>,
+        due: &clax_core::packs::Due,
+        bot: Option<&BotCall<'_>>,
+    ) -> Result<(super::candidates::Candidate, Vec<super::candidates::Check>)> {
+        let cid = clax_core::new_ulid();
+        let mut files: BTreeMap<String, FileMeta> = BTreeMap::new();
+        for path in carried {
+            let mut meta = prev[*path].clone();
+            if meta.sha256.is_none() {
+                let bytes = self
+                    .content
+                    .read_file(id, expected, path)
+                    .await?
+                    .ok_or_else(|| clax_core::content::missing(id, expected, path))?;
+                meta.sha256 = Some(sha256_hex(&bytes));
+            }
+            files.insert((*path).clone(), meta);
+        }
+        let mut put = Vec::new();
+        for (path, change) in &p.files {
+            if let FileChange::Put(f) = change {
+                put.push(NewFile {
+                    path,
+                    bytes: &f.bytes,
+                    content_type: &f.content_type,
+                });
+                files.insert(
+                    path.clone(),
+                    FileMeta {
+                        content_type: f.content_type.clone(),
+                        size: f.bytes.len() as u64,
+                        sha256: Some(sha256_hex(&f.bytes)),
+                    },
+                );
+            }
+        }
+        let write = VersionWrite {
+            carry: carried.iter().map(|p| p.as_str()).collect(),
+            put,
+            meta: self.version_meta(p, session_id)?,
+        };
+        self.content
+            .write_branch(id, &cid, expected, &write)
+            .await?;
+        let person = match &p.person {
+            Some(person) => Some(person.clone()),
+            None => match session_id {
+                Some(sid) => self.get_session(sid)?.and_then(|s| s.person),
+                None => None,
+            },
+        }
+        .or_else(|| super::roles::actor_person(&ctx.actor));
+        let payer = super::packs::payer(ctx, p.run.as_ref(), p.person.as_deref());
+        let new = super::candidates::NewCandidate {
+            id: cid.clone(),
+            artifact: id.clone(),
+            base: expected,
+            publish: super::candidates::Declared::of(p).to_value(),
+            files,
+            carried: carried.iter().map(|p| (*p).clone()).collect(),
+            person,
+            session_id: session_id.map(str::to_string),
+            bot: p.run.clone(),
+            call: bot.map(|b| super::candidates::call_place(b.entry)),
+            payer,
+            commit: None,
+            checks: due
+                .packs
+                .iter()
+                .map(|pk| super::candidates::NewCheck::cases(&pk.name, &pk.hash, &due.build))
+                .collect(),
+        };
+        let unguarded = |_: &super::bot_runs::Tx<'_>| Ok(());
+        let guard: super::bot_runs::Guard<'_> = match bot {
+            Some(b) => b.guard,
+            None => &unguarded,
+        };
+        match self.propose_candidate_guarded(ctx, new, guard) {
+            Ok(made) => Ok(made),
+            Err(e) => {
+                if let Err(d) = self.content.drop_branch(id, &cid).await {
+                    tracing::warn!(artifact = id.as_str(), candidate = cid, error = %d, "could not drop an unrecorded candidate's branch");
+                }
+                Err(e)
+            }
+        }
     }
 
     /// Republishes version `n`'s files, `index.html` included, as the next
@@ -1724,6 +2088,7 @@ impl Store {
             step: None,
             publish_key: None,
             manifest_rendered: false,
+            candidate: None,
             run: None,
         };
         let previous = self
@@ -1884,7 +2249,7 @@ impl Store {
     /// version is written and recorded ([`VersionStep::Write`] or
     /// [`VersionStep::Restore`]).
     #[allow(clippy::too_many_arguments)]
-    async fn write_version_step_async<T>(
+    pub(super) async fn write_version_step_async<T>(
         &self,
         ctx: &AuditCtx,
         id: &ArtifactId,
@@ -2044,6 +2409,7 @@ impl Store {
         // tests is answered from what was kept of them.
         let kept_only = match step {
             VersionStep::Adopt(commit) => self.push_refused_for_tests(id, commit)?,
+            VersionStep::Candidate => true,
             _ => false,
         };
         let packs = self
@@ -2085,7 +2451,12 @@ impl Store {
                 );
             }
         }
-        if expected > 0 && matches!(step, VersionStep::Write | VersionStep::Restore { .. }) {
+        if expected > 0
+            && matches!(
+                step,
+                VersionStep::Write | VersionStep::Restore { .. } | VersionStep::Candidate
+            )
+        {
             // Every agent's repository token blind to the publisher goes
             // before the commit exists (an adopted commit's were revoked
             // before it was recorded; a new artifact has none): refused
@@ -2110,7 +2481,7 @@ impl Store {
         }
         // Whether this call made `n` (an adopted commit may already be it).
         let written = match step {
-            VersionStep::Write | VersionStep::Restore { .. } => {
+            VersionStep::Write | VersionStep::Restore { .. } | VersionStep::Candidate => {
                 let write = VersionWrite {
                     carry: carried.iter().map(|p| p.as_str()).collect(),
                     put,
@@ -2219,6 +2590,9 @@ impl Store {
                 &self.now(),
             )?;
             super::packs::record_in(tx, id, n, &packs, &self.now())?;
+            if let Some(c) = &p.candidate {
+                super::candidates::publish_candidate_in(tx, id, c, n, &now)?;
+            }
             // Last, so it sees the artifact as the version leaves it (its
             // capabilities among them).
             let extra = then(tx, n)?;
@@ -2245,6 +2619,9 @@ impl Store {
             if let VersionStep::Restore { from, .. } = step {
                 rec = rec.with("restored_from", from);
             }
+            if let Some(c) = &p.candidate {
+                rec = rec.with("candidate", c.as_str());
+            }
             self.record_audit(tx, ctx, rec)?;
             Ok((a, v, extra))
         });
@@ -2254,7 +2631,7 @@ impl Store {
         if result.is_err()
             && made
             && let Err(e) = match step {
-                VersionStep::Write | VersionStep::Restore { .. } => {
+                VersionStep::Write | VersionStep::Restore { .. } | VersionStep::Candidate => {
                     self.content.remove_version(id, n).await
                 }
                 VersionStep::Adopt(commit) => self.content.untag_pushed(id, n, commit).await,
@@ -2368,6 +2745,28 @@ impl Store {
             };
             fill_addresses(c, id, std::slice::from_mut(&mut v))?;
             Ok(Some(v))
+        })
+    }
+
+    /// The versions `ns` of `id` that exist, in one query, by number.
+    ///
+    /// # Errors
+    /// The store's; `Corrupt` for a malformed row.
+    pub fn versions_at(&self, id: &ArtifactId, ns: &[u32]) -> Result<BTreeMap<u32, Version>> {
+        self.with_read(|c| {
+            let mut stmt = c.prepare_cached(&format!(
+                "{SELECT_VERSION} WHERE artifact_id = ?1 AND n IN (SELECT value FROM json_each(?2))"
+            ))?;
+            let mut versions = stmt
+                .query_map(
+                    params![id.as_str(), serde_json::to_string(ns).expect("numbers")],
+                    row_to_version,
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .into_iter()
+                .collect::<Result<Vec<_>>>()?;
+            fill_addresses(c, id, &mut versions)?;
+            Ok(versions.into_iter().map(|v| (v.n, v)).collect())
         })
     }
 
@@ -3296,6 +3695,7 @@ mod tests {
             step: None,
             publish_key: None,
             manifest_rendered: false,
+            candidate: None,
             run: None,
         };
         let seq = store.events_after(0, 100).unwrap().last().unwrap().seq;
@@ -3562,6 +3962,8 @@ mod tests {
     fn concurrent_publishes_with_same_if_version_yield_one_winner() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at(dir.path().join("ax"));
+        // The home's files: it reads the winner's directory.
+        crate::test_util::keep_versions_in_files(&home);
         let store = std::sync::Arc::new(Store::open(&home).unwrap());
         let (a, _) = store
             .create_artifact(DAEMON, publish(&[("index.html", Some("v1"))], None), None)
@@ -3679,7 +4081,7 @@ mod tests {
     #[test]
     fn a_stray_version_directory_refuses_the_publish_and_records_nothing() {
         // The home's files: a stray directory is theirs.
-        let (_d, store) = crate::test_util::pool_store();
+        let (_d, store) = crate::test_util::files_store();
         let (a, _) = store
             .create_artifact(DAEMON, publish(&[("index.html", Some("v1"))], None), None)
             .unwrap();
@@ -3986,7 +4388,7 @@ mod tests {
 
     #[test]
     fn stray_version_dirs_finds_staging_and_future_versions_only() {
-        let (_d, store) = store();
+        let (_d, store) = crate::test_util::files_store();
         let id = one_version(&store);
         assert!(store.stray_version_dirs().unwrap().is_empty());
         let versions = store.home().artifact_dir(&id).join("versions");

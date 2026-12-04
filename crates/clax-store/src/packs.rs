@@ -55,7 +55,11 @@ use std::sync::Arc;
 /// (`person`, `ValidatedPublish::person`), else the person `ctx` acts as
 /// ([`crate::roles::actor_person`]: an agent's person, ClaxBot's person);
 /// `None` for Clax itself.
-fn payer(ctx: &AuditCtx, run: Option<&(String, i64)>, person: Option<&str>) -> Option<Payer> {
+pub(super) fn payer(
+    ctx: &AuditCtx,
+    run: Option<&(String, i64)>,
+    person: Option<&str>,
+) -> Option<Payer> {
     let person = person
         .map(str::to_string)
         .or_else(|| crate::roles::actor_person(&ctx.actor))?;
@@ -134,7 +138,7 @@ impl Store {
     }
 
     /// The check installed, when one is.
-    fn version_check(&self) -> Option<Arc<dyn VersionCheck>> {
+    pub(super) fn version_check(&self) -> Option<Arc<dyn VersionCheck>> {
         self.version_check.read().unwrap().clone()
     }
 
@@ -180,6 +184,74 @@ impl Store {
         prev: &BTreeMap<String, FileMeta>,
         kept_only: bool,
     ) -> Result<ToRecord> {
+        let Some((packs, files)) = self.listed_of(id, expected, p, carried, prev).await? else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        let check = self.version_check().ok_or_else(packs_unavailable)?;
+        let reader = Sent {
+            content: &*self.content,
+            id,
+            below: expected,
+            p,
+        };
+        let n = expected + 1;
+        let tree = VersionTree::new(id, n, &packs, &files, &reader)
+            .kept_only(kept_only)
+            .paid_by(payer(ctx, p.run.as_ref(), p.person.as_deref()));
+        let answered = checked(&packs, check.check(&tree).await?)?;
+        let for_runs = check.for_runs(&tree, &answered).await?;
+        Ok((answered, for_runs))
+    }
+
+    /// The packs version `expected + 1` of `id`, made from `p` as
+    /// [`Store::version_packs_to_record`] makes it, must run the cases of
+    /// before it is accepted ([`clax_core::packs::VersionCheck::due`]);
+    /// none when it lists none or no check is installed (whose refusal
+    /// the version's own check then gives). Under `id`'s content lock.
+    ///
+    /// # Errors
+    /// The check's refusal; the content store's.
+    pub(super) async fn version_packs_due(
+        &self,
+        ctx: &AuditCtx,
+        id: &ArtifactId,
+        expected: u32,
+        p: &ValidatedPublish,
+        carried: &[&String],
+        prev: &BTreeMap<String, FileMeta>,
+    ) -> Result<clax_core::packs::Due> {
+        let Some((packs, files)) = self.listed_of(id, expected, p, carried, prev).await? else {
+            return Ok(clax_core::packs::Due::default());
+        };
+        let Some(check) = self.version_check() else {
+            return Ok(clax_core::packs::Due::default());
+        };
+        let reader = Sent {
+            content: &*self.content,
+            id,
+            below: expected,
+            p,
+        };
+        let tree = VersionTree::new(id, expected + 1, &packs, &files, &reader).paid_by(payer(
+            ctx,
+            p.run.as_ref(),
+            p.person.as_deref(),
+        ));
+        check.due(&tree).await
+    }
+
+    /// The packs version `expected + 1` of `id`, made from `p` over
+    /// version `expected`'s files `prev` (`carried` of them carried
+    /// unchanged), lists, with every file it holds; `None` when it lists
+    /// none.
+    async fn listed_of(
+        &self,
+        id: &ArtifactId,
+        expected: u32,
+        p: &ValidatedPublish,
+        carried: &[&String],
+        prev: &BTreeMap<String, FileMeta>,
+    ) -> Result<Option<(Vec<String>, BTreeMap<String, FileMeta>)>> {
         // A version that holds a path under `packs/`, or removes one, may
         // list packs: a carried `clax.json` is read for it.
         let any_pack_path = carried.iter().any(|c| is_pack_path(c))
@@ -198,9 +270,8 @@ impl Store {
             None => None,
         };
         let Some(packs) = packs else {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok(None);
         };
-        let check = self.version_check().ok_or_else(packs_unavailable)?;
         let mut files: BTreeMap<String, FileMeta> = carried
             .iter()
             .map(|path| ((*path).clone(), prev[*path].clone()))
@@ -217,19 +288,7 @@ impl Store {
                 );
             }
         }
-        let reader = Sent {
-            content: &*self.content,
-            id,
-            below: expected,
-            p,
-        };
-        let n = expected + 1;
-        let tree = VersionTree::new(id, n, &packs, &files, &reader)
-            .kept_only(kept_only)
-            .paid_by(payer(ctx, p.run.as_ref(), p.person.as_deref()));
-        let answered = checked(&packs, check.check(&tree).await?)?;
-        let for_runs = check.for_runs(&tree, &answered).await?;
-        Ok((answered, for_runs))
+        Ok(Some((packs, files)))
     }
 
     /// The packs a fork `to` of version `n` of `from` carries as its version

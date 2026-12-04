@@ -966,9 +966,10 @@ async fn a_failed_move_leaves_no_page_made_for_it() {
     let ts = TestServer::spawn().await;
     let v = ts.viewer(Some("Ana")).await;
     let (a, tid, _) = comment(&ts, &v.cookie, &format!("{ORIGIN}/a"), "x").await;
-    // The thread's snapshot is gone from disk: copying it fails.
+    // The thread's snapshot is gone from the content store: copying it
+    // fails.
     let id = clax_core::ArtifactId::parse(&a).unwrap();
-    std::fs::remove_file(ts.home.version_dir(&id, 1).join("index.html")).unwrap();
+    ts.store.content().remove_version(&id, 1).await.unwrap();
     let res = move_to(&ts, &tid, &format!("{ORIGIN}/new")).await;
     assert!(res.status().is_server_error(), "{}", res.status());
     let p: Value = ts

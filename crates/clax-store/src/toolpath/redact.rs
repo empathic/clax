@@ -224,6 +224,26 @@ fn body_class(kind: &str, field: &str) -> Class {
             "n" | "files" | "content_sha256" | "carried" | "addresses" | "by_page" | "origin"
             | "path" | "source" | "files_unreadable" | "restored_from",
         ) => Safe,
+        ("version.publish", "candidate") => Safe,
+        // A candidate and its checks: IDs, hashes, names, counts and
+        // outcomes, never file contents or document values.
+        (
+            "version.propose",
+            "candidate" | "base" | "files" | "content_sha256" | "person" | "session" | "run"
+            | "commit",
+        ) => Safe,
+        ("version.refuse", "candidate" | "base" | "reason" | "failed" | "current" | "commit") => {
+            Safe
+        }
+        (
+            "check.start" | "check.result",
+            "check" | "candidate" | "n" | "name" | "pack" | "hash" | "build",
+        ) => Safe,
+        (
+            "check.result",
+            "outcome" | "passed" | "total" | "failing" | "compute" | "credits_milli" | "charged"
+            | "charged_run",
+        ) => Safe,
         ("artifact.update", "fields") => Fields,
         ("artifact.delete", "title") => Text,
         ("artifact.delete", "current_version") => Safe,

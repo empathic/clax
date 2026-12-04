@@ -56,6 +56,8 @@ mod api_briefs;
 mod api_caching;
 #[cfg(any(not(clax_split), clax_split = "api_canary"))]
 mod api_canary;
+#[cfg(any(not(clax_split), clax_split = "api_candidates"))]
+mod api_candidates;
 #[cfg(any(not(clax_split), clax_split = "api_changelog"))]
 mod api_changelog;
 #[cfg(any(not(clax_split), clax_split = "api_clax_packs"))]

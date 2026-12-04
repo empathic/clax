@@ -168,6 +168,8 @@ clax status                          # show whether the daemon is running, wheth
 clax doctor                          # check the home directory, daemon, database, and stored files
 clax doctor --fix                    # also remove stray temp files and stale rows (never live artifacts' rows)
 clax doctor --agent codex            # also check each layer of a harness's plugin: claude, codex, pi, grok or antigravity
+clax content                         # where this home keeps its artifacts' versions: in git, or still in files
+clax content cleanup --dry-run       # list the old version files of artifacts moved into git (without --dry-run, remove them)
 clax passkeys reset                  # with the daemon stopped: remove every confirmation passkey and stop requiring one
 clax stop                            # stop the daemon
 clax serve --bind 0.0.0.0            # serve connected people on the LAN (stop a running daemon first)
@@ -231,6 +233,9 @@ A host gives ClaxBot's runs operations of its own as a surface definition (`docs
 A clax carries its own agents as packs, `packs/<name>/` beside its `clax.json` (`docs/superpowers/specs/2026-11-30-claxbot-packs/pack-api.md`, the Pack API reference). `clax pack check [DIR]` reads the clax's directory (default: the current one, which holds `clax.json`): its `clax.json` and every file under `packs/`, nothing else, and makes every check of the reference's section 11, as a publish will. A refusal is a line on stderr, `error: <path>: <code>: <message>`, the path from the clax's directory, with `:<line>` after it for a line of the file or `#<JSON Pointer>` for a value of it (`error: packs/board/pack.json#/needs/db: missing_capability: …`), one at most for each file, 64 at the most; the command then exits with 1. Stdout has `<pack> sha256:<hash>` for each pack that passed every check (the hash runs and test results name it by, section 10), then `Pack API 1.1`, the versions this Clax speaks (for each major, the highest minor: 1.1 takes packs that name 1.0 and 1.1). A symbolic link or another file that is not a regular file under `packs/` is refused (`unexpected_file`) and not followed; a file that is not UTF-8 is refused `not_text`. With `--json`, stdout has one object, `{"ok", "pack_api", "packs": [{"name", "hash"}], "refusals": [{"code", "step", "file", "line" or "pointer", "message"}], "unread"}`, and nothing on stderr. It reads no Clax home, starts no daemon and uses no network. `crates/clax-pack/fixtures/board` is the reference's example as files.
 
 `clax pack test [DIR] [--case <name>]… [--json]` runs the library tests of a clax's packs (the reference's section 7), as a publish will. It reads and checks the directory as `clax pack check` does, and a clax that check refuses is reported as `check` reports it, with exit status 1. Then each case of each pack runs: one call of its library operation on a scratch store in memory seeded from the case, as its owner, in the sandbox the daemon runs scripts in, the clock at 0 and `Math.random` seeded with 0. Stdout has one line a case: `ok board/move-archived`, `FAIL board/move-to-doing: expected result {…}, got error forbidden: …` (or that the documents differ), `INCONCLUSIVE <pack>/<case>: <why>` for a case that ran out of CPU or memory twice; under a failing case the documents' difference, one indented line a document (`missing <collection>/<id>`, `unexpected <collection>/<id>`, `differs <collection>/<id>: expected …, got …`); under any case its `console.log` lines, indented and prefixed `log: `; after a pack's cases, `skip <pack>/<case> is an eval, which runs a model: …` for each eval (Pack API 1.1, section 7.7), which this command never runs; `<pack>: no cases` for a pack with none; and last `<n> passed, <n> failed, <n> inconclusive`. Values and messages are cut short and escaped. `--case` (repeatable) runs the cases it names, `<case>` or `<pack>/<case>`; a name that is no case is an error that names the cases there are, and one that names an eval an error that says it is one. The command exits with 0 when every case passed, else 1, an inconclusive case included. With `--json`, stdout has one object, `{"ok", "packs": [{"name", "hash", "evals_skipped", "cases": [{"name", "test", "status", "expected", "got", "documents": {"missing", "unexpected", "differ"}, "logs", "why"}]}], "passed", "failed", "inconclusive"}` (`status` `passed`, `failed` or `inconclusive`; `why` for an inconclusive case only), and nothing on stderr. Like `check`, it reads and makes no Clax home, starts and reaches no daemon and uses no network. Its cases run in the developer's own process and are charged to no one; the same cases a publish runs are metered and charged to whoever pays for the publish (`docs/contract.md`, "Pack tests"). `clax publish` of a clax whose packs' tests fail (`tests_failed`, `tests_inconclusive`) says each case the daemon's refusal lists the same way, on stderr after its `error:` line, and with `--json` prints the daemon's whole error on stdout. A version whose packs pass is published as any other version: a pack is part of the clax's source and needs no approval, and the next new run binds it (the reference's section 9.1).
+
+
+A version that brings a pack in or changes it, whose cases have no result on this build yet, is published in two parts (`docs/superpowers/specs/2026-12-03-proposed-versions-design.md`): it is first *proposed*, its files kept apart from the clax's versions (beside its assets, never in its git repository, so no one fetching the repository sees them) while its cases run outside everything else the clax is doing, and it becomes the next version when they pass and the version it was based on is still current; else it is refused and gets no version number (`tests_failed`, `tests_inconclusive`, `conflict` when another version was published on its base first, `credits_exhausted`). The current version, page and pack, keeps serving meanwhile. A publish with no new or changed pack to test is published at once, as any version. `POST /api/artifacts/<id>/versions` waits for a proposed version's outcome and answers as a publish always has (201 with the version, now carrying `candidate: {id, state, base}`, or the refusal), so `clax publish`, the MCP `publish` tool and the Pi plugin are unchanged; sent with `Prefer: respond-async` it answers 202 with the candidate at once, and its `candidate` events and `GET /api/artifacts/<id>/candidates/<cid>` say how it ends. A ClaxBot run's `draft.publish` of such a version waits on it too: the run is parked (it holds no driver, sandbox or charge meanwhile), the cases are charged on the run's step, and the script is answered the version or the refusal when it settles, after a restart of the daemon or an eviction of the hosted Worker as well. While a version is proposed, the artifact view's version menu shows it above the current version, "Proposed by you · checking, 0 of 1 checks", updated live, and a refused one stays there with its reason and first failing case while its files are kept (thirty days); each opens in Inspect's Checks tab, which lists the candidate's checks with their cases, result and cost, and a version's own re-tests on a new build.
 
 `clax pack eval <artifact> <pack> [--case <name>]… [--tier <tier>]… [--trials <n>] [--yes] [--json]` runs the evals of a pack of a clax (the reference's section 7.7): each case's agent with a model, on a scratch store of its own seeded from the case's fixture, never the clax's documents, its page operations answered by the case's `page` script. Unlike `check` and `test` it needs the daemon, which holds the model key and the credits, and asks it as the other commands do (`POST /api/artifacts/<id>/packs/<pack>/evals`, then `GET …/evals/<eval>?wait_ms=` until it ends); the owner and the owner's agents may, on a local daemon or the hosted Worker where it runs packs (a hosted native daemon runs no evals). It runs the evals of the pack in the clax's current version, at its hash; a clax whose current version has no such pack is refused `no_pack`, and a pack whose tests have not passed on this build `tests_failed` or `tests_inconclusive`, as any new run is. Before anything runs it says what it will make and the most it may spend (`board@sha256:3f9a… on 0.7.1+lib.1+quickjs, 1 case, tiers quick default`, `4 runs, at most 800 credits`: each run is held to its `max_run_credits`) and asks to go on, unless `--yes`; the start names that plan, and the daemon refuses it (`plan_changed`) when the plan it would make has changed since. Then a line for each trial as it ends (`groom quick trial 1: FAIL`), one line a case (`groom  quick 0/2 FAIL   default 2/2 ok   cheapest passing: default`), under it each failing trial's first failure (`  quick trial 1: expect.documents[0]: cards where {"column":"Backlog"}: count 1, got 3`), and last `<n> of <m> evals pass at some tier; <credits> credits spent`. Every trial is a run of yours, paid for in your credits, in the driver's eval lane (`[bot] eval_concurrency`), and a start whose runs would take you past the live runs a person may have (16) is refused. `--case` runs only those cases; `--tier` chooses among each case's own tiers (a case with none of them is left out, and only the tiers that run are checked against the models this Clax has); `--trials` runs that many trials at each tier instead of each case's (a case then needs as many to pass as it says, at most that many). Your runs of other evals that have not ended count against the 16 only when the eval starts, not in the plan. On `plan_changed` (the current version's hash or the most the runs may spend changed since the plan was said), or `pack_changed` (it changed while the eval started), run the command again. An eval cancelled while it runs is followed until each trial it stopped is judged, every trial is said, and a line says `the eval was cancelled: each trial it stopped is inconclusive`; when the clax is deleted its evals stop at once and go, and the command says the eval is gone. It exits with 0 when every case passes at some tier, else 1. With `--json` (which needs `--yes`), stdout has one object, `{"ok", "eval", "pack", "hash", "build", "status", "cases": [{"name", "tiers": [{"tier", "trials", "passed", "failed", "inconclusive", "status", "failures"}], "cheapest"}], "credits_milli"}`.
 
@@ -600,6 +605,57 @@ plugins' MCP server (every harness's but Pi's) and by `clax serve`, not by Pi or
 the other CLI commands, so after an upgrade that came from `install.sh`, a
 machine that uses only Pi or the CLI keeps the older daemon until `clax
 stop`. `just install` stops it itself.
+
+### Where a home keeps its artifacts' versions
+
+A home keeps every artifact's versions in git, as the hosted Clax does:
+one repository per artifact, version `n` one commit on `main` tagged
+`v<n>`, all of them in one SQLite database, `<home>/repos.db` (`~/.clax/repos.db`).
+Each file is stored once however many versions carry it, and a fork
+shares its source's files. Assets, clip images, ClaxBot run content and
+each artifact's app data stay files under `<home>/artifacts/<id>/` and
+`<home>/blobs/`. The files of a version are no longer plain files on
+disk: `clax read`, the artifact's site and the API read them;
+`repos.db`'s `git_objects` table holds each git object whole for anyone
+who reads it with SQLite. When a local agent is handed a file of a
+version to open (a live page's snapshot), Clax writes that file once
+under `<home>/checkouts/`, which can be removed at any time.
+
+Back up a home by copying the directory while the daemon is stopped
+(`clax stop`); while it runs, copy `clax.db` and `repos.db` with SQLite's
+backup (`sqlite3 ~/.clax/repos.db ".backup /elsewhere/repos.db"`), as a
+copy of a database being written may be torn.
+
+**After upgrading from a build that kept versions in files**
+(`<home>/artifacts/<id>/versions/<n>/`), the daemon moves each artifact's
+versions into git when it starts, one artifact at a time, in the
+background: every version's files are checked against the sizes and
+SHA-256 hashes the database recorded, written into a repository under a
+staging name with their numbers, notes, publishers and publish times,
+read back and compared byte for byte, and only then does one transaction
+make the repository the artifact's. An artifact whose files do not match
+its records stays in files and keeps working as before; `clax doctor`
+(its `content_store` line) and `clax content` name it and why, and the
+daemon tries again at each start. A move cut short by a crash leaves the
+artifact wholly in files and starts over at the next start.
+
+The move never deletes anything. A moved artifact's old
+`versions/` directory stays, with a `MOVED` note in it, until you run
+`clax content cleanup` (`--dry-run` first lists what it would remove),
+which checks each old file against git once more and keeps any that
+differ. Until then the home needs room for both: `repos.db` is at most
+the size of the old `versions/` directories, usually much less, since a
+file carried through many versions is stored once.
+
+`config.toml`'s `[content] store = "files"` (or
+`CLAX_CONTENT__STORE=files`) keeps new artifacts' versions in files, as
+before, and moves none; an artifact already moved stays in git.
+
+**Going back to an older build:** a build before this change refuses the
+home (its database is "newer than this clax knows; upgrade clax") rather
+than look for versions that moved. To go back, restore the home from a
+backup taken before the upgrade. A build also refuses a `repos.db` a
+later build wrote.
 
 ## Developing Clax
 

@@ -100,7 +100,7 @@ pub(super) struct Reconciled {
 
 /// Whether a pusher may publish the artifact now, and as whom.
 #[derive(Debug, PartialEq, Eq)]
-enum Standing {
+pub(crate) enum Standing {
     /// As this person (`None`: the owner) and session.
     Allowed {
         person: Option<String>,
@@ -294,64 +294,7 @@ impl Store {
 
     /// Whether `pusher` may publish `id` now (see the [module docs](self)).
     fn standing(&self, id: &ArtifactId, pusher: &Pusher) -> Result<Standing> {
-        let refused = |why| Ok(Standing::Refused(why));
-        let person = match &pusher.person {
-            None => None,
-            Some(pid) => {
-                let row: Option<(bool, bool, Option<String>)> = self.with_read(|c| {
-                    Ok(c.query_row(
-                        "SELECT person, owner, person_revoked_at FROM viewers WHERE public_id = ?1",
-                        params![pid],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                    )
-                    .optional()?)
-                })?;
-                match row {
-                    None => return refused("unknown_person"),
-                    Some((_, true, _)) => None,
-                    Some((true, false, None)) => Some(pid.clone()),
-                    Some((true, false, Some(_))) => return refused("person_revoked"),
-                    Some((false, false, _)) => return refused("not_a_person"),
-                }
-            }
-        };
-        let may = |rights: &clax_core::rights::Rights, person: Option<&str>| {
-            let own = |x: &str| self.artifact_created_by(x, person).unwrap_or(false);
-            rights.allows(RightType::Artifacts, "update", Some(id.as_str()), &own)
-        };
-        let Some(sid) = &pusher.session_id else {
-            return match &person {
-                None => Ok(Standing::Allowed {
-                    person: None,
-                    session: None,
-                }),
-                Some(pid) if may(&self.person_rights(pid)?, Some(pid)) => Ok(Standing::Allowed {
-                    person,
-                    session: None,
-                }),
-                Some(_) => refused("no_right"),
-            };
-        };
-        let Some(agent) = self.agent_rights(sid)? else {
-            return refused("session_ended");
-        };
-        if agent.session.person != person {
-            return refused("foreign_session");
-        }
-        let allowed = match (&agent.session.grant_id, &agent.rights) {
-            // This machine's agent, acting with the daemon token.
-            (None, _) => person.is_none(),
-            (Some(_), None) => return refused("grant_ended"),
-            (Some(_), Some(r)) => may(r, person.as_deref()),
-        };
-        if allowed {
-            Ok(Standing::Allowed {
-                person,
-                session: Some(sid.clone()),
-            })
-        } else {
-            refused("no_right")
-        }
+        self.with_read(|c| standing_in(c, id.as_str(), pusher))
     }
 
     /// Whether pushed commit `commit` of `id` was refused before for its
@@ -607,6 +550,7 @@ impl Store {
             step: None,
             publish_key: None,
             manifest_rendered: false,
+            candidate: None,
             run: None,
         };
         self.record_version_locked(
@@ -802,6 +746,92 @@ fn push_note(
         (true, _) => message.to_string(),
         (false, true) => lead.join(" "),
         (false, false) => format!("{} {message}", lead.join(" ")),
+    }
+}
+
+/// Whether `pusher` may publish artifact `aid` now, read on `c` (inside a
+/// write's transaction, so a revoke committed before it is seen): a
+/// connected person who is not revoked, whose rights allow `update` of
+/// `clax-artifacts` at the artifact; an agent whose session is live, whose
+/// effective rights allow it and whose person is `pusher`'s; the owner and
+/// this machine's agents always (see the [module docs](self)).
+///
+/// # Errors
+/// The store's.
+pub(crate) fn standing_in(
+    c: &rusqlite::Connection,
+    aid: &str,
+    pusher: &Pusher,
+) -> Result<Standing> {
+    let refused = |why| Ok(Standing::Refused(why));
+    let mut viewer: Option<String> = None;
+    let person = match &pusher.person {
+        None => None,
+        Some(pid) => {
+            let row: Option<(String, bool, bool, Option<String>)> = c
+                .query_row(
+                    "SELECT id, person, owner, person_revoked_at FROM viewers WHERE public_id = ?1",
+                    params![pid],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?;
+            match row {
+                None => return refused("unknown_person"),
+                Some((_, _, true, _)) => None,
+                Some((vid, true, false, None)) => {
+                    viewer = Some(vid);
+                    Some(pid.clone())
+                }
+                Some((_, true, false, Some(_))) => return refused("person_revoked"),
+                Some((_, false, false, _)) => return refused("not_a_person"),
+            }
+        }
+    };
+    let may = |rights: &clax_core::rights::Rights, person: Option<&str>| {
+        let own = |x: &str| {
+            c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM artifacts WHERE id = ?1 AND person IS ?2)",
+                params![x, person],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap_or(false)
+        };
+        rights.allows(RightType::Artifacts, "update", Some(aid), &own)
+    };
+    let Some(sid) = &pusher.session_id else {
+        return match (&person, &viewer) {
+            (None, _) => Ok(Standing::Allowed {
+                person: None,
+                session: None,
+            }),
+            (Some(pid), Some(vid)) if may(&crate::people::rights_of_row(c, vid)?, Some(pid)) => {
+                Ok(Standing::Allowed {
+                    person,
+                    session: None,
+                })
+            }
+            _ => refused("no_right"),
+        };
+    };
+    let Some(agent) = crate::people::agent_rights_in(c, sid)? else {
+        return refused("session_ended");
+    };
+    if agent.session.person != person {
+        return refused("foreign_session");
+    }
+    let allowed = match (&agent.session.grant_id, &agent.rights) {
+        // This machine's agent, acting with the daemon token.
+        (None, _) => person.is_none(),
+        (Some(_), None) => return refused("grant_ended"),
+        (Some(_), Some(r)) => may(r, person.as_deref()),
+    };
+    if allowed {
+        Ok(Standing::Allowed {
+            person,
+            session: Some(sid.clone()),
+        })
+    } else {
+        refused("no_right")
     }
 }
 

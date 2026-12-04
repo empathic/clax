@@ -144,6 +144,9 @@ pub fn install(state: &clax_http::state::AppState) {
     let check = PackCheck::for_daemon().with_tests(Tests::for_daemon(state));
     state.store.set_version_check(Arc::new(check));
     state.store.set_doc_check(crate::variants::check());
+    // A version whose packs have cases to run is proposed as a candidate,
+    // checked on the runtime and accepted or refused there.
+    let _ = crate::candidates::install(state);
 }
 
 /// Whether the check reads the file at `path`: `clax.json` and what is
@@ -218,6 +221,56 @@ impl VersionCheck for PackCheck {
 
     fn tests_build(&self) -> Option<String> {
         self.tests.as_ref().map(Tests::build)
+    }
+
+    async fn due(&self, tree: &VersionTree<'_>) -> Result<clax_core::packs::Due> {
+        let Some(tests) = &self.tests else {
+            return Ok(clax_core::packs::Due::default());
+        };
+        let paths: Vec<&String> = tree.files.keys().filter(|p| read_by_check(p)).collect();
+        let key = files_key(tree.files, &paths);
+        let packs = match key.as_deref().and_then(|k| self.cached(k)) {
+            Some((packs, _)) => packs,
+            None => {
+                let (report, files) = self.validate(tree, &paths).await?;
+                let packs = packs_of(&report);
+                if let Some(key) = key {
+                    self.keep(key, &packs, &for_runs_of(&report, &files));
+                }
+                packs
+            }
+        };
+        Ok(clax_core::packs::Due {
+            packs: tests.due(tree, &packs)?,
+            build: tests.build(),
+        })
+    }
+
+    async fn run_cases(
+        &self,
+        tree: &VersionTree<'_>,
+        pack: &str,
+        started: chrono::DateTime<chrono::Utc>,
+    ) -> Result<clax_core::packs::CasesRun> {
+        let Some(tests) = &self.tests else {
+            return Err(clax_core::packs::packs_unavailable());
+        };
+        let paths: Vec<&String> = tree.files.keys().filter(|p| read_by_check(p)).collect();
+        let (report, _) = self.validate(tree, &paths).await?;
+        let packs = packs_of(&report);
+        let missing = || {
+            CoreError::invalid(
+                "internal",
+                format!("the pack {pack} is not among the version's packs"),
+            )
+        };
+        let p = packs.iter().find(|p| p.name == pack).ok_or_else(missing)?;
+        let v = report
+            .valid
+            .iter()
+            .find(|v| v.name == pack)
+            .ok_or_else(missing)?;
+        tests.run_one(tree, p, v, &report.valid, started).await
     }
 
     fn bindable(

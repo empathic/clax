@@ -9,6 +9,7 @@ import { ApiError, readJson } from "../trouble";
 import type { PermissionsView } from "../ui/permissions-model";
 import { type ClaxRun, type Collection, type Doc, fileUrl } from "./model";
 import type { PacksView } from "./packs";
+import { type CandidateBrief, type CandidateFull, type Check, candidateFileUrl } from "../view/candidates-model";
 
 async function auth(): Promise<Record<string, string>> {
   const t = await getToken();
@@ -43,6 +44,20 @@ export const docs = (id: string, c: string, cursor: string | null) => {
 };
 /** Every ClaxBot run on the clax the viewer may see, of every kind. */
 export const runs = (id: string) => readable(get<{ runs: ClaxRun[] }>(`/api/artifacts/${e(id)}/runs`));
+
+/** The clax's candidates (proposed versions), newest first. */
+export const candidates = (id: string) => readable(get<{ candidates: CandidateBrief[] }>(`/api/artifacts/${e(id)}/candidates`));
+/** One candidate with its checks and files. */
+export const candidate = (id: string, cid: string) => readable(get<{ candidate: CandidateFull }>(`/api/artifacts/${e(id)}/candidates/${e(cid)}`));
+/** Version `n`'s checks on new builds. */
+export const versionChecks = (id: string, n: number) => readable(get<{ checks: Check[] }>(`/api/artifacts/${e(id)}/versions/${n}/checks`));
+
+/** One of a candidate's files as text. */
+export async function candidateFileText(c: Pick<CandidateBrief, "url">, path: string): Promise<string> {
+  const res = await fetch(candidateFileUrl(c, path), { headers: await auth(), cache: "no-store" });
+  if (!res.ok) throw new ApiError(res.status, `the file answered ${res.status}`, null);
+  return new TextDecoder("utf-8", { fatal: false }).decode(await res.arrayBuffer());
+}
 
 /** A stored file's bytes as text (as UTF-8, a byte that is none shown as U+FFFD). */
 export async function fileText(id: string, version: number, path: string): Promise<string> {

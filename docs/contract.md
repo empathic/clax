@@ -5300,8 +5300,11 @@ refuses, a file over its size limits, anything but a regular file, or an
 `icon.svg` that breaks the icon rules of the "Page contract") is left out
 of that version, still in git, and the version's note names it; an
 `icon.svg` the commit does not change is kept as the version below holds
-it. The native daemon keeps versions as files and answers
-`not_available`.
+it. The native daemon keeps versions in git too (each artifact a
+repository in the home's `repos.db`, the same layout: one commit per
+version on `main`, tagged `v<n>`, with the note and the `Clax-Version`,
+`Clax-Publisher` and `Clax-Agent` trailers), but serves no remote yet:
+`git_remote` answers `not_available` there.
 
 A `read` token needs the right to read the artifact (`clax-artifacts`
 `read`), a `write` token the right to publish it (`clax-artifacts`
@@ -6776,6 +6779,10 @@ router), and a test fails when it differs:
 | `DELETE /api/artifacts/{aid}` | Own | `clax-artifacts` `delete` | 2 MiB | yes |
 | `GET /api/artifacts/{aid}/versions` | Filtered | `clax-artifacts` `read` | 2 MiB | yes |
 | `GET /api/artifacts/{aid}/versions/{n}` | Filtered | `clax-artifacts` `read` | 2 MiB | yes |
+| `GET /api/artifacts/{aid}/versions/{n}/checks` | Filtered | `clax-artifacts` `read` | 2 MiB | yes |
+| `GET /api/artifacts/{aid}/candidates` | Filtered | `clax-artifacts` `read` | 2 MiB | yes |
+| `GET /api/artifacts/{aid}/candidates/{cid}` | Filtered | `clax-artifacts` `read` | 2 MiB | yes |
+| `GET /api/artifacts/{aid}/candidates/{cid}/files/{*path}` | Filtered | `clax-artifacts` `read` | 2 MiB | yes |
 | `POST /api/artifacts/{aid}/versions` | Filtered | `clax-artifacts` `update` | 96 MiB | yes |
 | `GET /api/artifacts/{aid}/files` | Filtered | `clax-artifacts` `read` | 2 MiB | yes |
 | `GET /api/artifacts/{aid}/head` | Filtered | `clax-artifacts` `read` | 2 MiB | yes |
@@ -8772,6 +8779,90 @@ pack is refused: a version that carries a pack at the hash the clax's
 current version carries (for a fork, its source's) runs nothing for it at
 its publish, so the clax's page, its other packs and its publishing go on.
 
+**Proposed versions** (`docs/superpowers/specs/2026-12-03-proposed-versions-design.md`).
+A publish (`POST /api/artifacts/<id>/versions`)
+whose packs have cases to run (a pack it brings in or changes with no
+decided result on this build) is a *candidate*: its files are kept as a
+branch off the current version, beside the artifact's assets and never in
+its repository (no git client, whatever its token, can list, fetch or
+write a candidate's files; they are read only through the candidate
+routes below, which withhold them as a version's are), it is recorded
+(`version.propose`, and `check.start` for each pack's cases, named
+`cases:<pack>`), and its checks run against that branch on the daemon's
+runtime (on the hosted Worker, in the instance's own task and from its
+alarm, so a candidate an eviction cut short is settled by the next
+incarnation), outside the artifact's content lock and within the suite's
+budget measured from the proposal. When every check passes and its base is
+still the current version, it becomes the next version (`version.publish`
+naming `candidate`); else it is refused and gets no version number
+(`version.refuse`): `tests_failed`, `tests_inconclusive`, `conflict` when
+another version was made on its base first, `credits_exhausted`, and
+`candidate_changed` when a file of its branch is not the one its proposal
+recorded (the version is written from the recorded files only). Its
+proposer's right to publish is decided again in the transaction that
+would publish it, as a pushed commit's pusher's is: a proposer who lost
+it (a revoked person or session, narrowed rights, an ended grant) is
+refused `forbidden`, and a candidate whose ClaxBot run was cancelled or
+ended while it waited is withdrawn, refused `run_cancelled`; neither runs
+or charges another check once that is so, nor does a candidate whose base
+is no longer current (refused `conflict` before its cases run). A pack's
+suite is kept by its hash and build: a check whose pack already has a
+decided result on this build (another candidate's, or its own kept before
+its process stopped) is answered from it and charges nothing, a suite's
+charge and its kept result are written together, and one suite of a hash
+runs at a time. A
+refused candidate's branch and its refusal's detail are kept thirty days.
+A daemon that starts settles every candidate a previous process left
+checking, reusing the results already kept. A publish with nothing to
+check, a refusal that needs no case (static checks, a kept failed result,
+a payer who cannot pay) and every other way a version is made (a create,
+a restore, a fork, a pushed commit) are as above. ClaxBot's
+`draft.publish` of such a version proposes a candidate too, paid for by
+the run on its step: the call waits on it (the operation is tagged
+`@waits`), the run parks holding no driver and no sandbox, and when the
+candidate settles its answer (`{version}`, or the refusal a publish of the
+same files gets: `tests_failed`, `tests_inconclusive`, `conflict`, …) is
+journaled at the call's place and the run resumes with it. The route waits for its candidate and answers as above: 201 with
+the version, and `candidate: {id, state, base}` when it came from one,
+or the refusal. With `Prefer: respond-async` (RFC 7240) it answers 202
+`{candidate: {id, state: "checking", base}, url, note_truncated}`
+at once. A publish sent again with the same `Idempotency-Key` while the
+candidate its first sending proposed is checking names that candidate
+(waits on it, or with `Prefer: respond-async` answers 202 with it), once
+it is refused answers its refusal, and once published answers its
+version; it never proposes a second one. The candidate's `candidate` events (on the artifact's stream
+topic and `/api/events`: `{artifact_id, candidate_id, state, checks_done,
+checks_total}`) say when it settles.
+
+The candidates are read, as the versions are (`Filtered`, a person's
+agent filtered as for a version's files):
+`GET /api/artifacts/<aid>/candidates[?limit=&cursor=&kept=true]` answers
+`{candidates, next_cursor}`, a page newest first (`limit` 50 by default,
+1 to 1000; `cursor` the `next_cursor` of the page before, `null` on the
+last; `kept=true` only those checking or refused with their files kept,
+as the version menu shows them), each `{id, state, base, version_n, reason, person, created_at,
+settled_at, url, checks_done, checks_total, files_kept, files_withheld?,
+failing_case?}` (`failing_case`: the first case that did not pass, for a
+reader who sees the proposer);
+`GET /api/artifacts/<aid>/candidates/<cid>` answers `{candidate}`, that
+with `checks` (each `{id, name, pack, hash, build, state, passed, total,
+failing: [{name, code}], compute, credits_milli, charged, charged_run,
+started_at, ended_at}`), `files` (`{path: {content_type, size, sha256}}`),
+`carried`, `files_withheld?`, `files_kept` and `detail` (its refusal's
+detail, `null` once its branch is dropped);
+`GET /api/artifacts/<aid>/candidates/<cid>/files/<path>` serves one file of
+its branch (a published candidate's, of the version it became) as a version's raw file is served (`nosniff`, CSP `sandbox`;
+404 for a file withheld, missing, or dropped); and
+`GET /api/artifacts/<aid>/versions/<n>/checks` answers `{checks}`, the
+version's re-tests on new builds. Whoever may read the artifact's versions
+reads a candidate's state, base, proposer and its checks' states and
+counts; its files are withheld as a version's are (those it carries as its
+base withholds them, those it puts when the reader may not see its
+proposer), and so are its checks' failing cases (`failing: []`,
+`failing_withheld: true`) and its refusal's detail when the reader may not
+see the proposer. On a hosted Clax each answers 404 for an artifact out of
+the caller's reach.
+
 ### Fetching from the network (`net`)
 
 An app page cannot connect anywhere itself, nor load anything from another
@@ -9762,6 +9853,16 @@ table refuses is an error naming the variable instead of the file. Each
 table is read on its own: one that does not check turns off, or leaves at
 its defaults, only what it configures.
 
+A home's `config.toml` may say where the native store keeps the versions
+of a new artifact: `[content] store = "git"` (the default: one repository
+per artifact in `<home>/repos.db`) or `"files"` (`<home>/artifacts/<id>/
+versions/<n>/`, as homes did before). Under `"git"` the daemon moves each
+artifact still kept in files into git when it starts, verifying every
+version first, and leaves the old files until `clax content cleanup`
+removes them; under `"files"` it moves none. An artifact stays where its
+versions are whatever the setting says. Any other value is logged and
+leaves the default.
+
 A home's `config.toml` may set the port a daemon started for that home
 listens on:
 
@@ -10411,8 +10512,12 @@ the body below.
 | Kind | Body | Recorded at |
 |---|---|---|
 | `artifact.create` | `title, kind (html\|live), icon, capabilities, contract_version`; `forked_from{artifact_id, n}` on a fork | first publish, a fork, or a live page's creation |
-| `version.publish` | `n, label, note, title, files{path:{sha256,size,content_type}}, content_sha256, carried[paths], addresses[thread IDs], by_page`; `source{artifact_id, n}` on a fork's version 1; `restored_from` (the version restored) for a restore | every version write, a restore (`versions:restore`) included; for a restore, `carried` names only the files (other than `index.html`) whose bytes equal the previous version's |
+| `version.publish` | `n, label, note, title, files{path:{sha256,size,content_type}}, content_sha256, carried[paths], addresses[thread IDs], by_page`; `source{artifact_id, n}` on a fork's version 1; `restored_from` (the version restored) for a restore; `candidate` for a version that accepts a candidate (its step then has two parents: the path's previous step and the candidate's last) | every version write, a restore (`versions:restore`) included; for a restore, `carried` names only the files (other than `index.html`) whose bytes equal the previous version's |
 | `version.push_refused` | `commit, person, session, reason (unknown_person\|person_revoked\|not_a_person\|no_right\|session_ended\|foreign_session\|grant_ended\|push_too_large\|invalid_manifest\|invalid_capabilities\|admin_only\|invalid_pack\|packs_unavailable)`, and `detail` (`{message, refusals, unread?, cut?}`, at most 16 KiB) for a pack refusal (`system:daemon`) | a commit pushed to an artifact's repository left unrecorded because its pusher may not publish the artifact, its trees are too large, its `clax.json` is not a valid manifest or changes the declaration or `bot` its pusher does not administer, or the packs it lists are refused; once per commit |
+| `version.propose` | `candidate, base, files{path:{sha256,size,content_type}}, content_sha256, person, session?, run?, commit?` | a version proposed as a candidate on version `base`: one whose packs have cases to run before it is accepted (`docs/superpowers/specs/2026-12-03-proposed-versions-design.md`); its step's parent in an artifact's path is the step of its base version |
+| `check.start` | `check, candidate` (or `n`, a version checked again on a new build), `name, pack, hash, build` | a check started on a candidate (`cases:<pack>`: that pack's cases), or on a version |
+| `check.result` | `check, candidate` (or `n`), `name, pack, hash, build, outcome (passed\|failed\|inconclusive\|skipped), passed, total, failing[{name, code}], compute, credits_milli, charged, charged_run`; never a case's values | a check decided; `skipped` for a check still running when its candidate was refused for another reason, or a re-run nobody could be charged for |
+| `version.refuse` | `candidate, base, reason, failed[check names], current?` (the current version, for `conflict`), `commit?` | a candidate refused: it gets no version number, and in an artifact's path its steps are a dead end |
 | `artifact.update` | `fields{title?, description?, icon?, pinned?, capabilities?, db_read_grants?, tags?, share?{op (set\|remove), id, person, github_login, access?, reason? (owner)}}`; `db_read_grants` is `{"grant": <source ID>}` or `{"revoke": <source ID>}`, with the source as `artifact2_id` | pin, unpin, metadata edits, the owner's cross-app read grants (see "Reading another app's documents"); a change to its tags (`tags`: the names it carries after); a share set or removed (`reason: owner` when a share is dropped because it reached the owner, at the owner's GitHub sign-in or a viewer folded into the owner) |
 | `artifact.delete` | `title, current_version` | delete |
 | `asset.upload` | `asset_id, path, sha256, size, content_type`; `forked_from{artifact_id, asset_id}` on a fork's copy | asset store writes, and each asset a fork copies |
@@ -10674,6 +10779,13 @@ artifact, such as `person.*`, stay.
   that artifact, in artifact ID order; then `clax-install-<install8>`, the
   steps that touch no artifact. A step on two artifacts (a thread move)
   appears in both, under one step ID, with symmetric `same-change` refs.
+  An artifact's steps chain in `seq` order, each after the one before,
+  except a candidate's: its `version.propose` follows the step of the
+  version it was based on (the path's previous step when that step is not
+  selected), its `check.*` steps follow it, its `version.refuse` ends the
+  branch, which is then a dead end (off the head's ancestry), and the
+  `version.publish` that accepts it has the path's previous step and the
+  candidate's last as its parents. The head is the last step of the chain.
   `graph.meta.clax` names the install, the exporting build, the shape, the
   normalized selection, `first_seq`, `last_seq` and `redaction`.
 - **`--shape journal`**: one linear path, `clax-export-<digest>`.
@@ -10719,6 +10831,8 @@ clax://<install>/a/<artifact>/t/<thread>           thread
 clax://<install>/a/<artifact>/t/<thread>/c/<comment>
 clax://<install>/a/<artifact>/d/<collection>/<doc>
 clax://<install>/a/<artifact>/asset/<asset ID>     asset
+clax://<install>/a/<artifact>/candidate/<ID>       candidate (a proposed version)
+clax://<install>/a/<artifact>/check/<ID>           check of a candidate or a version
 clax://<install>/s/<session>                       agent session
 clax://<install>/s/<session>/call/<call ID>        tool call
 clax://<install>/call/<call ID>                    tool call of the sessionless /mcp
@@ -10733,7 +10847,8 @@ clax://<install>/backfill/<table>/<row ID>         a history row the backfill sk
 A step's change key is the object its kind names: a version for
 `version.publish` and `live.snapshot`, a comment for `comment.add`, a
 thread for the other thread kinds (a moved thread under its target), the
-document, asset, question or call for theirs, the session for watch,
+document, asset, question or call for theirs, the candidate for
+`version.propose` and `version.refuse`, the check for `check.*`, the session for watch,
 working and session events, the artifact for a batch `thread.send`, and the
 site for `live.join`, `live.split` and `live.join_answer`.
 
@@ -10746,7 +10861,7 @@ site for `live.join`, `live.split` and `live.join_answer`.
 | `tool-call` | a step made under a call → `clax://<install>/s/<session>/call/<call ID>` |
 | `tool-use` | a `tool.call` or `tool.call_id` step with a harness call ID → `agent://<provider>/<harness session ID>/tool/<harness call ID>` |
 | `at-revision` | an agent step with `git.head` → `git:<normalized remote>@<head>` (`github:owner/repo` for GitHub; `git:file://<repo root>@<head>` without a remote) |
-| `artifact`, `thread`, `version`, `question` | a step → the objects it concerns |
+| `artifact`, `thread`, `version`, `question`, `candidate` | a step → the objects it concerns (a candidate's steps → its base `version`; a check on a version → that version) |
 | `replies-to` | `comment.add` → its thread |
 | `addresses` | `version.publish`, `live.snapshot`, `thread.addressed`, and a `thread.resolve` with an `addressed_version` → the thread |
 | `resolves` | `thread.resolve` → the thread |
