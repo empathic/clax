@@ -589,6 +589,20 @@ async fn a_new_artifact_goes_where_the_setting_says() {
         "only the first is here"
     );
 
+    // A question asked there is withdrawn there, wherever new artifacts
+    // go by then.
+    let asked = ok(
+        &t,
+        "ask",
+        json!({"in_terminal": true,
+               "questions": [{"question": "Blue or green?", "header": "Colour"}]}),
+    )
+    .await;
+    let question = asked["question_id"].as_str().unwrap().to_string();
+    NewArtifacts::Local.save(&local.home).unwrap();
+    let withdrawn = ok(&t, "ask", json!({"question_id": question, "cancel": true})).await;
+    assert_eq!(withdrawn["question_id"], json!(question), "{withdrawn}");
+
     // A setting that names a hosted Clax this machine is not signed in
     // to says how to ask the person.
     NewArtifacts::Hosted("https://other.example".into())

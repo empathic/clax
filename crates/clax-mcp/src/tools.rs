@@ -1975,6 +1975,29 @@ impl ClaxTools {
             .and_then(|a| keys.iter().find_map(|k| a.get(*k)?.as_str()))
             .map(str::trim)
             .filter(|a| !a.is_empty());
+        // `ask` also names an artifact in `approval`, and keeps waiting on
+        // a question or an approval where it was asked.
+        let asked = |k: &str| arguments.and_then(|a| a.get(k)?.as_str());
+        let address = match name {
+            "ask" => address.or_else(|| {
+                arguments
+                    .and_then(|a| a.get("approval")?.get("url_or_id")?.as_str())
+                    .map(str::trim)
+                    .filter(|a| !a.is_empty())
+            }),
+            _ => address,
+        };
+        if name == "ask"
+            && address.is_none()
+            && let Some(id) = asked("question_id").or_else(|| asked("approval_id"))
+        {
+            return hosted
+                .origin_of(id)
+                .and_then(|origin| clax_core::hosted::SignIn::load(hosted.home(), &origin))
+                .map_or(Routed::Here, |s| {
+                    Routed::On(Box::new(self.tools_on(hosted, &s)))
+                });
+        }
         let Some(address) = address else {
             if !FOLLOWS_NEW_ARTIFACTS.contains(&name) {
                 return Routed::Here;
@@ -2248,13 +2271,25 @@ impl ClaxTools {
                 tools.invoke(&name, arguments).await
             })
             .await;
-        // Whatever a hosted Clax answered, the result repeats no token.
-        match (&self.hosted, res) {
-            (Some(h), Ok(CallToolResponse::Complete(r))) => {
-                Ok(CallToolResponse::Complete(h.redact(r)))
+        let (Some(hosted), Ok(CallToolResponse::Complete(r))) = (&self.hosted, &res) else {
+            return res;
+        };
+        // A question or approval asked there is waited on there.
+        if let Some(origin) = on.as_ref().and_then(|t| t.on.as_deref())
+            && let Some(v) = r.content.first().and_then(|c| c.as_text())
+            && let Ok(v) = serde_json::from_str::<Value>(&v.text)
+        {
+            for k in ["question_id", "approval_id"] {
+                for id in [&v[k], &v["error"][k]]
+                    .into_iter()
+                    .filter_map(Value::as_str)
+                {
+                    hosted.saw(id, origin);
+                }
             }
-            (_, res) => res,
         }
+        // Whatever a hosted Clax answered, the result repeats no token.
+        Ok(CallToolResponse::Complete(hosted.redact(r.clone())))
     }
 
     /// How many tools the set has.
@@ -4460,18 +4495,12 @@ impl ClaxTools {
         wait: u64,
     ) -> Outcome {
         let mut out = json!({"origin": origin, "call_again": false});
-        let signed_in = clax_core::hosted::SignIn::load(hosted.home(), origin).is_some();
-        let done = if signed_in && !keep {
-            SignedIn::Done {
-                sign_in: Box::new(
-                    clax_core::hosted::SignIn::load(hosted.home(), origin).ok_or_else(|| {
-                        render::error("sign_in_failed", "the sign-in is gone", json!({}))
-                    })?,
-                ),
+        let done = match clax_core::hosted::SignIn::load(hosted.home(), origin) {
+            Some(sign_in) if !keep => SignedIn::Done {
+                sign_in: Box::new(sign_in),
                 home: None,
-            }
-        } else {
-            self.sign_in(hosted, origin, keep, wait).await
+            },
+            _ => self.sign_in(hosted, origin, keep, wait).await,
         };
         match done {
             SignedIn::Done { home, .. } => {

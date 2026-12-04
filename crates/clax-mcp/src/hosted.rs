@@ -38,7 +38,8 @@ pub struct Hosted {
 struct State {
     /// The tools of each hosted Clax reached, by origin.
     tools: BTreeMap<String, ClaxTools>,
-    /// The origin each artifact seen on a hosted Clax is on, by its ID.
+    /// The origin each artifact seen on a hosted Clax is on, and each
+    /// question or approval asked there, by its ID.
     artifacts: BTreeMap<String, String>,
     /// The tools of the session's own Clax, once a call was made elsewhere.
     local: Option<ClaxTools>,
@@ -153,17 +154,18 @@ impl Hosted {
         self.state().held.take().unwrap_or_default()
     }
 
-    /// Notes that artifact `id` is on the hosted Clax at `origin`. Text
-    /// that is no artifact ID is not noted.
+    /// Notes that artifact `id`, or the question or approval `id`, is on
+    /// the hosted Clax at `origin`. Text that is no ID of theirs is not
+    /// noted.
     pub fn saw(&self, id: &str, origin: &str) {
-        if clax_core::ArtifactId::parse(id).is_ok() {
+        if clax_core::ArtifactId::parse(id).is_ok() || clax_core::is_ulid(id) {
             self.state()
                 .artifacts
                 .insert(id.to_string(), origin.to_string());
         }
     }
 
-    /// The hosted Clax artifact `id` was seen on.
+    /// The hosted Clax artifact, question or approval `id` was seen on.
     pub fn origin_of(&self, id: &str) -> Option<String> {
         self.state().artifacts.get(id).cloned()
     }
