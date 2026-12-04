@@ -229,7 +229,7 @@
 
   const NODES = {
     // Getters: a copy on another hosted Clax names that Clax, known once the shell answers.
-    signin: { kind: "terminal", kicker: "Start", sub: "Your account, with GitHub",
+    signin: { kind: "terminal", kicker: "Start", sub: "With your GitHub account",
       get title() { const h = hereHosted(); return `Sign in to ${h ? nameOf(h) : "clax.dev"}`; },
       get cta() { return `<a class="gh" href="${hereHosted() || CLAXDEV}${SIGNIN}"${OUT}>${GH}Sign in with GitHub</a>`; },
       get body() { const h = hereHosted(); return `<p>Start with your ${h ? `account on ${nameOf(h)}` : "clax.dev account"}. It's where your pages get public links, where you share them, and where comments come back from.</p>
