@@ -274,6 +274,26 @@ describe("bringing your own agent", () => {
     }
   });
 
+  it("opens_the_chosen_harness_from_another_step_and_goes_back_only_from_its_own", () => {
+    for (const how of ["click", "keyboard"]) {
+      const press = () => how === "click" ? (box("install").querySelector(".t") as HTMLElement).click()
+        : box("install").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      open("attach", { have: "new", agent: "claude", done: { signin: true, install: true } });
+      press();
+      expect(document.getElementById("p-title")!.textContent, how).toBe("Install for Claude Code");
+      expect(saved(), how).toEqual({ have: "new", agent: "claude", done: { signin: true, install: true } });
+      expect(installChecked(), how).toBe(true);
+      // On its own step now: the same press goes back to every harness.
+      press();
+      expect(document.getElementById("p-title")!.textContent, how).toBe("Bring your own agent");
+      expect(saved(), how).toEqual({ have: "new", agent: null, done: { signin: true } });
+    }
+    // With none chosen, it opens the list.
+    open("attach", { have: "new", done: { signin: true } });
+    (box("install").querySelector(".t") as HTMLElement).click();
+    expect(document.getElementById("p-title")!.textContent).toBe("Bring your own agent");
+  });
+
   it("keeps_a_pill_the_box_check_and_skip_to_their_own", () => {
     open("install", { have: "new", done: { signin: true } });
     (document.querySelector('.chip-agent[data-pick="codex"]') as HTMLButtonElement).click();

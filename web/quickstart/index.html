@@ -702,8 +702,12 @@
     if (e.target.closest("[data-skip]")) skipInstall();
     if (b && b.dataset.id === "claxbot" && !e.target.closest("a, button")) { state.have = "claxbot"; save(); refreshNodes(); }
     if (b && b.dataset.id === "install" && claxbotRoute() && !e.target.closest("a, button")) { state.have = "new"; save(); refreshNodes(); }
-    // Anywhere in the install box but a harness, its ✓ and its skip: back to every harness (the box's own click then opens it).
-    if (b && b.dataset.id === "install" && !e.target.closest(".chip-agent, .fab, [data-skip]")) { allAgents(); refreshNodes(); }
+    // Anywhere in the install box but a harness, its ✓ and its skip: from another step, the chosen
+    // harness's install; on this step already, back to every harness (the box's own click opens the list).
+    if (b && b.dataset.id === "install" && !e.target.closest(".chip-agent, .fab, [data-skip]")) {
+      if (selected === "install" || selected?.startsWith("install-")) { allAgents(); refreshNodes(); }
+      else if (state.agent) { e.stopPropagation(); select(`install-${state.agent}`); }
+    }
     const pick = e.target.closest("[data-pick]");
     if (pick) { state.agent = pick.dataset.pick; state.have = "new"; save(); refreshNodes(); }
     if (b && INSTALLS.includes(b.dataset.id) && !e.target.closest("a, button")) { state.agent = NODES[b.dataset.id].agent; state.have = "new"; save(); refreshNodes(); }
