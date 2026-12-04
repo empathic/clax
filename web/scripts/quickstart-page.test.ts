@@ -234,8 +234,8 @@ describe("bringing your own agent", () => {
   });
 
   it("keeps_pages_on_clax_dev_by_one_sentence_to_the_agent", () => {
-    // Every harness gets the same sentence, Antigravity included, and no command.
-    for (const agent of ["claude", "codex", "grok", "antigravity", "pi", "all"]) {
+    // Every harness that runs the clax binary gets the same sentence, Antigravity included, and no command.
+    for (const agent of ["claude", "codex", "grok", "antigravity", "all"]) {
       open("hosted", { agent });
       expect(offered(), agent).toEqual(["Keep my Clax pages on clax.dev"]);
     }
@@ -246,6 +246,14 @@ describe("bringing your own agent", () => {
     expect(nextStep().dataset.go).toBe("attach");
   });
 
+  it("tells_pi_its_pages_stay_on_this_machine", () => {
+    // Pi's extension works through this machine's Clax: no sentence moves its pages.
+    open("hosted", { agent: "pi" });
+    expect(offered()).toEqual([]);
+    expect(panel()).toContain("Pi keeps its pages on this machine");
+    expect(panel()).toContain("publish a page to clax.dev");
+  });
+
   it("names_a_loopback_clax_as_a_clax_not_as_this_machine", () => {
     // jsdom's own address is loopback, as the local stand-in for clax.dev is.
     expect(location.hostname).toBe("localhost");
@@ -253,6 +261,8 @@ describe("bringing your own agent", () => {
     (document.querySelector('[data-id="hosted"]') as HTMLElement).click();
     expect(document.getElementById("p-title")!.textContent).toBe(`On this Clax (${location.host})`);
     expect(offered()).toEqual([`Keep my Clax pages on ${location.origin}`]);
+    // Any Clax but clax.dev is connected in the reader's own Clax, and set by the reader.
+    expect(panel()).toContain("Press Connect, then Approve. Then run the command your agent gives you.");
   });
 
   it("names_a_self_hosted_clax_serving_the_landing_page_by_its_host", () => {
@@ -263,6 +273,7 @@ describe("bringing your own agent", () => {
       (document.querySelector('[data-id="hosted"]') as HTMLElement).click();
       expect(document.getElementById("p-title")!.textContent).toBe("On clax.example.com");
       expect(offered()).toEqual(["Keep my Clax pages on clax.example.com"]);
+      expect(panel()).toContain("Press Connect, then Approve. Then run the command your agent gives you.");
     } finally { jsdom.reconfigure({ url: before }); }
   });
 

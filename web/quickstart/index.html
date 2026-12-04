@@ -264,11 +264,17 @@
         ${cmds(INSTALL_ALL, true)}
         <p><code>clax init</code> registers the plugin with every harness it finds. Start a new session in each.</p>` },
     hosted: { kind: "small", kicker: "Step", title: `On ${CLAXNAME}`, sub: "Tell your agent once",
-      // A loopback Clax goes by its whole address: its host alone does not say how to reach it.
-      body: `<p>Tell your agent:</p>
+      // A getter: Pi's pages stay on this machine. Any Clax but clax.dev is
+      // connected in the reader's own Clax, and the reader sets it with the
+      // command the agent gives. A loopback Clax goes by its whole address:
+      // its host alone does not say how to reach it.
+      get body() {
+        if (state.agent === "pi") return `<p>Pi keeps its pages on this machine for now. When you want a link, ask it to publish a page to ${CLAXNAME}.</p>`;
+        return `<p>Tell your agent:</p>
         ${cmd(`Keep my Clax pages on ${LOOPBACK ? CLAXDEV : CLAXHOST}`, { plain: true })}
-        <p>Your browser asks you to approve. Press <b>Approve</b>.</p>
-        <p>The pages your agent makes are private until you share them.</p>` },
+        ${CLAXDEV === "https://clax.dev" ? "<p>Your browser asks you to approve. Press <b>Approve</b>.</p>" : "<p>Your browser asks you to connect it. Press <b>Connect</b>, then <b>Approve</b>. Then run the command your agent gives you.</p>"}
+        <p>The pages your agent makes are private until you share them.</p>`;
+      } },
     local: { kind: "small", kicker: "Step", title: "On this machine", sub: "Nothing more to set up",
       // A getter: PAGE_URL is known only once the shell answers.
       get body() {
