@@ -342,8 +342,10 @@ fn follow_on(
                 backoff = Duration::from_secs(1);
                 // An empty answer that did not wait (the session is inside
                 // wait_for_feedback, or the daemon is stopping): poll again
-                // no sooner than a second after this poll began.
-                if v["lines"].as_array().is_none_or(|l| l.is_empty()) {
+                // no sooner than a second after this poll began. A hosted
+                // Clax's own lines are never printed, so it is always paced.
+                let hosted = client.remote().is_some_and(|r| r.is_hosted());
+                if hosted || v["lines"].as_array().is_none_or(|l| l.is_empty()) {
                     std::thread::sleep(EARLY_PACE.saturating_sub(polled.elapsed()));
                 }
                 if on_poll(&v)? {
