@@ -90,13 +90,16 @@ export function itemTitle(i: InboxItem, others: InboxItem[] = [], { page = true 
 }
 
 /** A connection request's line, as its card reads: "<agent> wants to
- * connect to <name> (<origin>) to read <url>" (without "to read" when it
- * named no page). */
+ * connect to <name> (<origin>) to work on <url>" (without "to work on"
+ * when it named no page). */
 export function remoteRequestText(i: InboxItem, others: InboxItem[] = []): string {
   const r = i.remote_request;
   if (!r) return "A request to connect a Clax";
-  return `${named(i.agent, others)} wants to connect to ${r.name} (${r.origin})${r.url ? ` to read ${r.url}` : ""}`;
+  return `${named(i.agent, others)} wants to connect to ${r.name} (${r.origin})${r.url ? ` to work on ${r.url}` : ""}`;
 }
+
+/** Who asks, in a request's own page: "Connect <agent> to <name>?". */
+export const remoteRequestAgent = (i: InboxItem): string => named(i.agent, []);
 
 
 /** An answered question's answers on one line: "Layout: Two · Notes: ok". */

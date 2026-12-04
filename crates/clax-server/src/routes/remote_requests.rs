@@ -21,8 +21,10 @@
 //!   once, with `retry_after_s`.
 //! - `POST /api/remotes/requests/<id>/answer {answer}` (the owner's
 //!   browser alone, M20): `connect` → `{request, verification_url,
-//!   user_code, expires_at}`, the sign-in for the shell to open, which the
-//!   daemon then polls itself ([`drive`]) until it ends; `not_now` and
+//!   user_code, expires_at, return_to_kept}`, the sign-in for the shell to
+//!   open, which the daemon then polls itself ([`drive`]) until it ends;
+//!   `return_to_kept` says whether the approval page sends the person back
+//!   to the request's own page here (`/inbox?connect=<id>`); `not_now` and
 //!   `never` → `{request}`. 409 `request_closed` with `request` for one no
 //!   longer open. While an agent of the owner's is live and passkeys are
 //!   required, the answer waits for a confirmation made with a passkey
@@ -93,7 +95,7 @@ fn session_required(why: &str) -> ApiError {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AskBody {
-    /// A URL on the instance (the page the agent wants to read), or its
+    /// A URL on the instance (the page the agent wants to work on), or its
     /// bare origin.
     url: String,
     /// Why, in the agent's words, shown to the person.
@@ -318,8 +320,8 @@ pub async fn answer(
     clax_http::auth::require_owner_browser(&caller, "answering a connection request")?;
     let id = path(p)?;
     let b = body(req)?;
-    // Once approved there, the person comes back to the card here.
-    let back = return_address(&s, &headers, &format!("/inbox?remote_request={id}"))?;
+    // Once decided there, the person comes back to the request's own page here.
+    let back = return_address(&s, &headers, &format!("/inbox?connect={id}"))?;
     decide(&s, &caller, &by, audit, id, &b.answer, back).await
 }
 
@@ -400,17 +402,19 @@ async fn connect(
     }
     if let Some(p) = pending_of(s, &r).await? {
         drive(s.clone(), r.id.clone(), p.clone());
-        return Ok(Json(connect_view(&r, &p)).into_response());
+        return Ok(Json(connect_view(&r, &p, false)).into_response());
     }
-    let (remote, _) = start_add(s, r.origin.clone(), None, None, None, back.as_deref()).await?;
+    let (remote, kept) = start_add(s, r.origin.clone(), None, None, None, back.as_deref()).await?;
     let (id, rid) = (r.id.clone(), remote.id.clone());
     let r = s
         .store_call(move |st| st.answer_remote_request(&ctx, &id, Answer::Connecting(rid)))
         .await?;
     // The store keeps a waiting sign-in another daemon recorded first.
+    let started = remote.id.clone();
     let p = pending_of(s, &r).await?.unwrap_or(remote);
+    let kept = kept && p.id == started;
     drive(s.clone(), r.id.clone(), p.clone());
-    Ok(Json(connect_view(&r, &p)).into_response())
+    Ok(Json(connect_view(&r, &p, kept)).into_response())
 }
 
 /// The pending remote whose sign-in request `r`'s Connect started, while
@@ -457,8 +461,8 @@ pub fn resume(s: &AppState) {
     });
 }
 
-fn connect_view(r: &Request, remote: &Remote) -> Value {
-    let mut v = sign_in_view(remote, false);
+fn connect_view(r: &Request, remote: &Remote, return_to_kept: bool) -> Value {
+    let mut v = sign_in_view(remote, return_to_kept);
     v["request"] = json!(r);
     v
 }

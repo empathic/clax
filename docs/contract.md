@@ -1530,10 +1530,14 @@ hosted one):
   browser on another origin). `connect` runs `POST /api/remotes`'s device
   sign-in for the request's origin and answers `{request,
   verification_url, user_code, expires_at, interval, remote,
-  return_to_kept}`: the shell opens `verification_url` in a new tab, where
-  the person approves as themselves, and the approval page then sends
-  them back to the card (`/inbox?remote_request=<id>` on the origin the
-  answer came to, as `POST /api/remotes`'s `return_to`). The daemon then polls the sign-in
+  return_to_kept}`: the shell takes the same tab to `verification_url`,
+  where the person approves as themselves, and the approval page then
+  sends them back to the request's own page (`/inbox?connect=<id>` on the
+  origin the answer came to, as `POST /api/remotes`'s `return_to`), which
+  goes on to the page the request named once it is connected, when that
+  page is on the connected origin (`return_to_kept` false: the shell links
+  the approval page and waits; false too for a Connect pressed again while
+  its sign-in waits). The daemon then polls the sign-in
   itself, every `interval`, and settles the request `connected` when it
   is approved, `dismissed` when it is denied (holding the origin off as a
   Not now) or expires; the waiting agents are woken. A Connect pressed
@@ -1562,9 +1566,9 @@ request_id, reason?, timeout_s?}` posts the request and
 waits for its answer in polls of at
 most 50 s (up to `timeout_s`: 600 by default, 50 under Codex), returning
 the route's answer with `waited_s` and `call_again`; while it is open,
-`url` (`/inbox?remote_request=<id>`, which focuses the card) and
+`url` (`/inbox?connect=<id>`, the request's own page) and
 `tell_terminal`; with `retry_after_s` it returns at once to be called
-again. The call that posts the request also opens the card in the
+again. The call that posts the request also opens that page in the
 person's browser, as `open` opens an artifact (on a local daemon through a
 one-use login link, so a browser not yet the owner's becomes one, never
 named in the result), and says whether it did (`opened`), so they answer

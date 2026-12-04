@@ -235,7 +235,7 @@ const AskArgs = Type.Object({
 const WhereToAskArgs = Type.Object({}, strict);
 
 const ConnectInstanceArgs = Type.Object({
-  url_or_origin: opt(str("A URL on the Clax instance (the page you want to read), or its origin.")),
+  url_or_origin: opt(str("A URL on the Clax instance (the page you want to work on), or its origin.")),
   reason: opt(str("Why you need it, in a sentence the person reads.")),
   request_id: opt(str("`request_id` from a previous call, to keep waiting on that request.")),
   timeout_s: opt(Type.Integer({ minimum: 0, description: "Seconds to wait for the person's answer (default 600, 50 under Codex)." })),
@@ -2432,9 +2432,9 @@ class Tools {
       id = String(v.request?.id ?? "");
       this.connectPages.set(id, a.url_or_origin);
       while (this.connectPages.size > ASK_SURFACE_CAP) this.connectPages.delete(this.connectPages.keys().next().value!);
-      // The card opens in the person's browser, signed in to this Clax,
-      // when the request is made: no terminal step.
-      const card = `/inbox?remote_request=${id}`;
+      // The request's own page opens in the person's browser, signed in to
+      // this Clax, when it is made: no terminal step.
+      const card = `/inbox?connect=${id}`;
       opened = this.env.CLAX_NO_OPEN === undefined && (await openInBrowser(await this.loginUrl(c, card, `${this.browserBase(c)}${card}`), this.env, this.opts.openWaitMs ?? OPEN_WAIT_MS));
     } else if (a.url_or_origin === undefined && a.request_id !== undefined) {
       if (!ULID_RE.test(a.request_id)) throw invalid(`'${a.request_id}' is not a request ID`);
@@ -2456,7 +2456,7 @@ class Tools {
         const out: any = { ...v, waited_s: Math.floor((Date.now() - started) / 1000) };
         if (opened !== undefined) out.opened = opened;
         if (v.status === "open") {
-          const url = `${this.browserBase(c)}/inbox?remote_request=${id}`;
+          const url = `${this.browserBase(c)}/inbox?connect=${id}`;
           out.url = url;
           out.tell_terminal = `Asked in Clax to connect ${v.name ?? "the instance"}: ${url}`;
         } else {
@@ -3045,7 +3045,7 @@ export function claxExtension(opts: ClaxOptions = {}): (pi: ExtensionAPI) => voi
       "Read where to ask the person now: in Clax or in the terminal",
       WhereToAskArgs, ctx => tools.whereToAsk(ctx));
     define("connect_instance", "Clax connect instance",
-      "Ask the person to connect this Clax to another Clax instance, so you can read a page there (a `url_or_id` another tool refused with `remote_sign_in_required`). Pass `url_or_origin` (the page's URL, or the instance's origin) and a short `reason`; the person sees one card, in the inbox and in your thread, and approves on the other instance, or answers Not now or Never. Waits for the answer (up to `timeout_s`): `status` is `connected` (with `remote`, and for an artifact's URL `watch`: you are watching it, so you show there and what is sent to you there reaches you; call the refused tool again), `dismissed`, `muted`, `not_now` (with `until`), `expired`, or `open` with `call_again` (call again with `request_id`; write the `tell_terminal` line in chat). For clax.dev the person answers on its approval page and no card is shown here: `open` then has no `request_id`, so call again with the same arguments. You never see a code or a token.",
+      "Ask the person to connect this Clax to another Clax instance, so you can work on a page there (a `url_or_id` another tool refused with `remote_sign_in_required`). Pass `url_or_origin` (the page's URL, or the instance's origin) and a short `reason`; the request opens in the person's browser (and shows in their inbox and in your thread), and they approve on the other instance, or answer Not now or Never. Waits for the answer (up to `timeout_s`): `status` is `connected` (with `remote`, and for an artifact's URL `watch`: you are watching it, so you show there and what is sent to you there reaches you; call the refused tool again), `dismissed`, `muted`, `not_now` (with `until`), `expired`, or `open` with `call_again` (call again with `request_id`; write the `tell_terminal` line in chat). For clax.dev the person answers on its approval page and no card is shown here: `open` then has no `request_id`, so call again with the same arguments. You never see a code or a token.",
       "Ask the person to connect another Clax instance, and wait for the answer",
       ConnectInstanceArgs, (ctx, a) => tools.connectInstance(ctx, a));
 

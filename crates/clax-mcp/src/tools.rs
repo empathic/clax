@@ -629,7 +629,7 @@ pub struct WhereToAskArgs {}
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectInstanceArgs {
-    /// A URL on the Clax instance (the page you want to read), or its origin.
+    /// A URL on the Clax instance (the page you want to work on), or its origin.
     pub url_or_origin: Option<String>,
     /// Why you need it, in a sentence the person reads.
     pub reason: Option<String>,
@@ -4376,9 +4376,9 @@ impl ClaxTools {
                         pages.pop_first();
                     }
                 }
-                // The card opens in the person's browser, signed in to this
-                // Clax, when the request is made: no terminal step.
-                let card = format!("/inbox?remote_request={id}");
+                // The request's own page opens in the person's browser,
+                // signed in to this Clax, when it is made: no terminal step.
+                let card = format!("/inbox?connect={id}");
                 opened = Some(
                     self.open_url(&format!("{}{card}", self.browser_base()), Some(&card))
                         .await,
@@ -4409,7 +4409,7 @@ impl ClaxTools {
             out["opened"] = json!(opened);
         }
         if v["status"] == "open" {
-            let url = format!("{}/inbox?remote_request={id}", self.browser_base());
+            let url = format!("{}/inbox?connect={id}", self.browser_base());
             out["tell_terminal"] = json!(format!(
                 "Asked in Clax to connect {}: {url}",
                 v["name"].as_str().unwrap_or("the instance")
@@ -5693,7 +5693,7 @@ impl ClaxTools {
     }
 
     #[tool(
-        description = "Ask the person to connect this Clax to another Clax instance, so you can read a page there (a `url_or_id` another tool refused with `remote_sign_in_required`). Pass `url_or_origin` (the page's URL, or the instance's origin) and a short `reason`; the person sees one card, in the inbox and in your thread, and approves on the other instance, or answers Not now or Never. Waits for the answer (up to `timeout_s`): `status` is `connected` (with `remote`, and for an artifact's URL `watch`: you are watching it, so you show there and what is sent to you there reaches you; call the refused tool again), `dismissed`, `muted`, `not_now` (with `until`), `expired`, or `open` with `call_again` (call again with `request_id`; write the `tell_terminal` line in chat). For clax.dev the person answers on its approval page and no card is shown here: `open` then has no `request_id`, so call again with the same arguments. You never see a code or a token.",
+        description = "Ask the person to connect this Clax to another Clax instance, so you can work on a page there (a `url_or_id` another tool refused with `remote_sign_in_required`). Pass `url_or_origin` (the page's URL, or the instance's origin) and a short `reason`; the request opens in the person's browser (and shows in their inbox and in your thread), and they approve on the other instance, or answer Not now or Never. Waits for the answer (up to `timeout_s`): `status` is `connected` (with `remote`, and for an artifact's URL `watch`: you are watching it, so you show there and what is sent to you there reaches you; call the refused tool again), `dismissed`, `muted`, `not_now` (with `until`), `expired`, or `open` with `call_again` (call again with `request_id`; write the `tell_terminal` line in chat). For clax.dev the person answers on its approval page and no card is shown here: `open` then has no `request_id`, so call again with the same arguments. You never see a code or a token.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,

@@ -39,8 +39,8 @@ pub enum Cmd {
     /// Ask the person to connect this Clax to another Clax instance (for
     /// agents): a URL on it, or its origin.
     ///
-    /// The person sees one card in Clax and answers Connect (approving on
-    /// the other instance), Not now or Never for this instance. Waits for
+    /// The person sees the request in Clax and answers Connect (approving
+    /// on the other instance), Not now or Never for this Clax. Waits for
     /// the answer and prints it: connected, dismissed, muted, not_now (with
     /// until) or expired. Asks as the agent's Clax session: --session, else
     /// the live session its harness's session variable names
