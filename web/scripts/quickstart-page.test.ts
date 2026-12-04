@@ -194,6 +194,22 @@ describe("the attach step names the page's address", () => {
     expect(prompt()).toBe("Watch https://clax.dev/a/abcd1234efgh for my comments.");
   });
 
+  it("on_another_hosted_clax_says_to_connect_it_and_names_it", async () => {
+    // The local stand-in for clax.dev is on a loopback address, as a Clax on this machine is: the shell says which it is.
+    const standIn = (hosted: boolean) => shellAt({ origin: "http://localhost:8788", url: "http://localhost:8788/a/abcd1234efgh", hosted });
+    history.replaceState(null, "", "#attach");
+    load(standIn(true), userOf(true));
+    await settle();
+    expect(document.getElementById("p-body")!.textContent).toContain("connect this Clax (localhost:8788). Press Connect, then Approve.");
+    expect(document.querySelector('[data-id="signin"] .t')!.textContent).toBe("Sign in to this Clax (localhost:8788)");
+    expect(document.querySelector<HTMLAnchorElement>('[data-id="signin"] a.gh')!.href).toBe("http://localhost:8788/auth/github");
+    // Without the shell saying so, the page speaks of clax.dev.
+    load(standIn(false), userOf(true));
+    await settle();
+    expect(document.getElementById("p-body")!.textContent).not.toContain("Press Connect");
+    expect(document.querySelector('[data-id="signin"] .t')!.textContent).toBe("Sign in to clax.dev");
+  });
+
   it("names_the_page_by_its_title_without_an_address", async () => {
     history.replaceState(null, "", "#attach");
     load(null);
