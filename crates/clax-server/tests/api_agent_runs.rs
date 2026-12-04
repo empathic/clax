@@ -1445,6 +1445,14 @@ async fn whoever_starts_an_agent_is_told_who_last_wrote_its_words() {
     let (s, v) = json_of(r.send().await.unwrap()).await;
     assert_eq!(s, 200, "{v}");
     let bot_run = v["run"]["id"].as_str().unwrap().to_string();
+    // The words are the pack's, so its cases run: the run parks on the
+    // version it proposed until the candidate is published, then goes on.
+    d.driver.run_until_idle(BUDGET).await;
+    clax_testkit::until("the run's candidate is published", || async {
+        let run = d.ts.store.run(&bot_run).unwrap()?;
+        (run.status != clax_store::bot_runs::RunStatus::Parked).then_some(())
+    })
+    .await;
     d.driver.run_until_idle(BUDGET).await;
     assert_eq!(d.script_value(&bot_run).await, 3);
     let claxbot = json!({"version": 3, "kind": "claxbot", "run": bot_run});

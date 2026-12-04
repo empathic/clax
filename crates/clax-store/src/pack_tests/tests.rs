@@ -222,3 +222,45 @@ fn a_suite_is_charged_to_its_person_or_its_run() {
     let after = st.run(&run.id).unwrap().unwrap();
     assert_eq!(after.credits_milli, run.credits_milli + charged);
 }
+
+/// A suite's charge and its kept result are one transaction: kept with
+/// its charge, or, when the charge is refused, neither.
+#[test]
+fn a_suite_is_charged_and_kept_together_or_not_at_all() {
+    use crate::credits::{KeySource, tests_line};
+    let (_d, st) = store();
+    let payer = Payer::Person("p_ana".into());
+    let h = hash('c');
+    let refused = [Metered::new("no.such.line", 128_000, KeySource::Own)];
+    assert!(
+        st.charge_and_keep_pack_test_result(
+            &payer,
+            &refused,
+            &h,
+            "1.0",
+            BUILD,
+            TestStatus::Passed,
+            &json!({}),
+            KEEP
+        )
+        .is_err()
+    );
+    assert_eq!(st.pack_test_result(&h, "1.0", BUILD).unwrap(), None);
+    assert!(st.usage_rows("p_ana", st.now_utc()).unwrap().is_empty());
+    let usage = [Metered::new(tests_line("board"), 128_000, KeySource::Own)];
+    let (credits, kept) = st
+        .charge_and_keep_pack_test_result(
+            &payer,
+            &usage,
+            &h,
+            "1.0",
+            BUILD,
+            TestStatus::Passed,
+            &json!({}),
+            KEEP,
+        )
+        .unwrap();
+    assert!(credits > 0);
+    assert_eq!(kept.status, TestStatus::Passed);
+    assert_eq!(st.usage_rows("p_ana", st.now_utc()).unwrap().len(), 1);
+}

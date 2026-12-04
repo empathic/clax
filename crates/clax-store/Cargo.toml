@@ -9,6 +9,9 @@ workspace = true
 
 [dependencies]
 clax-core = { path = "../clax-core" }
+# Versions natively in git (src/repos.rs, src/native_content.rs).
+clax-content-git = { path = "../clax-content-git" }
+clax-git = { path = "../clax-git" }
 base64.workspace = true
 chrono.workspace = true
 # XChaCha20-Poly1305 for sealed secrets (`secrets`), without getrandom: the

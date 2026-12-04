@@ -750,7 +750,7 @@ async function main() {
     });
     check(ndone.status === "finished" && ndone.steps.find((s) => s.kind === "script")?.value === 1, "a run on a clax without packs runs as before", ndone);
     const nbudget = (await ok(base, "GET", "/_worker/packs")).budget;
-    check(nbudget.peak_reserved === 2 && nbudget.peak_in_flight === 1 && nbudget.reserved === 0, "and its script reserved two isolates, its own and a publish's case (its clax has draft.publish), loaded one, and returned them at its end", nbudget);
+    check(nbudget.peak_reserved === 1 && nbudget.peak_in_flight === 1 && nbudget.reserved === 0, "and its script reserved one isolate, its own (a publish's cases run as a candidate's checks, never inside it), loaded it, and returned it at its end", nbudget);
     // The clax: board (with an eval case) and sprints, published through
     // the front door (board's cases run on the Worker at the publish); card
     // c1 in Backlog.
@@ -786,8 +786,8 @@ async function main() {
     const moved = await card();
     check(moved.data.column === "Doing" && moved.version > seeded.version, "the nested board.move's batch landed before the step committed", { seeded, moved });
     const pbudget = (await ok(base, "GET", "/_worker/packs")).budget;
-    check(pbudget.peak_reserved === 3 && pbudget.peak_in_flight === 2,
-      "the pack run's script reserved three isolates, its own, the clax's one library service (sprints and board in it) and a publish's case, and the service ran in it", pbudget);
+    check(pbudget.peak_reserved === 2 && pbudget.peak_in_flight === 2,
+      "the pack run's script reserved two isolates, its own and the clax's one library service (sprints and board in it), and the service ran in it", pbudget);
     const mid10 = await run(base, pr);
     check(mid10.status === "running" && !mid10.steps.some((s) => s.kind === "script" && s.status === "done"),
       "the script step is not committed while the fetch is held", mid10.steps.map((s) => [s.kind, s.status]));

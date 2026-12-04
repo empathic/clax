@@ -34,8 +34,10 @@
 //! long a mirrored AskUserQuestion waits in Clax before the terminal dialog
 //! ([`HomeConfig::questions_terminal_after_s`]). `[hosted]` turns on hosted
 //! mode, in which the daemon serves the public internet at one origin
-//! ([`HomeConfig::hosted`]). Other tables are reserved (spec §5) and
-//! ignored.
+//! ([`HomeConfig::hosted`]). `[content] store` says where the native
+//! store keeps new artifacts' versions, `"git"` or `"files"`
+//! ([`HomeConfig::content_in_git`]). Other tables are reserved (spec §5)
+//! and ignored.
 //!
 //! [`settings`] lists every field with its value and source, and writes
 //! file-backed fields back into `config.toml` with `toml_edit`, keeping its
@@ -726,6 +728,28 @@ impl HomeConfig {
                 );
                 TERMINAL_AFTER_S
             }
+        }
+    }
+
+    /// `[content] store`: where the native store keeps the versions of a
+    /// new artifact, and whether the daemon moves artifacts kept in files
+    /// into git (`clax_store::native_content`): `"git"` or `"files"`.
+    /// Default [`DEFAULT_CONTENT_STORE`]; any other value is logged and
+    /// leaves the default.
+    pub fn content_in_git(&self) -> bool {
+        let default = DEFAULT_CONTENT_STORE == "git";
+        match self.value("content.store") {
+            None => default,
+            Some(v) => match v.as_str() {
+                Some("git") => true,
+                Some("files") => false,
+                _ => {
+                    warn_once(format!(
+                        "[content] store is not \"git\" or \"files\"; it stays {DEFAULT_CONTENT_STORE}"
+                    ));
+                    default
+                }
+            },
         }
     }
 
@@ -1897,6 +1921,12 @@ pub fn hosted_origin(origin: &str) -> Option<String> {
 
 /// [`HomeConfig::questions_terminal_after_s`] when the key is absent.
 pub const TERMINAL_AFTER_S: u64 = 600;
+
+/// [`HomeConfig::content_in_git`] when `[content] store` is absent:
+/// `"git"`, as the hosted Worker keeps versions (`"files"` keeps new
+/// artifacts in the home's files, as every home did before, and moves
+/// none).
+pub const DEFAULT_CONTENT_STORE: &str = "git";
 /// The largest [`HomeConfig::questions_terminal_after_s`]: under the hook's
 /// 3,600 s timeout with room for the terminal dialog.
 pub const MAX_TERMINAL_AFTER_S: u64 = 3300;
@@ -2245,6 +2275,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(FILE), text).unwrap();
         HomeConfig::load_with_env(dir.path(), []).unwrap()
+    }
+
+    #[test]
+    fn the_content_store_is_git_or_files_and_anything_else_keeps_the_default() {
+        let default = DEFAULT_CONTENT_STORE == "git";
+        assert_eq!(with("").content_in_git(), default);
+        assert!(with("[content]\nstore = \"git\"\n").content_in_git());
+        assert!(!with("[content]\nstore = \"files\"\n").content_in_git());
+        assert_eq!(with("[content]\nstore = 3\n").content_in_git(), default);
+        assert_eq!(
+            with("[content]\nstore = \"svn\"\n").content_in_git(),
+            default
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let env = HomeConfig::load_with_env(
+            dir.path(),
+            [("CLAX_CONTENT__STORE".to_string(), "git".to_string())],
+        )
+        .unwrap();
+        assert!(env.content_in_git());
     }
 
     /// `text` as the file at `/h/config.toml`, under `env`.

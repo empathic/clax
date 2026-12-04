@@ -418,7 +418,14 @@ mod tests {
         );
         assert_eq!(tagged(Tag::Spend), ["web.search", "web.fetch"]);
         assert_eq!(tagged(Tag::Effect), [""; 0]);
-        assert!(clax.operations().all(|o| !o.op.waits && !o.op.once));
+        assert!(clax.operations().all(|o| !o.op.once));
+        // A publish whose packs have cases to run waits on its candidate.
+        let waits: Vec<&str> = clax
+            .operations()
+            .filter(|o| o.op.waits)
+            .map(|o| o.name)
+            .collect();
+        assert_eq!(waits, ["draft.publish"]);
 
         // Every number of an operation's parameters and result, and of
         // the interfaces, by where it is written: whole ones, and the one

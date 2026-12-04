@@ -531,6 +531,10 @@ pub enum Obj<'a> {
     CostLine(&'a str),
     /// A report queue, by its ID.
     Queue(&'a str),
+    /// A candidate (a proposed version): artifact, candidate ID.
+    Candidate(&'a str, &'a str),
+    /// A check of a candidate or a version: artifact, check ID.
+    Check(&'a str, &'a str),
 }
 
 /// The opaque, install-scoped URI of `obj` (spec §10.2).
@@ -563,6 +567,8 @@ pub fn clax_uri(install: &str, obj: Obj<'_>) -> String {
         Obj::Run(r) => format!("{base}/run/{}", seg(r)),
         Obj::CostLine(l) => format!("{base}/cost_line/{}", seg(l)),
         Obj::Queue(q) => format!("{base}/queue/{}", seg(q)),
+        Obj::Candidate(a, c) => format!("{base}/a/{}/candidate/{}", seg(a), seg(c)),
+        Obj::Check(a, c) => format!("{base}/a/{}/check/{}", seg(a), seg(c)),
     }
 }
 
@@ -709,6 +715,12 @@ impl Event<'_> {
         let specific = match self.kind {
             Some(K::VersionPublish | K::LiveSnapshot) => {
                 a.zip(self.u64("n")).map(|(a, n)| Obj::Version(a, n))
+            }
+            Some(K::VersionPropose | K::VersionRefuse) => a
+                .zip(self.str("candidate"))
+                .map(|(a, c)| Obj::Candidate(a, c)),
+            Some(K::CheckStart | K::CheckResult) => {
+                a.zip(self.str("check")).map(|(a, c)| Obj::Check(a, c))
             }
             Some(K::AssetUpload | K::AssetDelete) => {
                 a.zip(self.str("asset_id")).map(|(a, id)| Obj::Asset(a, id))
@@ -894,7 +906,14 @@ impl Event<'_> {
                 generic(&mut push, "thread", self.uri(Obj::Thread(a, t)));
             }
         }
+        // A candidate's steps name it, and the version it was based on
+        // or a version's check names that version.
+        if let (Some(a), Some(c)) = (a, self.str("candidate")) {
+            generic(&mut push, "candidate", self.uri(Obj::Candidate(a, c)));
+        }
         let version_field = match self.kind {
+            Some(K::VersionPropose | K::VersionRefuse) => Some("base"),
+            Some(K::CheckStart | K::CheckResult) => Some("n"),
             Some(K::ThreadOpen | K::ThreadAddressed) => Some("version_n"),
             Some(K::ThreadResolve) => Some("addressed_version"),
             _ => None,
@@ -1047,6 +1066,41 @@ impl Event<'_> {
                 "Published version {} of {}",
                 self.show("n"),
                 self.artifact_name()
+            ),
+            Some(K::VersionPropose) => format!(
+                "Proposed candidate {} of {} on version {}",
+                self.show("candidate"),
+                self.artifact_name(),
+                self.show("base")
+            ),
+            Some(K::VersionRefuse) => format!(
+                "Refused candidate {} of {} ({})",
+                self.show("candidate"),
+                self.artifact_name(),
+                self.show("reason")
+            ),
+            Some(K::CheckStart) => format!(
+                "Started check {} of {} on {}",
+                self.show("name"),
+                self.artifact_name(),
+                match self.str("candidate") {
+                    Some(c) => format!("candidate {c}"),
+                    None => format!("version {}", self.show("n")),
+                }
+            ),
+            Some(K::CheckResult) => format!(
+                "Check {} of {} on {}: {}{}",
+                self.show("name"),
+                self.artifact_name(),
+                match self.str("candidate") {
+                    Some(c) => format!("candidate {c}"),
+                    None => format!("version {}", self.show("n")),
+                },
+                self.show("outcome"),
+                match (self.u64("passed"), self.u64("total")) {
+                    (Some(p), Some(t)) => format!(", {p} of {t} cases passed"),
+                    _ => String::new(),
+                }
             ),
             Some(K::LiveSnapshot) => {
                 let mut s = format!(

@@ -132,7 +132,6 @@ impl Case {
             ops: self.ops.clone(),
             kept: self.kept.map(kept_wire),
             serves: false,
-            publishes: false,
             person: None,
         }
     }

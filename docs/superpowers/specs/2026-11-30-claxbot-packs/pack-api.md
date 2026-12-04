@@ -2406,6 +2406,23 @@ A version is published only when its packs pass. A publish that carries a
 pack runs that pack's library tests (section 7) before it accepts the
 version.
 
+- **Proposed, then published.** A publish that brings a pack in or changes
+  it, with no decided result on this build, is a *proposed version* (a
+  candidate, docs/superpowers/specs/2026-12-03-proposed-versions-design.md):
+  its files are kept apart from the clax's versions while its tests run,
+  outside everything else the clax is doing, and it becomes the next
+  version when they pass and the version it was based on is still the
+  current one (else it is refused, `conflict` when another version came
+  first). The clax's current version, page and pack, keeps serving
+  meanwhile. Whoever published sees it above the current version while it
+  checks, and a refused one with its reason and first failing case. A
+  publish through the API waits for the outcome and answers as below; one
+  sent with `Prefer: respond-async` is answered 202 with the candidate at
+  once. A ClaxBot run's `draft.publish` waits too: the run is parked while
+  the tests run, holding no isolate, and its script is answered the version
+  or the refusal below. A version with no new or changed pack to test is
+  published at once.
+
 - **Refused with the failures.** If a test fails, the publish is refused with
   `tests_failed`, naming each failing case, what was expected and what came
   back, and the documents' difference. Whoever published fixes the pack and
@@ -2438,11 +2455,11 @@ version.
   before any case runs, and the version is not published. A pack the
   clax's current version carries, unchanged by the publish, whose kept
   result on this build is undecided or missing, runs again at each
-  publish, charged to whoever answers for the clax (on their own run's
-  step when that run published), never to another person who published;
-  when they cannot be charged it is not run, the version publishes and
-  the pack stays undecided and unbound. Its result never refuses the
-  version. The one background suite a new build starts (9.1) is charged
+  publish, charged to whoever answers for the clax, never to another
+  person who published; when they cannot be charged it is not run, the
+  version publishes and the pack stays undecided and unbound. A ClaxBot
+  run's `draft.publish` does not run it either, in the same way. Its
+  result never refuses the version. The one background suite a new build starts (9.1) is charged
   to whoever answers for the clax; when they cannot be charged it is not
   started and the next request that finds no result tries again. On a
   person's own key the charge follows the line's `applies`, as a library

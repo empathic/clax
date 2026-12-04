@@ -3,6 +3,7 @@ pub mod bin;
 pub mod bot;
 pub mod comments;
 pub mod connect;
+pub mod content;
 pub mod db;
 pub mod delete;
 pub mod doctor;

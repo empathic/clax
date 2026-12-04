@@ -563,20 +563,79 @@ impl Plan {
     }
 }
 
-/// Renders the rows of one path in turn, chaining them linearly and
-/// collecting the path's actors (spec §7.2's merge).
+/// Renders the rows of one path in turn, collecting the path's actors
+/// (spec §7.2's merge). The steps chain linearly in `seq` order (the
+/// trunk), except, in an artifact's path ([`PathState::branching`]), a
+/// candidate's: its `version.propose` follows the step of the version it
+/// was based on, its checks follow it, a `version.refuse` ends the branch
+/// (a dead end: off the head's ancestry), and the `version.publish` that
+/// accepts it has the trunk's step and the branch's last as its parents.
 struct PathState {
+    /// The trunk's last step: the path's head.
     prev: Option<i64>,
     first: Option<i64>,
+    /// The last step rendered, trunk or branch.
+    last: Option<i64>,
     actors: BTreeMap<String, Value>,
+    /// Whether candidates branch (an artifact's path), or every step
+    /// chains (the journal shape, the install's path).
+    branching: bool,
+    /// The step of each version's `version.publish` in the path.
+    versions: BTreeMap<u64, i64>,
+    /// Each open candidate's last step.
+    candidates: BTreeMap<String, i64>,
+}
+
+/// Where a row goes in an artifact's path.
+enum Link {
+    /// After the trunk's last step.
+    Trunk,
+    /// A candidate's first step, after its parent.
+    Opens(String, Option<i64>),
+    /// A candidate's next step after its last (`true`: its refusal, which
+    /// ends the branch).
+    Branch(String, i64, bool),
+    /// A version accepting a candidate whose last step is given.
+    Accepts(String, i64),
 }
 
 impl PathState {
-    fn new() -> PathState {
+    fn new(branching: bool) -> PathState {
         PathState {
             prev: None,
             first: None,
+            last: None,
             actors: BTreeMap::new(),
+            branching,
+            versions: BTreeMap::new(),
+            candidates: BTreeMap::new(),
+        }
+    }
+
+    /// The path's head: the trunk's last step, or, for a path that holds
+    /// candidates' steps alone, the last step.
+    fn head(&self) -> Option<i64> {
+        self.prev.or(self.last)
+    }
+
+    fn link(&self, row: &AuditRow, body: &Value) -> Link {
+        if !self.branching {
+            return Link::Trunk;
+        }
+        let Some(c) = body.get("candidate").and_then(Value::as_str) else {
+            return Link::Trunk;
+        };
+        let open = self.candidates.get(c).copied();
+        match (row.kind.as_str(), open) {
+            ("version.propose", None) => {
+                let base = body.get("base").and_then(Value::as_u64);
+                let parent = base.and_then(|n| self.versions.get(&n).copied());
+                Link::Opens(c.to_string(), parent.or(self.prev))
+            }
+            ("check.start" | "check.result", Some(at)) => Link::Branch(c.to_string(), at, false),
+            ("version.refuse", Some(at)) => Link::Branch(c.to_string(), at, true),
+            ("version.publish", Some(at)) => Link::Accepts(c.to_string(), at),
+            _ => Link::Trunk,
         }
     }
 
@@ -588,12 +647,51 @@ impl PathState {
         env: &RenderEnv,
         opts: &Redaction,
     ) -> (Value, Vec<(String, Value)>) {
-        let (step, grew) = super::chain_step(row, self.prev, env, opts, &self.actors, "an export");
+        let body: Value = if self.branching {
+            serde_json::from_str(&row.body).unwrap_or(Value::Null)
+        } else {
+            Value::Null
+        };
+        let link = self.link(row, &body);
+        let parent = match &link {
+            Link::Trunk | Link::Accepts(..) => self.prev,
+            Link::Opens(_, p) => *p,
+            Link::Branch(_, at, _) => Some(*at),
+        };
+        let (mut step, grew) = super::chain_step(row, parent, env, opts, &self.actors, "an export");
         for (actor, def) in &grew {
             self.actors.insert(actor.clone(), def.clone());
         }
         self.first.get_or_insert(row.seq);
-        self.prev = Some(row.seq);
+        self.last = Some(row.seq);
+        match link {
+            Link::Trunk => self.prev = Some(row.seq),
+            Link::Opens(c, _) => {
+                self.candidates.insert(c, row.seq);
+            }
+            Link::Branch(c, _, ends) => {
+                if ends {
+                    self.candidates.remove(&c);
+                } else {
+                    self.candidates.insert(c, row.seq);
+                }
+            }
+            Link::Accepts(c, branch) => {
+                self.candidates.remove(&c);
+                if let Some(s) = step.get_mut("step").and_then(Value::as_object_mut) {
+                    let parents = s.entry("parents").or_insert_with(|| json!([]));
+                    if let Some(parents) = parents.as_array_mut() {
+                        parents.push(step_id(branch).into());
+                    }
+                }
+                self.prev = Some(row.seq);
+            }
+        }
+        if row.kind == "version.publish"
+            && let Some(n) = body.get("n").and_then(Value::as_u64)
+        {
+            self.versions.insert(n, row.seq);
+        }
         (step, grew)
     }
 }
@@ -803,7 +901,7 @@ impl Ctx<'_> {
     ) -> Result<()> {
         let env = &self.env.render;
         let opts = &self.req.redaction;
-        let mut st = PathState::new();
+        let mut st = PathState::new(matches!(place, Place::Artifact(_)));
         out.raw("{")?;
         out.nl(depth + 1)?;
         out.key("steps")?;
@@ -824,11 +922,12 @@ impl Ctx<'_> {
             out.nl(depth + 1)?;
         }
         out.raw("],")?;
-        let head = st.prev.expect("a planned path holds a step");
+        let head = st.head().expect("a planned path holds a step");
+        let last = st.last.unwrap_or(head);
         seqs.0 = Some(seqs.0.map_or(st.first.unwrap_or(head), |f| {
             f.min(st.first.unwrap_or(head))
         }));
-        seqs.1 = Some(seqs.1.map_or(head, |l| l.max(head)));
+        seqs.1 = Some(seqs.1.map_or(last, |l| l.max(last)));
         out.nl(depth + 1)?;
         out.key("path")?;
         out.value(
@@ -904,7 +1003,7 @@ impl Ctx<'_> {
             "base": {"uri": self.base_uri(place)},
             "meta": meta,
         }}))?;
-        let mut st = PathState::new();
+        let mut st = PathState::new(matches!(place, Place::Artifact(_)));
         self.each(place, &mut |row| {
             let (mut step, grew) = st.step(&row, env, opts);
             self.link(&row, &mut step, place)?;
@@ -913,7 +1012,7 @@ impl Ctx<'_> {
             }
             out.line(&json!({"Step": step}))
         })?;
-        let head = st.prev.expect("a planned path holds a step");
+        let head = st.head().expect("a planned path holds a step");
         out.line(&json!({"Head": {"step_id": step_id(head)}}))?;
         out.line(&json!({"PathClose": {}}))
     }

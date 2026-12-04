@@ -149,6 +149,18 @@
 //! reconnects with its `Last-Event-ID` and the new server replays the
 //! committed steps.
 //!
+//! # Candidates
+//!
+//! A version whose packs have cases to run is proposed as a candidate
+//! (`clax_store::candidates`) and settled by the server's checker
+//! (`clax_server::candidates`): handed over at its proposal and settled
+//! in a task of the object's (a publish that waits on it keeps the object
+//! busy until then), and settled with the timed work at every alarm while
+//! one is checking, which wants the alarm at once. A candidate left
+//! checking by an eviction is settled by the next incarnation, at its
+//! start and at its alarm, running only the checks with no kept result;
+//! a settled candidate a ClaxBot run waits on wakes the run.
+//!
 //! A pack's evals run their trials in the driver's eval lane, and are
 //! settled with the timed work (`clax_server::pack_evals::settle_due`):
 //! at every alarm, and as it falls due while the runs tick; the alarm is
@@ -296,6 +308,9 @@ struct Instance {
     analytics_read: Cell<bool>,
     /// ClaxBot's driver (`crate::bot`).
     bot: crate::bot::WorkerBot,
+    /// The checker of proposed versions (`clax_server::candidates`), which
+    /// the alarm drives (the module docs' Candidates).
+    checker: clax_server::candidates::Checker,
     /// ClaxBot's web source, when the Worker has one
     /// ([`AdminWebView`], [`Instance::start_wanted_web_check`]).
     web: Option<Arc<dyn clax_bot::WebSource>>,
@@ -786,9 +801,11 @@ fn worker_bot(
 /// each pack's library tests run in the Worker Loader sandbox
 /// ([`crate::bot::pack_tests`]), on the instance's clock and under its
 /// publish deadline (`AppState::publish_timeout`); the version is recorded
-/// only when they pass. The cases run inside the publish's own future (a
-/// Worker has no blocking pool), so a publish its client drops drops its
-/// suite. When the sandbox cannot be made no check is installed and the
+/// only when they pass. A new or changed pack's cases at a publish run as
+/// a candidate's checks (the module docs' Candidates); the others (a
+/// first version's, a carried pack's re-run) inside the publish's own
+/// future (a Worker has no blocking pool), so a publish its client drops
+/// drops that suite. When the sandbox cannot be made no check is installed and the
 /// store refuses every version that lists a pack (`packs_unavailable`).
 /// A person's share of its isolates is made of `per_person`, as the
 /// runs' is ([`crate::bot::WorkerBot::per_person`]).
@@ -975,6 +992,8 @@ impl Instance {
         let test_web = test_web(state, env)?;
         let (bot, web) = worker_bot(env, state, &mut app, test_web.clone());
         install_pack_check(env, &app, bot.per_person());
+        // After the driver, whose wakes a settled candidate's run needs.
+        let checker = clax_server::candidates::install(&app);
         app.seats
             .set_limits(clax_core::seats::SeatLimits::from_env(|k| {
                 Some(var(env, k)).filter(|v| !v.is_empty())
@@ -996,6 +1015,7 @@ impl Instance {
             graced: Cell::new(false),
             analytics_read: Cell::new(false),
             bot,
+            checker,
             web,
             test_web,
             _shutdown: shutdown_tx,
@@ -1528,7 +1548,15 @@ impl InstanceDo {
             }
         };
         let evals = due.then_some(now);
-        [sweep, grants, leases, optimize, unseen, evals]
+        // A candidate still checking: at the next alarm.
+        let candidates = inst
+            .app
+            .store
+            .call(clax_store::Store::any_candidate_checking)
+            .await
+            .unwrap_or(true)
+            .then_some(now);
+        [sweep, grants, leases, optimize, unseen, evals, candidates]
             .into_iter()
             .flatten()
             .reduce(f64::min)
@@ -2185,12 +2213,24 @@ impl InstanceDo {
                 .await
                 .unwrap_or(false);
             self.prune_more.set(more);
+            // Refused candidates' branches past their keep.
+            if let Err(e) = inst
+                .app
+                .store
+                .call_async(|st| async move { st.prune_refused_candidates_async().await })
+                .await
+            {
+                tracing::warn!(error = %e, "refused candidates' prune failed");
+            }
         }
         // The packs' evals: each trial whose run ended judged, an eval
         // whose every trial is judged ended, and the stores no kept eval
         // names removed.
         let left = clax_server::pack_evals::settle_due(&inst.app).await;
         self.evals_due.set(Some(!left.is_done()));
+        // The candidates still checking, one an eviction cut short among
+        // them: settled here, each running what it has no kept result for.
+        inst.checker.settle_due().await;
     }
 }
 

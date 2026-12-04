@@ -140,7 +140,22 @@ impl Store {
         report: &Value,
         keep_others: usize,
     ) -> Result<TestResult> {
-        self.with_tx(|tx| {
+        self.with_tx(|tx| self.keep_in(tx, hash, clax_pack, build, status, report, keep_others))
+    }
+
+    /// [`Store::keep_pack_test_result`] on `tx`.
+    #[allow(clippy::too_many_arguments)]
+    fn keep_in(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        hash: &str,
+        clax_pack: &str,
+        build: &str,
+        status: TestStatus,
+        report: &Value,
+        keep_others: usize,
+    ) -> Result<TestResult> {
+        {
             tx.execute(
                 "INSERT INTO pack_test_results (hash, clax_pack, build, status, report_json, ran_at, seq)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6,
@@ -174,6 +189,37 @@ impl Store {
                 ],
             )?;
             Ok(kept)
+        }
+    }
+
+    /// Charges `usage` to `payer` ([`Store::charge_pack_tests`]) and keeps
+    /// the result its suite came to ([`Store::keep_pack_test_result`]) in
+    /// one transaction, so a suite is never charged without its result
+    /// kept, nor kept without its charge: a process stopped before it ran
+    /// the suite for nothing it charges, and one stopped after finds the
+    /// result and runs nothing again. Answers the credits charged and the
+    /// result kept after.
+    ///
+    /// # Errors
+    /// [`Store::charge_pack_tests`]'s and [`Store::keep_pack_test_result`]'s.
+    #[allow(clippy::too_many_arguments)]
+    pub fn charge_and_keep_pack_test_result(
+        &self,
+        payer: &Payer,
+        usage: &[Metered],
+        hash: &str,
+        clax_pack: &str,
+        build: &str,
+        status: TestStatus,
+        report: &Value,
+        keep_others: usize,
+    ) -> Result<(i64, TestResult)> {
+        let at = self.now_utc();
+        let ov = self.bot_overrides();
+        self.with_tx(|tx| {
+            let credits = charge_tx(tx, &ov, payer, usage, at)?;
+            let kept = self.keep_in(tx, hash, clax_pack, build, status, report, keep_others)?;
+            Ok((credits, kept))
         })
     }
 
@@ -204,25 +250,34 @@ impl Store {
     pub fn charge_pack_tests(&self, payer: &Payer, usage: &[Metered]) -> Result<i64> {
         let at = self.now_utc();
         let ov = self.bot_overrides();
-        self.with_tx(|tx| {
-            let run = match payer {
-                Payer::Person(_) => None,
-                Payer::Run { run, step, .. } => Some((run.as_str(), *step)),
-            };
-            let rows = charge_in(tx, &ov, payer.person(), run, usage, at)?;
-            let credits: i64 = rows.iter().map(|u| u.credits_milli).sum();
-            if let Some((run, _)) = run
-                && credits != 0
-            {
-                tx.execute(
-                    "UPDATE bot_runs SET credits_milli = credits_milli + ?2, updated_at = ?3
-                      WHERE id = ?1",
-                    params![run, credits, clax_core::time::stamp(at)],
-                )?;
-            }
-            Ok(credits)
-        })
+        self.with_tx(|tx| charge_tx(tx, &ov, payer, usage, at))
     }
+}
+
+/// [`Store::charge_pack_tests`] on `tx`, at `at`, under the overrides `ov`.
+fn charge_tx(
+    tx: &rusqlite::Transaction<'_>,
+    ov: &crate::bot_settings::Overrides,
+    payer: &Payer,
+    usage: &[Metered],
+    at: chrono::DateTime<chrono::Utc>,
+) -> Result<i64> {
+    let run = match payer {
+        Payer::Person(_) => None,
+        Payer::Run { run, step, .. } => Some((run.as_str(), *step)),
+    };
+    let rows = charge_in(tx, ov, payer.person(), run, usage, at)?;
+    let credits: i64 = rows.iter().map(|u| u.credits_milli).sum();
+    if let Some((run, _)) = run
+        && credits != 0
+    {
+        tx.execute(
+            "UPDATE bot_runs SET credits_milli = credits_milli + ?2, updated_at = ?3
+              WHERE id = ?1",
+            params![run, credits, clax_core::time::stamp(at)],
+        )?;
+    }
+    Ok(credits)
 }
 
 #[cfg(test)]

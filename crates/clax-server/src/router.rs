@@ -4,6 +4,7 @@
 //! testkit's delay middleware are here too.
 
 use crate::integrations::feedback as feedback_integration;
+use crate::routes::candidates;
 use crate::routes::clax_packs;
 use crate::routes::clax_runs;
 use crate::routes::{
@@ -141,6 +142,19 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
         .route(
             "/api/artifacts/{aid}/versions/{n}",
             get(artifacts::get_version),
+        )
+        .route(
+            "/api/artifacts/{aid}/versions/{n}/checks",
+            get(candidates::version_checks),
+        )
+        .route("/api/artifacts/{aid}/candidates", get(candidates::list))
+        .route(
+            "/api/artifacts/{aid}/candidates/{cid}",
+            get(candidates::get),
+        )
+        .route(
+            "/api/artifacts/{aid}/candidates/{cid}/files/{*path}",
+            get(candidates::file),
         )
         .route("/api/artifacts/{aid}/files", get(artifacts::files))
         .route(

@@ -576,9 +576,9 @@ struct Metered {
     scripts: Arc<std::sync::Mutex<Vec<Reserved>>>,
 }
 
-/// What a [`Metered`] sandbox keeps of a script: whether it may publish,
-/// whether its `clax` has `draft.publish`, and the person it runs for.
-type Reserved = (bool, bool, Option<String>);
+/// What a [`Metered`] sandbox keeps of a script: whether its `clax` has
+/// `draft.publish`, and the person it runs for.
+type Reserved = (bool, Option<String>);
 
 impl Metered {
     fn new(inner: Arc<dyn Sandbox>, library_cpu_us: u64) -> Metered {
@@ -607,7 +607,6 @@ impl Sandbox for Metered {
             limits.cpu_ms,
         ));
         self.scripts.lock().unwrap().push((
-            script.publishes,
             script
                 .ops
                 .as_ref()
@@ -845,11 +844,11 @@ async fn a_step_script_reserves_its_one_library_service() {
     assert_eq!((seen[0].0.as_str(), seen[0].1), ("Plain", 0), "{seen:?}");
 }
 
-/// A step's script is run for its run's person, and is given room for a
-/// publish's case exactly when its `clax` has `draft.publish`, inside
-/// which a version's pack suite runs.
+/// A step's script is run for its run's person, and reserves no room for
+/// a publish's case although its `clax` has `draft.publish`: a version's
+/// pack suite runs as a candidate's checks, never inside the script.
 #[tokio::test]
-async fn a_step_script_is_its_runs_persons_and_reserves_a_case_when_it_may_publish() {
+async fn a_step_script_is_its_runs_persons_and_reserves_no_case_for_its_publish() {
     let env = Env::new().await;
     let sandbox = Arc::new(Metered::new(env.sandbox.clone(), 1));
     let (_, deps) = bound_run(&env, sandbox.clone());
@@ -861,7 +860,7 @@ async fn a_step_script_is_its_runs_persons_and_reserves_a_case_when_it_may_publi
     let scripts = sandbox.scripts.lock().unwrap().clone();
     assert_eq!(
         scripts,
-        [(true, true, Some(clax_store::roles::OWNER.to_string()))],
-        "(publishes, has draft.publish, person)"
+        [(true, Some(clax_store::roles::OWNER.to_string()))],
+        "(has draft.publish, person)"
     );
 }
