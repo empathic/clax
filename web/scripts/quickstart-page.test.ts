@@ -101,6 +101,9 @@ function loadBare() {
   new Function(script)();
 }
 
+/** The jsdom instance vitest runs the page in, to give the page another address. */
+declare const jsdom: { reconfigure(settings: { url: string }): void };
+
 const signInLinks = () => [...document.querySelectorAll<HTMLAnchorElement>("a.gh")];
 
 describe("the quickstart's sign-in links", () => {
@@ -197,6 +200,134 @@ describe("the attach step names the page's address", () => {
     await settle();
     // jsdom's host is no artifact's site, so the page has neither address nor ID.
     expect(prompt()).toBe('Watch the page "Start here: Clax in five minutes" (this page) for my comments.');
+  });
+});
+
+describe("bringing your own agent", () => {
+  /** The commands and prompts the open panel offers to copy. */
+  const offered = () => [...document.querySelectorAll("#panel .cmd pre")].map((p) => p.textContent);
+  const panel = () => document.getElementById("p-body")!.textContent ?? "";
+  /** The open panel's button to the step after it. */
+  const nextStep = () => document.querySelector("#panel .actions [data-go]") as HTMLButtonElement;
+  const dimmed = (id: string) => document.querySelector(`[data-id="${id}"]`)!.classList.contains("dim");
+  const save = (state: unknown) => localStorage.setItem("clax-quickstart", JSON.stringify(state));
+  /** Opens step `id` for a reader whose saved progress is `state`. */
+  function open(id: string, state: unknown = {}) {
+    save(state);
+    history.replaceState(null, "", `#${id}`);
+    load(null);
+  }
+
+  it("offers_every_harness_its_plugins_documented_install", () => {
+    load(null);
+    const chips = [...document.querySelectorAll("#chart .chip-agent")].map((c) => c.getAttribute("data-pick"));
+    expect(chips).toEqual(["claude", "codex", "grok", "antigravity", "pi", "all"]);
+    const install = (agent: string) => { open(`install-${agent}`); return offered(); };
+    expect(install("claude")).toEqual(["claude plugin marketplace add empathic/clax && claude plugin install clax@clax"]);
+    expect(install("codex")).toEqual(["codex plugin marketplace add empathic/clax && codex plugin add clax@clax"]);
+    expect(install("grok")).toEqual(["grok plugin install empathic/clax#plugins/clax-grok --trust"]);
+    expect(install("antigravity")).toEqual(["agy plugin install https://github.com/empathic/clax/tree/main/plugins/clax-antigravity"]);
+    expect(install("pi")).toEqual(["pi install npm:@empathic/clax-pi"]);
+    expect(install("all")).toEqual(["curl -fsSL https://github.com/empathic/clax/releases/latest/download/install.sh | bash", "clax init"]);
+    // No install step sends anyone to make a token.
+    expect(panel()).not.toMatch(/token/i);
+  });
+
+  it("keeps_pages_on_clax_dev_by_one_sentence_to_the_agent", () => {
+    // Every harness gets the same sentence, Antigravity included, and no command.
+    for (const agent of ["claude", "codex", "grok", "antigravity", "pi", "all"]) {
+      open("hosted", { agent });
+      expect(offered(), agent).toEqual(["Keep my Clax pages on clax.dev"]);
+    }
+    expect(document.getElementById("p-title")!.textContent).toBe("On clax.dev");
+    expect(panel()).toContain("Your browser asks you to approve.");
+    expect(panel()).toContain("private until you share them");
+    expect(panel()).not.toMatch(/connect|session/i);
+    expect(nextStep().dataset.go).toBe("attach");
+  });
+
+  it("names_a_loopback_clax_as_a_clax_not_as_this_machine", () => {
+    // jsdom's own address is loopback, as the local stand-in for clax.dev is.
+    expect(location.hostname).toBe("localhost");
+    loadBare();
+    (document.querySelector('[data-id="hosted"]') as HTMLElement).click();
+    expect(document.getElementById("p-title")!.textContent).toBe(`On this Clax (${location.host})`);
+    expect(offered()).toEqual([`Keep my Clax pages on ${location.origin}`]);
+  });
+
+  it("names_a_self_hosted_clax_serving_the_landing_page_by_its_host", () => {
+    const before = location.href;
+    jsdom.reconfigure({ url: "https://clax.example.com/start/index.html" });
+    try {
+      loadBare();
+      (document.querySelector('[data-id="hosted"]') as HTMLElement).click();
+      expect(document.getElementById("p-title")!.textContent).toBe("On clax.example.com");
+      expect(offered()).toEqual(["Keep my Clax pages on clax.example.com"]);
+    } finally { jsdom.reconfigure({ url: before }); }
+  });
+
+  it("sends_a_local_clax_to_a_page_of_its_own_not_this_one", () => {
+    open("local", { agent: "claude", where: "local" });
+    expect(offered()).toEqual(["Make me a Clax page that explains this repository, and open it."]);
+    expect(panel()).toContain("This page lives on clax.dev, so your agent cannot change it.");
+    // Neither sign-in nor the hosted steps are on this route.
+    for (const id of ["signin", "hosted", "attach"]) expect(dimmed(id), id).toBe(true);
+    expect(dimmed("local")).toBe(false);
+    expect(document.getElementById("progress-text")!.textContent).toBe("0 of 5 steps");
+    nextStep().click();
+    expect(document.getElementById("p-title")!.textContent).toBe("Comment on a page");
+    expect(panel()).toContain("On the page your agent made");
+  });
+
+  it("chooses_where_the_pages_live_in_a_step_after_the_install", () => {
+    open("install-claude", { agent: "claude" });
+    // The install step holds its command alone: no choice, and its tip folded.
+    expect(document.querySelector("#panel [data-where]")).toBeNull();
+    expect((document.querySelector("#panel details") as HTMLDetailsElement).open).toBe(false);
+    nextStep().click();
+    expect(document.getElementById("p-title")!.textContent).toBe("Where should your pages live?");
+    expect([...document.querySelectorAll("#panel [data-where] b")].map((b) => b.textContent)).toEqual(["On clax.dev", "On this machine"]);
+    (document.querySelector('#panel [data-where="local"]') as HTMLButtonElement).click();
+    expect(saved()).toMatchObject({ agent: "claude", where: "local" });
+    expect(document.getElementById("p-title")!.textContent).toBe("On this machine");
+    // With the choice made, the install step leads straight to it.
+    open("install-claude", { agent: "claude", where: "local" });
+    expect(nextStep().dataset.go).toBe("local");
+    open("where", { agent: "claude" });
+    (document.querySelector('#panel [data-where="hosted"]') as HTMLButtonElement).click();
+    expect(saved()).toMatchObject({ where: "hosted" });
+    expect(document.getElementById("p-title")!.textContent).toBe("On clax.dev");
+    expect(dimmed("local")).toBe(true);
+    expect(document.getElementById("progress-text")!.textContent).toBe("0 of 7 steps");
+  });
+
+  it("reads_progress_saved_by_the_released_page", () => {
+    // An attached agent had reached clax.dev; an agent no longer offered is forgotten.
+    open("attach", { have: "existing", agent: "other", done: { signin: true, link: true } });
+    document.getElementById("p-close")!.click();
+    (document.querySelector('[data-id="comment"] .fab') as HTMLButtonElement).click();
+    expect(saved()).toMatchObject({ agent: null, where: null, done: { signin: true, install: true, hosted: true, attach: true, comment: true } });
+    expect(document.getElementById("progress-text")!.textContent).toBe("5 of 7 steps");
+    // A saved Pi route still opens, with the clax.dev step still to do.
+    open("install", { have: "new", agent: "pi", done: { signin: true, install: true } });
+    expect(document.querySelector('.chip-agent[data-pick="pi"]')!.classList.contains("on")).toBe(true);
+    expect(document.getElementById("progress-text")!.textContent).toBe("2 of 7 steps");
+  });
+
+  it("reads_progress_saved_with_a_connect_step", () => {
+    // A done connect step is the clax.dev step done.
+    open("attach", { have: "new", agent: "antigravity", where: "hosted", done: { signin: true, install: true, connect: true } });
+    expect(document.querySelector('.chip-agent[data-pick="antigravity"]')!.classList.contains("on")).toBe(true);
+    expect(document.querySelector('[data-id="hosted"] .fab')!.classList.contains("on")).toBe(true);
+    expect(document.getElementById("progress-text")!.textContent).toBe("3 of 7 steps");
+    (document.querySelector('[data-id="attach"] .fab') as HTMLButtonElement).click();
+    expect(saved().done).toEqual({ signin: true, install: true, hosted: true, attach: true });
+    // A link to the connect step opens the step that took its place.
+    open("connect", { agent: "codex", where: "hosted" });
+    expect(document.getElementById("p-title")!.textContent).toBe("On clax.dev");
+    // The route on this machine reads as it was saved.
+    open("comment", { agent: "claude", where: "local", done: { install: true, local: true } });
+    expect(document.getElementById("progress-text")!.textContent).toBe("2 of 5 steps");
   });
 });
 
