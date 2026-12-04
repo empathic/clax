@@ -44,7 +44,7 @@ if (cd "$T" && scripts/bump-version.sh 9.8.7 >/dev/null) && [ "$(cd "$T" && scri
     && cmp -s "$T/scripts/ensure-clax.sh" "$T/plugins/claude-code/scripts/ensure-clax.sh" \
     && cmp -s "$T/scripts/ensure-clax.sh" "$T/plugins/pi/scripts/ensure-clax.sh" \
     && grep -q '^This is Clax plugin 9.8.7\.' "$T/plugins/pi/skills/clax/SKILL.md" \
-    && python3 "$T/scripts/sync-skill-tools.py" --check >/dev/null \
+    && python3 "$T/scripts/sync-plugins.py" --check >/dev/null \
     && grep -A1 '^name = "clax-fake-exe"$' "$T/Cargo.lock" | grep '^version = "9.8.7"$' >/dev/null \
     && grep -q '^    newTag: "9.8.7"$' "$T/deploy/k8s/sqlite/kustomization.yaml" \
     && grep -q 'releases/download/v9.8.7/clax-fleet.yaml$' "$T/docs/kubernetes.md" \
@@ -105,8 +105,8 @@ else fail "a stray image version in the docs is named ($out)"; fi
 
 # A pattern that fails to match late in the list leaves every file as it was.
 fresh "$T/half"
-sed -i.bak 's/^CLAX_VERSION=/CLAX_VERSION_GONE=/' "$T/half/plugins/clax/scripts/ensure-clax.sh"
-rm "$T/half/plugins/clax/scripts/ensure-clax.sh.bak"
+sed -i.bak 's/^CLAX_VERSION=/CLAX_VERSION_GONE=/' "$T/half/scripts/ensure-clax.sh"
+rm "$T/half/scripts/ensure-clax.sh.bak"
 sums_of_tree() {
     if command -v sha256sum >/dev/null 2>&1; then (cd "$1" && find . -type f | sort | xargs sha256sum)
     else (cd "$1" && find . -type f | sort | xargs shasum -a 256); fi
