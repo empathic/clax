@@ -6,8 +6,11 @@
 // 1. This machine is signed in there by device code, the Worker's first
 //    person approving it, and the sign-in is kept in the home as the
 //    daemon and the tools keep it (`hosted/<host>/signin.json`, 0600);
-//    `clax remote new-artifacts <origin>` makes it where new artifacts
-//    go, and refuses an agent's shell;
+//    a sign-in that asks to keep new artifacts here has its token say the
+//    person ticked the box; the shim's `connect_instance` with
+//    `new_artifacts` asks no Clax but clax.dev, and says how the person
+//    sets it; `clax remote new-artifacts <origin>` makes it where new
+//    artifacts go, and refuses an agent's shell;
 // 2. the MCP shim (`clax mcp --agent claude`) publishes a page there,
 //    reads it back by its URL and by its ID, updates it and lists it;
 // 3. the person comments on the page and sends the thread: `clax feedback
@@ -216,14 +219,38 @@ async function main() {
     mkdirSync(signInDir, { recursive: true, mode: 0o700 });
     const signIn = join(signInDir, "signin.json");
     writeFileSync(signIn, JSON.stringify({ version: 1, origin, token: issued.json.token, grant_id: issued.json.grant_id, person_id: issued.json.person?.public_id, person_name: issued.json.person?.display_name, signed_in_at: new Date().toISOString() }) + "\n", { mode: 0o600 });
+    // A device sign-in that asks to keep new artifacts here, as the clients
+    // send it to clax.dev: the token comes with the person's ticked box.
+    // (One: the Worker limits how many sign-ins one address starts.)
+    const asking = await machine("/api/hosted/device/code", { client_name: "test-machine", ask_home: true });
+    const peek = await browserGet(`/api/hosted/device/${asking.json?.user_code}`);
+    check(asking.status === 200 && peek.json?.ask_home === true, "a sign-in asks to keep new artifacts here", peek.text.slice(0, 300));
+    const approvedHome = await browser("POST", `/api/hosted/device/${asking.json.user_code}/approve`, { home: true });
+    const answered = await machine("/api/hosted/device/token", { device_code: asking.json.device_code });
+    check(approvedHome.status === 200 && answered.status === 200 && answered.json?.home === true, "its token says the person keeps them here", answered.status);
+    const spare = await browser("DELETE", `/api/hosted/agent-tokens/${answered.json.grant_id}`);
+    check(spare.status === 200, "and that spare token is revoked", spare.text.slice(0, 300));
+
     const byAgent = await clax(["remote", "new-artifacts", origin], { ...env, CLAX_CHANNEL: "agent" }, dir).done();
     check(byAgent.status !== 0 && byAgent.stderr.includes("not_for_agents"), "an agent's shell may not say where new artifacts go", byAgent);
     const set = await clax(["remote", "new-artifacts", origin], { ...env, CLAX_CHANNEL: "owner" }, dir).done();
     check(set.status === 0 && set.stdout.includes(`new artifacts go to ${origin}, as Ada`), "the person makes it where new artifacts go", set);
 
-    // 2. The shim publishes and reads there.
+    // "Keep my Clax pages on <origin>" to the shim: this Clax is not
+    // clax.dev, so it is not asked; where new artifacts go stays the
+    // person's setting. (The shim starts after the setting: with new
+    // artifacts here, it would start a daemon.)
     shim = new Shim(agentEnv, project);
     await shim.connect();
+    const kept = await shim.call("connect_instance", { url_or_origin: origin, new_artifacts: true, timeout_s: 1 });
+    check(
+      !kept.isError && kept.data.status === "connected" && kept.data.new_artifacts_changed === false && kept.data.new_artifacts === origin,
+      "the shim asks no Clax but clax.dev, and leaves the person's setting",
+      kept.text.slice(0, 400),
+    );
+    check(!existsSync(join(signInDir, "pending.json")), "and started no sign-in there");
+
+    // 2. The shim publishes and reads there.
     const published = await shim.call("publish", { title: "Direct", html: "<!doctype html><title>Direct</title><main><h1>Direct</h1></main>" });
     const aid = published.data.artifact_id;
     const url = `${origin}/a/${aid}`;

@@ -1826,11 +1826,10 @@ impl ClaxTools {
     /// waited on again; a new one opens the approval page in the person's
     /// browser, once, and no other is started for
     /// [`clax_core::hosted::HOLD_OFF_S`] unless the person approves it.
-    /// With `ask_home` the approval page also asks the person to keep new
-    /// artifacts there, and their yes writes `[artifacts] new`
-    /// ([`Self::signed_in`]); a hosted Clax that refuses the question as a
-    /// field it does not know is signed in to without it. The callers ask
-    /// only the public Clax, or one the person is signed in to already.
+    /// With `ask_home`, and only for the public Clax, the approval page also
+    /// asks the person to keep new artifacts there, and their yes writes
+    /// `[artifacts] new` ([`Self::signed_in`]); a hosted Clax that refuses
+    /// the question as a field it does not know is signed in to without it.
     /// No result names the approval page, its code or the token.
     async fn sign_in(
         &self,
@@ -1850,7 +1849,7 @@ impl ClaxTools {
                     return SignedIn::HeldOff(until.to_rfc3339());
                 }
                 let known = clax_core::hosted::SignIn::load(home, origin);
-                let mut asked = ask_home;
+                let mut asked = ask_home && origin == hosted.public_origin();
                 let mut body = PendingSignIn::request(hosted.machine(), asked);
                 let mut answer = crate::hosted::post(origin, signin::DEVICE_CODE_PATH, &body).await;
                 if asked
@@ -1922,7 +1921,7 @@ impl ClaxTools {
     /// to its origin, or, when the home holds one already (the approval
     /// only answered the question), not at all, its token revoked there.
     /// `home` is the person's answer to keeping new artifacts there, when
-    /// they were asked: a yes writes `[artifacts] new`.
+    /// they were asked: a yes from the public Clax writes `[artifacts] new`.
     async fn signed_in(
         &self,
         hosted: &crate::hosted::Hosted,
@@ -1943,6 +1942,8 @@ impl ClaxTools {
                 Err(e) => return SignedIn::Failed(format!("the sign-in could not be kept: {e}")),
             },
         };
+        // Only the public Clax is trusted to say the person agreed.
+        let home = home.filter(|_| sign_in.origin == hosted.public_origin());
         if home == Some(true)
             && let Err(e) =
                 clax_core::config::NewArtifacts::Hosted(sign_in.origin.clone()).save(dir)
@@ -4395,10 +4396,7 @@ impl ClaxTools {
                     let mut out = v.clone();
                     out["call_again"] = json!(false);
                     if v["status"] == "connected" {
-                        if let Some((hosted, origin)) = self.trusted(keep, url) {
-                            return Box::pin(self.connect_direct(hosted, &origin, url, true, wait))
-                                .await;
-                        }
+                        self.not_kept_here(keep, url, &mut out);
                         self.watch_connected(url, &mut out).await;
                     }
                     return Ok(out);
@@ -4451,44 +4449,47 @@ impl ClaxTools {
             ));
             out["url"] = json!(url);
         } else {
-            let pages = self.connect_pages.clone();
-            let forget = || pages.lock().expect("connect_pages lock").remove(&id);
-            let asked = pages.lock().expect("connect_pages lock").get(&id).cloned();
+            let asked = self
+                .connect_pages
+                .lock()
+                .expect("connect_pages lock")
+                .remove(&id);
             if v["status"] == "connected"
                 && let Some((page, asked)) = asked
             {
-                if let Some((hosted, origin)) = self.trusted(keep || asked, &page) {
-                    // Kept while the person still answers there, so that
-                    // calling again with `request_id` waits on that answer.
-                    let done =
-                        Box::pin(self.connect_direct(hosted, &origin, &page, true, wait)).await;
-                    if !done.as_ref().is_ok_and(|d| d["status"] == "open") {
-                        forget();
-                    }
-                    return done;
-                }
+                self.not_kept_here(keep || asked, &page, &mut out);
                 self.watch_connected(&page, &mut out).await;
             }
-            forget();
         }
         Ok(out)
     }
 
-    /// For a `connect_instance` that asks to keep new artifacts on the
-    /// instance `url` is on (`keep`): that hosted Clax, once this machine
-    /// is signed in to it, so the person is asked on its approval page.
-    fn trusted(&self, keep: bool, url: &str) -> Option<(&crate::hosted::Hosted, String)> {
-        let (Some(hosted), None, true) = (&self.hosted, &self.on, keep) else {
-            return None;
-        };
-        let origin = hosted_origin_of(url)?;
-        clax_core::hosted::SignIn::load(hosted.home(), &origin).map(|_| (hosted, origin))
+    /// For a `connect_instance` that asked to keep new artifacts on the
+    /// instance `url` is on (`keep`), which is not the public Clax: the
+    /// result says the person sets that themselves. Only the public Clax
+    /// asks on its own approval page.
+    fn not_kept_here(&self, keep: bool, url: &str, out: &mut Value) {
+        if !keep {
+            return;
+        }
+        let origin = hosted_origin_of(url).unwrap_or_else(|| url.to_string());
+        out["new_artifacts_changed"] = json!(false);
+        if let Some(hosted) = &self.hosted {
+            let now = clax_core::config::NewArtifacts::of(hosted.home());
+            out["new_artifacts"] = json!(now.as_setting());
+            if now == clax_core::config::NewArtifacts::Hosted(origin.clone()) {
+                return;
+            }
+        }
+        out["note"] = json!(format!(
+            "Where new artifacts go is not changed: to keep them on {origin}, the person runs `clax remote new-artifacts {origin}` themselves."
+        ));
     }
 
     /// `connect_instance` for the public Clax, or a hosted Clax this
     /// machine is signed in to: signed in to by these tools
-    /// ([`Self::sign_in`]), with `keep` asking the person to keep new
-    /// artifacts there. The result is `connect_instance`'s: `status`
+    /// ([`Self::sign_in`]), with `keep` asking the person, on the public
+    /// Clax's approval page alone, to keep new artifacts there. The result is `connect_instance`'s: `status`
     /// `connected` (watching `page`, as a connection request's is; with
     /// `keep`, `new_artifacts`, `new_artifacts_changed` and a `note` when
     /// it was not changed), `open` with `call_again` (call again with the
@@ -4502,14 +4503,20 @@ impl ClaxTools {
         wait: u64,
     ) -> Outcome {
         let mut out = json!({"origin": origin, "call_again": false});
+        let ask = keep && origin == hosted.public_origin();
         let done = match clax_core::hosted::SignIn::load(hosted.home(), origin) {
-            Some(sign_in) if !keep => SignedIn::Done {
+            Some(sign_in) if !ask => SignedIn::Done {
                 sign_in: Box::new(sign_in),
                 home: None,
             },
-            _ => self.sign_in(hosted, origin, keep, wait).await,
+            _ => self.sign_in(hosted, origin, ask, wait).await,
         };
         match done {
+            SignedIn::Done { .. } if keep && !ask => {
+                out["status"] = json!("connected");
+                self.not_kept_here(true, origin, &mut out);
+                self.watch_connected(page, &mut out).await;
+            }
             SignedIn::Done { home, .. } => {
                 out["status"] = json!("connected");
                 if keep {
@@ -5772,7 +5779,7 @@ impl ClaxTools {
     }
 
     #[tool(
-        description = "Ask the person to connect this Clax to another Clax instance, so you can read a page there (a `url_or_id` another tool refused with `remote_sign_in_required`). Pass `url_or_origin` (the page's URL, or the instance's origin) and a short `reason`; the person sees one card, in the inbox and in your thread, and approves on the other instance, or answers Not now or Never. Waits for the answer (up to `timeout_s`): `status` is `connected` (with `remote`, and for an artifact's URL `watch`: you are watching it, so you show there and what is sent to you there reaches you; call the refused tool again), `dismissed`, `muted`, `not_now` (with `until`), `expired`, or `open` with `call_again` (call again with `request_id`; write the `tell_terminal` line in chat). When the person asks to keep their Clax pages on an instance (\"keep my Clax pages on clax.dev\"), pass its address with `new_artifacts: true`: its own approval page asks them, and once they agree new artifacts are published there (`new_artifacts_changed`; a `note` says why not). For clax.dev, and for an instance connected already, the person answers on that instance's approval page and no card is shown here: `open` then has no `request_id`, so call again with the same arguments. You never see a code or a token.",
+        description = "Ask the person to connect this Clax to another Clax instance, so you can read a page there (a `url_or_id` another tool refused with `remote_sign_in_required`). Pass `url_or_origin` (the page's URL, or the instance's origin) and a short `reason`; the person sees one card, in the inbox and in your thread, and approves on the other instance, or answers Not now or Never. Waits for the answer (up to `timeout_s`): `status` is `connected` (with `remote`, and for an artifact's URL `watch`: you are watching it, so you show there and what is sent to you there reaches you; call the refused tool again), `dismissed`, `muted`, `not_now` (with `until`), `expired`, or `open` with `call_again` (call again with `request_id`; write the `tell_terminal` line in chat). When the person asks to keep their Clax pages on an instance (\"keep my Clax pages on clax.dev\"), pass its address with `new_artifacts: true`: clax.dev asks them on its own approval page, and once they agree new artifacts are published there (`new_artifacts_changed`); for any other instance, and when they do not, a `note` says what to tell them. For clax.dev the person answers on its approval page and no card is shown here: `open` then has no `request_id`, so call again with the same arguments. You never see a code or a token.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,

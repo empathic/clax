@@ -435,7 +435,8 @@ With a hosted Clax there, `publish`, `list`, `tags`, `ask`, `where_to_ask`
 and `status` with no page named go to it, and an agent that works only
 there starts no daemon here. An agent cannot set it itself: tell yours
 "keep my Clax pages on clax.dev" and it asks you on clax.dev's approval
-page, where your yes sets it.
+page, where your yes sets it. For any other hosted Clax it connects it
+and gives you the `clax remote new-artifacts` command to run.
 
 You sign in once per hosted Clax, the first time something needs it, and
 the daemon publishes with the same sign-in. For clax.dev the approval page

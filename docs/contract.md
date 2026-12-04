@@ -1360,13 +1360,14 @@ the local daemon. Pi's tools do not: they use **Remote artifacts**, below.
   answer `remote_sign_in_required`, and `connect_instance` asks the
   person in their own Clax (**Connection requests**).
 - *Keeping new artifacts there.* `connect_instance` with `new_artifacts:
-  true` sends `ask_home: true` with the device sign-in, to the public
-  Clax or to a hosted Clax this machine is signed in to already, and to
-  no other: the approval page asks the person, and the token answer's
-  `home: true` writes `[artifacts] new`. A hosted Clax that refuses
-  `ask_home` as a field it does not know is asked again without it, and
-  the result says the setting was not changed. An address that is
-  neither goes through its connection request first.
+  true` sends `ask_home: true` with the device sign-in to the public Clax
+  alone, signed in there already or not: its approval page asks the
+  person, and only its token answer's `home: true` writes `[artifacts]
+  new`. A public Clax that refuses `ask_home` as a field it does not know
+  is asked again without it, and the result says the setting was not
+  changed. Any other hosted Clax is never asked: connected as before (its
+  connection request, or the sign-in held), the result's `note` gives the
+  person `clax remote new-artifacts <origin>` to run.
 
 **Remote artifacts.** A local daemon reads and comments on a connected
 remote's artifacts through that remote's REST API, with the agent token
@@ -1577,7 +1578,8 @@ in themselves (**Hosted artifacts, directly**), and its result is
 `open` (with `opened`, and a `note`; call again with the same arguments),
 `dismissed`, `expired` or `not_now` (with `until`). With `new_artifacts:
 true` a `connected` result also has `new_artifacts` (the setting now),
-`new_artifacts_changed` and, when it did not change, a `note` saying why.
+`new_artifacts_changed` and, when it did not change, a `note` saying why;
+so does a connection request's, which never changes it.
 
 For any other address, the MCP tool `connect_instance {url_or_origin |
 request_id, reason?, timeout_s?, new_artifacts?}` posts the request and
