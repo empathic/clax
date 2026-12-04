@@ -245,6 +245,15 @@ describe("bringing your own agent", () => {
     expect(install("antigravity")).toEqual(["agy plugin install https://github.com/empathic/clax/tree/main/plugins/clax-antigravity"]);
     expect(install("pi")).toEqual(["pi install npm:@empathic/clax-pi"]);
     expect(install("all")).toEqual(["curl -fsSL https://github.com/empathic/clax/releases/latest/download/install.sh | bash", "clax init"]);
+    // Claude Code also installs from inside a session, on the switch's other side.
+    open("install-claude");
+    const way = (label: string) => [...document.querySelectorAll("#panel .ways button")].find((b) => b.textContent === label) as HTMLButtonElement;
+    expect(way("Terminal").getAttribute("aria-pressed")).toBe("true");
+    way("In Claude Code").click();
+    expect(way("In Claude Code").getAttribute("aria-pressed")).toBe("true");
+    expect(offered()).toEqual(["/plugin marketplace add empathic/clax", "/plugin install clax@clax"]);
+    open("install-codex");
+    expect(document.querySelector("#panel .ways")).toBeNull();
     // No install step sends anyone to make a token.
     expect(panel()).not.toMatch(/token/i);
   });

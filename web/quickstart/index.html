@@ -241,10 +241,15 @@
     agent: { kind: "decision", kicker: "Decision", title: "Which agent do you use?",
       body: `<p>Install the Clax plugin in your agent. Pick yours:</p>` },
     "install-claude": { kind: "small", agent: "claude", kicker: "Install · Claude Code", title: "Claude Code",
-      body: `<p>In a terminal, run:</p>
-        ${cmd("claude plugin marketplace add empathic/clax &amp;&amp; claude plugin install clax@clax")}
-        <p>Then start a new Claude Code session.</p>
-        ${fold("Fewer prompts", `Claude Code asks before each tool call. To allow Clax's, add <code>"mcp__plugin_clax_clax__*"</code> to <code>permissions.allow</code> in <code>~/.claude/settings.json</code>.`)}` },
+      ways: [
+        { label: "Terminal", body: `<p>In a terminal, run:</p>
+          ${cmd("claude plugin marketplace add empathic/clax &amp;&amp; claude plugin install clax@clax")}
+          <p>Then start a new Claude Code session.</p>` },
+        { label: "In Claude Code", body: `<p>In Claude Code, run these one after the other:</p>
+          ${cmds(["/plugin marketplace add empathic/clax", "/plugin install clax@clax"], true)}
+          <p>The Clax tools work in that session once the install finishes.</p>` },
+      ],
+      body: `${fold("Fewer prompts", `Claude Code asks before each tool call. To allow Clax's, add <code>"mcp__plugin_clax_clax__*"</code> to <code>permissions.allow</code> in <code>~/.claude/settings.json</code>.`)}` },
     "install-codex": { kind: "small", agent: "codex", kicker: "Install · Codex", title: "Codex",
       body: `<p>In a terminal, run:</p>
         ${cmd("codex plugin marketplace add empathic/clax &amp;&amp; codex plugin add clax@clax")}
@@ -627,7 +632,7 @@
     if (state.agent && !state.done.install && pastInstall(id)) { state.done.install = true; save(); }
     document.getElementById("p-kicker").textContent = n.kicker;
     document.getElementById("p-title").textContent = n.kind === "small" && n.agent ? `Install for ${n.title}` : n.title;
-    let html = n.body;
+    let html = n.ways ? ways(id, n.ways) + n.body : n.body;
     if (id.startsWith("install-")) html = `<button type="button" class="linkbtn back" data-back>← All agents</button>` + html;
     if (id === "agent" || id === "install") {
       html += `<div class="choices">${Object.entries(AGENTS).map(([k, a]) => `<button type="button" data-agent="${k}" class="brandchoice${state.agent === k ? " on" : ""}" style="--brand:${BRAND[k].color}"><span class="mark">${BRAND[k].mark}</span><b>${a.label}</b></button>`).join("")}</div><p class="muted-note">Already connected? <button type="button" class="linkbtn" data-go="attach" data-skip>Skip to Attach</button></p>`;
@@ -662,6 +667,12 @@
       if (r.top < 0 || r.bottom > innerHeight) els[id].scrollIntoView({ block: "center", behavior: "smooth" });
     }
   }
+  /** An install's ways to run it, as a switch: only the picked way's steps are in the panel. */
+  const picked = {};
+  function ways(id, list) {
+    const at = picked[id] || 0;
+    return `<div class="ways" role="group" aria-label="Where to install">${list.map((w, i) => `<button type="button" data-way="${i}" aria-pressed="${i === at}">${w.label}</button>`).join("")}</div>${list[at].body}`;
+  }
   /** Whether step `id` comes after the install on the bring-your-own route. */
   function pastInstall(id) {
     if (claxbotRoute()) return false;
@@ -691,6 +702,7 @@
     if (t.dataset.show !== undefined || t.dataset.comment !== undefined) return shellClick(t);
     if (t.dataset.skip) { skipInstall(); return select("attach"); }
     if (t.dataset.back !== undefined) { allAgents(); return select("install"); }
+    if (t.dataset.way !== undefined) { picked[selected] = Number(t.dataset.way); select(selected); return panel.querySelector('.ways [aria-pressed="true"]').focus(); }
     if (t.dataset.agent) { state.agent = t.dataset.agent; state.have = "new"; save(); return select(`install-${state.agent}`); }
     if (t.dataset.done) {
       state.done[t.dataset.done] = true; save();

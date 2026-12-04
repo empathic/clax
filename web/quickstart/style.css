@@ -165,6 +165,9 @@
   .cmd { position: relative; background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px; margin: 8px 0; }
   .cmd pre { margin: 0; padding: 10px 64px 10px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .cmd button { position: absolute; right: 6px; top: 6px; font-size: 12px; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); }
+  .ways { display: flex; width: max-content; gap: 2px; padding: 3px; margin: 10px 0 2px; border-radius: 9px; background: var(--surface-2); }
+  .ways button { border: 0; background: none; padding: 5px 12px; border-radius: 7px; font-size: 13px; color: var(--muted); }
+  .ways button[aria-pressed="true"] { background: var(--surface); color: var(--fg); font-weight: 600; box-shadow: 0 0 0 1px var(--line); }
   .choices { display: grid; gap: 8px; margin: 10px 0; }
   .choices button { text-align: left; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); }
   .choices button:hover, .choices button.on { border-color: var(--accent); background: var(--accent-soft); }
