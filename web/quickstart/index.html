@@ -183,6 +183,8 @@
   const nameOf = (origin) => { const u = new URL(origin); return /^(localhost|127\.0\.0\.1|\[::1\])$/.test(u.hostname) ? `this Clax (${u.host})` : u.host; };
   /** How a link to CLAXDEV opens: in the top window on the landing page, else in a new tab. */
   const OUT = LANDING ? ' target="_top"' : ' target="_blank" rel="noopener"';
+  /** The sign-in's path: from the landing page it returns to the person's own copy of this page. */
+  const SIGNIN = LANDING ? "/auth/github?next=/start/" : "/auth/github";
   // This page's artifact ID: the first label of its own <ID>.localhost site.
   const ARTIFACT = (/^([a-z0-9]{8,})\./.exec(location.hostname) || [])[1] || "this page";
   /** The page's name in prompts: its <title>, else its heading. */
@@ -229,10 +231,10 @@
     // Getters: a copy on another hosted Clax names that Clax, known once the shell answers.
     signin: { kind: "terminal", kicker: "Start", sub: "Your account, with GitHub",
       get title() { const h = hereHosted(); return `Sign in to ${h ? nameOf(h) : "clax.dev"}`; },
-      get cta() { return `<a class="gh" href="${hereHosted() || CLAXDEV}/auth/github"${OUT}>${GH}Sign in with GitHub</a>`; },
+      get cta() { return `<a class="gh" href="${hereHosted() || CLAXDEV}${SIGNIN}"${OUT}>${GH}Sign in with GitHub</a>`; },
       get body() { const h = hereHosted(); return `<p>Start with your ${h ? `account on ${nameOf(h)}` : "clax.dev account"}. It's where your pages get public links, where you share them, and where comments come back from.</p>
-        <a class="gh wide" href="${h || CLAXDEV}/auth/github"${OUT}>${GH}Sign in with GitHub</a>
-        <p class="muted-note">Sign-in opens in a new tab; this one stays here. Come back when you're done.</p>
+        <a class="gh wide" href="${h || CLAXDEV}${SIGNIN}"${OUT}>${GH}Sign in with GitHub</a>
+        ${LANDING ? "" : `<p class="muted-note">Sign-in opens in a new tab; this one stays here. Come back when you're done.</p>`}
         <p class="muted-note">Already signed in? Press its ✓ to mark it done.</p>`; } },
     install: { kicker: "Bring your own agent", title: "Bring your own agent", sub: "Install the Clax plugin",
       body: `<p>Install the Clax plugin in your agent. Pick yours:</p>` },

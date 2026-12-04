@@ -107,13 +107,13 @@ declare const jsdom: { reconfigure(settings: { url: string }): void };
 const signInLinks = () => [...document.querySelectorAll<HTMLAnchorElement>("a.gh")];
 
 describe("the quickstart's sign-in links", () => {
-  it("sign_in_on_the_clax_serving_the_landing_page_in_the_window_around_its_chrome", async () => {
+  it("sign_in_on_the_clax_serving_the_landing_page_in_the_window_around_its_chrome_and_come_back_to_the_persons_own_copy", async () => {
     loadBare();
     await settle();
     const links = signInLinks();
     expect(links.length).toBeGreaterThan(0);
     for (const a of links) {
-      expect(a.getAttribute("href")).toBe(`${location.origin}/auth/github`);
+      expect(a.getAttribute("href")).toBe(`${location.origin}/auth/github?next=/start/`);
       expect(a.getAttribute("target")).toBe("_top");
     }
     history.replaceState(null, "", "/");
