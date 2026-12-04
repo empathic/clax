@@ -882,7 +882,7 @@ impl Sync {
             let (Some(remote), Some(token)) = (remote, token) else {
                 return Err(Stop::Gone);
             };
-            let mut c = Client::new(&remote.origin, Some(token));
+            let mut c = Client::new(&remote.origin, Some(token.clone()));
             if remote.client_kind.is_none() {
                 // Signed in before kinds were kept: the remote says which
                 // its token is. A device reads the person's apps there; an
@@ -908,6 +908,9 @@ impl Sync {
                     self.s
                         .store_call(move |st| st.set_remote_client_kind(&rid, kind))
                         .await?;
+                    let mut learned = remote.clone();
+                    learned.client_kind = Some(kind.to_string());
+                    crate::signins::learned_kind(&self.s, &learned, &token).await;
                 }
             }
             clax_rt::sendable(c.session_for(SYNC_HARNESS, SYNC_NAME))

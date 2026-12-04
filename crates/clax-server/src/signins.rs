@@ -14,16 +14,20 @@
 //!
 //! The Clax app's sign-in ([`clax_store::remotes::CLIENT_KIND_APP`]) is its
 //! person's device, with rights an agent's token has not: it is never
-//! written as a sign-in. A hosted daemon has no remotes, and none of this.
+//! written as a sign-in. Only a remote known to hold an agent token
+//! ([`CLIENT_KIND_AGENT`]) is: one signed in before kinds were kept is
+//! written once the sync learns its kind, and a sign-in holding a token
+//! learned to be the app's is removed ([`learned_kind`]). A hosted daemon
+//! has no remotes, and none of this.
 
 use crate::public;
 use clax_core::hosted::SignIn;
 use clax_http::state::AppState;
-use clax_store::remotes::{CLIENT_KIND_APP, Remote, SignedInAs};
+use clax_store::remotes::{CLIENT_KIND_AGENT, CLIENT_KIND_APP, Remote, SignedInAs};
 
 /// Whether `r`'s token is one the home's clients may use.
 fn shared(r: &Remote) -> bool {
-    r.status == "connected" && r.client_kind.as_deref() != Some(CLIENT_KIND_APP)
+    r.status == "connected" && r.client_kind.as_deref() == Some(CLIENT_KIND_AGENT)
 }
 
 /// Writes connected remote `r`'s token as the home's sign-in to its
@@ -127,5 +131,22 @@ pub async fn sync(s: &AppState) {
     if adopted {
         crate::routes::remotes::owner_only(&s.home);
         s.linked.links_changed();
+    }
+}
+
+/// The sync learned the kind of remote `r` (signed in before kinds were
+/// kept), which holds `token`: an agent token is written as the home's
+/// sign-in; the Clax app's is removed from it, if a build that shared it
+/// wrote it there.
+pub async fn learned_kind(s: &AppState, r: &Remote, token: &clax_core::Secret) {
+    if s.hosted.is_some() {
+        return;
+    }
+    if r.client_kind.as_deref() == Some(CLIENT_KIND_APP) {
+        if SignIn::load(&s.home, &r.origin).is_some_and(|i| i.token.expose() == token.expose()) {
+            SignIn::remove(&s.home, &r.origin);
+        }
+    } else {
+        keep(s, r).await;
     }
 }
