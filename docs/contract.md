@@ -1208,6 +1208,11 @@ the same routes):
 - A session registered by an agent token may take the harness `clax`:
   another Clax publishing its person's own versions. What it publishes is
   recorded with no session, as the person's by hand.
+- An artifact an agent token creates (`POST /api/artifacts`, or `publish`
+  over `/mcp`) is its person's, as one they made in the browser: it and
+  its site open to that person alone until they share it. One the owner's
+  token creates is the owner's, which people reach by the rights the owner
+  gave them ("Security model").
 - A publish (`POST /api/artifacts`, `POST /api/artifacts/<id>/versions`)
   by an agent token may name an `Idempotency-Key` (at most 200 printable
   ASCII characters, else 400 `invalid_args`): the version it makes is kept
