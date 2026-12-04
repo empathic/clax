@@ -75,52 +75,6 @@ describe("a device asking only to request a report queue", () => {
   });
 });
 
-describe("a machine asking to keep its new artifacts here", () => {
-  const asking = async (ask_home: boolean | undefined, discovery: unknown = { name: "Studio Clax" }) => {
-    history.replaceState(null, "", "/device?code=WXYZ-4821");
-    const calls = stubFetch({
-      "GET /api/hosted/me": me,
-      "GET /api/hosted/device/WXYZ-4821": { ...waiting(null), ask_home },
-      "GET /.well-known/clax": discovery,
-      "POST /api/hosted/device/WXYZ-4821/approve": { token: { id: "t1" } },
-    });
-    const m = mount(SignIn, {});
-    await settle();
-    const approve = async () => {
-      [...m.root.querySelectorAll("button")].find(b => b.textContent === "Approve")!.click();
-      await settle();
-      return calls.find(c => c.url.endsWith("/approve"))!.body;
-    };
-    return { calls, approve, box: m.root.querySelector<HTMLInputElement>('input[type="checkbox"]') };
-  };
-
-  it("shows one ticked checkbox naming this Clax, and approving sends it", async () => {
-    const { box, approve } = await asking(true);
-    expect(box!.checked).toBe(true);
-    expect(box!.closest("label")!.textContent!.trim()).toBe("Keep new artifacts from this machine on Studio Clax");
-    expect(await approve()).toEqual({ home: true });
-  });
-
-  it("sends the box unticked", async () => {
-    const { box, approve } = await asking(true);
-    box!.click();
-    await settle();
-    expect(await approve()).toEqual({ home: false });
-  });
-
-  it("names this Clax by its host when it gives no name", async () => {
-    const { box } = await asking(true, [404, {}]);
-    expect(box!.closest("label")!.textContent!.trim()).toBe(`Keep new artifacts from this machine on ${location.host}`);
-  });
-
-  it.each([false, undefined])("shows no checkbox and sends no choice for a machine that did not ask (ask_home %s)", async ask => {
-    const { box, calls, approve } = await asking(ask);
-    expect(box).toBeNull();
-    expect(await approve()).toEqual({});
-    expect(calls.some(c => c.url === "/.well-known/clax")).toBe(false);
-  });
-});
-
 describe("returning to the Clax that asked", () => {
   const to = "http://localhost:7480/a/x?publish=1";
   const press = async (m: Awaited<ReturnType<typeof approvalPage>>, label: string) => {

@@ -70,13 +70,10 @@ export const signOut = () => call<unknown>("/api/hosted/signout", "POST");
 export const tokens = () => call<{ tokens: AgentToken[] }>("/api/hosted/agent-tokens");
 export const mintToken = (label: string) => call<NewAgentToken>("/api/hosted/agent-tokens", "POST", { label });
 export const revokeToken = (id: string) => call<{ token: AgentToken | null }>(`/api/hosted/agent-tokens/${e(id)}`, "DELETE");
-/** A waiting device sign-in: the machine it names, its kind (`clax-app` for the Clax app), the loopback page of that machine's Clax to send the person back to once they decide, the scope it asks for (null for a whole sign-in; `queue.request`: a token that may only ask the person for a report queue), and whether it asks to keep its new artifacts here (`ask_home`). */
-export type DeviceRequest = { client_name: string; peer_ip: string; client_kind?: string | null; created_at: string; expires_at: string; same_address?: boolean; return_to?: string | null; scope?: string[] | null; ask_home?: boolean };
+/** A waiting device sign-in: the machine it names, its kind (`clax-app` for the Clax app), the loopback page of that machine's Clax to send the person back to once they decide, and the scope it asks for (null for a whole sign-in; `queue.request`: a token that may only ask the person for a report queue). */
+export type DeviceRequest = { client_name: string; peer_ip: string; client_kind?: string | null; created_at: string; expires_at: string; same_address?: boolean; return_to?: string | null; scope?: string[] | null };
 export const peekDevice = (code: string) => call<DeviceRequest>(`/api/hosted/device/${e(code)}`);
-/** Approves a device sign-in; `home` answers one that asked to keep its machine's new artifacts here. */
-export const approveDevice = (code: string, home?: boolean) => call<{ token: AgentToken }>(`/api/hosted/device/${e(code)}/approve`, "POST", home === undefined ? undefined : { home });
-/** This Clax's own name (`GET /.well-known/clax`), else its host. */
-export const instanceName = async () => { try { return (await call<{ name?: string }>("/.well-known/clax")).name || location.host; } catch { return location.host; } };
+export const approveDevice = (code: string) => call<{ token: AgentToken }>(`/api/hosted/device/${e(code)}/approve`, "POST");
 export const denyDevice = (code: string) => call<unknown>(`/api/hosted/device/${e(code)}/deny`, "POST");
 export const links = () => call<{ links: SharedLink[] }>("/api/hosted/links");
 /** Shares `aid` by link at `access` (null stops, which unlists it too); `listed` lists it in the public gallery or not (absent keeps it). */
