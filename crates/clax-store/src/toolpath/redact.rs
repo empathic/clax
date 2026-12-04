@@ -252,6 +252,8 @@ fn body_class(kind: &str, field: &str) -> Class {
             "asset_id" | "path" | "sha256" | "size" | "content_type" | "missing",
         ) => Safe,
         ("doc.write", "collection" | "doc_id" | "version" | "op" | "sha256") => Safe,
+        // A state's name, as a document's ID is, and how many parts went.
+        ("kept.delete", "name" | "parts") => Safe,
         ("doc.move", "from" | "to" | "collection" | "doc_id" | "version" | "sha256") => Safe,
         ("viewer.claim", "from_public_id" | "to_public_id") => Safe,
         ("thread.open", "anchor") => Anchor,

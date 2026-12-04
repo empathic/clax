@@ -73,6 +73,15 @@ pub(super) fn payer(
     })
 }
 
+/// A candidate's acceptance, as its version check is given it: what its
+/// checks decided on this build, by pack hash, and who pays as its
+/// proposal decided (`crate::candidates::Candidate::payer`).
+#[derive(Clone, Debug, Default)]
+pub(super) struct Accepting {
+    pub(super) checked: BTreeMap<String, clax_core::packs::CasesRun>,
+    pub(super) payer: Option<Payer>,
+}
+
 /// Whether `path` is under `packs/`.
 fn is_pack_path(path: &str) -> bool {
     path.starts_with("packs/")
@@ -183,6 +192,7 @@ impl Store {
         carried: &[&String],
         prev: &BTreeMap<String, FileMeta>,
         kept_only: bool,
+        accepting: Option<&Accepting>,
     ) -> Result<ToRecord> {
         let Some((packs, files)) = self.listed_of(id, expected, p, carried, prev).await? else {
             return Ok((Vec::new(), Vec::new()));
@@ -195,9 +205,16 @@ impl Store {
             p,
         };
         let n = expected + 1;
-        let tree = VersionTree::new(id, n, &packs, &files, &reader)
+        let paid_by = match accepting {
+            Some(a) => a.payer.clone(),
+            None => payer(ctx, p.run.as_ref(), p.person.as_deref()),
+        };
+        let mut tree = VersionTree::new(id, n, &packs, &files, &reader)
             .kept_only(kept_only)
-            .paid_by(payer(ctx, p.run.as_ref(), p.person.as_deref()));
+            .paid_by(paid_by);
+        if let Some(a) = accepting {
+            tree = tree.checked_by(&a.checked);
+        }
         let answered = checked(&packs, check.check(&tree).await?)?;
         let for_runs = check.for_runs(&tree, &answered).await?;
         Ok((answered, for_runs))

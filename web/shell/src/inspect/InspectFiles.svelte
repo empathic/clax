@@ -15,8 +15,8 @@
   // shows its source.
   import type { FileMeta, Version } from "../api";
   import { shownText } from "../caps/shown-text";
-  import { lineDiff } from "../ui/line-diff";
   import { versionRows } from "../view/version-rows";
+  import FileDiff from "./FileDiff.svelte";
   import { fileText, imageUrl } from "./api";
   import { type Change, type FileNode, bytesText, changeOf, comparedFiles, fileCount, fileTree, numbered, showAs } from "./model";
 
@@ -54,28 +54,9 @@
   });
   const lines = $derived(text === null ? [] : numbered(shownText(text)));
 
-  // The comparison of the open file: each side's text ("" where the side
-  // lacks the file), loaded once both are; null while either loads, and
-  // `unlike` says why it is not compared (a side that is not text).
-  const sideText = (f: Record<string, FileMeta>, p: string) => (has(f, p) ? showAs(p, f[p]).as === "text" : true);
-  const unlike = $derived(other && file !== null && (has(files, file) || has(before, file)) && !(sideText(files, file) && sideText(before, file))
-    ? "Only text is compared: this file is not text, or is too large to show, in one of the two versions." : null);
-  let diff = $state<{ before: string; after: string } | null>(null);
-  let diffFailed = $state<string | null>(null);
-  $effect(() => {
-    const [f, o, n, a, b, no] = [file, other, shown, files, before, unlike];
-    diff = null; diffFailed = null;
-    if (!o || f === null || no || (!has(a, f) && !has(b, f))) return;
-    let gone = false;
-    const read = (fs: Record<string, FileMeta>, v: number) => (has(fs, f) ? fileText(id, v, f) : Promise.resolve(""));
-    void Promise.all([read(b, o.n), read(a, n)]).then(
-      ([x, y]) => { if (!gone) diff = { before: x, after: y }; },
-      e => { if (!gone) diffFailed = `It could not be compared: ${e instanceof Error ? e.message : String(e)}`; },
-    );
-    return () => { gone = true; };
-  });
-  const diffLines = $derived(diff ? lineDiff(diff.before, diff.after) : []);
-  const mark = { same: "  ", del: "- ", add: "+ " } as const;
+  // The comparison of the open file (FileDiff): the version compared with
+  // is its before, the version shown its after.
+  const readSide = (o: Version, n: number, f: string) => (side: "before" | "after") => fileText(id, side === "before" ? o.n : n, f);
   const openChange = $derived(other && file !== null ? change(file) : null);
   const changeLine = (c: Change, from: number, to: number) =>
     c === "added" ? `Added in v${to}: not in v${from}.` : c === "removed" ? `Removed in v${to}: only v${from} has it.` : c === "same" ? `The same in v${from} and v${to}.` : `From v${from} to v${to}.`;
@@ -124,16 +105,7 @@
         <h3>{shownText(file)}</h3>
         <p data-compare={openChange}>{changeLine(openChange ?? "changed", other.n, shown)} {m.content_type} · {bytesText(m.size)}</p>
       </div>
-      {#if unlike}
-        <p class="inone">{unlike}</p>
-      {:else if diffFailed}
-        <p class="ierr" role="alert">{diffFailed}</p>
-      {:else if !diff}
-        <p class="inone">Loading…</p>
-      {:else}
-        {#if diff.before === diff.after}<p class="inone">No line changed.</p>{/if}
-        <div class="isrc" role="region" aria-label="Changes" tabindex="-1"><pre class="itx idiff">{#each diffLines as l, i (i)}<span class={l.kind}>{mark[l.kind]}{shownText(l.text)}</span>{/each}</pre></div>
-      {/if}
+      <FileDiff path={file} before={has(before, file) ? before[file] : undefined} after={meta ?? undefined} read={readSide(other, shown, file)} label="Changes" />
     {:else if !meta}
       <p class="inone">v{shown} has no file “{shownText(file)}”.</p>
     {:else}
@@ -182,9 +154,6 @@
   .isrc pre { margin: 0; padding: 8px 10px; font: 12.5px/1.55 var(--mono); white-space: pre; }
   .iln { flex: none; text-align: right; color: var(--muted); background: var(--hover); border-right: 1px solid var(--border); user-select: none; }
   .itx { flex: 1; min-width: 0; }
-  .idiff span { display: block; }
-  .idiff .add { background: var(--tag-green-bg); color: var(--tag-green-fg); }
-  .idiff .del { background: var(--tag-red-bg); color: var(--tag-red-fg); }
   .iimg { display: block; max-width: 100%; height: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); background: repeating-conic-gradient(var(--hover) 0 25%, transparent 0 50%) 0 0 / 16px 16px; }
   @media (max-width: 700px) { .ifiles { grid-template-columns: minmax(0, 1fr); } .isrc { max-height: none; } }
 </style>

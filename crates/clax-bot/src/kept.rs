@@ -19,7 +19,9 @@
 //!   the run may still use the state) and kept with the open step
 //!   (`Store::set_step_kept_once`), so a step executed again (a crash, a
 //!   park, a failed commit) begins with the same snapshot whatever was
-//!   committed since. The script is given it as
+//!   committed since, once the host says the run may still use the state
+//!   ([`BotHost::kept_check`]); a run that may not ends `forbidden` before
+//!   its script runs, as at a first read. The script is given it as
 //!   `clax_bot_sandbox::Script::kept` ([`StepSession::kept`]). The step's
 //!   commit clears it, and its payload keeps, under `kept`, the state's
 //!   `name`, the parts and versions it `began` with, those its calls
@@ -417,11 +419,13 @@ impl KeptProvider {
     }
 
     /// The snapshot step `cx` begins with: the one the open step keeps,
-    /// else every part of the state as the host reads it now, kept with
-    /// the step (the first written wins). `Ok(Err)` for a read the host
-    /// refused, which the script step answers for the script
-    /// ([`StepSession::kept`]); `Err` for the store's errors, which fail
-    /// the tick.
+    /// once the host says the run may still use the state (reference
+    /// 13.8: a snapshot is checked whenever it is read, a step made again
+    /// included), else every part of the state as the host reads it now,
+    /// kept with the step (the first written wins). `Ok(Err)` for a check
+    /// or read the host refused, which the script step answers for the
+    /// script ([`StepSession::kept`]); `Err` for the store's errors, which
+    /// fail the tick.
     async fn snapshot(
         &self,
         cx: &StepCx<'_>,
@@ -429,6 +433,9 @@ impl KeptProvider {
         name: &str,
     ) -> clax_core::Result<Result<Snapshot, HostError>> {
         if let Some(text) = self.store.step_kept(&run.id, cx.step)? {
+            if let Err(e) = self.host.kept_check(run, name).await {
+                return Ok(Err(e));
+            }
             return Ok(Snapshot::parse(&text));
         }
         let parts = match self.host.kept_read(run, name, None).await {

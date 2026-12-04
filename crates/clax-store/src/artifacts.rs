@@ -990,9 +990,10 @@ pub(super) enum VersionStep<'a> {
     Restore { from: u32, unchanged: &'a [String] },
     /// A candidate accepted: written as [`VersionStep::Write`] is, from a
     /// publish of the files read from its branch and checked against its
-    /// record, its packs answered from the results its checks kept
+    /// record, its packs answered from what its checks decided on this
+    /// build and paid for as its proposal decided (`.0`), and no case run
     /// (`crate::candidates`).
-    Candidate,
+    Candidate(&'a super::packs::Accepting),
 }
 
 /// The paths of `prev` a new version made from `p` carries: every one `p`
@@ -1619,7 +1620,7 @@ impl Store {
         };
         Ok(
             match self
-                .propose_with(ctx, id, p, session_id, None, &runner)
+                .propose_with(ctx, id, p, session_id, None, None, &runner)
                 .await?
             {
                 Made::Published(a, v, _) => Proposed::Published(a, v),
@@ -1685,7 +1686,7 @@ impl Store {
         p.run = Some((entry.run_id().to_string(), entry.step_n()));
         let bot = BotCall { entry, guard };
         match self
-            .propose_with(ctx, id, p, session_id, Some(bot), &runner)
+            .propose_with(ctx, id, p, session_id, Some(bot), None, &runner)
             .await?
         {
             Made::Published(_, _, Some(j)) => Ok(BotProposed::Journaled(j)),
@@ -1697,8 +1698,14 @@ impl Store {
         }
     }
 
-    /// The proposal of [`Store::propose_version_async`] and
-    /// [`Store::propose_version_journaled`] once a runner is installed.
+    /// The proposal of [`Store::propose_version_async`],
+    /// [`Store::propose_version_journaled`] and [`Store::propose_restore_async`]
+    /// once a runner is installed. A restore (`restore`: the version
+    /// restored and the paths whose bytes equal the current version's)
+    /// puts every file of the new version, so it carries nothing, and its
+    /// paths are history, not checked as a publish's; with nothing to
+    /// check it is recorded as [`VersionStep::Restore`].
+    #[allow(clippy::too_many_arguments)]
     async fn propose_with(
         &self,
         ctx: &AuditCtx,
@@ -1706,11 +1713,14 @@ impl Store {
         p: ValidatedPublish,
         session_id: Option<&str>,
         bot: Option<BotCall<'_>>,
+        restore: Option<(u32, &[String])>,
         runner: &super::candidates::Runner,
     ) -> Result<Made> {
         let current = self.get_artifact(id)?.ok_or(CoreError::NotFound)?;
-        for path in put_paths(&p) {
-            clax_core::publish::check_path_for(path, current.legacy_paths)?;
+        if restore.is_none() {
+            for path in put_paths(&p) {
+                clax_core::publish::check_path_for(path, current.legacy_paths)?;
+            }
         }
         let Some(expected) = p.if_version else {
             return Err(CoreError::invalid(
@@ -1723,10 +1733,13 @@ impl Store {
                 current: current.current_version,
             });
         }
-        let prev = self
-            .get_version(id, expected)?
-            .map(|v| v.files)
-            .unwrap_or_default();
+        let prev = match restore {
+            Some(_) => BTreeMap::new(),
+            None => self
+                .get_version(id, expected)?
+                .map(|v| v.files)
+                .unwrap_or_default(),
+        };
         check_collisions(
             carried_of(&prev, &p, false)
                 .into_iter()
@@ -1776,7 +1789,10 @@ impl Store {
                         &p,
                         &prev,
                         session_id,
-                        VersionStep::Write,
+                        match restore {
+                            Some((from, unchanged)) => VersionStep::Restore { from, unchanged },
+                            None => VersionStep::Write,
+                        },
                         |tx, n| {
                             self.record_key_in(tx, &p, id, n)?;
                             let Some(bot) = &bot else {
@@ -2004,11 +2020,13 @@ impl Store {
     /// ([`clax_core::manifest::render_over`]). The
     /// caller validates `declaration` ([`RestoreDeclaration::validated`]);
     /// the restored files are not validated as a publish's are, being
-    /// history. Their packs pass the version check as any version's do
-    /// (`crate::packs`): a restore whose packs are refused, or undecided
-    /// on this build, is refused ([`CoreError::PackRefused`]), and one
-    /// that lists packs with no check installed is refused
-    /// `packs_unavailable`.
+    /// history. Their packs pass the version check in one step, as a
+    /// publish's do with no runner installed ([`Store::publish_version_async`]):
+    /// a restore whose packs are refused is refused
+    /// ([`CoreError::PackRefused`]), one whose packs are undecided on this
+    /// build has their cases run first, and one that lists packs with no
+    /// check installed is refused `packs_unavailable`. The
+    /// `versions:restore` route proposes instead ([`Store::propose_restore_async`]).
     pub async fn restore_version_declaring_async(
         &self,
         ctx: &AuditCtx,
@@ -2018,6 +2036,80 @@ impl Store {
         session_id: Option<&str>,
         declaration: RestoreDeclaration,
     ) -> Result<(Artifact, Version)> {
+        let (p, unchanged) = self.restore_publish(id, n, if_version, declaration).await?;
+        self.write_version_step_async(
+            ctx,
+            id,
+            if_version,
+            &p,
+            &BTreeMap::new(),
+            session_id,
+            VersionStep::Restore {
+                from: n,
+                unchanged: &unchanged,
+            },
+            |_, _| Ok(()),
+        )
+        .await
+        .map(|(a, v, ())| (a, v))
+    }
+
+    /// Proposes the restore of [`Store::restore_version_declaring_async`]
+    /// as the next version of `id`, exactly as [`Store::propose_version_async`]
+    /// proposes a publish of the same files: restored in one step when its
+    /// packs have no cases to run on this build (or no runner settles
+    /// candidates here), else a candidate whose checks run them and which
+    /// is published, labelled and noted as the restore, when they pass
+    /// (its `version.publish` then names the candidate, not
+    /// `restored_from`).
+    ///
+    /// # Errors
+    /// [`Store::restore_version_declaring_async`]'s, and
+    /// [`Store::propose_version_async`]'s refusals that need no case to
+    /// run.
+    pub async fn propose_restore_async(
+        &self,
+        ctx: &AuditCtx,
+        id: &ArtifactId,
+        n: u32,
+        if_version: u32,
+        session_id: Option<&str>,
+        declaration: RestoreDeclaration,
+    ) -> Result<super::candidates::Proposed> {
+        use super::candidates::Proposed;
+        let Some(runner) = self.candidate_runner() else {
+            return self
+                .restore_version_declaring_async(ctx, id, n, if_version, session_id, declaration)
+                .await
+                .map(|(a, v)| Proposed::Published(a, v));
+        };
+        let (p, unchanged) = self.restore_publish(id, n, if_version, declaration).await?;
+        Ok(
+            match self
+                .propose_with(ctx, id, p, session_id, None, Some((n, &unchanged)), &runner)
+                .await?
+            {
+                Made::Published(a, v, _) => Proposed::Published(a, v),
+                Made::Checking(c, checks) => Proposed::Checking(c, checks),
+            },
+        )
+    }
+
+    /// The publish that restores version `n` of `id` over version
+    /// `if_version` with `declaration`, putting every file of `n`, and the
+    /// paths (other than `index.html`, and a `clax.json` the declaration
+    /// rewrites) whose bytes equal `if_version`'s.
+    ///
+    /// # Errors
+    /// `Conflict` when `if_version` is not the current version; `NotFound`
+    /// for an unknown artifact or version `n`; the content store's.
+    async fn restore_publish(
+        &self,
+        id: &ArtifactId,
+        n: u32,
+        if_version: u32,
+        declaration: RestoreDeclaration,
+    ) -> Result<(ValidatedPublish, Vec<String>)> {
         let current = self.get_artifact(id)?.ok_or(CoreError::NotFound)?;
         if if_version != current.current_version {
             return Err(CoreError::Conflict {
@@ -2106,21 +2198,7 @@ impl Store {
             })
             .map(|(path, _)| path.clone())
             .collect();
-        self.write_version_step_async(
-            ctx,
-            id,
-            if_version,
-            &p,
-            &BTreeMap::new(),
-            session_id,
-            VersionStep::Restore {
-                from: n,
-                unchanged: &unchanged,
-            },
-            |_, _| Ok(()),
-        )
-        .await
-        .map(|(a, v, ())| (a, v))
+        Ok((p, unchanged))
     }
 
     /// [`Store::publish_version_async`] journaled as `entry` in the
@@ -2407,13 +2485,13 @@ impl Store {
         // The packs it carries, checked before anything of it is written
         // (`crate::packs`); a pushed commit refused before for its packs'
         // tests is answered from what was kept of them.
-        let kept_only = match step {
-            VersionStep::Adopt(commit) => self.push_refused_for_tests(id, commit)?,
-            VersionStep::Candidate => true,
-            _ => false,
+        let (kept_only, checked) = match step {
+            VersionStep::Adopt(commit) => (self.push_refused_for_tests(id, commit)?, None),
+            VersionStep::Candidate(accepting) => (true, Some(accepting)),
+            _ => (false, None),
         };
         let packs = self
-            .version_packs_to_record(ctx, id, expected, p, &carried, prev, kept_only)
+            .version_packs_to_record(ctx, id, expected, p, &carried, prev, kept_only, checked)
             .await?;
         self.clear_stray_locked(id, n, p.step.as_deref()).await?;
         // The step's mark as the store holds it now: a new one once its
@@ -2454,7 +2532,7 @@ impl Store {
         if expected > 0
             && matches!(
                 step,
-                VersionStep::Write | VersionStep::Restore { .. } | VersionStep::Candidate
+                VersionStep::Write | VersionStep::Restore { .. } | VersionStep::Candidate(_)
             )
         {
             // Every agent's repository token blind to the publisher goes
@@ -2481,7 +2559,7 @@ impl Store {
         }
         // Whether this call made `n` (an adopted commit may already be it).
         let written = match step {
-            VersionStep::Write | VersionStep::Restore { .. } | VersionStep::Candidate => {
+            VersionStep::Write | VersionStep::Restore { .. } | VersionStep::Candidate(_) => {
                 let write = VersionWrite {
                     carry: carried.iter().map(|p| p.as_str()).collect(),
                     put,
@@ -2631,7 +2709,7 @@ impl Store {
         if result.is_err()
             && made
             && let Err(e) = match step {
-                VersionStep::Write | VersionStep::Restore { .. } | VersionStep::Candidate => {
+                VersionStep::Write | VersionStep::Restore { .. } | VersionStep::Candidate(_) => {
                     self.content.remove_version(id, n).await
                 }
                 VersionStep::Adopt(commit) => self.content.untag_pushed(id, n, commit).await,

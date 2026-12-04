@@ -249,6 +249,20 @@ pub const PROBE_BACKOFF: Duration = Duration::from_secs(30);
 /// The longest wait between checks that cannot tell.
 pub const PROBE_BACKOFF_MAX: Duration = Duration::from_secs(15 * 60);
 
+/// The back-off (ms) after one of `last` (`0.0`: none before):
+/// [`PROBE_BACKOFF`], then doubling up to [`PROBE_BACKOFF_MAX`]. The
+/// Worker's one back-off, for whatever it tries again on its own.
+#[must_use]
+pub fn next_backoff_ms(last: f64) -> f64 {
+    let first = PROBE_BACKOFF.as_millis() as f64;
+    let max = PROBE_BACKOFF_MAX.as_millis() as f64;
+    if last <= 0.0 {
+        first
+    } else {
+        (last * 2.0).min(max)
+    }
+}
+
 /// When the binding's check runs (its clock injected as `now_ms`): at
 /// most one at a time, never again once one answered either way, and
 /// after one that could not tell, not before its back-off passed.
@@ -279,13 +293,7 @@ impl ProbePlan {
         match check {
             BindingCheck::Usable | BindingCheck::Unusable(_) => self.answered = true,
             BindingCheck::Unknown => {
-                let first = PROBE_BACKOFF.as_millis() as f64;
-                let max = PROBE_BACKOFF_MAX.as_millis() as f64;
-                self.backoff_ms = if self.backoff_ms == 0.0 {
-                    first
-                } else {
-                    (self.backoff_ms * 2.0).min(max)
-                };
+                self.backoff_ms = next_backoff_ms(self.backoff_ms);
                 self.next_at_ms = now_ms + self.backoff_ms;
             }
         }

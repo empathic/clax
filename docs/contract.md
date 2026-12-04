@@ -343,7 +343,13 @@ location). `clax publish` prints the line after the URL and puts
 `waiting`. A clax's packs (`packs/<name>/`, the Pack API reference) are
 part of its source and wait for nothing: a version that changes them is
 published as any other, once their tests pass (the Pack API reference,
-9.2).
+9.2). A version whose packs' cases ran as a candidate's checks carries
+`candidate` (`{id, state, base, url}`) and `checked`, `checked: <passed>
+of <total> cases passed` over its packs' cases; `clax publish` prints that
+line after the URL. `clax publish --no-wait` (an update) sends `Prefer:
+respond-async`: a version whose cases must run is not waited for, and it
+prints the candidate (`{id, url, candidate}` with `--json`), which is
+published or refused after; one with nothing to check publishes at once.
 
 With `tags`, the tool first reads the tags there are (`GET /api/tags`): a
 name that is none fails the call with `unknown_tag`, naming the tags there
@@ -377,7 +383,15 @@ this way, with that version's declaration. An `X-Clax-Session`, when given, must
 name a live session (400 `unknown_session` otherwise), which the version
 records. It
 answers as a publish does (201 `{artifact, version, url, note_truncated}`),
-and a `version` event follows. Errors: 409 `conflict` with `current` when
+and a `version` event follows. Its packs are checked as a publish's are:
+a restore that brings back a pack whose cases must run on this build
+(none kept for its hash on this build, as after a new build) is proposed
+as a candidate, exactly as a publish of the same files is. The request
+waits for it and answers 201 with `candidate` beside the version, or the
+candidate's refusal; with `Prefer: respond-async` it answers 202
+`{candidate, url}` at once. The version a candidate becomes is labelled
+and noted as the restore, and its `version.publish` names the candidate
+in place of `restored_from`. Errors: 409 `conflict` with `current` when
 `if_version` is not the current version; 404 `not_found` for an unknown
 artifact or version; 400 `invalid_args` when `version` or `if_version` is
 missing; 400 `live_page` for a live page. On a hosted Clax it needs
@@ -8038,7 +8052,8 @@ A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `sh
   them from a click handler (all but `notify.list` and `notify.cancel`
   reject `no_gesture` otherwise). `location.watch` follows the device only
   while the app is on screen. See "Device capabilities in the Clax app"
-  below.
+  under "Runtime capabilities in detail" in Clax's
+  `docs/contract.md`.
 - `home` (Clax's own): the Clax app's home screen. Declaring it grants
   nothing: the app serves it to the one app it shows as its home screen,
   and `use("home")` resolves `null` for every other app, in a browser and
@@ -8049,7 +8064,9 @@ A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `sh
   `true`), `shown()` once the home screen is drawn, `tiles(list)`
   after each render that moves its tiles, `chrome()` (the window's form
   and the pointer in use), and `on(name, fn)`. Types: `ClaxExtensions.Home` in
-  `clax-extensions.d.ts`. See "The home screen's capability" below.
+  `clax-extensions.d.ts`. See "The home screen's capability"
+  under "Runtime capabilities in detail" in Clax's
+  `docs/contract.md`.
 - `bot` (Clax's own): the clax's ClaxBot agents, for whoever answers for
   the clax (on a person's own Clax its owner, on a hosted one its maker;
   `null` for anyone else).
@@ -8061,7 +8078,9 @@ A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `sh
   `done` is the kind's result and `on("step" | "parked" | "resumed", fn)`
   says how it goes. Declare `{"bot": {}}`; `{"bot": {"pays": "author"}}`
   is refused at start for now. Types: `ClaxExtensions.Bot` in
-  `clax-extensions.d.ts`. See "The `bot` capability" below.
+  `clax-extensions.d.ts`. See "The `bot` capability"
+  under "Runtime capabilities in detail" in Clax's
+  `docs/contract.md`.
 - `permissions`: `state()` and `request()`; the only prompt is the consent
   to the first page-written comment.
 
@@ -10512,9 +10531,9 @@ the body below.
 | Kind | Body | Recorded at |
 |---|---|---|
 | `artifact.create` | `title, kind (html\|live), icon, capabilities, contract_version`; `forked_from{artifact_id, n}` on a fork | first publish, a fork, or a live page's creation |
-| `version.publish` | `n, label, note, title, files{path:{sha256,size,content_type}}, content_sha256, carried[paths], addresses[thread IDs], by_page`; `source{artifact_id, n}` on a fork's version 1; `restored_from` (the version restored) for a restore; `candidate` for a version that accepts a candidate (its step then has two parents: the path's previous step and the candidate's last) | every version write, a restore (`versions:restore`) included; for a restore, `carried` names only the files (other than `index.html`) whose bytes equal the previous version's |
+| `version.publish` | `n, label, note, title, files{path:{sha256,size,content_type}}, content_sha256, carried[paths], addresses[thread IDs], by_page`; `source{artifact_id, n}` on a fork's version 1; `restored_from` (the version restored) for a restore made at once (one proposed as a candidate has `candidate` instead); `candidate` for a version that accepts a candidate (its step then has two parents: the path's previous step and the candidate's last) | every version write, a restore (`versions:restore`) included; for a restore, `carried` names only the files (other than `index.html`) whose bytes equal the previous version's |
 | `version.push_refused` | `commit, person, session, reason (unknown_person\|person_revoked\|not_a_person\|no_right\|session_ended\|foreign_session\|grant_ended\|push_too_large\|invalid_manifest\|invalid_capabilities\|admin_only\|invalid_pack\|packs_unavailable)`, and `detail` (`{message, refusals, unread?, cut?}`, at most 16 KiB) for a pack refusal (`system:daemon`) | a commit pushed to an artifact's repository left unrecorded because its pusher may not publish the artifact, its trees are too large, its `clax.json` is not a valid manifest or changes the declaration or `bot` its pusher does not administer, or the packs it lists are refused; once per commit |
-| `version.propose` | `candidate, base, files{path:{sha256,size,content_type}}, content_sha256, person, session?, run?, commit?` | a version proposed as a candidate on version `base`: one whose packs have cases to run before it is accepted (`docs/superpowers/specs/2026-12-03-proposed-versions-design.md`); its step's parent in an artifact's path is the step of its base version |
+| `version.propose` | `candidate, base, files{path:{sha256,size,content_type}}, content_sha256, person, session?, run?, commit?` | a version proposed as a candidate on version `base`: one whose packs have cases to run before it is accepted (`docs/superpowers/specs/2026-12-03-proposed-versions-design.md`); its step's parent in an artifact's path is the step of its base version. Every later record of the candidate (`check.start`, `check.result`, `version.refuse`, and the `version.publish` that accepts it) carries the actor, channel, git state and tool call this record was made under, as a publish of the same files with no case to run would; a candidate whose proposal is not recorded reads as `anonymous` |
 | `check.start` | `check, candidate` (or `n`, a version checked again on a new build), `name, pack, hash, build` | a check started on a candidate (`cases:<pack>`: that pack's cases), or on a version |
 | `check.result` | `check, candidate` (or `n`), `name, pack, hash, build, outcome (passed\|failed\|inconclusive\|skipped), passed, total, failing[{name, code}], compute, credits_milli, charged, charged_run`; never a case's values | a check decided; `skipped` for a check still running when its candidate was refused for another reason, or a re-run nobody could be charged for |
 | `version.refuse` | `candidate, base, reason, failed[check names], current?` (the current version, for `conflict`), `commit?` | a candidate refused: it gets no version number, and in an artifact's path its steps are a dead end |
@@ -10524,6 +10543,7 @@ the body below.
 | `asset.delete` | `asset_id, path, size, content_type` | asset deletes |
 | `doc.write` | `collection, doc_id, version, op (set\|update\|delete\|str_replace\|acquire), sha256` (`null` for a delete; never content) | `db_*` writes |
 | `doc.move` | `from, to, collection, doc_id, version, sha256` | a private document following a viewer claimed for the owner |
+| `kept.delete` | `name, parts` (the state's name, and how many parts it had; never a value) | a clax's long-lived state deleted whole (`DELETE /api/artifacts/<id>/kept/<name>`), recorded in the artifact's store in the deletion's transaction; a delete that found no part records nothing |
 | `viewer.claim` | `from_public_id, to_public_id` | a claim that retires a public ID; a record naming `from_public_id` resolves to `to_public_id` |
 | `thread.open` | `version_n, anchor{kind, selector, quote, prefix, suffix, html_hash, file, route}, live_path, has_clip, first_comment_id` | a new thread, followed by its first `comment.add`; a thread on the whole artifact has `anchor.kind` `artifact` and `anchor.file` `""`, and its step's description reads `Opened thread <ID> about the whole artifact on version <n> of …` |
 | `comment.add` | `comment_id, body, author_kind, author_name, via_harness, via_page` | every comment; a viewer comment that reopens a resolved thread records `comment.add` then `thread.reopen` (a comment never reopens a queue's report: its reopen does, recording `comment.add`, `thread.reopen` and `queue.reopen`) |
@@ -11175,7 +11195,7 @@ handle, `*system` as "Clax".
 | `POST /api/bot/runs {thread_ids, artifact_id}`; a send or batch with `to: "claxbot"`; `POST /api/artifacts:new` with `build: "claxbot"`; a person's comment on a thread whose last run ended | the sender (a person, or their agent: the run acts for that person); SameOrigin | `bot.run_start`, or `bot.refused` and 403 `no_flag`, `credits_exhausted`, `not_configured` or `model_not_priced` before any model call |
 | `POST /api/bot/runs {thread_ids, artifact_id, kept}`: the run started on the artifact's long-lived state `kept` (one or more path segments of the store's grammar, else 400 `invalid_name`), which its scripts reach as the global `kept` | the sender, when they hold `clax-db` `write` at level `admin` on the artifact (the owner always; on a hosted Clax at the level the artifact's share gives them), else 403 `forbidden` and no run | `bot.run_start` |
 | `GET /api/artifacts/<id>/kept` → `{states: [{name, bytes, updated_at, parts: [{part, version, bytes, updated_at}]}]}`, in name order, a state with no part not listed; never a part's value | those who may start a run on the artifact's states (the row above; 403 `forbidden`), and read the artifact (else 404); agents 403 `not_for_agents` | — |
-| `DELETE /api/artifacts/<id>/kept/<name>` → `{name, parts}`: removes every part of the state, in one transaction of the artifact's store (400 `invalid_name`); runs on it are not refused or stopped: a run's next `kept.read` finds its parts absent, and a commit pinned to a version it read meets `conflict`; the snapshot a run's open step began with is kept until that step commits | the same; SameOrigin | — |
+| `DELETE /api/artifacts/<id>/kept/<name>` → `{name, parts}`: removes every part of the state, in one transaction of the artifact's store (400 `invalid_name`); runs on it are not refused or stopped: a run's next `kept.read` finds its parts absent, and a commit pinned to a version it read meets `conflict`; the snapshot a run's open step began with is kept until that step commits; recorded as `kept.delete` under the caller | the same; SameOrigin | — |
 | `GET /api/bot/runs?artifact=`, `GET /api/bot/runs/<id>`, `GET /api/bot/runs/<id>/events` | the person a run acts for, admins, and anyone who may read its artifact (read-only); a live page's runs the owner's alone; on a hosted Clax an admin as below | `view.run` |
 | `GET /api/artifacts/<id>/runs` → `{runs}`: every run on the clax of every kind, newest first (at most 100), without steps, each as `GET /api/bot/runs?artifact=` shows it with `origin` (`thread`, `brief`, `agent` a run of the clax's agents, `page` such a run its page started, `eval` a trial of an eval of one of its packs, `other` a host's run bound into it), `agent` (`<pack>/<agent>` or a variant's path, for `agent`, `page` and `eval`; `null` otherwise and to an overseer) and `eval` (the trial's eval ID, else `null`) | whoever may list `GET /api/bot/runs?artifact=` (else 404), each run as that route and `GET /api/bot/runs/<id>` show it: a thread's or a brief's run every such caller's; an agent's, a page's and an eval's their person's and admins' alone; agents 403 `not_for_agents` | — |
 | `POST /api/bot/runs/<id>/cancel`, `GET /api/bot/runs/<id>/draft/<path>` | the person it acts for and admins (403 `not_permitted`, a draft 404); on a hosted Clax a draft for an admin only at an artifact they made | `bot.cancel` |
@@ -13179,11 +13199,12 @@ was made; and a run's end, sent until it is acknowledged.
   (`GET`, a pack of version `n` as `claude.pack` loads it: `{name,
   clax_pack, hash, data, pack_data_changed, needs, surface, library,
   self_prefixes, module}`, `pack_data_changed` why its library may not
-  write now under the `data` rule (a message starting
-  `pack_data_changed`, or `null`: always `null` while no hash of the pack
-  is approved), its surface in the canonical manifest notation and `module` the
-  path of the next route; 404 for a name that is no pack of that version,
-  and always on a hosted Worker) and `packs/<name>/lib.mjs?version=<n>&sha256=<hex>`
+  write now under the `data` rule, judged against the pack of the same
+  name in the clax's current version (a message starting
+  `pack_data_changed`, or `null` when it may, as it may when the current
+  version has no pack of that name), its surface in the canonical manifest
+  notation and `module` the path of the next route; 404 for a name that
+  is no pack of that version) and `packs/<name>/lib.mjs?version=<n>&sha256=<hex>`
   (`GET`, that pack's library as the page's module, `text/javascript`,
   cached for good: Clax makes it of the version's `lib.js` and its address
   names its text's SHA-256; another hash is 404). `version` is a canonical

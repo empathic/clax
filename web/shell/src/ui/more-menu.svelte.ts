@@ -6,6 +6,7 @@
 import type { Component } from "svelte";
 import type WhoT from "./Who.svelte";
 import { getToken } from "../api";
+import { onHost } from "../transport";
 import type { ArtifactController } from "../view/artifact-controller";
 
 /** What the more menu's Publish item says and opens. */
@@ -100,11 +101,13 @@ export const analyticsOpen = { get current(): (() => void) | null { return analy
 export function setAnalyticsOpener(f: (() => void) | null): void { analyticsOpener = f; }
 
 /** Whether this browser may open a clax's Inspect page (`/inspect/<id>`,
- * one of the gallery's pages): on a local daemon every browser may; on a
- * hosted one a signed-in member, never a guest or a visitor with no
- * session, whom the hosted gate sends to sign in. False until
+ * one of the gallery's pages), and so whether anything links to it (the
+ * more menu's Inspect, the version menu's proposed versions): on a local
+ * daemon every browser may; on a hosted one a signed-in member, never a
+ * guest or a visitor with no session, whom the hosted gate sends to sign
+ * in; never in the Clax app, whose addresses are its own. False until
  * `loadMoreMenu` has asked. */
-export const inspectable = { get current(): boolean { return inspectOk; } };
+export const inspectable = { get current(): boolean { return inspectOk && !onHost(); } };
 
 /** The hosted Clax's documents once `loadMoreMenu` has asked for them, else null. */
 export const legal = { get current(): LegalLinks | null { return legalLinks; } };

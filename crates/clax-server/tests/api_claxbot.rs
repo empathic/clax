@@ -3190,9 +3190,22 @@ async fn a_claxs_states_are_listed_without_values_and_deleted_whole() {
     )
     .await;
     assert_eq!((s, code(&v)), (400, "invalid_name"), "{v}");
+    let seq = data.audit_seq().unwrap();
     let (s, v) = call(ts, &Who::OwnerBrowser, Method::DELETE, &one, Value::Null).await;
     assert_eq!(s, 200, "{v}");
     assert_eq!(v, json!({"name": "triage/c1", "parts": 1}));
+    // Recorded in the deletion's transaction: who, and which state.
+    let rows = data.audit_since(seq).unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].kind, "kept.delete");
+    let actor: Value = serde_json::from_str(&rows[0].actor).unwrap();
+    assert_eq!(actor["type"], "owner", "{actor}");
+    let body: Value = serde_json::from_str(&rows[0].body).unwrap();
+    assert_eq!(
+        (&body["name"], &body["parts"]),
+        (&json!("triage/c1"), &json!(1))
+    );
+    assert_eq!(rows[0].ids.artifact.as_deref(), Some(aid.as_str()));
     let (_, v) = call(ts, &Who::OwnerBrowser, Method::GET, &path, Value::Null).await;
     assert_eq!(v["states"].as_array().unwrap().len(), 1);
     assert_eq!(v["states"][0]["name"], "other");

@@ -30,7 +30,6 @@
 //!   and reads the answer.
 
 use clax_core::ArtifactId;
-use clax_core::audit::AuditCtx;
 use clax_core::events::Event;
 use clax_http::state::AppState;
 use clax_store::Store;
@@ -47,6 +46,22 @@ pub struct Checker {
     /// installed on (the store hands candidates over from its workers,
     /// which are on none).
     runtime: Option<clax_rt::Handle>,
+}
+
+/// A candidate's place in [`Checker`]'s `settling` set, held while one
+/// settle of it runs and given up when dropped ([`Checker::claim`]).
+struct Claim {
+    settling: Arc<Mutex<HashSet<String>>>,
+    id: String,
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.settling
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.id);
+    }
 }
 
 /// Installs a [`Checker`] on `state`'s store, and starts every candidate
@@ -124,13 +139,12 @@ impl Checker {
             }
         };
         for c in left {
-            if !self.settling.lock().unwrap().insert(c.id.clone()) {
+            let Some(_claim) = self.claim(&c.id) else {
                 continue;
-            }
+            };
             if let Err(e) = self.settle(&c.id).await {
                 tracing::warn!(candidate = c.id, error = %e, "a candidate was not settled");
             }
-            self.settling.lock().unwrap().remove(&c.id);
         }
         self.state
             .store
@@ -142,15 +156,15 @@ impl Checker {
     /// Starts settling candidate `id` on the runtime, unless it is being
     /// settled already.
     pub fn start(&self, id: &str) {
-        if !self.settling.lock().unwrap().insert(id.to_string()) {
+        let Some(claim) = self.claim(id) else {
             return;
-        }
+        };
         let (me, id) = (self.clone(), id.to_string());
         let job = async move {
+            let _claim = claim;
             if let Err(e) = me.settle(&id).await {
                 tracing::warn!(candidate = id, error = %e, "a candidate was not settled");
             }
-            me.settling.lock().unwrap().remove(&id);
         };
         match &self.runtime {
             Some(rt) => {
@@ -160,6 +174,28 @@ impl Checker {
                 clax_rt::spawn(job);
             }
         }
+    }
+
+    /// Whether a settle of candidate `id` runs in this process.
+    #[must_use]
+    pub fn settling(&self, id: &str) -> bool {
+        self.settling
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(id)
+    }
+
+    /// Claims candidate `id` for one settle: `None` while another holds
+    /// it. The claim is given up when it is dropped, a settle cut short
+    /// (the future that held it dropped part way) included, so the
+    /// candidate is settled again by the next [`Checker::settle_due`] or
+    /// [`Checker::start`].
+    fn claim(&self, id: &str) -> Option<Claim> {
+        let mut settling = self.settling.lock().unwrap_or_else(|e| e.into_inner());
+        settling.insert(id.to_string()).then(|| Claim {
+            settling: self.settling.clone(),
+            id: id.to_string(),
+        })
     }
 
     async fn settle(&self, id: &str) -> clax_core::Result<()> {
@@ -172,7 +208,9 @@ impl Checker {
                 let told = events.clone();
                 let tell_store = st.clone();
                 let on_check = move |c: &Candidate| told.publish(event_of(&tell_store, c));
-                st.settle_candidate_async(&AuditCtx::DAEMON, &cid, &on_check, &call_failure)
+                // Recorded as whoever proposed it, as their publish is.
+                let ctx = st.candidate_ctx(&cid)?;
+                st.settle_candidate_async(&ctx, &cid, &on_check, &call_failure)
                     .await
             })
             .await?;

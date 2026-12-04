@@ -7,10 +7,16 @@
   import { loadMarkdown } from "../view/md-load.svelte";
   import { type CandidateBrief, candidateLine, namesOf, shownCandidates, whoProposed } from "../view/candidates-model";
 
-  let { input, candidates = [], hrefFor, onChoose, onClose }: { input: RowInput; candidates?: CandidateBrief[]; hrefFor(n: number): string; onChoose(n: number): void; onClose(): void } = $props();
+  let { input, candidates = [], inspect = false, hrefFor, onChoose, onClose }: {
+    input: RowInput; candidates?: CandidateBrief[];
+    /** This browser may open Inspect (`inspectable`). */
+    inspect?: boolean;
+    hrefFor(n: number): string; onChoose(n: number): void; onClose(): void;
+  } = $props();
   const rows = $derived(versionRows(input));
   // Above the current version: proposed versions still checking, and
-  // refused ones still kept, each opening its checks in Inspect.
+  // refused ones still kept, each opening its checks in Inspect where this
+  // browser may open it, else a line alone.
   const viewer = $derived({ me: input.me, owner: input.owner ?? false, names: namesOf(input.threads) });
   const proposed = $derived(shownCandidates(candidates).map(c => ({ c, line: candidateLine(c, whoProposed(c.person, viewer)) })));
   const inspectOf = (c: CandidateBrief) => `/inspect/${c.url.split("/")[3]}?tab=checks&cand=${encodeURIComponent(c.id)}`;
@@ -37,11 +43,12 @@
   <ol>
     {#each proposed as p (p.c.id)}
       <li class={["vrow", "cand", p.line.tone]}>
-        <a href={inspectOf(p.c)} title="Open its checks in Inspect">
+        {#snippet line()}
           <span class="g">{p.line.tone === "checking" ? "…" : "×"}</span>
           <span class="h">{p.line.title}<small>on v{p.c.base}</small></span>
           <span class="cl">{p.line.sub}</span>
-        </a>
+        {/snippet}
+        {#if inspect}<a href={inspectOf(p.c)} title="Open its checks in Inspect">{@render line()}</a>{:else}<div class="vline">{@render line()}</div>{/if}
       </li>
     {/each}
     {#each rows as r (r.n)}
@@ -63,7 +70,7 @@
   :global {
     .vmenu { position: absolute; right: 0; top: calc(100% + 8px); z-index: 20; width: 440px; max-height: 70vh; overflow: auto; background: var(--raised); border: 1px solid var(--border-hover); border-radius: var(--radius); box-shadow: var(--elev-lg); padding: 6px 0; }
     .vmenu ol { list-style: none; margin: 0; padding: 0; }
-    .vrow a { display: grid; grid-template-columns: 48px 1fr; gap: 2px 10px; padding: 9px 16px; border-bottom: 1px solid var(--border); }
+    .vrow a, .vrow .vline { display: grid; grid-template-columns: 48px 1fr; gap: 2px 10px; padding: 9px 16px; border-bottom: 1px solid var(--border); }
     .vrow:last-child a { border-bottom: 0; }
     .vrow a:hover, .vrow a:focus-visible { background: var(--hover); outline: none; }
     .vrow .g { font-size: 18px; line-height: 1.1; grid-row: span 4; font-variant-numeric: tabular-nums; }
@@ -72,7 +79,7 @@
     .vrow .cl { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12px; color: var(--muted); align-items: center; }
     .pc i { font-style: normal; display: inline-block; width: 17px; height: 17px; border-radius: 50%; font: 600 10px/17px var(--font); text-align: center; background: var(--card); color: var(--fg); box-shadow: inset 0 0 0 1.5px var(--agent); }
     .pc.open i { box-shadow: inset 0 0 0 1.5px var(--you); }
-    .vrow.cand a { background: var(--card); }
+    .vrow.cand a, .vrow .vline { background: var(--card); }
     .vrow.cand .g { color: var(--muted); }
     .vrow.cand.refused .cl { color: var(--danger); }
     @media (max-width: 700px) { .vmenu { position: fixed; left: 0; right: 0; top: 56px; bottom: 52px; width: auto; max-height: none; box-shadow: none; border-width: 1px 0 0; border-radius: 0; } }

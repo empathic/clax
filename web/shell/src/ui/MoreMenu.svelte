@@ -32,7 +32,8 @@
   // it holds Clone with git or Usage, which have no other home in the bar.
   // At full width in the app it then lists those, Permissions… and the legal links.
   // Inspect (`inspectHref`, the clax's Inspect page) is listed at every
-  // width outside the app, for a browser that may open it.
+  // width when given: for a browser that may open it (`inspectable`, never
+  // in the app).
   import { tick } from "svelte";
   import { onHost } from "../transport";
   import type { PublishOpener, UsageItem } from "./more-menu.svelte";
@@ -103,7 +104,7 @@
       {#if phone && onShare}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { open = false; onShare(); }}>Share…</button>{/if}
       {#if phone && onPublish}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { open = false; onPublish.open(); }}>{onPublish.label}</button>{/if}
       {#if onPermissions}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { open = false; onPermissions(); }}>Permissions…</button>{/if}
-      {#if inspectHref && !app}<a role="menuitem" tabindex="-1" href={inspectHref} onclick={close}>Inspect</a>{/if}
+      {#if inspectHref}<a role="menuitem" tabindex="-1" href={inspectHref} onclick={close}>Inspect</a>{/if}
       {#if usage}<a role="menuitem" tabindex="-1" class="usage" class:warn={usage.warn} class:out={usage.out} href={usage.href} aria-label={`Usage: ${usage.label}`} title={usage.title} onclick={close}>Usage <span class="usage-n">{usage.text}</span></a>{/if}
       {#if onAnalytics}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { open = false; onAnalytics(); }}>Analytics…</button>{/if}
       {#if legal}

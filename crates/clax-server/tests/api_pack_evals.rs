@@ -793,6 +793,43 @@ async fn an_eval_is_settled_by_settle_due_alone() {
     );
 }
 
+/// A settle cut short after it ended its eval and before it removed the
+/// eval's scratch stores (the Worker's alarm drops its timed work when
+/// ClaxBot's drive ends first), or whose removal failed, leaves stores
+/// of an eval with nothing to settle: the next `settle_due` removes them.
+#[tokio::test]
+async fn an_ended_evals_stores_left_behind_go_at_the_next_settle() {
+    let fake = FakeMessages::start(vec![Turn::finish_with(nothing())]).await;
+    let d = daemon(&fake).await;
+    let aid = d.board(&[("groom", &groom_eval(1, &["quick"]))]).await;
+    let (s, v) = d.go(&aid, json!({})).await;
+    assert_eq!(s, 201, "{v}");
+    let eval = v["eval"]["eval"].as_str().unwrap().to_string();
+    d.driver.run_until_idle(BUDGET).await;
+    assert!(
+        clax_server::pack_evals::settle_due(&d.state)
+            .await
+            .is_done()
+    );
+    let row = d.ts.store.pack_eval(&eval).unwrap().unwrap();
+    assert_eq!(row.status, EvalStatus::Ended);
+    // What the cut-short settle left.
+    d.state
+        .trial_stores
+        .make(&eval, 1, &Default::default())
+        .unwrap();
+    assert_eq!(
+        d.state.trial_stores.evals().unwrap(),
+        std::slice::from_ref(&eval)
+    );
+    let left = clax_server::pack_evals::settle_due(&d.state).await;
+    assert!(left.is_done(), "{left:?}");
+    assert!(
+        d.state.trial_stores.evals().unwrap().is_empty(),
+        "an ended eval's stores are removed"
+    );
+}
+
 /// An eval cancelled while a trial's run is in a model call, after its
 /// trials' runs have each committed steps: it is `cancelled` at once, its
 /// stores kept while a run has not ended; the runs stop, and the next

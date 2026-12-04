@@ -127,3 +127,48 @@ fn a_version_with_a_pack_says_nothing_waits() {
     assert!(v.get("packs_waiting").is_none(), "{v}");
     e.stop();
 }
+
+/// `clax publish` of the clax at `site` over artifact `id`, with `extra`
+/// arguments and `--json`: its exit status and stdout.
+fn update(e: &Env, site: &Path, id: &str, extra: &[&str]) -> (Option<i32>, serde_json::Value) {
+    let mut c = e.cmd();
+    c.args(["publish", "--port", "0", "--json", "--id", id, "--dir"])
+        .arg(site)
+        .args(extra)
+        .arg(site.join("index.html"));
+    let out = c.output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    (
+        out.status.code(),
+        serde_json::from_str(&text).unwrap_or_else(|_| panic!("{text}")),
+    )
+}
+
+/// An update whose pack changed is checked as a candidate: `clax publish`
+/// waits and says what its checks ran; with `--no-wait` it prints the
+/// candidate at once, published after.
+#[test]
+fn an_update_through_a_candidate_says_its_checks_or_with_no_wait_its_candidate() {
+    let e = Env::new();
+    let site = board(e.dir.path(), &[]);
+    let (code, out, err) = publish(&e, &site, true);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let id = serde_json::from_str::<serde_json::Value>(&out).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let lib = site.join("packs/board/lib.js");
+    let text = std::fs::read_to_string(&lib).unwrap();
+    std::fs::write(&lib, format!("{text}\n// changed\n")).unwrap();
+    let (code, v) = update(&e, &site, &id, &[]);
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["version"], 2, "{v}");
+    assert_eq!(v["checked"], "checked: 2 of 2 cases passed", "{v}");
+    std::fs::write(&lib, format!("{text}\n// changed again\n")).unwrap();
+    let (code, v) = update(&e, &site, &id, &["--no-wait"]);
+    assert_eq!(code, Some(0), "{v}");
+    assert!(v.get("version").is_none(), "{v}");
+    assert_eq!(v["candidate"]["base"], 2, "{v}");
+    assert!(v["candidate"]["url"].is_string(), "{v}");
+    e.stop();
+}

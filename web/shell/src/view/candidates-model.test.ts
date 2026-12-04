@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type CandidateBrief, type Check, whoProposed, namesOf, anyChecking, applyCandidateEvent, candidateFileUrl, candidateLine, checkLine, checksText, costText, reasonText, shownCandidates } from "./candidates-model";
+import { type CandidateBrief, type Check, whoProposed, namesOf, anyChecking, applyCandidateEvent, candidateFileUrl, onCandidateEvent, candidateLine, checkLine, checksText, costText, reasonText, shownCandidates } from "./candidates-model";
 
 const brief = (over: Partial<CandidateBrief>): CandidateBrief => ({
   id: "c1", state: "checking", base: 2, version_n: null, reason: null, person: "u_ada", created_at: "2026-12-03T10:00:00.000Z",
@@ -64,6 +64,14 @@ describe("which candidates show", () => {
     expect(next?.[0]).toMatchObject({ state: "published", checks_done: 5 });
     expect(list[0].state).toBe("checking");
     expect(applyCandidateEvent(list, { candidate_id: "other", state: "checking", checks_done: 0, checks_total: 1 })).toBeNull();
+  });
+  it("reads the list again for a candidate that settled, one it does not hold, or a read in flight", () => {
+    const list = [brief({})];
+    const ev = (candidate_id: string, state: CandidateBrief["state"]) => ({ candidate_id, state, checks_done: 1, checks_total: 5 });
+    expect(onCandidateEvent(list, ev("c1", "checking"), false)).toEqual({ next: [brief({ checks_done: 1, checks_total: 5 })], reread: false });
+    expect(onCandidateEvent(list, ev("c1", "checking"), true).reread).toBe(true);
+    expect(onCandidateEvent(list, ev("c1", "refused"), false)).toMatchObject({ next: [{ state: "refused" }], reread: true });
+    expect(onCandidateEvent(list, ev("other", "checking"), false)).toEqual({ next: null, reread: true });
   });
 });
 

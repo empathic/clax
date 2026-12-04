@@ -159,6 +159,7 @@ kinds! {
     VersionRefuse = "version.refuse",
     CheckStart = "check.start",
     CheckResult = "check.result",
+    KeptDelete = "kept.delete",
 }
 
 impl std::fmt::Display for AuditKind {
@@ -895,6 +896,7 @@ mod tests {
             "version.refuse",
             "check.start",
             "check.result",
+            "kept.delete",
         ];
         let names: Vec<&str> = AuditKind::ALL.iter().map(|k| k.as_str()).collect();
         assert_eq!(names, spec);

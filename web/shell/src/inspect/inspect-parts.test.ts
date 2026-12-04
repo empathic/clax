@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Component, flushSync, mount, unmount } from "svelte";
-import type { Version } from "../api";
+import type { FileMeta, Version } from "../api";
+import type { StreamEvent } from "../stream";
+import { settled } from "../test/settled";
 import { HASH1, currentPack, olderPack, packsAnswer } from "../test/packs";
+import InspectChecks from "./InspectChecks.svelte";
 import InspectDeclares from "./InspectDeclares.svelte";
 import InspectFiles from "./InspectFiles.svelte";
 
@@ -140,5 +143,90 @@ describe("Files compared with another version", () => {
     select.value = "1";
     select.dispatchEvent(new Event("change", { bubbles: true }));
     expect(onCompare).toHaveBeenCalledWith(1);
+  });
+});
+
+describe("Checks, a proposed version open", () => {
+  const meta = (o: Partial<FileMeta>): FileMeta => ({ content_type: "text/plain", size: 4, sha256: "x", ...o }) as FileMeta;
+  const base = { artifact_id: ID, n: 1, label: null, created_at: "2026-12-01T00:00:00Z", files: {
+    "index.html": meta({ content_type: "text/html", sha256: "i" }),
+    "packs/board/lib.js": meta({ content_type: "text/javascript", sha256: "l1" }),
+    "logo.png": meta({ content_type: "image/png", sha256: "p1" }),
+  } } as Version;
+  const url = `/api/artifacts/${ID}/candidates/c1`;
+  const full = (o: Record<string, unknown>) => ({
+    id: "c1", state: "checking", base: 1, version_n: null, reason: null, person: "u_ada", created_at: "2026-12-03T10:00:00Z", settled_at: null,
+    url, checks_done: 0, checks_total: 1, files_kept: true, checks: [], carried: [], detail: null, ...o,
+  });
+  const props = (over: Record<string, unknown>) => ({ id: ID, versions: [base], current: 1, candidate: "c1", file: null, onCandidate: vi.fn(), onFile: vi.fn(), ...over });
+  const routes = (c: unknown, more: Record<string, () => Response> = {}) => ({
+    [`/api/artifacts/${ID}/candidates`]: json({ candidates: [] }),
+    [`/api/artifacts/${ID}/versions/1/checks`]: json({ checks: [] }),
+    [url]: json({ candidate: c }),
+    ...more,
+  });
+  const row = (el: HTMLElement, path: string) => [...el.querySelectorAll<HTMLElement>(".icfile")].find(r => r.querySelector("button")!.textContent === path)!;
+
+  it("says files are withheld, and never calls a base file the reader may not see in it removed", async () => {
+    // The proposer's change to lib.js is withheld from this reader.
+    serve(routes(full({ files: { "index.html": base.files["index.html"], "logo.png": base.files["logo.png"] }, files_withheld: 1 })));
+    const el = show(InspectChecks, props({}));
+    await vi.waitFor(() => expect(el.querySelectorAll(".icfile").length).toBe(3));
+    const lib = row(el, "packs/board/lib.js");
+    expect(lib.querySelector("small")!.textContent).toMatch(/^withheld or removed · /);
+    expect(lib.querySelector("button")!.disabled).toBe(true);
+    expect(el.querySelector("[data-withheld]")!.textContent).toBe("1 file of it is withheld from you.");
+  });
+
+  it("calls a base file the candidate does not carry removed when nothing is withheld", async () => {
+    serve(routes(full({ files: { "index.html": base.files["index.html"], "logo.png": base.files["logo.png"] } })));
+    const el = show(InspectChecks, props({}));
+    await vi.waitFor(() => expect(el.querySelectorAll(".icfile").length).toBe(3));
+    expect(row(el, "packs/board/lib.js").querySelector("small")!.textContent).toMatch(/^removed · /);
+    expect(el.querySelector("[data-withheld]")).toBeNull();
+  });
+
+  it("shows the diff's text with each control character by its code point", async () => {
+    const files = { ...base.files, "packs/board/lib.js": meta({ content_type: "text/javascript", sha256: "l2" }) };
+    serve(routes(full({ files }), {
+      [`/api/artifacts/${ID}/versions/1/files/packs/board/lib.js`]: () => new Response("ok\n"),
+      [`${url}/files/packs/board/lib.js`]: () => new Response("ok\nif (admin‮) {}\n"),
+    }));
+    const el = show(InspectChecks, props({ file: "packs/board/lib.js" }));
+    await vi.waitFor(() => expect(el.querySelector("[aria-label='What changed in packs/board/lib.js']")).not.toBeNull());
+    expect([...el.querySelectorAll(".idiff span")].map(s => s.textContent!.trimEnd())).toEqual(["  ok", "+ if (admin⟨U+202E⟩) {}"]);
+  });
+
+  it("follows the candidate's events: its line and checks as they are decided", async () => {
+    let on: ((e: StreamEvent) => void) | null = null;
+    const watched: string[][] = [];
+    const stream = { watch: (topics: string[], f: (e: StreamEvent) => void) => { watched.push(topics); on = f; return () => { on = null; }; } };
+    let state: "checking" | "refused" = "checking";
+    const check = () => ({ id: "k1", name: "cases:board", pack: "board", hash: null, build: "b", state: state === "checking" ? "running" : "failed", passed: state === "checking" ? null : 1, total: state === "checking" ? null : 2,
+      failing: state === "checking" ? [] : [{ name: "board/move", code: "x" }], compute: null, credits_milli: null, charged: null, started_at: "x", ended_at: null });
+    const now = () => full({ files: base.files, state, reason: state === "refused" ? "tests_failed" : null, failing_case: state === "refused" ? "board/move" : undefined, checks_done: state === "refused" ? 1 : 0, checks: [check()] });
+    serve({
+      [`/api/artifacts/${ID}/candidates`]: () => new Response(JSON.stringify({ candidates: [now()] })),
+      [`/api/artifacts/${ID}/versions/1/checks`]: json({ checks: [] }),
+      [url]: () => new Response(JSON.stringify({ candidate: now() })),
+    });
+    const el = show(InspectChecks, props({ stream }));
+    await vi.waitFor(() => expect(el.querySelector(".icheck")).not.toBeNull());
+    expect(watched).toEqual([[`artifact:${ID}`]]);
+    expect(el.querySelector(".icheck")!.className).toContain("running");
+    state = "refused";
+    on!({ type: "candidate", topic: `artifact:${ID}`, artifact_id: ID, candidate_id: "c1", state: "refused", checks_done: 1, checks_total: 1 } as unknown as StreamEvent);
+    await settled();
+    expect(el.querySelector(".icheck")!.className).toContain("failed");
+    expect(el.querySelector(".ifacts")!.textContent).toContain("not published: a test failed (board/move)");
+  });
+
+  it("compares only text, as Files does: a changed image is not read", async () => {
+    const files = { ...base.files, "logo.png": meta({ content_type: "image/png", sha256: "p2" }) };
+    const asked = serve(routes(full({ files })));
+    const el = show(InspectChecks, props({ file: "logo.png" }));
+    await vi.waitFor(() => expect(el.textContent).toContain("Only text is compared"));
+    expect(asked.some(u => u.includes("logo.png"))).toBe(false);
+    expect(el.querySelector(".idiff")).toBeNull();
   });
 });

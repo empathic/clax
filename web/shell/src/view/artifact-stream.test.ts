@@ -170,6 +170,71 @@ describe("delivery states", () => {
   });
 });
 
+describe("the version menu's candidates", () => {
+  type Brief = import("./candidates-model").CandidateBrief;
+  const brief = (o: Partial<Brief> = {}): Brief => ({
+    id: "c1", state: "checking", base: 3, version_n: null, reason: null, person: "*owner", created_at: "2026-12-03T10:00:00Z",
+    settled_at: null, url: `/api/artifacts/${A}/candidates/c1`, checks_done: 0, checks_total: 2, files_kept: true, ...o,
+  });
+  /** A view as onArtifactEvent reads it, holding `versions` (none loaded yet when undefined). */
+  function view(versions?: { n: number; files: Record<string, unknown> }[], candidates: Brief[] = []) {
+    let s = { candidates, data: versions ? { versions } : null } as unknown as { candidates: Brief[] };
+    return {
+      id: A, disposed: false, host: null, latestKnown: 99, ownPublish: { active: 0 }, pinnedVersion: null, clock: 0, reporter: null,
+      shown: () => 3, refreshAgents: () => {}, loadThreads: () => {}, loadDrafts: () => {}, tagTicket: () => 0, approvalTicket: () => 0,
+      state: { get: () => s },
+      set: (p: object | ((x: typeof s) => object)) => { s = { ...s, ...(typeof p === "function" ? p(s) : p) }; },
+      get candidates() { return s.candidates; },
+    };
+  }
+  const withPack = [{ n: 3, files: { "index.html": {}, "packs/board/pack.json": {} } }];
+  /** Each candidates read, held until the test answers it. */
+  let reads: ((list: Brief[]) => void)[] = [];
+  beforeEach(() => {
+    reads = [];
+    vi.stubGlobal("fetch", vi.fn((url: string) => url === `/api/artifacts/${A}/candidates?kept=true`
+      ? new Promise(resolve => reads.push(candidates => resolve(new Response(JSON.stringify({ candidates }), { status: 200 }))))
+      : Promise.reject(new Error(`unexpected ${url}`))));
+  });
+  const candidate = (state: Brief["state"], done: number) => ({ type: "candidate" as const, artifact_id: A, candidate_id: "c1", state, checks_done: done, checks_total: 2 });
+
+  it("reads a candidate that settled, so a refused one shows its reason and failing case", async () => {
+    const v = view(withPack, [brief()]);
+    onArtifactEvent(v as never, candidate("refused", 2));
+    await settled();
+    expect(reads).toHaveLength(1);
+    reads[0]([brief({ state: "refused", checks_done: 2, reason: "tests_failed", failing_case: "board/move" })]);
+    await settled();
+    expect(v.candidates).toEqual([brief({ state: "refused", checks_done: 2, reason: "tests_failed", failing_case: "board/move" })]);
+  });
+
+  it("never lets a read from before a candidate event put the candidate back as it was", async () => {
+    const v = view(withPack, [brief()]);
+    // A version event starts a read; the candidate settles while it is in flight.
+    onArtifactEvent(v as never, { type: "version", artifact_id: A, n: 4 });
+    await settled();
+    expect(reads).toHaveLength(1);
+    onArtifactEvent(v as never, candidate("refused", 2));
+    await settled();
+    expect(v.candidates[0].state).toBe("refused");
+    // The read the settling started answers first, the older one last.
+    const refused = brief({ state: "refused", checks_done: 2, reason: "tests_failed" });
+    reads[1]([refused]);
+    await settled();
+    reads[0]([brief()]);
+    await settled();
+    expect(v.candidates).toEqual([refused]);
+  });
+
+  it("follows a check's progress from the event alone", async () => {
+    const v = view(withPack, [brief()]);
+    onArtifactEvent(v as never, candidate("checking", 1));
+    await settled();
+    expect(reads).toHaveLength(0);
+    expect(v.candidates).toEqual([brief({ checks_done: 1 })]);
+  });
+});
+
 describe("the Comments switch", () => {
   it("a comments event turns the view's commenting off and on", () => {
     const heard: boolean[] = [];

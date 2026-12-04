@@ -7083,5 +7083,45 @@
       ],
       "timestamp": "2026-10-06T14:10:10.141Z"
     }
+  },
+  {
+    "change": {
+      "clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697/a/b4ckf1llart0": {
+        "structural": {
+          "name": "triage/c1",
+          "parts": 2,
+          "type": "clax.kept.delete"
+        }
+      }
+    },
+    "meta": {
+      "clax": {
+        "artifact_id": "b4ckf1llart0",
+        "backfilled": false,
+        "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+        "clax_version": "0.3.1",
+        "install": "6a1f0c3e9b2d4785a0c1e2f3d4b5a697",
+        "kind": "kept.delete",
+        "seq": 142,
+        "url": "http://localhost:7480/a/b4ckf1llart0",
+        "v": 1,
+        "via": "shell"
+      },
+      "description": "Deleted the long-lived state triage/c1 of artifact b4ckf1llart0 (2 parts)",
+      "refs": [
+        {
+          "href": "http://localhost:7480/a/b4ckf1llart0",
+          "rel": "view"
+        }
+      ]
+    },
+    "step": {
+      "actor": "human:clax-owner",
+      "id": "e000000000142",
+      "parents": [
+        "e000000000141"
+      ],
+      "timestamp": "2026-10-06T14:10:11.142Z"
+    }
   }
 ]

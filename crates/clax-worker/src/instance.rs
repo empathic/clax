@@ -155,22 +155,28 @@
 //! (`clax_store::candidates`) and settled by the server's checker
 //! (`clax_server::candidates`): handed over at its proposal and settled
 //! in a task of the object's (a publish that waits on it keeps the object
-//! busy until then), and settled with the timed work at every alarm while
-//! one is checking, which wants the alarm at once. A candidate left
-//! checking by an eviction is settled by the next incarnation, at its
-//! start and at its alarm, running only the checks with no kept result;
-//! a settled candidate a ClaxBot run waits on wakes the run.
+//! busy until then). While one is checking the alarm is wanted only after
+//! the Worker's back-off (`crate::web_source::next_backoff_ms`), longer
+//! after each settle that leaves one checking: the timed work then
+//! settles any no task settles (one whose settle failed). A candidate
+//! left checking by an eviction is settled by the next incarnation, at
+//! its start and at that alarm, running only the checks with no kept
+//! result; a settled candidate a ClaxBot run waits on wakes the run.
 //!
 //! A pack's evals run their trials in the driver's eval lane, and are
-//! settled with the timed work (`clax_server::pack_evals::settle_due`):
-//! at every alarm, and as it falls due while the runs tick; the alarm is
-//! wanted again, `SWEEP_INTERVAL` ahead, while the last settle left an
-//! eval to settle. Their trials' scratch stores are database files in the
-//! object's own storage (`crate::store::DoTrialStores`).
+//! settled with the timed work (`clax_server::pack_evals::settle_due`)
+//! when one is due: a trial's run has ended since the last settle, or a
+//! running eval has nothing left to judge
+//! (`clax_store::Store::pack_evals_ready`), which wants the alarm at
+//! once; a settle that failed is tried again after the back-off. A trial
+//! whose run has not ended, parked included, wants no alarm of its own:
+//! the run's wake is the driver's. Their trials' scratch stores are
+//! database files in the object's own storage
+//! (`crate::store::DoTrialStores`).
 
 use clax_http::state::InstanceFeedback;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
@@ -344,11 +350,9 @@ pub struct InstanceDo {
     /// Whether the last prune of ended ClaxBot runs left more: the next
     /// alarm, [`MIN_ALARM_MS`] away, prunes again ([`prune_wanted`]).
     prune_more: Cell<bool>,
-    /// Whether the last settle of the packs' evals left one to settle
-    /// (`clax_server::pack_evals::settle_due`): the alarm is wanted again
-    /// while it did. `None` until the incarnation first asks, which reads
-    /// whether the storage holds an eval to settle or a trial's store.
-    evals_due: Cell<Option<bool>>,
+    /// When the packs' evals and candidates want the alarm
+    /// ([`PacksWake`]).
+    packs: RefCell<PacksWake>,
     /// When the alarm last tried a price catalog refresh (ms), so a
     /// catalog that cannot be read is tried at most once in
     /// [`CATALOG_RETRY_MS`].
@@ -1529,33 +1533,8 @@ impl InstanceDo {
             Ok(t) => t.map(|t| t.timestamp_millis() as f64),
             Err(_) => Some(now),
         };
-        // An eval to settle: at the next alarm.
-        let due = match self.evals_due.get() {
-            Some(due) => due,
-            None => {
-                let stores = inst.app.trial_stores.clone();
-                let due = inst
-                    .app
-                    .store
-                    .call(move |st| {
-                        Ok(!st.pack_evals_to_settle()?.is_empty()
-                            || !clax_pack_run::TrialStores::evals(&*stores)?.is_empty())
-                    })
-                    .await
-                    .unwrap_or(true);
-                self.evals_due.set(Some(due));
-                due
-            }
-        };
-        let evals = due.then_some(now);
-        // A candidate still checking: at the next alarm.
-        let candidates = inst
-            .app
-            .store
-            .call(clax_store::Store::any_candidate_checking)
-            .await
-            .unwrap_or(true)
-            .then_some(now);
+        // The packs' evals and candidates, when due ([`PacksWake`]).
+        let (evals, candidates) = self.packs_due(inst, now).await;
         [sweep, grants, leases, optimize, unseen, evals, candidates]
             .into_iter()
             .flatten()
@@ -1968,7 +1947,7 @@ impl DurableObject for InstanceDo {
             wrote: Cell::new(false),
             last_optimize: Cell::new(now_ms()),
             prune_more: Cell::new(false),
-            evals_due: Cell::new(None),
+            packs: RefCell::new(PacksWake::default()),
             last_catalog_try: Cell::new(f64::NEG_INFINITY),
             bodies: BodyBudget::default(),
         }
@@ -2223,14 +2202,177 @@ impl InstanceDo {
                 tracing::warn!(error = %e, "refused candidates' prune failed");
             }
         }
-        // The packs' evals: each trial whose run ended judged, an eval
-        // whose every trial is judged ended, and the stores no kept eval
-        // names removed.
-        let left = clax_server::pack_evals::settle_due(&inst.app).await;
-        self.evals_due.set(Some(!left.is_done()));
-        // The candidates still checking, one an eviction cut short among
-        // them: settled here, each running what it has no kept result for.
-        inst.checker.settle_due().await;
+        // The packs' evals, when due ([`PacksWake`]): each trial whose run
+        // ended judged, an eval whose every trial is judged ended, and the
+        // stores of no eval to settle removed.
+        let (evals, candidates) = self.packs_due(inst, now).await;
+        if evals.is_some_and(|at| at <= now) {
+            let left = clax_server::pack_evals::settle_due(&inst.app).await;
+            let ready = evals_ready(inst).await;
+            self.packs
+                .borrow_mut()
+                .evals_settled(left.failed, ready, now_ms());
+        }
+        // The candidates still checking, when due: those no task of this
+        // incarnation settles (one whose settle failed, one an eviction
+        // cut short) settled here, each running what it has no kept
+        // result for.
+        if candidates.is_some_and(|at| at <= now) {
+            let left = inst.checker.settle_due().await;
+            self.packs.borrow_mut().candidates_settled(left, now_ms());
+        }
+    }
+
+    /// When the packs' evals and candidates want the alarm (ms), from the
+    /// store as it is at `now` ([`PacksWake`]).
+    async fn packs_due(&self, inst: &Instance, now: f64) -> (Option<f64>, Option<f64>) {
+        if !self.packs.borrow().looked {
+            let stores = inst.app.trial_stores.clone();
+            let due = inst
+                .app
+                .store
+                .call(move |st| {
+                    Ok(!st.pack_evals_to_settle()?.is_empty()
+                        || !clax_pack_run::TrialStores::evals(&*stores)?.is_empty())
+                })
+                .await
+                .unwrap_or(true);
+            self.packs.borrow_mut().first_look(due);
+        }
+        let ready = evals_ready(inst).await;
+        let checking = inst
+            .app
+            .store
+            .call(clax_store::Store::any_candidate_checking)
+            .await
+            .unwrap_or(true);
+        let mut packs = self.packs.borrow_mut();
+        (
+            packs.evals_due(&ready, now),
+            packs.candidates_due(checking, now),
+        )
+    }
+}
+
+/// What a settle of the packs' evals would do now
+/// (`clax_store::Store::pack_evals_ready`); a store that cannot be read
+/// reads as one item no settle saw, so a settle is tried and, failing,
+/// backs off.
+async fn evals_ready(inst: &Instance) -> BTreeSet<String> {
+    inst.app
+        .store
+        .call(|st| st.pack_evals_ready())
+        .await
+        .unwrap_or_else(|_| vec![String::new()])
+        .into_iter()
+        .collect()
+}
+
+/// When the alarm next tries again what a pass left: never while it left
+/// nothing; after one that left work, the Worker's back-off
+/// (`crate::web_source::next_backoff_ms`), longer after each further one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Retry {
+    /// The last wait (ms); `0.0` with none.
+    wait_ms: f64,
+    /// When the next try is due (ms).
+    at: Option<f64>,
+}
+
+impl Retry {
+    /// A pass at `now` left work (`left`) or not.
+    fn after(&mut self, left: bool, now: f64) {
+        if left {
+            self.wait_ms = crate::web_source::next_backoff_ms(self.wait_ms);
+            self.at = Some(now + self.wait_ms);
+        } else {
+            *self = Retry::default();
+        }
+    }
+
+    /// When the next try is due: the first back-off from `now` when none
+    /// is set.
+    fn armed(&mut self, now: f64) -> f64 {
+        if self.at.is_none() {
+            self.after(true, now);
+        }
+        self.at.unwrap_or(now)
+    }
+}
+
+/// When the packs' evals and candidates want the alarm: only for work
+/// that is due, never for work that waits on something else, so an eval
+/// or a candidate that waits costs no alarm of its own.
+///
+/// - **Evals** are settled at once when a trial's run has ended (or is no
+///   longer kept) since the last settle saw it, or a running eval has no
+///   trial left to judge (`clax_store::Store::pack_evals_ready`). A
+///   trial whose run has not ended, parked included, wants nothing here:
+///   the run's own wake is the driver's alarm, and its end makes the
+///   trial ready. A settle that failed, or left something ready, is
+///   tried again after the back-off ([`Retry`]). The incarnation's first
+///   look settles at once when the storage holds an eval to settle or a
+///   trial's store, so the stores of a start an eviction cut short are
+///   swept.
+/// - **Candidates** are settled in a task of the object's from their
+///   proposal (`clax_server::candidates::Checker::start`). While one is
+///   checking, the alarm is wanted after the back-off, to settle one no
+///   task settles (its settle failed, or an eviction cut it short) and to
+///   wake the incarnation after an eviction; a settle that leaves one
+///   checking backs off further.
+#[derive(Debug, Default)]
+struct PacksWake {
+    /// Whether this incarnation looked at its storage for evals.
+    looked: bool,
+    /// The first look found evals to settle: due until the first settle.
+    first: bool,
+    /// What the last settle of the evals left ready.
+    seen: BTreeSet<String>,
+    evals: Retry,
+    candidates: Retry,
+}
+
+impl PacksWake {
+    /// The incarnation's first look found evals to settle or a trial's
+    /// store (`due`), or not.
+    fn first_look(&mut self, due: bool) {
+        self.looked = true;
+        self.first = due;
+    }
+
+    /// When the evals are next due at `now`, `ready` what a settle would
+    /// do.
+    fn evals_due(&self, ready: &BTreeSet<String>, now: f64) -> Option<f64> {
+        let fresh = self.first || ready.iter().any(|r| !self.seen.contains(r));
+        [fresh.then_some(now), self.evals.at]
+            .into_iter()
+            .flatten()
+            .reduce(f64::min)
+    }
+
+    /// A settle of the evals at `now` ended, `failed` or not, leaving
+    /// `ready`.
+    fn evals_settled(&mut self, failed: bool, ready: BTreeSet<String>, now: f64) {
+        self.first = false;
+        self.evals.after(failed || !ready.is_empty(), now);
+        self.seen = ready;
+    }
+
+    /// When the candidates are next due at `now`, `checking` whether one
+    /// is.
+    fn candidates_due(&mut self, checking: bool, now: f64) -> Option<f64> {
+        if checking {
+            Some(self.candidates.armed(now))
+        } else {
+            self.candidates = Retry::default();
+            None
+        }
+    }
+
+    /// A settle of the candidates at `now` left one checking (`left`) or
+    /// not.
+    fn candidates_settled(&mut self, left: bool, now: f64) {
+        self.candidates.after(left, now);
     }
 }
 
@@ -2457,6 +2599,109 @@ mod tests {
                 "{wrote}"
             );
         }
+    }
+
+    /// An eval whose trial's run is parked, and a candidate checking in a
+    /// task, set no alarm a sweep period away: the eval none until its
+    /// run ends, the candidate only the Worker's back-off, growing while
+    /// a settle leaves it checking. A settle that fails backs off too.
+    #[test]
+    fn a_parked_trial_and_a_checking_candidate_set_no_sweep_period_alarm() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = clax_core::Home::at(dir.path().join("clax"));
+        let clock = Arc::new(clax_core::working::ManualClock::at("2026-12-03T10:00:00Z"));
+        let st = clax_store::Store::open_with_clock(&home, clock).unwrap();
+        let p = clax_core::publish::validate(
+            serde_json::from_value(serde_json::json!({
+                "title": "Board",
+                "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let (a, _) = st
+            .create_artifact(&clax_core::audit::AuditCtx::DAEMON, p, None)
+            .unwrap();
+        let aid = a.id;
+        let db = rusqlite::Connection::open(home.db_path()).unwrap();
+        db.execute_batch(&format!(
+            "INSERT INTO bot_runs (id, artifact_id, person, request, thread_ids_json, status,
+                    model, key_source, base_version, created_at, updated_at)
+             VALUES ('r1', '{aid}', 'u', 'other', '[]', 'parked', 'm', 'instance', 1,
+                    '2026-12-03T10:00:00.000Z', '2026-12-03T10:00:00.000Z');
+             INSERT INTO pack_evals (id, artifact_id, pack, hash, version_n, build, by, person,
+                    created_at, status, seq)
+             VALUES ('e1', '{aid}', 'board', 'sha256:{hash}', 1, 'b', 'u', 'u',
+                    '2026-12-03T10:00:00.000Z', 'running', 1);
+             INSERT INTO pack_eval_trials (eval_id, case_name, tier, trial, ordinal, run_id)
+             VALUES ('e1', 'groom', 'quick', 1, 1, 'r1');
+             INSERT INTO candidates (id, artifact_id, base, state, publish_json, files_json,
+                    carried_json, created_at, seq)
+             VALUES ('c1', '{aid}', 1, 'checking', '{{}}', '{{}}', '[]',
+                    '2026-12-03T10:00:00.000Z', 1);",
+            hash = "0".repeat(64),
+        ))
+        .unwrap();
+        let ready = || -> BTreeSet<String> { st.pack_evals_ready().unwrap().into_iter().collect() };
+        let now = st.now_utc().timestamp_millis() as f64;
+        let backoff = crate::web_source::PROBE_BACKOFF.as_millis() as f64;
+        assert!(backoff > MIN_ALARM_MS);
+        let mut packs = PacksWake::default();
+        packs.first_look(false);
+        assert!(ready().is_empty(), "a parked run is not ready");
+        assert_eq!(packs.evals_due(&ready(), now), None);
+        let checking = st.any_candidate_checking().unwrap();
+        assert_eq!(packs.candidates_due(checking, now), Some(now + backoff));
+        // Asked again later, the same alarm stands: it does not move on.
+        assert_eq!(
+            packs.candidates_due(checking, now + MIN_ALARM_MS),
+            Some(now + backoff)
+        );
+        // A settle that leaves it checking waits twice as long.
+        let later = now + backoff;
+        packs.candidates_settled(true, later);
+        assert_eq!(
+            packs.candidates_due(checking, later),
+            Some(later + 2.0 * backoff)
+        );
+        // The trial's run ends: the eval is due at once.
+        db.execute(
+            "UPDATE bot_runs SET status = 'finished' WHERE id = 'r1'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(ready(), BTreeSet::from(["r1".to_string()]));
+        assert_eq!(packs.evals_due(&ready(), later), Some(later));
+        // A settle that fails is tried again after the back-off, not at
+        // once, and later after each further failure.
+        packs.evals_settled(true, ready(), later);
+        assert_eq!(packs.evals_due(&ready(), later), Some(later + backoff));
+        packs.evals_settled(true, ready(), later + backoff);
+        assert_eq!(
+            packs.evals_due(&ready(), later + backoff),
+            Some(later + 3.0 * backoff)
+        );
+        // Judged, nothing is left and nothing is due.
+        db.execute(
+            "UPDATE pack_eval_trials SET verdict = 'passed' WHERE eval_id = 'e1'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(ready(), BTreeSet::from(["eval:e1".to_string()]));
+        db.execute(
+            "UPDATE pack_evals SET status = 'ended', ended_at = 'x' WHERE id = 'e1'",
+            [],
+        )
+        .unwrap();
+        packs.evals_settled(false, ready(), later + 3.0 * backoff);
+        assert_eq!(packs.evals_due(&ready(), later + 3.0 * backoff), None);
+        db.execute(
+            "UPDATE candidates SET state = 'refused', reason = 'x', settled_at = 'x'",
+            [],
+        )
+        .unwrap();
+        let checking = st.any_candidate_checking().unwrap();
+        assert_eq!(packs.candidates_due(checking, later), None);
     }
 
     /// A backlog over one pass is drained by alarms one after another,

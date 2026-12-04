@@ -463,10 +463,21 @@ impl AppData {
     ///
     /// # Errors
     /// `invalid_argument` for a name that is not a state's.
-    pub fn kept_delete(&self, name: &str) -> Result<u64> {
+    pub fn kept_delete(&self, name: &str, audit: &super::AuditEnv) -> Result<u64> {
         check_state_name(name)?;
         self.with_tx(|tx| {
-            Ok(tx.execute("DELETE FROM kept_parts WHERE name = ?1", params![name])? as u64)
+            let parts = tx.execute("DELETE FROM kept_parts WHERE name = ?1", params![name])? as u64;
+            if parts > 0 {
+                let rec = clax_core::audit::AuditRecord::new(
+                    clax_core::audit::AuditKind::KeptDelete,
+                    self.now().as_str(),
+                )
+                .with("name", name)
+                .with("parts", parts);
+                let aid = AppData::artifact_in(tx)?;
+                super::record_in(tx, audit, aid.as_deref(), rec)?;
+            }
+            Ok(parts)
         })
     }
 }

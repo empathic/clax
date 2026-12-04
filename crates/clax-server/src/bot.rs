@@ -1217,6 +1217,11 @@ impl BotHost for ServerHost {
             .map_err(|e| clax_bot::kept::kept_error(&e))
     }
 
+    async fn kept_check(&self, run: &Run, _name: &str) -> Result<(), HostError> {
+        let (me, r) = (self.me(), run.clone());
+        self.on_store(move |st| me.check_kept(st, &r)).await
+    }
+
     async fn plan_kept_commit<'s>(
         &'s self,
         cx: &OpCtx<'_>,

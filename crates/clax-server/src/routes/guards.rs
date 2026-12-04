@@ -634,10 +634,6 @@ mod l10 {
             "bot_joins::put",
             "a host's joins: no audit kind records them yet (crates/clax-core/src/audit/mod.rs)",
         ),
-        (
-            "bot::kept_delete",
-            "a clax's long-lived state deleted: no audit kind records it yet (crates/clax-core/src/audit/mod.rs)",
-        ),
         ("working::renew", "a heartbeat (§6.11)"),
         (
             "queue_agent::renew",

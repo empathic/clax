@@ -898,49 +898,16 @@ async fn a_person_without_document_rights_gets_through_the_pack_what_db_gives_th
 /// `board.move`, both carried by version 1; card `c1` in `Backlog`. Its
 /// ID.
 async fn sprints_clax(d: &Daemon) -> String {
-    let mut files = board_files(&[(
-        "clax.json",
-        Some(r#"{"capabilities": {"db": {}}, "bot": {"packs": ["board", "sprints"]}}"#),
-    )]);
-    for (path, text) in [
-        (
-            "packs/sprints/pack.json",
-            r#"{"clax_pack": "1.0", "needs": {"db": {"read": ["cards"], "write": []}, "packs": {"board": ["move"]}}}"#,
-        ),
-        (
-            "packs/sprints/surface.d.ts",
-            "/** Sprints over the board. */\ndeclare const sprints: {\n  /** Starts a card: moves it to Doing. @write @throws not_found @throws wip_limit */\n  start(id: string): Promise<unknown>;\n};\n",
-        ),
-        (
-            "packs/sprints/lib.js",
-            "export async function start(id) {\n  const card = await clax.board.move(id, \"Doing\");\n  return [card.column, (await clax.db.get(\"cards\", id)).data.column];\n}\n",
-        ),
-    ] {
-        files[path] = json!({"content": text});
-    }
-    files["index.html"] = json!({"content": "<p>sprints</p>"});
     let (s, v) = d
         .send(
             Method::POST,
             "/api/artifacts",
-            Some(json!({"title": "Sprints", "files": files})),
+            Some(json!({"title": "Sprints", "files": sprints_files(1)})),
         )
         .await;
     assert_eq!(s, 201, "{v}");
     let aid = v["artifact"]["id"].as_str().unwrap().to_string();
-    for (path, data) in [
-        ("cards/c1", json!({"title": "Spec", "column": "Backlog"})),
-        ("columns/Doing", json!({"position": 1})),
-    ] {
-        let (s, v) = d
-            .send(
-                Method::PUT,
-                &format!("/api/artifacts/{aid}/docs/{path}"),
-                Some(json!({"data": data})),
-            )
-            .await;
-        assert_eq!(s, 200, "{v}");
-    }
+    seed_sprints(d, &aid).await;
     let (_, packs) = d
         .send(Method::GET, &format!("/api/artifacts/{aid}/packs"), None)
         .await;
@@ -968,6 +935,158 @@ async fn sprints_clax(d: &Daemon) -> String {
     assert_eq!(sprints["tests"]["status"], "passed", "{sprints}");
     assert_eq!(sprints["tests"]["binds"], true, "{sprints}");
     aid
+}
+
+/// The sprints clax's files, the board pack's `data` at `data`.
+fn sprints_files(data: u32) -> Value {
+    let mut files = board_files(&[(
+        "clax.json",
+        Some(r#"{"capabilities": {"db": {}}, "bot": {"packs": ["board", "sprints"]}}"#),
+    )]);
+    for (path, text) in [
+        (
+            "packs/sprints/pack.json",
+            r#"{"clax_pack": "1.0", "needs": {"db": {"read": ["cards"], "write": []}, "packs": {"board": ["move"]}}}"#,
+        ),
+        (
+            "packs/sprints/surface.d.ts",
+            "/** Sprints over the board. */\ndeclare const sprints: {\n  /** Starts a card: moves it to Doing. @write @throws not_found @throws wip_limit */\n  start(id: string): Promise<unknown>;\n};\n",
+        ),
+        (
+            "packs/sprints/lib.js",
+            "export async function start(id) {\n  const card = await clax.board.move(id, \"Doing\");\n  return [card.column, (await clax.db.get(\"cards\", id)).data.column];\n}\n",
+        ),
+    ] {
+        files[path] = json!({"content": text});
+    }
+    let board = files["packs/board/pack.json"]["content"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(board.contains("\"data\": 1"), "{board}");
+    files["packs/board/pack.json"] =
+        json!({"content": board.replacen("\"data\": 1", &format!("\"data\": {data}"), 1)});
+    files["index.html"] = json!({"content": format!("<p>sprints {data}</p>")});
+    files
+}
+
+/// Card `c1` in `Backlog` and the `Doing` column, among `aid`'s
+/// documents.
+async fn seed_sprints(d: &Daemon, aid: &str) {
+    for (path, data) in [
+        ("cards/c1", json!({"title": "Spec", "column": "Backlog"})),
+        ("columns/Doing", json!({"position": 1})),
+    ] {
+        let (s, v) = d
+            .send(
+                Method::PUT,
+                &format!("/api/artifacts/{aid}/docs/{path}"),
+                Some(json!({"data": data})),
+            )
+            .await;
+        assert_eq!(s, 200, "{v}");
+    }
+}
+
+/// A fork of the sprints clax `source`'s version 1, its documents
+/// seeded: its ID. The fork carries the source's packs at their hashes.
+async fn sprints_fork(d: &Daemon, source: &str) -> String {
+    let (s, v) = d
+        .send(
+            Method::POST,
+            &format!("/api/artifacts/{source}/fork"),
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    let fork = v["artifact"]["id"].as_str().unwrap().to_string();
+    seed_sprints(d, &fork).await;
+    let hashes = |aid: String| async move {
+        let (_, packs) = d
+            .send(Method::GET, &format!("/api/artifacts/{aid}/packs"), None)
+            .await;
+        packs["packs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| (p["name"].clone(), p["hash"].clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(hashes(fork.clone()).await, hashes(source.to_string()).await);
+    fork
+}
+
+/// The script that starts card `c1`'s sprint: its value, or the refusal's
+/// code and message.
+const START_C1: &str =
+    "try { return await clax.sprints.start(\"c1\"); } catch (e) { return [e.code, e.message]; }";
+
+/// One pack hash on two claxen: a run on the fork calls the dependency
+/// under the fork's own versions, after a run on the source read the same
+/// tree and the source was deleted.
+#[tokio::test]
+async fn a_fork_s_run_calls_its_dependency_after_its_source_is_deleted() {
+    let fake = FakeMessages::start(vec![
+        Turn::script("tu_1", "Start", START_C1),
+        Turn::finish("Started."),
+        Turn::script("tu_2", "Start", START_C1),
+        Turn::finish("Started."),
+    ])
+    .await;
+    let d = daemon(&fake).await;
+    let source = sprints_clax(&d).await;
+    let fork = sprints_fork(&d, &source).await;
+    let first = d.run_on(&source, 1).await;
+    d.driver.run_until_idle(BUDGET).await;
+    assert_eq!(d.script_value(&first).await, json!(["Doing", "Doing"]));
+    let (s, v) = d
+        .send(Method::DELETE, &format!("/api/artifacts/{source}"), None)
+        .await;
+    assert!(s == 200 || s == 204, "{s}: {v}");
+
+    let second = d.run_on(&fork, 1).await;
+    d.driver.run_until_idle(BUDGET).await;
+    assert_eq!(d.script_value(&second).await, json!(["Doing", "Doing"]));
+    assert_eq!(d.doc(&fork, "cards/c1").await["data"]["column"], "Doing");
+}
+
+/// A fork whose new version raises its dependency's `data` (reference
+/// 9.4): its run bound to the old hashes, which a run on the source read
+/// first, may not write through the dependency, as the fork's current
+/// version says; the source's own versions do not raise it.
+#[tokio::test]
+async fn a_fork_raising_a_dependency_s_data_is_judged_by_its_own_versions() {
+    let fake = FakeMessages::start(vec![
+        Turn::script("tu_1", "Start", START_C1),
+        Turn::finish("Started."),
+        Turn::script("tu_2", "Start", START_C1),
+        Turn::finish("Refused."),
+    ])
+    .await;
+    let d = daemon(&fake).await;
+    let source = sprints_clax(&d).await;
+    let fork = sprints_fork(&d, &source).await;
+    let first = d.run_on(&source, 1).await;
+    d.driver.run_until_idle(BUDGET).await;
+    assert_eq!(d.script_value(&first).await, json!(["Doing", "Doing"]));
+
+    let old = d.run_on(&fork, 1).await;
+    let (s, v) = d
+        .send(
+            Method::POST,
+            &format!("/api/artifacts/{fork}/versions"),
+            Some(json!({"if_version": 1, "files": sprints_files(2)})),
+        )
+        .await;
+    assert!(s == 200 || s == 201, "{s}: {v}");
+    d.driver.run_until_idle(BUDGET).await;
+    let v = d.script_value(&old).await;
+    assert_eq!(v[0], "forbidden", "{v}");
+    assert!(
+        v[1].as_str().unwrap().contains("pack_data_changed: "),
+        "{v}"
+    );
+    assert_eq!(d.doc(&fork, "cards/c1").await["data"]["column"], "Backlog");
 }
 
 #[tokio::test]
@@ -1368,6 +1487,56 @@ async fn a_run_holding_board_move_is_told_of_wip_limits_and_reads_it() {
     // The skill's text is read, never sent in the prompt.
     assert!(!first.contains("Work-in-progress limits"), "{first}");
     assert_eq!(system_text(&fake, 1), first);
+}
+
+/// A pack that depends on another is read with it wherever its skills
+/// are: a thread run holding `sprints.start` is told of the sprints pack's
+/// skill, and its script reads the skill's text.
+#[tokio::test]
+async fn a_run_is_told_of_and_reads_the_skill_of_a_pack_that_depends_on_another() {
+    let fake = FakeMessages::start(vec![
+        Turn::script(
+            "tu_1",
+            "Read the skill",
+            "const s = await clax.skills.read(\"sprints/planning\");\n\
+             return [s.name, s.pack, s.text];",
+        ),
+        Turn::finish("Read it."),
+    ])
+    .await;
+    let d = daemon(&fake).await;
+    let mut files = sprints_files(1);
+    files["packs/sprints/skills/planning.json"] = json!({"content": r#"{"description": "How to start a sprint.", "about": ["sprints.start"], "text": "Start one card at a time."}"#});
+    let (s, v) = d
+        .send(
+            Method::POST,
+            "/api/artifacts",
+            Some(json!({"title": "Sprints", "files": files})),
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    let aid = v["artifact"]["id"].as_str().unwrap().to_string();
+    let rid = d.run_on(&aid, 1).await;
+    let b = d.bindings(&rid);
+    let skills = b.all().iter().find(|b| b.surface() == "skills").unwrap();
+    let names: Vec<&str> = skills.scope()["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["board/wip-limits", "sprints/planning"]);
+    d.driver.run_until_idle(BUDGET).await;
+    assert_eq!(d.status(&rid), "Finished");
+    assert_eq!(
+        d.script_value(&rid).await,
+        json!(["sprints/planning", "sprints", "Start one card at a time."])
+    );
+    let first = system_text(&fake, 0);
+    assert!(
+        first.contains("- `sprints/planning`: How to start a sprint."),
+        "{first}"
+    );
 }
 
 /// Cancels the run `rid` on `driver` when the store checks the first

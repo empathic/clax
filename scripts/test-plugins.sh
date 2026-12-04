@@ -529,6 +529,17 @@ done
 for f in "${skill_copies[@]}" docs/contract.md; do
     if [ -n "$(section "$f" "Runtime capabilities")" ]; then pass "$f has a Runtime capabilities section"; else fail "$f has no '## Runtime capabilities' section"; fi
 done
+# A section a skill points to "below" is one it has: the section shared
+# with docs/contract.md names the contract's own sections by where they are.
+for f in "${skill_copies[@]}"; do
+    [ -f "$f" ] || continue
+    dangling=""
+    while IFS= read -r h; do
+        [ -n "$h" ] || continue
+        grep -Fx -e "## $h" -e "### $h" -e "#### $h" "$f" >/dev/null || dangling="$dangling \"$h\""
+    done < <(tr '\n' ' ' < "$f" | tr -s ' ' | grep -o 'See "[^"]*" below' | sed 's/^See "\(.*\)" below$/\1/')
+    if [ -z "$dangling" ]; then pass "$f points below only to sections it has"; else fail "$f points below to sections it does not have:$dangling"; fi
+done
 # The section documents room and sample (phase 5), and no copy still says
 # they are not available.
 rc="$(section "${skill_copies[0]}" "Runtime capabilities")"

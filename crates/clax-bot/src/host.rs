@@ -586,6 +586,18 @@ pub trait BotHost: MaybeSendSync {
         parts: Option<&[String]>,
     ) -> Result<Vec<KeptPart>, HostError>;
 
+    /// Whether run `run` may still use its long-lived state `name`
+    /// (`Store::check_kept_in`), reading none of its parts: asked before a
+    /// step made again is handed the snapshot kept with it
+    /// ([`crate::kept`]). By default, a [`BotHost::kept_read`] of no part.
+    ///
+    /// # Errors
+    /// `forbidden` when the run may not; the store's, as
+    /// [`crate::kept::kept_error`] gives them.
+    async fn kept_check(&self, run: &Run, name: &str) -> Result<(), HostError> {
+        self.kept_read(run, name, Some(&[])).await.map(|_| ())
+    }
+
     /// Answers how to commit `writes` to the long-lived state `name` of
     /// the run `cx` is a call of: a plan that, with the call's entry,
     /// commits them through [`clax_store::landed::app_write`], its guard
@@ -1274,6 +1286,10 @@ impl BotHost for FakeBotHost {
             .data(&aid)
             .and_then(|d| d.kept_read(name, parts))
             .map_err(|e| crate::kept::kept_error(&e))
+    }
+
+    async fn kept_check(&self, run: &Run, _name: &str) -> Result<(), HostError> {
+        self.kept_allowed(run)
     }
 
     async fn plan_kept_commit<'s>(

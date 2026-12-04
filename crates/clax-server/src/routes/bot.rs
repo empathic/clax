@@ -1289,7 +1289,7 @@ fn pack_bindings(
         }
     }
     let mut skills = Vec::new();
-    let packs = bound
+    let pins = bound
         .iter()
         .filter(|p| !p.operations.is_empty())
         .map(|p| {
@@ -1300,13 +1300,14 @@ fn pack_bindings(
                 version: p.version,
                 data: p.data,
             };
-            clax_bot::library::pack_binding(&pin, p.operations.clone())
+            (pin, p)
         })
         .collect::<Vec<_>>();
-    for p in &bound {
-        if !packs.iter().any(|b| b.surface() == p.name) {
-            continue;
-        }
+    let packs = pins
+        .iter()
+        .map(|(pin, p)| clax_bot::library::pack_binding(pin, p.operations.clone()))
+        .collect::<Vec<_>>();
+    for (pin, p) in &pins {
         let Some(texts) = st.pack_text(&p.hash)? else {
             continue;
         };
@@ -1314,7 +1315,8 @@ fn pack_bindings(
         if !texts.files.keys().any(|path| path.starts_with("skills/")) {
             continue;
         }
-        match clax_bot::library::pack_of(&p.name, &texts.files) {
+        // Read with the packs it depends on, as its run's provider reads it.
+        match clax_bot::library::read_pack(st, pin) {
             Ok(pack) => skills.extend(clax_bot::skills::skills_told(&pack, &p.hash, &p.operations)),
             Err(why) => tracing::warn!(
                 "a run on {aid} is told of no skill of the pack {} at {}: {why}",
@@ -1710,11 +1712,13 @@ pub async fn kept_list(
 /// a run on it ([`may_keep`]). Runs on it are not refused or stopped: the
 /// parts go in one transaction of the artifact's store, a run's next
 /// `kept.read` finds them absent, and a commit pinned to a version it read
-/// meets `conflict`.
+/// meets `conflict`. That transaction records `kept.delete` `{name,
+/// parts}` under the caller's audit context, when there were parts.
 pub async fn kept_delete(
     State(s): State<AppState>,
     d: DeniedToGrants,
     _o: SameOrigin,
+    audit: AuditCtx,
     p: Result<Path<(String, String)>, PathRejection>,
 ) -> Result<Json<Value>, ApiError> {
     d.refuse_agents()?;
@@ -1728,7 +1732,10 @@ pub async fn kept_delete(
     let i = id.clone();
     s.store_call(move |st| may_keep(st, hosted, &caller, &person, &i, live))
         .await?;
-    let op = clax_store::app_data::AppDataOp::KeptDelete { name: name.clone() };
+    let op = clax_store::app_data::AppDataOp::KeptDelete {
+        name: name.clone(),
+        audit: clax_store::app_data::AuditEnv::of(&audit),
+    };
     let parts = s.app_data_call(&id, op, |r| r?.into_kept_deleted()).await?;
     Ok(Json(json!({"name": name, "parts": parts})))
 }

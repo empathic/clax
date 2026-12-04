@@ -1114,6 +1114,55 @@ async fn a_page_does_not_register_for_a_pack_that_failed_on_this_build() {
     assert_eq!(s, 201, "{v}");
 }
 
+/// A page registers for a pack that depends on another, which reads
+/// only with it: `sprints`, whose library calls `board.move`, and whose
+/// page answers `sprints.focus`.
+#[tokio::test]
+async fn a_page_registers_for_a_pack_that_depends_on_another() {
+    let fake = FakeMessages::start(vec![]).await;
+    let d = daemon(&fake).await;
+    let mut files = files(Some(json!({})), 1);
+    let clax =
+        json!({"capabilities": {"db": {}, "bot": {}}, "bot": {"packs": ["board", "sprints"]}});
+    files["clax.json"] = json!({"content": clax.to_string()});
+    for (path, text) in [
+        (
+            "packs/sprints/pack.json",
+            r#"{"clax_pack": "1.0", "needs": {"db": {"read": ["cards"], "write": []}, "packs": {"board": ["move"]}}, "page": ["focus"]}"#,
+        ),
+        (
+            "packs/sprints/surface.d.ts",
+            "/** Sprints over the board. */\ndeclare const sprints: {\n  /** Starts a card: moves it to Doing. @write */\n  start(id: string): Promise<unknown>;\n  /** The card the viewer's page has in focus. @read */\n  focus(): Promise<string>;\n};\n",
+        ),
+        (
+            "packs/sprints/lib.js",
+            "export async function start(id) {\n  return await clax.board.move(id, \"Doing\");\n}\n",
+        ),
+    ] {
+        files[path] = json!({"content": text});
+    }
+    let (s, v) = d
+        .api(
+            Method::POST,
+            "/api/artifacts",
+            Some(json!({"title": "Sprints", "files": files})),
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    let aid = v["artifact"]["id"].as_str().unwrap().to_string();
+    d.approve_caps(&aid).await;
+    let page = d.page(&aid).await;
+    let (s, v) = page
+        .send(
+            Method::POST,
+            "bot/pages",
+            Some(json!({"pack": "sprints", "operations": ["sprints.focus"]})),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    assert!(v["registration"].is_string(), "{v}");
+}
+
 /// A hosted daemon with a driver, its owner and two people: Mia, who
 /// makes the board, and Bo, a collaborator. The model is `fake`'s.
 async fn hosted(

@@ -18,7 +18,8 @@
 //!   skills never share a name. A bare name is no skill's: its read is
 //!   `not_found`, naming the qualified name it would be.
 //! - **Its text is read on demand**, from the files recorded under the
-//!   hash the listing names (`pack_texts`), never from the
+//!   hash the listing names (`pack_texts`), read with the packs the pack
+//!   depends on (`crate::library::read_pack`), never from the
 //!   clax's current version: a version published while the run goes on
 //!   changes nothing it reads. The read is a journaled call like any
 //!   other, counted against the script's calls; a step run again is
@@ -154,7 +155,6 @@ mod provider {
     use clax_store::bot_runs::Run;
     use clax_surface::Definition;
     use serde_json::{Value, json};
-    use std::collections::BTreeMap;
     use std::sync::Arc;
 
     /// The skills of `pack`, bound into a run by `hash` with the
@@ -175,19 +175,11 @@ mod provider {
             .collect()
     }
 
-    /// The description and text of skill `skill` of the pack `name` whose
-    /// recorded files are `files`, read as the pack they were
-    /// (`crate::library::pack_of`).
+    /// The description and text of skill `skill` of `pack`.
     ///
     /// # Errors
-    /// Why they cannot be read: the files no longer read as the pack, or
-    /// it has no such skill.
-    pub fn skill_text(
-        name: &str,
-        files: &BTreeMap<String, String>,
-        skill: &str,
-    ) -> Result<(String, String), String> {
-        let pack = crate::library::pack_of(name, files)?;
+    /// Why they cannot be read: it has no such skill, or no text of it.
+    pub fn skill_text(pack: &ValidPack, skill: &str) -> Result<(String, String), String> {
         let s = pack
             .skills
             .get(skill)
@@ -204,16 +196,14 @@ mod provider {
     #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
     #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
     pub trait SkillSource: MaybeSendSync {
-        /// The name of the pack and its files, by path from its
-        /// directory, as recorded under `hash`; `None` when nothing is
-        /// recorded under it.
+        /// The pack `pin` names, read from its recorded files with the
+        /// packs it depends on, as the pin's clax carries them
+        /// ([`crate::library::read_pack`]); `Ok(Err(why))` when it no
+        /// longer reads (its files no longer kept among them).
         ///
         /// # Errors
-        /// A retryable `unavailable` when they cannot be read now.
-        async fn files(
-            &self,
-            hash: &str,
-        ) -> Result<Option<(String, BTreeMap<String, String>)>, HostError>;
+        /// A retryable `unavailable` when it cannot be read now.
+        async fn pack(&self, pin: &PackPin) -> Result<Result<ValidPack, String>, HostError>;
 
         /// Whether the run whose row is `row` may still read the skills
         /// of the pack `pin` names: the gate of its library calls
@@ -232,11 +222,8 @@ mod provider {
     #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
     #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
     impl SkillSource for GuidesOnly {
-        async fn files(
-            &self,
-            _hash: &str,
-        ) -> Result<Option<(String, BTreeMap<String, String>)>, HostError> {
-            Ok(None)
+        async fn pack(&self, _pin: &PackPin) -> Result<Result<ValidPack, String>, HostError> {
+            Ok(Err("this Clax keeps no pack's files".into()))
         }
 
         async fn check(&self, _row: &Run, _pin: &PackPin) -> Result<(), HostError> {
@@ -247,8 +234,8 @@ mod provider {
         }
     }
 
-    /// The daemon's [`SkillSource`]: the texts its store keeps by hash
-    /// (`Store::pack_text`), and the gate of a run's library calls over
+    /// The daemon's [`SkillSource`]: the packs its store keeps by hash,
+    /// read by pin ([`crate::library::read_pack`]), and the gate of a run's library calls over
     /// its [`crate::library::LibraryEnv`].
     pub struct StoreSkills {
         store: Arc<Store>,
@@ -265,15 +252,11 @@ mod provider {
     #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
     #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
     impl SkillSource for StoreSkills {
-        async fn files(
-            &self,
-            hash: &str,
-        ) -> Result<Option<(String, BTreeMap<String, String>)>, HostError> {
-            let hash = hash.to_string();
+        async fn pack(&self, pin: &PackPin) -> Result<Result<ValidPack, String>, HostError> {
+            let pin = pin.clone();
             self.store
-                .call(move |st| st.pack_text(&hash))
+                .call(move |st| Ok(crate::library::read_pack(st, &pin)))
                 .await
-                .map(|texts| texts.map(|t| (t.name, t.files)))
                 .map_err(|e| {
                     HostError::new(
                         "unavailable",
@@ -442,18 +425,8 @@ mod provider {
                     format!("the text of skill {name} is no longer kept"),
                 )
             };
-            let (kept_name, files) = self
-                .provider
-                .source
-                .files(&pin.hash)
-                .await?
-                .ok_or_else(|| unkept("its files are no longer kept".into()))?;
-            if kept_name != pin.name {
-                return Err(unkept(format!(
-                    "the files kept under its hash are {kept_name}'s"
-                )));
-            }
-            let (description, text) = skill_text(&pin.name, &files, skill).map_err(unkept)?;
+            let pack = self.provider.source.pack(&pin).await?.map_err(unkept)?;
+            let (description, text) = skill_text(&pack, skill).map_err(unkept)?;
             Ok(json!({
                 "name": name,
                 "pack": pin.name,
@@ -597,9 +570,9 @@ mod tests {
         );
         // The text, inline or by its file, as the kept files have it.
         assert_eq!(
-            skill_text("t", &files(), "on-b").unwrap(),
+            skill_text(&pack, "on-b").unwrap(),
             ("How to b.".to_string(), "# B\n\nCall b.\n".to_string())
         );
-        assert!(skill_text("t", &files(), "on-c").is_err());
+        assert!(skill_text(&pack, "on-c").is_err());
     }
 }
