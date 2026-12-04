@@ -382,14 +382,14 @@ An agent cannot add a remote (`clax remote add` under a harness answers
 remote request <url>`."). It asks instead:
 
 ```bash
-clax remote request https://clax.example/a/7q3k9mzx2b4t --reason "to read the launch plan"
+clax remote request https://clax.example/a/7q3k9mzx2b4t --reason "to work on the launch plan"
 ```
 
 The person sees one card in the inbox (and in the agent's thread when it
 was working in one): "<agent> wants to connect to <name> (<origin>) to
-read <url>", with **Connect** (this Clax's device sign-in, approved on the
-other instance, where the tab goes), **Not now** (no new request for a day) and
-**Never for this instance** (muted until unmuted in Settings, Remotes).
+work on <url>", with **Connect** (this Clax's device sign-in, approved on
+the other instance), **Not now** (no new request for a day) and **Never
+for this Clax** (muted until unmuted in Settings, Remotes).
 The command asks as the agent's own Clax session, which it finds from the
 harness (its session variable, else its process), or `--session`; it waits
 (600 s, 50 s under Codex, or `--wait`) and prints the answer: `connected`,
@@ -407,15 +407,16 @@ tool; a private page there answers anyone else not found, with a hint to
 sign in or to connect. The agent then calls `connect_instance` with the
 URL and a reason, and waits:
 
-1. The connection request appears as a card in your inbox, naming the
-   agent, the instance and the page.
-2. You press **Connect** in your browser. While any agent of yours is
-   live, the daemon token alone cannot answer it: it is your browser's
-   decision (and, with passkeys turned on in Settings, your passkey's).
-3. The tab goes to the other instance's device sign-in. Signed in there
-   as the person to read as, check the code and approve; the tab comes
-   back to your inbox, then goes on to the page once connected.
-4. `connect_instance` answers `connected`.
+1. Your browser opens on the request: "Connect <agent> to <name>?", with
+   the agent's reason and the page. It also waits in your inbox.
+2. You press **Connect**. While any agent of yours is live, the daemon
+   token alone cannot answer it: it is your browser's decision (and, with
+   passkeys turned on in Settings, your passkey's).
+3. The same tab goes to the other instance's device sign-in. Signed in
+   there as the person to work as, check the code and press **Approve**.
+4. The tab comes back, and once connected goes on to the page.
+   `connect_instance` answers `connected` and watches the page, so the
+   agent shows there.
 
 From then on the agent reads that instance's pages through your Clax, as
 the person who approved: `read`, `open` and the comment tools answer as

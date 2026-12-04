@@ -3,22 +3,14 @@
 <script lang="ts">
   // An agent's request to connect this Clax to another Clax instance, in
   // the owner's inbox (spec 2026-10-29-remote-instances §3): "<agent> wants
-  // to connect to <name> (<origin>) to read <url>", the agent's reason,
-  // and **Connect**, **Not now** and **Never for this instance**. Connect
-  // starts this Clax's sign-in there and goes to the instance's approval
-  // page in this tab, where the person approves as themselves and is sent
-  // back to this card; an instance that sends no one back gets a link to
-  // its approval page here instead. Once the request is connected, the tab
-  // sent there goes on to the page the request names on that instance
-  // (marked in this tab's sessionStorage; with no storage it stays here).
-  // The agent is told once the sign-in ends, with nothing more to do
-  // here. No tab is opened: one opened
-  // before the answer takes the person away from a card that may still
-  // need them, and one opened after it is a popup. Not now holds
-  // the instance's requests off for a day; Never mutes it until it is
-  // unmuted in Settings. While an agent is live and passkeys are required,
-  // an answer waits for the owner's passkey, asked for here as the button
-  // is pressed; in a browser that offers none the card says where to
+  // to connect to <name> (<origin>) to work on <url>", the agent's reason,
+  // and **Connect**, **Not now** and **Never for this Clax**. Connect
+  // starts this Clax's sign-in there and takes this tab to the instance's
+  // approval page, which comes back to the request's own page here
+  // (`ConnectPage`); when it would not come back, the page is linked
+  // instead. Not now holds the instance's requests off for a day; Never
+  // mutes it until it is unmuted in Settings. While an agent is live an
+  // answer may wait for the owner's confirmation: the card says where to
   // confirm, and the same answer pressed again presents it. A request
   // whose sign-in is waiting on the other instance says so, and its
   // Connect continues it. An answered request says how it went. Every
@@ -29,12 +21,12 @@
   import { type Held, Refused } from "../held";
   import { refusal } from "../people/refusal";
   import { remoteRequestText } from "./inbox-model";
-  import { type RemoteAnswer, answerRemote } from "./remote-api";
+  import { type RemoteAnswer, answerRemote, toApproval } from "./remote-api";
 
-  let { item, now, go = (url: string) => location.assign(url) }: { item: InboxItem; now?: Date; go?: (url: string) => void } = $props();
+  let { item, now }: { item: InboxItem; now?: Date } = $props();
   // The request as an answer made here left it, until the item says so.
   let made = $state<InboxRemoteRequest["status"] | "connecting" | null>(null);
-  // The approval page, linked when the other instance sends no one back.
+  // The approval page, when it would not send this tab back here.
   let page = $state<string | null>(null);
   let busy = $state(false);
   let err = $state<string | null>(null);
@@ -44,26 +36,12 @@
   const r = $derived(item.remote_request ?? null);
   const status = $derived(r?.status && r.status !== "open" ? r.status : made ?? r?.status ?? null);
   const OUTCOME: Record<string, string> = {
-    connected: "Connected: the agent can read it now",
+    connected: "Connected: the agent can work on it now",
     dismissed: "Not connected",
-    muted: "Never for this instance: unmute it in Settings, Remotes",
+    muted: "Never for this Clax: unmute it in Settings, Remotes",
     expired: "Expired: nobody answered within a day",
   };
-  const outcome = $derived(status === "connecting" ? `Approve on ${r?.name ?? "the other instance"}; the agent is told once you do.` : status ? OUTCOME[status] ?? "" : "This request is gone");
-
-  // The ID of the request whose Connect sent this tab to the approval page.
-  const SENT_KEY = "clax.remote-request.sent";
-  const sent = () => { try { return sessionStorage.getItem(SENT_KEY); } catch { return null; } };
-  // The page the request names on its instance, if any.
-  const pageOf = (q: InboxRemoteRequest): string | null => {
-    try { return q.url && new URL(q.url).origin === q.origin ? q.url : null; } catch { return null; }
-  };
-  $effect(() => {
-    if (!r || r.status === "open" || sent() !== r.id) return;
-    try { sessionStorage.removeItem(SENT_KEY); } catch { /* storage unavailable */ }
-    const to = r.status === "connected" ? pageOf(r) : null;
-    if (to) go(to);
-  });
+  const outcome = $derived(status === "connecting" ? (page ? `Approve on ${r?.name ?? "the other Clax"}; the agent is told once you do.` : `Opening ${r?.name ?? "the other Clax"} to approve…`) : status ? OUTCOME[status] ?? "" : "This request is gone");
 
   async function answer(a: RemoteAnswer) {
     if (!r || busy) return;
@@ -72,13 +50,8 @@
       const res = await answerRemote(r.id, a, waiting?.answer === a ? waiting.held.id : undefined);
       waiting = null;
       if (a === "connect") {
-        const url = res.verification_url ?? null;
+        page = toApproval(res);
         made = "connecting";
-        // There and back in this tab when the instance sends the person back; else its page, linked.
-        if (url && res.return_to_kept) {
-          try { sessionStorage.setItem(SENT_KEY, r.id); } catch { /* storage unavailable: the tab stays on the inbox */ }
-          go(url);
-        } else page = url;
       } else {
         made = res.request.status;
       }
@@ -104,7 +77,7 @@
     <div class="acts">
       <button type="button" class="primary" disabled={busy} onclick={() => answer("connect")}>{r?.remote_id ? `Continue on ${r.name}` : "Connect"}</button>
       <button type="button" class="ghost" disabled={busy} onclick={() => answer("not_now")}>Not now</button>
-      <button type="button" class="ghost" disabled={busy} onclick={() => answer("never")}>Never for this instance</button>
+      <button type="button" class="ghost" disabled={busy} onclick={() => answer("never")}>Never for this Clax</button>
     </div>
   {:else}
     <p class="outcome" role="status">{outcome}</p>

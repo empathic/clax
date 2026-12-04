@@ -3,6 +3,7 @@ import { dispatchTrusted } from "../../../bridge/test/trusted";
 import { settle, stubFetch } from "../people/fixtures";
 import { flush, mount } from "../test/svelte";
 import RemoteMutes from "../bot/RemoteMutes.svelte";
+import { nav } from "../nav";
 import { item } from "./fixtures";
 import RemoteRequestCard from "./RemoteRequestCard.svelte";
 
@@ -15,85 +16,45 @@ const now = new Date("2026-10-07T09:17:03.120Z");
 const ID = "01J9Q0000000000000000000RR";
 const HOSTILE = `<img src=x onerror="window.pwned=1">`;
 
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); document.body.replaceChildren(); sessionStorage.clear(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); document.body.replaceChildren(); });
 
 describe("RemoteRequestCard", () => {
-  it("says which agent wants to connect which instance to read what, why, with the three answers", () => {
+  it("says which agent wants to connect which instance to work on what, why, with the three answers", () => {
     const m = mount(RemoteRequestCard, { item: item("remote_request"), now });
     const card = m.root.querySelector(".rcard")!;
     expect(card.getAttribute("data-request")).toBe(ID);
-    expect(card.querySelector(".chead > span")!.textContent).toBe("claude wants to connect to Acme Clax (https://clax.example) to read https://clax.example/a/7q3k9mzx2b4t");
+    expect(card.querySelector(".chead > span")!.textContent).toBe("claude wants to connect to Acme Clax (https://clax.example) to work on https://clax.example/a/7q3k9mzx2b4t");
     expect(card.querySelector(".reason")!.textContent).toBe("“to read the launch plan”");
-    expect([...card.querySelectorAll(".acts button")].map(b => b.textContent!.trim())).toEqual(["Connect", "Not now", "Never for this instance"]);
+    expect([...card.querySelectorAll(".acts button")].map(b => b.textContent!.trim())).toEqual(["Connect", "Not now", "Never for this Clax"]);
   });
 
-  it("Connect starts the sign-in and goes to the instance's approval page in this tab, opening none", async () => {
+  it("Connect starts the sign-in and takes this tab to the instance's approval page", async () => {
     const calls = stubFetch({ [`POST /api/remotes/requests/${ID}/answer`]: () => ({ request: { status: "open" }, verification_url: "https://clax.example/device?code=ABCD-1234", user_code: "ABCD-1234", return_to_kept: true }) });
+    const assign = vi.spyOn(nav, "assign").mockImplementation(() => {});
     const open = vi.spyOn(window, "open");
-    const go = vi.fn();
-    const m = mount(RemoteRequestCard, { item: item("remote_request"), now, go });
+    const m = mount(RemoteRequestCard, { item: item("remote_request"), now });
     click(button(m.root, "Connect")!);
     await settle();
     expect(calls).toEqual([{ url: `/api/remotes/requests/${ID}/answer`, method: "POST", body: { answer: "connect" } }]);
-    expect(go).toHaveBeenCalledExactlyOnceWith("https://clax.example/device?code=ABCD-1234");
+    expect(assign).toHaveBeenCalledWith("https://clax.example/device?code=ABCD-1234");
     expect(open).not.toHaveBeenCalled();
-    expect(m.root.querySelector(".outcome")!.textContent).toContain("Approve on Acme Clax;");
+    expect(m.root.querySelector(".outcome")!.textContent).toContain("Opening Acme Clax to approve");
     expect(m.root.querySelector(".acts")).toBeNull();
   });
 
-  it("the tab Connect sent to the approval page goes on to the request's page once it is connected", async () => {
-    stubFetch({ [`POST /api/remotes/requests/${ID}/answer`]: () => ({ request: { status: "open" }, verification_url: "https://clax.example/device?code=ABCD-1234", return_to_kept: true }) });
-    const there = mount(RemoteRequestCard, { item: item("remote_request"), now, go: vi.fn() });
-    click(button(there.root, "Connect")!);
-    await settle();
-    there.unmount();
-    // Back from the approval page: the inbox loads with the request still open, then it connects.
-    const base = item("remote_request").remote_request!;
-    const go = vi.fn();
-    const back = mount(RemoteRequestCard, { item: item("remote_request"), now, go });
-    expect(go).not.toHaveBeenCalled();
-    back.update({ item: item("remote_request", { remote_request: { ...base, status: "connected" } }), now, go });
-    expect(go).toHaveBeenCalledExactlyOnceWith("https://clax.example/a/7q3k9mzx2b4t");
-    // Once: the inbox opened again in this tab stays.
-    const again = vi.fn();
-    mount(RemoteRequestCard, { item: item("remote_request", { remote_request: { ...base, status: "connected" } }), now, go: again });
-    expect(again).not.toHaveBeenCalled();
-  });
-
-  it("the tab stays on the inbox for a request not connected, one naming no page on its instance, or one this tab did not send", () => {
-    const base = item("remote_request").remote_request!;
-    for (const [sent, r] of [
-      [ID, { ...base, status: "dismissed" }],
-      [ID, { ...base, status: "connected", url: null }],
-      [ID, { ...base, status: "connected", url: "https://elsewhere.example/a/7q3k9mzx2b4t" }],
-      [ID, { ...base, status: "connected", url: "not a url" }],
-      ["01J9Q0000000000000000000ZZ", { ...base, status: "connected" }],
-      [null, { ...base, status: "connected" }],
-    ] as const) {
-      if (sent) sessionStorage.setItem("clax.remote-request.sent", sent); else sessionStorage.clear();
-      const go = vi.fn();
-      mount(RemoteRequestCard, { item: item("remote_request", { remote_request: r }), now, go });
-      expect(go, JSON.stringify([sent, r])).not.toHaveBeenCalled();
-      // A request that ended clears its mark; another request's is kept.
-      expect(sessionStorage.getItem("clax.remote-request.sent")).toBe(sent === ID ? null : sent);
-      document.body.replaceChildren();
-    }
-  });
-
-  it("links the approval page of an instance that sends no one back, and stays here", async () => {
+  it("links the approval page when it would not send this tab back", async () => {
     stubFetch({ [`POST /api/remotes/requests/${ID}/answer`]: () => ({ request: { status: "open" }, verification_url: "https://clax.example/device?code=ABCD-1234", return_to_kept: false }) });
-    const open = vi.spyOn(window, "open");
-    const go = vi.fn();
-    const m = mount(RemoteRequestCard, { item: item("remote_request"), now, go });
+    const assign = vi.spyOn(nav, "assign").mockImplementation(() => {});
+    const m = mount(RemoteRequestCard, { item: item("remote_request"), now });
     click(button(m.root, "Connect")!);
     await settle();
+    expect(assign).not.toHaveBeenCalled();
     expect(m.root.querySelector<HTMLAnchorElement>(".rcard a[target=_blank]")!.href).toBe("https://clax.example/device?code=ABCD-1234");
-    expect(go).not.toHaveBeenCalled();
-    expect(open).not.toHaveBeenCalled();
+    expect(m.root.querySelector(".outcome")!.textContent).toContain("Approve on Acme Clax");
   });
 
   it("Not now and Never answer, and say how it went", async () => {
-    for (const [label, answer, status, says] of [["Not now", "not_now", "dismissed", "Not connected"], ["Never for this instance", "never", "muted", "unmute it in Settings"]] as const) {
+    for (const [label, answer, status, says] of [["Not now", "not_now", "dismissed", "Not connected"], ["Never for this Clax", "never", "muted", "unmute it in Settings"]] as const) {
       const calls = stubFetch({ [`POST /api/remotes/requests/${ID}/answer`]: () => ({ request: { status } }) });
       const open = vi.spyOn(window, "open");
       const m = mount(RemoteRequestCard, { item: item("remote_request"), now });
@@ -118,7 +79,7 @@ describe("RemoteRequestCard", () => {
 
   it("a held answer says where to confirm, moves the person nowhere, and answering again presents the confirmation", async () => {
     const URL = "http://localhost:7480/inbox?confirm=cf_01";
-    for (const [label, answer, done] of [["Connect", "connect", { request: { status: "open" }, verification_url: "https://clax.example/device?code=ABCD-1234" }], ["Not now", "not_now", { request: { status: "dismissed" } }], ["Never for this instance", "never", { request: { status: "muted" } }]] as const) {
+    for (const [label, answer, done] of [["Connect", "connect", { request: { status: "open" }, verification_url: "https://clax.example/device?code=ABCD-1234", return_to_kept: true }], ["Not now", "not_now", { request: { status: "dismissed" } }], ["Never for this Clax", "never", { request: { status: "muted" } }]] as const) {
       const sent: { body: unknown; confirm: string | null }[] = [];
       vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
         if (url === "/api/passkeys") return new Response(JSON.stringify(NO_PASSKEY));
@@ -128,24 +89,20 @@ describe("RemoteRequestCard", () => {
           ? new Response(JSON.stringify(done))
           : new Response(JSON.stringify({ status: "confirmation_pending", confirmation_id: "cf_01", confirm_url: URL }), { status: 202 });
       }));
-      const open = vi.spyOn(window, "open");
-      const go = vi.fn();
-      const m = mount(RemoteRequestCard, { item: item("remote_request"), now, go });
+      const assign = vi.spyOn(nav, "assign").mockImplementation(() => {});
+      const m = mount(RemoteRequestCard, { item: item("remote_request"), now });
       click(button(m.root, label)!);
       // A held answer first asks whether a passkey confirms it here.
       await vi.waitFor(() => { flush(); expect(m.root.querySelector(".held")?.textContent).toContain(`Confirm in your browser: ${URL}`); });
       expect(m.root.querySelector('[role="alert"]')).toBeNull();
       expect(m.root.querySelector(".rcard")!.getAttribute("data-status")).toBe("open");
-      // The person is still here, where the answer is made again.
-      expect(go).not.toHaveBeenCalled();
+      expect(assign).not.toHaveBeenCalled();
       click(button(m.root, label)!);
       await settle();
       expect(sent).toEqual([{ body: { answer }, confirm: null }, { body: { answer }, confirm: "cf_01" }]);
       expect(m.root.querySelector(".acts")).toBeNull();
       expect(m.root.querySelector(".held")).toBeNull();
-      if (answer === "connect") expect(m.root.querySelector<HTMLAnchorElement>(".rcard a[target=_blank]")!.href).toBe("https://clax.example/device?code=ABCD-1234");
-      expect(go).not.toHaveBeenCalled();
-      expect(open).not.toHaveBeenCalled();
+      if (answer === "connect") expect(assign).toHaveBeenCalledWith("https://clax.example/device?code=ABCD-1234");
       document.body.replaceChildren();
       vi.restoreAllMocks();
     }
@@ -177,7 +134,7 @@ describe("RemoteRequestCard", () => {
   it("a request whose sign-in is waiting says so, and Connect continues it", async () => {
     const base = item("remote_request").remote_request!;
     stubFetch({ [`POST /api/remotes/requests/${ID}/answer`]: () => ({ request: { status: "open" }, verification_url: "https://clax.example/device?code=ABCD-1234", return_to_kept: false }) });
-    const m = mount(RemoteRequestCard, { item: item("remote_request", { remote_request: { ...base, remote_id: "r_1" } }), now, go: vi.fn() });
+    const m = mount(RemoteRequestCard, { item: item("remote_request", { remote_request: { ...base, remote_id: "r_1" } }), now });
     expect(m.root.querySelector(".pending")!.textContent).toContain("Waiting for you to approve on Acme Clax.");
     expect(button(m.root, "Connect")).toBeNull();
     click(button(m.root, "Continue on Acme Clax")!);
