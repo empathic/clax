@@ -43,6 +43,23 @@ pub fn hook_line(
     )
 }
 
+/// The line recorded when a hook run left a Clax out: a hosted Clax (its
+/// origin) that failed or had not answered when the hook's time ran out,
+/// or `local`, the daemon here, when a hosted Clax answered and it did not.
+pub fn left_out_line(
+    at: chrono::DateTime<chrono::Utc>,
+    agent: &str,
+    event: &str,
+    clax: &str,
+    why: &str,
+) -> String {
+    format!(
+        "{} hook-left-out agent={agent} event={event} clax={clax} error=\"{}\"",
+        at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        one_line(why),
+    )
+}
+
 /// Appends `line` to the home's hooks.log, creating `logs/` and rotating the
 /// file past [`MAX_BYTES`]. Errors are ignored.
 pub fn append(home: &Home, line: &str) {
@@ -126,6 +143,20 @@ mod tests {
             None,
         );
         assert!(quiet.ends_with("stderr=\"\""), "{quiet}");
+    }
+
+    #[test]
+    fn a_left_out_line_names_the_clax_and_why_on_one_line() {
+        assert_eq!(
+            left_out_line(
+                at(),
+                "claude",
+                "stop",
+                "https://clax.dev",
+                "no answer\nin time"
+            ),
+            "2026-09-29T10:10:00Z hook-left-out agent=claude event=stop clax=https://clax.dev error=\"no answer in time\""
+        );
     }
 
     #[test]

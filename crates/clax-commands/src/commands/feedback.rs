@@ -4,6 +4,10 @@
 //! comment; it delivers nothing (see `Store::take_notices`). The command
 //! never starts a daemon: it waits for one, follows the session across
 //! daemon restarts, and exits 0 once the session has ended.
+//!
+//! It follows the session on each hosted Clax it is registered with as
+//! well ([`clax_core::hosted`]), each on a thread of its own, and ends
+//! once the session has ended on every Clax it followed.
 
 use crate::client::Client;
 use clax_core::Home;
@@ -90,7 +94,7 @@ pub struct FollowArgs {
 }
 
 /// The session a command names.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Target {
     /// A Clax session ID: following ends when it ends.
     Session(String),
@@ -210,6 +214,7 @@ pub(crate) enum Ready {
 
 /// How long a follower's polls wait, and how long a harness session may
 /// have no live Clax session before following ends.
+#[derive(Clone, Copy)]
 pub(crate) struct Pace {
     pub poll: Duration,
     pub grace: Duration,
@@ -229,6 +234,20 @@ pub(crate) fn follow(
     target: &Target,
     pace: &Pace,
     queue: Option<&str>,
+    ready: impl FnMut(&Client, &str, Option<&SessionCredential>) -> anyhow::Result<Ready>,
+    on_poll: impl FnMut(&Value) -> anyhow::Result<bool>,
+) -> anyhow::Result<()> {
+    let find = || Client::discover(home).map(Client::agent_channel);
+    follow_on(find, target, pace, queue, ready, on_poll)
+}
+
+/// [`follow`] on the Clax `find` gives a client of each time it is asked
+/// (`None`: none is running yet).
+fn follow_on(
+    find: impl Fn() -> Option<Client>,
+    target: &Target,
+    pace: &Pace,
+    queue: Option<&str>,
     mut ready: impl FnMut(&Client, &str, Option<&SessionCredential>) -> anyhow::Result<Ready>,
     mut on_poll: impl FnMut(&Value) -> anyhow::Result<bool>,
 ) -> anyhow::Result<()> {
@@ -238,7 +257,7 @@ pub(crate) fn follow(
     // The session `ready` last said yes for.
     let mut prepared: Option<String> = None;
     loop {
-        let Some(client) = Client::discover(home).map(Client::agent_channel) else {
+        let Some(client) = find() else {
             // No daemon: wait for one; another client starts it.
             prepared = None;
             back_off(&mut backoff);
@@ -343,32 +362,105 @@ pub fn run(_cli: &crate::Cli, home: &Home, cmd: &Cmd) -> anyhow::Result<()> {
         poll: Duration::from_secs(a.poll_secs.max(1)),
         grace: Duration::from_secs(a.grace_secs),
     };
-    let mut stdout = std::io::stdout();
-    let followed = follow(
-        home,
-        &target,
-        &pace,
-        None,
-        |_, _, _| Ok(Ready::Yes),
-        |v| {
-            let lines: Vec<&str> = v["lines"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect();
-            for line in &lines {
-                writeln!(stdout, "{line}")?;
+    let once = a.once;
+    // Prints a poll's lines; whether following ends with it.
+    let print = move |v: &Value| -> anyhow::Result<bool> {
+        let lines: Vec<&str> = v["lines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let mut stdout = std::io::stdout().lock();
+        for line in &lines {
+            writeln!(stdout, "{line}")?;
+        }
+        stdout.flush()?;
+        Ok(once && !lines.is_empty())
+    };
+    // One follower a Clax: the local daemon's here, a hosted Clax's on a
+    // thread of its own. Each says when it ends, and whether on a line
+    // printed with --once, which ends the command.
+    let (tx, ended) = std::sync::mpsc::channel::<(String, bool)>();
+    let mut following = std::collections::BTreeSet::from([LOCAL.to_string()]);
+    {
+        let (home, target, tx) = (home.clone(), target.clone(), tx.clone());
+        std::thread::spawn(move || {
+            let mut printed = false;
+            let followed = follow(
+                &home,
+                &target,
+                &pace,
+                None,
+                |_, _, _| Ok(Ready::Yes),
+                |v| {
+                    printed = print(v)?;
+                    Ok(printed)
+                },
+            );
+            if let Err(e) = followed {
+                eprintln!("clax feedback follow: {e:#}");
+                std::process::exit(1);
             }
-            stdout.flush()?;
-            Ok(a.once && !lines.is_empty())
-        },
-    );
-    if let Err(e) = followed {
-        eprintln!("clax feedback follow: {e:#}");
-        std::process::exit(1);
+            let _ = tx.send((LOCAL.to_string(), printed));
+        });
     }
-    Ok(())
+    loop {
+        for s in clax_core::hosted::SignIn::all(home) {
+            if following.contains(&s.origin) || !registered(home, &s.origin, &target) {
+                continue;
+            }
+            following.insert(s.origin.clone());
+            let (target, tx) = (target.clone(), tx.clone());
+            let remote = std::sync::Arc::new(s.remote(home));
+            std::thread::spawn(move || {
+                let find = || Some(Client::for_remote(remote.clone()).agent_channel());
+                let mut printed = false;
+                // A hosted Clax that fails is followed no longer; the
+                // others go on.
+                let _ = follow_on(
+                    find,
+                    &target,
+                    &pace,
+                    None,
+                    |_, _, _| Ok(Ready::Yes),
+                    |v| {
+                        printed = print(v)?;
+                        Ok(printed)
+                    },
+                );
+                let _ = tx.send((s.origin, printed));
+            });
+        }
+        match ended.recv_timeout(HOSTED_LOOK) {
+            Ok((_, true)) => return Ok(()),
+            Ok((clax, false)) => {
+                following.remove(&clax);
+                if following.is_empty() {
+                    return Ok(());
+                }
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+/// The local daemon's follower, among the hosted origins.
+const LOCAL: &str = "local";
+
+/// How often `clax feedback follow` looks for a hosted Clax the session
+/// has registered with since.
+const HOSTED_LOOK: Duration = Duration::from_secs(5);
+
+/// Whether `target`'s session holds a credential on the hosted Clax at
+/// `origin`: it is registered there from this machine.
+fn registered(home: &Home, origin: &str, target: &Target) -> bool {
+    let files = clax_core::hosted::sessions(home, origin);
+    match target {
+        Target::Harness(harness, id) => files.read(&SessionKey::Harness { harness, id }),
+        Target::Session(sid) => files.by_session(sid),
+    }
+    .is_ok_and(|c| c.is_some())
 }
 
 #[cfg(test)]
@@ -549,6 +641,94 @@ mod tests {
             paths(&daemon),
             ["/healthz", "/healthz", "/api/sessions/s1/notices?wait=50"]
         );
+    }
+
+    /// A hosted Clax is followed once the session holds a credential
+    /// there, with the sign-in's token and that credential on every
+    /// request.
+    #[test]
+    fn a_hosted_clax_is_followed_as_the_session_registered_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path().join("ax"));
+        let daemon = FakeDaemon::start(vec![
+            (
+                200,
+                vec![],
+                json!({"sessions": [{"id": "s9", "harness": "claude", "harness_session_id": "c1"}]}),
+            ),
+            (200, vec![], json!({"notices": [], "lines": ["a"]})),
+        ]);
+        let sign_in = clax_core::hosted::SignIn {
+            origin: daemon.base.clone(),
+            token: clax_core::Secret::new("cxa_t".into()),
+            grant_id: "g1".into(),
+            person_id: None,
+            person_name: None,
+            signed_in_at: String::new(),
+        };
+        let target = Target::Harness("claude", "c1".into());
+        assert!(!registered(&home, &sign_in.origin, &target));
+        clax_core::hosted::sessions(&home, &sign_in.origin)
+            .write(
+                "claude",
+                Some("c1"),
+                None,
+                None,
+                &SessionCredential {
+                    session: "s9".into(),
+                    secret: clax_core::Secret::new("cxs_secret".into()),
+                },
+            )
+            .unwrap();
+        assert!(registered(&home, &sign_in.origin, &target));
+        assert!(registered(
+            &home,
+            &sign_in.origin,
+            &Target::Session("s9".into())
+        ));
+        assert!(!registered(
+            &home,
+            &sign_in.origin,
+            &Target::Session("s1".into())
+        ));
+
+        let remote = std::sync::Arc::new(sign_in.remote(&home));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let pace = Pace {
+                poll: Duration::from_secs(50),
+                grace: Duration::from_secs(60),
+            };
+            let mut lines = Vec::new();
+            let r = follow_on(
+                || Some(Client::for_remote(remote.clone()).agent_channel()),
+                &target,
+                &pace,
+                None,
+                |_, _, _| Ok(Ready::Yes),
+                |v| {
+                    lines.push(v["lines"].clone());
+                    Ok(true)
+                },
+            );
+            let _ = tx.send((r, lines));
+        });
+        let (r, lines) = recv_within("the follow's end", &rx);
+        r.unwrap();
+        assert_eq!(lines, [json!(["a"])]);
+        assert_eq!(
+            paths(&daemon),
+            [
+                "/api/sessions?live=true",
+                "/api/sessions/s9/notices?wait=50"
+            ]
+        );
+        for s in daemon.seen() {
+            assert_eq!(s.header("authorization"), Some("Bearer cxa_t"), "{s:?}");
+            assert_eq!(s.header("x-clax-session"), Some("s9"), "{s:?}");
+            assert_eq!(s.header(SESSION_SECRET_HEADER), Some("cxs_secret"));
+            assert_eq!(s.header("clax-signature"), None, "{s:?}");
+        }
     }
 
     #[test]

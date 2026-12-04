@@ -32,6 +32,31 @@ impl HookOutput {
         HookOutput(Some(v))
     }
 
+    /// This output with `more`, another Clax's for the same event, after
+    /// it: a block's reasons, or the added contexts, joined by a blank
+    /// line. A block comes ahead of added context.
+    pub fn and(self, more: HookOutput) -> HookOutput {
+        let (Some(mut a), Some(b)) = (self.0.clone(), more.0.clone()) else {
+            return HookOutput(self.0.or(more.0));
+        };
+        let joined = |x: &Value, y: &Value| match (x.as_str(), y.as_str()) {
+            (Some(x), Some(y)) => json!(format!("{x}\n\n{y}")),
+            _ => x.clone(),
+        };
+        const CONTEXT: &str = "/hookSpecificOutput/additionalContext";
+        match (a["decision"] == "block", b["decision"] == "block") {
+            (true, true) => a["reason"] = joined(&a["reason"], &b["reason"]),
+            (true, false) => {}
+            (false, true) => return more,
+            (false, false) => match (a.pointer(CONTEXT).cloned(), b.pointer(CONTEXT)) {
+                (Some(x), Some(y)) => a["hookSpecificOutput"]["additionalContext"] = joined(&x, y),
+                (None, Some(_)) => return more,
+                _ => {}
+            },
+        }
+        HookOutput(Some(a))
+    }
+
     /// PreToolUse: allow the call with `updated_input` replacing its input.
     pub fn allow_with_input(updated_input: Value) -> HookOutput {
         HookOutput(Some(json!({"hookSpecificOutput": {
@@ -83,6 +108,21 @@ impl HookOutput {
 #[warn(clippy::disallowed_methods)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_outputs_for_one_event_are_joined() {
+        let (none, block, context) = (HookOutput::none, HookOutput::block, |t| {
+            HookOutput::additional_context("UserPromptSubmit", t)
+        });
+        assert_eq!(none().and(none()), none());
+        assert_eq!(none().and(block("b")), block("b"));
+        assert_eq!(block("a").and(none()), block("a"));
+        assert_eq!(block("a").and(block("b")), block("a\n\nb"));
+        assert_eq!(context("a").and(context("b")), context("a\n\nb"));
+        assert_eq!(context("a").and(block("b")), block("b"));
+        assert_eq!(block("a").and(context("b")), block("a"));
+        assert_eq!(none().and(context("b")), context("b"));
+    }
 
     #[test]
     fn shapes() {

@@ -1121,7 +1121,14 @@ fn standdown_host(input: &HookInput) -> Option<&'static str> {
     }
 }
 
-/// Handles one hook run; `None` means it stood down.
+mod hosted;
+
+/// Handles one hook run; `None` means it stood down. Beside the local
+/// daemon, `stop`, `prompt` and `tool` ask each hosted Clax the session is
+/// registered with ([`hosted`]), whose outputs follow the local one's. One
+/// that fails, or has not answered when the hook's time for it runs out,
+/// is left out and logged to hooks.log; so is a local daemon that is not
+/// running when a hosted Clax answered.
 fn handle(
     agent: Agent,
     event: Event,
@@ -1155,30 +1162,75 @@ fn handle(
     {
         return Ok(Some(HookOutput::none()));
     }
+    let asked = hosted::ask(home, agent, event, &stdin, parent_pid, deadline);
+    let local = handle_local(agent, event, parent_pid, home, deadline, &input);
+    let Some(asked) = asked else {
+        return local.map(Some);
+    };
+    let (outputs, left_out) = asked.gather(|| {
+        deadline
+            .saturating_duration_since(Instant::now())
+            .saturating_sub(CLIP_MARGIN)
+    });
+    let left_out_line = |clax: &str, why: &str| {
+        crate::hooklog::append(
+            home,
+            &crate::hooklog::left_out_line(
+                chrono::Utc::now(),
+                agent.harness(),
+                event.name(),
+                clax,
+                why,
+            ),
+        );
+    };
+    for (origin, why) in &left_out {
+        left_out_line(origin, why);
+    }
+    let local = match local {
+        Ok(out) => out,
+        Err(e) if outputs.is_empty() => return Err(e),
+        Err(e) => {
+            left_out_line("local", &format!("{e:#}"));
+            HookOutput::none()
+        }
+    };
+    Ok(Some(outputs.into_iter().fold(local, HookOutput::and)))
+}
+
+/// The local daemon's part of one hook run.
+fn handle_local(
+    agent: Agent,
+    event: Event,
+    parent_pid: u32,
+    home: &Home,
+    deadline: Instant,
+    input: &HookInput,
+) -> anyhow::Result<HookOutput> {
     let client = Client::discover(home)
         .ok_or_else(|| anyhow::anyhow!("no clax daemon is running"))?
         .agent_channel()
         .with_timeout(request_timeout(agent, event, |k| std::env::var(k).ok()))
         .with_via(VIA);
-    let client = HookDaemon::new(&client, event, &input, agent, parent_pid, deadline);
+    let client = HookDaemon::new(&client, event, input, agent, parent_pid, deadline);
     // Codex's `codex queue` finds its app-server socket under CODEX_HOME, which
     // the daemon's own environment may lack.
     let codex_home = std::env::var("CODEX_HOME")
         .ok()
         .filter(|v| !v.is_empty() && matches!(agent, Agent::Codex));
-    let out = match event {
+    match event {
         Event::SessionStart if matches!(agent, Agent::Grok) => events::session_start_quiet(
             agent.harness(),
             parent_pid,
             &ancestors(parent_pid),
-            &input,
+            input,
             &client,
         ),
         Event::SessionStart => events::session_start_with(
             agent.harness(),
             parent_pid,
             &ancestors(parent_pid),
-            &input,
+            input,
             codex_home.as_deref(),
             &client,
             Some(&events::StartWake {
@@ -1189,7 +1241,7 @@ fn handle(
             }),
         ),
         Event::SessionEnd => {
-            let out = events::session_end(agent.harness(), &input, &client);
+            let out = events::session_end(agent.harness(), input, &client);
             // A remote session's credential goes with it (spec 2026-10-08
             // §6.8).
             client.forget_session();
@@ -1205,14 +1257,14 @@ fn handle(
                         .join(format!("{}-{sid}", agent.harness())),
                 );
                 // What the Stop hook said about waking the session.
-                if let Some(p) = wake_ledger(home, agent, &input) {
+                if let Some(p) = wake_ledger(home, agent, input) {
                     let _ = std::fs::remove_file(p);
                 }
             }
             out
         }
         Event::Stop => {
-            let ledger = wake_ledger(home, agent, &input).map(events::FileLedger);
+            let ledger = wake_ledger(home, agent, input).map(events::FileLedger);
             let wake = ledger.as_ref().map(|l| events::StopWake {
                 bin: follow_bin(),
                 ledger: l,
@@ -1221,12 +1273,12 @@ fn handle(
                     .flatten(),
             });
             let background_work = match agent {
-                Agent::Antigravity => agy_background_work(home, &client, &input, parent_pid),
+                Agent::Antigravity => agy_background_work(home, &client, input, parent_pid),
                 _ => input.background_work(agent.harness()),
             };
             events::stop_with(
                 agent.harness(),
-                &input,
+                input,
                 &client,
                 wake.as_ref(),
                 background_work,
@@ -1236,28 +1288,27 @@ fn handle(
         // with what the person typed.
         Event::Prompt => {
             if matches!(agent, Agent::Antigravity)
-                && let Some(a) = AgyProcess::of(home, &client, &input, parent_pid)
+                && let Some(a) = AgyProcess::of(home, &client, input, parent_pid)
                 && a.session.is_none()
             {
                 a.mark_subagent(true);
             }
             events::prompt_with(
                 agent.harness(),
-                &input,
+                input,
                 &client,
                 !matches!(agent, Agent::Antigravity),
             )
         }
-        Event::Tool => events::tool(agent.harness(), &input, &client),
+        Event::Tool => events::tool(agent.harness(), input, &client),
         Event::CallId if matches!(agent, Agent::Claude) => {
-            events::tool_call_id(agent.harness(), &input, &client)
+            events::tool_call_id(agent.harness(), input, &client)
         }
         Event::CallId => Ok(HookOutput::none()),
-        Event::Asked if matches!(agent, Agent::Claude) => ask::asked(&input, &client),
+        Event::Asked if matches!(agent, Agent::Claude) => ask::asked(input, &client),
         // `ask` runs in `run_ask`; neither is wired for other harnesses.
         Event::Ask | Event::Asked => Ok(HookOutput::none()),
-    };
-    out.map(Some)
+    }
 }
 
 /// What `run_ask`'s worker reports.
