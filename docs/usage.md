@@ -365,13 +365,17 @@ clax push <ID> --new                   # or publish it again as a new public art
 clax remote comments <ID> download-only  # keep threads started here local (two-way is the default)
 clax remote unlink <ID>                # end an artifact's link; its threads stay here, read-only
 clax remote remove clax.example        # forget it, revoking its token there
+clax remote new-artifacts clax.example # make new artifacts there (`local`: here)
 ```
 
 `clax remote add` asks the public Clax for a sign-in naming this machine,
 prints a code and opens its approval page. Signed in there as the person to
 publish as, check the code and approve: this Clax receives an agent token of
 yours, which Settings, Agents & machines there lists (named `Clax on <host name>`) and
-revokes. Codes last ten minutes and work once.
+revokes. Codes last ten minutes and work once. The sign-in is kept in
+this home (`hosted/<host>/signin.json`, readable by you alone): the daemon
+pushes with it, and your agents work on that Clax's pages with it
+(Working on a hosted Clax from an agent, below).
 
 An agent cannot add a remote (`clax remote add` under a harness answers
 "This is for people, not agents: open … in a browser; agents: use `clax
@@ -393,15 +397,43 @@ harness (its session variable, else its process), or `--session`; it waits
 has not answered. Agents with the MCP tools use
 `connect_instance` instead.
 
-### Reading another Clax from an agent
+### Working on a hosted Clax from an agent
 
-Give an agent a page's URL on another Clax instance (clax.dev, a team's
-own, or a colleague's) and its tools work on it there. Before this Clax is
-connected to that instance, `read`, `comments_read` and `watch` answer
-`remote_sign_in_required`, naming the instance and the `connect_instance`
-tool; a private page there answers anyone else not found, with a hint to
-sign in or to connect. The agent then calls `connect_instance` with the
-URL and a reason, and waits:
+Give an agent a page's URL on a hosted Clax this machine is signed in to
+(clax.dev, or a team's own) and its tools work on that page there: `read`,
+`publish` of a new version, the `db_*` tools, `asset_upload`, the comment
+tools, `watch` and `wait_for_feedback`. The `clax` command talks to that
+Clax itself, as you, in a session named as the agent is here. Nothing is
+copied to this machine. Comments sent to the agent there reach it as local
+ones do: with its next tool result, from its hooks, from
+`wait_for_feedback`, and from the `follow_command` a watch answers. A
+hosted Clax that is slow or down holds none of that up.
+
+The page's address decides, so one session can work on local pages and
+hosted ones. The public copy of a page you pushed is still the local
+page: its URL names the local artifact, and changes go up by push.
+`publish_public` is refused for a page that is on a hosted Clax already.
+
+One setting says where a new artifact goes, `[artifacts] new` in
+`config.toml`: `local` (the default) or a hosted Clax's address.
+
+```
+clax remote new-artifacts                    # where they go now
+clax remote new-artifacts https://clax.dev   # new artifacts go to clax.dev
+clax remote new-artifacts local              # back to this machine
+```
+
+With a hosted Clax there, `publish`, `list`, `tags`, `ask`, `where_to_ask`
+and `status` with no page named go to it, and an agent that works only
+there starts no daemon here. An agent cannot set it itself: tell yours
+"keep my Clax pages on clax.dev" and it asks you on clax.dev's approval
+page, where your yes sets it.
+
+You sign in once per hosted Clax, the first time something needs it, and
+the daemon publishes with the same sign-in. For clax.dev the approval page
+opens in your browser while the agent's call waits. A sign-in you deny, or
+leave unanswered, is not offered again for a day; `clax remote add` still
+works. For any other address the agent asks with `connect_instance`:
 
 1. The connection request appears as a card in your inbox, naming the
    agent, the instance and the page.
@@ -409,19 +441,14 @@ URL and a reason, and waits:
    live, the daemon token alone cannot answer it: it is your browser's
    decision (and, with passkeys turned on in Settings, your passkey's).
 3. A tab opens on the other instance's device sign-in. Signed in there as
-   the person to read as, check the code and approve.
-4. `connect_instance` answers `connected`.
+   the person to work as, check the code and approve.
+4. `connect_instance` answers `connected`, and watches the page.
 
-From then on the agent reads that instance's pages through your Clax, as
-the person who approved: `read`, `open` and the comment tools answer as
-for a local artifact, with the page's address there and the instance's
-name, and anything that would change a page there (`publish`, `db_*`,
-`delete`, …) answers `not_on_remote`. `watch` follows the page: the agent
-appears there by its name, so a person there can send it a thread, and
-what they send reaches it here as a local comment does (`wait_for_feedback`,
-the `follow_command` the watch answers, channel notifications). Revoking
-this machine's token in Settings, Agents & machines there signs it out; the next
-call answers `remote_sign_in_required` again.
+Revoking this machine's token in Settings, Agents & machines there signs
+it out: the next call says to sign in again, and the token is not sent
+again. A hosted Clax signed in to from the Clax app alone is the app's:
+agents read and reply there through your Clax, and the tools that would
+change a page answer `not_on_remote`.
 
 Nothing of this needs the other instance to be on the internet: one on
 this machine (`just clax-dev-local`) connects over `http`, as loopback is

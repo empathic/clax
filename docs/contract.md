@@ -168,15 +168,31 @@ These come from the tool layer itself, not the daemon:
 - `remote_sign_in_required` (MCP tools and Pi): a `url_or_id` on a Clax
   instance this home is not connected to (**Resolving a URL**), or on a
   connected one that refused this home's token (revoked there: **Remote
-  artifacts**). Extra fields `origin`, `name`, `request` (the daemon's
-  `{tool, command}`: how to ask the person to connect it) and `next`,
-  which names the `connect_instance` tool.
+  artifacts**); for the MCP tools also a call that names no artifact
+  while `[artifacts] new` names a hosted Clax this machine is not signed
+  in to (**Hosted artifacts, directly**). Extra fields `origin`, `name`,
+  `request` (the daemon's `{tool, command}`: how to ask the person to
+  connect it) and `next`, which names the `connect_instance` tool.
+- `on_hosted` (MCP tools): `publish_public` on an artifact that is on a
+  hosted Clax already (**Hosted artifacts, directly**).
+- `sign_in_pending`, `sign_in_denied`, `sign_in_expired`,
+  `sign_in_held_off`, `sign_in_failed` (MCP tools): a call that needed
+  this machine signed in to the public Clax and started, or waited on,
+  its device sign-in (**Hosted artifacts, directly**). Extra fields
+  `origin` and `call_again` (true for `sign_in_pending`: the person has
+  not decided yet), and `until` for `sign_in_held_off`. None names the
+  approval page, its code or a token.
+- `invalid_token` (MCP tools): a hosted Clax refused this machine's
+  sign-in (revoked there). The message says to sign in again; the token is
+  not sent again.
 - `not_watching` (MCP tools and Pi): `wait_for_feedback` with a
   `url_or_id` naming an artifact on a connected remote that no session
   here watches (**Remote artifacts**): watch it first. Extra fields
   `origin`, `name` and `url`.
 - `not_on_remote` (MCP tools and Pi): a `url_or_id` naming an artifact on a
-  connected remote, which this tool does not change there (`publish` and
+  connected remote that the tools do not reach directly (Pi's always; the
+  MCP tools' when the remote is the Clax app's sign-in), which this tool
+  does not change there (`publish` and
   its updates, `publish_public`, the `db_*` tools, `delete`, `tag`, `pin`
   and `unpin`, `asset_upload`, `fork`, `git_remote`, `working`, `draft`,
   `ask`). Extra fields `origin`, `name` and `url`.
@@ -1262,6 +1278,80 @@ URL a page): `remote_sign_in_required` names an instance to connect
 connected remote is read and commented on there (**Remote artifacts**),
 and the tools that would change it answer `not_on_remote`.
 
+**Hosted artifacts, directly.** The MCP tools of the stdio shim, the
+hooks and `clax feedback follow` reach a hosted Clax this machine is
+signed in to themselves, as the person's agent, with no request through
+the local daemon. Pi's tools do not: they use **Remote artifacts**, below.
+
+- *The sign-in.* `<home>/hosted/<host>[_<port>]/signin.json` (0600, its
+  directories 0700) holds the agent token a device sign-in handed this
+  machine, its origin and whose it is. The daemon writes it when one of
+  its remotes connects, removes it when the remote is removed or refuses
+  its token, and takes in one it holds no connected remote for (when it
+  starts, and before it resolves a URL or lists its remotes), so pushing
+  and direct work share one sign-in. The Clax app's sign-in (`kind:
+  clax-app`), a device's, is never written. An origin is `https`, or
+  `http` on a loopback name. The token is sent to that exact origin
+  (scheme, host and port) and nowhere else: no client follows a redirect,
+  and a URL with credentials in it is no hosted Clax's.
+- *Which calls.* A call whose `url_or_id` (`publish`'s `url` or `id`) is a
+  URL on a signed-in hosted Clax's origin is made to that Clax. A running
+  local daemon is asked first (`GET /api/resolve`): its `local` answer
+  (the public copy of an artifact it pushed) keeps the call local, and its
+  `remote` answer names the hosted Clax of a site address. An ID alone is
+  on the hosted Clax the session saw it on (a result or a comment from
+  there), else local. A call that names no artifact, of `publish`,
+  `list` (whose result then carries `on`, the origin), `tags`, `ask`,
+  `where_to_ask` and `status`, goes where `[artifacts] new` says.
+  `publish_public` on a hosted artifact is `on_hosted`. An artifact made
+  there is made with no sharing.
+- *The session.* The first call to a hosted Clax registers the agent
+  session there (`POST /api/sessions`, the registration the local daemon
+  gets), and keeps its secret in `<home>/hosted/<host>/sessions/`, as a
+  connected machine's (**Sessions**). The shim heartbeats it and ends it
+  with the local one.
+- *Feedback.* A tool result carries, after its own Clax's feedback, what
+  every other Clax the session is registered with hands over, each asked
+  at once and waited for 3 s at most (a later answer goes with the next
+  result). `wait_for_feedback` with no `url_or_id` polls them all and
+  answers with the first that hands anything over. `clax hook stop`,
+  `prompt` and `tool` ask each hosted Clax the session holds a credential
+  for, beside the local daemon, each on a thread of its own within the
+  hook's deadline; one that fails or has not answered is left out, with a
+  `hook-left-out agent=… event=… clax=<origin> error="…"` line in
+  `hooks.log`. `clax feedback follow` follows the session on each too.
+- *Nothing a hosted Clax answers is trusted.* Of a feedback answer only
+  the items that read as comments with well-formed IDs are kept, each
+  item's `url` is set to `<origin>/a/<artifact ID>`, its clip is fetched
+  from that origin, and it names no path, live page, queue or other
+  instance; the prose is rendered by the client from those items, and the
+  hosted Clax's own `text`, `notes` and notice `lines` are dropped. No
+  result, hook output, follower line or `hooks.log` line repeats the
+  token. A hosted Clax's threads are read with the agent token, so what
+  it withholds from agents stays withheld.
+- *A refused token.* On 401 `invalid_token` the sign-in is marked refused
+  in its file and no client sends the token again; the daemon signs the
+  remote out when it next looks. A new sign-in replaces it.
+- *Signing in.* A call that needs the public Clax (`https://clax.dev`)
+  while this machine is not signed in there starts a device sign-in
+  (`POST /api/hosted/device/code {client_name}`), opens the approval page
+  in the person's browser, and polls `POST /api/hosted/device/token` for
+  as long as `ask` waits; `sign_in_pending` when the person has not
+  decided. The sign-in that waits is kept in `pending.json` beside the
+  sign-in, so a later call polls the same code and opens no second page.
+  One that was denied, or never answered, holds new ones to that origin
+  off for 24 hours (`sign_in_held_off`). For any other address the tools
+  answer `remote_sign_in_required`, and `connect_instance` asks the
+  person in their own Clax (**Connection requests**).
+- *Keeping new artifacts there.* `connect_instance` with `new_artifacts:
+  true` sends `ask_home: true` with the device sign-in, to the public
+  Clax or to a hosted Clax this machine is signed in to already, and to
+  no other: the approval page asks the person, and the token answer's
+  `home: true` writes `[artifacts] new`. A hosted Clax that refuses
+  `ask_home` as a field it does not know is asked again without it, and
+  the result says the setting was not changed. An address that is
+  neither goes through its connection request first.
+
 **Remote artifacts.** A local daemon reads and comments on a connected
 remote's artifacts through that remote's REST API, with the agent token
 it holds there (no redirect followed), for the owner and the owner's
@@ -1464,8 +1554,18 @@ hosted one):
   alone; the origin percent-encoded) → `{origin, unmuted}`. The shell's
   Settings lists them under Remotes, each with Unmute.
 
-The MCP tool `connect_instance {url_or_origin | request_id, reason?,
-timeout_s?}` posts the request and waits for its answer in polls of at
+For the public Clax, and a hosted Clax this machine is signed in to, the
+MCP tool `connect_instance` makes no connection request: the tools sign
+in themselves (**Hosted artifacts, directly**), and its result is
+`{origin, status, call_again}` with `status` `connected` (and `watch`),
+`open` (with `opened`, and a `note`; call again with the same arguments),
+`dismissed`, `expired` or `not_now` (with `until`). With `new_artifacts:
+true` a `connected` result also has `new_artifacts` (the setting now),
+`new_artifacts_changed` and, when it did not change, a `note` saying why.
+
+For any other address, the MCP tool `connect_instance {url_or_origin |
+request_id, reason?, timeout_s?, new_artifacts?}` posts the request and
+waits for its answer in polls of at
 most 50 s (up to `timeout_s`: 600 by default, 50 under Codex), returning
 the route's answer with `waited_s` and `call_again`; while it is open,
 `url` (`/inbox?remote_request=<id>`, which focuses the card) and

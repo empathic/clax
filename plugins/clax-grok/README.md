@@ -60,9 +60,12 @@ the token is revoked on People. The server is named `clax_hosted`, apart
 from this plugin's `clax_grok` and the Claude Code copy's `clax`, so Grok
 names its tools `clax_hosted__<tool>`. It gets the tools alone: no `clax`
 skill and no hooks, so comments reach it on tool results and in
-`wait_for_feedback`. To keep the skill and the hooks, use this plugin with a
-local Clax and publish to clax.dev from there (`clax remote add
-https://clax.dev`, then Publish to clax.dev or the `publish_public` tool).
+`wait_for_feedback`.
+
+To keep the skill and the hooks, use this plugin: it works on a hosted
+Clax's pages too. Give the agent a page's URL on clax.dev, or tell it "keep
+my Clax pages on clax.dev"; you approve this machine once, on clax.dev
+(docs/usage.md, "Working on a hosted Clax from an agent").
 
 ## What it adds
 
