@@ -397,9 +397,10 @@ function onWorkerExit(r: RunningWorker): void {
 // Only sources count: a file git ignores (a build's own output, such as
 // web/dist-sdk, which the web build rewrites), a directory (its own event
 // comes with each file's), a file that came and went untracked (a package
-// install's temporary file) or a .qual record changes nothing the Worker
-// serves.
-const WATCH_SKIP = /(^|\/)(node_modules|\.git)(\/|$)|\.qual$|\.DS_Store$/;
+// install's temporary file), a .gitkeep or a .qual record changes nothing
+// the Worker serves.
+const WATCH_SKIP =
+  /(^|\/)(node_modules|\.git)(\/|$)|(^|\/)\.gitkeep$|\.qual$|\.DS_Store$/;
 /** The paths among `paths` (relative to the repository) that are sources:
  * files git does not ignore, and files git tracks that are gone. */
 function sources(paths: string[]): string[] {
