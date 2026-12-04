@@ -50,6 +50,11 @@ pub enum CoreError {
     /// ([`crate::icon::problem`]).
     #[error("{0}")]
     InvalidIcon(crate::icon::IconProblem),
+    /// A version refused for the packs its `clax.json` lists
+    /// ([`crate::packs`]): its code, sentence and the members its error
+    /// object carries (`refusals`, …).
+    #[error("{}", .0.message)]
+    PackRefused(Box<crate::packs::PackRefused>),
     /// An agent's reply, resolve or handoff on a thread another live agent
     /// owns (spec 2026-10-08 §12, M24): `name` is the owner's agent name
     /// (its harness when it has none).

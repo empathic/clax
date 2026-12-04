@@ -273,6 +273,34 @@ mod tests {
         );
     }
 
+    /// A part of a long-lived state is named by one segment of the
+    /// store's own grammar, but `update` and `then`: the sandbox's check
+    /// (`kept_part_ok`, and its JavaScript twin, which the conformance case
+    /// `kept_update_checks_names_by_the_stores_grammar` holds to the same
+    /// table) agrees with the store's on every name of the table.
+    #[test]
+    fn the_sandbox_names_parts_by_the_stores_segment_grammar() {
+        let table = clax_bot_sandbox::conformance::part_name_table();
+        let mut taken = 0;
+        for name in &table {
+            let segment = !name.contains('/') && clax_core::db::collection_path(name).is_ok();
+            let part = segment && name != "update" && name != "then";
+            assert_eq!(clax_bot_sandbox::kept_part_ok(name), part, "{name:?}");
+            taken += usize::from(part);
+        }
+        // The table holds both kinds: at its edges and in between.
+        assert!(taken > 0 && taken < table.len());
+        for (name, part) in [
+            ("x".repeat(200), true),
+            ("x".repeat(201), false),
+            ("...".into(), true),
+            ("..".into(), false),
+            ("update".into(), false),
+        ] {
+            assert_eq!(clax_bot_sandbox::kept_part_ok(&name), part, "{name:?}");
+        }
+    }
+
     #[test]
     fn the_op_names_are_usable_by_the_sandbox() {
         clax_bot_sandbox::validate_ops(&op_names()).unwrap();

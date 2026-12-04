@@ -43,6 +43,7 @@ pub mod mentions;
 pub mod model;
 pub mod names;
 pub mod origin;
+pub mod packs;
 pub mod perf;
 pub mod presence;
 pub mod publish;

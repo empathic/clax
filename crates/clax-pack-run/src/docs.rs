@@ -1,0 +1,276 @@
+//! The documents a library reaches (the Pack API reference, sections 8.5
+//! and 8.6), as the person its call acts for: [`LibraryDocs`], which a
+//! run implements over the clax's artifact store, and [`ScratchDocs`], a
+//! scratch store in memory, which a pack's test seeds (section 7.4).
+
+use crate::host::Gate;
+use clax_bot_sandbox::{HostError, MaybeSendSync};
+use clax_core::db::{Caller, Level, Rules};
+use clax_core::working::ManualClock;
+use clax_core::{CoreError, Result};
+use clax_pack::Store;
+use clax_store::app_data::{AppData, ExportedDoc, OpId, WriteCtx};
+use clax_store::docs::{BatchWrite, Doc, DocPage, DocQuery, Filter, MAX_LIMIT, Written};
+use serde_json::{Map, Value};
+use std::sync::{Arc, Mutex};
+
+/// The store operations behind a library's five `db` operations, made
+/// as the person its call acts for, at that person's level under the
+/// clax's own db rules ([`LibraryDocs::rules`]): the store's own checks
+/// (section 8.5, check 6). The library host has made every other check
+/// before it asks. Each error is the store's, which the host maps with
+/// `clax_store::docs::script_failure`.
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+pub trait LibraryDocs: MaybeSendSync {
+    /// The clax's own db rules, whose private paths no pattern of `needs`
+    /// covers (section 3.2). `Rules::default()` for a clax that declares
+    /// none: `data/users` alone is private.
+    fn rules(&self) -> &Rules;
+
+    /// The collections that hold a document the person may read, in name
+    /// order.
+    async fn collections(&self) -> Result<Vec<String>>;
+
+    /// A page of `collection`'s documents, in ID order: at most `limit`
+    /// (the store's default when `None`), after the ID `cursor`.
+    async fn list(
+        &self,
+        collection: &str,
+        limit: Option<usize>,
+        cursor: Option<String>,
+    ) -> Result<DocPage>;
+
+    /// The document `id` of `collection`, or `None`.
+    async fn get(&self, collection: &str, id: &str) -> Result<Option<Doc>>;
+
+    /// A page of the documents of `collection` that match every filter,
+    /// in ID order: at most `clax_store::docs::MAX_LIMIT`, after the ID
+    /// `cursor`, with the cursor of the next page. The host pages through
+    /// every match (section 8.5, `db.query`).
+    async fn query(
+        &self,
+        collection: &str,
+        filters: Vec<Filter>,
+        cursor: Option<String>,
+    ) -> Result<DocPage>;
+
+    /// The library call's one batch, `writes`, made as the inner call
+    /// `call` (section 8.6). This is the one place that, in this order:
+    ///
+    /// 1. answers a batch already made under `call`'s operation ID with
+    ///    what the store answered it then, before any check that could
+    ///    refuse it (a step run again after a crash between the write and
+    ///    its journal row);
+    /// 2. asks `gate` whether the call may write
+    ///    ([`Gate::check`]`(true)`), inside the write's own transaction
+    ///    where the store allows it, so a hash withdrawn before the
+    ///    write lands writes nothing;
+    /// 3. writes `writes` in one transaction, all or none, with no
+    ///    last-writer-wins (an unpinned write of a document that exists is
+    ///    refused), under `call`'s operation ID; and may journal the inner
+    ///    call's row (`clax_store::docs::batch_answer` of what it wrote) in
+    ///    the same transaction, in which case the journal's
+    ///    [`InnerJournal::keep`](crate::InnerJournal::keep) of that index
+    ///    finds it there and keeps it as it is.
+    ///
+    /// # Errors
+    /// [`WriteError::Gate`] with the gate's refusal, nothing written;
+    /// [`WriteError::Store`] with the store's.
+    async fn batch(
+        &self,
+        call: &InnerWrite,
+        writes: Vec<BatchWrite>,
+        gate: &dyn Gate,
+    ) -> std::result::Result<Vec<Written>, WriteError>;
+}
+
+/// What identifies a library's batch ([`LibraryDocs::batch`]): its
+/// inner call's number, from 1, its operation and the SHA-256 of its
+/// arguments (`args_hash`), and the operation ID the journal gives its
+/// place ([`InnerJournal::op_id`](crate::InnerJournal::op_id)), from which
+/// the store answers it made again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InnerWrite {
+    pub index: u8,
+    pub op: String,
+    pub args_hash: String,
+    pub op_id: Option<OpId>,
+}
+
+/// Why [`LibraryDocs::batch`] wrote nothing, or may not have.
+#[derive(Debug)]
+pub enum WriteError {
+    /// The gate refused the write, or could not decide.
+    Gate(HostError),
+    /// The store's error.
+    Store(CoreError),
+}
+
+/// A scratch document store in memory, as a pack's test has it (section
+/// 7.4): seeded from a case, each document at version 1, reached as its
+/// owner with no db rules, its clock stopped at the epoch.
+pub struct ScratchDocs {
+    data: Mutex<AppData>,
+    rules: Rules,
+    caller: Caller,
+}
+
+impl ScratchDocs {
+    /// A scratch store holding `seed`: each collection path, each
+    /// document ID in it and each body, at version 1.
+    ///
+    /// # Errors
+    /// The store could not be made or seeded.
+    pub fn new(seed: &Store) -> Result<ScratchDocs> {
+        let clock = Arc::new(ManualClock::at("1970-01-01T00:00:00Z"));
+        let data = AppData::open_in_memory(clock)?;
+        let docs: Vec<ExportedDoc> = seed
+            .iter()
+            .flat_map(|(collection, docs)| {
+                docs.iter().map(move |(id, body)| ExportedDoc {
+                    path: format!("{collection}/{id}"),
+                    collection: collection.clone(),
+                    json: Value::Object(body.clone()).to_string(),
+                    version: 1,
+                    updated_at: String::new(),
+                })
+            })
+            .collect();
+        data.seed(&docs)?;
+        Ok(ScratchDocs {
+            data: Mutex::new(data),
+            rules: Rules::default(),
+            caller: Caller::new(Level::Owner, None),
+        })
+    }
+
+    fn data(&self) -> std::sync::MutexGuard<'_, AppData> {
+        self.data.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The whole store, read as section 7.4 compares it: collection,
+    /// then document ID, then body, leaving out collections that hold no
+    /// document. Versions are left out.
+    ///
+    /// # Errors
+    /// The store could not be read, or holds a body that is not an
+    /// object.
+    pub fn documents(&self) -> Result<Store> {
+        let (docs, _) = self
+            .data()
+            .copy_out(&self.rules, &self.caller, usize::MAX, usize::MAX)?;
+        let mut out = Store::new();
+        for d in docs {
+            let id = d.path.rsplit('/').next().unwrap_or_default().to_string();
+            let body: Map<String, Value> =
+                serde_json::from_str(&d.json).map_err(|_| CoreError::Corrupt {
+                    artifact_id: String::new(),
+                    column: "docs.json",
+                    version: None,
+                })?;
+            out.entry(d.collection).or_default().insert(id, body);
+        }
+        Ok(out)
+    }
+
+    /// The store's document sequence: it moves on with every change, so
+    /// a test reads with it that nothing was written.
+    ///
+    /// # Errors
+    /// The store could not be read.
+    pub fn doc_seq(&self) -> Result<i64> {
+        self.data().doc_seq()
+    }
+
+    /// Writes `writes` as another writer would, outside any library call:
+    /// a test's change between two calls.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn write(&self, writes: Vec<BatchWrite>) -> Result<Vec<Written>> {
+        let w = WriteCtx::of(&clax_core::audit::AuditCtx::DAEMON);
+        self.data()
+            .doc_batch(&w, &self.rules, writes, false, &self.caller)
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+impl LibraryDocs for ScratchDocs {
+    fn rules(&self) -> &Rules {
+        &self.rules
+    }
+
+    async fn collections(&self) -> Result<Vec<String>> {
+        Ok(self
+            .data()
+            .doc_collections(&self.rules, Some(&self.caller))?
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect())
+    }
+
+    async fn list(
+        &self,
+        collection: &str,
+        limit: Option<usize>,
+        cursor: Option<String>,
+    ) -> Result<DocPage> {
+        let q = DocQuery {
+            collection: collection.to_string(),
+            limit,
+            cursor,
+            ..DocQuery::default()
+        };
+        self.data()
+            .doc_query_visible(&self.rules, &q, &self.caller, None)
+    }
+
+    async fn get(&self, collection: &str, id: &str) -> Result<Option<Doc>> {
+        self.data()
+            .doc_get(&self.rules, &format!("{collection}/{id}"), &self.caller)
+    }
+
+    async fn query(
+        &self,
+        collection: &str,
+        filters: Vec<Filter>,
+        cursor: Option<String>,
+    ) -> Result<DocPage> {
+        let q = DocQuery {
+            collection: collection.to_string(),
+            filters,
+            limit: Some(MAX_LIMIT),
+            cursor,
+            ..DocQuery::default()
+        };
+        self.data()
+            .doc_query_visible(&self.rules, &q, &self.caller, None)
+    }
+
+    async fn batch(
+        &self,
+        call: &InnerWrite,
+        writes: Vec<BatchWrite>,
+        gate: &dyn Gate,
+    ) -> std::result::Result<Vec<Written>, WriteError> {
+        // 1. A batch made again answers what it answered.
+        if let Some(op) = &call.op_id
+            && let Some(written) = self.data().applied_batch(op).map_err(WriteError::Store)?
+        {
+            return Ok(written);
+        }
+        // 2. The gate. A scratch store has one writer, so nothing lands
+        // between the gate and the write.
+        gate.check(true).await.map_err(WriteError::Gate)?;
+        // 3. The write, under the call's operation ID.
+        let mut w = WriteCtx::of(&clax_core::audit::AuditCtx::DAEMON);
+        if let Some(op) = call.op_id.clone() {
+            w = w.with_op(op);
+        }
+        self.data()
+            .doc_batch(&w, &self.rules, writes, false, &self.caller)
+            .map_err(WriteError::Store)
+    }
+}

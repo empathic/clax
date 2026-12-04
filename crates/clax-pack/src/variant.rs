@@ -202,8 +202,9 @@ fn check(node: &Node, settings: &Settings) -> Result<Variant, Fail> {
                 Code::HiddenCharacter,
                 "/words",
                 format!(
-                    "the words hold U+{:04X}, a character that shows nothing or changes the direction of text",
-                    c as u32
+                    "the words hold U+{:04X}, {}",
+                    c as u32,
+                    crate::text::what_it_does(c)
                 ),
             ));
         }

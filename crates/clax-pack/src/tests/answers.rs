@@ -377,6 +377,26 @@ fn module_syntax_a_library_may_not_use() {
             vec![want("library_module", file(LIB), at)],
         ));
     }
+    // Read as operators by a module and as a comment by the sandbox's
+    // script (8.3): refused.
+    for (what, line) in [
+        ("an HTML-like comment", "<!-- a comment"),
+        ("<!-- inside an expression", "const lt = 1 <!--x;"),
+    ] {
+        let (edits, at) = lib_with(line);
+        rows.push(row(
+            what,
+            edits,
+            vec![want("library_module", file(LIB), at)],
+        ));
+    }
+    // A module never takes `-->` at a line's start: a syntax error.
+    let (edits, at) = lib_with("  --> a comment");
+    rows.push(row(
+        "--> at a line's start",
+        edits,
+        vec![want("library_syntax", file(LIB), at)],
+    ));
     rows.push(row(
         "a hashbang line",
         vec![set(
@@ -401,7 +421,6 @@ fn module_syntax_a_library_may_not_use() {
         ("a decimal with a leading zero", "const n = 08;"),
         ("a legacy octal escape", "const s = \"a\\01\";"),
         ("an escape of 8", "const s = \"\\8\";"),
-        ("an HTML-like comment", "<!-- a comment"),
         ("new.target at the top level", "const t = new.target;"),
     ] {
         let (edits, at) = lib_with(line);

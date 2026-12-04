@@ -8,7 +8,8 @@
 //! The script's code passes [`check_body`] first, as on every sandbox. The
 //! dynamic Worker is then loaded (`LOADER.load`, a fresh isolate per
 //! script, never cached) with three modules: the driver (`driver.js`, its
-//! main module), the shared [`PRELUDE`] as `clax-prelude.js`, and the
+//! main module), the shared prelude ([`prelude_for`] the script) as
+//! `clax-prelude.js`, and the
 //! script, a CommonJS module whose export makes [`wrap`]`(code)`: CommonJS
 //! is compiled as script code, so the body is sloppy-mode code with
 //! HTML-like comments allowed, as the native sandbox compiles it, and line
@@ -84,7 +85,7 @@ use std::collections::HashSet;
 
 use clax_bot_sandbox::{
     CODE_INVALID_ARGS, CODE_SCRIPT_FINISHED, CallRecord, ErrorKind, LOGS_TRUNCATED, Limits,
-    LogBuffer, PRELUDE, Script, ScriptError, ScriptOutcome, Thrown, wrap,
+    LogBuffer, Script, ScriptError, ScriptOutcome, Thrown, prelude_for, wrap,
 };
 #[cfg(target_arch = "wasm32")]
 use clax_bot_sandbox::{CancelToken, Host, Sandbox, check_body};
@@ -296,9 +297,17 @@ impl Sandbox for LoaderSandbox {
         if cancel.is_cancelled() {
             return ScriptOutcome::failed(ErrorKind::Cancelled, "the run was cancelled");
         }
-        let state = match &script.ops {
-            None => RunState::new(&self.op_set, *limits),
-            Some(_) => RunState::new(&ops.iter().cloned().collect(), *limits),
+        // The host calls only `kept.update` makes are accepted beside the
+        // operations `clax` is built from.
+        let state = match (&script.ops, script.host_ops()) {
+            (None, []) => RunState::new(&self.op_set, *limits),
+            (_, extra) => RunState::new(
+                &ops.iter()
+                    .cloned()
+                    .chain(extra.iter().map(|op| (*op).to_string()))
+                    .collect(),
+                *limits,
+            ),
         };
         loader::run(
             binding,
@@ -364,10 +373,12 @@ pub fn script_module(code: &str) -> String {
     format!("{SCRIPT_PREFIX}{}{SCRIPT_SUFFIX}", wrap(code))
 }
 
-/// The prelude's CommonJS module, exporting [`PRELUDE`]'s function.
+/// The prelude's CommonJS module, exporting the function of `script`'s
+/// prelude ([`prelude_for`]: [`clax_bot_sandbox::PRELUDE`], with the code of `kept` for a
+/// script given a snapshot).
 #[must_use]
-pub fn prelude_module() -> String {
-    format!("module.exports = {PRELUDE}")
+pub fn prelude_module(script: &Script) -> String {
+    format!("module.exports = {}", prelude_for(script))
 }
 
 /// The driver module, importing the script's module `name`.
@@ -382,7 +393,10 @@ pub fn driver_module(name: &str) -> String {
 /// The job the driver's `run` takes, as JSON: the prelude's options as
 /// the native sandbox hands them, from `script`: with its
 /// [`Script::determinism`], the frozen clock and the random seed (`nowMs`,
-/// `seed`); with [`Script::clax_error`], `claxError: true`.
+/// `seed`); with [`Script::clax_error`], `claxError: true`; with
+/// [`Script::kept`], the snapshot's text (`kept`) and the host calls only
+/// `kept.update` makes ([`Script::host_ops`], `keptOps`), which the
+/// driver accepts calls of beside `ops`.
 #[must_use]
 pub fn job_json(ops: &[String], limits: &Limits, file: &str, script: &Script) -> String {
     let mut job = json!({
@@ -399,6 +413,10 @@ pub fn job_json(ops: &[String], limits: &Limits, file: &str, script: &Script) ->
     }
     if script.clax_error {
         job["claxError"] = json!(true);
+    }
+    if let Some(kept) = &script.kept {
+        job["kept"] = json!(kept);
+        job["keptOps"] = json!(script.host_ops());
     }
     job.to_string()
 }

@@ -1432,6 +1432,18 @@ async fn a_runs_clax_json_that_changes_the_declaration_is_its_makers() {
     let host = clax_server::bot::ServerHost::new(ts.state.clone());
     let audit = clax_bot::run::bot_ctx(&vic);
     let cx = clax_bot::OpCtx::new(&run, &audit, 900_000, 1, 0);
+    // The draft's files: its page, `manifest` as clax.json, and the pack
+    // `board` (a pack's files are ordinary ones where clax.json lists
+    // none).
+    let pack_files = || {
+        clax_testkit::packs::plain("board")
+            .into_iter()
+            .map(|(path, text)| clax_bot::host::PublishFile {
+                path,
+                content: text.into_bytes(),
+                content_type: "text/plain".into(),
+            })
+    };
     let draft_at = |manifest: &str, if_version: u32| clax_bot::host::PublishDraft {
         files: vec![
             clax_bot::host::PublishFile {
@@ -1444,7 +1456,10 @@ async fn a_runs_clax_json_that_changes_the_declaration_is_its_makers() {
                 content: manifest.as_bytes().to_vec(),
                 content_type: "application/json".into(),
             },
-        ],
+        ]
+        .into_iter()
+        .chain(pack_files())
+        .collect(),
         if_version,
         note: None,
         addresses: vec![],
@@ -1480,27 +1495,61 @@ async fn a_runs_clax_json_that_changes_the_declaration_is_its_makers() {
             "{manifest}"
         );
     }
+    let mut files =
+        json!({"index.html": {"content": "<p>hi</p>"}, "clax.json": {"content": board}});
+    for (path, text) in clax_testkit::packs::plain("board") {
+        files[path] = json!({ "content": text });
+    }
     let res = ts
         .post_json(
             &format!("/api/artifacts/{aid}/versions"),
-            json!({"if_version": 1, "files": {"index.html": {"content": "<p>hi</p>"},
-                "clax.json": {"content": board}}}),
+            json!({"if_version": 1, "files": files}),
         )
         .await;
     assert_eq!(res.status(), 201, "{}", res.text().await.unwrap());
     // Vic's publish carries them as they are.
     let plan = host.plan_publish(&cx, draft_at(board, 2)).await.unwrap();
     let (st, r) = (ts.store.clone(), run.id.clone());
-    let entry = tokio::task::spawn_blocking(move || {
-        let driver = clax_store::bot_runs::DriverId::mint();
+    let driver = clax_store::bot_runs::DriverId::mint();
+    let (entry, broken_entry) = tokio::task::spawn_blocking(move || {
         st.claim_run(&r, &driver, 0).unwrap();
         let hash = clax_bot::host::args_hash(&json!([]));
-        st.call_entry(&r, &driver, 900_000, 1, 0, "draft.publish", &hash)
-            .unwrap()
+        let entry = |seq| {
+            st.call_entry(&r, &driver, 900_000, 1, seq, "draft.publish", &hash)
+                .unwrap()
+        };
+        (entry(0), entry(1))
     })
     .await
     .unwrap();
     clax_bot::host::run_plan(plan, entry).await.unwrap();
+    // A draft whose pack is refused is not published: `invalid`, which
+    // draft.publish declares, naming the code and each refusal.
+    let mut broken = draft_at(board, 3);
+    broken
+        .files
+        .retain(|f| f.path != "packs/board/surface.d.ts");
+    let plan = host.plan_publish(&cx, broken).await.unwrap();
+    let e = clax_bot::host::run_plan(plan, broken_entry)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "invalid", "{e:?}");
+    assert!(
+        e.message
+            .starts_with("invalid_pack: a pack of this clax is refused: ")
+            && e.message
+                .contains("\npacks/board/surface.d.ts: missing_file: "),
+        "{}",
+        e.message
+    );
+    assert_eq!(
+        ts.store
+            .get_artifact(&clax_core::ArtifactId::parse(&aid).unwrap())
+            .unwrap()
+            .unwrap()
+            .current_version,
+        3
+    );
     let id = clax_core::ArtifactId::parse(&aid).unwrap();
     let (bytes, _) = ts
         .store

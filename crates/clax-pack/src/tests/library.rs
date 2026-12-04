@@ -134,10 +134,20 @@ fn every_body_passes_the_sandbox_s_check() {
         "const x = await Promise.resolve(1);\nasync function g() { return x; }\nexport { g as \"a.b\" };\n",
         "\"use strict\";\nlet n = 0;\nexport async function f() { return ++n; }\n",
         "async function g() {}\nexport {\n  g as \"a.b\",\n  g as c\n}\n",
+        // Non-ASCII text before an export, a clause over lines, its `;`
+        // on a later line, one function exported twice.
+        "// Größe: 50 € — 日本\nconst s = \"é\";\nasync function h(a, b) { return [a, b, s]; }\nexport {\n  h as one,\n  h as \"two.three\"\n}\n;\nexport async function four(x) { return x; }\n",
     ] {
         let lib = read_library(text).unwrap();
         for name in lib.exports().keys() {
-            let body = lib.body(name, &[]).unwrap();
+            let args = [
+                json!("c1"),
+                json!({"__proto__": {"x": "é"}, "n": 1.5}),
+                Value::Null,
+            ];
+            let body = lib.body(name, &args).unwrap();
+            // S′ ends with its own line feed; the call line follows a blank one.
+            assert_eq!(body.lines().count(), text.lines().count() + 2, "{body}");
             clax_bot_sandbox::check_body(&body).unwrap_or_else(|e| panic!("{e:?}\n{body}"));
         }
     }

@@ -14,6 +14,7 @@ use clax_content_git::MemGitContent;
 use clax_core::RegisterSession;
 use clax_core::audit::AuditCtx;
 use clax_core::content::{ContentStore, PushLedger, PushedContent, RepoToken};
+use clax_core::packs::{PackRefused, VersionCheck, VersionPack, VersionTree};
 use clax_core::publish::{PublishRequest, ValidatedPublish, validate};
 use clax_core::rights::{PRESET_COLLABORATOR, Rights};
 use clax_core::{ArtifactId, CoreError, Home, Secret};
@@ -256,6 +257,23 @@ impl Fixture {
 
     fn versions(&self) -> Vec<clax_core::model::Version> {
         self.st.list_versions(&self.id).unwrap()
+    }
+
+    /// The `detail` of each `version.push_refused` record, by commit.
+    fn refusal_details(&self) -> Vec<(String, serde_json::Value)> {
+        self.st
+            .events_after(0, 10_000)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind == "version.push_refused")
+            .map(|e| {
+                let b: serde_json::Value = serde_json::from_str(&e.body).unwrap();
+                (
+                    b["commit"].as_str().unwrap().to_string(),
+                    b["detail"].clone(),
+                )
+            })
+            .collect()
     }
 
     async fn read(&self, n: u32, path: &str) -> Option<String> {
@@ -1255,9 +1273,56 @@ async fn a_pushed_clax_json_declares_the_version_as_a_publish_would() {
     );
 }
 
+/// A version check that answers each pack a version lists (its hash
+/// taken over its name), or refuses every version `invalid_pack`.
+struct Packs {
+    refuse: AtomicBool,
+}
+
+impl Packs {
+    fn install(st: &Store) -> Arc<Packs> {
+        let check = Arc::new(Packs {
+            refuse: AtomicBool::new(false),
+        });
+        st.set_version_check(check.clone());
+        check
+    }
+}
+
+#[async_trait::async_trait]
+impl VersionCheck for Packs {
+    async fn check(&self, tree: &VersionTree<'_>) -> clax_core::Result<Vec<VersionPack>> {
+        if self.refuse.load(Ordering::Relaxed) {
+            let mut detail = serde_json::Map::new();
+            detail.insert(
+                "refusals".into(),
+                serde_json::json!([{"file": "packs/board/pack.json", "place": "/needs/db/read/2",
+                                    "code": "invalid_path", "message": "a bad path"}]),
+            );
+            return Err(PackRefused {
+                code: "invalid_pack",
+                message: "a pack of this clax is refused".into(),
+                detail,
+            }
+            .into());
+        }
+        Ok(tree
+            .packs
+            .iter()
+            .map(|name| VersionPack {
+                name: name.clone(),
+                hash: format!("sha256:{}", clax_core::audit::sha256_hex(name.as_bytes())),
+                clax_pack: "1.0".into(),
+                data: 0,
+            })
+            .collect())
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pushed_clax_json_may_name_packs_beside_or_without_capabilities() {
     let f = fixture().await;
+    Packs::install(&f.st);
     let caps = |n: u32| f.st.version_capabilities(f.id.as_str(), n).unwrap();
     let reconcile = async || {
         f.st.reconcile_pushes_async(DAEMON, &f.id, &Pusher::default())
@@ -1313,6 +1378,7 @@ async fn a_pushed_clax_json_may_name_packs_beside_or_without_capabilities() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pushed_change_of_the_packs_is_the_makers() {
     let f = fixture().await;
+    Packs::install(&f.st);
     let reconcile = async || {
         f.st.reconcile_pushes_async(DAEMON, &f.id, &Pusher::default())
             .await
@@ -1350,4 +1416,70 @@ async fn a_pushed_change_of_the_packs_is_the_makers() {
         f.refusals().last(),
         Some(&(added, "admin_only".to_string()))
     );
+}
+
+/// A pushed commit whose packs the version check refuses is no version,
+/// and its record keeps the refusals; with no check installed, one that
+/// lists packs is refused `packs_unavailable`; one that lists none is
+/// recorded as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pushed_commit_whose_packs_are_refused_is_no_version() {
+    let f = fixture().await;
+    let reconcile = async || {
+        f.st.reconcile_pushes_async(DAEMON, &f.id, &Pusher::default())
+            .await
+            .unwrap()
+            .len()
+    };
+    // No check: refused, and nothing asked of the files.
+    f.write("clax.json", r#"{"bot": {"packs": ["board"]}}"#);
+    f.write("packs/board/pack.json", "{}");
+    f.commit("Name a pack").await;
+    f.push_as(Pusher::default()).await;
+    let unchecked = f.git.text(&f.clone, &["rev-parse", "HEAD"]).await;
+    assert_eq!(reconcile().await, 0);
+    assert_eq!(
+        f.refusals(),
+        [(unchecked.clone(), "packs_unavailable".to_string())]
+    );
+    // A check that refuses: refused, the refusals kept.
+    let check = Packs::install(&f.st);
+    check.refuse.store(true, Ordering::Relaxed);
+    f.write("index.html", "<p>two</p>");
+    f.commit("Another page").await;
+    f.push_as(Pusher::default()).await;
+    let refused = f.git.text(&f.clone, &["rev-parse", "HEAD"]).await;
+    assert_eq!(reconcile().await, 0);
+    assert_eq!(
+        f.refusals().last(),
+        Some(&(refused.clone(), "invalid_pack".to_string()))
+    );
+    let (commit, detail) = f.refusal_details().pop().unwrap();
+    assert_eq!(commit, refused);
+    assert_eq!(detail["message"], "a pack of this clax is refused");
+    assert_eq!(detail["refusals"][0]["place"], "/needs/db/read/2");
+    assert_eq!(f.versions().len(), 1);
+    // Once the check passes them, each commit left out is recorded, with
+    // its packs: a refused commit is checked again by every reconcile.
+    check.refuse.store(false, Ordering::Relaxed);
+    f.write("index.html", "<p>three</p>");
+    f.commit("A third page").await;
+    f.push_as(Pusher::default()).await;
+    assert_eq!(reconcile().await, 3);
+    for n in 2..=4 {
+        let names: Vec<String> =
+            f.st.version_packs(&f.id, n)
+                .unwrap()
+                .into_iter()
+                .map(|p| p.name)
+                .collect();
+        assert_eq!(names, ["board"], "version {n}");
+    }
+    // A commit that lists no packs is not checked.
+    check.refuse.store(true, Ordering::Relaxed);
+    f.write("clax.json", r#"{"capabilities": {}}"#);
+    f.commit("No packs").await;
+    f.push_as(Pusher::default()).await;
+    assert_eq!(reconcile().await, 1);
+    assert!(f.st.version_packs(&f.id, 5).unwrap().is_empty());
 }

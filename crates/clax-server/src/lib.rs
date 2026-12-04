@@ -151,6 +151,8 @@ pub mod hosted;
 pub mod integrations;
 pub mod linked;
 pub mod loopback;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod packs;
 pub mod public;
 mod quickstart;
 pub mod resolve;

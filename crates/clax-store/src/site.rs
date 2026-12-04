@@ -457,6 +457,9 @@ async fn stage_copy(
             column: "files_json",
             version: Some(n),
         })?;
+    // The copy records no `pack_versions` rows and passes no version
+    // check (`crate::packs`): a version that lists packs is not copied.
+    st.refuse_listed_packs(&src_id, n, &files).await?;
     for (path, meta) in &mut files {
         if meta.sha256.is_none() {
             let bytes = st

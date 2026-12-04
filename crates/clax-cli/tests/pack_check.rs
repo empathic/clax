@@ -191,15 +191,49 @@ fn a_symbolic_link_in_a_pack_is_refused_and_not_followed() {
         dir.path().join("packs/board/agents/groomer.txt"),
     )
     .unwrap();
+    let (code, out, err) = run(dir.path(), &[]);
+    assert_eq!(code, Some(1));
+    // The pack is refused, so no hash is said for it.
+    assert_eq!(out, "Pack API 1.0\n");
+    // In section 11's order: B1, then G10.
+    assert_eq!(
+        err.lines().collect::<Vec<_>>(),
+        [
+            "error: packs/board/agents/groomer.txt: unexpected_file: a symbolic link, or another file that is not a regular file: a pack holds regular files only",
+            // Not followed: the file the agent names is not in the pack.
+            "error: packs/board/agents/groomer.json#/words/file: missing_reference: `agents/groomer.txt` names no file of the pack",
+        ],
+    );
+    let (code, out, _) = run(dir.path(), &["--json"]);
+    assert_eq!(code, Some(1));
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        v["packs"],
+        serde_json::json!([{"name": "board", "hash": null}])
+    );
+    let steps: Vec<&str> = v["refusals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["step"].as_str().unwrap())
+        .collect();
+    assert_eq!(steps, ["B1", "G10"]);
+}
+
+/// A file over its limit is read only up to one byte past it, and
+/// refused with its whole size.
+#[test]
+fn a_file_over_its_size_is_refused_with_its_size() {
+    let big = format!("// {}\n", "x".repeat(3 * 1024 * 1024));
+    let dir = board(&[("packs/board/lib.js", Some(&big))]);
     let (code, _, err) = run(dir.path(), &[]);
     assert_eq!(code, Some(1));
     assert_eq!(
         err.lines().collect::<Vec<_>>(),
-        [
-            "error: packs/board/agents/groomer.txt: unexpected_file: this is a symbolic link or another file that is not a regular file: a pack holds regular files only",
-            // Not followed: the file the agent names is not in the pack.
-            "error: packs/board/agents/groomer.json#/words/file: missing_reference: `agents/groomer.txt` names no file of the pack",
-        ],
+        [format!(
+            "error: packs/board/lib.js: too_large: the file is {} bytes, and the limit is 262144",
+            big.len()
+        )],
     );
 }
 

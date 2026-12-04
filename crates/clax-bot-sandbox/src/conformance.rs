@@ -19,11 +19,11 @@
 
 use super::{
     CODE_CANCELLED, CODE_INVALID_ARGS, CODE_SCRIPT_FINISHED, CODE_WAITING, CancelToken, ErrorKind,
-    Host, HostError, HostReply, LOGS_TRUNCATED, Limits, MAX_OP_BYTES, MAX_OPS, MAX_OPS_BYTES,
-    Sandbox, Script, ScriptOutcome,
+    Host, HostError, HostReply, KEPT_COMMIT, KEPT_READ, LOGS_TRUNCATED, Limits,
+    MAX_KEPT_PART_BYTES, MAX_OP_BYTES, MAX_OPS, MAX_OPS_BYTES, Sandbox, Script, ScriptOutcome,
 };
 use serde_json::{Value, json};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 /// The operations a sandbox under test is built with.
 pub const OPS: &[&str] = &["echo", "files.read", "files.write", "db.get"];
@@ -97,9 +97,30 @@ pub struct Case {
     pub ops: Option<Vec<String>>,
     /// Whether the script has `clax.error` ([`Script::clax_error`]).
     pub clax_error: bool,
+    /// The snapshot of a long-lived state the script is given, as the JSON
+    /// text of one object holding the parts (`{"seen":[1]}`); the script
+    /// gets it in [`Script::kept`]'s form, [`kept_wire`] of it.
+    pub kept: Option<&'static str>,
     pub calls: Vec<Exchange>,
     pub records: Records,
     pub expect: Expect,
+}
+
+/// [`Script::kept`]'s form of `parts`, the JSON text of one object holding
+/// the parts: each part's value replaced by its JSON text, a string
+/// (`{"seen":[1]}` becomes `{"seen":"[1]"}`). Text that is not an object
+/// is returned as it is.
+#[must_use]
+pub fn kept_wire(parts: &str) -> String {
+    match serde_json::from_str::<serde_json::Map<String, Value>>(parts) {
+        Ok(map) => Value::Object(
+            map.into_iter()
+                .map(|(name, value)| (name, Value::String(value.to_string())))
+                .collect(),
+        )
+        .to_string(),
+        Err(_) => parts.to_string(),
+    }
 }
 
 impl Case {
@@ -112,6 +133,7 @@ impl Case {
             determinism: self.determinism,
             ops: self.ops.clone(),
             clax_error: self.clax_error,
+            kept: self.kept.map(kept_wire),
         }
     }
 }
@@ -169,6 +191,7 @@ fn case(name: &'static str, code: &'static str, expect: Expect) -> Case {
         determinism: None,
         ops: None,
         clax_error: false,
+        kept: None,
         calls: Vec::new(),
         records: Records::FromCalls,
         expect,
@@ -278,7 +301,417 @@ pub fn cases() -> Vec<Case> {
     all.extend(refused_ops());
     all.extend(parking());
     all.extend(clax_error());
+    all.extend(kept());
+    all.extend(kept_more());
+    all.extend(stacks());
     all
+}
+
+/// Names to check a part's name against, at the edges of the store's
+/// segment grammar: every ASCII character alone and after a letter, the
+/// shortest and longest names and one past, `.` and `..`, a `/`, non-ASCII
+/// text, and the names `update` and `then`.
+#[must_use]
+pub fn part_name_table() -> Vec<String> {
+    let mut names: Vec<String> = [
+        "",
+        ".",
+        "..",
+        "...",
+        "a",
+        "a/b",
+        "/",
+        "é",
+        "😀",
+        "update",
+        "then",
+        "Update",
+        "__proto__",
+        "constructor",
+        "$clax",
+        "a b",
+    ]
+    .iter()
+    .map(|s| (*s).to_string())
+    .collect();
+    names.push("x".repeat(crate::MAX_KEPT_PART_NAME_BYTES));
+    names.push("x".repeat(crate::MAX_KEPT_PART_NAME_BYTES + 1));
+    names.push(format!(
+        "{}é",
+        "x".repeat(crate::MAX_KEPT_PART_NAME_BYTES - 2)
+    ));
+    for c in 0u8..128 {
+        let c = char::from(c);
+        names.push(c.to_string());
+        names.push(format!("a{c}"));
+    }
+    names
+}
+
+/// The parts `p0`, `p1`, … each a full part of [`MAX_KEPT_PART_BYTES`]:
+/// an array of as many empty arrays as fit, the densest a part's objects
+/// can be.
+fn full_parts(count: usize) -> String {
+    let n = (MAX_KEPT_PART_BYTES - 2 + 1) / 3;
+    let one = format!("[{}]", vec!["[]"; n].join(","));
+    assert!(one.len() <= MAX_KEPT_PART_BYTES);
+    let members: Vec<String> = (0..count).map(|i| format!("\"p{i}\":{one}")).collect();
+    members.join(",")
+}
+
+/// How many full parts make a hundredth of the default memory limit.
+fn hundredth_of_memory_in_parts() -> usize {
+    Limits::default().memory_bytes as usize / MAX_KEPT_PART_BYTES / 100
+}
+
+/// A snapshot well past what copying every object of it at once would let
+/// a script hold: a hundredth of the default memory limit in full parts.
+fn large_snapshot() -> &'static str {
+    static SNAPSHOT: OnceLock<String> = OnceLock::new();
+    SNAPSHOT.get_or_init(|| format!("{{{}}}", full_parts(hundredth_of_memory_in_parts())))
+}
+
+/// A snapshot whose parts, parsed all at once, are more than the default
+/// memory limit holds: four times [`large_snapshot`]'s full parts, beside
+/// a small part `small`.
+fn huge_snapshot() -> &'static str {
+    static SNAPSHOT: OnceLock<String> = OnceLock::new();
+    SNAPSHOT.get_or_init(|| {
+        format!(
+            "{{\"small\":1,{}}}",
+            full_parts(4 * hundredth_of_memory_in_parts())
+        )
+    })
+}
+
+/// A part of numbers that fills [`MAX_KEPT_PART_BYTES`]: `7`, each with
+/// its comma, as many times as fit twice over (16,384).
+fn numbers_snapshot() -> &'static str {
+    static SNAPSHOT: OnceLock<String> = OnceLock::new();
+    SNAPSHOT.get_or_init(|| {
+        let n = MAX_KEPT_PART_BYTES / 4;
+        format!("{{\"a\":[{}]}}", vec!["7"; n].join(","))
+    })
+}
+
+/// A part of small objects that fills [`MAX_KEPT_PART_BYTES`]: `{"i":7}`
+/// as many times as fit twice over (4,096).
+fn objects_snapshot() -> &'static str {
+    static SNAPSHOT: OnceLock<String> = OnceLock::new();
+    SNAPSHOT.get_or_init(|| {
+        let n = MAX_KEPT_PART_BYTES / 16;
+        format!("{{\"big\":[{}]}}", vec![r#"{"i":7}"#; n].join(","))
+    })
+}
+
+/// The script that runs [`part_name_table`] through `kept.update`'s check
+/// of names.
+fn part_name_script() -> &'static str {
+    static CODE: OnceLock<String> = OnceLock::new();
+    CODE.get_or_init(|| {
+        format!(
+            r#"const names = {};
+const out = [];
+for (const n of names) {{
+  try {{ await kept.update([n, n], (x) => x); out.push("made") }}
+  catch (e) {{ out.push(e instanceof TypeError && e.message.endsWith(" is named twice")) }}
+}}
+return out"#,
+            Value::from(part_name_table())
+        )
+    })
+}
+
+/// More of `kept`: its size, the edges of its names, versions and values,
+/// and objects that inherit from it.
+fn kept_more() -> Vec<Case> {
+    let expected: Vec<bool> = part_name_table()
+        .iter()
+        .map(|n| crate::kept_part_ok(n))
+        .collect();
+    vec![
+        with_kept(
+            large_snapshot(),
+            "kept_a_large_snapshot_costs_only_what_the_script_reads",
+            r#"const n = Object.keys(kept).length;
+return [n, kept.p0.length, Array.isArray(kept.p1[7]), kept.p0 === kept.p0, kept.p0[3] === kept.p0[3]]"#,
+            ok(json!([
+                hundredth_of_memory_in_parts(),
+                (MAX_KEPT_PART_BYTES - 2 + 1) / 3,
+                true,
+                true,
+                true
+            ])),
+        ),
+        Case {
+            calls: vec![
+                read(
+                    json!(["small"]),
+                    json!([{"part": "small", "version": 3, "value": 1}]),
+                ),
+                commit(
+                    json!(["small"]),
+                    json!([3]),
+                    json!([2]),
+                    json!([false]),
+                    json!([4]),
+                ),
+            ],
+            ..with_kept(
+                huge_snapshot(),
+                "kept_a_part_is_parsed_only_when_the_script_reads_it",
+                r#"const names = Object.keys(kept);
+const has = "p39" in kept && "small" in kept;
+const v = await kept.update("small", (n) => n + 1);
+return [names.length, has, kept.small, v]"#,
+                ok(json!([4 * hundredth_of_memory_in_parts() + 1, true, 1, 2])),
+            )
+        },
+        with_kept(
+            numbers_snapshot(),
+            "kept_a_part_of_numbers_read_by_index",
+            r#"let s = 0;
+for (let i = 0; i < kept.a.length; i++) s += kept.a[i];
+return [kept.a.length, s]"#,
+            ok(json!([
+                MAX_KEPT_PART_BYTES / 4,
+                7 * (MAX_KEPT_PART_BYTES / 4)
+            ])),
+        ),
+        with_kept(
+            numbers_snapshot(),
+            "kept_a_part_of_numbers_reduced",
+            r#"return kept.a.reduce((x, y) => x + y, 0)"#,
+            ok(json!(7 * (MAX_KEPT_PART_BYTES / 4))),
+        ),
+        with_kept(
+            objects_snapshot(),
+            "kept_a_part_of_objects_read_by_index",
+            r#"let s = 0;
+for (let i = 0; i < kept.big.length; i++) s += kept.big[i].i;
+return [kept.big.length, s]"#,
+            ok(json!([
+                MAX_KEPT_PART_BYTES / 16,
+                7 * (MAX_KEPT_PART_BYTES / 16)
+            ])),
+        ),
+        with_kept(
+            objects_snapshot(),
+            "kept_a_wrapping_cut_short_at_the_stacks_limit_is_finished_whole",
+            r#"let tries = 0;
+function down(n) {
+  try { down(n + 1) } catch (e) { if (tries < 6) { tries++; try { void kept.big[0] } catch (e2) {} } }
+}
+try { down(0) } catch (e) {}
+const raw = (v) => { try { v.probe = 1; return true } catch (e) { return false } };
+let writable = 0, same = 0, differs = 0;
+for (let i = 0; i < kept.big.length; i++) {
+  const o = kept.big[i];
+  if (raw(o)) writable++;
+  if (o === kept.big[i]) same++;
+  if (Object.getOwnPropertyDescriptor(kept.big, i).value !== o) differs++;
+}
+return [writable, same, differs, Object.isFrozen(kept.big), kept.big[kept.big.length - 1].i]"#,
+            ok(json!([0, MAX_KEPT_PART_BYTES / 16, 0, true, 7])),
+        ),
+        Case {
+            calls: vec![read_absent_p()],
+            ..with_kept(
+                "{}",
+                "kept_update_refuses_a_huge_member_name_with_a_short_message",
+                r#"try { await kept.update("p", () => ({ ["x".repeat(5000000) + "\ud800"]: 1 })) } catch (e) {
+  return [e.code, e.message.length < 200]
+}"#,
+                ok(json!(["invalid", true])),
+            )
+        },
+        Case {
+            records: Records::Exactly(vec![]),
+            ..with_kept(
+                "{}",
+                "kept_update_checks_names_by_the_stores_grammar",
+                part_name_script(),
+                ok(json!(expected)),
+            )
+        },
+        Case {
+            calls: vec![
+                read(
+                    json!(["p"]),
+                    json!([{"part": "p", "version": 9_007_199_254_740_993u64, "value": 1}]),
+                ),
+                read(
+                    json!(["p"]),
+                    json!([{"part": "p", "version": 1.5, "value": 1}]),
+                ),
+                read(
+                    json!(["p"]),
+                    json!([{"part": "p", "version": 9_007_199_254_740_991u64, "value": 1}]),
+                ),
+                commit(
+                    json!(["p"]),
+                    json!([9_007_199_254_740_991u64]),
+                    json!([2]),
+                    json!([false]),
+                    json!([9_007_199_254_740_993u64]),
+                ),
+            ],
+            ..with_kept(
+                "{}",
+                "kept_update_takes_only_safe_integer_versions",
+                r#"const out = [];
+for (let i = 0; i < 3; i++) {
+  try { out.push(await kept.update("p", (n) => n + 1)) } catch (e) { out.push(e.code) }
+}
+return out"#,
+                ok(json!(["internal", "internal", "internal"])),
+            )
+        },
+        Case {
+            calls: vec![
+                read_absent_p(),
+                read_absent_p(),
+                read_absent_p(),
+                read_absent_p(),
+            ],
+            ..with_kept(
+                "{}",
+                "kept_update_stops_encoding_at_the_bound_of_a_part",
+                r#"let reads = 0;
+const lying = new Proxy([], {
+  get: (t, k) => { reads++; return k === "length" ? 1e9 : k === "then" ? undefined : 0 },
+});
+const wide = {}; for (let i = 0; i < 20000; i++) wide["k" + i] = i;
+const out = [];
+for (const v of [lying, "x".repeat(10000000), new Array(1000000).fill(0), wide]) {
+  try { await kept.update("p", () => v); out.push("made") } catch (e) { out.push(e.code + " " + e.message) }
+}
+out.push(reads < 10);
+return out"#,
+                ok(json!([
+                    format!(
+                        "invalid kept.update: p is over {MAX_KEPT_PART_BYTES} bytes of JSON; a part is at most {MAX_KEPT_PART_BYTES}"
+                    ),
+                    format!(
+                        "invalid kept.update: p is over {MAX_KEPT_PART_BYTES} bytes of JSON; a part is at most {MAX_KEPT_PART_BYTES}"
+                    ),
+                    format!(
+                        "invalid kept.update: p is over {MAX_KEPT_PART_BYTES} bytes of JSON; a part is at most {MAX_KEPT_PART_BYTES}"
+                    ),
+                    format!(
+                        "invalid kept.update: p is over {MAX_KEPT_PART_BYTES} bytes of JSON; a part is at most {MAX_KEPT_PART_BYTES}"
+                    ),
+                    true
+                ])),
+            )
+        },
+        with_kept(
+            r#"{"x":{"a":1,"y":[1]}}"#,
+            "kept_an_object_inheriting_from_the_snapshot_takes_writes_of_its_own",
+            r#"const o = Object.create(kept.x);
+o.q = 1;
+let shadow;
+try { o.a = 2; shadow = "no throw" } catch (e) { shadow = e instanceof TypeError }
+let direct;
+try { kept.x.q = 1; direct = "no throw" } catch (e) { direct = e instanceof TypeError }
+const arr = Object.create(kept.x.y);
+arr.extra = 3;
+return [o.q, Object.keys(o), o.a, shadow, direct, arr.extra, "q" in kept.x, kept.x === kept.x, kept.x.y === kept.x.y,
+  Object.isFrozen(kept.x), Object.isFrozen(kept)]"#,
+            ok(json!([
+                1,
+                ["q"],
+                1,
+                "no throw",
+                true,
+                3,
+                false,
+                true,
+                true,
+                true,
+                true
+            ])),
+        ),
+        with_kept(
+            r#"{"x":{"a":1}}"#,
+            "kept_an_object_inheriting_from_the_snapshot_is_frozen_in_strict_mode",
+            r#"'use strict';
+const o = Object.create(kept.x);
+o.q = 1;
+let shadow;
+try { o.a = 2; shadow = "no throw" } catch (e) { shadow = e instanceof TypeError }
+return [o.q, shadow]"#,
+            ok(json!([1, true])),
+        ),
+    ]
+}
+
+/// What a stack hands a script: a string, never a function of the
+/// sandbox's own (`Error.prepareStackTrace` is fixed at `undefined`).
+fn stacks() -> Vec<Case> {
+    vec![
+        Case {
+            calls: vec![
+                read(
+                    json!(["p"]),
+                    json!([{"part": "p", "version": 7, "value": 1}]),
+                ),
+                commit(
+                    json!(["p"]),
+                    json!([7]),
+                    json!([2]),
+                    json!([false]),
+                    json!([8]),
+                ),
+            ],
+            ..with_kept(
+                "{}",
+                "kept_fn_gets_no_function_from_a_stack",
+                r#"const grab = () => {
+  Error.prepareStackTrace = (e, frames) => frames.map((f) => f.getFunction());
+  const s = new Error().stack;
+  return [typeof s, Error.prepareStackTrace === undefined];
+};
+let seen;
+const v = await kept.update("p", (n) => { seen = grab(); return n + 1; });
+return [v, seen]"#,
+                ok(json!([2, ["string", true]])),
+            )
+        },
+        Case {
+            calls: vec![call("echo", json!([1]), json!("from the host"))],
+            ..case(
+                "no_stack_hands_a_script_a_function",
+                r#"const out = [];
+const pending = clax.echo(1);
+Error.prepareStackTrace = (e, frames) => frames.map((f) => f.getFunction());
+out.push(typeof new Error("x").stack, Error.prepareStackTrace === undefined);
+for (const d of [{ value: (e, f) => f }, { set(v) {} }]) {
+  try { Object.defineProperty(Error, "prepareStackTrace", d); out.push("defined") } catch (e) { out.push(e instanceof TypeError) }
+}
+Object.defineProperty(TypeError, "prepareStackTrace", { value: (e, frames) => frames, configurable: true });
+out.push(typeof new TypeError("x").stack);
+if (typeof Error.captureStackTrace === "function") { const o = {}; Error.captureStackTrace(o); out.push(typeof o.stack) } else out.push("string");
+out.push(await pending);
+return out"#,
+                ok(json!([
+                    "string",
+                    true,
+                    true,
+                    true,
+                    "string",
+                    "string",
+                    "from the host"
+                ])),
+            )
+        },
+        case(
+            "a_stack_hook_leaves_error_lines_as_they_were",
+            r#"Error.prepareStackTrace = () => "forged";
+throw new Error("x")"#,
+            fails(ErrorKind::Thrown, "Error: x (line 2)"),
+        ),
+    ]
 }
 
 /// `clax.error`, for a script given it ([`Script::clax_error`]).
@@ -372,6 +805,606 @@ throw e"#,
                 "an_inner_host_error_uncaught_keeps_its_code_beside_clax_error",
                 r#"await clax.files.read("missing"); throw clax.error("unreached")"#,
                 host_fails("not_found", "HostError not_found: no such file: missing"),
+            )
+        },
+    ]
+}
+
+/// A script given `snapshot` ([`Script::kept`]).
+fn with_kept(
+    snapshot: &'static str,
+    name: &'static str,
+    code: &'static str,
+    expect: Expect,
+) -> Case {
+    Case {
+        kept: Some(snapshot),
+        ..case(name, code, expect)
+    }
+}
+
+/// `kept.read` of `parts`, answered `answer`.
+fn read(parts: Value, answer: Value) -> Exchange {
+    call(KEPT_READ, json!([parts]), answer)
+}
+
+/// `kept.commit` of its four arrays, answered `answer`.
+fn commit(parts: Value, versions: Value, values: Value, deletes: Value, answer: Value) -> Exchange {
+    call(
+        KEPT_COMMIT,
+        json!([parts, versions, values, deletes]),
+        answer,
+    )
+}
+
+/// `kept.read` of the one part `p`, which does not exist.
+fn read_absent_p() -> Exchange {
+    read(json!(["p"]), json!([{"part": "p", "version": null}]))
+}
+
+/// The global `kept` and `kept.update`, for a script given a snapshot
+/// ([`Script::kept`]), with a scripted host answering `kept.read` and
+/// `kept.commit`.
+#[allow(clippy::too_many_lines)]
+fn kept() -> Vec<Case> {
+    let mut deep64 = json!([]);
+    for _ in 0..63 {
+        deep64 = json!([deep64]);
+    }
+    vec![
+        Case {
+            calls: vec![
+                read(
+                    json!(["seen"]),
+                    json!([{"part": "seen", "version": 3, "value": [1]}]),
+                ),
+                commit(
+                    json!(["seen"]),
+                    json!([3]),
+                    json!([[1, 2]]),
+                    json!([false]),
+                    json!([4]),
+                ),
+            ],
+            ..with_kept(
+                r#"{"seen":[1]}"#,
+                "kept_update_of_one_part_commits_in_two_calls",
+                r#"const v = await kept.update("seen", (s) => [...s, 2]);
+return [v, Object.isFrozen(v), kept.seen.length, kept.seen[0]]"#,
+                ok(json!([[1, 2], true, 1, 1])),
+            )
+        },
+        Case {
+            calls: vec![
+                read(
+                    json!(["queue", "claims"]),
+                    json!([{"part": "queue", "version": 1, "value": ["a", "b"]}, {"part": "claims", "version": null}]),
+                ),
+                commit(
+                    json!(["queue", "claims"]),
+                    json!([1, null]),
+                    json!([["b"], {"a": "me"}]),
+                    json!([false, false]),
+                    json!([5, 6]),
+                ),
+            ],
+            ..with_kept(
+                "{}",
+                "kept_update_of_several_parts_commits_them_together",
+                r#"const r = await kept.update(["queue", "claims"], ([queue, claims]) => {
+  const [next, ...rest] = queue ?? [];
+  return [rest, { ...(claims ?? {}), [next]: "me" }];
+});
+return [r, Array.isArray(r), Object.isFrozen(r), Object.isFrozen(r[1])]"#,
+                ok(json!([[["b"], {"a": "me"}], true, true, true])),
+            )
+        },
+        Case {
+            calls: vec![
+                read(
+                    json!(["n"]),
+                    json!([{"part": "n", "version": 1, "value": 1}]),
+                ),
+                Exchange {
+                    op: KEPT_COMMIT,
+                    args: json!([["n"], [1], [2], [false]]),
+                    reply: HostReply::Answer(Err(HostError::new("conflict", "n moved"))),
+                },
+                read(
+                    json!(["n"]),
+                    json!([{"part": "n", "version": 2, "value": 5}]),
+                ),
+                commit(
+                    json!(["n"]),
+                    json!([2]),
+                    json!([6]),
+                    json!([false]),
+                    json!([3]),
+                ),
+            ],
+            ..with_kept(
+                r#"{"n":1}"#,
+                "kept_update_after_a_conflict_calls_fn_again_with_fresh_values",
+                r#"const seen = [];
+const v = await kept.update("n", (n) => { seen.push(n); return n + 1; });
+return [v, seen, kept.n]"#,
+                ok(json!([6, [1, 5], 1])),
+            )
+        },
+        Case {
+            limits: Limits {
+                max_calls: 3,
+                ..Limits::default()
+            },
+            calls: vec![
+                call("echo", json!([1]), json!(1)),
+                read(
+                    json!(["n"]),
+                    json!([{"part": "n", "version": 1, "value": 1}]),
+                ),
+                Exchange {
+                    op: KEPT_COMMIT,
+                    args: json!([["n"], [1], [2], [false]]),
+                    reply: HostReply::Answer(Err(HostError::new("conflict", "n moved"))),
+                },
+            ],
+            ..with_kept(
+                r#"{"n":1}"#,
+                "kept_update_gives_conflict_before_the_call_past_the_limit",
+                r#"await clax.echo(1);
+let fns = 0;
+try { await kept.update("n", (n) => { fns++; return n + 1; }) } catch (e) {
+  return [e.name, e.code, e.retryable, e instanceof Error, fns]
+}"#,
+                ok(json!(["HostError", "conflict", false, true, 1])),
+            )
+        },
+        Case {
+            limits: Limits {
+                max_calls: 1,
+                ..Limits::default()
+            },
+            ..with_kept(
+                "{}",
+                "kept_update_uncaught_conflict_ends_the_run_with_its_code",
+                r#"await kept.update("n", () => 1)"#,
+                host_fails("conflict", "HostError conflict: kept.update"),
+            )
+        },
+        Case {
+            limits: Limits {
+                max_calls: 3,
+                ..Limits::default()
+            },
+            calls: vec![
+                read(json!(["a"]), json!([{"part": "a", "version": null}])),
+                commit(
+                    json!(["a"]),
+                    json!([null]),
+                    json!([1]),
+                    json!([false]),
+                    json!([1]),
+                ),
+            ],
+            ..with_kept(
+                "{}",
+                "kept_updates_at_once_hold_the_calls_their_tries_need",
+                r#"const [a, b] = await Promise.allSettled([kept.update("a", () => 1), kept.update("b", () => 2)]);
+return [a.status, a.value, b.status, b.reason.code]"#,
+                ok(json!(["fulfilled", 1, "rejected", "conflict"])),
+            )
+        },
+        Case {
+            records: Records::Exactly(vec![]),
+            ..with_kept(
+                r#"{"a":1}"#,
+                "kept_update_refuses_bad_part_names_with_a_type_error_before_any_call",
+                r#"const out = [];
+const p = kept.update([], (x) => x);
+out.push(p instanceof Promise);
+for (const parts of [[], ["a", "a"], [1], ["a", 1], 7, null, undefined, {0: "a", length: 1}, "update", "then",
+                     ["ok", "update"], "", ".", "..", "a/b", "a b", "é", "x".repeat(201), "$clax"]) {
+  try { await kept.update(parts, (x) => x); out.push("made") } catch (e) { out.push(e instanceof TypeError) }
+}
+for (const fn of [undefined, 5, "x"]) {
+  try { await kept.update("a", fn); out.push("made") } catch (e) { out.push(e instanceof TypeError) }
+}
+try { await p } catch (e) { out.push(e instanceof TypeError) }
+return out"#,
+                ok(json!([
+                    true, true, true, true, true, true, true, true, true, true, true, true, true,
+                    true, true, true, true, true, true, true, true, true, true, true
+                ])),
+            )
+        },
+        Case {
+            calls: vec![
+                read(
+                    json!(["x".repeat(200), "Z9_-.~:@+", "..."]),
+                    json!([
+                        {"part": "x".repeat(200), "version": null},
+                        {"part": "Z9_-.~:@+", "version": null},
+                        {"part": "...", "version": null}
+                    ]),
+                ),
+                commit(
+                    json!(["x".repeat(200), "Z9_-.~:@+", "..."]),
+                    json!([null, null, null]),
+                    json!([1, 2, 3]),
+                    json!([false, false, false]),
+                    json!([1, 2, 3]),
+                ),
+            ],
+            ..with_kept(
+                "{}",
+                "kept_update_takes_every_name_of_the_stores_grammar",
+                r#"return await kept.update(["x".repeat(200), "Z9_-.~:@+", "..."], () => [1, 2, 3])"#,
+                ok(json!([1, 2, 3])),
+            )
+        },
+        Case {
+            calls: (0..22).map(|_| read_absent_p()).collect(),
+            ..with_kept(
+                "{}",
+                "kept_update_refuses_values_json_cannot_keep_naming_the_path",
+                r#"const cyc = { a: 1 }; cyc.self = cyc;
+class Card {}
+class List extends Array {}
+let deep = []; for (let i = 0; i < 64; i++) deep = [deep];
+const bad = [
+  { f: () => 1 }, [Symbol("s")], { n: 10n }, { x: NaN }, [1, -Infinity], cyc,
+  { when: new Date(0) }, new Map(), [new Set()], { "a b": /x/ }, { e: new TypeError("x") },
+  new Card(), { $clax: 1 }, { a: [{ ok: 1, $clax: {} }] }, [undefined], { s: "\ud800" },
+  "x".repeat(65535), Object.assign([1], { extra: 2 }), { [Symbol("k")]: 1 }, new Number(1),
+  List.of(1),
+];
+const out = [];
+for (const v of bad) {
+  try { await kept.update("p", () => v); out.push("made") } catch (e) { out.push(e.code + " " + e.message) }
+}
+try { await kept.update("p", () => deep); out.push("made") } catch (e) {
+  out.push(e.code === "invalid" && e.message === "kept.update: p" + "[0]".repeat(64) + " is nested deeper than 64 levels")
+}
+return out"#,
+                ok(json!([
+                    "invalid kept.update: p.f is a function",
+                    "invalid kept.update: p[0] is a symbol",
+                    "invalid kept.update: p.n is a bigint",
+                    "invalid kept.update: p.x is NaN, a number JSON cannot hold",
+                    "invalid kept.update: p[1] is -Infinity, a number JSON cannot hold",
+                    "invalid kept.update: p.self is an object that contains itself (a cycle)",
+                    "invalid kept.update: p.when is a Date, not a plain object",
+                    "invalid kept.update: p is a Map, not a plain object",
+                    "invalid kept.update: p[0] is a Set, not a plain object",
+                    "invalid kept.update: p[\"a b\"] is a RegExp, not a plain object",
+                    "invalid kept.update: p.e is a TypeError, not a plain object",
+                    "invalid kept.update: p is a Card, not a plain object",
+                    "invalid kept.update: p.$clax is named $clax, which Clax keeps for its own values",
+                    "invalid kept.update: p.a[0].$clax is named $clax, which Clax keeps for its own values",
+                    "invalid kept.update: p[0] is undefined, which an array cannot hold in JSON",
+                    "invalid kept.update: p.s is a string with a lone surrogate, which JSON cannot hold",
+                    format!(
+                        "invalid kept.update: p is over {MAX_KEPT_PART_BYTES} bytes of JSON; a part is at most {MAX_KEPT_PART_BYTES}"
+                    ),
+                    "invalid kept.update: p is an array with members besides its elements",
+                    "invalid kept.update: p has a member keyed by a symbol",
+                    "invalid kept.update: p is a Number, not a plain object",
+                    "invalid kept.update: p is a List, not a plain array",
+                    true
+                ])),
+            )
+        },
+        Case {
+            calls: vec![read_absent_p()],
+            ..with_kept(
+                "{}",
+                "kept_update_uncaught_invalid_value_ends_the_run_with_its_code",
+                r#"await kept.update("p", () => ({ list: [1, () => 2] }))"#,
+                host_fails(
+                    "invalid",
+                    "HostError invalid: kept.update: p.list[1] is a function",
+                ),
+            )
+        },
+        Case {
+            calls: vec![
+                read_absent_p(),
+                commit(
+                    json!(["p"]),
+                    json!([null]),
+                    json!([{"a": 1, "n": null, "s": "é😀\n\"", "z": 0, "__proto__": 1, "o": {}}]),
+                    json!([false]),
+                    json!([1]),
+                ),
+                read_absent_p(),
+                commit(
+                    json!(["p"]),
+                    json!([null]),
+                    json!(["x".repeat(MAX_KEPT_PART_BYTES - 2)]),
+                    json!([false]),
+                    json!([2]),
+                ),
+                read_absent_p(),
+                commit(
+                    json!(["p"]),
+                    json!([null]),
+                    json!([deep64]),
+                    json!([false]),
+                    json!([3]),
+                ),
+            ],
+            ..with_kept(
+                "{}",
+                "kept_update_encodes_json_values_and_takes_a_part_at_its_limits",
+                r#"const o = JSON.parse('{"__proto__": 1}');
+const v = await kept.update("p", () => {
+  const x = Object.create(null);
+  x.a = 1; x.b = undefined; x.n = null; x.s = "é😀\n\""; x.z = -0;
+  Object.defineProperty(x, "__proto__", { value: 1, enumerable: true });
+  x.o = {};
+  return x;
+});
+const big = await kept.update("p", () => "x".repeat(65534));
+let deep = []; for (let i = 0; i < 63; i++) deep = [deep];
+await kept.update("p", () => deep);
+return [Object.keys(v), Object.getPrototypeOf(v) === Object.prototype, big.length, ({}).a, o.__proto__]"#,
+                ok(json!([
+                    ["a", "n", "s", "z", "__proto__", "o"],
+                    true,
+                    65534,
+                    null,
+                    1
+                ])),
+            )
+        },
+        Case {
+            limits: Limits {
+                max_call_args_bytes: 1024,
+                ..Limits::default()
+            },
+            calls: vec![read(
+                json!(["a", "b"]),
+                json!([{"part": "a", "version": null}, {"part": "b", "version": null}]),
+            )],
+            records: Records::Exactly(vec![(KEPT_READ, true, None), refused(KEPT_COMMIT)]),
+            ..with_kept(
+                "{}",
+                "kept_update_over_one_calls_arguments_is_invalid",
+                r#"try { await kept.update(["a", "b"], () => ["x".repeat(600), "y".repeat(600)]) } catch (e) {
+  return [e.name, e.code, e.message.startsWith("kept.update: "), e.message.includes("the limit is 1024")]
+}"#,
+                ok(json!(["HostError", "invalid", true, true])),
+            )
+        },
+        Case {
+            calls: vec![
+                read_absent_p(),
+                read_absent_p(),
+                read_absent_p(),
+                read_absent_p(),
+            ],
+            ..with_kept(
+                "{}",
+                "kept_update_refuses_a_thenable_from_fn_and_commits_nothing",
+                r#"const out = [];
+for (const fn of [async () => 1, () => Promise.resolve(1), () => ({ then() {} }), () => { const f = () => 1; f.then = () => 1; return f; }]) {
+  try { await kept.update("p", fn); out.push("made") } catch (e) { out.push(e instanceof TypeError) }
+}
+return out"#,
+                ok(json!([true, true, true, true])),
+            )
+        },
+        Case {
+            calls: vec![
+                read(
+                    json!(["a", "b"]),
+                    json!([{"part": "a", "version": null}, {"part": "b", "version": null}]),
+                ),
+                read(
+                    json!(["a", "b"]),
+                    json!([{"part": "a", "version": null}, {"part": "b", "version": null}]),
+                ),
+                read(
+                    json!(["a", "b"]),
+                    json!([{"part": "a", "version": null}, {"part": "b", "version": null}]),
+                ),
+            ],
+            ..with_kept(
+                "{}",
+                "kept_update_of_several_parts_needs_one_value_for_each",
+                r#"const out = [];
+for (const fn of [() => [1], () => [1, 2, 3], () => 1]) {
+  try { await kept.update(["a", "b"], fn); out.push("made") } catch (e) { out.push(e instanceof TypeError) }
+}
+return out"#,
+                ok(json!([true, true, true])),
+            )
+        },
+        Case {
+            calls: vec![read_absent_p()],
+            ..with_kept(
+                "{}",
+                "kept_update_rejects_with_what_fn_threw_and_commits_nothing",
+                r#"try { await kept.update("p", () => { throw new RangeError("no room") }) } catch (e) {
+  return [e instanceof RangeError, e.message]
+}"#,
+                ok(json!([true, "no room"])),
+            )
+        },
+        Case {
+            calls: vec![
+                read(
+                    json!(["p"]),
+                    json!([{"part": "p", "version": 2, "value": 1}]),
+                ),
+                commit(
+                    json!(["p"]),
+                    json!([2]),
+                    json!([null]),
+                    json!([true]),
+                    json!([null]),
+                ),
+                read(
+                    json!(["a", "b"]),
+                    json!([{"part": "a", "version": 4, "value": 1}, {"part": "b", "version": 5, "value": 2}]),
+                ),
+                commit(
+                    json!(["a", "b"]),
+                    json!([4, 5]),
+                    json!([null, null]),
+                    json!([true, false]),
+                    json!([null, 9]),
+                ),
+            ],
+            ..with_kept(
+                r#"{"p":1,"a":1,"b":2}"#,
+                "kept_update_deletes_a_part_for_undefined_and_sets_null_apart",
+                r#"const v = await kept.update("p", () => undefined);
+const r = await kept.update(["a", "b"], () => [undefined, null]);
+return [v === undefined, kept.p, r.length, r[0] === undefined, r[1] === null]"#,
+                ok(json!([true, 1, 2, true, true])),
+            )
+        },
+        Case {
+            calls: vec![
+                read(
+                    json!(["__proto__"]),
+                    json!([{"part": "__proto__", "version": 1, "value": {"x": 1}}]),
+                ),
+                commit(
+                    json!(["__proto__"]),
+                    json!([1]),
+                    json!([{"x": 1, "y": 2}]),
+                    json!([false]),
+                    json!([2]),
+                ),
+            ],
+            ..with_kept(
+                r#"{"__proto__":{"x":1},"constructor":2,"toString":3}"#,
+                "kept_holds_a_part_named_proto_without_touching_a_prototype",
+                r#"const before = [Object.getPrototypeOf(kept) === null, kept.__proto__.x, kept.constructor, kept.toString, Object.keys(kept)];
+const v = await kept.update("__proto__", (p) => ({ ...p, y: 2 }));
+return [before, v, Object.getPrototypeOf(v) === Object.prototype, ({}).x, ({}).y, kept.__proto__.y]"#,
+                ok(
+                    json!([[true, 1, 2, 3, ["__proto__", "constructor", "toString"]], {"x": 1, "y": 2}, true, null, null, null]),
+                ),
+            )
+        },
+        with_kept(
+            r#"{"x":{"y":[1]}}"#,
+            "kept_is_read_only_in_sloppy_mode_code",
+            r#"const out = [];
+const tries = [
+  () => { kept = 1 }, () => { globalThis.kept = 1 }, () => { kept.x = 1 }, () => { kept.z = 1 },
+  () => { kept.x.y = 2 }, () => { kept.x.y.push(2) }, () => { kept.x.y[0] = 2 }, () => { kept.x.y.length = 0 },
+  () => { delete kept.x }, () => { delete kept.x.y }, () => { delete kept.x.y[0] }, () => { kept.update = null },
+  () => { delete kept.update }, () => { Object.defineProperty(kept, "z", { value: 1 }) },
+  () => { Object.setPrototypeOf(kept.x, null) }, () => { Object.defineProperty(globalThis, "kept", { value: 1 }) },
+];
+for (const t of tries) { try { t(); out.push("no throw") } catch (e) { out.push(e instanceof TypeError) } }
+out.push(delete kept);
+out.push(JSON.stringify(kept), typeof kept.update, Object.keys(kept), Object.isFrozen(kept), Object.isFrozen(kept.x.y),
+  Array.isArray(kept.x.y), kept.x.y.map((n) => n * 2), Object.getOwnPropertyDescriptor(kept, "update").enumerable);
+return out"#,
+            ok(json!([
+                true,
+                true,
+                true,
+                true,
+                true,
+                true,
+                true,
+                true,
+                true,
+                true,
+                true,
+                true,
+                true,
+                true,
+                true,
+                true,
+                false,
+                r#"{"x":{"y":[1]}}"#,
+                "function",
+                ["x"],
+                true,
+                true,
+                true,
+                [2],
+                false
+            ])),
+        ),
+        with_kept(
+            r#"{"x":{"y":[1]}}"#,
+            "kept_is_read_only_in_strict_mode_code",
+            r#"'use strict';
+const out = [];
+for (const t of [() => { kept = 1 }, () => { kept.x = 1 }, () => { kept.x.y[0] = 2 }, () => { delete kept.x }]) {
+  try { t(); out.push("no throw") } catch (e) { out.push(e instanceof TypeError) }
+}
+return out"#,
+            ok(json!([true, true, true, true])),
+        ),
+        case(
+            "kept_is_not_there_without_a_snapshot",
+            r#"return [typeof kept, "kept" in globalThis, typeof globalThis.kept]"#,
+            ok(json!(["undefined", false, "undefined"])),
+        ),
+        with_kept(
+            "{}",
+            "clax_has_no_kept_operations",
+            r#"return [Object.keys(clax), "kept" in clax, Object.getOwnPropertyNames(kept), typeof kept.update]"#,
+            ok(json!([
+                ["echo", "files", "db"],
+                false,
+                ["update"],
+                "function"
+            ])),
+        ),
+        Case {
+            kept: Some("{}"),
+            ..refused_list(
+                "a_kept_host_call_in_a_list_of_operations_is_refused",
+                vec!["echo".into(), KEPT_READ.into()],
+                "kept.update",
+            )
+        },
+        Case {
+            kept: Some(r#"{"update":1}"#),
+            records: Records::Exactly(vec![]),
+            expect: Expect {
+                logs: Some(vec![]),
+                ..fails(ErrorKind::InvalidOps, "snapshot")
+            },
+            ..case(
+                "a_snapshot_with_a_part_named_update_is_refused",
+                RUNS_NOTHING,
+                none(),
+            )
+        },
+        Case {
+            calls: vec![Exchange {
+                op: KEPT_READ,
+                args: json!([["p"]]),
+                reply: HostReply::Answer(Err(HostError::new("forbidden", "the grant was revoked"))),
+            }],
+            ..with_kept(
+                "{}",
+                "kept_update_passes_on_a_hosts_refusal_with_its_code",
+                r#"await kept.update("p", () => 1)"#,
+                host_fails("forbidden", "HostError forbidden: the grant was revoked"),
+            )
+        },
+        Case {
+            calls: vec![read(json!(["p"]), json!({"part": "p"}))],
+            ..with_kept(
+                "{}",
+                "kept_update_refuses_an_answer_of_another_shape",
+                r#"try { await kept.update("p", () => 1) } catch (e) { return [e.code, e.message] }"#,
+                ok(json!([
+                    "internal",
+                    "kept.update: kept.read answered in a shape the sandbox does not take"
+                ])),
             )
         },
     ]
@@ -850,6 +1883,42 @@ fn determinism() -> Vec<Case> {
     });
     let r = crate::seeded_random(42, 3);
     vec![
+        Case {
+            determinism: det,
+            ..case(
+                "a_determined_scripts_performance_is_the_frozen_clock",
+                "const a = performance.now(); let s = 0; for (let i = 0; i < 300000; i++) s += i;\n\
+                 return [a, performance.now(), performance.timeOrigin, performance.timeOrigin + performance.now() === Date.now(),\n\
+                 typeof performance.mark, typeof performance.measure, Object.isFrozen(performance)];",
+                ok(json!([
+                    0,
+                    0,
+                    1_700_000_000_000i64,
+                    true,
+                    "undefined",
+                    "undefined",
+                    true
+                ])),
+            )
+        },
+        Case {
+            determinism: det,
+            ..case(
+                "a_determined_script_formats_the_frozen_time_by_default",
+                "if (typeof Intl !== \"object\") return [\"11/14/2023\", \"2023\"];\n\
+                 const f = new Intl.DateTimeFormat(\"en-US\", { timeZone: \"UTC\" });\n\
+                 return [f.format(), f.formatToParts().find((p) => p.type === \"year\").value];",
+                ok(json!(["11/14/2023", "2023"])),
+            )
+        },
+        Case {
+            determinism: det,
+            ..case(
+                "a_determined_script_has_no_unseeded_random_bytes",
+                "return typeof crypto;",
+                ok(json!("undefined")),
+            )
+        },
         Case {
             determinism: det,
             ..case(
@@ -1672,10 +2741,11 @@ mod tests {
     fn every_scripted_call_uses_a_listed_op() {
         assert_eq!(crate::validate_ops(OPS), Ok(()));
         for case in every_case() {
-            let listed: Vec<String> = case
+            let mut listed: Vec<String> = case
                 .ops
                 .clone()
                 .unwrap_or_else(|| OPS.iter().map(|o| (*o).to_string()).collect());
+            listed.extend(case.script().host_ops().iter().map(|o| (*o).to_string()));
             for call in &case.calls {
                 assert!(
                     listed.iter().any(|o| o == call.op),
