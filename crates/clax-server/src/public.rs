@@ -282,6 +282,7 @@ pub(crate) async fn sign_out(s: &AppState, r: &Remote) {
     if let Err(e) = s.store_call(move |st| st.sign_out_remote(&id)).await {
         tracing::warn!(error = %e.message, "marking a remote signed out failed");
     }
+    crate::signins::forget(s, &r.origin);
     s.discovery.forget(&r.origin);
     s.linked.links_changed();
 }
@@ -1046,7 +1047,10 @@ pub async fn finish_sign_in(
         .store_call(move |st| st.connect_remote(&id, &signed))
         .await
     {
-        Ok(r) => Ok(SignIn::Connected(Box::new(r))),
+        Ok(r) => {
+            crate::signins::keep(s, &r).await;
+            Ok(SignIn::Connected(Box::new(r)))
+        }
         Err(e) if e.code == "not_found" => {
             if let Err(why) = revoke(r, token).await {
                 tracing::warn!(

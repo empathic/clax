@@ -33,6 +33,7 @@ pub mod extension;
 pub mod feedback;
 pub mod gitctx;
 pub mod home;
+pub mod hosted;
 pub mod icon;
 pub mod ids;
 pub mod live;

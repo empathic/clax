@@ -109,6 +109,7 @@ pub async fn list(
     local_only(&s)?;
     who.require_owner("publishes to a public Clax")?;
     let by = asker(&s, &d).await?;
+    crate::signins::sync(&s).await;
     let rs = s.store_call(|st| st.remotes()).await?;
     Ok(Json(
         json!({"remotes": rs.iter().map(|r| remote_view_for(r, &by)).collect::<Vec<_>>()}),
@@ -364,7 +365,7 @@ pub async fn poll(
 /// Keeps the home that now holds an outbound agent token its user's alone:
 /// the root 0700 and the database's files 0600 (a home made by an older
 /// Clax, or copied in, may be readable by others). Native unix only.
-pub(super) fn owner_only(home: &clax_core::Home) {
+pub(crate) fn owner_only(home: &clax_core::Home) {
     #[cfg(all(unix, not(target_arch = "wasm32")))]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -419,6 +420,7 @@ pub async fn remove(
     };
     let id = r.id.clone();
     let r = s.store_call(move |st| st.remove_remote(&id)).await?;
+    crate::signins::forget(&s, &r.origin);
     s.linked.links_changed();
     Ok(Json(json!({"remote": remote_view(&r), "revoked": revoked})))
 }
@@ -448,6 +450,7 @@ pub async fn for_artifact(
     local_only(&s)?;
     who.require_owner("publishes to a public Clax")?;
     asker(&s, &d).await?;
+    crate::signins::sync(&s).await;
     let id = parse_id(&path(aid)?)?;
     let (links, remotes, current, outbox, unsent, questions) = s
         .store_call(move |st| {

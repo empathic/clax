@@ -1,6 +1,8 @@
 //! Async HTTP client for the daemon's REST API: the local daemon's, with
 //! its bearer token, or in remote mode (spec §16, M26) a remote daemon's,
-//! every request signed with the grant's key ([`DaemonClient::with_remote`]).
+//! every request signed with the grant's key, or a hosted Clax's, every
+//! request bearing the machine's agent token
+//! ([`DaemonClient::with_remote`]).
 
 use crate::calls::CallScope;
 use crate::git::GitCapture;
@@ -169,8 +171,9 @@ struct Inner {
     /// the shim and `/mcp`'s internal client; the CLI's tool commands set it
     /// as the CLI decides ([`DaemonClient::with_channel`]).
     agent: bool,
-    /// Remote mode: every request is signed with this grant's key and
-    /// retried by [`Retry`]'s rule; no bearer token is sent.
+    /// Remote mode: every request is signed with this grant's key (a
+    /// hosted Clax's bears its agent token) and retried by [`Retry`]'s
+    /// rule; the endpoint's token is not sent.
     remote: Option<Arc<Remote>>,
     /// Requests go to the daemon's router in-process, not over the network.
     in_process: Option<Arc<dyn InProcess>>,
@@ -434,7 +437,8 @@ impl DaemonClient {
     /// This client, talking to the remote daemon `remote` names instead of
     /// its endpoint: every request signed with the grant's key (spec §6.6),
     /// retried once on `stale_request` and with backoff on `limit_reached`
-    /// and `busy`. A managed client's finding of the daemon then names
+    /// and `busy`; for a hosted Clax, every request bearing its agent token,
+    /// unsigned. A managed client's finding of the daemon then names
     /// that daemon and never starts one ([`DaemonClient::managed_remote`]).
     /// Call it on a client just made.
     ///
@@ -480,6 +484,12 @@ impl DaemonClient {
     /// Whether this client talks to a remote daemon.
     pub fn is_remote(&self) -> bool {
         self.inner.remote.is_some()
+    }
+
+    /// Whether this client talks to a hosted Clax this machine is signed
+    /// in to.
+    pub fn is_hosted(&self) -> bool {
+        self.inner.remote.as_ref().is_some_and(|r| r.is_hosted())
     }
 
     /// For a remote daemon, the directory its clips are fetched into
@@ -692,6 +702,11 @@ impl DaemonClient {
             })
             .await?;
         session_of(res)
+    }
+
+    /// What a managed client registers its session with.
+    pub fn registration(&self) -> Option<RegisterSession> {
+        self.inner.managed.as_ref().map(|m| m.registration.clone())
     }
 
     /// The tool call this client acts for.
@@ -964,14 +979,14 @@ impl DaemonClient {
             .await
     }
 
-    /// Sends `req`: as it is, for a remote daemon signed
-    /// ([`attempt_signed`]), or in-process ([`attempt_in_process`]).
+    /// Sends `req`: as it is, for a remote Clax as this machine
+    /// ([`attempt_remote`]), or in-process ([`attempt_in_process`]).
     async fn attempt(&self, req: reqwest::RequestBuilder) -> std::result::Result<Reply, Failure> {
         if let Some(t) = &self.inner.in_process {
             return attempt_in_process(t.as_ref(), req).await;
         }
         match &self.inner.remote {
-            Some(r) => attempt_signed(r, req, self.body_limit).await,
+            Some(r) => attempt_remote(r, req, self.body_limit).await,
             None => attempt(req).await,
         }
     }
@@ -1623,6 +1638,20 @@ impl DaemonClient {
                 .query(&[("url", url)])
         })
         .await
+    }
+
+    /// [`DaemonClient::resolve_url`] asked of a daemon that is running:
+    /// `None` when none is (a managed client starts none for it) or it
+    /// does not answer.
+    pub async fn resolve_url_if_running(&self, url: &str) -> Option<Value> {
+        let res = self
+            .send_with(Mode::DiscoverOnly, |c| {
+                c.request(reqwest::Method::GET, "/api/resolve")
+                    .query(&[("url", url)])
+            })
+            .await
+            .ok()?;
+        body_json(res).await.ok()
     }
 
     /// The daemon's address of artifact `raid` on connected remote `rid`
@@ -2412,11 +2441,12 @@ fn multipart_bytes(filename: &str, content_type: &str, bytes: &[u8]) -> (String,
 /// Sends `req` to the remote daemon `remote` names, signed with its grant
 /// (spec §6.6) by `clax_core::remote`'s shared helpers: each attempt names
 /// the daemon's host, carries its agent headers trimmed of surrounding
-/// spaces and tabs, and is signed anew. [`Retry`] decides on
+/// spaces and tabs, and is signed anew. A hosted Clax's request bears the
+/// machine's agent token instead, unsigned. [`Retry`] decides on
 /// `stale_request`, `limit_reached` and `busy`; every other answer is read
 /// whole, at most [`MAX_RESPONSE_BYTES`], and [`check`]ed as a local one is.
 #[cfg(not(target_arch = "wasm32"))]
-async fn attempt_signed(
+async fn attempt_remote(
     remote: &Remote,
     req: reqwest::RequestBuilder,
     limit: u64,
@@ -2436,22 +2466,36 @@ async fn attempt_signed(
     };
     let pq = path_and_query(built.url());
     let method = built.method().as_str().to_string();
-    let signer = &remote.signer;
+    let signer = remote.signer.as_deref();
     let cred = remote.grant();
-    prepare_headers(signer, built.headers_mut(), cred).map_err(|e| bad(&e))?;
+    match signer {
+        Some(s) => prepare_headers(s, built.headers_mut(), cred).map_err(|e| bad(&e))?,
+        None => {
+            let mut token = cred
+                .authorization()
+                .and_then(|a| http::HeaderValue::from_str(&a).ok())
+                .ok_or_else(|| bad("an agent token that cannot be sent"))?;
+            token.set_sensitive(true);
+            built
+                .headers_mut()
+                .insert(http::header::AUTHORIZATION, token);
+        }
+    }
     let mut retry = Retry::default();
     loop {
         let mut attempt = built
             .try_clone()
             .ok_or_else(|| bad("a streamed body cannot be signed"))?;
-        sign_headers(signer, &method, &pq, &body, cred, attempt.headers_mut())
-            .map_err(|e| bad(&e))?;
+        if let Some(s) = signer {
+            sign_headers(s, &method, &pq, &body, cred, attempt.headers_mut())
+                .map_err(|e| bad(&e))?;
+        }
         let res = client.execute(attempt).await.map_err(|e| {
             let mut f = transport_error(e);
             if let ClientError::Unreachable(m) = &f.error {
                 f.error = ClientError::Unreachable(format!(
                     "the remote Clax at {} (connected with `clax connect`): {m}",
-                    signer.base()
+                    remote.config.url
                 ));
             }
             f
@@ -2505,7 +2549,14 @@ async fn attempt_signed(
             Next::After(d) => clax_rt::time::sleep(d).await,
             Next::ClockSkew(o) => return Err(given_up("clock_skew", clock_skew_message(o))),
             Next::GiveUp => {
-                return Err(given_up(&code, refusal_message(&code, &message, signer)));
+                let message = match signer {
+                    Some(s) => refusal_message(&code, &message, s),
+                    None if code == "invalid_token" => {
+                        clax_core::hosted::signed_out_message(&remote.config.url)
+                    }
+                    None => message,
+                };
+                return Err(given_up(&code, message));
             }
         }
     }
@@ -2514,7 +2565,7 @@ async fn attempt_signed(
 /// A Worker's tool set reaches no remote daemon: connecting to one with a
 /// grant (`clax connect`) is a native client's. Refused without a request.
 #[cfg(target_arch = "wasm32")]
-async fn attempt_signed(
+async fn attempt_remote(
     remote: &Remote,
     _req: reqwest::RequestBuilder,
     _limit: u64,
@@ -2522,7 +2573,7 @@ async fn attempt_signed(
     Err(Failure {
         error: ClientError::Unreachable(format!(
             "the remote Clax at {} is reached from a native client only",
-            remote.signer.base()
+            remote.config.url
         )),
         refreshable: false,
     })

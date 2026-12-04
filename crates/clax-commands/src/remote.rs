@@ -6,7 +6,8 @@
 //! `MAX_OFFSET_S`), and on `limit_reached` and `busy` after 1, 2 and 4
 //! seconds with jitter, signing every attempt anew. It reads at most
 //! [`MAX_RESPONSE_BYTES`] of an answer, and the client it sends with
-//! follows no redirect.
+//! follows no redirect. A hosted Clax's requests go the same way with the
+//! machine's agent token in place of a signature.
 //!
 //! It sends only requests `Client` built (with the agent-channel marker
 //! when the CLI is an agent channel); it makes no HTTP client of its own.
@@ -84,10 +85,14 @@ fn capped_body(res: &mut reqwest::blocking::Response) -> anyhow::Result<Vec<u8>>
     Ok(body)
 }
 
-/// Signs and sends requests to one remote daemon.
+/// Sends requests to one remote Clax: signed, to a daemon; bearing the
+/// credential alone, to a hosted Clax.
 #[derive(Clone)]
 pub struct SignedClient {
-    signer: Arc<Signer>,
+    /// `None` for a hosted Clax.
+    signer: Option<Arc<Signer>>,
+    /// The remote's address.
+    base: String,
     sleep: Sleep,
     jitter: Jitter,
 }
@@ -96,7 +101,18 @@ impl SignedClient {
     /// A client signing with `signer`, waiting on the thread's clock.
     pub fn new(signer: Arc<Signer>) -> SignedClient {
         SignedClient {
-            signer,
+            base: signer.base().to_string(),
+            signer: Some(signer),
+            sleep: Arc::new(std::thread::sleep),
+            jitter: Arc::new(clax_core::remote::jitter),
+        }
+    }
+
+    /// A client of the hosted Clax at `origin`: nothing is signed.
+    pub fn hosted(origin: &str) -> SignedClient {
+        SignedClient {
+            signer: None,
+            base: origin.to_string(),
             sleep: Arc::new(std::thread::sleep),
             jitter: Arc::new(clax_core::remote::jitter),
         }
@@ -118,13 +134,15 @@ impl SignedClient {
         self
     }
 
-    pub fn signer(&self) -> &Arc<Signer> {
-        &self.signer
+    /// The signer, when this client signs.
+    pub fn signer(&self) -> Option<&Arc<Signer>> {
+        self.signer.as_ref()
     }
 
     /// Sends the request `req` builds, as `cred`: each attempt names the
     /// signer's host, carries the agent headers it has trimmed of
-    /// surrounding spaces and tabs, and is signed now. A refusal that
+    /// surrounding spaces and tabs, and is signed now (a hosted Clax's
+    /// carries `cred` and no signature). A refusal that
     /// [`Retry`] gives up on is a [`Refused`]; any other answer is returned
     /// with its body read whole, at most [`MAX_RESPONSE_BYTES`] (`stream`:
     /// a success returned unread, for a reader that takes it a line at a
@@ -151,25 +169,33 @@ impl SignedClient {
         };
         let pq = path_and_query(built.url());
         let method = built.method().as_str().to_string();
-        prepare_headers(&self.signer, built.headers_mut(), cred).map_err(|e| anyhow!(e))?;
+        match &self.signer {
+            Some(s) => prepare_headers(s, built.headers_mut(), cred).map_err(|e| anyhow!(e))?,
+            None => {
+                built.headers_mut().remove(reqwest::header::AUTHORIZATION);
+                if let Some(a) = cred.authorization() {
+                    let mut token = reqwest::header::HeaderValue::from_str(&a)
+                        .map_err(|_| anyhow!("a credential that cannot be sent"))?;
+                    token.set_sensitive(true);
+                    built
+                        .headers_mut()
+                        .insert(reqwest::header::AUTHORIZATION, token);
+                }
+            }
+        }
         let mut retry = Retry::default();
         loop {
             let mut attempt = built
                 .try_clone()
                 .ok_or_else(|| anyhow!("a streamed body cannot be signed"))?;
-            sign_headers(
-                &self.signer,
-                &method,
-                &pq,
-                &body,
-                cred,
-                attempt.headers_mut(),
-            )
-            .map_err(|e| anyhow!(e))?;
+            if let Some(s) = &self.signer {
+                sign_headers(s, &method, &pq, &body, cred, attempt.headers_mut())
+                    .map_err(|e| anyhow!(e))?;
+            }
             let mut res = client.execute(attempt).map_err(|e| {
                 if e.is_connect() {
                     anyhow::Error::new(Unreachable {
-                        url: self.signer.base().to_string(),
+                        url: self.base.clone(),
                         why: e.to_string(),
                     })
                 } else {
@@ -207,7 +233,7 @@ impl SignedClient {
                 status,
                 &code,
                 date.as_deref(),
-                &self.signer,
+                self.signer.as_deref(),
                 (self.jitter)(),
             ) {
                 Next::Resign => {}
@@ -224,9 +250,16 @@ impl SignedClient {
                     let message = body["error"]["message"]
                         .as_str()
                         .unwrap_or("request failed");
+                    let message = match &self.signer {
+                        Some(s) => refusal_message(&code, message, s),
+                        None if code == "invalid_token" && cred.authorization().is_some() => {
+                            clax_core::hosted::signed_out_message(&self.base)
+                        }
+                        None => message.to_string(),
+                    };
                     return Err(Refused {
                         status,
-                        message: clean_line(&refusal_message(&code, message, &self.signer)),
+                        message: clean_line(&message),
                         code: clean_line(&code),
                     }
                     .into());
@@ -384,6 +417,48 @@ pub(crate) mod tests {
         )
     }
 
+    /// A hosted Clax's client: its requests bear the credential and no
+    /// signature, are retried as a daemon's are, and a refused token says
+    /// how to sign in again.
+    #[test]
+    fn a_hosted_clax_gets_its_token_unsigned() {
+        let busy = (503, vec![], refusal("busy"));
+        let d = FakeDaemon::start(vec![
+            busy,
+            (200, vec![], serde_json::json!({"ok": true})),
+            (401, vec![], refusal("invalid_token")),
+        ]);
+        let waits = Arc::new(Mutex::new(Vec::new()));
+        let w = waits.clone();
+        let c = SignedClient::hosted(&d.base)
+            .with_sleep(Arc::new(move |d| w.lock().unwrap().push(d)))
+            .with_jitter(Arc::new(|| 0.0));
+        assert!(c.signer().is_none());
+        let token = Secret::new("cxa_t".into());
+        let get = || {
+            reqwest::blocking::Client::new()
+                .get(format!("{}/api/artifacts", d.base))
+                .bearer_auth("the-daemon-token")
+        };
+        let res = c.send(get(), Credential::Bearer(&token), false).unwrap();
+        assert_eq!(res.status(), 200);
+        assert_eq!(*waits.lock().unwrap(), [Duration::from_secs(1)]);
+        for s in d.seen() {
+            assert_eq!(s.header("authorization"), Some("Bearer cxa_t"), "{s:?}");
+            assert_eq!(s.header("clax-signature"), None, "{s:?}");
+        }
+        let e = c
+            .send(get(), Credential::Bearer(&token), false)
+            .unwrap_err();
+        let r = e.downcast_ref::<Refused>().expect("a refusal");
+        assert_eq!((r.status, r.code.as_str()), (401, "invalid_token"));
+        assert!(
+            r.message.contains(&format!("clax remote add {}", d.base)),
+            "{}",
+            r.message
+        );
+    }
+
     fn upload(c: &SignedClient, base: &str, token: &Secret) -> anyhow::Result<u16> {
         let http = reqwest::blocking::Client::new();
         let req = http
@@ -421,7 +496,7 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(nonces.len(), 3, "each attempt is signed anew");
         for s in &seen {
-            assert!(verifies(s, c.signer(), "cxg_t"), "{s:?}");
+            assert!(verifies(s, c.signer().unwrap(), "cxg_t"), "{s:?}");
             assert_eq!(s.header("authorization"), Some("Clax-Grant cxg_t"));
             assert_eq!(s.header("x-clax-channel"), Some("agent"), "trimmed");
             assert_eq!(s.body, b"the asset's bytes");
@@ -531,7 +606,7 @@ pub(crate) mod tests {
             r.message
         );
         assert_eq!(d.seen().len(), 1, "no second signature");
-        assert_eq!(c.signer().offset(), 0);
+        assert_eq!(c.signer().unwrap().offset(), 0);
     }
 
     /// An answer larger than the cap is refused unread, and daemon words

@@ -632,7 +632,7 @@ pub fn remote_status(home: &Home, honour_env: bool) -> anyhow::Result<Option<(Va
         "own_machine": cfg.own_machine,
         "client_name": cfg.client_name,
         "grant_id": cfg.grant_id,
-        "key": r.signer.fingerprint(),
+        "key": r.signer.as_ref().map(|s| s.fingerprint()),
         "connected_at": cfg.connected_at,
     });
     let agents = match c.probe_remote() {

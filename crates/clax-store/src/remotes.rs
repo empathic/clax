@@ -406,6 +406,93 @@ impl Store {
         })
     }
 
+    /// Takes in a sign-in to `origin` that another client of this home
+    /// finished ([`clax_core::hosted`]): a remote of that origin, connected
+    /// with its token as an agent's ([`CLIENT_KIND_AGENT`]). A signed-out or
+    /// waiting remote of the origin is connected under its own ID, keeping
+    /// its name and links; a new one is named `name`, with a number after
+    /// it when another remote holds that name. `None` for an origin
+    /// connected already, which keeps its own token.
+    ///
+    /// # Errors
+    /// `invalid_args` for a bad name.
+    pub fn adopt_remote(
+        &self,
+        origin: &str,
+        name: &str,
+        signed: &SignedInAs,
+    ) -> Result<Option<Remote>> {
+        let name = check_remote_name(name)?;
+        self.with_tx(|tx| {
+            let existing: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT id, status FROM remotes WHERE origin = ?1",
+                    params![origin],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let id = match existing {
+                Some((_, status)) if status == "connected" => return Ok(None),
+                Some((id, _)) => {
+                    tx.execute(
+                        "UPDATE remotes SET status = 'connected', token = ?2,
+                            person_public_id = ?3, person_name = ?4, grant_id = ?5,
+                            connected_at = ?6, device_code = NULL, user_code = NULL,
+                            verification_url = NULL, sign_in_expires_at = NULL,
+                            reconnecting = 0, client_kind = ?7
+                         WHERE id = ?1",
+                        params![
+                            id,
+                            signed.token.expose(),
+                            signed.person_public_id,
+                            signed.person_name,
+                            signed.grant_id,
+                            self.now(),
+                            CLIENT_KIND_AGENT
+                        ],
+                    )?;
+                    id
+                }
+                None => {
+                    let mut free = name.clone();
+                    let mut n = 1;
+                    while tx.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM remotes WHERE name = ?1)",
+                        params![free],
+                        |r| r.get::<_, bool>(0),
+                    )? {
+                        n += 1;
+                        free = format!("{name}-{n}");
+                    }
+                    let id = format!("r_{}", new_ulid().to_lowercase());
+                    let now = self.now();
+                    tx.execute(
+                        "INSERT INTO remotes (id, origin, name, status, token, person_public_id,
+                            person_name, grant_id, created_at, connected_at, client_kind)
+                         VALUES (?1, ?2, ?3, 'connected', ?4, ?5, ?6, ?7, ?8, ?8, ?9)",
+                        params![
+                            id,
+                            origin,
+                            free,
+                            signed.token.expose(),
+                            signed.person_public_id,
+                            signed.person_name,
+                            signed.grant_id,
+                            now,
+                            CLIENT_KIND_AGENT
+                        ],
+                    )?;
+                    id
+                }
+            };
+            Ok(Some(tx.query_row(
+                &format!("SELECT {REMOTE_COLS} FROM remotes WHERE id = ?1"),
+                params![id],
+                row_remote,
+            )?))
+        })
+    }
+
     /// Marks connected remote `id` signed out: the remote refused its
     /// token (revoked there), which is forgotten. Its links stay, for the
     /// sign-in that connects it again ([`Store::add_pending_remote`]).
@@ -1172,6 +1259,43 @@ mod tests {
             CoreError::NotFound => "not_found".into(),
             e => format!("{e:?}"),
         }
+    }
+
+    #[test]
+    fn a_sign_in_made_elsewhere_is_taken_in_as_a_connected_remote() {
+        let (_d, st) = store();
+        let signed = |token: &str| SignedInAs {
+            token: Secret::new(token.into()),
+            person_public_id: "pub1".into(),
+            person_name: Some("Ada".into()),
+            grant_id: "g1".into(),
+        };
+        let token = |id: &str| st.remote_token(id).unwrap().unwrap().expose().to_string();
+        let adopt =
+            |origin: &str, t: &str| st.adopt_remote(origin, "clax.example", &signed(t)).unwrap();
+        let r = adopt("https://clax.example", "cxa_1").unwrap();
+        assert_eq!(
+            (r.status.as_str(), r.name.as_str()),
+            ("connected", "clax.example")
+        );
+        assert_eq!(r.client_kind.as_deref(), Some(CLIENT_KIND_AGENT));
+        assert_eq!(r.person_name.as_deref(), Some("Ada"));
+        assert_eq!(token(&r.id), "cxa_1");
+        // One connected already keeps its own token.
+        assert!(adopt("https://clax.example", "cxa_2").is_none());
+        assert_eq!(token(&r.id), "cxa_1");
+        // A signed-out one is connected again under its own ID.
+        assert!(st.sign_out_remote(&r.id).unwrap());
+        let again = adopt("https://clax.example", "cxa_3").unwrap();
+        assert_eq!(
+            (again.id.as_str(), again.status.as_str()),
+            (r.id.as_str(), "connected")
+        );
+        assert_eq!(token(&r.id), "cxa_3");
+        // A name another remote holds is numbered.
+        let other = adopt("https://other.example", "cxa_4").unwrap();
+        assert_eq!(other.name, "clax.example-2");
+        assert_eq!(st.remotes().unwrap().len(), 2);
     }
 
     #[test]

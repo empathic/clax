@@ -114,6 +114,13 @@ impl Home {
         self.root.join("remote-sessions")
     }
 
+    /// `hosted/` (0700): one directory per hosted Clax this machine is
+    /// signed in to ([`crate::hosted`]): its sign-in and its agent
+    /// sessions' credentials.
+    pub fn hosted_dir(&self) -> PathBuf {
+        self.root.join("hosted")
+    }
+
     /// `secrets/kek` (0600, in a 0700 directory): the 32-byte key that
     /// seals the secrets the store keeps (ClaxBot's model keys), made on
     /// first use (`clax_store::secrets::Kek::load_or_create`).

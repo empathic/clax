@@ -746,7 +746,15 @@ impl Client {
     /// A client of the daemon `signer` signs for, which holds no grant yet
     /// (`clax connect`): it sends only [`Client::signed_call`]s.
     pub fn for_signer(signer: Arc<Signer>) -> Client {
-        let base = signer.base().to_string();
+        Client::of_remote(
+            crate::remote::SignedClient::new(signer.clone()),
+            signer.base(),
+        )
+    }
+
+    /// A client that reaches the remote Clax at `base` through `sender`.
+    fn of_remote(sender: crate::remote::SignedClient, base: &str) -> Client {
+        let base = base.to_string();
         let url = reqwest::Url::parse(&base).ok();
         let port = url.as_ref().and_then(|u| u.port_or_known_default());
         let host = url.as_ref().and_then(|u| u.host_str()).unwrap_or_default();
@@ -770,16 +778,22 @@ impl Client {
             via: None,
             agent: crate::channel::from_process(),
             remote: None,
-            signed: Some(crate::remote::SignedClient::new(signer)),
+            signed: Some(sender),
             tell: tell_stderr,
             wait_held: true,
         }
     }
 
     /// A client of the remote daemon `remote` names, signing every request
-    /// with its grant.
+    /// with its grant; of a hosted Clax, sending its agent token.
     pub fn for_remote(remote: Arc<Remote>) -> Client {
-        let mut c = Client::for_signer(remote.signer.clone());
+        let mut c = match &remote.signer {
+            Some(s) => Client::for_signer(s.clone()),
+            None => Client::of_remote(
+                crate::remote::SignedClient::hosted(&remote.config.url),
+                &remote.config.url,
+            ),
+        };
         c.remote = Some(remote);
         c
     }
@@ -806,7 +820,7 @@ impl Client {
 
     /// This client's signer, when it signs.
     pub fn signer(&self) -> Option<&Arc<Signer>> {
-        self.signed.as_ref().map(|s| s.signer())
+        self.signed.as_ref().and_then(|s| s.signer())
     }
 
     /// Sends `req`: signed with the grant for a remote daemon, else as it

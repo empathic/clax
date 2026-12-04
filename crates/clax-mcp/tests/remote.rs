@@ -40,7 +40,7 @@ fn remote_at(
             client_name: "test-machine".into(),
             connected_at: String::new(),
         },
-        signer: Arc::new(signer),
+        signer: Some(Arc::new(signer)),
         sessions: files,
     })
 }
@@ -126,11 +126,8 @@ async fn a_remote_client_retries_a_stale_request_with_the_daemons_time() {
     let client = DaemonClient::with_channel(String::new(), String::new(), None, true)
         .with_remote(remote.clone());
     assert!(client.list().await.unwrap()["artifacts"].is_array());
-    assert!(
-        (remote.signer.offset() - 600).abs() <= 2,
-        "{}",
-        remote.signer.offset()
-    );
+    let offset = remote.signer.as_ref().unwrap().offset();
+    assert!((offset - 600).abs() <= 2, "{offset}");
 }
 
 /// The credential file a session of `harness` with harness session ID
@@ -565,7 +562,7 @@ fn client_through(
     let mut remote = Arc::into_inner(remote_of(ts, sam, None, dir)).unwrap();
     let key = KeyPair::from_pkcs8(sam.key.pkcs8().expose()).unwrap();
     remote.config.url = proxy.to_string();
-    remote.signer = Arc::new(Signer::new(key, proxy).unwrap());
+    remote.signer = Some(Arc::new(Signer::new(key, proxy).unwrap()));
     DaemonClient::managed_remote(Arc::new(remote), registration())
 }
 
@@ -650,7 +647,7 @@ async fn a_remote_clip_that_does_not_come_never_holds_the_feedback() {
     let mut remote = Arc::into_inner(remote_of(&ts, &sam, None, &dir)).unwrap();
     let key = KeyPair::from_pkcs8(sam.key.pkcs8().expose()).unwrap();
     remote.config.url = proxy.clone();
-    remote.signer = Arc::new(Signer::new(key, &proxy).unwrap());
+    remote.signer = Some(Arc::new(Signer::new(key, &proxy).unwrap()));
     let client = DaemonClient::managed_remote(Arc::new(remote), registration())
         .with_clip_fetch_time(std::time::Duration::from_millis(300));
     let tools = ClaxTools::new(client.clone(), String::new(), None, ts.home.log_path());

@@ -14,6 +14,11 @@
 //! 2026-10-08 §6.8): the shim keeps it in memory, and [`SessionFiles`]
 //! keeps it on disk for the hooks and the CLI, which run as new processes.
 //!
+//! A hosted Clax the person signed in to ([`crate::hosted`]) is reached
+//! with the same clients, as that person's agent: its [`Remote`] has no
+//! signer, and every request carries the agent token (`Authorization:
+//! Bearer`) over TLS, unsigned ([`Credential::Bearer`]).
+//!
 //! Tokens are [`Secret`]s and the key is a [`KeyPair`]: neither prints in
 //! `Debug`. Nothing here logs.
 
@@ -303,7 +308,10 @@ impl RemoteConfig {
 
     /// The `Host` its requests name.
     pub fn host(&self) -> String {
-        self.url.trim_start_matches("http://").to_string()
+        self.url
+            .split_once("://")
+            .map_or(self.url.as_str(), |(_, authority)| authority)
+            .to_string()
     }
 }
 
@@ -448,6 +456,9 @@ pub enum Credential<'a> {
     Gnap(&'a Secret),
     /// `Authorization: Clax-Grant <token>`: every other request.
     Grant(&'a Secret),
+    /// `Authorization: Bearer <token>`: a hosted Clax's agent token, on a
+    /// request no key signs.
+    Bearer(&'a Secret),
 }
 
 impl Credential<'_> {
@@ -457,13 +468,14 @@ impl Credential<'_> {
             Credential::None => None,
             Credential::Gnap(t) => Some(format!("GNAP {}", t.expose())),
             Credential::Grant(t) => Some(format!("Clax-Grant {}", t.expose())),
+            Credential::Bearer(t) => Some(format!("Bearer {}", t.expose())),
         }
     }
 
     fn token(&self) -> Option<&str> {
         match self {
             Credential::None => None,
-            Credential::Gnap(t) | Credential::Grant(t) => Some(t.expose()),
+            Credential::Gnap(t) | Credential::Grant(t) | Credential::Bearer(t) => Some(t.expose()),
         }
     }
 }
@@ -1385,11 +1397,14 @@ pub fn keys_of_row<'a>(
 }
 
 /// A connected machine: `remote.json`, the signer of `remote.key`, and its
-/// agent sessions' credential files.
+/// agent sessions' credential files. Also a hosted Clax the person signed
+/// in to ([`Remote::hosted`]).
 #[derive(Debug)]
 pub struct Remote {
     pub config: RemoteConfig,
-    pub signer: Arc<Signer>,
+    /// Signs every request to a daemon; `None` for a hosted Clax, whose
+    /// agent token goes unsigned over TLS.
+    pub signer: Option<Arc<Signer>>,
     pub sessions: SessionFiles,
 }
 
@@ -1408,14 +1423,51 @@ impl Remote {
             .loaded_from(home.remote_json());
         Ok(Some(Remote {
             config,
-            signer: Arc::new(signer),
+            signer: Some(Arc::new(signer)),
             sessions: SessionFiles::of(home),
         }))
     }
 
+    /// The hosted Clax at `origin`, reached with agent token `token` of
+    /// the person named `person_name`, its sessions' credential files in
+    /// `sessions`.
+    pub fn hosted(
+        origin: &str,
+        token: Secret,
+        person_name: Option<String>,
+        sessions: SessionFiles,
+    ) -> Remote {
+        let none = || Secret::new(String::new());
+        Remote {
+            config: RemoteConfig {
+                url: origin.to_string(),
+                grant_id: String::new(),
+                access_token: token,
+                manage_token: none(),
+                continue_token: none(),
+                person_name,
+                person_id: None,
+                owner_name: None,
+                own_machine: false,
+                client_name: String::new(),
+                connected_at: String::new(),
+            },
+            signer: None,
+            sessions,
+        }
+    }
+
+    /// Whether this is a hosted Clax, not a daemon.
+    pub fn is_hosted(&self) -> bool {
+        self.signer.is_none()
+    }
+
     /// The access token's credential.
     pub fn grant(&self) -> Credential<'_> {
-        Credential::Grant(&self.config.access_token)
+        match self.signer {
+            Some(_) => Credential::Grant(&self.config.access_token),
+            None => Credential::Bearer(&self.config.access_token),
+        }
     }
 
     /// `<home>/remote-cache/clips`: where the agent side keeps the clips
@@ -1486,8 +1538,9 @@ pub enum Next {
     ClockSkew(i64),
 }
 
-/// The retry rule every signing client follows (spec §6.6): one retry on
-/// `stale_request`, with the offset the daemon's `Date` gives; three on
+/// The retry rule every remote client follows (spec §6.6): one retry on
+/// `stale_request`, with the offset the daemon's `Date` gives `signer` (a
+/// hosted Clax's requests are not signed, and have none); three on
 /// `limit_reached` (429) and `busy` (503), after [`BACKOFF_S`] seconds
 /// each with up to a quarter more of jitter. Every retry is signed anew.
 #[derive(Debug, Default)]
@@ -1505,13 +1558,13 @@ impl Retry {
         status: u16,
         code: &str,
         date: Option<&str>,
-        signer: &Signer,
+        signer: Option<&Signer>,
         jitter: f64,
     ) -> Next {
         match (status, code) {
             (401, "stale_request") if !self.stale_retried => {
                 self.stale_retried = true;
-                match date.map(|d| signer.learn_offset(d)) {
+                match date.zip(signer).map(|(d, s)| s.learn_offset(d)) {
                     Some(Ok(_)) => Next::Resign,
                     Some(Err(Learned::TooFar(o))) => Next::ClockSkew(o),
                     _ => Next::GiveUp,
@@ -1607,8 +1660,10 @@ mod tests {
         };
         assert_eq!(r.config.url, "http://192.168.1.5:7480");
         assert_eq!(r.config.access_token.expose(), "cxg_access");
-        assert_eq!(r.signer.key().public(), key.public());
-        assert_eq!(r.signer.host(), "192.168.1.5:7480");
+        let signer = r.signer.as_ref().expect("a daemon's requests are signed");
+        assert_eq!(signer.key().public(), key.public());
+        assert_eq!(signer.host(), "192.168.1.5:7480");
+        assert_eq!(r.grant().authorization().unwrap(), "Clax-Grant cxg_access");
         // Debug prints no token.
         let shown = format!("{r:?}");
         assert!(!shown.contains("cxg_") && !shown.contains("cxm_") && !shown.contains("cxc_"));
@@ -1735,17 +1790,20 @@ mod tests {
             .unwrap()
             .to_rfc2822();
         assert_eq!(
-            r.next(401, "stale_request", Some(&date), &s, 0.0),
+            r.next(401, "stale_request", Some(&date), Some(&s), 0.0),
             Next::Resign
         );
         assert_eq!(s.offset(), 300);
         assert_eq!(s.now(), 1_760_000_300);
         assert_eq!(
-            r.next(401, "stale_request", Some(&date), &s, 0.0),
+            r.next(401, "stale_request", Some(&date), Some(&s), 0.0),
             Next::GiveUp
         );
         let mut r = Retry::default();
-        assert_eq!(r.next(401, "stale_request", None, &s, 0.0), Next::GiveUp);
+        assert_eq!(
+            r.next(401, "stale_request", None, Some(&s), 0.0),
+            Next::GiveUp
+        );
         // A forged Date a year ahead is not learned: nothing is signed for
         // that time.
         let s = signer_at(1_760_000_000);
@@ -1754,7 +1812,7 @@ mod tests {
             .to_rfc2822();
         let mut r = Retry::default();
         assert_eq!(
-            r.next(401, "stale_request", Some(&year), &s, 0.0),
+            r.next(401, "stale_request", Some(&year), Some(&s), 0.0),
             Next::ClockSkew(365 * 86_400)
         );
         assert_eq!((s.offset(), s.now()), (0, 1_760_000_000));
@@ -1771,7 +1829,7 @@ mod tests {
         );
         let mut r = Retry::default();
         assert_eq!(
-            r.next(401, "invalid_signature", Some(&date), &s, 0.0),
+            r.next(401, "invalid_signature", Some(&date), Some(&s), 0.0),
             Next::GiveUp
         );
         // An HTTP date as hyper writes it.
@@ -1785,7 +1843,9 @@ mod tests {
     fn limits_and_busy_back_off_three_times_with_jitter() {
         let s = signer_at(0);
         let mut r = Retry::default();
-        let got: Vec<Next> = (0..4).map(|_| r.next(503, "busy", None, &s, 0.0)).collect();
+        let got: Vec<Next> = (0..4)
+            .map(|_| r.next(503, "busy", None, Some(&s), 0.0))
+            .collect();
         assert_eq!(
             got,
             [
@@ -1797,13 +1857,16 @@ mod tests {
         );
         let mut r = Retry::default();
         assert_eq!(
-            r.next(429, "limit_reached", None, &s, 0.999),
+            r.next(429, "limit_reached", None, Some(&s), 0.999),
             Next::After(Duration::from_secs(1) + Duration::from_secs(1).mul_f64(0.999 / 4.0))
         );
         // Another 429 or 503 is the answer.
         let mut r = Retry::default();
-        assert_eq!(r.next(429, "too_many", None, &s, 0.0), Next::GiveUp);
-        assert_eq!(r.next(503, "unavailable", None, &s, 0.0), Next::GiveUp);
+        assert_eq!(r.next(429, "too_many", None, Some(&s), 0.0), Next::GiveUp);
+        assert_eq!(
+            r.next(503, "unavailable", None, Some(&s), 0.0),
+            Next::GiveUp
+        );
     }
 }
 
