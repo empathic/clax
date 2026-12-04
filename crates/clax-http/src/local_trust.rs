@@ -24,7 +24,8 @@
 //!   owner cookie to every server on the daemon's host name it is
 //!   navigated to, but only the daemon's own origin reads the proof. A
 //!   cookie without its proof is no credential except for a page load
-//!   ([`gate`]), which the shell's routes serve bare of data.
+//!   ([`gate`]), which the shell's routes serve bare of data: one this
+//!   browser made, or a device sign-in's way back from another Clax.
 //! - [`sessions`] marks a request carrying a live session's cookie and its
 //!   proof with [`OwnerSession`], and one carrying the cookie alone with
 //!   [`UnprovenSession`]. [`crate::identity::Identity`] reads the mark into
@@ -803,6 +804,27 @@ code { background: var(--code); color: var(--fg); padding: .1rem .35rem; border-
 </html>
 "#;
 
+/// Whether a page load is a device sign-in's way back to this daemon: the
+/// other Clax's approval page sends its person on to the page a `return_to`
+/// named, with `clax_signin=approved` or `denied`, a top-level navigation
+/// from that other site, which [`session_counts`] does not count. Its page
+/// is served bare of data, as every page load is; what the shell then asks
+/// carries the proof.
+fn sign_in_return(
+    uri: &axum::http::Uri,
+    headers: &HeaderMap,
+    extensions: &axum::http::Extensions,
+) -> bool {
+    let header = |n: &str| headers.get(n).and_then(|v| v.to_str().ok());
+    !crate::auth::is_grant_request(headers)
+        && crate::identity::from_this_machine(headers, crate::auth::conn_of(extensions))
+        && header("sec-fetch-mode") == Some("navigate")
+        && header("sec-fetch-dest") == Some("document")
+        && headers.get(header::ORIGIN).is_none()
+        && url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
+            .any(|(k, v)| k == "clax_signin" && matches!(v.as_ref(), "approved" | "denied"))
+}
+
 /// Whether a request is a browser's page load: a `GET` or `HEAD` that
 /// accepts `text/html`, of a path outside the API (`/api…`) and `/mcp…`.
 pub fn page_load(method: &Method, path: &str, headers: &HeaderMap) -> bool {
@@ -868,8 +890,9 @@ pub async fn gate(State(s): State<AppState>, req: Request, next: Next) -> Respon
         || (req.extensions().get::<OwnerSession>().is_some()
             && session_counts(req.headers(), req.extensions()))
         || (req.extensions().get::<UnprovenSession>().is_some()
-            && session_counts(req.headers(), req.extensions())
-            && page_load(req.method(), req.uri().path(), req.headers()))
+            && page_load(req.method(), req.uri().path(), req.headers())
+            && (session_counts(req.headers(), req.extensions())
+                || sign_in_return(req.uri(), req.headers(), req.extensions())))
     {
         return next.run(req).await;
     }
