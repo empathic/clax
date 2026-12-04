@@ -22,9 +22,21 @@ const listed = (over: Partial<NonNullable<ReturnType<typeof item>["remote_reques
 };
 const at = (search: string) => history.replaceState(null, "", `/inbox${search}`);
 
+/** Waits for the count before the tab goes on, checks nothing has loaded yet, and returns the announcement. */
+async function counting(): Promise<Element> {
+  const el = await vi.waitFor(() => { flush(); const l = document.querySelector(".leaving"); expect(l).not.toBeNull(); return l!; });
+  expect(assign).not.toHaveBeenCalled();
+  return el;
+}
+/** Runs the count out. */
+const countOut = () => flush(() => { vi.advanceTimersByTime(3000); });
+
 let assign: ReturnType<typeof vi.spyOn>;
-beforeEach(() => { assign = vi.spyOn(nav, "assign").mockImplementation(() => {}); });
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); document.body.replaceChildren(); history.replaceState(null, "", "/"); });
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  assign = vi.spyOn(nav, "assign").mockImplementation(() => {});
+});
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); document.body.replaceChildren(); history.replaceState(null, "", "/"); });
 
 describe("ConnectPage", () => {
   it("asks the one question, with the reason, the page and one primary answer", async () => {
@@ -35,6 +47,7 @@ describe("ConnectPage", () => {
     expect(m.root.querySelector("h2")!.textContent).toBe("Connect claude to Acme Clax?");
     expect(m.root.querySelector(".reason")!.textContent).toBe("“to read the launch plan”");
     expect(m.root.querySelector(".for")!.textContent).toBe(`To work on ${PAGE}`);
+    expect(m.root.querySelector(".muted")!.textContent).toBe("Acme Clax is at https://clax.example. Connect takes you to Acme Clax, where you approve as yourself. It brings you back here after.");
     expect([...m.root.querySelectorAll("button.primary")].map(b => b.textContent)).toEqual(["Connect"]);
     expect([...m.root.querySelectorAll(".others button")].map(b => b.textContent)).toEqual(["Not now", "Never for this Clax"]);
     expect(m.root.querySelector(".gbar")).not.toBeNull();
@@ -50,7 +63,7 @@ describe("ConnectPage", () => {
     await settle();
     expect(calls.at(-1)).toEqual({ url: `/api/remotes/requests/${ID}/answer`, method: "POST", body: { answer: "connect" } });
     expect(assign).toHaveBeenCalledWith("https://clax.example/device?code=ABCD-1234");
-    expect(m.root.querySelector(".outcome")!.textContent).toBe("Opening Acme Clax to approve…");
+    expect(m.root.querySelector(".outcome")!.textContent).toBe("Taking you to Acme Clax to approve…");
   });
 
   it("without a way back, links the approval page and goes on once it is approved", async () => {
@@ -69,17 +82,37 @@ describe("ConnectPage", () => {
     expect(m.root.querySelector<HTMLAnchorElement>(".outcome a[target=_blank]")!.href).toBe("https://clax.example/device?code=ABCD-1234");
     expect(assign).not.toHaveBeenCalled();
     approve();
-    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith(PAGE));
+    await counting();
+    countOut();
+    expect(assign).toHaveBeenCalledWith(PAGE);
     expect(assign).toHaveBeenCalledTimes(1);
   });
 
-  it("back from an approval, waits for the connection and goes on to the page", async () => {
+  it("back from an approval, waits for the connection, counts down and goes on to the page", async () => {
     at(`?connect=${ID}&clax_signin=approved`);
     const calls = stubFetch({ [LIST]: listed(), [POLL]: { status: "connected" } });
     mount(ConnectPage, {});
-    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith(PAGE));
+    const l = await counting();
+    expect(l.querySelector("p")!.textContent).toBe("Connected. Opening the page on Acme Clax in 3…");
+    expect(l.querySelector<HTMLAnchorElement>("a.go")!.href).toBe(PAGE);
+    flush(() => { vi.advanceTimersByTime(1000); });
+    expect(l.querySelector("p")!.textContent).toBe("Connected. Opening the page on Acme Clax in 2…");
+    expect(assign).not.toHaveBeenCalled();
+    countOut();
+    expect(assign).toHaveBeenCalledWith(PAGE);
     expect(calls.map(c => c.url)).toContain(`/api/remotes/requests/${ID}?wait=50`);
     expect(location.search).toBe(`?connect=${ID}`);
+  });
+
+  it("Stay here stops the count and leaves the page linked", async () => {
+    at(`?connect=${ID}&clax_signin=approved`);
+    stubFetch({ [LIST]: listed(), [POLL]: { status: "connected" } });
+    const m = mount(ConnectPage, {});
+    click(button(await counting(), "Stay here")!);
+    countOut();
+    expect(assign).not.toHaveBeenCalled();
+    expect(m.root.querySelector(".outcome")!.textContent).toBe("Connected: the agent can work on it now.");
+    expect(m.root.querySelector<HTMLAnchorElement>("a.go")!.href).toBe(PAGE);
   });
 
   it("asks again when every wait on the request is taken", async () => {
@@ -87,7 +120,9 @@ describe("ConnectPage", () => {
     let n = 0;
     stubFetch({ [LIST]: listed(), [POLL]: () => (++n === 1 ? { status: "open", retry_after_s: 0 } : { status: "connected" }) });
     mount(ConnectPage, {});
-    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith(PAGE));
+    await counting();
+    countOut();
+    expect(assign).toHaveBeenCalledWith(PAGE);
     expect(n).toBe(2);
   });
 
