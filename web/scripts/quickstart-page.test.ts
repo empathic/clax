@@ -242,9 +242,77 @@ describe("bringing your own agent", () => {
     expect(offered()).toEqual(['Watch the page "Start here: Clax in five minutes" (this page) for my comments.']);
     expect(panel()).toContain("The first time, your browser asks you to approve this machine on clax.dev. Press Approve.");
     expect(panel()).toContain("it publishes a new version of this page and replies");
-    expect(document.getElementById("progress-text")!.textContent).toBe("0 of 6 steps");
+    // Moving on with a harness chosen checks its install.
+    expect(document.getElementById("progress-text")!.textContent).toBe("1 of 6 steps");
     // No step asks where the pages live.
     for (const id of ["where", "hosted", "local"]) expect(document.querySelector(`[data-id="${id}"]`), id).toBeNull();
+  });
+
+  /** Whether the install box's ✓ shows checked. */
+  const installChecked = () => document.querySelector('[data-id="install"] .fab')!.getAttribute("aria-pressed") === "true";
+  const box = (id: string) => document.querySelector(`[data-id="${id}"]`) as HTMLElement;
+  const CHOSE_CLAUDE = { have: "new", agent: "claude", done: { signin: true } };
+
+  it("goes_back_to_every_harness_by_its_button_or_the_box_unchecking_the_install", () => {
+    const chosen = () => document.querySelectorAll(".chip-agent.on, #panel .brandchoice.on").length;
+    const backs: [string, () => void][] = [
+      ["button", () => (document.querySelector("#panel [data-back]") as HTMLButtonElement).click()],
+      ["box", () => (box("install").querySelector(".t") as HTMLElement).click()],
+      ["box by keyboard", () => { box("install").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); }],
+    ];
+    for (const [how, back] of backs) {
+      open("install-claude", { have: "new", agent: "claude", done: { signin: true, install: true } });
+      const button = document.querySelector("#panel button[data-back]")!;
+      expect(button.textContent, how).toBe("← All agents");
+      expect(chosen(), how).toBe(1);
+      back();
+      expect(document.getElementById("p-title")!.textContent, how).toBe("Bring your own agent");
+      expect(document.querySelectorAll("#panel .brandchoice").length, how).toBe(6);
+      expect(chosen(), how).toBe(0);
+      expect(installChecked(), how).toBe(false);
+      expect(saved(), how).toEqual({ have: "new", agent: null, done: { signin: true } });
+    }
+  });
+
+  it("keeps_a_pill_the_box_check_and_skip_to_their_own", () => {
+    open("install", { have: "new", done: { signin: true } });
+    (document.querySelector('.chip-agent[data-pick="codex"]') as HTMLButtonElement).click();
+    expect(document.getElementById("p-title")!.textContent).toBe("Install for Codex");
+    expect(saved().agent).toBe("codex");
+    (box("install").querySelector(".fab") as HTMLButtonElement).click();
+    expect(saved()).toEqual({ have: "new", agent: "codex", done: { signin: true, install: true } });
+    (box("install").querySelector("[data-skip]") as HTMLButtonElement).click();
+    expect(document.getElementById("p-title")!.textContent).toBe("Attach your agent");
+    expect(saved().done.install).toBe(true);
+  });
+
+  it("checks_the_install_when_a_chosen_harness_moves_on_and_only_then", () => {
+    const moves: [string, () => void][] = [
+      ["next", () => nextStep().click()],
+      ["a later box", () => box("send").click()],
+      ["a later check", () => (box("attach").querySelector(".fab") as HTMLButtonElement).click()],
+    ];
+    for (const [how, move] of moves) {
+      open("install-claude", CHOSE_CLAUDE);
+      expect(installChecked(), how).toBe(false);
+      move();
+      expect(installChecked(), how).toBe(true);
+      expect(saved().done.install, how).toBe(true);
+    }
+    // A deep link to a later step.
+    open("comment", CHOSE_CLAUDE);
+    expect(saved().done.install).toBe(true);
+    // No harness chosen: nothing is checked for it.
+    open("attach", { have: "new", done: { signin: true } });
+    expect(installChecked()).toBe(false);
+    // An earlier step leaves it as it is.
+    open("install-claude", { ...CHOSE_CLAUDE, done: { signin: true, install: true } });
+    box("signin").click();
+    expect(installChecked()).toBe(true);
+    // The ClaxBot route never checks it.
+    open("comment", { have: "claxbot", agent: "claude", done: { signin: true } });
+    expect(saved().done.install).toBeUndefined();
+    expect(box("install").classList.contains("dim")).toBe(true);
   });
 
   it("tells_pi_it_cannot_publish_here_yet", () => {

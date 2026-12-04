@@ -420,7 +420,7 @@
       if (inner && inner !== b) { if (inner.dataset.toggle) toggleDone(inner.dataset.toggle, id); else if (inner.dataset.show !== undefined || inner.dataset.comment !== undefined) shellClick(inner); else if (inner.dataset.go) select(inner.dataset.go); return; }
       select(id);
     });
-    b.addEventListener("keydown", (e) => { if ((e.key === "Enter" || e.key === " ") && e.target === b) { e.preventDefault(); select(id); } });
+    b.addEventListener("keydown", (e) => { if ((e.key === "Enter" || e.key === " ") && e.target === b) { e.preventDefault(); b.click(); } });
     return b;
   }
 
@@ -614,9 +614,11 @@
   function select(id, opts = {}) {
     selected = id;
     const n = NODES[id];
+    if (state.agent && !state.done.install && pastInstall(id)) { state.done.install = true; save(); }
     document.getElementById("p-kicker").textContent = n.kicker;
     document.getElementById("p-title").textContent = n.kind === "small" && n.agent ? `Install for ${n.title}` : n.title;
     let html = n.body;
+    if (id.startsWith("install-")) html = `<button type="button" class="linkbtn back" data-back>← All agents</button>` + html;
     if (id === "agent" || id === "install") {
       html += `<div class="choices">${Object.entries(AGENTS).map(([k, a]) => `<button type="button" data-agent="${k}" class="brandchoice${state.agent === k ? " on" : ""}" style="--brand:${BRAND[k].color}"><span class="mark">${BRAND[k].mark}</span><b>${a.label}</b></button>`).join("")}</div><p class="muted-note">Already connected? <button type="button" class="linkbtn" data-go="attach" data-skip>Skip to Attach</button></p>`;
     }
@@ -650,6 +652,19 @@
       if (r.top < 0 || r.bottom > innerHeight) els[id].scrollIntoView({ block: "center", behavior: "smooth" });
     }
   }
+  /** Whether step `id` comes after the install on the bring-your-own route. */
+  function pastInstall(id) {
+    if (claxbotRoute()) return false;
+    const c = [...core(), "next", ...BRANCHES, "done"];
+    return c.indexOf(id) > c.indexOf("install");
+  }
+  /** Back to every harness: none chosen, and the install step not done. */
+  function allAgents() {
+    state.agent = null;
+    delete state.done.install;
+    if (state.have === "existing") state.have = "new";
+    save();
+  }
   function nextOf(id) {
     if (BRANCHES.includes(id)) return "done";
     if (id === "install" || id === "agent") return state.agent ? `install-${state.agent}` : null;
@@ -665,6 +680,7 @@
     if (t.dataset.copy !== undefined) return copy(t);
     if (t.dataset.show !== undefined || t.dataset.comment !== undefined) return shellClick(t);
     if (t.dataset.skip) { skipInstall(); return select("attach"); }
+    if (t.dataset.back !== undefined) { allAgents(); return select("install"); }
     if (t.dataset.agent) { state.agent = t.dataset.agent; state.have = "new"; save(); return select(`install-${state.agent}`); }
     if (t.dataset.done) {
       state.done[t.dataset.done] = true; save();
@@ -686,6 +702,8 @@
     if (e.target.closest("[data-skip]")) skipInstall();
     if (b && b.dataset.id === "claxbot" && !e.target.closest("a, button")) { state.have = "claxbot"; save(); refreshNodes(); }
     if (b && b.dataset.id === "install" && claxbotRoute() && !e.target.closest("a, button")) { state.have = "new"; save(); refreshNodes(); }
+    // Anywhere in the install box but a harness, its ✓ and its skip: back to every harness (the box's own click then opens it).
+    if (b && b.dataset.id === "install" && !e.target.closest(".chip-agent, .fab, [data-skip]")) { allAgents(); refreshNodes(); }
     const pick = e.target.closest("[data-pick]");
     if (pick) { state.agent = pick.dataset.pick; state.have = "new"; save(); refreshNodes(); }
     if (b && INSTALLS.includes(b.dataset.id) && !e.target.closest("a, button")) { state.agent = NODES[b.dataset.id].agent; state.have = "new"; save(); refreshNodes(); }
