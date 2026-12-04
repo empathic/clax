@@ -267,6 +267,11 @@ async fn a_revoked_sign_in_is_used_no_more_and_says_to_sign_in_again() {
     let (v, failed) = call(&t, "read", json!({"url_or_id": url})).await;
     assert!(failed, "{v}");
     assert_eq!(v["error"]["code"], "remote_sign_in_required", "{v}");
+    // Its ID alone too, and this machine's Clax is not asked for it.
+    let (v, failed) = call(&t, "read", json!({"url_or_id": aid})).await;
+    assert!(failed, "{v}");
+    assert_eq!(v["error"]["code"], "remote_sign_in_required", "{v}");
+    assert_eq!(v["error"]["origin"], json!(public.origin), "{v}");
     let listed = ok(&t, "list", json!({})).await;
     assert_eq!(listed["feedback"], json!([]), "{listed}");
 }

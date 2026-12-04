@@ -21,7 +21,8 @@
 //    sent;
 // 5. `clax hook stop` blocks the stop with a third thread's comment;
 // 6. once the person revokes the token, the next call says to sign in
-//    again and the sign-in is marked refused.
+//    again and the sign-in is marked refused; a call by the page's ID
+//    alone says so too, with no daemon started.
 //
 // No daemon is started in the scratch home at any step. Prints one line
 // per check and a JSON summary; exits non-zero on the first failure.
@@ -312,6 +313,9 @@ async function main() {
     const refused = await shim.call("read", { url_or_id: url });
     check(refused.isError && refused.text.includes("invalid_token") && refused.text.includes(`clax remote add ${origin}`) && !refused.text.includes(issued.json.token), "the next call says to sign in again", refused.text.slice(0, 400));
     check(JSON.parse(readFileSync(signIn, "utf8")).refused === true && (statSync(signIn).mode & 0o777) === 0o600, "and the sign-in is marked refused");
+    const byIdRefused = await shim.call("read", { url_or_id: aid });
+    check(byIdRefused.isError && byIdRefused.data.error?.code === "remote_sign_in_required" && byIdRefused.data.error?.origin === origin, "a call by its ID alone says to sign in again too", byIdRefused.text.slice(0, 400));
+    check(!existsSync(join(home, "daemon.json")), "and starts no daemon here");
     await shim.stop();
 
     summary.ok = true;

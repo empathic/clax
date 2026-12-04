@@ -93,8 +93,9 @@ impl Hosted {
         &self.machine
     }
 
-    /// The state, with every hosted Clax whose sign-in is gone (removed,
-    /// or refused there) forgotten: its tools send its token no more.
+    /// The state, with the tools of every hosted Clax whose sign-in is gone
+    /// (removed, or refused there) dropped: they send its token no more.
+    /// The IDs seen there still name it, to say to sign in again.
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let gone: Vec<String> = st
@@ -105,8 +106,6 @@ impl Hosted {
             .collect();
         for origin in gone {
             st.tools.remove(&origin);
-            st.artifacts.retain(|_, o| *o != origin);
-            st.heard.retain(|_, o| *o != origin);
         }
         st
     }

@@ -1493,8 +1493,9 @@ enum Place {
     Here,
     /// On the hosted Clax this sign-in is to.
     On(Box<clax_core::hosted::SignIn>),
-    /// On the public Clax, which this machine is not signed in to.
-    SignIn,
+    /// On the hosted Clax at this origin, which this machine is not
+    /// signed in to (any more).
+    SignIn(String),
 }
 
 /// How a device sign-in a tool ran ended ([`ClaxTools::sign_in`]).
@@ -1774,8 +1775,13 @@ impl ClaxTools {
                     },
                 },
             };
-            let seen = origin.and_then(|origin| SignIn::load(home, &origin));
-            return seen.map_or(Place::Here, |s| Place::On(Box::new(s)));
+            return match origin {
+                None => Place::Here,
+                Some(origin) => match SignIn::load(home, &origin) {
+                    Some(s) => Place::On(Box::new(s)),
+                    None => Place::SignIn(origin),
+                },
+            };
         }
         // A URL that carries credentials is no hosted Clax's artifact.
         let Some(u) = url::Url::parse(address)
@@ -1799,7 +1805,7 @@ impl ClaxTools {
                 .map_or(Place::Here, on),
             _ => match by_address {
                 Some(s) => on(s),
-                None if public => Place::SignIn,
+                None if public => Place::SignIn(hosted.public_origin().to_string()),
                 None => Place::Here,
             },
         }
@@ -2035,7 +2041,7 @@ impl ClaxTools {
         };
         let place = self.place_of(hosted, address).await;
         if name == "publish_public"
-            && let Place::On(_) | Place::SignIn = &place
+            && let Place::On(_) | Place::SignIn(_) = &place
         {
             return Routed::Refused(Box::new(render::error(
                 "on_hosted",
@@ -2048,7 +2054,7 @@ impl ClaxTools {
         match place {
             Place::Here => Routed::Here,
             Place::On(s) => Routed::On(Box::new(self.tools_on(hosted, &s))),
-            Place::SignIn => self.on_origin(hosted, hosted.public_origin()).await,
+            Place::SignIn(origin) => self.on_origin(hosted, &origin).await,
         }
     }
 
