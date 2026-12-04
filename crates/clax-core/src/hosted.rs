@@ -103,21 +103,34 @@ struct Stored {
 }
 
 /// The directory name of `origin` under `<home>/hosted/`: its host, with
-/// `_<port>` when it names one, in `[a-z0-9._-]`. `None` when `origin` is
-/// not a hosted Clax's origin.
+/// `_<port>` when it names one, and `_https` for `https` on a loopback host
+/// (where `http` is the usual scheme), in `[a-z0-9._-]`; any other
+/// character of the host is written `_x<hex>`, so no two origins share a
+/// name. `None` when `origin` is not a hosted Clax's origin.
 fn dir_name(origin: &str) -> Option<String> {
+    use std::fmt::Write;
     let origin = crate::config::hosted_origin(origin)?;
     let u = url::Url::parse(&origin).ok()?;
-    let mut name: String = u
-        .host_str()?
-        .chars()
-        .map(|c| match c.to_ascii_lowercase() {
-            c @ ('a'..='z' | '0'..='9' | '.' | '-') => c,
-            _ => '_',
-        })
-        .collect();
+    let mut name = String::new();
+    for b in u.host_str()?.bytes() {
+        match b.to_ascii_lowercase() {
+            c @ (b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-') => name.push(c as char),
+            c => {
+                let _ = write!(name, "_x{c:02x}");
+            }
+        }
+    }
     if let Some(p) = u.port() {
-        name.push_str(&format!("_{p}"));
+        let _ = write!(name, "_{p}");
+    }
+    let loopback = matches!(
+        u.host(),
+        Some(url::Host::Domain("localhost"))
+            | Some(url::Host::Ipv4(std::net::Ipv4Addr::LOCALHOST))
+            | Some(url::Host::Ipv6(std::net::Ipv6Addr::LOCALHOST))
+    );
+    if loopback && u.scheme() == "https" {
+        name.push_str("_https");
     }
     (!name.is_empty() && !name.starts_with('.')).then_some(name)
 }
@@ -670,6 +683,32 @@ mod tests {
             SignIn::all(&home)
                 .iter()
                 .all(|s| s.origin != "https://bank.example")
+        );
+    }
+
+    #[test]
+    fn no_two_origins_share_a_directory() {
+        let names: Vec<Option<String>> = [
+            "https://clax.dev",
+            "http://localhost:8788",
+            "https://localhost:8788",
+            "https://localhost_8788",
+            "http://127.0.0.1:8788",
+            "http://[::1]:8788",
+        ]
+        .iter()
+        .map(|o| dir_name(o))
+        .collect();
+        assert_eq!(
+            names,
+            [
+                Some("clax.dev".to_string()),
+                Some("localhost_8788".into()),
+                Some("localhost_8788_https".into()),
+                Some("localhost_x5f8788".into()),
+                Some("127.0.0.1_8788".into()),
+                Some("_x5b_x3a_x3a1_x5d_8788".into()),
+            ]
         );
     }
 
