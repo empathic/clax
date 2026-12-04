@@ -1,6 +1,6 @@
 // clax.dev on this machine (`just clax-dev-local`):
 //
-//   node demo/clax-dev-local.ts [--fresh] [--owner] [--setup] [--port <8788-8797>] [--no-build]
+//   node demo/clax-dev-local.ts [--fresh] [--owner] [--setup] [--port <8788-8797>] [--no-build] [--no-reel]
 //
 // The Worker (crates/clax-worker) under `wrangler dev --local` with the
 // settings a production deploy gives it (crates/clax-worker/deploy.mjs,
@@ -12,7 +12,8 @@
 // (REPO_STORE=memory), not Cloudflare Artifacts, and the landing page's
 // reel is served by this process rather than Cloudflare Stream, once
 // //web/reel:reel has built in the background (target/clax-dev-local/
-// reel.log; --no-build serves the one built before). Nothing is seeded.
+// reel.log; --no-build or --no-reel serves the one built before).
+// Nothing is seeded.
 // A change under web/ or crates/ rebuilds the web UI and the Worker and
 // restarts the Worker on the same data; reload the page to see it
 // (--no-build serves the build it started with and watches nothing).
@@ -71,11 +72,12 @@ const { values: opts } = parseArgs({
     owner: { type: "boolean", default: false },
     port: { type: "string" },
     "no-build": { type: "boolean", default: false },
+    "no-reel": { type: "boolean", default: false },
     help: { type: "boolean", short: "h" },
   },
 });
 if (opts.help === true) {
-  console.log("usage: just clax-dev-local [--fresh] [--owner] [--setup] [--port <8788-8797>] [--no-build]\n  (clax.dev's settings on this machine; data kept in target/clax-dev-local/, --fresh starts over, --owner makes your GitHub account the owner, --setup leaves setup open)");
+  console.log("usage: just clax-dev-local [--fresh] [--owner] [--setup] [--port <8788-8797>] [--no-build] [--no-reel]\n  (clax.dev's settings on this machine; data kept in target/clax-dev-local/, --fresh starts over, --owner makes your GitHub account the owner, --setup leaves setup open)");
   process.exit(0);
 }
 
@@ -470,7 +472,7 @@ async function rebuild(): Promise<void> {
     built = (await rebuildOnce()) || built;
   } while (again && !stopping);
   rebuilding = false;
-  if ((reel || built) && !stopping) buildReel();
+  if ((reel || built) && !stopping && !opts["no-reel"]) buildReel();
 }
 function watchSources(): void {
   for (const dir of ["web", "crates"]) {
@@ -526,9 +528,9 @@ async function ownerLink(): Promise<string> {
   }
 }
 
-if (opts["no-build"]) console.log(existsSync(REEL_DIR) ? "The landing page's reel is the one built before." : "No reel is built: the landing page shows none.");
-else {
-  buildReel();
+if (opts["no-build"] || opts["no-reel"]) console.log(existsSync(REEL_DIR) ? "The landing page's reel is the one built before." : "No reel is built: the landing page shows none.");
+if (!opts["no-build"]) {
+  if (!opts["no-reel"]) buildReel();
   watchSources();
 }
 
