@@ -704,7 +704,9 @@ impl DaemonClient {
         session_of(res)
     }
 
-    /// What a managed client registers its session with.
+    /// What a managed client registers its session with (on a hosted
+    /// Clax, less this machine's paths and processes:
+    /// [`hosted_registration`]).
     pub fn registration(&self) -> Option<RegisterSession> {
         self.inner.managed.as_ref().map(|m| m.registration.clone())
     }
@@ -845,6 +847,11 @@ impl DaemonClient {
         // else none, which makes a new session.
         let candidates = self.registration_credentials(&st, m);
         let last = candidates.len() - 1;
+        let sent = if self.is_hosted() {
+            hosted_registration(&m.registration)
+        } else {
+            m.registration.clone()
+        };
         for (i, cred) in candidates.into_iter().enumerate() {
             let conn = Conn {
                 http: &self.inner.http,
@@ -859,7 +866,7 @@ impl DaemonClient {
             };
             let mut req = conn
                 .request(reqwest::Method::POST, "/api/sessions")
-                .json(&m.registration);
+                .json(&sent);
             if let Some(h) = &git {
                 req = req.header("x-clax-git", h);
             }
@@ -884,7 +891,7 @@ impl DaemonClient {
                 let written = r.sessions.write(
                     &session.harness,
                     session.harness_session_id.as_deref(),
-                    session.parent_pid,
+                    session.parent_pid.or(m.registration.parent_pid),
                     m.registration.harness_session_id.as_deref(),
                     &cred,
                 );
@@ -2809,6 +2816,21 @@ fn encode_path(path: &str) -> String {
         }
     }
     out
+}
+
+/// `r` as a hosted Clax is sent it: without the agent's working directory,
+/// its processes or its transcript's path, which are this machine's. The
+/// harness and its session ID, which the clients match sessions by there,
+/// are kept; the session's credential file here is still keyed by its
+/// parent process.
+pub fn hosted_registration(r: &RegisterSession) -> RegisterSession {
+    RegisterSession {
+        cwd: String::new(),
+        pid: None,
+        parent_pid: None,
+        transcript_path: None,
+        ..r.clone()
+    }
 }
 
 #[cfg(test)]

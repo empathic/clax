@@ -21,6 +21,7 @@ fn registration(hsid: &str) -> clax_core::RegisterSession {
         parent_pid: Some(4_000_000_001),
         repo: Some("web".into()),
         branch: Some("fix/axis".into()),
+        transcript_path: Some("/work/transcript.jsonl".into()),
         ..Default::default()
     }
 }
@@ -96,7 +97,15 @@ async fn a_call_that_names_a_hosted_artifact_is_made_to_that_clax() {
         (there.harness.as_str(), there.harness_session_id.as_deref()),
         ("claude", Some("cc-1"))
     );
-    assert_eq!(there.cwd, "/work");
+    // It names no path or process of this machine there.
+    assert_eq!(
+        (there.cwd.as_str(), there.pid, there.parent_pid),
+        ("", None, None)
+    );
+    let (s, listed) = public.cli(Method::GET, "/api/sessions", None).await;
+    assert_eq!(s, 200, "{listed}");
+    assert!(!listed.to_string().contains("/work"), "{listed}");
+    assert!(!listed.to_string().contains("4000000001"), "{listed}");
 
     let r = ok(
         &t,
