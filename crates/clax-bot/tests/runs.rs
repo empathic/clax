@@ -675,3 +675,27 @@ async fn a_base_url_stored_before_the_hosted_policy_is_refused_at_use() {
     assert_eq!(env.run_row(&run).reason.as_deref(), Some("not_configured"));
     assert!(env.api.requests().is_empty(), "nothing was sent to it");
 }
+
+#[tokio::test]
+async fn a_run_made_on_a_tier_is_sent_the_model_that_tier_names() {
+    use clax_core::config::ModelTier;
+    use clax_store::bot_settings::Setting;
+    let env = Env::new().await;
+    env.admin_sets(&[(Setting::ModelQuick, serde_json::json!("acme-quick-1"))]);
+    let settings = clax_bot::RunSettings::from_store(&env.store).unwrap();
+    let mut sent = Vec::new();
+    for (tier, want) in [
+        (ModelTier::Quick, "acme-quick-1"),
+        (ModelTier::Default, "claude-sonnet-5-5"),
+    ] {
+        let model = settings.model(tier).unwrap().to_string();
+        assert_eq!(model, want);
+        env.api.push(finish_turn("done"));
+        let run = env.run_on(&model, KeySource::Instance);
+        let out = env.drive(&env.deps(), &run, &DriverId::mint()).await;
+        assert_eq!(out.last().unwrap().next, Next::Done(RunStatus::Finished));
+        assert_eq!(env.run_row(&run).model, want, "kept with the run");
+        sent.push(env.api.requests().last().unwrap().body["model"].clone());
+    }
+    assert_eq!(sent, ["acme-quick-1", "claude-sonnet-5-5"]);
+}

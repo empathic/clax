@@ -41,6 +41,58 @@ async fn artifact(ts: &TestServer, caps: Value) -> String {
         .to_string()
 }
 
+/// A body over the size limit is 400 `invalid_argument` naming the limit,
+/// alone and inside a batch (where it names the write too).
+#[tokio::test]
+async fn a_document_over_the_size_limit_is_an_invalid_argument() {
+    let ts = TestServer::spawn().await;
+    let aid = artifact(&ts, json!({"db": {}})).await;
+    let big = json!({"s": "x".repeat(clax_store::docs::MAX_DOC_BYTES)});
+    let message = format!(
+        "a document is at most {} bytes as JSON",
+        clax_store::docs::MAX_DOC_BYTES
+    );
+    let url = format!("/api/artifacts/{aid}/docs/tasks/t1");
+    let (s, v) = send(req(&ts, Method::PUT, &url, &Who::Token).json(&json!({"data": big}))).await;
+    assert_eq!(
+        (
+            s,
+            v["error"]["code"].as_str(),
+            v["error"]["message"].as_str()
+        ),
+        (400, Some("invalid_argument"), Some(message.as_str())),
+        "{v}"
+    );
+    let (s, v) = send(
+        req(
+            &ts,
+            Method::POST,
+            &format!("/api/artifacts/{aid}/docs:batch"),
+            &Who::Token,
+        )
+        .json(&json!({"writes": [
+            {"op": "set", "path": "tasks/t2", "data": {"n": 1}},
+            {"op": "set", "path": "tasks/t3", "data": big},
+        ]})),
+    )
+    .await;
+    assert_eq!(
+        (
+            s,
+            v["error"]["code"].as_str(),
+            v["error"]["message"].as_str(),
+            v["error"]["op"].as_u64()
+        ),
+        (
+            400,
+            Some("invalid_argument"),
+            Some(format!("batch write 1 (tasks/t3): {message}").as_str()),
+            Some(1)
+        ),
+        "{v}"
+    );
+}
+
 #[tokio::test]
 async fn put_get_patch_delete_round_trip_with_pins() {
     let ts = TestServer::spawn().await;

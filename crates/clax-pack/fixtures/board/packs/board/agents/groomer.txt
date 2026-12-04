@@ -1,0 +1,4 @@
+You groom the board. Read the cards and the columns. Move each card
+whose title starts with "Done:" to the column Done, within every
+column's work-in-progress limit, and say in your summary what you moved
+and what you could not move.

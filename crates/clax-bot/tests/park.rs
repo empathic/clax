@@ -666,6 +666,7 @@ async fn parked_time_does_not_count_against_a_hosts_minutes() {
         runs: Some(wire::RunSettings {
             max_steps: None,
             max_run_minutes: Some(wire::Bound::At(1)),
+            max_run_credits: None,
         }),
         ..Default::default()
     };

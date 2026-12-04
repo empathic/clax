@@ -74,6 +74,9 @@ pub struct Expect {
     pub logs: Option<Vec<String>>,
     /// The error's kind and a text its message contains.
     pub error: Option<(ErrorKind, &'static str)>,
+    /// The error's [`crate::ScriptError::code`] (checked when `error` is
+    /// not `None`): an uncaught host error's code, else `None`.
+    pub code: Option<&'static str>,
 }
 
 /// One script, the calls it must make, and what it must end with.
@@ -92,6 +95,8 @@ pub struct Case {
     /// The script's own operations ([`Script::ops`]); `None` for the
     /// sandbox's, [`OPS`].
     pub ops: Option<Vec<String>>,
+    /// Whether the script has `clax.error` ([`Script::clax_error`]).
+    pub clax_error: bool,
     pub calls: Vec<Exchange>,
     pub records: Records,
     pub expect: Expect,
@@ -106,6 +111,7 @@ impl Case {
             code: self.code.into(),
             determinism: self.determinism,
             ops: self.ops.clone(),
+            clax_error: self.clax_error,
         }
     }
 }
@@ -123,6 +129,7 @@ fn ok(value: Value) -> Expect {
         value: Some(value),
         logs: None,
         error: None,
+        code: None,
     }
 }
 
@@ -131,6 +138,7 @@ fn none() -> Expect {
         value: None,
         logs: None,
         error: None,
+        code: None,
     }
 }
 
@@ -139,6 +147,15 @@ fn fails(kind: ErrorKind, contains: &'static str) -> Expect {
         value: None,
         logs: None,
         error: Some((kind, contains)),
+        code: None,
+    }
+}
+
+/// An uncaught host error of `code`, its message containing `contains`.
+fn host_fails(code: &'static str, contains: &'static str) -> Expect {
+    Expect {
+        code: Some(code),
+        ..fails(ErrorKind::HostError, contains)
     }
 }
 
@@ -151,6 +168,7 @@ fn case(name: &'static str, code: &'static str, expect: Expect) -> Case {
         cancel_in_call: false,
         determinism: None,
         ops: None,
+        clax_error: false,
         calls: Vec::new(),
         records: Records::FromCalls,
         expect,
@@ -259,7 +277,104 @@ pub fn cases() -> Vec<Case> {
     all.extend(script_ops());
     all.extend(refused_ops());
     all.extend(parking());
+    all.extend(clax_error());
     all
+}
+
+/// `clax.error`, for a script given it ([`Script::clax_error`]).
+fn clax_error() -> Vec<Case> {
+    let given = |name, code, expect| Case {
+        clax_error: true,
+        ..case(name, code, expect)
+    };
+    vec![
+        given(
+            "clax_error_is_a_host_error_by_identity",
+            r#"throw clax.error("wip_limit", "the column is full")"#,
+            host_fails("wip_limit", "HostError wip_limit: the column is full"),
+        ),
+        given(
+            "clax_error_caught_has_code_message_retryable_false",
+            r#"const e = clax.error("wip_limit", "the column is full");
+try { throw e } catch (c) {
+  return [c === e, c instanceof Error, c.name, c.code, c.message, c.retryable]
+}"#,
+            ok(json!([
+                true,
+                true,
+                "HostError",
+                "wip_limit",
+                "the column is full",
+                false
+            ])),
+        ),
+        given(
+            "clax_error_message_defaults_to_code",
+            r#"return [clax.error("gone").message, clax.error("gone", 7).message, clax.error("gone", "").message]"#,
+            ok(json!(["gone", "gone", ""])),
+        ),
+        given(
+            "clax_error_uncaught_without_a_message_reads_as_its_code",
+            r#"throw clax.error("a1_b")"#,
+            host_fails("a1_b", "HostError a1_b: a1_b"),
+        ),
+        given(
+            "clax_error_with_a_bad_code_throws_type_error",
+            r#"const out = [];
+for (const code of ["", "Wip", "1a", "_a", "a-b", "a.b", "é", "a\n", "a".repeat(65), 7, undefined, null, {}]) {
+  try { clax.error(code, "m"); out.push("made") } catch (e) { out.push(e instanceof TypeError) }
+}
+out.push(clax.error("a".repeat(64)).code.length);
+return out"#,
+            ok(json!([
+                true, true, true, true, true, true, true, true, true, true, true, true, true, 64
+            ])),
+        ),
+        given(
+            "a_bad_clax_error_code_uncaught_is_a_thrown_type_error",
+            r#"throw clax.error("Bad")"#,
+            fails(ErrorKind::Thrown, "TypeError"),
+        ),
+        given(
+            "a_look_alike_of_clax_error_is_a_thrown_value",
+            r#"const e = new Error("the column is full");
+Object.defineProperty(e, "name", { value: "HostError" });
+e.code = "wip_limit"; e.retryable = false;
+throw e"#,
+            fails(ErrorKind::Thrown, "HostError: the column is full"),
+        ),
+        case(
+            "clax_has_no_error_unless_asked",
+            r#"return [typeof clax.error, "error" in clax]"#,
+            ok(json!(["undefined", false])),
+        ),
+        given(
+            "clax_has_error_when_asked_beside_its_operations",
+            r#"return [typeof clax.error, typeof clax.echo, typeof clax.files.read]"#,
+            ok(json!(["function", "function", "function"])),
+        ),
+        Case {
+            clax_error: true,
+            ..refused_list(
+                "an_operation_in_the_place_of_clax_error_is_refused",
+                vec!["echo".into(), "error.make".into()],
+                "clax.error",
+            )
+        },
+        Case {
+            calls: vec![call_err(
+                "files.read",
+                json!(["missing"]),
+                "not_found",
+                "no such file: missing",
+            )],
+            ..given(
+                "an_inner_host_error_uncaught_keeps_its_code_beside_clax_error",
+                r#"await clax.files.read("missing"); throw clax.error("unreached")"#,
+                host_fails("not_found", "HostError not_found: no such file: missing"),
+            )
+        },
+    ]
 }
 
 /// Runs that park on a call the host has no answer to, and scripts that
@@ -952,10 +1067,7 @@ return out"#,
             ..case(
                 "an_uncaught_host_error_ends_the_script",
                 r#"await clax.files.read("missing"); return 1"#,
-                fails(
-                    ErrorKind::HostError,
-                    "HostError not_found: no such file: missing",
-                ),
+                host_fails("not_found", "HostError not_found: no such file: missing"),
             )
         },
         Case {
@@ -1470,6 +1582,12 @@ pub async fn check(sandbox: &dyn Sandbox, case: &Case) -> Result<ScriptOutcome, 
                     "error {got:?}, expected {kind:?} containing {contains:?}"
                 ));
             }
+            if got.code.as_deref() != case.expect.code {
+                problems.push(format!(
+                    "error code {:?}, expected {:?}",
+                    got.code, case.expect.code
+                ));
+            }
             if outcome.value.is_some() {
                 problems.push(format!("a value {:?} beside the error", outcome.value));
             }
@@ -1572,11 +1690,9 @@ mod tests {
 
     #[test]
     fn a_case_expects_invalid_ops_exactly_when_its_list_is_refused() {
+        let own: Vec<String> = OPS.iter().map(|o| (*o).to_string()).collect();
         for case in every_case() {
-            let refused = case
-                .ops
-                .as_ref()
-                .is_some_and(|o| crate::validate_ops(o).is_err());
+            let refused = case.script().ops_or(&own).is_err();
             let expected = matches!(case.expect.error, Some((ErrorKind::InvalidOps, _)));
             assert_eq!(refused, expected, "{}", case.name);
         }

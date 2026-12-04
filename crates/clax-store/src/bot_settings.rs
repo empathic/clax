@@ -81,6 +81,7 @@ settings! {
     MaxRunCredits = "max_run_credits", Positive, 200;
     MaxRunMinutes = "max_run_minutes", Positive, 30;
     Concurrency = "concurrency", Positive, 4;
+    PerPersonConcurrency = "per_person_concurrency", Positive, 1;
     ScriptCpuMs = "script.cpu_ms", Positive, 2_000;
     ScriptMemoryMib = "script.memory_mib", Positive, 64;
     ScriptMaxCalls = "script.max_calls", Positive, 200;
@@ -153,6 +154,17 @@ fn hostname_ok(h: &str) -> bool {
 }
 
 impl Setting {
+    /// The model setting of `tier`: `models.<tier>`.
+    #[must_use]
+    pub fn model(tier: clax_core::config::ModelTier) -> Setting {
+        use clax_core::config::ModelTier;
+        match tier {
+            ModelTier::Quick => Setting::ModelQuick,
+            ModelTier::Default => Setting::ModelDefault,
+            ModelTier::Complex => Setting::ModelComplex,
+        }
+    }
+
     /// The setting with key `key`.
     ///
     /// # Errors
@@ -804,7 +816,29 @@ mod tests {
             st.bot_setting(Setting::ModelDefault).unwrap(),
             json!("claude-sonnet-5-5")
         );
+        assert_eq!(
+            st.bot_setting(Setting::PerPersonConcurrency).unwrap(),
+            json!(1)
+        );
         assert!(st.stored_bot_settings().unwrap().is_empty());
+    }
+
+    #[test]
+    fn each_model_tier_names_its_model_setting() {
+        use clax_core::config::ModelTier;
+        let (_d, st) = store();
+        let models: Vec<Value> = ModelTier::ALL
+            .into_iter()
+            .map(|t| st.bot_setting(Setting::model(t)).unwrap())
+            .collect();
+        assert_eq!(
+            models,
+            [
+                json!("claude-haiku-5-5"),
+                json!("claude-sonnet-5-5"),
+                json!("claude-opus-5-5")
+            ]
+        );
     }
 
     #[test]

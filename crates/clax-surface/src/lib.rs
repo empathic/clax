@@ -30,7 +30,9 @@
 //!   a script, a journal and an allow list know them by;
 //! - [`Reserved`] holds the names a host's surface may not take;
 //! - [`wire`] holds the messages of the protocol a host registers and
-//!   serves a surface with, as data.
+//!   serves a surface with, as data;
+//! - [`json`] is the strict reader of JSON text the manifest is read
+//!   with, for any other format that must refuse a key given twice.
 //!
 //! It depends on `serde` and `serde_json` alone and builds for wasm32.
 //!
@@ -683,6 +685,7 @@ mod allow;
 mod check;
 mod dts;
 mod error;
+pub mod json;
 mod limits;
 mod manifest;
 mod model;

@@ -166,6 +166,100 @@ async fn a_run_woken_while_another_streams_starts_at_once() {
     assert_eq!(env.run_row(&b).status, RunStatus::GaveUp);
 }
 
+/// The instance settings as the store holds them, read on every tick,
+/// as the daemon's own source reads them.
+struct Stored(Arc<clax_store::Store>);
+
+impl clax_bot::SettingsSource for Stored {
+    fn settings(&self) -> clax_core::Result<clax_bot::RunSettings> {
+        clax_bot::RunSettings::from_store(&self.0)
+    }
+}
+
+/// Two runs of one person on a driver reading its settings from the
+/// store: under the default `per_person_concurrency` the second, queued
+/// with the first, does not start while the first is held open on its
+/// model call, and starts once the first is released; a stored 2 starts
+/// the second while the first streams.
+#[tokio::test]
+async fn the_stored_per_person_concurrency_is_what_the_driver_holds_to() {
+    use clax_store::bot_settings::Setting;
+    // The default: b waits for a.
+    let env = Env::new().await;
+    env.api.push(Reply::StartThenHang((10, 0, 0, 0)));
+    env.api.push(text_turn("hello"));
+    env.api.push(text_turn("still"));
+    let (a, b) = (env.run(), env.run());
+    let mut deps = env.deps();
+    deps.settings = Arc::new(Stored(env.store.clone()));
+    assert_eq!(deps.settings.settings().unwrap().per_person_concurrency, 1);
+    let driver = Arc::new(Driver::new(
+        DriverId::mint(),
+        Arc::new(deps),
+        env.hub.clone(),
+    ));
+    // Both are queued before the driver looks, so a driver that allowed
+    // two would take b in the same pass as a, and claim it before a's
+    // model call reaches the fake API.
+    driver.wake(&a);
+    driver.wake(&b);
+    let task = {
+        let driver = driver.clone();
+        tokio::spawn(async move { driver.run_until_idle(Duration::from_secs(600)).await })
+    };
+    within("run a streams", env.api.arrived.notified()).await;
+    assert_eq!(env.api.requests().len(), 1);
+    let held = env.run_row(&b);
+    assert_eq!(
+        (held.status, held.claimed_by.is_none()),
+        (RunStatus::Queued, true),
+        "b waits while a is held"
+    );
+    // Released: b starts.
+    env.store
+        .cancel_run(&clax_bot::run::bot_ctx("*owner"), &a)
+        .unwrap();
+    driver.cancel(&a);
+    let report = within("the driver goes idle", task).await.unwrap();
+    assert_eq!(report.next_wake, None);
+    assert_eq!(env.run_row(&a).status, RunStatus::Stopped);
+    assert_eq!(env.run_row(&b).status, RunStatus::GaveUp);
+    assert_eq!(env.api.requests().len(), 3, "b's two turns came after");
+
+    // Raised to 2: the second starts while the first streams.
+    let env = Arc::new(Env::new().await);
+    env.admin_sets(&[(Setting::PerPersonConcurrency, serde_json::json!(2))]);
+    env.api.push(Reply::StartThenHang((10, 0, 0, 0)));
+    let a = env.run();
+    let mut deps = env.deps();
+    deps.settings = Arc::new(Stored(env.store.clone()));
+    assert_eq!(deps.settings.settings().unwrap().per_person_concurrency, 2);
+    let driver = Arc::new(Driver::new(
+        DriverId::mint(),
+        Arc::new(deps),
+        env.hub.clone(),
+    ));
+    driver.wake(&a);
+    let task = {
+        let driver = driver.clone();
+        tokio::spawn(async move { driver.run_until_idle(Duration::from_secs(600)).await })
+    };
+    within("run a streams", env.api.arrived.notified()).await;
+    env.api.push(text_turn("hello"));
+    env.api.push(text_turn("still"));
+    let b = env.run();
+    driver.wake(&b);
+    within("run b starts while a streams", env.api.arrived.notified()).await;
+    assert_eq!(env.run_row(&a).status, RunStatus::Running);
+    env.store
+        .cancel_run(&clax_bot::run::bot_ctx("*owner"), &a)
+        .unwrap();
+    driver.cancel(&a);
+    let report = within("the driver goes idle", task).await.unwrap();
+    assert_eq!(report.next_wake, None);
+    assert_eq!(env.run_row(&a).status, RunStatus::Stopped);
+}
+
 #[tokio::test]
 async fn a_driver_starting_sweeps_artifacts_a_crash_left_without_a_version() {
     let env = Env::new().await;

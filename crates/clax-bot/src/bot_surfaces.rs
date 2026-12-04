@@ -1498,13 +1498,15 @@ pub struct Snapshot {
 }
 
 /// The longest a limit of a registration's settings may be, in its own
-/// unit: a year of seconds or of minutes, a million steps or effects.
-const SETTING_MOST: [(&str, u64); 5] = [
+/// unit: a year of seconds or of minutes, a million steps, effects or
+/// credits.
+const SETTING_MOST: [(&str, u64); 6] = [
     ("call_timeout_s", 365 * 24 * 60 * 60),
     ("wait_limit_s", 365 * 24 * 60 * 60),
     ("max_effects_per_run", 1_000_000),
     ("runs.max_steps", 1_000_000),
     ("runs.max_run_minutes", 365 * 24 * 60),
+    ("runs.max_run_credits", 1_000_000),
 ];
 
 /// The allow patterns `list` holds, within `limits`: no more than
@@ -1579,6 +1581,7 @@ fn check_settings(limits: &HubLimits, settings: &Settings) -> Result<(), String>
         settings.max_effects_per_run,
         runs.max_steps,
         runs.max_run_minutes,
+        runs.max_run_credits,
     ];
     for ((name, most), given) in SETTING_MOST.into_iter().zip(given) {
         let least = u64::from(name != "max_effects_per_run");

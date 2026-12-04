@@ -980,7 +980,11 @@ fn the_refused_writes_and_what_follows(steps: &Value) {
     let out = value(steps, 2);
     assert_eq!(out[0], json!(["conflict", false]));
     assert_eq!(out[1], json!(["unavailable", true]));
-    assert_eq!(out[2][1], false, "the document write: {out}");
+    assert_eq!(
+        out[2],
+        json!(["conflict", false]),
+        "the update pinned to a document that does not exist is a conflict: {out}"
+    );
     assert!(out[3].is_object(), "the second reply: {out}");
     assert_eq!(out[4]["version"], 2, "the rebase");
     assert_eq!(out[5], "Theirs.");
@@ -1003,6 +1007,58 @@ try { await clax.draft.publish({note: "Twice"}); second = "published"; }
 catch (e) { second = [e.code, e.message]; }
 await clax.threads.reply("T1", "Published once.");
 return {before, doc, listed, version: v.version, second, cols: await clax.db.collections()};"#;
+
+/// A script that writes two documents in one batch, is refused batches
+/// (a stale pin, a document named twice, an update without a pin), reads
+/// that the refused ones wrote nothing, and deletes in a batch.
+const BATCHES: &str = r#"const doc = await clax.db.get("notes", "a");
+const landed = await clax.db.batch([
+  {op: "set", collection: "notes", id: "b", data: {n: 2}},
+  {op: "update", collection: "notes", id: "a", data: {n: 3}, if_version: doc.version},
+]);
+const out = [landed];
+const tries = [
+  () => clax.db.batch([
+    {op: "set", collection: "notes", id: "c", data: {n: 4}},
+    {op: "update", collection: "notes", id: "a", data: {n: 5}, if_version: doc.version},
+  ]),
+  () => clax.db.batch([
+    {op: "delete", collection: "notes", id: "b", if_version: landed[0].version},
+    {op: "delete", collection: "notes", id: "b", if_version: landed[0].version},
+  ]),
+  () => clax.db.batch([{op: "update", collection: "notes", id: "a", data: {n: 6}}]),
+];
+for (const f of tries) {
+  try { out.push(await f()); } catch (e) { out.push([e.code, e.message]); }
+}
+out.push(await clax.db.get("notes", "c"), await clax.db.get("notes", "a"));
+out.push(await clax.db.batch([{op: "delete", collection: "notes", id: "b", if_version: landed[0].version}]));
+return out;"#;
+
+/// What [`BATCHES`] must have come to.
+fn the_batches_and_their_refusals(steps: &Value) {
+    let out = value(steps, 2);
+    assert_eq!(out[0][0]["id"], "b", "{out}");
+    assert_eq!(out[0][1]["id"], "a", "{out}");
+    assert_eq!(out[1][0], "conflict", "{out}");
+    assert!(
+        out[1][1]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("batch write 1 (notes/a)"),
+        "{out}"
+    );
+    assert_eq!(out[2][0], "invalid", "a document named twice: {out}");
+    assert_eq!(out[3][0], "invalid", "an update without a pin: {out}");
+    assert_eq!(out[4], Value::Null, "the refused batch's set: {out}");
+    assert_eq!(out[5]["data"], json!({"n": 3}), "{out}");
+    assert_eq!(out[5]["version"], out[0][1]["version"], "{out}");
+    assert_eq!(
+        out[6],
+        json!([{"id": "b", "version": out[0][0]["version"]}]),
+        "a delete answers the version it deleted"
+    );
+}
 
 fn the_scenarios() -> Vec<Scenario> {
     vec![
@@ -1129,6 +1185,13 @@ catch (e) { return [e.code, e.message]; }"#],
             assert_eq!(out["doc"]["data"], json!({"n": 1}));
             assert!(!out["listed"].is_null() && !out["cols"].is_null(), "{out}");
         }),
+        Scenario::of(
+            "document batches, and the batches the host refuses",
+            &[BATCHES],
+            "db.batch",
+        )
+        .after(a_document)
+        .holds(the_batches_and_their_refusals),
         Scenario::of(
             "a script after one that published",
             &[
@@ -1526,7 +1589,7 @@ fn every_scenario_is_in_a_group_and_has_a_fixture() {
     let names: Vec<&str> = scenarios.iter().map(|s| s.name).collect();
     let unique: std::collections::BTreeSet<&str> = names.iter().copied().collect();
     assert_eq!(unique.len(), names.len());
-    assert_eq!(names.len(), 30);
+    assert_eq!(names.len(), 31);
     let dealt: usize = (0..GROUPS)
         .map(|g| names.iter().skip(g).step_by(GROUPS).count())
         .sum();

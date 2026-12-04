@@ -888,6 +888,9 @@ impl Engine {
                 options.set("nowMs", d.now_ms as f64).map_err(caught)?;
                 options.set("seed", f64::from(d.seed)).map_err(caught)?;
             }
+            if self.script.clax_error {
+                options.set("claxError", true).map_err(caught)?;
+            }
             let ops: Vec<String> = self.ops.to_vec();
             let api: Object = prelude
                 .call((ops, call, log, done, options))

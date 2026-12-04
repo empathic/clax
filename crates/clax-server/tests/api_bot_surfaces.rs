@@ -1036,6 +1036,7 @@ async fn a_run_keeps_its_registrations_settings_as_they_were_when_it_started() {
         runs: Some(RunSettings {
             max_steps: Some(Bound::At(10)),
             max_run_minutes: Some(Bound::None),
+            max_run_credits: None,
         }),
         ..Settings::default()
     };
@@ -1079,6 +1080,41 @@ async fn a_run_keeps_its_registrations_settings_as_they_were_when_it_started() {
     assert_eq!(
         settings_of(&late),
         json!({"call_timeout_s": 5, "wait_limit_s": 60})
+    );
+}
+
+/// A registration's `runs.max_run_credits` above the instance's
+/// `max_run_credits` (200 by default) refuses no start: the run is made
+/// and keeps the setting, and takes the lesser of the two at every tick
+/// (`RunLimits::within`).
+#[tokio::test]
+async fn a_start_whose_credits_are_above_the_instances_is_made() {
+    let d = daemon().await;
+    d.configured().await;
+    let ts = &d.ts;
+    let over = Settings {
+        runs: Some(RunSettings {
+            max_run_credits: Some(Bound::At(201)),
+            ..RunSettings::default()
+        }),
+        ..Settings::default()
+    };
+    let mut host = FakeHost::new(
+        HttpTransport::of(ts),
+        "desk",
+        Notation::Dts,
+        &file("desk.d.ts"),
+    )
+    .with_registration(None, over);
+    host.register().await.unwrap();
+    let run = host
+        .start_run("tidy", json!({"ask": "Tidy."}), None)
+        .await
+        .unwrap();
+    let (_, made, _) = ts.store.run_with_steps_as_made(&run).unwrap().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&made.bindings_json).unwrap()["bindings"][0]["settings"],
+        json!({"runs": {"max_run_credits": 201}})
     );
 }
 

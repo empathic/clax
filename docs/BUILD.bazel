@@ -43,6 +43,14 @@ filegroup(
     visibility = ["//crates/clax-surface:__pkg__"],
 )
 
+# The Pack API reference, whose example pack, and that pack's hash,
+# crates/clax-pack's tests read (src/tests/example.rs).
+filegroup(
+    name = "pack_api",
+    srcs = ["superpowers/specs/2026-11-30-claxbot-packs/pack-api.md"],
+    visibility = ["//crates/clax-pack:__pkg__"],
+)
+
 # The Kubernetes guide, whose overlay of one's own clax-fleet's tests check
 # against deploy/k8s (crates/clax-fleet/src/main.rs).
 filegroup(

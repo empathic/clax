@@ -7,6 +7,7 @@
 //! ([`super::AuditEnv`]), and an error as [`WireError`], whose fixed codes
 //! map back to [`CoreError`].
 
+use super::kept::{KeptPart, KeptState, KeptWrite, KeptWritten};
 use super::{AppData, DocView, Exported, ExportedDoc, Fold, WriteCtx};
 use crate::audit::AuditRow;
 use crate::docs::{
@@ -58,8 +59,9 @@ impl From<&WireCaller> for Caller {
 
 /// One operation on an artifact's store: each document operation of
 /// [`AppData`] with what the instance decided for it (`caps`, the
-/// artifact's declared capabilities, whose `db` rules apply), and the
-/// move's and the folds' operations.
+/// artifact's declared capabilities, whose `db` rules apply), the move's
+/// and the folds' operations, and the kept state's ([`super::kept`]),
+/// which take no rules: the instance decides who may reach a state.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppDataOp {
@@ -160,6 +162,22 @@ pub enum AppDataOp {
     },
     /// [`AppData::seed`].
     Seed { docs: Vec<ExportedDoc> },
+    /// [`AppData::kept_read`].
+    KeptRead {
+        name: String,
+        #[serde(default)]
+        parts: Option<Vec<String>>,
+    },
+    /// [`AppData::kept_commit`].
+    KeptCommit {
+        ctx: WriteCtx,
+        name: String,
+        writes: Vec<KeptWrite>,
+    },
+    /// [`AppData::kept_states`].
+    KeptStates,
+    /// [`AppData::kept_delete`].
+    KeptDelete { name: String },
 }
 
 /// A document with its authors.
@@ -253,6 +271,14 @@ pub enum AppDataReply {
         docs: Vec<ExportedDoc>,
         truncated: bool,
     },
+    /// `KeptRead`'s.
+    KeptParts(Vec<KeptPart>),
+    /// `KeptCommit`'s.
+    KeptWritten(Vec<KeptWritten>),
+    /// `KeptStates`'.
+    KeptStates(Vec<KeptState>),
+    /// `KeptDelete`'s: the parts it removed.
+    KeptDeleted(u64),
     /// A change's reply, with the audit records it made here: the
     /// records the store wrote since just before the change, which the
     /// host copies into the instance's history.
@@ -293,6 +319,10 @@ pub enum WireError {
         op: usize,
         path: String,
         error: Box<WireError>,
+    },
+    /// A document body over `max` bytes as JSON.
+    TooLarge {
+        max: usize,
     },
     NotFound,
     Corrupt {
@@ -359,6 +389,7 @@ impl From<&CoreError> for WireError {
                 path: path.clone(),
                 error: Box::new(WireError::from(&**error)),
             },
+            CoreError::DocTooLarge { max } => WireError::TooLarge { max: *max },
             CoreError::NotFound => WireError::NotFound,
             CoreError::Corrupt { artifact_id, .. } => WireError::Corrupt {
                 artifact_id: artifact_id.clone(),
@@ -402,6 +433,7 @@ impl From<WireError> for CoreError {
                 path,
                 error: Box::new(CoreError::from(*error)),
             },
+            WireError::TooLarge { max } => CoreError::DocTooLarge { max },
             WireError::NotFound => CoreError::NotFound,
             WireError::Corrupt { artifact_id } => CoreError::Corrupt {
                 artifact_id,
@@ -532,6 +564,34 @@ impl AppDataReply {
         }
     }
 
+    pub fn into_kept_parts(self) -> Result<Vec<KeptPart>> {
+        match self.ok()? {
+            AppDataReply::KeptParts(p) => Ok(p),
+            r => Err(unexpected("kept_read", &r)),
+        }
+    }
+
+    pub fn into_kept_written(self) -> Result<Vec<KeptWritten>> {
+        match self.ok()? {
+            AppDataReply::KeptWritten(w) => Ok(w),
+            r => Err(unexpected("kept_commit", &r)),
+        }
+    }
+
+    pub fn into_kept_states(self) -> Result<Vec<KeptState>> {
+        match self.ok()? {
+            AppDataReply::KeptStates(s) => Ok(s),
+            r => Err(unexpected("kept_states", &r)),
+        }
+    }
+
+    pub fn into_kept_deleted(self) -> Result<u64> {
+        match self.ok()? {
+            AppDataReply::KeptDeleted(n) => Ok(n),
+            r => Err(unexpected("kept_delete", &r)),
+        }
+    }
+
     pub fn into_audit(self) -> Result<Vec<AuditRow>> {
         match self.ok()? {
             AppDataReply::Audit(rows) => Ok(rows.into_iter().map(AuditRow::from).collect()),
@@ -545,7 +605,8 @@ impl AppData {
     /// change (a write, a batch, an acquire, a fold) answers
     /// [`AppDataReply::Audited`] when it recorded anything, with every
     /// audit record written since just before it (another caller's
-    /// among them, when two change the store at once).
+    /// among them, when two change the store at once). A kept state's
+    /// commit and delete record nothing, and answer without them.
     pub fn apply(&self, op: AppDataOp) -> AppDataReply {
         let changes = matches!(
             op,
@@ -724,6 +785,14 @@ impl AppData {
                 AppDataReply::Copied { docs, truncated }
             }
             AppDataOp::Seed { docs } => AppDataReply::Seq(self.seed(&docs)? as i64),
+            AppDataOp::KeptRead { name, parts } => {
+                AppDataReply::KeptParts(self.kept_read(&name, parts.as_deref())?)
+            }
+            AppDataOp::KeptCommit { ctx, name, writes } => {
+                AppDataReply::KeptWritten(self.kept_commit(&ctx, &name, writes)?)
+            }
+            AppDataOp::KeptStates => AppDataReply::KeptStates(self.kept_states()?),
+            AppDataOp::KeptDelete { name } => AppDataReply::KeptDeleted(self.kept_delete(&name)?),
         })
     }
 }

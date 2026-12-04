@@ -320,7 +320,14 @@ pub async fn start(
                 ))));
             }
             let ctx = audit.resolve(st)?;
-            let (key_source, model) = super::bot::admit_run(st, &bot, &ctx, person, None)?;
+            let (key_source, model) = super::bot::admit_run(
+                st,
+                &bot,
+                &ctx,
+                person,
+                None,
+                clax_core::config::ModelTier::Default,
+            )?;
             if let Some((hash, text)) = &plan.prompt {
                 st.put_surface_prompt(hash, text, st.now_utc())?;
             }

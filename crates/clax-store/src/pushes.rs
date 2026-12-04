@@ -54,8 +54,9 @@
 //! does, and one that removes it clears the declaration; a commit leaving
 //! it as it was keeps the declaration. A `clax.json` that is not a manifest
 //! or does not validate refuses the commit (`invalid_manifest`,
-//! `invalid_capabilities`), and so does a change of the declaration by a
-//! pusher who does not administer the artifact (`admin_only`): its maker,
+//! `invalid_capabilities`), and so does a change of the declaration, or of
+//! the file's `bot`, by a pusher who does not administer the artifact
+//! (`admin_only`): its maker,
 //! and on a local Clax the owner ([`Store::set_hosted`]). The note is the commit's message,
 //! after a line saying so when the commit does not simply follow the
 //! version below it.
@@ -391,26 +392,38 @@ impl Store {
     ///
     /// # Errors
     /// `invalid_manifest` or `invalid_capabilities` for a file that is not
-    /// a valid manifest; `admin_only` for a change of `id`'s declaration by
-    /// a person who does not administer it.
-    fn pushed_declaration(
+    /// a valid manifest; `admin_only` for a change of `id`'s manifest (its
+    /// declaration, its `bot`: [`clax_core::manifest::changes`]) by a
+    /// person who does not administer it.
+    async fn pushed_declaration(
         &self,
         id: &ArtifactId,
         changes: &BTreeMap<String, FileChange>,
         person: Option<&str>,
     ) -> Result<Option<serde_json::Value>> {
-        let caps = match changes.get(clax_core::manifest::MANIFEST_PATH) {
+        use clax_core::manifest::{MANIFEST_PATH, ManifestChange};
+        let (caps, change) = match changes.get(MANIFEST_PATH) {
             None => return Ok(None),
-            Some(FileChange::Remove) => serde_json::json!({}),
+            Some(FileChange::Remove) => (serde_json::json!({}), ManifestChange::Removed),
             Some(FileChange::Put(f)) => {
-                let caps = clax_core::manifest::parse(&f.bytes)?;
-                clax_core::capabilities::validate(&caps)?;
-                clax_core::db::ReadDecl::from_capabilities(&caps, id.as_str())?;
-                caps
+                let m = clax_core::manifest::read(&f.bytes)?;
+                clax_core::capabilities::validate(&m.capabilities)?;
+                clax_core::db::ReadDecl::from_capabilities(&m.capabilities, id.as_str())?;
+                (m.capabilities.clone(), ManifestChange::Written(m))
             }
         };
         let current = self.get_artifact(id)?.ok_or(CoreError::NotFound)?;
-        if caps != current.capabilities && !self.push_administers(id, person)? {
+        let file = self
+            .read_file_async(id, current.current_version, MANIFEST_PATH)
+            .await?
+            .map(|(bytes, _)| bytes);
+        let changed = clax_core::manifest::changes(
+            &current.capabilities,
+            file.as_deref(),
+            Some(&caps),
+            &change,
+        );
+        if changed && !self.push_administers(id, person)? {
             return Err(CoreError::invalid(
                 "admin_only",
                 "only the page's maker (on a local Clax, the owner too) changes its capabilities",
@@ -488,7 +501,9 @@ impl Store {
                 changes.insert(path.clone(), FileChange::Remove);
             }
         }
-        let capabilities = self.pushed_declaration(id, &changes, person.as_deref())?;
+        let capabilities = self
+            .pushed_declaration(id, &changes, person.as_deref())
+            .await?;
         // The new version's authors: its publisher, and whoever wrote the
         // files it carries unchanged.
         let mut authors = vec![Author::of_token(person.as_deref())];
@@ -523,6 +538,7 @@ impl Store {
             hidden: Vec::new(),
             step: None,
             publish_key: None,
+            manifest_rendered: false,
         };
         self.record_version_locked(
             ctx,

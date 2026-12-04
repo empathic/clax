@@ -2772,6 +2772,113 @@ async fn an_editors_clax_json_that_changes_the_declaration_is_admin_only() {
 }
 
 #[tokio::test]
+async fn an_editors_change_of_the_packs_clax_json_names_is_admin_only() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let owner_pid = site.pid(&owner).await;
+    let mia = site.person(&owner, "Mia").await;
+    let mut agent = site.token_agent(&mia, "laptop").await;
+    assert_eq!(agent.initialize("claude-code").await, 200);
+    let board = r#"{"capabilities": {}, "bot": {"packs": ["board"]}}"#;
+    let (_, r) = agent
+        .call(
+            "publish",
+            json!({"html": "<h1>1</h1>", "title": "Mia's",
+                "files": {"clax.json": {"content": board}}}),
+        )
+        .await;
+    assert_eq!(tool_code(&r), "", "{r}");
+    let id = site
+        .ts
+        .store
+        .list_artifacts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.title == "Mia's")
+        .unwrap()
+        .id;
+    let aid = clax_core::ArtifactId::parse(&id).unwrap();
+    let (s, v) = site
+        .put(
+            &mia,
+            &format!("/api/hosted/artifacts/{id}/shares"),
+            json!({"person": owner_pid, "access": "editor"}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let token = |path: &str| {
+        site.ts
+            .client
+            .post(site.url(path))
+            .header(HOST, format!("localhost:{}", site.ts.addr.port()))
+            .bearer_auth(&site.ts.token)
+    };
+    let publish = async |body: Value| {
+        json_of(
+            token(&format!("/api/artifacts/{id}/versions"))
+                .json(&body)
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await
+    };
+    let with_file = |if_version: u32, manifest: Value| {
+        json!({"if_version": if_version, "files": {
+            "index.html": {"content": "<h1>2</h1>"}, "clax.json": manifest}})
+    };
+    // Adding, removing, reordering or taking out the packs is the maker's.
+    for manifest in [
+        json!({"content": r#"{"capabilities": {}, "bot": {"packs": ["board", "notes"]}}"#}),
+        json!({"content": r#"{"capabilities": {}, "bot": {"packs": []}}"#}),
+        json!({"content": r#"{"capabilities": {}}"#}),
+        Value::Null,
+    ] {
+        let (s, v) = publish(with_file(1, manifest.clone())).await;
+        assert_eq!((s, code(&v)), (403, "admin_only"), "{manifest}: {v}");
+    }
+    assert_eq!(site.ts.store.list_versions(&aid).unwrap().len(), 1);
+    // The packs as they are pass: the file as it is, the declaration in
+    // force alone, or neither.
+    let (s, v) = publish(with_file(1, json!({"content": board}))).await;
+    assert_eq!(s, 201, "{v}");
+    let (s, v) = publish(json!({"if_version": 2, "capabilities": {},
+        "files": {"index.html": {"content": "<h1>3</h1>"}}}))
+    .await;
+    assert_eq!(s, 201, "{v}");
+    let (s, v) = publish(json!({"if_version": 3,
+        "files": {"index.html": {"content": "<h1>4</h1>"}}}))
+    .await;
+    assert_eq!(s, 201, "{v}");
+    // The maker names others.
+    let notes = r#"{"capabilities": {}, "bot": {"packs": ["notes"]}}"#;
+    let (_, r) = agent
+        .call(
+            "publish",
+            json!({"id": id, "if_version": 4, "html": "<h1>5</h1>",
+                "files": {"clax.json": {"content": notes}}}),
+        )
+        .await;
+    assert_eq!(tool_code(&r), "", "{r}");
+    // A restore that brings back other packs is the maker's; one that
+    // keeps them is the editor's.
+    let restore = async |version: u32, if_version: u32| {
+        json_of(
+            token(&format!("/api/artifacts/{id}/versions:restore"))
+                .json(&json!({"version": version, "if_version": if_version}))
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await
+    };
+    let (s, v) = restore(1, 5).await;
+    assert_eq!((s, code(&v)), (403, "admin_only"), "{v}");
+    let (s, v) = restore(5, 5).await;
+    assert_eq!(s, 201, "{v}");
+}
+
+#[tokio::test]
 async fn a_members_page_waits_for_its_maker() {
     let site = Site::new().await;
     let owner = site.owner().await;
@@ -3110,6 +3217,12 @@ async fn the_daemon_tokens_own_routes_at_a_page_shared_with_the_owner_hold_to_th
         json!({"publish": p})
     };
     let (s, v) = step("p1", publish(Some(json!({})), json!([]))).await;
+    assert_eq!((s, code(&v)), (403, "admin_only"), "{v}");
+    // Nor names packs in its clax.json beside the declaration in force.
+    let mut packs = publish(None, json!([]));
+    packs["publish"]["request"]["files"]["clax.json"] = json!({"encoding": "utf8",
+        "content": json!({"capabilities": caps, "bot": {"packs": ["board"]}}).to_string()});
+    let (s, v) = step("p0", packs).await;
     assert_eq!((s, code(&v)), (403, "admin_only"), "{v}");
     let docs = json!([{"op": "set", "path": "notes/a", "data": {"x": 1}}]);
     let (s, v) = step("p2", publish(None, docs)).await;

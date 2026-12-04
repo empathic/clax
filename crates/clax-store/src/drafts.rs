@@ -126,7 +126,9 @@ impl Store {
     /// Creates a draft of the app `of` (or of a new app, `None`) from `p`:
     /// a hidden artifact whose version 1 holds `p`'s files, with no
     /// documents yet (its maker copies `of`'s into its own store, see the
-    /// module documentation). It has no owner session. Recorded under `ctx`
+    /// module documentation). A `clax.json` that `p` wrote from its
+    /// `capabilities` argument alone is written over `of`'s current one,
+    /// keeping its `bot`. It has no owner session. Recorded under `ctx`
     /// as any artifact's first version is.
     ///
     /// # Errors
@@ -172,6 +174,18 @@ impl Store {
                 }
                 Ok(())
             })?;
+        }
+        // A `clax.json` written from the `capabilities` argument alone is
+        // written over the app's, keeping its `bot`, as the app's next
+        // version would be.
+        let mut p = p;
+        if let Some(of) = of
+            && p.manifest_rendered
+            && let Some(app) = self.get_artifact(of)?
+            && let Some(current) = self.get_version(of, app.current_version)?
+            && let Some(q) = self.block_on(self.manifest_over(of, current.n, &p, &current.files))?
+        {
+            p = q;
         }
         let id = ArtifactId::generate();
         let now = self.now();
@@ -561,6 +575,52 @@ mod tests {
             reopened.is_hidden(did.as_str()),
             "the hidden set survives a restart"
         );
+    }
+
+    #[test]
+    fn a_drafts_clax_json_from_its_argument_keeps_the_apps_bot() {
+        let (_d, st) = store();
+        let req = json!({
+            "title": "App",
+            "files": {
+                "index.html": {"content": "<main>app</main>", "encoding": "utf8"},
+                "clax.json": {"content": r#"{"bot": {"packs": ["board"]}}"#, "encoding": "utf8"}
+            }
+        });
+        let (app, _) = st
+            .create_artifact(
+                DAEMON,
+                validate(serde_json::from_value(req).unwrap()).unwrap(),
+                None,
+            )
+            .unwrap();
+        let app = ArtifactId::parse(&app.id).unwrap();
+        let manifest = |d: &NewDraft| {
+            let did = ArtifactId::parse(&d.artifact.id).unwrap();
+            let (bytes, _) = st.read_file(&did, 1, "clax.json").unwrap().unwrap();
+            clax_core::manifest::read(&bytes).unwrap()
+        };
+        let d = st
+            .create_draft(
+                DAEMON,
+                Some(&app),
+                publish("Draft", Some(json!({"db": {}}))),
+            )
+            .unwrap();
+        assert_eq!(
+            manifest(&d),
+            clax_core::manifest::Manifest {
+                capabilities: json!({"db": {}}),
+                bot: Some(clax_core::manifest::Bot {
+                    packs: vec!["board".into()]
+                }),
+            }
+        );
+        // A new app's draft has no file to keep a bot from.
+        let d = st
+            .create_draft(DAEMON, None, publish("New", Some(json!({"db": {}}))))
+            .unwrap();
+        assert_eq!(manifest(&d).bot, None);
     }
 
     #[test]

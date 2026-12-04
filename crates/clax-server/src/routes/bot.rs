@@ -42,6 +42,7 @@ use clax_bot::web::WebAccess;
 use clax_core::ArtifactId;
 use clax_core::CoreError;
 use clax_core::audit::{AuditCtx, AuditKind};
+use clax_core::config::ModelTier;
 use clax_http::agent::DeniedToGrants;
 use clax_http::audit::DeferredAudit;
 use clax_http::auth::Caller;
@@ -87,13 +88,18 @@ fn unavailable(code: &str) -> &str {
     }
 }
 
-/// The model a new run takes: `models.default` in effect.
-fn model_of(st: &Store) -> clax_core::Result<String> {
-    Ok(st
-        .bot_setting(Setting::ModelDefault)?
-        .as_str()
-        .unwrap_or_default()
-        .to_string())
+/// The model a new run on `tier` takes under the instance settings
+/// `settings`: `models.<tier>` ([`clax_bot::RunSettings::model`]).
+///
+/// # Errors
+/// 400 `invalid_settings` for a tier that names no model, never another
+/// tier's in its place. No input reaches it today (no stored or
+/// configured model is empty); it holds the invariant.
+pub fn model_for(settings: &clax_bot::RunSettings, tier: ModelTier) -> clax_core::Result<String> {
+    settings
+        .model(tier)
+        .map(str::to_string)
+        .map_err(|m| CoreError::invalid(clax_surface::wire::CODE_INVALID_SETTINGS, m))
 }
 
 /// The key `person`'s next run would run on, or `None` when none is set:
@@ -932,7 +938,9 @@ pub fn run_active(id: &str) -> CoreError {
 }
 
 /// What every run is held to before it is made, of whatever kind: that
-/// ClaxBot may start a run for `person` now ([`refusal`]); else the
+/// `tier` names a model ([`model_for`], an invariant no input breaks
+/// today), then that ClaxBot may start a run for `person` on it
+/// now ([`Bot::refusal_on`], the model's price included); else the
 /// refusal's error (403 class), recorded as `bot.refused {person, reason,
 /// artifact}` under `ctx`, with `artifact` for a run on one. Answers the
 /// key the run will run on and the model it takes.
@@ -945,13 +953,16 @@ pub fn admit_run(
     ctx: &AuditCtx,
     person: &str,
     artifact: Option<&str>,
+    tier: ModelTier,
 ) -> clax_core::Result<(KeySource, String)> {
-    if let Some(code) = refusal(st, bot, person)? {
+    let settings = clax_bot::RunSettings::from_store(st)?;
+    let model = model_for(&settings, tier)?;
+    if let Some(code) = bot.refusal_on(st, person, settings, &model)? {
         st.record_refused(ctx, person, code, artifact)?;
         return Err(refused_error(st, person, code)?);
     }
     let key_source = key_source(st, bot, person)?.unwrap_or(KeySource::Instance);
-    Ok((key_source, model_of(st)?))
+    Ok((key_source, model))
 }
 
 /// Starts a run of `request` on artifact `aid` for `sender`, as `ctx`:
@@ -980,7 +991,8 @@ pub fn start_run(
     if let Some(active) = st.active_run_on(&thread_ids)? {
         return Err(run_active(&active.id));
     }
-    let (key_source, model) = admit_run(st, bot, ctx, person, Some(aid.as_str()))?;
+    let (key_source, model) =
+        admit_run(st, bot, ctx, person, Some(aid.as_str()), ModelTier::Default)?;
     let new = clax_store::bot_runs::NewRun {
         artifact_id: aid.as_str().to_string(),
         person: person.to_string(),
@@ -1996,6 +2008,28 @@ mod tests {
         run_without_instance_failure, step_view, without_instance_failure,
     };
     use serde_json::{Value, json};
+
+    #[test]
+    fn a_new_runs_model_is_the_one_its_tier_names() {
+        use clax_core::config::ModelTier;
+        use clax_store::bot_settings::Setting;
+        let dir = tempfile::tempdir().unwrap();
+        let st = clax_store::Store::open(&clax_core::Home::at(dir.path().join("c"))).unwrap();
+        st.set_bot_settings(
+            &clax_core::audit::AuditCtx::DAEMON,
+            &[(Setting::ModelComplex, Some(json!("acme-complex-1")))],
+        )
+        .unwrap();
+        let settings = clax_bot::RunSettings::from_store(&st).unwrap();
+        let models: Vec<String> = ModelTier::ALL
+            .into_iter()
+            .map(|t| super::model_for(&settings, t).unwrap())
+            .collect();
+        assert_eq!(
+            models,
+            ["claude-haiku-5-5", "claude-sonnet-5-5", "acme-complex-1"]
+        );
+    }
 
     /// A web call as the run loop records it in a step's `calls` and on a
     /// live `call` event.
