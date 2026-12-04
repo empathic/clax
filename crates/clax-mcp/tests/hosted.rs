@@ -946,6 +946,86 @@ async fn a_clax_that_does_not_take_the_question_leaves_the_setting_alone() {
     assert_eq!(NewArtifacts::of(&local.home), NewArtifacts::Local);
 }
 
+/// "Keep my Clax pages on <address>" for a hosted Clax that is not the
+/// public one (one the person runs, or a stand-in on this machine): the
+/// person connects it in their own Clax first, then answers its approval
+/// page.
+#[tokio::test(flavor = "multi_thread")]
+async fn keeping_pages_on_another_hosted_clax_connects_it_first() {
+    use clax_core::config::NewArtifacts;
+    use std::time::Duration;
+    let (local, clock) = TestServer::spawn_question_clock().await;
+    let public = Public::new().await;
+    let t = std::sync::Arc::new(tools(&local, "cc-13").with_clock(public.clock.clone()));
+    let keep = json!({"url_or_origin": public.origin, "new_artifacts": true, "timeout_s": 1});
+
+    // A connection request, answered in the person's own Clax.
+    let asking = {
+        let (t, keep) = (t.clone(), keep.clone());
+        tokio::spawn(async move { ok(&t, "connect_instance", keep).await })
+    };
+    clock.wait_for(Duration::from_secs(1), 1).await;
+    clock.fire(Duration::from_secs(1));
+    let asked = asking.await.unwrap();
+    assert_eq!(asked["status"], "open", "{asked}");
+    let id = asked["request_id"].as_str().unwrap().to_string();
+    let (s, card) = clax_testkit::remotes::json_of(
+        local
+            .client
+            .post(format!("{}/api/remotes/requests/{id}/answer", local.base))
+            .header("cookie", local.owner_cookie())
+            .json(&json!({"answer": "connect"}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, 200, "{card}");
+    let code = card["verification_url"]
+        .as_str()
+        .unwrap()
+        .rsplit("code=")
+        .next()
+        .unwrap()
+        .to_string();
+    let (s, peek) = public
+        .browser(Method::GET, &format!("/api/hosted/device/{code}"), json!(null))
+        .await;
+    assert_eq!((s, &peek["ask_home"]), (200, &json!(false)), "{peek}");
+    let (s, v) = public
+        .browser(
+            Method::POST,
+            &format!("/api/hosted/device/{code}/approve"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    public.clock.advance(6);
+    let every = Duration::from_secs(card["interval"].as_u64().unwrap());
+    clock.wait_for(every, 1).await;
+    clock.fire(every);
+
+    // Connected: that Clax's own approval page asks next.
+    let again = json!({"request_id": id, "timeout_s": 1});
+    let open = ok(&t, "connect_instance", again.clone()).await;
+    assert_eq!(
+        (&open["status"], &open["call_again"]),
+        (&json!("open"), &json!(true)),
+        "{open}"
+    );
+    approve(&public, &local.home, Some(true)).await;
+    let done = ok(&t, "connect_instance", again).await;
+    assert_eq!(
+        (&done["status"], &done["new_artifacts_changed"]),
+        (&json!("connected"), &json!(true)),
+        "{done}"
+    );
+    assert_eq!(
+        NewArtifacts::of(&local.home),
+        NewArtifacts::Hosted(public.origin.clone())
+    );
+}
+
 /// A fake hosted Clax at `origin`: `answer` gives each request's status,
 /// extra header lines and body from its head (request line and headers)
 /// and body; `seen` keeps each request's head and body.

@@ -1445,9 +1445,10 @@ pub struct ClaxTools {
     /// answer is handed over by any tool.
     ask_surface: std::sync::Arc<std::sync::Mutex<BTreeMap<String, bool>>>,
     /// For each connection request `connect_instance` made, the page it
-    /// named, which it watches once the request is connected. At most
+    /// named, which it watches once the request is connected, and whether
+    /// it also asked to keep new artifacts there (`new_artifacts`). At most
     /// [`ASK_SURFACE_CAP`] entries, the oldest forgotten first.
-    connect_pages: std::sync::Arc<std::sync::Mutex<BTreeMap<String, String>>>,
+    connect_pages: std::sync::Arc<std::sync::Mutex<BTreeMap<String, (String, bool)>>>,
     /// Captures the agent's git state for calls that change history; `None`
     /// (the daemon's `/mcp`, which has no working directory) sends
     /// `no-cwd`.
@@ -4405,7 +4406,7 @@ impl ClaxTools {
                 let id = v["request"]["id"].as_str().unwrap_or_default().to_string();
                 {
                     let mut pages = self.connect_pages.lock().expect("connect_pages lock");
-                    pages.insert(id.clone(), url.to_string());
+                    pages.insert(id.clone(), (url.to_string(), keep));
                     while pages.len() > ASK_SURFACE_CAP {
                         pages.pop_first();
                     }
@@ -4450,19 +4451,25 @@ impl ClaxTools {
             ));
             out["url"] = json!(url);
         } else {
-            let page = self
-                .connect_pages
-                .lock()
-                .expect("connect_pages lock")
-                .remove(&id);
+            let pages = self.connect_pages.clone();
+            let forget = || pages.lock().expect("connect_pages lock").remove(&id);
+            let asked = pages.lock().expect("connect_pages lock").get(&id).cloned();
             if v["status"] == "connected"
-                && let Some(page) = page
+                && let Some((page, asked)) = asked
             {
-                if let Some((hosted, origin)) = self.trusted(keep, &page) {
-                    return Box::pin(self.connect_direct(hosted, &origin, &page, true, wait)).await;
+                if let Some((hosted, origin)) = self.trusted(keep || asked, &page) {
+                    // Kept while the person still answers there, so that
+                    // calling again with `request_id` waits on that answer.
+                    let done =
+                        Box::pin(self.connect_direct(hosted, &origin, &page, true, wait)).await;
+                    if !done.as_ref().is_ok_and(|d| d["status"] == "open") {
+                        forget();
+                    }
+                    return done;
                 }
                 self.watch_connected(&page, &mut out).await;
             }
+            forget();
         }
         Ok(out)
     }
