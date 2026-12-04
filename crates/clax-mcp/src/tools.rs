@@ -1749,10 +1749,21 @@ impl ClaxTools {
         use clax_core::hosted::SignIn;
         let home = hosted.home();
         if !address.contains("://") {
-            let seen = artifact_ref(address)
-                .ok()
-                .and_then(|(id, _)| hosted.origin_of(&id))
-                .and_then(|origin| SignIn::load(home, &origin));
+            let Ok((id, _)) = artifact_ref(address) else {
+                return Place::Here;
+            };
+            let origin = match hosted.origin_of(&id) {
+                Some(o) => Some(o),
+                // Named only in a hosted Clax's feedback: never an artifact
+                // the local Clax holds.
+                None => match hosted.heard_of(&id) {
+                    Some(o) if self.client.has_artifact_if_running(&id).await != Some(true) => {
+                        Some(o)
+                    }
+                    _ => None,
+                },
+            };
+            let seen = origin.and_then(|origin| SignIn::load(home, &origin));
             return seen.map_or(Place::Here, |s| Place::On(Box::new(s)));
         }
         // A URL that carries credentials is no hosted Clax's artifact.
@@ -3498,8 +3509,10 @@ impl ClaxTools {
             .as_deref()
             .map(|origin| clax_core::feedback::from_hosted(res, origin));
         let mut h = render::Handover::of(checked.as_ref().unwrap_or(res));
-        for id in h.feedback.iter().filter_map(|i| i["artifact_id"].as_str()) {
-            self.saw(id);
+        if let (Some(hosted), Some(origin)) = (&self.hosted, &self.on) {
+            for id in h.feedback.iter().filter_map(|i| i["artifact_id"].as_str()) {
+                hosted.heard(id, origin);
+            }
         }
         if self.client.is_remote() {
             // The text and the items together: each clip fetched once, within one bound.

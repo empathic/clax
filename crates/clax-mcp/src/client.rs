@@ -1661,6 +1661,22 @@ impl DaemonClient {
         body_json(res).await.ok()
     }
 
+    /// Whether a running daemon holds artifact `id`: `None` when none is
+    /// running (a managed client starts none for it) or it does not say.
+    pub async fn has_artifact_if_running(&self, id: &str) -> Option<bool> {
+        let path = format!("/api/artifacts/{}", encode_segment(id));
+        match self
+            .send_with(Mode::DiscoverOnly, |c| {
+                c.request(reqwest::Method::GET, &path)
+            })
+            .await
+        {
+            Ok(_) => Some(true),
+            Err(ClientError::Api { status: 404, .. }) => Some(false),
+            Err(_) => None,
+        }
+    }
+
     /// The daemon's address of artifact `raid` on connected remote `rid`
     /// (`/api/remotes/<rid>/artifacts/<raid>`), under which its remote
     /// artifact routes are.

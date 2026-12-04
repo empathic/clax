@@ -41,6 +41,10 @@ struct State {
     /// The origin each artifact seen on a hosted Clax is on, and each
     /// question or approval asked there, by its ID.
     artifacts: BTreeMap<String, String>,
+    /// The origin each artifact a hosted Clax's feedback named is on, by
+    /// its ID: weaker than [`State::artifacts`], it never takes an ID the
+    /// local Clax holds.
+    heard: BTreeMap<String, String>,
     /// The tools of the session's own Clax, once a call was made elsewhere.
     local: Option<ClaxTools>,
     /// Feedback a Clax handed over that no tool result has carried yet.
@@ -102,6 +106,7 @@ impl Hosted {
         for origin in gone {
             st.tools.remove(&origin);
             st.artifacts.retain(|_, o| *o != origin);
+            st.heard.retain(|_, o| *o != origin);
         }
         st
     }
@@ -156,18 +161,36 @@ impl Hosted {
 
     /// Notes that artifact `id`, or the question or approval `id`, is on
     /// the hosted Clax at `origin`. Text that is no ID of theirs is not
-    /// noted.
+    /// noted, and an ID noted already keeps its Clax.
     pub fn saw(&self, id: &str, origin: &str) {
         if clax_core::ArtifactId::parse(id).is_ok() || clax_core::is_ulid(id) {
             self.state()
                 .artifacts
-                .insert(id.to_string(), origin.to_string());
+                .entry(id.to_string())
+                .or_insert_with(|| origin.to_string());
+        }
+    }
+
+    /// Notes that feedback from the hosted Clax at `origin` named artifact
+    /// `id` ([`Hosted::heard_of`]).
+    pub fn heard(&self, id: &str, origin: &str) {
+        if clax_core::ArtifactId::parse(id).is_ok() {
+            self.state()
+                .heard
+                .entry(id.to_string())
+                .or_insert_with(|| origin.to_string());
         }
     }
 
     /// The hosted Clax artifact, question or approval `id` was seen on.
     pub fn origin_of(&self, id: &str) -> Option<String> {
         self.state().artifacts.get(id).cloned()
+    }
+
+    /// The hosted Clax whose feedback named artifact `id`, which the
+    /// caller routes there only when the local Clax does not hold it.
+    pub fn heard_of(&self, id: &str) -> Option<String> {
+        self.state().heard.get(id).cloned()
     }
 
     /// `result` with every token the session's tools sent a hosted Clax
@@ -240,5 +263,29 @@ pub(crate) async fn revoke(origin: &str, token: &Secret) {
         .await;
     if !sent.is_ok_and(|r| r.status().is_success()) {
         tracing::warn!(origin, "a sign-in's spare token was not revoked there");
+    }
+}
+
+#[cfg(test)]
+#[warn(clippy::disallowed_methods)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_id_keeps_the_clax_it_was_seen_on_and_feedback_claims_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let hosted = Hosted::new(Home::at(dir.path().join("home")));
+        let (a, b) = ("https://a.example", "https://b.example");
+        hosted.saw("7q3k9mzx2b4t", a);
+        hosted.saw("7q3k9mzx2b4t", b);
+        assert_eq!(hosted.origin_of("7q3k9mzx2b4t").as_deref(), Some(a));
+        // Named in feedback alone: heard, not seen.
+        hosted.heard("8r4m2nqy3c5v", b);
+        assert_eq!(hosted.origin_of("8r4m2nqy3c5v"), None);
+        assert_eq!(hosted.heard_of("8r4m2nqy3c5v").as_deref(), Some(b));
+        hosted.heard("8r4m2nqy3c5v", a);
+        assert_eq!(hosted.heard_of("8r4m2nqy3c5v").as_deref(), Some(b));
+        hosted.heard("not an id", b);
+        assert_eq!(hosted.heard_of("not an id"), None);
     }
 }
