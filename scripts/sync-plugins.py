@@ -67,7 +67,7 @@ SKILLS = {
         "harness/clax-grok/live-feedback.md", "working-beside-others.md", "runtime-capabilities.md",
         "not-yet-available.md"],
     "plugins/pi/skills/clax/SKILL.md": HEAD + [
-        "harness/pi/intro.md", "when-to-publish.md", "harness/pi/hosted.md", "page-contract.md", "tools.md", "data.md",
+        "harness/pi/intro.md", "when-to-publish.md", "page-contract.md", "tools.md", "data.md",
         "comment-loop.md", "where-to-ask.md", "asking.md", "working-beside-others.md",
         "runtime-capabilities.md", "not-yet-available.md"],
     "plugins/clax-antigravity/skills/clax/SKILL.md": HEAD + [

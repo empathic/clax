@@ -372,8 +372,6 @@ pub struct PendingSignIn {
     pub expires_at: String,
     /// The seconds between polls the hosted Clax asked for.
     pub interval_s: u64,
-    /// The sign-in asks the person to keep new artifacts there.
-    pub ask_home: bool,
 }
 
 impl std::fmt::Debug for PendingSignIn {
@@ -381,7 +379,6 @@ impl std::fmt::Debug for PendingSignIn {
         f.debug_struct("PendingSignIn")
             .field("origin", &self.origin)
             .field("expires_at", &self.expires_at)
-            .field("ask_home", &self.ask_home)
             .finish_non_exhaustive()
     }
 }
@@ -394,20 +391,13 @@ struct StoredPending {
     verification_url: String,
     expires_at: String,
     interval_s: u64,
-    #[serde(default)]
-    ask_home: bool,
 }
 
 impl PendingSignIn {
     /// The body of `POST` [`DEVICE_CODE_PATH`] for a machine named
-    /// `client_name`; `ask_home` asks the person, on the approval page, to
-    /// keep new artifacts there.
-    pub fn request(client_name: &str, ask_home: bool) -> Value {
-        let mut body = json!({"client_name": client_name});
-        if ask_home {
-            body["ask_home"] = json!(true);
-        }
-        body
+    /// `client_name`.
+    pub fn request(client_name: &str) -> Value {
+        json!({"client_name": client_name})
     }
 
     /// The sign-in the hosted Clax at `origin` started with answer `v` to
@@ -416,7 +406,7 @@ impl PendingSignIn {
     /// # Errors
     /// A sentence, for an answer that names no device code, or an approval
     /// page that is not `origin`'s own.
-    pub fn started(origin: &str, v: &Value, ask_home: bool) -> Result<PendingSignIn, String> {
+    pub fn started(origin: &str, v: &Value) -> Result<PendingSignIn, String> {
         let field = |k: &str| v[k].as_str().unwrap_or_default().to_string();
         let page = field("verification_uri_complete");
         let own = url::Url::parse(&page)
@@ -430,7 +420,6 @@ impl PendingSignIn {
             verification_url: page,
             expires_at: field("expires_at"),
             interval_s: v["interval"].as_u64().unwrap_or(5).clamp(1, 60),
-            ask_home,
         })
     }
 
@@ -445,7 +434,6 @@ impl PendingSignIn {
             verification_url: s.verification_url,
             expires_at: s.expires_at,
             interval_s: s.interval_s.clamp(1, 60),
-            ask_home: s.ask_home,
         })
     }
 
@@ -468,7 +456,6 @@ impl PendingSignIn {
                 verification_url: self.verification_url.clone(),
                 expires_at: self.expires_at.clone(),
                 interval_s: self.interval_s,
-                ask_home: self.ask_home,
             },
         )
     }
@@ -489,12 +476,7 @@ impl PendingSignIn {
 /// What a poll of [`DEVICE_TOKEN_PATH`] answered.
 #[derive(Debug)]
 pub enum Polled {
-    /// Approved: the sign-in, and whether the person agreed to keep new
-    /// artifacts there (`home`; false from a hosted Clax that does not ask).
-    Approved {
-        sign_in: SignIn,
-        home: bool,
-    },
+    Approved(SignIn),
     /// Not decided yet (`authorization_pending`, `slow_down`).
     Waiting,
     Denied,
@@ -510,17 +492,14 @@ pub fn polled(origin: &str, status: u16, v: &Value, now: DateTime<Utc>) -> Polle
     let code = v["error"]["code"].as_str().unwrap_or_default();
     match (status, code) {
         (200, _) => match v["token"].as_str().filter(|t| !t.is_empty()) {
-            Some(token) => Polled::Approved {
-                sign_in: SignIn {
-                    origin: origin.to_string(),
-                    token: Secret::new(token.to_string()),
-                    grant_id: v["grant_id"].as_str().unwrap_or_default().to_string(),
-                    person_id: v["person"]["public_id"].as_str().map(str::to_string),
-                    person_name: v["person"]["display_name"].as_str().map(str::to_string),
-                    signed_in_at: now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-                },
-                home: v["home"] == true,
-            },
+            Some(token) => Polled::Approved(SignIn {
+                origin: origin.to_string(),
+                token: Secret::new(token.to_string()),
+                grant_id: v["grant_id"].as_str().unwrap_or_default().to_string(),
+                person_id: v["person"]["public_id"].as_str().map(str::to_string),
+                person_name: v["person"]["display_name"].as_str().map(str::to_string),
+                signed_in_at: now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            }),
             None => Polled::Failed(format!("{origin} approved the sign-in with no token")),
         },
         (400, "authorization_pending" | "slow_down") => Polled::Waiting,
@@ -535,17 +514,6 @@ pub fn polled(origin: &str, status: u16, v: &Value, now: DateTime<Utc>) -> Polle
             }
         )),
     }
-}
-
-/// Whether the hosted Clax's refusal (`status`, `v`) says it does not know
-/// request field `field`: one from before the field, asked again without
-/// it.
-pub fn unknown_field(status: u16, v: &Value, field: &str) -> bool {
-    status == 400
-        && v["error"]["code"] == "invalid_json"
-        && v["error"]["message"]
-            .as_str()
-            .is_some_and(|m| m.contains(field))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -798,14 +766,10 @@ mod tests {
     }
 
     #[test]
-    fn a_device_sign_in_asks_for_home_only_when_told_and_reads_its_answers() {
+    fn a_device_sign_in_reads_its_answers() {
         assert_eq!(
-            PendingSignIn::request("Clax on mbp", false),
+            PendingSignIn::request("Clax on mbp"),
             json!({"client_name": "Clax on mbp"})
-        );
-        assert_eq!(
-            PendingSignIn::request("Clax on mbp", true),
-            json!({"client_name": "Clax on mbp", "ask_home": true})
         );
         let answer = |page: &str| {
             json!({"device_code": "cxd_1", "user_code": "WXYZ-4821",
@@ -815,10 +779,9 @@ mod tests {
         let p = PendingSignIn::started(
             "https://clax.dev",
             &answer("https://clax.dev/device?code=WXYZ-4821"),
-            true,
         )
         .unwrap();
-        assert_eq!((p.interval_s, p.ask_home), (5, true));
+        assert_eq!(p.interval_s, 5);
         assert!(p.live_at(at("2026-12-01T10:09:59Z")));
         assert!(!p.live_at(at("2026-12-01T10:10:00Z")));
         let shown = format!("{p:?}");
@@ -835,7 +798,7 @@ mod tests {
             "",
         ] {
             assert!(
-                PendingSignIn::started("https://clax.dev", &answer(page), false).is_err(),
+                PendingSignIn::started("https://clax.dev", &answer(page)).is_err(),
                 "{page}"
             );
         }
@@ -854,24 +817,11 @@ mod tests {
         assert!(matches!(p(200, &json!({})), Polled::Failed(_)));
         let issued = json!({"token": "cxa_new", "grant_id": "g2",
             "person": {"public_id": "pub1", "display_name": "Sam"}});
-        let Polled::Approved { sign_in, home } = p(200, &issued) else {
+        let Polled::Approved(sign_in) = p(200, &issued) else {
             panic!("approved");
         };
         assert_eq!(sign_in.token.expose(), "cxa_new");
         assert_eq!(sign_in.signed_in_at, "2026-12-01T10:01:00Z");
-        assert!(!home, "a hosted Clax that does not ask says no");
-        let mut with_home = issued.clone();
-        with_home["home"] = json!(true);
-        assert!(matches!(
-            p(200, &with_home),
-            Polled::Approved { home: true, .. }
-        ));
-
-        let unknown = json!({"error": {"code": "invalid_json",
-            "message": "unknown field `ask_home`, expected one of `client_name`"}});
-        assert!(unknown_field(400, &unknown, "ask_home"));
-        assert!(!unknown_field(400, &unknown, "return_to"));
-        assert!(!unknown_field(400, &refusal("invalid_args"), "ask_home"));
     }
 
     #[test]
@@ -885,7 +835,6 @@ mod tests {
             verification_url: "https://clax.dev/device?code=WXYZ-4821".into(),
             expires_at: "2026-12-01T10:10:00Z".into(),
             interval_s: 5,
-            ask_home: true,
         };
         p.save(&home).unwrap();
         #[cfg(unix)]
@@ -895,7 +844,6 @@ mod tests {
         );
         let kept = PendingSignIn::load(&home, origin).unwrap();
         assert_eq!(kept.device_code.expose(), "cxd_1");
-        assert!(kept.ask_home);
 
         let asked = at("2026-12-01T10:00:00Z");
         assert!(held_off(&home, origin, asked).is_none());

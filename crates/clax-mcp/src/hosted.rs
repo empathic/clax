@@ -9,11 +9,9 @@
 //! alone names its Clax for the rest of the session.
 //!
 //! The tools also sign this machine in themselves, by device code
-//! ([`post`]): to the public Clax ([`Hosted::public_origin`]) the first
-//! time a call needs it, and to a hosted Clax the person is signed in to
-//! already when the agent asks to keep new artifacts there. Any other
-//! address is the local daemon's connection request, which the person
-//! answers in their own Clax.
+//! ([`post`]), to the public Clax ([`Hosted::public_origin`]) the first
+//! time a call needs it. Any other address is the local daemon's
+//! connection request, which the person answers in their own Clax.
 
 use crate::render::Handover;
 use crate::tools::ClaxTools;

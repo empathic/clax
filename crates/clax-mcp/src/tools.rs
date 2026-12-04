@@ -637,9 +637,6 @@ pub struct ConnectInstanceArgs {
     pub request_id: Option<String>,
     /// Seconds to wait for the person's answer (default 600, 50 under Codex).
     pub timeout_s: Option<u64>,
-    /// `true` to also ask the person to keep new artifacts on that
-    /// instance: when they agree there, `publish` makes new artifacts on it.
-    pub new_artifacts: Option<bool>,
 }
 
 /// The hosted Clax origin `url_or_origin` is on (a URL, or an origin with
@@ -1445,10 +1442,9 @@ pub struct ClaxTools {
     /// answer is handed over by any tool.
     ask_surface: std::sync::Arc<std::sync::Mutex<BTreeMap<String, bool>>>,
     /// For each connection request `connect_instance` made, the page it
-    /// named, which it watches once the request is connected, and whether
-    /// it also asked to keep new artifacts there (`new_artifacts`). At most
+    /// named, which it watches once the request is connected. At most
     /// [`ASK_SURFACE_CAP`] entries, the oldest forgotten first.
-    connect_pages: std::sync::Arc<std::sync::Mutex<BTreeMap<String, (String, bool)>>>,
+    connect_pages: std::sync::Arc<std::sync::Mutex<BTreeMap<String, String>>>,
     /// Captures the agent's git state for calls that change history; `None`
     /// (the daemon's `/mcp`, which has no working directory) sends
     /// `no-cwd`.
@@ -1481,12 +1477,6 @@ pub struct ClaxTools {
 /// instances its session is registered with.
 pub const OTHERS_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// The tools that, called with no artifact named, are made where new
-/// artifacts go (`[artifacts] new`): a new artifact, and what an agent
-/// asks of the Clax it keeps its artifacts on.
-const FOLLOWS_NEW_ARTIFACTS: &[&str] =
-    &["publish", "list", "tags", "ask", "where_to_ask", "status"];
-
 /// Where a tool's `url_or_id` names an artifact ([`ClaxTools::place_of`]).
 enum Place {
     /// On these tools' own Clax, or nowhere they reach directly.
@@ -1500,12 +1490,7 @@ enum Place {
 
 /// How a device sign-in a tool ran ended ([`ClaxTools::sign_in`]).
 enum SignedIn {
-    /// Signed in. `home`: the person's answer to keeping new artifacts
-    /// there; `None` when they were not asked.
-    Done {
-        sign_in: Box<clax_core::hosted::SignIn>,
-        home: Option<bool>,
-    },
+    Done(Box<clax_core::hosted::SignIn>),
     /// The person has not decided yet. `opened`: whether this call opened
     /// the approval page in their browser; `None` when an earlier one did.
     Waiting {
@@ -1525,7 +1510,7 @@ impl SignedIn {
     fn refusal(&self, origin: &str) -> CallToolResult {
         let by_hand = format!("The person can sign in themselves with `clax remote add {origin}`.");
         let (code, message, more) = match self {
-            SignedIn::Done { .. } | SignedIn::Waiting { .. } => {
+            SignedIn::Done(_) | SignedIn::Waiting { .. } => {
                 let opened = matches!(
                     self,
                     SignedIn::Waiting {
@@ -1761,18 +1746,7 @@ impl ClaxTools {
                     Some(o) if self.client.has_artifact_if_running(&id).await != Some(true) => {
                         Some(o)
                     }
-                    Some(_) => None,
-                    // Not seen in this process (a resumed session): where
-                    // new artifacts go, when the local Clax does not hold it.
-                    None => match clax_core::config::NewArtifacts::of(home) {
-                        clax_core::config::NewArtifacts::Hosted(o)
-                            if !home.db_path().exists()
-                                || self.client.has_artifact(&id).await == Some(false) =>
-                        {
-                            Some(o)
-                        }
-                        _ => None,
-                    },
+                    _ => None,
                 },
             };
             return match origin {
@@ -1828,11 +1802,8 @@ impl ClaxTools {
                 origin, name, &request,
             )));
         }
-        match self
-            .sign_in(hosted, origin, false, self.sign_in_wait())
-            .await
-        {
-            SignedIn::Done { sign_in, .. } => Routed::On(Box::new(self.tools_on(hosted, &sign_in))),
+        match self.sign_in(hosted, origin, self.sign_in_wait()).await {
+            SignedIn::Done(sign_in) => Routed::On(Box::new(self.tools_on(hosted, &sign_in))),
             other => Routed::Refused(Box::new(other.refusal(origin))),
         }
     }
@@ -1854,18 +1825,8 @@ impl ClaxTools {
     /// waited on again; a new one opens the approval page in the person's
     /// browser, once, and no other is started for
     /// [`clax_core::hosted::HOLD_OFF_S`] unless the person approves it.
-    /// With `ask_home`, and only for the public Clax, the approval page also
-    /// asks the person to keep new artifacts there, and their yes writes
-    /// `[artifacts] new` ([`Self::signed_in`]); a hosted Clax that refuses
-    /// the question as a field it does not know is signed in to without it.
     /// No result names the approval page, its code or the token.
-    async fn sign_in(
-        &self,
-        hosted: &crate::hosted::Hosted,
-        origin: &str,
-        ask_home: bool,
-        wait_s: u64,
-    ) -> SignedIn {
+    async fn sign_in(&self, hosted: &crate::hosted::Hosted, origin: &str, wait_s: u64) -> SignedIn {
         use clax_core::hosted::{self as signin, PendingSignIn, Polled};
         let home = hosted.home();
         let now = self.clock.now();
@@ -1876,29 +1837,13 @@ impl ClaxTools {
                 if let Some(until) = signin::held_off(home, origin, now) {
                     return SignedIn::HeldOff(until.to_rfc3339());
                 }
-                let known = clax_core::hosted::SignIn::load(home, origin);
-                let mut asked = ask_home && origin == hosted.public_origin();
-                let mut body = PendingSignIn::request(hosted.machine(), asked);
-                let mut answer = crate::hosted::post(origin, signin::DEVICE_CODE_PATH, &body).await;
-                if asked
-                    && matches!(&answer, Ok((s, v)) if signin::unknown_field(*s, v, "ask_home"))
-                {
-                    // Nothing to ask a Clax this machine is signed in to.
-                    if let Some(sign_in) = known {
-                        return SignedIn::Done {
-                            sign_in: Box::new(sign_in),
-                            home: None,
-                        };
-                    }
-                    asked = false;
-                    body = PendingSignIn::request(hosted.machine(), false);
-                    answer = crate::hosted::post(origin, signin::DEVICE_CODE_PATH, &body).await;
-                }
-                let started = match answer {
-                    Ok((200, v)) => PendingSignIn::started(origin, &v, asked),
-                    Ok((status, _)) => Err(format!("{origin} started no sign-in ({status})")),
-                    Err(e) => Err(e),
-                };
+                let body = PendingSignIn::request(hosted.machine());
+                let started =
+                    match crate::hosted::post(origin, signin::DEVICE_CODE_PATH, &body).await {
+                        Ok((200, v)) => PendingSignIn::started(origin, &v),
+                        Ok((status, _)) => Err(format!("{origin} started no sign-in ({status})")),
+                        Err(e) => Err(e),
+                    };
                 let p = match started {
                     Ok(p) => p,
                     Err(e) => return SignedIn::Failed(e),
@@ -1921,11 +1866,7 @@ impl ClaxTools {
                 Err(e) => Polled::Failed(e),
             };
             match polled {
-                Polled::Approved { sign_in, home: yes } => {
-                    return self
-                        .signed_in(hosted, sign_in, pending.ask_home.then_some(yes))
-                        .await;
-                }
+                Polled::Approved(sign_in) => return self.signed_in(hosted, sign_in).await,
                 Polled::Waiting => {}
                 Polled::Denied => {
                     PendingSignIn::remove(home, origin);
@@ -1946,15 +1887,12 @@ impl ClaxTools {
     }
 
     /// Keeps the sign-in `new` its person approved: as the home's sign-in
-    /// to its origin, or, when the home holds one already (the approval
-    /// only answered the question), not at all, its token revoked there.
-    /// `home` is the person's answer to keeping new artifacts there, when
-    /// they were asked: a yes from the public Clax writes `[artifacts] new`.
+    /// to its origin, or, when the home holds one already, not at all, its
+    /// token revoked there.
     async fn signed_in(
         &self,
         hosted: &crate::hosted::Hosted,
         new: clax_core::hosted::SignIn,
-        home: Option<bool>,
     ) -> SignedIn {
         use clax_core::hosted::{self as signin, PendingSignIn, SignIn};
         let dir = hosted.home();
@@ -1970,27 +1908,11 @@ impl ClaxTools {
                 Err(e) => return SignedIn::Failed(format!("the sign-in could not be kept: {e}")),
             },
         };
-        // Only the public Clax is trusted to say the person agreed.
-        let home = home.filter(|_| sign_in.origin == hosted.public_origin());
-        if home == Some(true)
-            && let Err(e) =
-                clax_core::config::NewArtifacts::Hosted(sign_in.origin.clone()).save(dir)
-        {
-            return SignedIn::Failed(format!(
-                "signed in to {}, but where new artifacts go could not be written: {e}",
-                sign_in.origin
-            ));
-        }
-        SignedIn::Done {
-            sign_in: Box::new(sign_in),
-            home,
-        }
+        SignedIn::Done(Box::new(sign_in))
     }
 
     /// Where the call of tool `name` with `arguments` is made: on the
-    /// hosted Clax its artifact is on, else here. A call that names no
-    /// artifact, of a tool in [`FOLLOWS_NEW_ARTIFACTS`], is made where new
-    /// artifacts go (`[artifacts] new`). `publish_public`, which publishes
+    /// hosted Clax its artifact is on, else here. `publish_public`, which publishes
     /// this machine's artifacts, is refused for an artifact that is on a
     /// hosted Clax already.
     async fn route(&self, name: &str, arguments: Option<&Map<String, Value>>) -> Routed {
@@ -2029,15 +1951,7 @@ impl ClaxTools {
                 });
         }
         let Some(address) = address else {
-            if !FOLLOWS_NEW_ARTIFACTS.contains(&name) {
-                return Routed::Here;
-            }
-            return match clax_core::config::NewArtifacts::of(hosted.home()) {
-                clax_core::config::NewArtifacts::Local => Routed::Here,
-                clax_core::config::NewArtifacts::Hosted(origin) => {
-                    self.on_origin(hosted, &origin).await
-                }
-            };
+            return Routed::Here;
         };
         let place = self.place_of(hosted, address).await;
         if name == "publish_public"
@@ -4383,7 +4297,6 @@ impl ClaxTools {
     /// waiting on `request_id`), then waits for their answer up to
     /// `timeout_s` ([`DaemonClient::remote_request_wait_up_to`]).
     async fn do_connect_instance(&self, a: ConnectInstanceArgs) -> Outcome {
-        let keep = a.new_artifacts == Some(true);
         // The public Clax, and a hosted Clax this machine is signed in to
         // already, answer on their own approval page. Any other address
         // is the person's to connect, in their own Clax.
@@ -4406,7 +4319,7 @@ impl ClaxTools {
                 .timeout_s
                 .unwrap_or_else(|| default_ask_wait(&harness))
                 .clamp(MIN_WAIT_S, max_ask_wait(&harness));
-            return Box::pin(self.connect_direct(hosted, &origin, url, keep, wait)).await;
+            return Box::pin(self.connect_direct(hosted, &origin, url, wait)).await;
         }
         let session = self.require_session().await?;
         let wait = a
@@ -4426,7 +4339,6 @@ impl ClaxTools {
                     let mut out = v.clone();
                     out["call_again"] = json!(false);
                     if v["status"] == "connected" {
-                        self.not_kept_here(keep, url, &mut out);
                         self.watch_connected(url, &mut out).await;
                     }
                     return Ok(out);
@@ -4434,7 +4346,7 @@ impl ClaxTools {
                 let id = v["request"]["id"].as_str().unwrap_or_default().to_string();
                 {
                     let mut pages = self.connect_pages.lock().expect("connect_pages lock");
-                    pages.insert(id.clone(), (url.to_string(), keep));
+                    pages.insert(id.clone(), url.to_string());
                     while pages.len() > ASK_SURFACE_CAP {
                         pages.pop_first();
                     }
@@ -4479,94 +4391,41 @@ impl ClaxTools {
             ));
             out["url"] = json!(url);
         } else {
-            let asked = self
+            let page = self
                 .connect_pages
                 .lock()
                 .expect("connect_pages lock")
                 .remove(&id);
             if v["status"] == "connected"
-                && let Some((page, asked)) = asked
+                && let Some(page) = page
             {
-                self.not_kept_here(keep || asked, &page, &mut out);
                 self.watch_connected(&page, &mut out).await;
             }
         }
         Ok(out)
     }
 
-    /// For a `connect_instance` that asked to keep new artifacts on the
-    /// instance `url` is on (`keep`), which is not the public Clax: the
-    /// result says the person sets that themselves. Only the public Clax
-    /// asks on its own approval page.
-    fn not_kept_here(&self, keep: bool, url: &str, out: &mut Value) {
-        if !keep {
-            return;
-        }
-        let origin = hosted_origin_of(url).unwrap_or_else(|| url.to_string());
-        out["new_artifacts_changed"] = json!(false);
-        if let Some(hosted) = &self.hosted {
-            let now = clax_core::config::NewArtifacts::of(hosted.home());
-            out["new_artifacts"] = json!(now.as_setting());
-            if now == clax_core::config::NewArtifacts::Hosted(origin.clone()) {
-                return;
-            }
-        }
-        out["note"] = json!(format!(
-            "Where new artifacts go is not changed: to keep them on {origin}, the person runs `clax remote new-artifacts {origin}` themselves."
-        ));
-    }
-
     /// `connect_instance` for the public Clax, or a hosted Clax this
     /// machine is signed in to: signed in to by these tools
-    /// ([`Self::sign_in`]), with `keep` asking the person, on the public
-    /// Clax's approval page alone, to keep new artifacts there. The result is `connect_instance`'s: `status`
-    /// `connected` (watching `page`, as a connection request's is; with
-    /// `keep`, `new_artifacts`, `new_artifacts_changed` and a `note` when
-    /// it was not changed), `open` with `call_again` (call again with the
-    /// same arguments), `dismissed`, `expired`, or `not_now` with `until`.
+    /// ([`Self::sign_in`]). The result is `connect_instance`'s: `status`
+    /// `connected` (watching `page`, as a connection request's is), `open`
+    /// with `call_again` (call again with the same arguments), `dismissed`,
+    /// `expired`, or `not_now` with `until`.
     async fn connect_direct(
         &self,
         hosted: &crate::hosted::Hosted,
         origin: &str,
         page: &str,
-        keep: bool,
         wait: u64,
     ) -> Outcome {
         let mut out = json!({"origin": origin, "call_again": false});
-        let ask = keep && origin == hosted.public_origin();
         let done = match clax_core::hosted::SignIn::load(hosted.home(), origin) {
-            Some(sign_in) if !ask => SignedIn::Done {
-                sign_in: Box::new(sign_in),
-                home: None,
-            },
-            _ => self.sign_in(hosted, origin, ask, wait).await,
+            Some(sign_in) => SignedIn::Done(Box::new(sign_in)),
+            None => self.sign_in(hosted, origin, wait).await,
         };
         match done {
-            SignedIn::Done { .. } if keep && !ask => {
+            SignedIn::Done(_) => {
                 out["status"] = json!("connected");
-                self.not_kept_here(true, origin, &mut out);
-                self.watch_connected(page, &mut out).await;
-            }
-            SignedIn::Done { home, .. } => {
-                out["status"] = json!("connected");
-                if keep {
-                    let now = clax_core::config::NewArtifacts::of(hosted.home());
-                    out["new_artifacts"] = json!(now.as_setting());
-                    out["new_artifacts_changed"] = json!(home == Some(true));
-                    match home {
-                        Some(true) => {}
-                        Some(false) => {
-                            out["note"] = json!(format!(
-                                "The person did not choose to keep new artifacts on {origin}: where they go was not changed."
-                            ));
-                        }
-                        None => {
-                            out["note"] = json!(format!(
-                                "{origin} did not ask the person where new artifacts go, so it was not changed. If this sign-in was just approved, call again; otherwise the person sets it with `clax remote new-artifacts {origin}`."
-                            ));
-                        }
-                    }
-                }
                 self.watch_connected(page, &mut out).await;
             }
             SignedIn::Waiting { opened } => {
@@ -5809,7 +5668,7 @@ impl ClaxTools {
     }
 
     #[tool(
-        description = "Ask the person to connect this Clax to another Clax instance, so you can read a page there (a `url_or_id` another tool refused with `remote_sign_in_required`). Pass `url_or_origin` (the page's URL, or the instance's origin) and a short `reason`; the person sees one card, in the inbox and in your thread, and approves on the other instance, or answers Not now or Never. Waits for the answer (up to `timeout_s`): `status` is `connected` (with `remote`, and for an artifact's URL `watch`: you are watching it, so you show there and what is sent to you there reaches you; call the refused tool again), `dismissed`, `muted`, `not_now` (with `until`), `expired`, or `open` with `call_again` (call again with `request_id`; write the `tell_terminal` line in chat). When the person asks to keep their Clax pages on an instance (\"keep my Clax pages on clax.dev\"), pass its address with `new_artifacts: true`: clax.dev asks them on its own approval page, and once they agree new artifacts are published there (`new_artifacts_changed`); for any other instance, and when they do not, a `note` says what to tell them. For clax.dev the person answers on its approval page and no card is shown here: `open` then has no `request_id`, so call again with the same arguments. You never see a code or a token.",
+        description = "Ask the person to connect this Clax to another Clax instance, so you can read a page there (a `url_or_id` another tool refused with `remote_sign_in_required`). Pass `url_or_origin` (the page's URL, or the instance's origin) and a short `reason`; the person sees one card, in the inbox and in your thread, and approves on the other instance, or answers Not now or Never. Waits for the answer (up to `timeout_s`): `status` is `connected` (with `remote`, and for an artifact's URL `watch`: you are watching it, so you show there and what is sent to you there reaches you; call the refused tool again), `dismissed`, `muted`, `not_now` (with `until`), `expired`, or `open` with `call_again` (call again with `request_id`; write the `tell_terminal` line in chat). For clax.dev the person answers on its approval page and no card is shown here: `open` then has no `request_id`, so call again with the same arguments. You never see a code or a token.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,

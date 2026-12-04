@@ -84,7 +84,6 @@ RELEASE_FILES = [
     "//plugins:shared/skill/harness/clax-grok/live-feedback.md",
     "//plugins:shared/skill/harness/clax/asking.md",
     "//plugins:shared/skill/harness/clax/intro.md",
-    "//plugins:shared/skill/harness/pi/hosted.md",
     "//plugins:shared/skill/harness/pi/intro.md",
     "//plugins:shared/skill/hosted.md",
     "//plugins:shared/skill/intro.md",

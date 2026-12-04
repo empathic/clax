@@ -239,7 +239,6 @@ const ConnectInstanceArgs = Type.Object({
   reason: opt(str("Why you need it, in a sentence the person reads.")),
   request_id: opt(str("`request_id` from a previous call, to keep waiting on that request.")),
   timeout_s: opt(Type.Integer({ minimum: 0, description: "Seconds to wait for the person's answer (default 600, 50 under Codex)." })),
-  new_artifacts: opt(Type.Boolean({ description: "`true` to also ask the person to keep new artifacts on that instance: when they agree there, `publish` makes new artifacts on it." })),
 }, strict);
 
 const QueueRequestArgs = Type.Object({
@@ -2417,18 +2416,6 @@ class Tools {
    * waiting on `request_id`), then waits for their answer in polls of at
    * most [`REMOTE_REQUEST_MAX_WAIT_S`], up to `timeout_s`. */
   async connectInstance(ctx: ExtensionContext, a: Static<typeof ConnectInstanceArgs>): Promise<Json> {
-    const out: any = await this.connectRequest(ctx, a);
-    // The extension works through this machine's Clax alone, and asks no
-    // instance where new artifacts go.
-    if (a.new_artifacts) {
-      out.new_artifacts_changed = false;
-      out.note = "Pi does not ask where new artifacts go: the person sets it with `clax remote new-artifacts <address>`.";
-    }
-    return out;
-  }
-
-  /** [`connectInstance`]'s connection request and its wait. */
-  private async connectRequest(ctx: ExtensionContext, a: Static<typeof ConnectInstanceArgs>): Promise<Json> {
     const c = this.clientFor(ctx);
     await this.call(() => c.ensureSession());
     const wait = Math.min(Math.max(a.timeout_s ?? DEFAULT_ASK_WAIT_S, MIN_WAIT_S), MAX_ASK_WAIT_S);
@@ -3058,7 +3045,7 @@ export function claxExtension(opts: ClaxOptions = {}): (pi: ExtensionAPI) => voi
       "Read where to ask the person now: in Clax or in the terminal",
       WhereToAskArgs, ctx => tools.whereToAsk(ctx));
     define("connect_instance", "Clax connect instance",
-      "Ask the person to connect this Clax to another Clax instance, so you can read a page there (a `url_or_id` another tool refused with `remote_sign_in_required`). Pass `url_or_origin` (the page's URL, or the instance's origin) and a short `reason`; the person sees one card, in the inbox and in your thread, and approves on the other instance, or answers Not now or Never. Waits for the answer (up to `timeout_s`): `status` is `connected` (with `remote`, and for an artifact's URL `watch`: you are watching it, so you show there and what is sent to you there reaches you; call the refused tool again), `dismissed`, `muted`, `not_now` (with `until`), `expired`, or `open` with `call_again` (call again with `request_id`; write the `tell_terminal` line in chat). When the person asks to keep their Clax pages on an instance (\"keep my Clax pages on clax.dev\"), pass its address with `new_artifacts: true`: clax.dev asks them on its own approval page, and once they agree new artifacts are published there (`new_artifacts_changed`); for any other instance, and when they do not, a `note` says what to tell them. For clax.dev the person answers on its approval page and no card is shown here: `open` then has no `request_id`, so call again with the same arguments. You never see a code or a token.",
+      "Ask the person to connect this Clax to another Clax instance, so you can read a page there (a `url_or_id` another tool refused with `remote_sign_in_required`). Pass `url_or_origin` (the page's URL, or the instance's origin) and a short `reason`; the person sees one card, in the inbox and in your thread, and approves on the other instance, or answers Not now or Never. Waits for the answer (up to `timeout_s`): `status` is `connected` (with `remote`, and for an artifact's URL `watch`: you are watching it, so you show there and what is sent to you there reaches you; call the refused tool again), `dismissed`, `muted`, `not_now` (with `until`), `expired`, or `open` with `call_again` (call again with `request_id`; write the `tell_terminal` line in chat). For clax.dev the person answers on its approval page and no card is shown here: `open` then has no `request_id`, so call again with the same arguments. You never see a code or a token.",
       "Ask the person to connect another Clax instance, and wait for the answer",
       ConnectInstanceArgs, (ctx, a) => tools.connectInstance(ctx, a));
 
