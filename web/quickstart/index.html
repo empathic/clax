@@ -173,7 +173,7 @@
   const LOOPBACK = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(new URL(CLAXDEV).hostname);
   /** The hosted Clax's name in the page's text. A loopback one says it is a Clax, so it is not read as "this machine". */
   const CLAXNAME = LOOPBACK ? `this Clax (${CLAXHOST})` : CLAXHOST;
-  /** Whether this copy of the page is served by a Clax on this machine (its `<ID>.localhost` site). */
+  /** Whether this copy of the page is served by a Clax on this machine (its `<ID>.localhost` site): its agent needs no sign-in. */
   const HERE_LOCAL = /\.localhost$/.test(location.hostname);
   /** How a link to CLAXDEV opens: in the top window on the landing page, else in a new tab. */
   const OUT = LANDING ? ' target="_top"' : ' target="_blank" rel="noopener"';
@@ -230,12 +230,6 @@
       body: `<p>Install the Clax plugin in your agent. Pick yours:</p>` },
     agent: { kind: "decision", kicker: "Decision", title: "Which agent do you use?",
       body: `<p>Install the Clax plugin in your agent. Pick yours:</p>` },
-    where: { kind: "decision", kicker: "Decision", title: "Where should your pages live?",
-      // A getter: the choice already made is marked.
-      get body() {
-        const on = (w) => (state.where === w ? ' class="on"' : "");
-        return `<div class="choices"><button type="button" data-where="hosted"${on("hosted")}><b>On ${CLAXNAME}</b><span>Links you can share, comments from anywhere</span></button><button type="button" data-where="local"${on("local")}><b>On this machine</b><span>Nothing more to set up</span></button></div>`;
-      } },
     "install-claude": { kind: "small", agent: "claude", kicker: "Install · Claude Code", title: "Claude Code", sub: "One command",
       body: `<p>In a terminal, run:</p>
         ${cmd("claude plugin marketplace add empathic/clax &amp;&amp; claude plugin install clax@clax")}
@@ -258,53 +252,31 @@
     "install-pi": { kind: "small", agent: "pi", kicker: "Install · Pi", title: "Pi", sub: "One command",
       body: `<p>In a terminal, run:</p>
         ${cmd("pi install npm:@empathic/clax-pi")}
-        <p>Then start a new Pi session.</p>` },
+        <p>Then start a new Pi session.</p>
+        <p class="muted-note">Pi works through a Clax on your machine: it reads and answers comments on this page, but cannot publish new versions of it yet.</p>` },
     "install-all": { kind: "small", agent: "all", kicker: "Install · every harness", title: "All local agents / CLI", sub: "Every harness at once",
       body: `<p>In a terminal, run:</p>
         ${cmds(INSTALL_ALL, true)}
-        <p><code>clax init</code> registers the plugin with every harness it finds. Start a new session in each.</p>` },
-    hosted: { kind: "small", kicker: "Step", title: `On ${CLAXNAME}`, sub: "Tell your agent once",
-      // A getter: Pi's pages stay on this machine. Any Clax but clax.dev is
-      // connected in the reader's own Clax, and the reader sets it with the
-      // command the agent gives. A loopback Clax goes by its whole address:
-      // its host alone does not say how to reach it.
-      get body() {
-        if (state.agent === "pi") return `<p>Pi keeps its pages on this machine for now. When you want a link, ask it to publish a page to ${CLAXNAME}.</p>`;
-        return `<p>Tell your agent:</p>
-        ${cmd(`Keep my Clax pages on ${LOOPBACK ? CLAXDEV : CLAXHOST}`, { plain: true })}
-        ${CLAXDEV === "https://clax.dev" ? "<p>Your browser asks you to approve. Press <b>Approve</b>.</p>" : "<p>Your browser asks you to connect it. Press <b>Connect</b>, then <b>Approve</b>. Then run the command your agent gives you.</p>"}
-        <p>The pages your agent makes are private until you share them.</p>`;
-      } },
-    local: { kind: "small", kicker: "Step", title: "On this machine", sub: "Nothing more to set up",
-      // A getter: PAGE_URL is known only once the shell answers.
-      get body() {
-        const own = HERE_LOCAL
-          ? `<p>This copy of the page is on your own Clax, so your agent can change it. Ask it to watch:</p>
-        ${cmd(PAGE_URL ? `Watch ${PAGE_URL} for my comments.` : `Watch the page "${PAGE_NAME}" (${ARTIFACT}) for my comments.`, { plain: true })}`
-          : `<p>This page lives on ${CLAXNAME}, so your agent cannot change it. Start with a page of your own. Ask your agent:</p>
-        ${cmd("Make me a Clax page that explains this repository, and open it.", { plain: true })}
-        <p>Then comment on that page: the loop below happens there.</p>`;
-        return `<p>Nothing more to set up, and no account. Clax runs on this machine, starts when your agent first uses it, and keeps your pages at <code>http://localhost:7480</code>.</p>
-        ${own}
-        <p class="muted-note">Want links to share later? Switch to ${CLAXNAME} any time.</p>`;
-      } },
+        <p><code>clax init</code> registers the plugin with every harness it finds. Start a new session in each.</p>
+        <p class="muted-note">Running Clax on your own machine? The <a href="https://github.com/empathic/clax#readme" target="_blank" rel="noopener">README</a> covers it.</p>` },
     claxbot: { kind: "small", kicker: "ClaxBot", title: "Use ClaxBot", sub: "Instead of Bringing Your Own Bot (BYOB)",
       body: `<p>ClaxBot is Clax's own agent. It runs on clax.dev, so there's nothing to install and it works from your browser. Use it instead of Bringing Your Own Bot (BYOB).</p>
         <p>It runs on your account's credits.</p>
         <p>Press <b>New</b> in your gallery and pick ClaxBot to build a page, or send any comment thread to ClaxBot.</p>` },
     attach: { kicker: "Step", title: "Attach your agent", sub: "So your comments here reach it",
-      // A getter: PAGE_URL is known only once the shell answers.
+      // A getter: PAGE_URL is known only once the shell answers. Any Clax
+      // but clax.dev is connected in the reader's own Clax.
       get body() { return `<p>Ask your agent, in its chat, to watch this page:</p>
         ${cmd(PAGE_URL ? `Watch ${PAGE_URL} for my comments.` : `Watch the page "${PAGE_NAME}" (${ARTIFACT}) for my comments.`, { plain: true })}
-        <p>Your agent shows up in this page's agent list, and a comment you send it here reaches it. To check, leave a comment here, write <code>@agent hello</code>, and send it: your agent should reply.</p>`; } },
+        ${HERE_LOCAL ? "" : CLAXDEV === "https://clax.dev" ? "<p>The first time, your browser asks you to approve this machine on clax.dev. Press <b>Approve</b>.</p>" : `<p>The first time, your browser asks you to connect ${CLAXNAME}. Press <b>Connect</b>, then <b>Approve</b>.</p>`}
+        <p>Your agent shows up in this page's agent list. A comment you send it here reaches it, and it publishes a new version of this page and replies. To check, leave a comment here, write <code>@agent hello</code>, and send it.</p>`; } },
     fork: { kind: "small", kicker: "Next", title: "Make it yours", sub: "Fork any page into your own copy", starter: `Fork the page "${PAGE_NAME}" (${ARTIFACT}) into a page of my own, open it, and watch it.`,
       body: `<p>Fork any page into your own copy that you can change however you like. Press <b>Fork</b> in its top bar (on a phone, it's in the ⋯ menu). Or ask your agent or ClaxBot, as below.</p>
         <p>This Quickstart is a good first page to fork: comment on your copy and watch it change.</p>` },
     comment: { kicker: "Step", title: "Comment on a page", sub: "Point at what you want changed",
-      // A getter: on the local route the page to comment on is the one their agent made.
-      get body() { return `<p>${localRoute() && !HERE_LOCAL ? "On the page your agent made" : "On this page or any page of yours"}, turn on comment mode, then do one of these:</p>
+      body: `<p>On this page or any page of yours, turn on comment mode, then do one of these:</p>
         <ul><li><b>Point</b> at an element</li><li><b>Select</b> some text</li><li><b>Drag</b> over part of an image or an area</li><li>Comment on the <b>whole page</b></li></ul>
-        <p>Ask for anything: "make the boxes blue", "add a step for our team's setup", "cut the parts I've done". A comment stays between people until you send it to an agent or ClaxBot.</p>`; } },
+        <p>Ask for anything: "make the boxes blue", "add a step for our team's setup", "cut the parts I've done". A comment stays between people until you send it to an agent or ClaxBot.</p>` },
     send: { kicker: "Step", title: "Send it to the agent", sub: "To your agent or ClaxBot",
       body: `<p>Press <b>Send to agent</b> on the thread, or write <code>@agent</code> in it. When several agents are watching, pick which one gets it, or write <code>@&lt;agent name&gt;</code>. To use ClaxBot, pick ClaxBot.</p>
         <h3>How the agent hears about it</h3>
@@ -318,8 +290,8 @@
     ask: { kind: "small", kicker: "Next", title: "A page from scratch", sub: "Ask your agent for anything", starter: "Make me a page that tracks …",
       body: `<p>Ask for anything you'd rather look at than read:</p>
         <ul><li>"Make me a dashboard of this week's test failures"</li><li>"Sketch three layouts for the settings screen"</li><li>"Chart the benchmark results"</li></ul>
-        <p>The agent publishes the page to Clax and gives you a link. Every page lands in the gallery.</p>
-        ${tip("Or start in the browser", "Press <b>New</b> in the gallery, give the page a title and a brief, and pick a connected agent to build it.")}` },
+        <p>To make it here, press <b>New</b> in your gallery, give the page a title and a brief, and pick your agent or ClaxBot to build it.</p>
+        <p class="muted-note">Asked in its own chat, your agent makes the page in the Clax on its machine.</p>` },
     data: { kind: "small", kicker: "Next", title: "Pages that do more", sub: "Data, live rooms, questions", starter: "Add a shared to-do list to this page.",
       body: `<p>Pages can do more than display. Ask your agent for:</p>
         <ul><li><b>Shared data</b>: a tracker or a sign-up sheet that keeps what people enter.</li><li><b>Live updates</b> while others view the page.</li><li><b>Questions</b> the agent asks you and you answer in the browser.</li>        <li><b>A tour of Clax</b> that points at its own buttons, as this page does.</li></ul>
@@ -340,24 +312,17 @@
   const INSTALLS = Object.keys(AGENTS).map((k) => `install-${k}`);
   const BRANCHES = ["fork", "ask", "data"];
   const EDGES = [
-    ["signin", "install"], ["signin", "claxbot"], ["install", "hosted"], ["install", "local"], ["hosted", "attach"],
-    ["attach", "comment"], ["local", "comment"], ["claxbot", "comment"],
+    ["signin", "install"], ["signin", "claxbot"], ["install", "attach"], ["attach", "comment"], ["claxbot", "comment"],
     ["change", "next"],
     ...BRANCHES.map((b) => ["next", b]), ...BRANCHES.map((b) => [b, "done"]),
   ];
-  // Two routes after sign-in: bring your own agent (install its plugin), or
-  // ClaxBot, which needs none of that. Saved "new" and null are the first.
-  // Bringing an agent forks again on where its pages live: on the hosted
-  // Clax (a sentence to the agent, then attach to this page), or on this
-  // machine, which needs no account and whose first loop runs on a page of
-  // its own Clax.
+  // Two routes after sign-in: bring your own agent (install its plugin, then
+  // attach it to this page), or ClaxBot, which needs none of that. Saved
+  // "new" and null are the first.
   const claxbotRoute = () => state.have === "claxbot";
-  const localRoute = () => !claxbotRoute() && state.where === "local";
   const core = () => claxbotRoute()
     ? ["signin", "claxbot", "comment", "send", "change"]
-    : localRoute()
-      ? ["install", "local", "comment", "send", "change"]
-      : ["signin", "install", "hosted", "attach", "comment", "send", "change"];
+    : ["signin", "install", "attach", "comment", "send", "change"];
   /** The number a step wears on this route: its place in the route, or null off it. */
   const numOf = (id) => { const i = core().indexOf(id.startsWith("install") ? "install" : id); return i < 0 ? null : i + 1; };
 
@@ -365,23 +330,23 @@
 
   // ---------- Storage ----------
   let db = null, user = null, uid = null;
-  const state = { have: null, agent: null, where: null, done: {} };
+  const state = { have: null, agent: null, done: {} };
   const LS = "clax-quickstart";
   try { const s = JSON.parse(localStorage.getItem(LS) || "null"); if (s) Object.assign(state, s); } catch (_) {}
   // A saved "already set up" is the bring-your-own route with the install done.
   // Link and Attach were two steps: either one done is the one Attach step done.
-  // An earlier page's connect step is the hosted step; before either, an attached agent had done it.
+  // Earlier versions of this page had steps for where the pages live
+  // (connect, hosted, local) and saved the choice (where): none is a step now.
   const normalize = () => {
     if (state.have === "existing") state.done.install = true;
     if (state.done.link) { state.done.attach = true; delete state.done.link; }
-    if (state.where !== "hosted" && state.where !== "local") state.where = null;
-    if (state.done.connect || (state.done.attach && !state.where)) state.done.hosted = true;
-    delete state.done.connect;
+    for (const k of ["connect", "hosted", "local"]) delete state.done[k];
+    delete state.where;
   };
   normalize();
   function save() {
     try { localStorage.setItem(LS, JSON.stringify(state)); } catch (_) {}
-    if (db && uid) db.doc(`data/users/${uid}/progress`).set({ have: state.have, agent: state.agent, where: state.where, done: state.done }).catch(() => {});
+    if (db && uid) db.doc(`data/users/${uid}/progress`).set({ have: state.have, agent: state.agent, done: state.done }).catch(() => {});
   }
 
   // A saved agent this version no longer offers (an earlier "other") is forgotten.
@@ -395,19 +360,15 @@
   let selected = null;
 
   const isDone = (id) => !!state.done[id.startsWith("install-") ? "install" : id];
-  const BYO = ["install", "agent", "hosted", "local", "attach"];
-  const nodeDim = (id) => (claxbotRoute() && (BYO.includes(id) || INSTALLS.includes(id)))
+  const nodeDim = (id) => (claxbotRoute() && (id === "install" || id === "agent" || id === "attach" || INSTALLS.includes(id)))
     || (!claxbotRoute() && id === "claxbot")
-    || (localRoute() && (id === "signin" || id === "hosted" || id === "attach"))
-    || (!claxbotRoute() && state.where === "hosted" && id === "local")
     || (INSTALLS.includes(id) && state.agent && NODES[id].agent !== state.agent);
   const ideasFor = (id) => ideas.filter((i) => i.step === (id.startsWith("install") ? "install" : id));
   /** Stages that mean the idea is built: the step no longer waits on it. */
   const DONE_STATUS = new Set(["implemented", "shipped"]);
 
-  /** The fork after sign-in: bring your own agent on the left (install,
-   * then its pages on the hosted Clax, with attach, or on this machine),
-   * ClaxBot on the right. All rejoin at the core loop. */
+  /** The fork after sign-in: bring your own agent (install, then attach)
+   * on the left, ClaxBot on the right. Both rejoin at the core loop. */
   function buildSplit(row) {
     row.classList.add("split");
     const left = document.createElement("div"); left.className = "lane lane-new";
@@ -417,13 +378,11 @@
     b.classList.add("install-box");
     b.insertAdjacentHTML("beforeend", `<span class="chips">${Object.keys(AGENTS).map((k) => `<button type="button" class="chip-agent" data-go="install-${k}" data-pick="${k}" style="--brand:${BRAND[k].color}" title="${AGENTS[k].label}"><span class="mark">${BRAND[k].mark}</span><span>${AGENTS[k].label}</span></button>`).join("")}</span><button type="button" class="linkbtn skip" data-go="attach" data-skip>Already connected? Skip to Attach</button>`);
     top.appendChild(b);
-    const where = document.createElement("div"); where.className = "row where";
-    const hosted = document.createElement("div"); hosted.className = "where-col";
-    hosted.append(makeBox("hosted"), makeBox("attach"));
-    const here = document.createElement("div"); here.className = "where-col";
-    here.appendChild(makeBox("local"));
-    where.append(hosted, here);
-    left.append(top, where);
+    const at = document.createElement("div"); at.className = "row";
+    const ab = makeBox("attach");
+    ab.classList.add("install-box");
+    at.appendChild(ab);
+    left.append(top, at);
     right.appendChild(makeBox("claxbot"));
     row.append(left, right);
   }
@@ -567,7 +526,7 @@
       el.classList.toggle("sel", id === selected);
       const num = el.querySelector(":scope > .n > span");
       if (num && id !== "done") num.textContent = numOf(id) ?? "";
-      el.querySelectorAll(":scope > .fab").forEach((f) => { const on = !!state.done[f.dataset.toggle]; f.classList.toggle("on", on); f.setAttribute("aria-pressed", String(on)); f.classList.toggle("beckon", f.dataset.toggle === "signin" && !Object.keys(state.done).length && !localRoute()); });
+      el.querySelectorAll(":scope > .fab").forEach((f) => { const on = !!state.done[f.dataset.toggle]; f.classList.toggle("on", on); f.setAttribute("aria-pressed", String(on)); f.classList.toggle("beckon", f.dataset.toggle === "signin" && !Object.keys(state.done).length); });
       el.querySelectorAll("[data-pick]").forEach((c) => c.classList.toggle("on", c.dataset.pick === state.agent));
     }
     const CORE = core();
@@ -694,9 +653,7 @@
   function nextOf(id) {
     if (BRANCHES.includes(id)) return "done";
     if (id === "install" || id === "agent") return state.agent ? `install-${state.agent}` : null;
-    if (id.startsWith("install-")) return state.where || "where";
-    if (id === "hosted") return "attach";
-    if (id === "local") return "comment";
+    if (id.startsWith("install-")) return "attach";
     const c = [...core(), "next"], i = c.indexOf(id);
     return i < 0 || i === c.length - 1 ? null : c[i + 1];
   }
@@ -709,7 +666,6 @@
     if (t.dataset.show !== undefined || t.dataset.comment !== undefined) return shellClick(t);
     if (t.dataset.skip) { skipInstall(); return select("attach"); }
     if (t.dataset.agent) { state.agent = t.dataset.agent; state.have = "new"; save(); return select(`install-${state.agent}`); }
-    if (t.dataset.where) { state.where = t.dataset.where; state.have = "new"; save(); return select(state.where); }
     if (t.dataset.done) {
       state.done[t.dataset.done] = true; save();
       const nx = nextOf(selected);
@@ -719,10 +675,10 @@
     if (t.dataset.go) return select(t.dataset.go);
   });
   document.getElementById("p-close").addEventListener("click", () => panel.classList.remove("open"));
-  document.getElementById("reset").addEventListener("click", () => { state.have = null; state.agent = null; state.where = null; state.done = {}; save(); select("signin"); });
+  document.getElementById("reset").addEventListener("click", () => { state.have = null; state.agent = null; state.done = {}; save(); select("signin"); });
 
-  /** "Already connected": the hosted route with the install and its own step done. */
-  function skipInstall() { state.have = "existing"; state.where = "hosted"; state.done.install = true; state.done.hosted = true; save(); }
+  /** "Already connected": the bring-your-own route with the install done. */
+  function skipInstall() { state.have = "existing"; state.done.install = true; save(); }
 
   // Clicking a route's box chooses that route; an unchosen install box switches the agent.
   chart.addEventListener("click", (e) => {
@@ -730,9 +686,6 @@
     if (e.target.closest("[data-skip]")) skipInstall();
     if (b && b.dataset.id === "claxbot" && !e.target.closest("a, button")) { state.have = "claxbot"; save(); refreshNodes(); }
     if (b && b.dataset.id === "install" && claxbotRoute() && !e.target.closest("a, button")) { state.have = "new"; save(); refreshNodes(); }
-    // Clicking a where-box chooses where the pages live; Attach belongs to the hosted route.
-    const where = b && !e.target.closest("a, button") && { hosted: "hosted", attach: "hosted", local: "local" }[b.dataset.id];
-    if (where) { state.where = where; state.have = "new"; save(); refreshNodes(); }
     const pick = e.target.closest("[data-pick]");
     if (pick) { state.agent = pick.dataset.pick; state.have = "new"; save(); refreshNodes(); }
     if (b && INSTALLS.includes(b.dataset.id) && !e.target.closest("a, button")) { state.agent = NODES[b.dataset.id].agent; state.have = "new"; save(); refreshNodes(); }
@@ -798,7 +751,7 @@
   function route() {
     const id = decodeURIComponent(location.hash.slice(1)).replace(/^start\//, "");
     // Links from the ideas page and older links name steps this chart has folded together.
-    const to = NODES[id] ? id : { invite: "done", share: "done", devserver: "next", link: "attach", have: "install", connect: "hosted" }[id];
+    const to = NODES[id] ? id : { invite: "done", share: "done", devserver: "next", link: "attach", have: "install", connect: "attach", hosted: "attach", where: "install", local: "install" }[id];
     if (to) select(to);
     requestAnimationFrame(drawEdges);
   }
@@ -824,14 +777,14 @@
       syncShow(panel); syncShow(chart);
       try { placed(await shell.address()); } catch (_) {}
       // The open panel names PAGE_URL: draw it again with the shell's answer, keeping its scroll.
-      if (selected === "attach" || selected === "local") { const pb = panel.querySelector(".pb"), top = pb.scrollTop; select(selected, { quiet: true }); pb.scrollTop = top; }
+      if (selected === "attach") { const pb = panel.querySelector(".pb"), top = pb.scrollTop; select(selected, { quiet: true }); pb.scrollTop = top; }
     }
     try { uid = user ? await user.id() : null; } catch (_) {}
     if (!db) { await noticeSignIn(); return; }
     if (uid) {
       try {
         const snap = await db.doc(`data/users/${uid}/progress`).get();
-        if (snap.exists) { const d = snap.data(); state.agent = d.agent ?? state.agent; state.have = d.have ?? state.have; state.where = d.where ?? state.where; state.done = Object.assign({}, state.done, d.done || {}); knownAgent(); normalize(); wasComplete = null; }
+        if (snap.exists) { const d = snap.data(); state.agent = d.agent ?? state.agent; state.have = d.have ?? state.have; state.done = Object.assign({}, state.done, d.done || {}); knownAgent(); normalize(); wasComplete = null; }
         else save();
       } catch (_) {}
       refreshNodes();
