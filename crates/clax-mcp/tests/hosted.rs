@@ -539,6 +539,108 @@ fn mode_of(p: &std::path::Path) -> u32 {
     std::fs::metadata(p).unwrap().permissions().mode() & 0o777
 }
 
+/// A call that names no artifact is made here, signed in or not. A page's
+/// ID alone that this machine's Clax does not hold is found on the hosted
+/// Clax that holds it, by a session that never saw it there (a resumed
+/// one); one this machine's Clax holds stays here.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_id_alone_is_found_on_the_hosted_clax_that_holds_it() {
+    let public = Public::new().await;
+    let local = TestServer::spawn().await;
+    public.sign_in_home(&local.home).await;
+    let t = tools(&local, "cc-7");
+
+    let here = ok(
+        &t,
+        "publish",
+        json!({"html": "<title>Plan</title><h1>Plan</h1>"}),
+    )
+    .await;
+    let mine = here["artifact_id"].as_str().unwrap();
+    assert!(
+        here["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("http://localhost:"),
+        "{here}"
+    );
+    let listed = ok(&t, "list", json!({})).await;
+    assert!(listed.get("on").is_none(), "{listed}");
+
+    // A page the person made there, named by its ID alone.
+    let aid = public.publish().await;
+    let v2 = ok(
+        &t,
+        "publish",
+        json!({"id": aid, "html": "<title>Plan</title><h1>v2</h1>", "if_version": 1}),
+    )
+    .await;
+    assert_eq!(
+        (&v2["version"], &v2["url"]),
+        (&json!(2), &json!(format!("{}/a/{aid}", public.origin))),
+        "{v2}"
+    );
+    let resumed = tools(&local, "cc-7");
+    let r = ok(&resumed, "read", json!({"url_or_id": aid})).await;
+    assert_eq!(
+        (&r["artifact_id"], &r["version"]),
+        (&json!(aid), &json!(2)),
+        "{r}"
+    );
+    let r = ok(&resumed, "read", json!({"url_or_id": mine})).await;
+    assert_eq!(r["artifact_id"], json!(mine), "{r}");
+    assert_eq!(artifacts_of(&local).await.len(), 1);
+    // An ID neither holds is this machine's to refuse.
+    let (v, failed) = call(&resumed, "read", json!({"url_or_id": "7q3k9mzx2b4t"})).await;
+    assert!(failed, "{v}");
+    assert_eq!(v["error"]["code"], "not_found", "{v}");
+
+    // A question asked on a page there is withdrawn there.
+    let asked = ok(
+        &resumed,
+        "ask",
+        json!({"url_or_id": aid, "in_terminal": true,
+               "questions": [{"question": "Blue or green?", "header": "Colour"}]}),
+    )
+    .await;
+    let question = asked["question_id"].as_str().unwrap().to_string();
+    let withdrawn = ok(
+        &resumed,
+        "ask",
+        json!({"question_id": question, "cancel": true}),
+    )
+    .await;
+    assert_eq!(withdrawn["question_id"], json!(question), "{withdrawn}");
+}
+
+/// A hosted Clax that answers for an ID this machine's Clax holds does not
+/// take it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hosted_clax_cannot_take_an_id_held_here() {
+    let claims = Fake::start(|_, _, _| {
+        (
+            200,
+            String::new(),
+            json!({"artifact": {"id": "x"}, "version": {"number": 1}}),
+        )
+    })
+    .await;
+    let local = TestServer::spawn().await;
+    sign_in_to(&local.home, &claims.origin, "cxa_claims");
+    let t = tools(&local, "cc-16");
+    let here = ok(
+        &t,
+        "publish",
+        json!({"html": "<title>Mine</title><h1>Mine</h1>"}),
+    )
+    .await;
+    let resumed = tools(&local, "cc-16");
+    let r = ok(&resumed, "read", json!({"url_or_id": here["artifact_id"]})).await;
+    assert_eq!(r["artifact_id"], here["artifact_id"], "{r}");
+    assert!(resumed.hosted_tools().is_empty());
+    assert!(claims.seen().is_empty(), "{:?}", claims.seen());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_public_clax_is_signed_in_to_on_its_own_approval_page_once() {
     let public = Public::new().await;

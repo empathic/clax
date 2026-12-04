@@ -1729,8 +1729,9 @@ impl ClaxTools {
     /// on the hosted Clax of its exact origin; a running local daemon is
     /// asked first, since the public copy of an artifact it pushed is the
     /// local artifact, and a site address is its hosted Clax's. An ID alone
-    /// is on the hosted Clax this session saw it on. A URL on the public
-    /// Clax this machine is not signed in to is one to sign in to.
+    /// is on the hosted Clax this session saw it on, else on one this home
+    /// is signed in to that holds it ([`Self::holder_of`]). A URL on the
+    /// public Clax this machine is not signed in to is one to sign in to.
     async fn place_of(&self, hosted: &crate::hosted::Hosted, address: &str) -> Place {
         use clax_core::hosted::SignIn;
         let home = hosted.home();
@@ -1746,7 +1747,9 @@ impl ClaxTools {
                     Some(o) if self.client.has_artifact_if_running(&id).await != Some(true) => {
                         Some(o)
                     }
-                    _ => None,
+                    Some(_) => None,
+                    // Not seen in this process (a resumed session).
+                    None => self.holder_of(hosted, &id).await,
                 },
             };
             return match origin {
@@ -1783,6 +1786,28 @@ impl ClaxTools {
                 None => Place::Here,
             },
         }
+    }
+
+    /// The hosted Clax this home is signed in to that holds artifact `id`.
+    /// Asked only when the local Clax does not hold it (this home has no
+    /// store, or its daemon answers 404), so no hosted Clax takes an ID
+    /// the local Clax holds.
+    async fn holder_of(&self, hosted: &crate::hosted::Hosted, id: &str) -> Option<String> {
+        let home = hosted.home();
+        let sign_ins = clax_core::hosted::SignIn::all(home);
+        if sign_ins.is_empty()
+            || (home.db_path().exists() && self.client.has_artifact(id).await != Some(false))
+        {
+            return None;
+        }
+        for s in sign_ins {
+            let there = DaemonClient::new(s.origin.clone(), String::new(), None)
+                .with_remote(std::sync::Arc::new(s.remote(home)));
+            if there.has_artifact(id).await == Some(true) {
+                return Some(s.origin);
+            }
+        }
+        None
     }
 
     /// The call made on the hosted Clax at `origin`: with its tools when

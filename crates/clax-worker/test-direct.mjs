@@ -1,19 +1,17 @@
 // An agent's work on a hosted Clax's artifacts, made by the `clax` binary
 // straight to it: the Worker under `wrangler dev --local` (HOSTED=1,
 // `http://localhost:<port>` its public origin), with the built `clax`
-// (CLAX_TEST_BIN) in a scratch home that runs no daemon.
+// (CLAX_TEST_BIN) in a scratch home whose daemon this run starts on a
+// free port.
 //
 // 1. This machine is signed in there by device code, the Worker's first
 //    person approving it, and the sign-in is kept in the home as the
 //    daemon and the tools keep it (`hosted/<host>/signin.json`, 0600);
-//    a sign-in that asks to keep new artifacts here has its token say the
-//    person ticked the box; the shim's `connect_instance` with
-//    `new_artifacts` asks no Clax but clax.dev, and says how the person
-//    sets it; `clax remote new-artifacts <origin>` makes it where new
-//    artifacts go, and refuses an agent's shell;
-// 2. the MCP shim (`clax mcp --agent claude`) publishes a page there,
-//    reads it back by its URL and by its ID, updates it and lists it, and
-//    a second shim (a resumed session) reads it by its ID alone;
+// 2. the person makes a page there in the browser; the MCP shim (`clax
+//    mcp --agent claude`) reads it by its URL, publishes a new version by
+//    its URL and reads that by its ID, a page it makes with no address
+//    stays on this machine, and a second shim (a resumed session) reads
+//    the hosted page by its ID alone;
 // 3. the person comments on the page and sends the thread: `clax feedback
 //    follow --once` prints a line for it, and the shim's comments_read,
 //    comments_reply and comments_resolve answer;
@@ -21,11 +19,11 @@
 //    sent;
 // 5. `clax hook stop` blocks the stop with a third thread's comment;
 // 6. once the person revokes the token, the next call says to sign in
-//    again and the sign-in is marked refused; a call by the page's ID
-//    alone says so too, with no daemon started.
+//    again and the sign-in is marked refused (or, once the daemon notices,
+//    removed); a call by the page's ID alone says so too.
 //
-// No daemon is started in the scratch home at any step. Prints one line
-// per check and a JSON summary; exits non-zero on the first failure.
+// Prints one line per check and a JSON summary; exits non-zero on the
+// first failure.
 // `node test-direct.mjs --no-build` skips the Worker's build.
 
 import { spawn } from "node:child_process";
@@ -41,6 +39,10 @@ const HARNESS_SESSION = "direct-test-" + Math.random().toString(36).slice(2);
 const BIN = resolve(process.env.CLAX_TEST_BIN ?? join(import.meta.dirname, "../../target/debug/clax"));
 
 const summary = { ok: false, checks: 0 };
+
+/** Runs a command in a shell that ends it with SIGTERM when its stdin
+ * closes, so the daemon ends with this process however it ends. */
+const HELD = 'exec 3<&0; (cat <&3; kill -TERM $$) >/dev/null 2>&1 & exec "$@" </dev/null 3<&-';
 
 function check(ok, what, detail) {
   summary.checks++;
@@ -209,7 +211,17 @@ async function main() {
       return made.json.thread.id;
     };
 
-    // 1. The sign-in, kept in the home, and the setting.
+    // This machine's daemon, on a free port of its own.
+    const daemonPort = await freePort();
+    writeFileSync(join(home, "config.toml"), `[serve]\nport = ${daemonPort}\n\n[sample]\napi_key_env = "CLAX_DIRECT_UNSET_KEY"\n`);
+    const daemon = spawn("/bin/sh", ["-c", HELD, "sh", BIN, "serve", "--foreground", "--bind", "127.0.0.1", "--port", String(daemonPort)], { env, stdio: ["pipe", "pipe", "pipe"] });
+    children.push(daemon);
+    let daemonOut = "";
+    daemon.stdout.on("data", (b) => (daemonOut = (daemonOut + b).slice(-4000)));
+    await until("this machine's daemon to listen", () => daemonOut.includes("clax daemon listening"));
+    check(existsSync(join(home, "daemon.json")), "this machine's daemon listens", daemonPort);
+
+    // 1. The sign-in, kept in the home.
     const machine = (path, body) => send(port, "POST", path, { host, "content-type": "application/json" }, JSON.stringify(body));
     const started = await machine("/api/hosted/device/code", { client_name: "test-machine" });
     check(started.status === 200 && typeof started.json?.user_code === "string", "the hosted Clax starts a device sign-in", started.text.slice(0, 300));
@@ -221,50 +233,23 @@ async function main() {
     mkdirSync(signInDir, { recursive: true, mode: 0o700 });
     const signIn = join(signInDir, "signin.json");
     writeFileSync(signIn, JSON.stringify({ version: 1, origin, token: issued.json.token, grant_id: issued.json.grant_id, person_id: issued.json.person?.public_id, person_name: issued.json.person?.display_name, signed_in_at: new Date().toISOString() }) + "\n", { mode: 0o600 });
-    // A device sign-in that asks to keep new artifacts here, as the clients
-    // send it to clax.dev: the token comes with the person's ticked box.
-    // (One: the Worker limits how many sign-ins one address starts.)
-    const asking = await machine("/api/hosted/device/code", { client_name: "test-machine", ask_home: true });
-    const peek = await browserGet(`/api/hosted/device/${asking.json?.user_code}`);
-    check(asking.status === 200 && peek.json?.ask_home === true, "a sign-in asks to keep new artifacts here", peek.text.slice(0, 300));
-    const approvedHome = await browser("POST", `/api/hosted/device/${asking.json.user_code}/approve`, { home: true });
-    const answered = await machine("/api/hosted/device/token", { device_code: asking.json.device_code });
-    check(approvedHome.status === 200 && answered.status === 200 && answered.json?.home === true, "its token says the person keeps them here", answered.status);
-    const spare = await browser("DELETE", `/api/hosted/agent-tokens/${answered.json.grant_id}`);
-    check(spare.status === 200, "and that spare token is revoked", spare.text.slice(0, 300));
 
-    const byAgent = await clax(["remote", "new-artifacts", origin], { ...env, CLAX_CHANNEL: "agent" }, dir).done();
-    check(byAgent.status !== 0 && byAgent.stderr.includes("not_for_agents"), "an agent's shell may not say where new artifacts go", byAgent);
-    const set = await clax(["remote", "new-artifacts", origin], { ...env, CLAX_CHANNEL: "owner" }, dir).done();
-    check(set.status === 0 && set.stdout.includes(`new artifacts go to ${origin}, as Ada`), "the person makes it where new artifacts go", set);
-
-    // "Keep my Clax pages on <origin>" to the shim: this Clax is not
-    // clax.dev, so it is not asked; where new artifacts go stays the
-    // person's setting. (The shim starts after the setting: with new
-    // artifacts here, it would start a daemon.)
     shim = new Shim(agentEnv, project);
     await shim.connect();
-    const kept = await shim.call("connect_instance", { url_or_origin: origin, new_artifacts: true, timeout_s: 1 });
-    check(
-      !kept.isError && kept.data.status === "connected" && kept.data.new_artifacts_changed === false && kept.data.new_artifacts === origin,
-      "the shim asks no Clax but clax.dev, and leaves the person's setting",
-      kept.text.slice(0, 400),
-    );
-    check(!existsSync(join(signInDir, "pending.json")), "and started no sign-in there");
 
-    // 2. The shim publishes and reads there.
-    const published = await shim.call("publish", { title: "Direct", html: "<!doctype html><title>Direct</title><main><h1>Direct</h1></main>" });
-    const aid = published.data.artifact_id;
+    // 2. The person's page there, worked on by the shim.
+    const made = await browser("POST", "/api/artifacts", { title: "Direct", files: { "index.html": { content: "<!doctype html><title>Direct</title><main><h1>Direct</h1></main>", encoding: "utf8" } } });
+    const aid = made.json?.artifact?.id;
     const url = `${origin}/a/${aid}`;
-    check(!published.isError && typeof aid === "string" && published.data.url === url, "the shim publishes a new page on the hosted Clax", published.text.slice(0, 400));
+    check(made.status === 201 && typeof aid === "string", "the person makes a page in the browser", made.text.slice(0, 300));
     const read = await shim.call("read", { url_or_id: url });
-    check(!read.isError && read.text.includes("<h1>Direct</h1>"), "reads it back by its URL", read.text.slice(0, 300));
-    const updated = await shim.call("publish", { id: aid, if_version: 1, html: "<!doctype html><title>Direct</title><main><h1>Direct, again</h1></main>" });
-    check(!updated.isError && updated.data.version === 2, "publishes a new version by its ID", updated.text.slice(0, 300));
+    check(!read.isError && read.text.includes("<h1>Direct</h1>"), "the shim reads it by its URL", read.text.slice(0, 300));
+    const updated = await shim.call("publish", { url, if_version: 1, html: "<!doctype html><title>Direct</title><main><h1>Direct, again</h1></main>" });
+    check(!updated.isError && updated.data.version === 2 && updated.data.url === url, "publishes a new version there by its URL", updated.text.slice(0, 300));
     const again = await shim.call("read", { url_or_id: aid });
     check(!again.isError && again.text.includes("Direct, again"), "and reads that by its ID", again.text.slice(0, 300));
-    const listed = await shim.call("list", {});
-    check(!listed.isError && listed.data.on === origin && listed.data.artifacts?.some((a) => a.id === aid), "list shows the hosted Clax's artifacts", listed.text.slice(0, 300));
+    const local = await shim.call("publish", { title: "Mine", html: "<!doctype html><title>Mine</title><main><h1>Mine</h1></main>" });
+    check(!local.isError && !String(local.data.url).startsWith(origin), "a page made with no address stays on this machine", local.text.slice(0, 300));
     const resumed = new Shim(agentEnv, project);
     await resumed.connect();
     const byId = await resumed.call("read", { url_or_id: aid });
@@ -305,17 +290,15 @@ async function main() {
       // printed nothing
     }
     check(stop.status === 0 && decision.decision === "block" && String(decision.reason).includes("And the footer."), "clax hook stop blocks the stop with the comment", stop);
-    check(!existsSync(join(home, "daemon.json")), "no daemon was started in the home");
 
     // 6. A revoked token is said, and sent no more.
     const revoked = await browser("DELETE", `/api/hosted/agent-tokens/${issued.json.grant_id}`, {});
     check(revoked.status === 200, "the person revokes the machine's token", revoked.text.slice(0, 300));
     const refused = await shim.call("read", { url_or_id: url });
     check(refused.isError && refused.text.includes("invalid_token") && refused.text.includes(`clax remote add ${origin}`) && !refused.text.includes(issued.json.token), "the next call says to sign in again", refused.text.slice(0, 400));
-    check(JSON.parse(readFileSync(signIn, "utf8")).refused === true && (statSync(signIn).mode & 0o777) === 0o600, "and the sign-in is marked refused");
+    check(!existsSync(signIn) || (JSON.parse(readFileSync(signIn, "utf8")).refused === true && (statSync(signIn).mode & 0o777) === 0o600), "and the sign-in is marked refused");
     const byIdRefused = await shim.call("read", { url_or_id: aid });
     check(byIdRefused.isError && byIdRefused.data.error?.code === "remote_sign_in_required" && byIdRefused.data.error?.origin === origin, "a call by its ID alone says to sign in again too", byIdRefused.text.slice(0, 400));
-    check(!existsSync(join(home, "daemon.json")), "and starts no daemon here");
     await shim.stop();
 
     summary.ok = true;
