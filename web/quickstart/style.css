@@ -171,7 +171,6 @@
   .choices button b { display: block; }
   .choices button span { color: var(--muted); font-size: 13px; }
   .choices .brandchoice { display: flex; align-items: center; gap: 12px; border-left: 4px solid var(--brand); }
-  .choices .brandchoice > span:last-child { color: inherit; font-size: inherit; }
   .choices .brandchoice .mark { flex: none; width: 24px; height: 24px; color: var(--brand); }
   .choices .brandchoice .mark svg { width: 100%; height: 100%; display: block; }
   .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }

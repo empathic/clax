@@ -208,12 +208,12 @@
   };
 
   const AGENTS = {
-    claude: { label: "Claude Code", sub: "One command" },
-    codex:  { label: "Codex", sub: "One command" },
-    grok:   { label: "Grok Build", sub: "One command" },
-    antigravity: { label: "Antigravity", sub: "One command" },
-    pi:     { label: "Pi", sub: "One command" },
-    all:    { label: "All local agents / CLI", sub: "Every harness at once" },
+    claude: { label: "Claude Code" },
+    codex:  { label: "Codex" },
+    grok:   { label: "Grok Build" },
+    antigravity: { label: "Antigravity" },
+    pi:     { label: "Pi" },
+    all:    { label: "All local agents / CLI" },
   };
 
   // The README's install for every harness at once: the clax command, then clax init.
@@ -230,31 +230,31 @@
       body: `<p>Install the Clax plugin in your agent. Pick yours:</p>` },
     agent: { kind: "decision", kicker: "Decision", title: "Which agent do you use?",
       body: `<p>Install the Clax plugin in your agent. Pick yours:</p>` },
-    "install-claude": { kind: "small", agent: "claude", kicker: "Install · Claude Code", title: "Claude Code", sub: "One command",
+    "install-claude": { kind: "small", agent: "claude", kicker: "Install · Claude Code", title: "Claude Code",
       body: `<p>In a terminal, run:</p>
         ${cmd("claude plugin marketplace add empathic/clax &amp;&amp; claude plugin install clax@clax")}
         <p>Then start a new Claude Code session.</p>
         ${fold("Fewer prompts", `Claude Code asks before each tool call. To allow Clax's, add <code>"mcp__plugin_clax_clax__*"</code> to <code>permissions.allow</code> in <code>~/.claude/settings.json</code>.`)}` },
-    "install-codex": { kind: "small", agent: "codex", kicker: "Install · Codex", title: "Codex", sub: "One command",
+    "install-codex": { kind: "small", agent: "codex", kicker: "Install · Codex", title: "Codex",
       body: `<p>In a terminal, run:</p>
         ${cmd("codex plugin marketplace add empathic/clax &amp;&amp; codex plugin add clax@clax")}
         <p>Then start a new Codex session.</p>` },
-    "install-grok": { kind: "small", agent: "grok", kicker: "Install · Grok Build", title: "Grok Build", sub: "One command",
+    "install-grok": { kind: "small", agent: "grok", kicker: "Install · Grok Build", title: "Grok Build",
       body: `<p>In a terminal, run:</p>
         ${cmd("grok plugin install empathic/clax#plugins/clax-grok --trust")}
         <p>Then start a new Grok session.</p>
         ${fold("Fewer prompts", "Grok asks before every tool call. For headless runs, pass <code>--always-approve</code>.")}` },
-    "install-antigravity": { kind: "small", agent: "antigravity", kicker: "Install · Antigravity", title: "Antigravity", sub: "One command",
+    "install-antigravity": { kind: "small", agent: "antigravity", kicker: "Install · Antigravity", title: "Antigravity",
       body: `<p>In a terminal, run:</p>
         ${cmd("agy plugin install https://github.com/empathic/clax/tree/main/plugins/clax-antigravity")}
         <p>Then start a new <code>agy</code> session.</p>
         ${fold("Fewer prompts", `Antigravity asks before every tool call. To allow Clax's, add <code>"mcp(clax-antigravity_clax/*)"</code> to <code>permissions.allow</code> in <code>~/.gemini/antigravity-cli/settings.json</code>.`)}` },
-    "install-pi": { kind: "small", agent: "pi", kicker: "Install · Pi", title: "Pi", sub: "One command",
+    "install-pi": { kind: "small", agent: "pi", kicker: "Install · Pi", title: "Pi",
       body: `<p>In a terminal, run:</p>
         ${cmd("pi install npm:@empathic/clax-pi")}
         <p>Then start a new Pi session.</p>
         <p class="muted-note">Pi works through a Clax on your machine: it reads and answers comments on this page, but cannot publish new versions of it yet.</p>` },
-    "install-all": { kind: "small", agent: "all", kicker: "Install · every harness", title: "All local agents / CLI", sub: "Every harness at once",
+    "install-all": { kind: "small", agent: "all", kicker: "Install · every harness", title: "All local agents / CLI",
       body: `<p>In a terminal, run:</p>
         ${cmds(INSTALL_ALL, true)}
         <p><code>clax init</code> registers the plugin with every harness it finds. Start a new session in each.</p>
@@ -483,7 +483,7 @@
         b.className = "node" + (n.kind === "small" ? " small" : "") + (INSTALLS.includes(id) ? " inst" : "") + (n.kind === "terminal" ? " terminal" : "");
         const brand = n.agent && BRAND[n.agent];
         if (brand) b.style.setProperty("--brand", brand.color);
-        b.innerHTML = `<span class="n"><span>${label}</span></span>${brand ? `<span class="mark">${brand.mark}</span>` : ""}<span class="t">${n.title}</span><span class="s">${n.sub || ""}</span>${fab(id)}`;
+        b.innerHTML = `<span class="n"><span>${label}</span></span>${brand ? `<span class="mark">${brand.mark}</span>` : ""}<span class="t">${n.title}</span>${n.sub ? `<span class="s">${n.sub}</span>` : ""}${fab(id)}`;
       }
       if (n.cta) { b.insertAdjacentHTML("beforeend", `<span class="cta">${n.cta}</span>`); b.classList.add("has-cta"); }
       els[id] = b;
@@ -618,7 +618,7 @@
     document.getElementById("p-title").textContent = n.kind === "small" && n.agent ? `Install for ${n.title}` : n.title;
     let html = n.body;
     if (id === "agent" || id === "install") {
-      html += `<div class="choices">${Object.entries(AGENTS).map(([k, a]) => `<button type="button" data-agent="${k}" class="brandchoice${state.agent === k ? " on" : ""}" style="--brand:${BRAND[k].color}"><span class="mark">${BRAND[k].mark}</span><span><b>${a.label}</b><span>${a.sub}</span></span></button>`).join("")}</div><p class="muted-note">Already connected? <button type="button" class="linkbtn" data-go="attach" data-skip>Skip to Attach</button></p>`;
+      html += `<div class="choices">${Object.entries(AGENTS).map(([k, a]) => `<button type="button" data-agent="${k}" class="brandchoice${state.agent === k ? " on" : ""}" style="--brand:${BRAND[k].color}"><span class="mark">${BRAND[k].mark}</span><b>${a.label}</b></button>`).join("")}</div><p class="muted-note">Already connected? <button type="button" class="linkbtn" data-go="attach" data-skip>Skip to Attach</button></p>`;
     }
     if (id === "next") {
       html += `<div class="choices">${BRANCHES.map((b) => `<button type="button" data-go="${b}"><b>${NODES[b].title}</b><span>${NODES[b].sub}</span></button>`).join("")}</div>`;
