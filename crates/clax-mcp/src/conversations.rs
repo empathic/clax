@@ -96,11 +96,9 @@ impl Conversations {
                     harness_session_id: root.map(str::to_string),
                     ..self.base.clone()
                 });
-                let beat = tokio::spawn(crate::shim::beat(client.clone(), self.heartbeat));
-                Conversation {
-                    tools: self.template.for_client(client),
-                    beat,
-                }
+                let tools = self.template.for_client(client);
+                let beat = tokio::spawn(crate::shim::beat(tools.clone(), self.heartbeat));
+                Conversation { tools, beat }
             })
             .tools
             .clone();

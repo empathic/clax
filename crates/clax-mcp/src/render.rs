@@ -94,6 +94,19 @@ impl Handover {
         self
     }
 
+    /// This handover with `more`, another Clax's, after it.
+    pub fn and(mut self, more: Handover) -> Handover {
+        self.feedback.extend(more.feedback);
+        self.answers.extend(more.answers);
+        self.withheld.extend(more.withheld);
+        self.notes.extend(more.notes);
+        self.text = match (self.text, more.text) {
+            (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() => Some(format!("{a}\n\n{b}")),
+            (a, b) => a.filter(|t| !t.is_empty()).or(b),
+        };
+        self
+    }
+
     /// Whether nothing was handed over.
     pub fn is_empty(&self) -> bool {
         self.feedback.is_empty()

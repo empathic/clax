@@ -15,6 +15,7 @@ pub mod client;
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
 pub mod conversations;
 pub mod git;
+pub mod hosted;
 pub mod http;
 pub mod plugin;
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]

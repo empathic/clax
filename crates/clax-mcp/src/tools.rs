@@ -1447,7 +1447,29 @@ pub struct ClaxTools {
     /// An unbounded `wait_for_feedback` is open; shared by clones, fresh in
     /// [`ClaxTools::for_client`].
     waiting: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The hosted Clax instances these tools reach directly
+    /// ([`ClaxTools::with_hosted`]); `None` for tools that reach one Clax.
+    hosted: Option<crate::hosted::Hosted>,
+    /// [`OTHERS_WAIT`], or what [`ClaxTools::with_others_wait`] gave.
+    others_wait: std::time::Duration,
+    /// Set on the tools of one hosted Clax ([`ClaxTools::tools_on`]): its
+    /// origin.
+    on: Option<String>,
     tool_router: std::sync::Arc<ToolRouter<Self>>,
+}
+
+/// How long a tool result waits for the feedback of the other Clax
+/// instances its session is registered with.
+pub const OTHERS_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Where a tool call is made ([`ClaxTools::route`]).
+enum Routed {
+    /// With the tools it was called on.
+    Here,
+    /// On a hosted Clax, with its tools.
+    On(Box<ClaxTools>),
+    /// Nowhere: the result.
+    Refused(Box<CallToolResult>),
 }
 
 /// A tool call in progress: reported with `outcome` when dropped, so a call
@@ -1539,7 +1561,145 @@ impl ClaxTools {
             feedback: true,
             unbounded_wait: false,
             waiting: Default::default(),
+            hosted: None,
+            others_wait: OTHERS_WAIT,
+            on: None,
             tool_router: std::sync::Arc::new(Self::tool_router()),
+        }
+    }
+
+    /// These tools reaching the hosted Clax instances `hosted`'s home is
+    /// signed in to directly: a call that names an artifact on one is made
+    /// to that Clax ([`crate::hosted`]).
+    pub fn with_hosted(mut self, hosted: crate::hosted::Hosted) -> ClaxTools {
+        self.hosted = Some(hosted);
+        self
+    }
+
+    /// These tools waiting up to `wait`, instead of [`OTHERS_WAIT`], for
+    /// the feedback of the other Clax instances the session is registered
+    /// with.
+    pub fn with_others_wait(mut self, wait: std::time::Duration) -> ClaxTools {
+        self.others_wait = wait;
+        self
+    }
+
+    /// The tools of each hosted Clax this session has reached.
+    pub fn hosted_tools(&self) -> Vec<ClaxTools> {
+        match (&self.hosted, &self.on) {
+            (Some(h), None) => h.reached(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The tools of the hosted Clax `sign_in` is to: these tools on a
+    /// client that registers this agent session there, as the local one
+    /// is registered, with per-session state of their own.
+    fn tools_on(
+        &self,
+        hosted: &crate::hosted::Hosted,
+        sign_in: &clax_core::hosted::SignIn,
+    ) -> ClaxTools {
+        hosted.set_local(&ClaxTools {
+            feedback: true,
+            ..self.clone()
+        });
+        let made = hosted.tools(&sign_in.origin, || {
+            let remote = std::sync::Arc::new(sign_in.remote(hosted.home()));
+            let registration = self.client.registration().unwrap_or_default();
+            let mut client = DaemonClient::managed_remote(remote, registration);
+            if let Some(g) = &self.git {
+                client = client.with_git(g.clone());
+            }
+            ClaxTools {
+                client,
+                session: None,
+                on: Some(sign_in.origin.clone()),
+                log_path: PathBuf::new(),
+                upgrade_hold: None,
+                channel: None,
+                ask_surface: Default::default(),
+                connect_pages: Default::default(),
+                reports: Default::default(),
+                waiting: Default::default(),
+                ..self.clone()
+            }
+        });
+        ClaxTools {
+            feedback: self.feedback,
+            ..made
+        }
+    }
+
+    /// The sign-in to the hosted Clax that `address` (a tool's `url_or_id`)
+    /// names an artifact on, when these tools reach it directly. A URL is
+    /// on the hosted Clax of its origin; a running local daemon is asked
+    /// first, since the public copy of an artifact it pushed is the local
+    /// artifact, and a site address is its hosted Clax's. An ID alone is
+    /// on the hosted Clax this session saw it on.
+    async fn hosted_of(
+        &self,
+        hosted: &crate::hosted::Hosted,
+        address: &str,
+    ) -> Option<clax_core::hosted::SignIn> {
+        use clax_core::hosted::SignIn;
+        let home = hosted.home();
+        if !address.contains("://") {
+            let (id, _) = artifact_ref(address).ok()?;
+            return SignIn::load(home, &hosted.origin_of(&id)?);
+        }
+        let by_address = SignIn::of_url(home, address);
+        if by_address.is_none() && SignIn::all(home).is_empty() {
+            return None;
+        }
+        match self.client.resolve_url_if_running(address).await {
+            Some(v) if v["kind"] == "local" => None,
+            Some(v) if v["kind"] == "remote" => v["origin"]
+                .as_str()
+                .and_then(|o| SignIn::load(home, o))
+                .or(by_address),
+            _ => by_address,
+        }
+    }
+
+    /// Where the call of tool `name` with `arguments` is made: on the
+    /// hosted Clax its artifact is on, else here. `publish_public`, which
+    /// publishes this machine's artifacts, is refused for an artifact
+    /// that is on a hosted Clax already.
+    async fn route(&self, name: &str, arguments: Option<&Map<String, Value>>) -> Routed {
+        let (Some(hosted), None) = (&self.hosted, &self.on) else {
+            return Routed::Here;
+        };
+        let keys: &[&str] = match name {
+            "publish" => &["url", "id"],
+            _ => &["url_or_id"],
+        };
+        let address = arguments
+            .and_then(|a| keys.iter().find_map(|k| a.get(*k)?.as_str()))
+            .map(str::trim)
+            .filter(|a| !a.is_empty());
+        let Some(address) = address else {
+            return Routed::Here;
+        };
+        match self.hosted_of(hosted, address).await {
+            None => Routed::Here,
+            Some(s) if name == "publish_public" => Routed::Refused(Box::new(render::error(
+                "on_hosted",
+                format!(
+                    "{address} is on {}, a hosted Clax, already: publish_public publishes this machine's artifacts. The person shares it from its page there.",
+                    s.origin
+                ),
+                json!({"origin": s.origin}),
+            ))),
+            Some(s) => Routed::On(Box::new(self.tools_on(hosted, &s))),
+        }
+    }
+
+    /// Notes that these tools saw artifact `id` on their hosted Clax, so
+    /// its ID alone names that Clax for the rest of the session.
+    fn saw(&self, id: &str) {
+        if let (Some(h), Some(origin)) = (&self.hosted, &self.on) {
+            h.saw(id, origin);
         }
     }
 
@@ -1708,6 +1868,7 @@ impl ClaxTools {
             connect_pages: Default::default(),
             reports: Default::default(),
             waiting: Default::default(),
+            hosted: self.hosted.as_ref().map(crate::hosted::Hosted::fresh),
             ..self.clone()
         }
     }
@@ -1752,13 +1913,29 @@ impl ClaxTools {
         if !self.tool_router.has_route(&request.name) {
             return Err(McpError::invalid_params("tool not found", None));
         }
-        let call = self.begin_call(&request.name, request.arguments.as_ref());
+        self.call_routed(request).await
+    }
+
+    /// Runs tool call `request` where it is made ([`Self::route`]), under
+    /// its own call ID and reported to the Clax it is made on.
+    async fn call_routed(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+    ) -> Result<CallToolResponse, McpError> {
+        let on = match self.route(&request.name, request.arguments.as_ref()).await {
+            Routed::Here => None,
+            Routed::On(tools) => Some(tools),
+            Routed::Refused(r) => return Ok((*r).into()),
+        };
+        let tools = on.as_deref().unwrap_or(self);
+        let call = tools.begin_call(&request.name, request.arguments.as_ref());
         let name = request.name;
         let arguments = request.arguments.unwrap_or_default();
-        self.reported(call, async move |tools: ClaxTools| {
-            tools.invoke(&name, arguments).await
-        })
-        .await
+        tools
+            .reported(call, async move |tools: ClaxTools| {
+                tools.invoke(&name, arguments).await
+            })
+            .await
     }
 
     /// How many tools the set has.
@@ -1834,7 +2011,9 @@ impl ClaxTools {
     /// agent's on the Clax serving them ([`ClaxTools::for_remote_agent`]:
     /// no log path).
     fn daemon_log(&self) -> render::DaemonLog<'_> {
-        if self.client.is_remote() {
+        if self.client.is_hosted() {
+            render::DaemonLog::Served
+        } else if self.client.is_remote() {
             render::DaemonLog::OwnersMachine
         } else if self.log_path.as_os_str().is_empty() {
             render::DaemonLog::Served
@@ -1854,9 +2033,17 @@ impl ClaxTools {
     /// no artifact, `invalid_id` here); any other failure is the tool's
     /// error. A managed client that has not found its daemon yet finds it
     /// first (a failure to find it is left to the request that follows).
+    /// The tools of a hosted Clax read an artifact URL on its origin
+    /// themselves, and ask it only about any other.
     async fn target(&self, url_or_id: &str) -> Result<crate::target::Target, CallToolResult> {
         let raw = url_or_id.trim();
         let lower = raw.to_ascii_lowercase();
+        if let Some(origin) = &self.on
+            && let Ok(t @ crate::target::Target::Artifact { .. }) =
+                crate::target::target(raw, origin)
+        {
+            return Ok(t);
+        }
         if lower.starts_with("http://") || lower.starts_with("https://") {
             match self.client.resolve_url(raw).await {
                 Ok(v) => return Ok(crate::target::resolved(&v, raw)),
@@ -1950,6 +2137,7 @@ impl ClaxTools {
         match t {
             crate::target::Target::Artifact { id, version } => {
                 self.client.note_artifact(&id);
+                self.saw(&id);
                 Ok((id, version))
             }
             crate::target::Target::SignInRequired {
@@ -2168,6 +2356,7 @@ impl ClaxTools {
         }
         .map_err(|e| self.fail(e))?;
         let id = res["artifact"]["id"].as_str().unwrap_or_default();
+        self.saw(id);
         let files: Vec<&String> = res["version"]["files"]
             .as_object()
             .map(|m| m.keys().collect())
@@ -2870,11 +3059,61 @@ impl ClaxTools {
     }
 
     /// Tier 1: the session's undelivered and resend-eligible feedback and
-    /// late answers, handed over by the daemon (and so acknowledged). Empty
-    /// without a session, for a subagent, or when the fetch fails; a failed
-    /// fetch never fails the tool.
+    /// late answers, handed over by the daemon (and so acknowledged), and
+    /// after it what every other Clax the session is registered with
+    /// hands over ([`Self::others_piggyback`]). Empty for a subagent.
     async fn piggyback(&self) -> render::Handover {
-        if !self.feedback || self.session().is_none() {
+        if !self.feedback {
+            return render::Handover::default();
+        }
+        let own = self.own_piggyback().await;
+        own.and(self.others_piggyback().await)
+    }
+
+    /// The other Clax instances this agent session is registered with:
+    /// for its own Clax's tools, each hosted Clax reached; for a hosted
+    /// Clax's, its own Clax and the other hosted ones.
+    fn others(&self) -> Vec<ClaxTools> {
+        match (&self.hosted, &self.on) {
+            (Some(h), None) => h.reached(),
+            (Some(h), Some(origin)) => h.others(origin),
+            (None, _) => Vec::new(),
+        }
+    }
+
+    /// What the other Clax instances of this session hand over, each
+    /// asked at once and waited for [`OTHERS_WAIT`] at most, so one that
+    /// is slow or unreachable holds no result up. An answer that comes
+    /// later is kept for the next result.
+    async fn others_piggyback(&self) -> render::Handover {
+        let Some(hosted) = &self.hosted else {
+            return render::Handover::default();
+        };
+        let asked: Vec<_> = self
+            .others()
+            .into_iter()
+            .map(|t| {
+                let hosted = hosted.clone();
+                clax_rt::spawn(async move {
+                    let h = t.own_piggyback().await;
+                    if !h.is_empty() {
+                        hosted.hold(h);
+                    }
+                })
+            })
+            .collect();
+        let until = clax_rt::time::Instant::now() + self.others_wait;
+        for a in asked {
+            let _ = clax_rt::time::timeout_at(until, a).await;
+        }
+        hosted.take_held()
+    }
+
+    /// [`Self::piggyback`] of these tools' own Clax. Empty without a
+    /// session, or when the fetch fails; a failed fetch never fails the
+    /// tool.
+    async fn own_piggyback(&self) -> render::Handover {
+        if self.session().is_none() {
             return render::Handover::default();
         }
         match self.client.feedback("piggyback", 0, None).await {
@@ -2894,6 +3133,9 @@ impl ClaxTools {
     /// `Clip:` lines rewritten when the daemon is remote (spec §16).
     async fn handover(&self, res: &Value) -> render::Handover {
         let mut h = render::Handover::of(res);
+        for id in h.feedback.iter().filter_map(|i| i["artifact_id"].as_str()) {
+            self.saw(id);
+        }
         if self.client.is_remote() {
             // The text and the items together: each clip fetched once, within one bound.
             let text = h.text.take();
@@ -4315,7 +4557,73 @@ impl ClaxTools {
         Ok(json!({"artifact_id": id, "atomic": true, "results": r["results"]}))
     }
 
+    /// One poll of these tools' Clax for `wait_for_feedback`, for up to
+    /// `secs`: what was handed over, and how long the poll waited.
+    async fn poll_wait(
+        self,
+        secs: u64,
+        artifact: Option<String>,
+    ) -> Result<(render::Handover, u64), CallToolResult> {
+        let res = self
+            .client
+            .feedback("wait", secs, artifact.as_deref())
+            .await
+            .map_err(|e| self.fail(e))?;
+        let h = self.handover(&res).await;
+        self.forget_answered(&h);
+        Ok((h, res["waited_s"].as_u64().unwrap_or(0)))
+    }
+
+    /// One poll of `wait_for_feedback` ([`Self::poll_wait`]). With `others`
+    /// (a wait that names no artifact), each of them is polled beside
+    /// these tools' own Clax (when `own`), and the first to hand anything
+    /// over answers; the other polls are dropped. One that fails is left
+    /// out while another can still answer.
+    async fn wait_once(
+        &self,
+        secs: u64,
+        artifact: Option<&str>,
+        own: bool,
+        others: &[ClaxTools],
+    ) -> Result<(render::Handover, u64), CallToolResult> {
+        if others.is_empty() {
+            return self
+                .clone()
+                .poll_wait(secs, artifact.map(str::to_string))
+                .await;
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let polls: Vec<_> = own
+            .then(|| self.clone())
+            .into_iter()
+            .chain(others.iter().cloned())
+            .map(|t| {
+                let tx = tx.clone();
+                clax_rt::spawn(async move {
+                    let _ = tx.send(t.poll_wait(secs, None).await);
+                })
+            })
+            .collect();
+        drop(tx);
+        let mut quiet: Option<Result<(render::Handover, u64), CallToolResult>> = None;
+        while let Some(got) = rx.recv().await {
+            match got {
+                Ok((h, waited)) if !h.is_empty() => {
+                    for p in &polls {
+                        p.abort();
+                    }
+                    return Ok((h, waited));
+                }
+                got if got.is_ok() || quiet.is_none() => quiet = Some(got),
+                _ => {}
+            }
+        }
+        quiet.unwrap_or_else(|| Ok(Default::default()))
+    }
+
     /// Tier 4. Its own result carries the feedback, so no piggyback follows.
+    /// A wait that names no artifact also hears every other Clax the
+    /// session is registered with ([`Self::wait_once`]).
     /// A subagent's wait is refused. Unbounded
     /// ([`ClaxTools::with_unbounded_wait`]) and with no `timeout_s`, it
     /// polls again each time a poll hands over nothing (no sooner than
@@ -4336,7 +4644,18 @@ impl ClaxTools {
             },
             None => None,
         };
-        if let Err(e) = self.require_session().await {
+        let others: Vec<ClaxTools> = match artifact {
+            Some(_) => Vec::new(),
+            None => self
+                .others()
+                .into_iter()
+                .filter(|t| t.session().is_some())
+                .collect(),
+        };
+        // A session that so far lives only on a hosted Clax starts no
+        // daemon here to wait on.
+        let own = others.is_empty() || self.session().is_some();
+        if own && let Err(e) = self.require_session().await {
             return e;
         }
         let unbounded = self.unbounded_wait && a.timeout_s.is_none();
@@ -4359,17 +4678,14 @@ impl ClaxTools {
         let mut waited_s = 0;
         loop {
             let polled = clax_rt::time::Instant::now();
-            let res = match self
-                .client
-                .feedback("wait", secs, artifact.as_deref())
+            let (h, waited) = match self
+                .wait_once(secs, artifact.as_deref(), own, &others)
                 .await
             {
-                Err(e) => return self.fail(e),
-                Ok(res) => res,
+                Err(e) => return e,
+                Ok(got) => got,
             };
-            waited_s += res["waited_s"].as_u64().unwrap_or(0);
-            let h = self.handover(&res).await;
-            self.forget_answered(&h);
+            waited_s += waited;
             // A note is handed over once: an unbounded wait returns it too.
             if unbounded && h.is_empty() {
                 // A daemon shutting down answers at once.
@@ -5290,13 +5606,7 @@ impl ServerHandler for ClaxTools {
                 .call(ToolCallContext::new(self, request, context))
                 .await;
         }
-        let call = self.begin_call(&request.name, request.arguments.as_ref());
-        let name = request.name;
-        let arguments = request.arguments.unwrap_or_default();
-        self.reported(call, async move |tools: ClaxTools| {
-            tools.invoke(&name, arguments).await
-        })
-        .await
+        self.call_routed(request).await
     }
 
     fn get_info(&self) -> ServerConfig {
