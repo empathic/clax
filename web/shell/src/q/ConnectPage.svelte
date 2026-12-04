@@ -8,17 +8,18 @@
   // **Connect**, and **Not now** and **Never for this Clax** as small
   // answers. Connect takes this tab to the other Clax's approval page,
   // which sends it back here with `clax_signin=approved|denied`; once the
-  // request is connected the tab goes on to the page it was for, when that
-  // page is on the origin just connected (the one address from the agent
-  // this page follows), else it says Connected and links it. A denial
+  // request is connected the tab goes on to the page it was for, after a
+  // count the person can stop, when that page is on the origin just
+  // connected (the one address from the agent this page follows), else it
+  // says Connected and links it. A denial
   // shows on the question. When the approval page would not come back, it
   // is linked and this page waits for the answer itself. Answers held for
   // the owner's confirmation say where to confirm, as the inbox card does.
   import { onMount } from "svelte";
   import type { InboxItem, InboxRemoteRequest } from "../api";
   import { type Held, Refused } from "../held";
-  import { nav } from "../nav";
   import { refusal } from "../people/refusal";
+  import Leaving from "../ui/Leaving.svelte";
   import ThemeSwitch from "../ui/ThemeSwitch.svelte";
   import { remoteRequestAgent } from "./inbox-model";
   import { type RemoteAnswer, answerRemote, pageOnOrigin, remoteRequestItem, toApproval, waitRemote } from "./remote-api";
@@ -32,7 +33,8 @@
   let item = $state<InboxItem | null | undefined>(undefined);
   let status = $state<InboxRemoteRequest["status"] | "connecting" | "approving" | null>(null);
   let page = $state<string | null>(null);
-  let going = $state(false);
+  // The page this tab is about to go on to.
+  let going = $state<string | null>(null);
   let busy = $state(false);
   let err = $state<string | null>(null);
   let waiting = $state<{ answer: RemoteAnswer; held: Held } | null>(null);
@@ -53,8 +55,7 @@
   }
 
   function goOn() {
-    const to = status === "connected" && r ? pageOnOrigin(r) : null;
-    if (to) { going = true; nav.assign(to); }
+    going = status === "connected" && r ? pageOnOrigin(r) : null;
   }
 
   async function answer(a: RemoteAnswer) {
@@ -107,7 +108,7 @@
       <h2 id="cn-h">Connect {remoteRequestAgent(item)} to {name}?</h2>
       {#if r.reason}<p class="reason">“{r.reason}”</p>{/if}
       {#if r.url}<p class="for">To work on <span class="url">{r.url}</span></p>{/if}
-      <p class="muted">{r.origin.endsWith(`//${name}`) ? `You approve on ${name}, as yourself.` : `${name} is at ${r.origin}. You approve there, as yourself.`}</p>
+      <p class="muted">{r.origin.endsWith(`//${name}`) ? "" : `${name} is at ${r.origin}. `}Connect takes you to {name}, where you approve as yourself. It brings you back here after.</p>
       {#if status === "open"}
         {#if came === "denied"}<p class="outcome">You denied it on {name}.</p>{/if}
         {#if waiting}<p class="held" role="status">{waiting.held.message}, then answer again.</p>{/if}
@@ -118,10 +119,14 @@
       {:else if status === "approving"}
         <p class="outcome" role="status">Approve on {name}: <a href={page} target="_blank" rel="noopener noreferrer">open its approval page</a>. This page goes on once you do.</p>
       {:else if status === "connecting"}
-        <p class="outcome" role="status">{came === "approved" ? `Connecting to ${name}…` : came === "denied" ? "Telling the agent…" : `Opening ${name} to approve…`}</p>
+        <p class="outcome" role="status">{came === "approved" ? `Connecting to ${name}…` : came === "denied" ? "Telling the agent…" : `Taking you to ${name} to approve…`}</p>
       {:else if status === "connected"}
-        <p class="outcome" role="status">{going ? "Connected. Opening the page…" : "Connected: the agent can work on it now."}</p>
-        {#if !going && target}<p><a class="go" href={target}>{r.url ? "Open the page" : `Open ${name}`}</a></p>{/if}
+        {#if going}
+          <Leaving to={going} what={`Connected. Opening the page on ${name}`} stay={() => { going = null; }} />
+        {:else}
+          <p class="outcome" role="status">Connected: the agent can work on it now.</p>
+          {#if target}<p><a class="go" href={target}>{r.url ? "Open the page" : `Open ${name}`}</a></p>{/if}
+        {/if}
       {:else if status === "dismissed"}
         <p class="outcome" role="status">{came === "denied" ? `You denied it on ${name}. The agent is told, and asks for ${name} wait a day.` : `Not connected. Asks for ${name} wait a day.`}</p>
       {:else if status === "muted"}

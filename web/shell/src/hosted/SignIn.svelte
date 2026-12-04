@@ -36,12 +36,12 @@
   // written out, as importing the gallery's `Mark` here would move it out
   // of the gallery's entry into a chunk both load.
   import { onMount, tick } from "svelte";
+  import Leaving from "../ui/Leaving.svelte";
   import ThemeSwitch from "../ui/ThemeSwitch.svelte";
   import * as api from "./api";
   import { forgetThenSignOut } from "./signout";
   import { refusal } from "../people/refusal";
   import { nextOfPage, loopbackReturn } from "./next";
-  import { nav } from "../nav";
 
   type Page = { kind: "setup" } | { kind: "join"; code: string } | { kind: "signin"; code: string } | { kind: "device" } | { kind: "status" };
   const page: Page = (() => {
@@ -73,6 +73,8 @@
   let deviceCode = $state("");
   let device = $state<api.DeviceRequest | null | false>(null);
   let decided = $state<"approved" | "denied" | null>(null);
+  // Once decided, the machine's page this tab goes back to.
+  let leaving = $state<string | null>(null);
   const isApp = $derived(device ? device.client_kind === "clax-app" : false);
   // A token that may only ask the person for a report queue: no sign-in, no publishing.
   const queueOnly = $derived(device ? !!device.scope?.includes("queue.request") : false);
@@ -97,7 +99,7 @@
       if (back) {
         const u = new URL(back);
         u.searchParams.set("clax_signin", decided);
-        nav.assign(u.href);
+        leaving = u.href;
       }
     } catch (x) { err = msg(x); } finally { busy = false; }
   }
@@ -205,26 +207,30 @@
           <p>Another Clax asks to publish here as you. Sign in first: open a sign-in link from a device that is signed in, then come back to this page.</p>
         {/if}
       {:else if decided === "approved" && queueOnly}
-        <p data-testid="device-queue-approved"><strong>{device ? device.client_name : "That Clax"}</strong> may now ask you for a report queue. Its request will wait in your inbox.{back ? " Going back to it…" : " You can close this tab."}</p>
+        <p data-testid="device-queue-approved"><strong>{device ? device.client_name : "That Clax"}</strong> may now ask you for a report queue. Its request will wait in your inbox.{back ? "" : " You can close this tab."}</p>
+        {#if leaving}<Leaving to={leaving} what={`Taking you back to ${new URL(leaving).host}`} />{/if}
       {:else if decided === "denied" && queueOnly}
-        <p>Denied: it may not ask you for a report queue.{back ? " Going back to it…" : " You can close this tab."}</p>
+        <p>Denied: it may not ask you for a report queue.{back ? "" : " You can close this tab."}</p>
+        {#if leaving}<Leaving to={leaving} what={`Taking you back to ${new URL(leaving).host}`} />{/if}
       {:else if decided === "approved"}
-        <p><strong>{device ? device.client_name : "That Clax"}</strong> is signed in as you. It shows in Settings under {isApp ? "Account, Devices" : "Agents & machines, Agent tokens"}, where you can revoke it.{back ? " Going back to it…" : " You can close this tab."}</p>
+        <p><strong>{device ? device.client_name : "That Clax"}</strong> is signed in as you. It shows in Settings under {isApp ? "Account, Devices" : "Agents & machines, Agent tokens"}, where you can revoke it.{back ? "" : " You can close this tab."}</p>
+        {#if leaving}<Leaving to={leaving} what={`Taking you back to ${new URL(leaving).host}`} />{/if}
         <div class="acts"><a class="go" href={isApp ? "/settings/account#hd-h" : "/settings/agents#ht-h"}>Open Settings</a></div>
       {:else if decided === "denied"}
-        <p>Denied: that Clax is not signed in.{back ? " Going back to it…" : " You can close this tab."}</p>
+        <p>Denied: that Clax is not signed in.{back ? "" : " You can close this tab."}</p>
+        {#if leaving}<Leaving to={leaving} what={`Taking you back to ${new URL(leaving).host}`} />{/if}
       {:else if device && queueOnly}
         <p><strong>{device.client_name}</strong>, from {device.peer_ip || "an unknown address"}, asks to request a report queue from you, <strong>{me.person.display_name ?? "you"}</strong>. Check that it shows the code <code>{deviceCode.trim().toUpperCase()}</code>.</p>
         {#if !device.same_address}<p class="now" data-testid="other-address">It asked from another address than this browser's. Approve only if you started this yourself, just now, on that machine.</p>{/if}
         <p class="hint" data-testid="device-queue">It gets a token that can only ask you for a report queue: you approve or deny the queue itself in your inbox. The token ends once that request is decided, or after an hour, and shows on People, where you can revoke it.</p>
         <div class="acts"><button class="primary" type="button" disabled={busy} onclick={() => decide(true)}>Approve</button><button type="button" disabled={busy} onclick={() => decide(false)}>Deny</button></div>
-        {#if back}<p class="hint" data-testid="device-return">Approve, then go back to {new URL(back).host}.</p>{/if}
+        {#if back}<p class="hint" data-testid="device-return">Approving or denying takes you back to {new URL(back).host}.</p>{/if}
       {:else if device}
         <p><strong>{device.client_name}</strong>{isApp ? ", the Clax app," : ","} from {device.peer_ip || "an unknown address"}, asks to publish here as you, <strong>{me.person.display_name ?? "you"}</strong>. Check that it shows the code <code>{deviceCode.trim().toUpperCase()}</code>.</p>
         {#if !device.same_address}<p class="now" data-testid="other-address">It asked from another address than this browser's. Approve only if you started this sign-in yourself, just now, on that machine: anyone who sent you this link would publish as you.</p>{/if}
         <p class="hint" data-testid={isApp ? "device-app" : undefined}>It gets an agent token of yours: {isApp ? "what it publishes is yours, within your rights, and an app it publishes stays private until you share it." : "what it publishes is public as yours, within your rights."}{#if isApp}{" "}As the Clax app, it may also change who can see or edit the pages you made{me.person.owner ? " and, as the owner, any page on this site" : ""}, and whether anyone may comment on them.{/if} It shows on People{isApp ? " among your devices" : ""}, where you can revoke it.{#if legal}{" "}<span class="legal">What it does here is yours under the <a href={legal.terms_url} target="_blank" rel="noopener">Terms of Service</a>.</span>{/if}</p>
         <div class="acts"><button class="primary" type="button" disabled={busy} onclick={() => decide(true)}>Approve</button><button type="button" disabled={busy} onclick={() => decide(false)}>Deny</button></div>
-        {#if back}<p class="hint" data-testid="device-return">Approve, then go back to {new URL(back).host}.</p>{/if}
+        {#if back}<p class="hint" data-testid="device-return">Approving or denying takes you back to {new URL(back).host}.</p>{/if}
       {:else}
         <form onsubmit={lookUp}>
           {#if device === false}<p>No Clax is waiting with that code. It may have expired (codes last ten minutes) or been used: start again on that machine.</p>{/if}

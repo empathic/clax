@@ -234,7 +234,7 @@
       get cta() { return `<a class="gh" href="${hereHosted() || CLAXDEV}${SIGNIN}"${OUT}>${GH}Sign in with GitHub</a>`; },
       get body() { const h = hereHosted(); return `<p>Start with your ${h ? `account on ${nameOf(h)}` : "clax.dev account"}. It's where your pages get public links, where you share them, and where comments come back from.</p>
         <a class="gh wide" href="${h || CLAXDEV}${SIGNIN}"${OUT}>${GH}Sign in with GitHub</a>
-        ${LANDING ? "" : `<p class="muted-note">Sign-in opens in a new tab; this one stays here. Come back when you're done.</p>`}
+        ${LANDING ? `<p class="muted-note">You go to GitHub to sign in, then land on your own copy of this page.</p>` : `<p class="muted-note">Sign-in opens in a new tab; this one stays here. Come back when you're done.</p>`}
         <p class="muted-note">Already signed in? Press its ✓ to mark it done.</p>`; } },
     install: { kicker: "Bring your own agent", title: "Bring your own agent", sub: "Install the Clax plugin",
       body: `<p>Install the Clax plugin in your agent. Pick yours:</p>` },
