@@ -372,7 +372,9 @@ clax remote new-artifacts clax.example # make new artifacts there (`local`: here
 prints a code and opens its approval page. Signed in there as the person to
 publish as, check the code and approve: this Clax receives an agent token of
 yours, which Settings, Agents & machines there lists (named `Clax on <host name>`) and
-revokes. Codes last ten minutes and work once. The sign-in is kept in
+revokes. Codes last ten minutes and work once. When the machine asks, the
+page also has a ticked box, Keep new artifacts from this machine on `<host>`:
+your choice goes back to the machine with the token. The sign-in is kept in
 this home (`hosted/<host>/signin.json`, readable by you alone): the daemon
 pushes with it, and your agents work on that Clax's pages with it
 (Working on a hosted Clax from an agent, below).

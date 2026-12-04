@@ -5769,6 +5769,87 @@ async fn starting_device_sign_ins_is_rate_limited_per_client() {
 }
 
 #[tokio::test]
+async fn a_device_sign_in_that_asks_relays_whether_its_person_keeps_its_artifacts_here() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let sam = site.person(&owner, "Sam").await;
+    // What the code's request says of `ask_home` (null: nothing), the
+    // approval's body, and the `home` the token comes with.
+    for (ask, approval, home) in [
+        (json!(true), json!({"home": true}), true),
+        (json!(true), json!({"home": false}), false),
+        (json!(true), json!({"home": "yes"}), false),
+        (json!(true), json!({}), false),
+        (json!(false), json!({"home": true}), false),
+        (Value::Null, json!({"home": true}), false),
+    ] {
+        let mut body = json!({"client_name": "sams-laptop"});
+        if !ask.is_null() {
+            body["ask_home"] = ask.clone();
+        }
+        let (s, v) = site.machine("/api/hosted/device/code", body).await;
+        assert_eq!(s, 200, "{v}");
+        let (dc, uc) = (
+            v["device_code"].as_str().unwrap().to_string(),
+            v["user_code"].as_str().unwrap().to_string(),
+        );
+        let (s, v) = site.get(&sam, &format!("/api/hosted/device/{uc}")).await;
+        assert_eq!(s, 200, "{v}");
+        assert_eq!(v["ask_home"], json!(ask == json!(true)), "{v}");
+        let (s, v) = site
+            .post(
+                &sam,
+                &format!("/api/hosted/device/{uc}/approve"),
+                approval.clone(),
+            )
+            .await;
+        assert_eq!(s, 200, "{v}");
+        let (s, v) = site.poll_device(&dc).await;
+        assert_eq!(s, 200, "{v}");
+        assert!(v["token"].as_str().is_some_and(|t| t.starts_with("cxa_")));
+        assert_eq!(
+            v["home"],
+            json!(home),
+            "asked {ask}, approved with {approval}"
+        );
+        // Within the limits on starting and approving sign-ins.
+        site.clock.advance(60);
+    }
+    // An approval with no body answers no.
+    let (s, v) = site
+        .machine(
+            "/api/hosted/device/code",
+            json!({"client_name": "box", "ask_home": true}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let (dc, uc) = (
+        v["device_code"].as_str().unwrap().to_string(),
+        v["user_code"].as_str().unwrap().to_string(),
+    );
+    let approved = site
+        .req(
+            &sam,
+            reqwest::Method::POST,
+            &format!("/api/hosted/device/{uc}/approve"),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(approved.status(), 200);
+    let (s, v) = site.poll_device(&dc).await;
+    assert_eq!((s, &v["home"]), (200, &json!(false)), "{v}");
+    // A sign-in that may only ask for a report queue keeps no artifacts.
+    let (s, v) = site
+        .machine(
+            "/api/hosted/device/code",
+            json!({"client_name": "box", "scope": ["queue.request"], "ask_home": true}),
+        )
+        .await;
+    assert_eq!((s, code(&v)), (400, "invalid_args"), "{v}");
+}
+
+#[tokio::test]
 async fn a_local_daemon_has_no_device_sign_in() {
     let ts = TestServer::spawn().await;
     let r = ts

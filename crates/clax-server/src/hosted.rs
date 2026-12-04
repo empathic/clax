@@ -1287,9 +1287,13 @@ struct DeviceCodeBody {
     /// [`clax_store::queue_requests`]).
     #[serde(default)]
     scope: Option<Vec<String>>,
+    /// Asks the person, on the approval page, whether they keep this
+    /// machine's new artifacts here; the answer comes back with the token.
+    #[serde(default)]
+    ask_home: bool,
 }
 
-/// `POST /api/hosted/device/code {client_name, client_kind?, return_to?, scope?}`
+/// `POST /api/hosted/device/code {client_name, client_kind?, return_to?, scope?, ask_home?}`
 /// (another machine's Clax, no credential) → `{device_code, user_code, verification_uri,
 /// verification_uri_complete, expires_at, expires_in, interval}`: starts a
 /// device sign-in ([`clax_store::device`]). The machine shows the
@@ -1299,9 +1303,10 @@ struct DeviceCodeBody {
 /// client; 400 `invalid_args` for a bad name, a `client_kind` other
 /// than `clax-app`, a `return_to` that is not a loopback page
 /// ([`clax_http::loopback::loopback_return`]) or a `scope` other than
-/// `["queue.request"]` (or beside a `client_kind`), 400 `limit_reached`
-/// with too many waiting. A scoped sign-in's token holds a grant of that
-/// scope alone: no rights, the scope's routes, and an end of its own.
+/// `["queue.request"]` (or beside a `client_kind` or `ask_home`), 400
+/// `limit_reached` with too many waiting. A scoped sign-in's token holds a
+/// grant of that scope alone: no rights, the scope's routes, and an end of
+/// its own.
 async fn device_code(
     State(s): State<AppState>,
     headers: HeaderMap,
@@ -1333,14 +1338,15 @@ async fn device_code(
         None => None,
         Some([one])
             if one == clax_store::queue_requests::QUEUE_REQUEST_SCOPE
-                && b.client_kind.is_none() =>
+                && b.client_kind.is_none()
+                && !b.ask_home =>
         {
             Some(one.clone())
         }
         Some(_) => {
             return Err(ApiError::bad_request(
                 "invalid_args",
-                "scope is [\"queue.request\"] or absent, and names no client_kind",
+                "scope is [\"queue.request\"] or absent, and names no client_kind or ask_home",
             ));
         }
     };
@@ -1353,6 +1359,7 @@ async fn device_code(
                 b.client_kind.as_deref(),
                 return_to.as_deref(),
                 scope.as_deref(),
+                b.ask_home,
             )
         })
         .await?;
@@ -1379,8 +1386,10 @@ struct DeviceTokenBody {
 
 /// `POST /api/hosted/device/token {device_code}` (the machine) → once the
 /// sign-in is approved, `{token, token_type, grant_id, person: {public_id,
-/// display_name}, origin, mcp_url}`, this once: an agent token of the
-/// person who approved it; a scoped sign-in's also carries `scope` (its
+/// display_name}, origin, mcp_url, home}`, this once: an agent token of the
+/// person who approved it, and whether they keep the machine's new
+/// artifacts here (`home`: true only for a sign-in that asked and was
+/// approved so); a scoped sign-in's also carries `scope` (its
 /// one scope, in an array) and `expires_at`, its grant's end. Before that, 400 `authorization_pending`; 400
 /// `slow_down` for a poll sooner than `interval` after the last; 400
 /// `access_denied` once denied (or the token revoked before this poll);
@@ -1420,6 +1429,7 @@ async fn device_token(
             person,
             person_name,
             scope,
+            home,
         } => {
             let mut v = json!({
                 "token": token.expose(),
@@ -1428,6 +1438,7 @@ async fn device_token(
                 "person": {"public_id": person, "display_name": person_name},
                 "origin": h.origin,
                 "mcp_url": h.url(crate::routes::mcp_http::PATH),
+                "home": home,
             });
             if let Some((scope, ends)) = scope {
                 v["scope"] = json!([scope]);
@@ -1439,9 +1450,10 @@ async fn device_token(
 }
 
 /// `GET /api/hosted/device/<user code>` (a member's browser) →
-/// `{client_name, peer_ip, client_kind, return_to, scope, created_at,
+/// `{client_name, peer_ip, client_kind, return_to, scope, ask_home, created_at,
 /// expires_at, same_address}`: the machine a waiting sign-in names, the
-/// scope it asked for (`["queue.request"]`, else `null`), and its kind
+/// scope it asked for (`["queue.request"]`, else `null`), whether it asks
+/// to keep its new artifacts here (`ask_home`), and its kind
 /// (`clax-app` for the Clax app, whose token may manage the sharing of
 /// the person's artifacts; else `null`), the loopback page it asked to
 /// send its person to once decided (`return_to`, else `null`), for its
@@ -1471,11 +1483,13 @@ async fn peek_device(
     }
 }
 
-/// `POST /api/hosted/device/<user code>/approve` (a member's browser) →
-/// `{token: {id, label, …}}`: approves the sign-in as the caller. The
-/// machine's next poll receives an agent token of theirs, labelled with
-/// the machine's name, which their People page lists and revokes. 404 as
-/// [`peek_device`].
+/// `POST /api/hosted/device/<user code>/approve {home?}` (a member's
+/// browser) → `{token: {id, label, …}}`: approves the sign-in as the
+/// caller. The machine's next poll receives an agent token of theirs,
+/// labelled with the machine's name, which their People page lists and
+/// revokes, and `home` when the sign-in asked for it (`ask_home`; ignored
+/// otherwise). Nothing else of the body is read: `home` is true only when
+/// it is JSON whose `home` is `true`. 404 as [`peek_device`].
 async fn approve_device(
     State(s): State<AppState>,
     headers: HeaderMap,
@@ -1483,13 +1497,15 @@ async fn approve_device(
     Extension(r): Extension<HostedRequest>,
     audit: clax_http::audit::DeferredAudit,
     code: Result<Path<String>, PathRejection>,
+    body: axum::body::Bytes,
 ) -> Result<Response, ApiError> {
     browser_only(&headers)?;
     let id = member_of(&r, "approve sign-ins")?.viewer.id.clone();
     hosted_of(&s).attempt(Attempt::SignIn, &headers, &extensions)?;
     let code = crate::routes::artifacts::path(code)?;
+    let home = serde_json::from_slice::<Value>(&body).is_ok_and(|v| v["home"] == true);
     let t = s
-        .store_call(move |st| st.approve_device(&audit.resolve(st)?, &id, &code))
+        .store_call(move |st| st.approve_device(&audit.resolve(st)?, &id, &code, home))
         .await?;
     Ok(no_store(
         Json(json!({"token": token_view(&t)})).into_response(),

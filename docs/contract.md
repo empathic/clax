@@ -1156,7 +1156,8 @@ already. A hosted daemon answers these routes, and the push routes, 404.
 **The public side's device sign-in** (a hosted daemon; the Worker serves
 the same routes):
 
-- `POST /api/hosted/device/code {client_name, client_kind?, scope?}` (no
+- `POST /api/hosted/device/code {client_name, client_kind?, scope?,
+  ask_home?}` (no
   credential, no `Origin` needed) → `{device_code, user_code,
   verification_uri, verification_uri_complete, expires_at, expires_in,
   interval}`. `scope` is `["queue.request"]` or absent (400 `invalid_args`
@@ -1165,25 +1166,35 @@ the same routes):
   approval page says so instead of signing the machine in as them. Codes last 600 s and are used once; at most 5 sign-ins per
   client address a minute (429 `rate_limited`), and 1,000 waiting in all
   (400 `limit_reached`). `client_kind` is `clax-app` (the Clax app) or
-  absent; any other is 400 `invalid_args`.
+  absent; any other is 400 `invalid_args`. `ask_home: true` asks the
+  person whether they keep this machine's new artifacts on this Clax
+  (400 `invalid_args` beside `scope`); absent or false, nothing is asked.
 - `GET /device[?code=<user code>]`: the approval page, the shell's; it
-  names the machine and its address, and the person it signs in as.
+  names the machine and its address, and the person it signs in as. For a
+  sign-in with `ask_home` it shows one ticked checkbox, "Keep new
+  artifacts from this machine on <name>", `<name>` this Clax's own
+  (`GET /.well-known/clax`).
 - `GET /api/hosted/device/<user code>` (a member's browser) →
-  `{client_name, peer_ip, client_kind, scope, created_at, expires_at,
-  same_address}` (`same_address`: the sign-in asked from this browser's
-  address; the page warns when it did not; `client_kind` `clax-app` or
-  null); `POST
-  …/approve` → `{token}` (an agent token of the caller's, labelled with the
+  `{client_name, peer_ip, client_kind, scope, ask_home, created_at,
+  expires_at, same_address}` (`same_address`: the sign-in asked from this
+  browser's address; the page warns when it did not; `client_kind`
+  `clax-app` or null; `ask_home`: whether it asked); `POST
+  …/approve {home?}` → `{token}` (an agent token of the caller's, labelled with the
   machine's name, listed on their People page and revocable there; for a
   `clax-app` sign-in, marked as the person's own device, **Apps from the
-  Clax app** below); `POST
+  Clax app** below; `home`, true or false, is the checkbox's answer, kept
+  only for a sign-in with `ask_home` and ignored for any other; absent,
+  or anything but `true`, is false); `POST
   …/deny` → 204. 404 for a code unknown, decided or expired; 401
   `sign_in_required` without a session, 403 `forbidden` for a guest, 403
   `browser_required` with `Authorization`, 403 `forbidden_origin` without
   the public origin's `Origin`. Rate-limited as sign-in codes are.
 - `POST /api/hosted/device/token {device_code}` (the machine) → once
   approved, `{token, token_type: "Bearer", grant_id, person: {public_id,
-  display_name}, origin, mcp_url}`, this once; a scoped sign-in's also
+  display_name}, origin, mcp_url, home}`, this once; `home` is true only
+  when the sign-in asked (`ask_home`) and its person approved with the box
+  ticked, and this Clax keeps it no longer than the code; a scoped
+  sign-in's also
   carries `scope` and `expires_at`, its grant's end. Before that 400
   `authorization_pending`; 400 `slow_down` for a poll sooner than `interval`
   after the last; 400 `access_denied` once denied (or the token revoked

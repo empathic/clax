@@ -11,6 +11,8 @@
 // - the first person sets up with the secret, invites Sam, who joins in a
 //   second browser in a space of their own, and Sam signs a third browser
 //   in with a sign-in link;
+// - a machine's device sign-in that asks to keep its new artifacts here
+//   shows Sam the ticked box, and its token comes with his answer;
 // - Sam mints an agent token in the browser, and an agent with it reaches
 //   `/mcp`, publishes, and is refused what Sam's rights do not allow;
 // - the owner shares a page with Sam from its Share dialog, and it
@@ -415,6 +417,22 @@ async function main() {
     await laptop.goto(`${origin}/settings/account`);
     await laptop.locator(".hosted-me", { hasText: "Signed in as Sam" }).waitFor({ timeout: HANG_MS });
     check(true, "the sign-in link signs a third browser in as Sam");
+
+    // A machine's device sign-in that asks to keep its new artifacts here.
+    const machine = async (path, body) => {
+      const res = await fetch(`${origin}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      return { status: res.status, body: await res.json() };
+    };
+    const asked = await machine("/api/hosted/device/code", { client_name: "sam-desk", ask_home: true });
+    check(asked.status === 200, "a machine starts a device sign-in that asks", asked);
+    await laptop.goto(asked.body.verification_uri_complete);
+    const keep = laptop.getByRole("checkbox", { name: `Keep new artifacts from this machine on ${new URL(origin).host}` });
+    await keep.waitFor({ timeout: HANG_MS });
+    check(await keep.isChecked(), "the approval page offers to keep the machine's new artifacts here, ticked");
+    await laptop.getByRole("button", { name: "Approve" }).click();
+    await laptop.getByText("sam-desk is signed in as you.").waitFor({ timeout: HANG_MS });
+    const signedIn = await machine("/api/hosted/device/token", { device_code: asked.body.device_code });
+    check(signedIn.status === 200 && signedIn.body.home === true && signedIn.body.token?.startsWith("cxa_"), "the machine's token comes with Sam's answer", { status: signedIn.status, home: signedIn.body.home });
 
     // An agent token, minted in the browser, used by an agent on /mcp.
     await laptop.goto(`${origin}/settings/agents`);

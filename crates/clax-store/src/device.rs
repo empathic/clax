@@ -16,6 +16,10 @@
 //!    last is `slow_down`; a denied, expired, unknown or spent code is
 //!    refused, one answer per case.
 //!
+//! A machine may also ask whether its person keeps its new artifacts here
+//! (`ask_home`): the approval says, and the poll that issues the token
+//! relays it. Nothing of it outlives the code's row.
+//!
 //! Codes are [`Secret`]s handed out once; only their SHA-256 is stored and
 //! looked up. A user code is looked up by its canonical form, so it may be
 //! typed in lowercase or without its dash. Every time is the store's clock.
@@ -69,6 +73,8 @@ pub struct DeviceRequest {
     /// ([`crate::queue_requests::QUEUE_REQUEST_SCOPE`]) alone; `None` for
     /// an ordinary sign-in.
     pub scope: Option<Vec<String>>,
+    /// The machine asked whether its person keeps its new artifacts here.
+    pub ask_home: bool,
     pub created_at: String,
     pub expires_at: String,
 }
@@ -92,6 +98,9 @@ pub enum DevicePoll {
         person_name: Option<String>,
         /// The grant's scope and its end, for a scoped sign-in.
         scope: Option<(String, String)>,
+        /// The person keeps the machine's new artifacts here: only for a
+        /// sign-in that asked and was approved so.
+        home: bool,
     },
 }
 
@@ -127,17 +136,19 @@ impl Store {
         kind: Option<&str>,
         return_to: Option<&str>,
     ) -> Result<DeviceStart> {
-        self.start_device_scoped(client_name, peer_ip, kind, return_to, None)
+        self.start_device_scoped(client_name, peer_ip, kind, return_to, None, false)
     }
 
     /// [`Store::start_device_kind`] for a sign-in that asks for `scope`
     /// rather than its person's rights: approving it makes a grant of that
-    /// scope alone ([`crate::queue_requests`]).
+    /// scope alone ([`crate::queue_requests`]). With `ask_home`, the
+    /// machine asks whether its person keeps its new artifacts here
+    /// ([`Store::approve_device`] takes the answer).
     ///
     /// # Errors
     /// [`Store::start_device_kind`]'s, and `invalid_args` for a scope
     /// other than [`crate::queue_requests::QUEUE_REQUEST_SCOPE`] or one
-    /// beside a kind.
+    /// beside a kind or `ask_home`.
     pub fn start_device_scoped(
         &self,
         client_name: &str,
@@ -145,13 +156,14 @@ impl Store {
         kind: Option<&str>,
         return_to: Option<&str>,
         scope: Option<&str>,
+        ask_home: bool,
     ) -> Result<DeviceStart> {
         if scope.is_some_and(|s| s != crate::queue_requests::QUEUE_REQUEST_SCOPE)
-            || (scope.is_some() && kind.is_some())
+            || (scope.is_some() && (kind.is_some() || ask_home))
         {
             return Err(CoreError::invalid(
                 "invalid_args",
-                "a sign-in's scope is queue.request alone, and names no client kind",
+                "a sign-in's scope is queue.request alone, and names no client kind or ask_home",
             ));
         }
         if let Some(k) = kind
@@ -201,8 +213,8 @@ impl Store {
             let expires_at = self.device_later(DEVICE_TTL_SECS);
             tx.execute(
                 "INSERT INTO device_codes (id, device_sha256, user_sha256, client_name, peer_ip,
-                    created_at, expires_at, client_kind, return_to, scope)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    created_at, expires_at, client_kind, return_to, scope, home)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     new_ulid(),
                     device_code.sha256_hex(),
@@ -213,7 +225,8 @@ impl Store {
                     expires_at,
                     kind,
                     return_to,
-                    scope
+                    scope,
+                    ask_home.then_some(false)
                 ],
             )?;
             Ok(DeviceStart {
@@ -233,7 +246,8 @@ impl Store {
         let now = self.now();
         self.with_read(|c| {
             Ok(c.query_row(
-                "SELECT client_name, peer_ip, client_kind, return_to, created_at, expires_at, scope
+                "SELECT client_name, peer_ip, client_kind, return_to, created_at, expires_at, scope,
+                        home IS NOT NULL
                  FROM device_codes
                  WHERE user_sha256 = ?1 AND status = 'pending' AND expires_at > ?2",
                 params![hash, now],
@@ -246,6 +260,7 @@ impl Store {
                         created_at: r.get(4)?,
                         expires_at: r.get(5)?,
                         scope: r.get::<_, Option<String>>(6)?.map(|s| vec![s]),
+                        ask_home: r.get(7)?,
                     })
                 },
             )
@@ -257,7 +272,9 @@ impl Store {
     /// member `viewer_id`, recording `grant.approve` under `ctx`: a bearer
     /// grant of theirs labelled with the machine's name, whose token the
     /// machine's next poll receives, marked as the person's own device when
-    /// the sign-in's kind is [`CLAX_APP_KIND`].
+    /// the sign-in's kind is [`CLAX_APP_KIND`]. `home` is the person's
+    /// answer to a sign-in that asked whether they keep the machine's new
+    /// artifacts here; it is ignored for one that did not ask.
     ///
     /// # Errors
     /// `NotFound` for a code that is unknown, decided or expired;
@@ -267,6 +284,7 @@ impl Store {
         ctx: &AuditCtx,
         viewer_id: &str,
         user_code: &str,
+        home: bool,
     ) -> Result<AgentToken> {
         let hash = user_sha256(user_code).ok_or(CoreError::NotFound)?;
         self.with_tx(|tx| {
@@ -301,8 +319,9 @@ impl Store {
             }
             tx.execute(
                 "UPDATE device_codes SET status = 'approved', viewer_id = ?2, grant_id = ?3,
-                    decided_at = ?4 WHERE id = ?1",
-                params![id, viewer_id, grant.id, now],
+                    decided_at = ?4, home = CASE WHEN home IS NULL THEN NULL ELSE ?5 END
+                 WHERE id = ?1",
+                params![id, viewer_id, grant.id, now, home],
             )?;
             Ok(AgentToken::of(&grant).device(device))
         })
@@ -349,10 +368,12 @@ impl Store {
                 Option<String>,
                 Option<String>,
                 Option<String>,
+                bool,
             );
             let row: Option<Row> = tx
                 .query_row(
-                    "SELECT id, status, expires_at, polled_at, viewer_id, grant_id
+                    "SELECT id, status, expires_at, polled_at, viewer_id, grant_id,
+                            COALESCE(home, 0)
                      FROM device_codes WHERE device_sha256 = ?1",
                     params![hash],
                     |r| {
@@ -363,11 +384,12 @@ impl Store {
                             r.get(3)?,
                             r.get(4)?,
                             r.get(5)?,
+                            r.get(6)?,
                         ))
                     },
                 )
                 .optional()?;
-            let Some((id, status, expires, polled, viewer, gid)) = row else {
+            let Some((id, status, expires, polled, viewer, gid, home)) = row else {
                 return Ok(DevicePoll::Expired);
             };
             if expires <= now || status == "issued" {
@@ -429,6 +451,7 @@ impl Store {
                         person,
                         person_name,
                         scope,
+                        home,
                     })
                 }
                 _ => Ok(DevicePoll::Pending),
@@ -541,7 +564,7 @@ mod tests {
             DevicePoll::Pending
         ));
         let t = st
-            .approve_device(&AuditCtx::DAEMON, &ada, start.user_code.expose())
+            .approve_device(&AuditCtx::DAEMON, &ada, start.user_code.expose(), false)
             .unwrap();
         assert_eq!(t.label, "alex-laptop");
         // Listed on People at once, before the machine polls.
@@ -594,7 +617,7 @@ mod tests {
         clock.advance(DEVICE_TTL_SECS);
         assert!(st.peek_device(start.user_code.expose()).unwrap().is_none());
         assert_eq!(
-            code_of(st.approve_device(&AuditCtx::DAEMON, &ada, start.user_code.expose())),
+            code_of(st.approve_device(&AuditCtx::DAEMON, &ada, start.user_code.expose(), false)),
             "not_found"
         );
         assert!(matches!(
@@ -615,7 +638,7 @@ mod tests {
             "not_found"
         );
         assert_eq!(
-            code_of(st.approve_device(&AuditCtx::DAEMON, &ada, start.user_code.expose())),
+            code_of(st.approve_device(&AuditCtx::DAEMON, &ada, start.user_code.expose(), false)),
             "not_found"
         );
         clock.advance(DEVICE_INTERVAL_SECS);
@@ -647,13 +670,14 @@ mod tests {
             code_of(st.approve_device(
                 &AuditCtx::DAEMON,
                 &guest.who.viewer.id,
-                start.user_code.expose()
+                start.user_code.expose(),
+                false
             )),
             "forbidden"
         );
         // The refusal changed nothing: the owner still may.
         let t = st
-            .approve_device(&AuditCtx::DAEMON, &ada, start.user_code.expose())
+            .approve_device(&AuditCtx::DAEMON, &ada, start.user_code.expose(), false)
             .unwrap();
         st.revoke_grant(&AuditCtx::DAEMON, &t.id, crate::people::EndedBy::Person)
             .unwrap();
@@ -670,7 +694,7 @@ mod tests {
         let s = st.start_device_kind("phone", "::1", kind, None).unwrap();
         let peek = st.peek_device(s.user_code.expose()).unwrap().unwrap();
         assert_eq!(peek.client_kind.as_deref(), kind);
-        st.approve_device(&AuditCtx::DAEMON, ada, s.user_code.expose())
+        st.approve_device(&AuditCtx::DAEMON, ada, s.user_code.expose(), false)
             .unwrap()
             .id
     }
@@ -688,6 +712,39 @@ mod tests {
     }
 
     #[test]
+    fn a_sign_in_that_asks_relays_its_persons_answer_about_home() {
+        let (_d, st, clock) = store();
+        let ada = owner(&st);
+        // Whether it asked, what it was approved with, what its poll says.
+        for (ask, home, relayed) in [
+            (true, true, true),
+            (true, false, false),
+            (false, true, false),
+        ] {
+            let s = st
+                .start_device_scoped("box", "::1", None, None, None, ask)
+                .unwrap();
+            let peek = st.peek_device(s.user_code.expose()).unwrap().unwrap();
+            assert_eq!(peek.ask_home, ask);
+            st.approve_device(&AuditCtx::DAEMON, &ada, s.user_code.expose(), home)
+                .unwrap();
+            clock.advance(DEVICE_INTERVAL_SECS);
+            let DevicePoll::Issued { home: got, .. } = st
+                .poll_device(&AuditCtx::DAEMON, s.device_code.expose())
+                .unwrap()
+            else {
+                panic!("not issued");
+            };
+            assert_eq!(got, relayed, "asked {ask}, approved with {home}");
+        }
+        let scope = crate::queue_requests::QUEUE_REQUEST_SCOPE;
+        assert_eq!(
+            code_of(st.start_device_scoped("box", "::1", None, None, Some(scope), true)),
+            "invalid_args"
+        );
+    }
+
+    #[test]
     fn device_kind_clax_app_marks_grant() {
         let (_d, st, _c) = store();
         let ada = owner(&st);
@@ -696,7 +753,7 @@ mod tests {
         let none = approved(&st, &ada, None);
         let plain = st.start_device("box", "::1").unwrap();
         let plain = st
-            .approve_device(&AuditCtx::DAEMON, &ada, plain.user_code.expose())
+            .approve_device(&AuditCtx::DAEMON, &ada, plain.user_code.expose(), false)
             .unwrap()
             .id;
         assert!(st.is_person_device_grant(&app).unwrap());

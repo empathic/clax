@@ -17,7 +17,9 @@
   // `clax-app`), it says the app may also manage the sharing of their apps; when it asks only to
   // request a report queue (scope `queue.request`), it says that instead of
   // signing in or publishing as them, and that the queue itself is
-  // approved or denied in their inbox. A code is redeemed only by
+  // approved or denied in their inbox; when it asks to keep its new
+  // artifacts here (`ask_home`), a ticked checkbox says so, and approving
+  // sends the person's choice. A code is redeemed only by
   // the button, never by loading the page, so a link preview spends
   // nothing. Where the instance shows Terms of Service and a Privacy
   // Policy (`me.legal`), each button that signs this browser in says that
@@ -78,6 +80,10 @@
   const queueOnly = $derived(device ? !!device.scope?.includes("queue.request") : false);
   // Where the machine's Clax asked to be sent back to: its own loopback page.
   const back = $derived(device ? loopbackReturn(device.return_to) : null);
+  // The answer to a machine that asks to keep its new artifacts here, and
+  // this Clax's name for its checkbox.
+  let home = $state(true);
+  let hostName = $state(location.host);
   // GitHub sign-in from the device page returns to it with its code
   // (`/device?code=<code>`, a path `safeNext` and the server's `safe_next`
   // take), so a person new here signs in and comes back to approve.
@@ -86,13 +92,16 @@
     e?.preventDefault();
     if (busy || !deviceCode.trim()) return;
     busy = true; err = null;
-    try { device = await api.peekDevice(deviceCode.trim()); } catch (x) { device = false; if (!(x instanceof api.Refused && x.status === 404)) err = msg(x); } finally { busy = false; }
+    try {
+      device = await api.peekDevice(deviceCode.trim());
+      if (device.ask_home) hostName = await api.instanceName();
+    } catch (x) { device = false; if (!(x instanceof api.Refused && x.status === 404)) err = msg(x); } finally { busy = false; }
   }
   async function decide(approve: boolean) {
     if (busy) return;
     busy = true; err = null;
     try {
-      await (approve ? api.approveDevice(deviceCode.trim()) : api.denyDevice(deviceCode.trim()));
+      await (approve ? api.approveDevice(deviceCode.trim(), device && device.ask_home ? home : undefined) : api.denyDevice(deviceCode.trim()));
       decided = approve ? "approved" : "denied";
       if (back) {
         const u = new URL(back);
@@ -223,6 +232,7 @@
         <p><strong>{device.client_name}</strong>{isApp ? ", the Clax app," : ","} from {device.peer_ip || "an unknown address"}, asks to publish here as you, <strong>{me.person.display_name ?? "you"}</strong>. Check that it shows the code <code>{deviceCode.trim().toUpperCase()}</code>.</p>
         {#if !device.same_address}<p class="now" data-testid="other-address">It asked from another address than this browser's. Approve only if you started this sign-in yourself, just now, on that machine: anyone who sent you this link would publish as you.</p>{/if}
         <p class="hint" data-testid={isApp ? "device-app" : undefined}>It gets an agent token of yours: {isApp ? "what it publishes is yours, within your rights, and an app it publishes stays private until you share it." : "what it publishes is public as yours, within your rights."}{#if isApp}{" "}As the Clax app, it may also change who can see or edit the pages you made{me.person.owner ? " and, as the owner, any page on this site" : ""}, and whether anyone may comment on them.{/if} It shows on People{isApp ? " among your devices" : ""}, where you can revoke it.{#if legal}{" "}<span class="legal">What it does here is yours under the <a href={legal.terms_url} target="_blank" rel="noopener">Terms of Service</a>.</span>{/if}</p>
+        {#if device.ask_home}<label class="home"><input type="checkbox" name="home" checked={home} onchange={e => { home = e.currentTarget.checked; }} /> Keep new artifacts from this machine on {hostName}</label>{/if}
         <div class="acts"><button class="primary" type="button" disabled={busy} onclick={() => decide(true)}>Approve</button><button type="button" disabled={busy} onclick={() => decide(false)}>Deny</button></div>
         {#if back}<p class="hint" data-testid="device-return">Approve, then go back to {new URL(back).host}.</p>{/if}
       {:else}
@@ -297,6 +307,7 @@
     .signin .silegal { margin-top: 16px; text-align: center; font-size: 12.5px; color: var(--muted); }
     .signin .silegal a { color: inherit; }
     .signin .now { border-inline-start: 3px solid var(--accent); padding: 6px 10px; background: var(--bg); border-radius: 4px; }
+    .signin .home { display: flex; align-items: center; gap: 8px; font-size: 14.5px; overflow-wrap: anywhere; }
     @media (max-width: 520px) {
       .signin { padding-top: 24px; }
       .signin .sicard { padding: 18px 16px 20px; }
