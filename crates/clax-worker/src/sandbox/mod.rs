@@ -69,8 +69,7 @@
 //!
 //! Before its isolate is loaded a run is admitted by [`budget`]: a script
 //! reserves room for itself, its library service when it may start one
-//! ([`clax_bot_sandbox::Script::serves`]), and a publish's case when it
-//! may publish ([`clax_bot_sandbox::Script::publishes`]), waiting its turn
+//! ([`clax_bot_sandbox::Script::serves`]), waiting its turn
 //! while the object has [`budget::MAX_IN_FLIGHT`] in flight or promised,
 //! or while the person it runs for ([`clax_bot_sandbox::Script::person`])
 //! holds their share ([`budget::share`] of the instance setting
@@ -382,7 +381,7 @@ impl Sandbox for LoaderSandbox {
         }
         // Held until the run ends, however it ends.
         let ask = budget::Ask {
-            room: budget::room(script.serves, script.publishes),
+            room: budget::room(script.serves),
             person: script.person.as_deref(),
             share: self.share(),
         };
@@ -582,7 +581,7 @@ impl LoaderService {
         // A service a script's host call starts takes a slot of the
         // script's chain, and `ask` is not read.
         let ask = budget::Ask {
-            room: budget::room(false, false),
+            room: budget::room(false),
             person: self.person.as_deref(),
             share: self.share,
         };

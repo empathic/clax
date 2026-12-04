@@ -114,9 +114,11 @@ pub mod bot_surfaces;
 pub mod bot_web;
 pub mod briefs;
 pub mod browser_login;
+pub mod candidates;
 pub mod capability_approvals;
 pub mod changelog;
 pub mod confirmations;
+pub mod content_move;
 pub mod credits;
 pub mod device;
 pub mod docs;
@@ -141,6 +143,7 @@ pub mod legal;
 pub mod linked;
 pub mod live;
 pub mod migrations;
+pub mod native_content;
 pub mod net_grants;
 pub mod pack_evals;
 pub mod pack_runs;
@@ -161,6 +164,7 @@ pub mod quickstart;
 pub mod reach;
 pub mod remote_requests;
 pub mod remotes;
+pub mod repos;
 pub mod roles;
 pub mod sample_grants;
 pub mod secrets;
@@ -189,7 +193,7 @@ pub use sessions::{
 pub use threads::{NewComment, NewThread, ThreadExtras};
 
 use chrono::{DateTime, Utc};
-use clax_core::content::{ArtifactLock, ArtifactLocks, ContentStore, fs::FsContent};
+use clax_core::content::{ArtifactLock, ArtifactLocks, ContentStore};
 use clax_core::time::stamp;
 use clax_core::working::{Clock, SystemClock};
 use clax_core::{CoreError, Home, Result};
@@ -236,6 +240,10 @@ pub struct Store {
     exec: Exec,
     /// Where version files and assets are kept.
     content: Arc<dyn ContentStore>,
+    /// The native home's content, when `content` is it
+    /// ([`Store::open_with`]): what moves artifacts kept in files into git
+    /// ([`content_move`]).
+    native: Option<Arc<native_content::NativeContent>>,
     /// Held across each version write and the transaction recording it.
     content_locks: ArtifactLocks,
     /// One per agent token's idempotency key, held across a keyed
@@ -271,6 +279,10 @@ pub struct Store {
     /// The check every version that lists packs passes before it is
     /// written ([`Store::set_version_check`]); none refuses such a version.
     version_check: RwLock<Option<Arc<dyn clax_core::packs::VersionCheck>>>,
+    /// What settles a candidate proposed here ([`Store::set_candidate_runner`]);
+    /// with none, a version whose packs have cases to run is checked in one
+    /// step, as it is proposed.
+    candidate_runner: RwLock<Option<candidates::Runner>>,
     /// The check every artifact store reached through this one is given
     /// ([`Store::set_doc_check`]).
     doc_check: RwLock<Option<Arc<dyn clax_core::db::DocCheck>>>,
@@ -373,9 +385,25 @@ impl Store {
                 })
             },
         )?;
-        let content = Arc::new(FsContent::new(home.clone()));
-        Store::assemble(home, conn, |c| Exec::pool(c, path), content, clock, report)
-            .map_err(|e| naming_the_copy(e, copy.as_deref()))
+        let in_git = clax_core::config::HomeConfig::load(home.root())
+            .map(|c| c.content_in_git())
+            .unwrap_or(clax_core::config::DEFAULT_CONTENT_STORE == "git");
+        let native = Arc::new(native_content::NativeContent::open(
+            home,
+            clock.clone(),
+            in_git,
+        )?);
+        let mut store = Store::assemble(
+            home,
+            conn,
+            |c| Exec::pool(c, path),
+            native.clone(),
+            clock,
+            report,
+        )
+        .map_err(|e| naming_the_copy(e, copy.as_deref()))?;
+        store.native = Some(native);
+        Ok(store)
     }
 
     /// A store on `conn`, one connection its host opened (a Durable
@@ -387,8 +415,8 @@ impl Store {
     /// the host's. Makes no directories: the files under `home` (version
     /// and asset bytes) are the host's too ([`Home::ensure_dirs`] makes
     /// them on a local disk). Version files and assets are kept in
-    /// `content` (on a Durable Object, the host's; [`FsContent`] for the
-    /// home's files).
+    /// `content` (on a Durable Object, the host's;
+    /// `clax_core::content::fs::FsContent` for the home's files).
     pub fn open_on(
         home: &Home,
         conn: Connection,
@@ -463,6 +491,7 @@ impl Store {
             home: home.clone(),
             exec: exec(conn),
             content,
+            native: None,
             content_locks: ArtifactLocks::default(),
             publish_key_locks: ArtifactLocks::default(),
             brief_key_locks: ArtifactLocks::default(),
@@ -479,6 +508,7 @@ impl Store {
             agents_listener: RwLock::new(None),
             pushed_listener: RwLock::new(None),
             version_check: RwLock::new(None),
+            candidate_runner: RwLock::new(None),
             doc_check: RwLock::new(None),
             resumed_at: Mutex::new(stamp(clock.now())),
             member_caps: RwLock::new(None),
@@ -528,7 +558,14 @@ impl Store {
     /// the home's files. Content already written elsewhere is not moved.
     pub fn with_content(mut self, content: Arc<dyn ContentStore>) -> Store {
         self.content = content;
+        self.native = None;
         self
+    }
+
+    /// The native home's content, when the store keeps it
+    /// ([`Store::open_with`]); `None` for a store given its content.
+    pub fn native_content(&self) -> Option<&Arc<native_content::NativeContent>> {
+        self.native.as_ref()
     }
 
     /// Where the store keeps version files and assets.
@@ -1112,6 +1149,27 @@ pub(crate) mod test_util {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&Home::at(dir.path().join("ax"))).unwrap();
         (dir, store)
+    }
+
+    /// Writes `[content] store = "files"` into `home`'s config.toml, so a
+    /// store opened on it keeps new artifacts' versions in the home's
+    /// files (`artifacts/<id>/versions/`), as a home before git did.
+    pub fn keep_versions_in_files(home: &Home) {
+        home.ensure_dirs().unwrap();
+        std::fs::write(
+            home.root().join("config.toml"),
+            "[content]\nstore = \"files\"\n",
+        )
+        .unwrap();
+    }
+
+    /// [`pool_store`] on a home that keeps versions in its files
+    /// ([`keep_versions_in_files`]): for tests of the files' own layout.
+    pub fn files_store() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path().join("ax"));
+        keep_versions_in_files(&home);
+        (dir, Store::open(&home).unwrap())
     }
 
     /// A store on a new home, through [`Store::open_on`] on a connection

@@ -403,6 +403,7 @@ mod l10 {
             "bot_content" => include_str!("bot_content.rs"),
             "bot_messages" => include_str!("bot_messages.rs"),
             "bot_joins" => include_str!("bot_joins.rs"),
+            "candidates" => include_str!("candidates.rs"),
             "clax_packs" => include_str!("clax_packs.rs"),
             "clax_runs" => include_str!("clax_runs.rs"),
             "artifacts" => include_str!("artifacts.rs"),
@@ -1378,6 +1379,30 @@ mod agents {
             (
                 "GET",
                 "/api/artifacts/{aid}/versions/{n}",
+                Filtered,
+                Some((Artifacts, "read")),
+            ),
+            (
+                "GET",
+                "/api/artifacts/{aid}/versions/{n}/checks",
+                Filtered,
+                Some((Artifacts, "read")),
+            ),
+            (
+                "GET",
+                "/api/artifacts/{aid}/candidates",
+                Filtered,
+                Some((Artifacts, "read")),
+            ),
+            (
+                "GET",
+                "/api/artifacts/{aid}/candidates/{cid}",
+                Filtered,
+                Some((Artifacts, "read")),
+            ),
+            (
+                "GET",
+                "/api/artifacts/{aid}/candidates/{cid}/files/{*path}",
                 Filtered,
                 Some((Artifacts, "read")),
             ),

@@ -2784,6 +2784,101 @@ pub const MIGRATIONS: &[&str] = &[
              WHERE c.op = 'artifacts.create' AND c.ok = 1) AS p
      WHERE versions.artifact_id = p.aid AND versions.n = p.n
        AND versions.session_id IS NULL;",
+    // 77: proposed versions (`crate::candidates`;
+    // docs/superpowers/specs/2026-12-03-proposed-versions-design.md): a
+    // candidate is a version proposed on a base version whose packs' cases
+    // must run before it is accepted, with its files' record (every file
+    // as a version's `files_json`, and the paths carried unchanged from
+    // the base), the publish's declared fields, who proposed it and who
+    // pays, and its state; its files are a branch of the artifact's
+    // content (`ContentStore::write_branch`). A check is one named part of
+    // a candidate's checks, or of a version's re-test on a new build, with
+    // its result and what it cost. Candidates are numbered (`seq`) in the
+    // order they were proposed, which their listing follows. Deleting the
+    // artifact removes both (the foreign key on a row delete, the trigger
+    // on the soft delete); their events stay.
+    // `candidates` is the migration's mark (`MARKS_AFTER_APP`).
+    "CREATE TABLE candidates (
+        id TEXT PRIMARY KEY,
+        artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+        base INTEGER NOT NULL CHECK (base >= 0),
+        state TEXT NOT NULL CHECK (state IN ('checking', 'published', 'refused')),
+        version_n INTEGER,
+        reason TEXT,
+        detail_json TEXT,
+        publish_json TEXT NOT NULL,
+        files_json TEXT NOT NULL,
+        carried_json TEXT NOT NULL,
+        content_sha256 TEXT,
+        person TEXT,
+        session_id TEXT,
+        bot_run TEXT,
+        bot_step INTEGER,
+        call_json TEXT,
+        payer TEXT,
+        payer_run TEXT,
+        payer_step INTEGER,
+        commit_id TEXT,
+        created_at TEXT NOT NULL,
+        settled_at TEXT,
+        files_dropped_at TEXT,
+        seq INTEGER NOT NULL UNIQUE,
+        CHECK ((state = 'checking') = (settled_at IS NULL)),
+        CHECK ((state = 'published') = (version_n IS NOT NULL)),
+        CHECK ((state = 'refused') = (reason IS NOT NULL))
+    ) WITHOUT ROWID;
+    CREATE INDEX candidates_by_artifact ON candidates(artifact_id, seq);
+    CREATE INDEX candidates_checking ON candidates(state) WHERE state = 'checking';
+    CREATE INDEX candidates_by_run ON candidates(bot_run, bot_step) WHERE bot_run IS NOT NULL;
+    CREATE TABLE checks (
+        id TEXT PRIMARY KEY,
+        artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+        candidate_id TEXT REFERENCES candidates(id) ON DELETE CASCADE,
+        version_n INTEGER,
+        name TEXT NOT NULL CHECK (name <> ''),
+        pack TEXT,
+        hash TEXT,
+        build TEXT NOT NULL,
+        state TEXT NOT NULL
+            CHECK (state IN ('running', 'passed', 'failed', 'inconclusive', 'skipped')),
+        passed INTEGER,
+        total INTEGER,
+        failing_json TEXT,
+        compute INTEGER,
+        credits_milli INTEGER,
+        charged TEXT,
+        charged_run TEXT,
+        started_at TEXT NOT NULL,
+        ended_at TEXT,
+        seq INTEGER NOT NULL UNIQUE,
+        CHECK ((candidate_id IS NULL) <> (version_n IS NULL)),
+        CHECK ((state = 'running') = (ended_at IS NULL))
+    ) WITHOUT ROWID;
+    CREATE INDEX checks_by_candidate ON checks(candidate_id, seq) WHERE candidate_id IS NOT NULL;
+    CREATE INDEX checks_by_version ON checks(artifact_id, version_n, seq)
+        WHERE version_n IS NOT NULL;
+    CREATE TRIGGER candidates_on_delete AFTER UPDATE OF deleted_at ON artifacts
+    WHEN NEW.deleted_at IS NOT NULL
+    BEGIN
+        DELETE FROM checks WHERE artifact_id = NEW.id;
+        DELETE FROM candidates WHERE artifact_id = NEW.id;
+    END;",
+    // 78: each artifact's move of its versions from the home's files into
+    // git (`content_move`): when it was last tried, when it moved and how
+    // many versions, or why it failed. Which store an artifact is in is
+    // `repos.db`'s to say (`native_content`); this records the moves for
+    // `clax doctor`. A build before it refuses the home (`SchemaNewer`)
+    // rather than look for versions in files that moved.
+    // `content_moves` is the migration's mark (`MARKS_AFTER_APP`).
+    "CREATE TABLE content_moves (
+        artifact_id TEXT PRIMARY KEY REFERENCES artifacts(id) ON DELETE CASCADE,
+        tried_at TEXT NOT NULL,
+        moved_at TEXT,
+        versions INTEGER,
+        failure TEXT,
+        CHECK ((moved_at IS NULL) = (failure IS NOT NULL)),
+        CHECK ((moved_at IS NULL) = (versions IS NULL))
+    ) WITHOUT ROWID;",
 ];
 
 /// The ClaxBot migration, as a schema version (spec
@@ -2906,8 +3001,16 @@ pub const VARIANT_TEXTS_MIGRATION: u32 = PACK_TESTS_MIGRATION + 1;
 
 /// The migration that keeps packs' evals and their trials (`pack_evals`,
 /// `pack_eval_trials`) and the ClaxBot run that published each version
-/// (`versions.bot_run`), as a schema version, and this build's last.
+/// (`versions.bot_run`), as a schema version.
 pub const PACK_EVALS_MIGRATION: u32 = VARIANT_TEXTS_MIGRATION + 1;
+
+/// The migration that keeps proposed versions and their checks
+/// (`candidates`, `checks`), as a schema version.
+pub const CANDIDATES_MIGRATION: u32 = PACK_EVALS_MIGRATION + 1;
+
+/// The migration that records artifacts' moves of their versions into git
+/// (`content_moves`), as a schema version, and this build's last.
+pub const CONTENT_MOVES_MIGRATION: u32 = CANDIDATES_MIGRATION + 1;
 
 /// The audit journal's migration, as a schema version (the
 /// `user_version` it leaves).
@@ -3067,11 +3170,11 @@ const APP_MIGRATION_MARKS: [Mark<'static>; 8] = [
 
 /// What each migration after the app's leaves in the schema, in order:
 /// ClaxBot's ([`CLAXBOT_MIGRATION`]), then [`LEGACY_PATHS_MIGRATION`] to
-/// [`PACK_EVALS_MIGRATION`]. They follow the app's in every
+/// [`CONTENT_MOVES_MIGRATION`]. They follow the app's in every
 /// numbering, so a later numbering that takes a main migration below the
 /// app's moves them with the app's, and adoption tells how many of them a
 /// database holds by these marks, as it does the app's.
-const MARKS_AFTER_APP: [Mark<'static>; 27] = [
+const MARKS_AFTER_APP: [Mark<'static>; 29] = [
     Mark::Table("person_roles"),
     Mark::Column("artifacts", "legacy_paths"),
     Mark::Table("app_data_moved"),
@@ -3099,6 +3202,8 @@ const MARKS_AFTER_APP: [Mark<'static>; 27] = [
     Mark::Table("pack_test_results"),
     Mark::Table("bot_variant_texts"),
     Mark::Table("pack_evals"),
+    Mark::Table("candidates"),
+    Mark::Table("content_moves"),
 ];
 
 /// Brings a database written by an earlier `flutter-app` build, which
@@ -6269,7 +6374,14 @@ mod tests {
             super::VARIANT_TEXTS_MIGRATION + 1
         );
         assert!(MIGRATIONS[first + 34].contains("CREATE TABLE pack_evals ("));
-        assert_eq!(MIGRATIONS.len() as u32, super::PACK_EVALS_MIGRATION);
+        assert_eq!(super::CANDIDATES_MIGRATION, super::PACK_EVALS_MIGRATION + 1);
+        assert!(MIGRATIONS[first + 35].contains("CREATE TABLE candidates ("));
+        assert_eq!(
+            super::CONTENT_MOVES_MIGRATION,
+            super::CANDIDATES_MIGRATION + 1
+        );
+        assert!(MIGRATIONS[first + 36].contains("CREATE TABLE content_moves ("));
+        assert_eq!(MIGRATIONS.len() as u32, super::CONTENT_MOVES_MIGRATION);
     }
 
     #[test]
@@ -6439,7 +6551,11 @@ mod tests {
             // The schema as it was at 67 (without 68's analytics and 69's
             // queue requests), with an artifact.
             c.execute_batch(
-                "DROP TABLE bot_variant_texts;
+                "DROP TABLE content_moves;
+                 DROP TRIGGER candidates_on_delete;
+                 DROP TABLE checks;
+                 DROP TABLE candidates;
+                 DROP TABLE bot_variant_texts;
                  DROP TABLE pack_eval_trials;
                  DROP TABLE pack_evals;
                  DROP TRIGGER pack_evals_on_delete;
@@ -6472,7 +6588,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::PACK_EVALS_MIGRATION);
+        assert_eq!(user_version(&c), super::CONTENT_MOVES_MIGRATION);
         let setting: String = c
             .query_row("SELECT analytics FROM artifacts", [], |r| r.get(0))
             .unwrap();
@@ -6519,7 +6635,11 @@ mod tests {
             // The schema as it was at 70: the owner's queue, a person's
             // with a triage member, and a row the person's maker had.
             c.execute_batch(
-                "DROP TABLE bot_variant_texts;
+                "DROP TABLE content_moves;
+                 DROP TRIGGER candidates_on_delete;
+                 DROP TABLE checks;
+                 DROP TABLE candidates;
+                 DROP TABLE bot_variant_texts;
                  DROP TABLE pack_eval_trials;
                  DROP TABLE pack_evals;
                  DROP TRIGGER pack_evals_on_delete;
@@ -6543,7 +6663,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::PACK_EVALS_MIGRATION);
+        assert_eq!(user_version(&c), super::CONTENT_MOVES_MIGRATION);
         let rows: Vec<(String, String, String, String)> = c
             .prepare(
                 "SELECT queue_id, person, role, created_at FROM queue_members
@@ -6576,7 +6696,11 @@ mod tests {
             // The schema as it was at 71, with an artifact.
             let c = Connection::open(home.db_path()).unwrap();
             c.execute_batch(
-                "DROP TABLE bot_variant_texts;
+                "DROP TABLE content_moves;
+                 DROP TRIGGER candidates_on_delete;
+                 DROP TABLE checks;
+                 DROP TABLE candidates;
+                 DROP TABLE bot_variant_texts;
                  DROP TABLE pack_eval_trials;
                  DROP TABLE pack_evals;
                  DROP TRIGGER pack_evals_on_delete;
@@ -6595,7 +6719,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::PACK_EVALS_MIGRATION);
+        assert_eq!(user_version(&c), super::CONTENT_MOVES_MIGRATION);
         let hash = format!("sha256:{}", "ab".repeat(32));
         let add = |n: u32, name: &str, hash: &str| {
             c.execute(
@@ -6643,7 +6767,11 @@ mod tests {
             // The schema as it was at 74.
             let c = Connection::open(home.db_path()).unwrap();
             c.execute_batch(
-                "DROP TABLE bot_variant_texts;
+                "DROP TABLE content_moves;
+                 DROP TRIGGER candidates_on_delete;
+                 DROP TABLE checks;
+                 DROP TABLE candidates;
+                 DROP TABLE bot_variant_texts;
                  DROP TABLE pack_eval_trials;
                  DROP TABLE pack_evals;
                  DROP TRIGGER pack_evals_on_delete;
@@ -6654,7 +6782,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::PACK_EVALS_MIGRATION);
+        assert_eq!(user_version(&c), super::CONTENT_MOVES_MIGRATION);
         let put = |sha: &str| {
             c.execute(
                 "INSERT INTO bot_variant_texts (sha256, path, version, json, kept_at)
@@ -6676,7 +6804,11 @@ mod tests {
             // The schema as it was at 73, with an artifact.
             let c = Connection::open(home.db_path()).unwrap();
             c.execute_batch(
-                "DROP TABLE bot_variant_texts;
+                "DROP TABLE content_moves;
+                 DROP TRIGGER candidates_on_delete;
+                 DROP TABLE checks;
+                 DROP TABLE candidates;
+                 DROP TABLE bot_variant_texts;
                  DROP TABLE pack_eval_trials;
                  DROP TABLE pack_evals;
                  DROP TRIGGER pack_evals_on_delete;
@@ -6690,7 +6822,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::PACK_EVALS_MIGRATION);
+        assert_eq!(user_version(&c), super::CONTENT_MOVES_MIGRATION);
         let hash = format!("sha256:{}", "ab".repeat(32));
         let result = |hash: &str, build: &str, status: &str| {
             c.execute(
@@ -6755,7 +6887,9 @@ mod tests {
         assert_eq!(super::PACK_TESTS_MIGRATION, 74);
         assert_eq!(super::VARIANT_TEXTS_MIGRATION, 75);
         assert_eq!(super::PACK_EVALS_MIGRATION, 76);
-        assert_eq!(user_version(&c), super::PACK_EVALS_MIGRATION);
+        assert_eq!(super::CANDIDATES_MIGRATION, 77);
+        assert_eq!(super::CONTENT_MOVES_MIGRATION, 78);
+        assert_eq!(user_version(&c), super::CONTENT_MOVES_MIGRATION);
         assert!(super::JOBS_TABLES.contains(&"job_step_marks"));
         for table in super::JOBS_TABLES {
             assert_eq!(table_count(&c, table), 1, "{table}");
@@ -7535,7 +7669,7 @@ mod tests {
 
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::PACK_EVALS_MIGRATION);
+        assert_eq!(user_version(&c), super::CONTENT_MOVES_MIGRATION);
         assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         for table in [
             "legal_agreements",
@@ -8042,7 +8176,7 @@ mod tests {
         drop(Store::open(&home).unwrap());
         let (cols, before) = {
             let c = Connection::open(home.db_path()).unwrap();
-            assert_eq!(user_version(&c), super::PACK_EVALS_MIGRATION);
+            assert_eq!(user_version(&c), super::CONTENT_MOVES_MIGRATION);
             (columns_of(&c), every_row(&c))
         };
 
@@ -8050,8 +8184,8 @@ mod tests {
         let c = Connection::open(home.db_path()).unwrap();
         assert_eq!(
             user_version(&c),
-            super::PACK_EVALS_MIGRATION + 1,
-            "ClaxBot's 50 and the migrations 51 to 76 after it are one later now"
+            super::CONTENT_MOVES_MIGRATION + 1,
+            "ClaxBot's 50 and the migrations 51 to 78 after it are one later now"
         );
         assert_eq!(shape_of(&c), fresh, "the later build's schema");
         assert_eq!(rows_in(&c, &cols), before, "every row kept");
@@ -8070,7 +8204,7 @@ mod tests {
             "ok"
         );
         let copied = Connection::open(&copy).unwrap();
-        assert_eq!(user_version(&copied), super::PACK_EVALS_MIGRATION);
+        assert_eq!(user_version(&copied), super::CONTENT_MOVES_MIGRATION);
         assert_eq!(
             every_row(&copied),
             before,
@@ -8084,7 +8218,7 @@ mod tests {
         crate::migrate_with(&mut c, &later).unwrap();
         assert_eq!(
             (user_version(&c), schema_of(&c), every_row(&c)),
-            (super::PACK_EVALS_MIGRATION + 1, schema, rows)
+            (super::CONTENT_MOVES_MIGRATION + 1, schema, rows)
         );
     }
 
@@ -8358,7 +8492,7 @@ mod tests {
     fn every_installed_home_opens_at_the_last_migration_keeping_every_table_and_row() {
         let fresh = fresh_shape();
         let last = MIGRATIONS.len() as u32;
-        assert_eq!(last, super::PACK_EVALS_MIGRATION);
+        assert_eq!(last, super::CONTENT_MOVES_MIGRATION);
         for (name, fixtures) in installed_homes() {
             let dir = tempfile::tempdir().unwrap();
             let home = Home::at(dir.path().join("ax"));
@@ -8979,7 +9113,7 @@ mod tests {
 
         let st = opened_after_the_runs(&home);
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::PACK_EVALS_MIGRATION);
+        assert_eq!(user_version(&c), super::CONTENT_MOVES_MIGRATION);
         assert_eq!(shape_of(&c), fresh_shape(), "a fresh database's schema");
         assert_eq!(
             run_indexes(&c),
@@ -9255,7 +9389,7 @@ mod tests {
         );
         drop(opened_after_the_runs(&home));
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::PACK_EVALS_MIGRATION);
+        assert_eq!(user_version(&c), super::CONTENT_MOVES_MIGRATION);
         let before = every_row(&c);
         let set = |sql: &str| {
             c.execute(
@@ -9345,7 +9479,7 @@ mod tests {
             .query_row([], |r| r.get::<_, i64>(0))
             .unwrap();
         crate::migrate_with(&mut c, &super::NUMBERING).unwrap();
-        assert_eq!(user_version(&c), super::PACK_EVALS_MIGRATION);
+        assert_eq!(user_version(&c), super::CONTENT_MOVES_MIGRATION);
         let finished: i64 = c
             .prepare_cached("SELECT count(*) FROM bot_runs WHERE status = 'finished'")
             .unwrap()
@@ -9667,7 +9801,7 @@ mod tests {
 
         let st = opened_after_the_runs(&home);
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::PACK_EVALS_MIGRATION);
+        assert_eq!(user_version(&c), super::CONTENT_MOVES_MIGRATION);
         assert_eq!(shape_of(&c), fresh_shape(), "a fresh database's schema");
         assert_eq!(
             rows_in(&c, &cols),
@@ -9927,7 +10061,7 @@ mod tests {
         drop(at_64_with_runs(&home));
         drop(opened_after_the_runs(&home));
         let mut c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::PACK_EVALS_MIGRATION);
+        assert_eq!(user_version(&c), super::CONTENT_MOVES_MIGRATION);
         let (schema, rows) = (schema_of(&c), every_row(&c));
         let before = super::Numbering {
             migrations: &MIGRATIONS[..super::RUN_BINDINGS_MIGRATION as usize],
@@ -9938,7 +10072,7 @@ mod tests {
             matches!(
                 refused,
                 Err(clax_core::CoreError::SchemaNewer { found, known })
-                    if found == super::PACK_EVALS_MIGRATION
+                    if found == super::CONTENT_MOVES_MIGRATION
                         && known == super::RUN_BINDINGS_MIGRATION
             ),
             "{refused:?}"

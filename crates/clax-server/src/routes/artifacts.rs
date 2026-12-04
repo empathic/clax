@@ -24,6 +24,7 @@ use clax_http::views::artifact::live_part;
 use clax_http::views::artifact::strip_sessions;
 use clax_http::views::artifact::with_owner;
 use clax_http::views::thread::VisFor;
+use clax_store::candidates::Proposed;
 use clax_store::live::LivePage;
 use clax_store::{MetaPatch, Participants, Store};
 use serde::Deserialize;
@@ -1573,7 +1574,18 @@ pub async fn publish(
     let ctx = s.feedback_ctx();
     let vf = VisFor::of(&a.caller, &s);
     let drafts = s.drafts.clone();
-    let (artifact, version) = s
+    // Subscribed before the publish, so a candidate's settling is never
+    // missed between its proposal and the wait below.
+    let mut settled_rx = s.events.subscribe();
+    let respond_async = prefers_async(&headers);
+    let after = (
+        events.clone(),
+        ctx.clone(),
+        vf.clone(),
+        drafts.clone(),
+        audit.clone(),
+    );
+    let outcome = s
         .store_call_async(move |st| async move {
             let st = &*st;
             let session = publishing_session(st, &session, grant.as_deref())?;
@@ -1586,7 +1598,26 @@ pub async fn publish(
                 Some(&id),
                 &vf.build(st)?,
             )? {
-                return Ok(done);
+                return Ok(Published::Done(done.0, done.1, None));
+            }
+            // Sent again while the candidate its first sending proposed
+            // checks (or once it was refused): the same candidate, never
+            // a second one.
+            if let (Some(g), Some(k)) = (grant.as_deref(), key.as_deref())
+                && let Some(cand) = st.candidate_of_key(&id, g, k)?
+            {
+                match cand.state {
+                    clax_store::candidates::CandidateState::Refused => {
+                        return Err(clax_store::candidates::refusal_error(&cand));
+                    }
+                    _ => {
+                        return Ok(Published::Checking {
+                            approved: st.capability_approval(&id)?,
+                            candidate: Box::new(cand),
+                            session,
+                        });
+                    }
+                }
             }
             // Read before the clear below: the threads this session was
             // working on are linked to the new version.
@@ -1604,9 +1635,20 @@ pub async fn publish(
             }
             p.publish_key = publish_key_of(&grant, &key);
             let approved = st.capability_approval(&id)?;
-            let (artifact, version) = st
-                .publish_version_async(&audit, &id, p, session.as_deref())
-                .await?;
+            let (artifact, version) = match st
+                .propose_version_async(&audit, &id, p, session.as_deref())
+                .await?
+            {
+                Proposed::Published(a, v) => (a, v),
+                Proposed::Checking(cand, _) => {
+                    events.publish(crate::candidates::event_of(st, &cand));
+                    return Ok(Published::Checking {
+                        candidate: Box::new(cand),
+                        approved,
+                        session,
+                    });
+                }
+            };
             super::permissions::tell_if_narrowed(st, &events, &id, approved.as_ref())?;
             if let Some(sid) = &session {
                 published_from(st, &audit, &ctx, &drafts, sid, &artifact, retarget)?;
@@ -1624,8 +1666,43 @@ pub async fn publish(
                 }
             }
             vis.filter_published(st, &artifact, &version)
+                .map(|(a, v)| Published::Done(a, v, None))
         })
         .await?;
+    let (artifact, version, candidate) = match outcome {
+        Published::Done(a, v, c) => (a, v, c),
+        Published::Checking {
+            candidate,
+            approved,
+            session,
+        } => {
+            let url = format!("/a/{}", candidate.artifact_id);
+            if respond_async {
+                let v = json!({"candidate": candidate_brief(&candidate), "url": url,
+                               "note_truncated": truncated});
+                return Ok((StatusCode::ACCEPTED, Json(v)));
+            }
+            wait_settled(&s, &mut settled_rx, &candidate.id).await?;
+            let (events, ctx, vf, drafts, audit) = after;
+            let cid = candidate.id.clone();
+            s.store_call(move |st| {
+                let cand = st.candidate(&cid)?.ok_or(CoreError::NotFound)?;
+                let Some(n) = cand.version_n else {
+                    return Err(clax_store::candidates::refusal_error(&cand));
+                };
+                let id = clax_core::ArtifactId::parse(&cand.artifact_id)?;
+                let artifact = st.get_artifact(&id)?.ok_or(CoreError::NotFound)?;
+                let version = st.get_version(&id, n)?.ok_or(CoreError::NotFound)?;
+                super::permissions::tell_if_narrowed(st, &events, &id, approved.as_ref())?;
+                if let Some(sid) = &session {
+                    published_from(st, &audit, &ctx, &drafts, sid, &artifact, retarget)?;
+                }
+                let (a, v) = vf.build(st)?.filter_published(st, &artifact, &version)?;
+                Ok((a, v, Some(candidate_brief(&cand))))
+            })
+            .await?
+        }
+    };
     // A public twin that follows new versions gets this one.
     if let Ok(id) = clax_core::ArtifactId::parse(artifact["id"].as_str().unwrap_or_default()) {
         crate::public::after_publish(&s, &id);
@@ -1633,11 +1710,90 @@ pub async fn publish(
     let url = format!("/a/{}", artifact["id"].as_str().unwrap_or_default());
     let mut v =
         json!({"artifact": artifact, "version": version, "url": url, "note_truncated": truncated});
+    if let Some(c) = candidate {
+        v["candidate"] = c;
+    }
     say_pending(&s, &mut v).await?;
     if !a.holds_token() {
         strip_sessions(&mut v);
     }
     Ok((StatusCode::CREATED, Json(v)))
+}
+
+/// What a publish's store call came to: the version made (filtered for
+/// its reader, with its candidate's brief when it came from one), or a
+/// candidate checking.
+enum Published {
+    Done(Value, Value, Option<Value>),
+    Checking {
+        candidate: Box<clax_store::candidates::Candidate>,
+        approved: Option<clax_store::capability_approvals::Approval>,
+        session: Option<String>,
+    },
+}
+
+/// Whether the request asks for an answer before its work is done
+/// (`Prefer: respond-async`, RFC 7240): a publish whose packs' cases must
+/// run then answers 202 with its candidate.
+fn prefers_async(headers: &HeaderMap) -> bool {
+    headers
+        .get_all("prefer")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|p| p.trim().eq_ignore_ascii_case("respond-async"))
+}
+
+/// A candidate as a publish's answer names it: `{id, state, base, url}`.
+fn candidate_brief(c: &clax_store::candidates::Candidate) -> Value {
+    json!({
+        "id": c.id, "state": c.state, "base": c.base,
+        "url": format!("/api/artifacts/{}/candidates/{}", c.artifact_id, c.id),
+    })
+}
+
+/// Waits until candidate `id` is no longer checking: read from the store
+/// first, then on each `candidate` event naming it (and again whenever
+/// `rx`, subscribed before the candidate was proposed, fell behind).
+async fn wait_settled(
+    s: &AppState,
+    rx: &mut tokio::sync::broadcast::Receiver<clax_core::events::Stamped>,
+    id: &str,
+) -> Result<(), ApiError> {
+    use tokio::sync::broadcast::error::RecvError;
+    loop {
+        let cid = id.to_string();
+        let checking = s
+            .store_call(move |st| {
+                Ok(st
+                    .candidate(&cid)?
+                    .is_some_and(|c| c.state == clax_store::candidates::CandidateState::Checking))
+            })
+            .await?;
+        if !checking {
+            return Ok(());
+        }
+        loop {
+            match rx.recv().await {
+                Ok(e) => {
+                    if let Event::Candidate {
+                        candidate_id,
+                        state,
+                        ..
+                    } = &e.event
+                        && candidate_id == id
+                        && state != "checking"
+                    {
+                        break;
+                    }
+                }
+                Err(RecvError::Lagged(_)) => break,
+                Err(RecvError::Closed) => {
+                    return Err(ApiError::from(CoreError::TaskFailed));
+                }
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]

@@ -379,14 +379,6 @@ pub struct Script {
     /// false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub serves: bool,
-    /// Whether this script's host calls may publish a version (its
-    /// `clax` has `draft.publish`), whose packs' cases the publish runs
-    /// inside that host call, one library service at a time. A sandbox
-    /// that bounds the isolates it has in flight reserves room for one
-    /// case beside the script and its service; one that bounds none
-    /// ignores it. Left out of the JSON when false.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub publishes: bool,
     /// The person the script runs for, by their person key: whose share
     /// of a bounded sandbox's isolates it draws on. `None`: no one's,
     /// drawing on one share kept for every such load. Left out of the
@@ -419,7 +411,6 @@ impl Script {
             ops: None,
             kept: None,
             serves: false,
-            publishes: false,
             person: None,
         }
     }
@@ -430,16 +421,6 @@ impl Script {
     pub fn with_service(self) -> Self {
         Script {
             serves: true,
-            ..self
-        }
-    }
-
-    /// The same script, its host calls able to publish a version
-    /// ([`Script::publishes`]).
-    #[must_use]
-    pub fn with_publish(self) -> Self {
-        Script {
-            publishes: true,
             ..self
         }
     }

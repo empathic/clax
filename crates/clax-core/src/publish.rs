@@ -132,6 +132,10 @@ pub struct ValidatedPublish {
     /// version (the caller fills it): its packs' test cases are charged
     /// there ([`crate::packs::Payer::Run`]).
     pub run: Option<(String, i64)>,
+    /// The candidate this version accepts (the caller fills it): marked
+    /// published in the version's own transaction, and named by its
+    /// `version.publish` (`clax_store`'s `candidates`).
+    pub candidate: Option<String>,
 }
 
 impl ValidatedPublish {
@@ -829,6 +833,7 @@ pub fn validate(req: PublishRequest) -> Result<ValidatedPublish> {
         publish_key: None,
         manifest_rendered,
         run: None,
+        candidate: None,
     })
 }
 

@@ -774,7 +774,9 @@ CRATES = {
         "bins": {},
         "default_features": [],
         "deps": [
-            "//crates/clax-core:clax_core"
+            "//crates/clax-content-git:clax_content_git",
+            "//crates/clax-core:clax_core",
+            "//crates/clax-git:clax_git"
         ],
         "dev_deps": [
             "//crates/clax-fake-exe:clax_fake_exe"
@@ -808,7 +810,9 @@ CRATES = {
             "@crates_wasm//:zeroize-1.9.0"
         ],
         "wasm_path_deps": [
-            "//crates/clax-core:clax_core"
+            "//crates/clax-content-git:clax_content_git",
+            "//crates/clax-core:clax_core",
+            "//crates/clax-git:clax_git"
         ],
         "wasm_proc_macro_deps": [
             "@crates_wasm//:async-trait-0.1.92"

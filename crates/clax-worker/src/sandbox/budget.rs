@@ -9,19 +9,21 @@
 //! slot as it came, scripts could hold every slot while each waits on a
 //! service that can never load.
 //!
-//! A script that may publish a version ([`Script::publishes`]) runs the
-//! publish's pack cases from inside its `draft.publish` host call, each
-//! case a service load of its own, one after another: a third load of
-//! its chain, beside the script and its library service.
+//! A script's host calls run no pack's case: ClaxBot's `draft.publish` of
+//! a version whose packs' cases must run proposes a candidate, whose
+//! checks run outside the script as outermost loads
+//! (`clax_server::candidates`), and a carried pack is not run again there
+//! (`clax_server::pack_tests`). So a chain is never more than the script
+//! and its library service.
 //!
 //! # The rule
 //!
 //! - An **outermost** load (a script, or a service no script's host call
-//!   started: a pack's publish-time case) reserves its chain's whole room
-//!   before its isolate is loaded, and takes the first of it ([`room`]):
-//!   1, one more for a script that may start a library service
-//!   ([`Script::serves`]), and one more for a script that may publish
-//!   ([`Script::publishes`]); at most [`LARGEST_ROOM`]. It draws on the
+//!   started: a pack's case, a candidate's check's or a publish's)
+//!   reserves its chain's whole room before its isolate is loaded, and
+//!   takes the first of it ([`room`]): 1, one more for a script that may
+//!   start a library service ([`Script::serves`]); at most
+//!   [`LARGEST_ROOM`]. It draws on the
 //!   share of the person it is for ([`Ask::person`]: the run's person, or
 //!   the person a publish's suite is run for; a load for no one draws on
 //!   one share kept for all such loads, as one more person's): the rooms
@@ -37,17 +39,17 @@
 //!   after it, of any person; and none of a person's loads passes an
 //!   earlier one of theirs.
 //! - An outermost load started **at once** (inside
-//!   [`clax_bot_sandbox::at_once`]: a pack's publish-time case of a
-//!   publish no script made, which holds its clax's content lock while its
-//!   cases run) is granted on its first poll when the rule lets it in
+//!   [`clax_bot_sandbox::at_once`]: a pack's case of a publish that holds
+//!   its clax's content lock while its cases run: a first version's, a
+//!   restore's, a carried pack's run again) is granted on its first poll
+//!   when the rule lets it in
 //!   there, else refused at once, as [`ErrorKind::Unavailable`]: it never
 //!   waits its turn, and the case ends undecided.
 //! - A **nested** load (a service started from inside a host call of a
-//!   script in the chain: its library service, or a publish's case) takes
-//!   one of the chain's other slots, at once, counted in its person's
-//!   share already. A chain whose room is all in use (a script that
-//!   reserved none, a second service, or a second case at once) refuses
-//!   it at once, as [`ErrorKind::Unavailable`]: it never waits.
+//!   script in the chain: its library service) takes the chain's other
+//!   slot, at once, counted in its person's share already. A chain whose
+//!   room is all in use (a script that reserved none, or a second service)
+//!   refuses it at once, as [`ErrorKind::Unavailable`]: it never waits.
 //! - A load returns its slot when it ends, however it ends (a value, an
 //!   error, a trap, a cancel, a dropped future, a service closed); the
 //!   outermost run returns the chain's whole room.
@@ -74,23 +76,27 @@
 //!
 //! A live chain may wait on something else: a script's host call
 //! (`draft.publish`) waits on its clax's content lock, which a publish
-//! holds while its pack's cases run. So no holder of a content lock waits
-//! on the budget: a publish a script's `draft.publish` makes runs its
-//! cases nested in that script's chain, and any other publish runs them
-//! at once; neither waits. A publish holding the lock therefore runs to
-//! its end and lets it go, and a chain that waits on the lock waits on
-//! something that never waits on a chain. Every wait, on the budget or on
-//! a content lock, ends at something that does not wait on the budget:
-//! the wait-for graph has no cycle. A person's own API publish and their
-//! own run publishing the same clax, the run holding the person's whole
-//! share, end with the publish's case undecided, never with both
-//! waiting.
+//! holds while it checks a version and, for a first version, a restore or
+//! a carried pack, while that pack's cases run. So no holder of a content
+//! lock waits on the budget: a script's `draft.publish` runs no case
+//! while it holds the lock (it proposes a candidate instead), and any
+//! other publish runs its cases at once; neither waits. A publish holding
+//! the lock therefore runs to its end and lets it go, and a chain that
+//! waits on the lock waits on something that never waits on a chain. A
+//! candidate's checks hold no lock and no chain: they may wait their turn,
+//! and what waits on them (a publish's request, a run parked on its
+//! `draft.publish`, which holds no load) waits on nothing the budget
+//! holds. Every wait, on the budget or on a content lock, ends at
+//! something that does not wait on the budget: the wait-for graph has no
+//! cycle. A person's own API publish of a carried pack and their own run
+//! publishing the same clax, the run holding the person's whole share,
+//! end with the publish's case undecided, never with both waiting.
 //!
 //! No load is passed forever. A load is passed only while its person's
 //! share holds it back; its person's live chains are finitely many, each
 //! ends, and no later load of its person's is granted before it. Once
 //! they have ended it is within its share, since no room (at most
-//! [`LARGEST_ROOM`], 3) is larger than a share (at least
+//! [`LARGEST_ROOM`], 2) is larger than a share (at least
 //! [`LARGEST_ROOM`]) or the capacity (10): a room larger than either is
 //! refused at once. From then on only the free room can hold it back,
 //! and while it does no load after it is granted: the loads ahead of it
@@ -116,7 +122,6 @@
 //!
 //! [`LoaderSandbox`]: super::LoaderSandbox
 //! [`Script::serves`]: clax_bot_sandbox::Script::serves
-//! [`Script::publishes`]: clax_bot_sandbox::Script::publishes
 //! [`ErrorKind::Unavailable`]: clax_bot_sandbox::ErrorKind::Unavailable
 
 use std::cell::RefCell;
@@ -134,23 +139,22 @@ use futures_util::future::{Either, select};
 /// (developers.cloudflare.com/dynamic-workers/platform/limits/).
 pub const MAX_IN_FLIGHT: u32 = 10;
 
-/// The largest room a chain reserves: a script, its library service and
-/// a publish's case ([`room`] of a script that serves and publishes).
-pub const LARGEST_ROOM: u32 = 3;
+/// The largest room a chain reserves: a script and its library service
+/// ([`room`] of a script that serves).
+pub const LARGEST_ROOM: u32 = 2;
 
 /// The room of a chain whose outermost load may start a library service
-/// (`serves`) and may run a publish's cases (`publishes`) inside its host
-/// calls: itself, and one slot for each.
+/// (`serves`) inside its host calls: itself, and one slot for it.
 #[must_use]
-pub fn room(serves: bool, publishes: bool) -> u32 {
-    1 + u32::from(serves) + u32::from(publishes)
+pub fn room(serves: bool) -> u32 {
+    1 + u32::from(serves)
 }
 
 /// A person's share of the budget: the rooms their live chains may add
 /// up to at once, [`LARGEST_ROOM`] for each run of theirs the instance
 /// setting `per_person_concurrency` lets one driver drive at once (at
-/// least one). Their other loads (an eval's run, a publish's suite) draw
-/// on it too, in their turn.
+/// least one). Their other loads (an eval's run, a candidate's checks, a
+/// publish's suite) draw on it too, in their turn.
 #[must_use]
 pub fn share(per_person_concurrency: u32) -> u32 {
     per_person_concurrency.max(1).saturating_mul(LARGEST_ROOM)
@@ -365,10 +369,10 @@ impl Budget {
         };
         if room.in_use >= room.room {
             return Err(Refused::Unavailable(if room.room > 1 {
-                "the run's chain has no room left: every slot its script reserved is in use (its one library service, a publish's one case at a time)"
+                "the run's chain has no room left: its script's one library service is in flight"
                     .to_string()
             } else {
-                "the run's chain has no room left: its script reserved none for a library service or a publish's case (Script::serves, Script::publishes)".to_string()
+                "the run's chain has no room left: its script reserved none for a library service (Script::serves)".to_string()
             }));
         }
         room.in_use += 1;

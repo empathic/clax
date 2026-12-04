@@ -198,6 +198,16 @@ export function onArtifactEvent(c: ArtifactController, e: ArtifactEvent): void {
   if (e.type === "comments") c.noteComments(e.comments);
   // An approval or a withdrawal, here or in another view: what is in force changed.
   if (e.type === "permissions") c.permissionsChanged();
+  // A candidate's progress: its line follows; one this view has not read
+  // (a new proposal), and a version that may have been one, read again.
+  if (e.type === "candidate") {
+    void import("./candidates-load").then(m => {
+      const next = m.applyCandidateEvent(c.state.get().candidates, e);
+      if (next) c.set({ candidates: next });
+      else loadCandidates(c);
+    }, () => {});
+  }
+  if (e.type === "version") loadCandidates(c);
   if (e.type === "working") { c.workingAt = ++c.clock; c.set({ working: e.working }); }
   if (e.type === "drafts") { c.draftsAt = ++c.clock; c.draftsChanged(e.drafts); }
   // A name set in another view of this viewer (the owner's other browser,
@@ -214,6 +224,7 @@ export function onArtifactEvent(c: ArtifactController, e: ArtifactEvent): void {
   if (e.type === "resync" || e.type === "ready") {
     c.loadThreads();
     c.loadDrafts();
+    loadCandidates(c);
     c.reporter?.fetch();
     const t = ++c.clock;
     const tt = c.tagTicket();
@@ -228,6 +239,15 @@ export function onArtifactEvent(c: ArtifactController, e: ArtifactEvent): void {
       if (n > c.latestKnown) { c.latestKnown = n; c.set({ newer: n }); }
     }, err => { if (err instanceof ApiError && err.clax && err.status === 404) c.set({ deleted: true }); });
   }
+}
+
+/** Reads the artifact's candidates into the view; a refusal (a reader who
+ * may not list them) leaves none, and an answer to an older read than one
+ * already shown is dropped. */
+let candidatesTicket = 0;
+function loadCandidates(c: ArtifactController): void {
+  const t = ++candidatesTicket;
+  import("./candidates-load").then(m => m.getCandidates(c.id)).then(list => { if (!c.disposed && t === candidatesTicket) c.set({ candidates: list }); }, () => {});
 }
 
 /** This viewer's name as `people` (a presence list) gives it, taken when it

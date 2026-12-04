@@ -871,16 +871,20 @@ async fn wrapped_pages_are_cached_per_file_until_the_artifact_is_deleted() {
     assert!(!cache.contains(id, 1, "about.html"));
     assert!(get("about.html").await.contains("<p>about</p>"));
     assert!(cache.contains(id, 1, "index.html") && cache.contains(id, 1, "about.html"));
-    // Versions are immutable: a second serve comes from the cache, not the disk.
+    // Versions are immutable: a second serve comes from the cache, not the
+    // content store (where the version is taken away here).
     let aid = clax_core::ArtifactId::parse(id).unwrap();
-    let disk = ts
-        .home
-        .version_dir(&aid, 1)
-        .join("files")
-        .join("about.html");
-    std::fs::write(&disk, "<p>changed</p>").unwrap();
+    ts.store.content().remove_version(&aid, 1).await.unwrap();
+    assert!(
+        ts.store
+            .content()
+            .read_file(&aid, 1, "about.html")
+            .await
+            .unwrap()
+            .is_none()
+    );
     let again = get("about.html").await;
-    assert!(again.contains("<p>about</p>") && !again.contains("changed"));
+    assert!(again.contains("<p>about</p>"));
     assert!(
         get("").await.contains("<p>index</p>"),
         "each file keeps its own wrap"

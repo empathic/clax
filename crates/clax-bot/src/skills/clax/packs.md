@@ -255,7 +255,9 @@ askButton.onclick = async () => {
 
 `clax.draft.check()` checks the page, not the pack: the pack is checked
 when the draft is published. `clax.draft.publish()` then runs every
-case, and is refused with:
+case of a new or changed pack before the version is made: the call waits
+until they have run (it may take long; the script goes on when it is
+answered), then answers `{version}`, or is refused with:
 
 - `invalid`: a file breaks the Pack API; the message names the file, the
   place and the code (`invalid_name`, `library_module` for an `import`,

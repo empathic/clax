@@ -519,10 +519,12 @@ async fn an_agents_run_never_exceeds_the_agents_grant() {
         note: None,
         addresses: vec![],
     };
-    let code = |r: Result<clax_bot::host::WritePlan<'_>, clax_bot_sandbox::HostError>| match r {
-        Ok(_) => "planned".to_string(),
-        Err(e) => e.code,
-    };
+    fn code<T>(r: Result<T, clax_bot_sandbox::HostError>) -> String {
+        match r {
+            Ok(_) => "planned".to_string(),
+            Err(e) => e.code,
+        }
+    }
     assert_eq!(code(host.plan_publish(&cx, draft).await), "forbidden");
     // A document write's right is its plan's guard, asked when it runs.
     let driver = clax_store::bot_runs::DriverId::mint();
@@ -1488,10 +1490,12 @@ async fn a_runs_clax_json_that_changes_the_declaration_is_its_makers() {
         addresses: vec![],
     };
     let draft = |manifest: &str| draft_at(manifest, 1);
-    let code = |r: Result<clax_bot::host::WritePlan<'_>, clax_bot_sandbox::HostError>| match r {
-        Ok(_) => "planned".to_string(),
-        Err(e) => e.code,
-    };
+    fn code<T>(r: Result<T, clax_bot_sandbox::HostError>) -> String {
+        match r {
+            Ok(_) => "planned".to_string(),
+            Err(e) => e.code,
+        }
+    }
     // Vic edits the owner's page; declaring db there is the owner's.
     assert_eq!(
         code(

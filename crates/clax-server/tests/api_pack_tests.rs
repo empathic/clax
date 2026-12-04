@@ -1054,6 +1054,18 @@ async fn after_a_new_build_a_pack_binds_only_once_its_suite_passes_there() {
     .await;
     assert_eq!(kept.status, TestStatus::Passed);
     assert_eq!(suites.runs(), 1);
+    // The suite is a check of version 1 on the new build, with its cost.
+    let check = clax_testkit::until("the version's check is decided", || async {
+        ts.store
+            .version_checks(&id, 1)
+            .unwrap()
+            .into_iter()
+            .find(|k| k.build == next && k.state != clax_store::candidates::CheckState::Running)
+    })
+    .await;
+    assert_eq!(check.state, clax_store::candidates::CheckState::Passed);
+    assert_eq!(check.compute, Some(2 * COMPUTE));
+    assert_eq!(check.charged.as_deref(), Some(clax_store::roles::OWNER));
     // No publish made it: the owner, who answers for the clax, paid.
     let owner = clax_store::roles::OWNER;
     // Its charge is kept before its result.
@@ -1516,4 +1528,67 @@ async fn an_agent_s_start_follows_its_pack_s_tests_on_this_build() {
     let (s, v) = start().await;
     assert_eq!((s, code(&v)), (400, "tests_failed"), "{v}");
     assert_eq!(suites.runs(), 1);
+}
+
+/// A candidate's check is admitted and charged on its own: its compute and
+/// whom it charged are on the check and in `check.result`, charged once on
+/// the pack's tests line; a payer whose week ran out after the proposal is
+/// refused at the check, `credits_exhausted`, before its cases run.
+#[tokio::test]
+async fn a_candidate_s_check_is_admitted_and_charged_on_its_own() {
+    let ts = TestServer::spawn().await;
+    let suites = install(&ts, Costing(SandboxTests::for_daemon()));
+    let owner = clax_store::roles::OWNER;
+    let (s, v) = publish(&ts, None, 0, "<p>1", &[]).await;
+    assert_eq!(s, 201, "{v}");
+    let aid = v["artifact"]["id"].as_str().unwrap().to_string();
+    let charged_before = tests_rows(&ts, owner).len();
+    let lib = commented_library();
+    let (s, v) = publish(
+        &ts,
+        Some(&aid),
+        1,
+        "<p>2",
+        &[("packs/board/lib.js", Some(lib.as_str()))],
+    )
+    .await;
+    assert_eq!(s, 201, "{v}");
+    let cid = v["candidate"]["id"].as_str().unwrap().to_string();
+    let check = ts.store.candidate_checks(&cid).unwrap().remove(0);
+    assert_eq!(check.compute, Some(2 * COMPUTE));
+    assert_eq!(check.charged.as_deref(), Some(owner));
+    let rows = tests_rows(&ts, owner);
+    assert_eq!(rows.len(), charged_before + 1, "charged once: {rows:?}");
+    assert_eq!(rows.last().unwrap().2, 2 * COMPUTE);
+    // Proposed while the payer could pay, checked after their week ran
+    // out: the check refuses the candidate and runs nothing.
+    ts.store
+        .set_candidate_runner(Arc::new(|_: &ArtifactId, _: &str| {}));
+    let lib = format!("// again\n{}", commented_library());
+    let mut files = board_files(&[("packs/board/lib.js", Some(lib.as_str()))]);
+    files["index.html"] = json!({"content": "<p>3"});
+    let (s, v) = send(
+        authed(&ts, Method::POST, &format!("/api/artifacts/{aid}/versions"))
+            .header("prefer", "respond-async")
+            .json(&json!({"if_version": 2, "files": files})),
+    )
+    .await;
+    assert_eq!(s, 202, "{v}");
+    let cid = v["candidate"]["id"].as_str().unwrap().to_string();
+    exhaust(&ts.store, owner);
+    let cases = suites.cases.load(Ordering::SeqCst);
+    let none = |_: &clax_store::candidates::Candidate| {};
+    ts.store
+        .settle_candidate_async(
+            &clax_core::audit::AuditCtx::DAEMON,
+            &cid,
+            &none,
+            &clax_store::candidates::plain_failure,
+        )
+        .await
+        .unwrap();
+    let cand = ts.store.candidate(&cid).unwrap().unwrap();
+    assert_eq!(cand.reason.as_deref(), Some("credits_exhausted"));
+    assert_eq!(suites.cases.load(Ordering::SeqCst), cases, "no case ran");
+    assert_eq!(current(&ts, &aid), 2);
 }

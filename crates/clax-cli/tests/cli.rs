@@ -440,6 +440,7 @@ fn doctor_runs_all_checks() {
         "db_integrity",
         "corrupt_rows",
         "version_files",
+        "content_store",
         "stale_files",
         "assets",
         "ui",
@@ -520,10 +521,23 @@ fn missing_clax_home_and_home_is_an_error() {
         ));
 }
 
+/// Makes `home` keep new artifacts' versions in its files
+/// (`artifacts/<id>/versions/`), as a home before git did: for the tests
+/// of what `clax doctor` finds and repairs in those files.
+fn keep_versions_in_files(home: &clax_core::Home) {
+    std::fs::create_dir_all(home.root()).unwrap();
+    std::fs::write(
+        home.root().join("config.toml"),
+        "[content]\nstore = \"files\"\n",
+    )
+    .unwrap();
+}
+
 #[test]
 fn doctor_names_corrupt_rows_and_still_checks_good_artifacts() {
     let e = Env::new();
     let home = clax_core::Home::at(e.dir.path().join("ax"));
+    keep_versions_in_files(&home);
     let store = clax_store::Store::open(&home).unwrap();
     let make = |title: &str| {
         let p = clax_core::publish::validate(
@@ -622,6 +636,7 @@ fn doctor_check(e: &Env, args: &[&str], name: &str) -> serde_json::Value {
 fn doctor_fix_clears_stale_files() {
     let e = Env::new();
     let home = clax_core::Home::at(e.dir.path().join("ax"));
+    keep_versions_in_files(&home);
     let store = clax_store::Store::open(&home).unwrap();
     let id = make_artifact(&store, "A");
     drop(store);
@@ -859,6 +874,7 @@ fn doctor_fix_refuses_while_a_daemon_is_live() {
     e.cmd().args(["serve", "--port", "0"]).assert().success();
     let versions = {
         let home = clax_core::Home::at(e.dir.path().join("ax"));
+        keep_versions_in_files(&home);
         let store = clax_store::Store::open(&home).unwrap();
         let id = make_artifact(&store, "A");
         home.artifact_dir(&id).join("versions")
