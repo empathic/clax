@@ -1664,11 +1664,19 @@ impl DaemonClient {
     /// Whether a running daemon holds artifact `id`: `None` when none is
     /// running (a managed client starts none for it) or it does not say.
     pub async fn has_artifact_if_running(&self, id: &str) -> Option<bool> {
+        self.has_artifact_in(Mode::DiscoverOnly, id).await
+    }
+
+    /// Whether the daemon, started if need be, holds artifact `id`; `None`
+    /// when it cannot tell.
+    pub async fn has_artifact(&self, id: &str) -> Option<bool> {
+        self.has_artifact_in(Mode::AutoStart, id).await
+    }
+
+    async fn has_artifact_in(&self, mode: Mode, id: &str) -> Option<bool> {
         let path = format!("/api/artifacts/{}", encode_segment(id));
         match self
-            .send_with(Mode::DiscoverOnly, |c| {
-                c.request(reqwest::Method::GET, &path)
-            })
+            .send_with(mode, |c| c.request(reqwest::Method::GET, &path))
             .await
         {
             Ok(_) => Some(true),

@@ -1760,7 +1760,18 @@ impl ClaxTools {
                     Some(o) if self.client.has_artifact_if_running(&id).await != Some(true) => {
                         Some(o)
                     }
-                    _ => None,
+                    Some(_) => None,
+                    // Not seen in this process (a resumed session): where
+                    // new artifacts go, when the local Clax does not hold it.
+                    None => match clax_core::config::NewArtifacts::of(home) {
+                        clax_core::config::NewArtifacts::Hosted(o)
+                            if !home.db_path().exists()
+                                || self.client.has_artifact(&id).await == Some(false) =>
+                        {
+                            Some(o)
+                        }
+                        _ => None,
+                    },
                 },
             };
             let seen = origin.and_then(|origin| SignIn::load(home, &origin));

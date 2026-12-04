@@ -598,6 +598,18 @@ async fn a_new_artifact_goes_where_the_setting_says() {
         "only the first is here"
     );
 
+    // A resumed session's new tools, which have seen neither: each ID alone
+    // still names its own Clax.
+    let resumed = tools(&local, "cc-7");
+    let r = ok(&resumed, "read", json!({"url_or_id": aid})).await;
+    assert_eq!(
+        (&r["artifact_id"], &r["version"]),
+        (&json!(aid), &json!(2)),
+        "{r}"
+    );
+    let r = ok(&resumed, "read", json!({"url_or_id": here["artifact_id"]})).await;
+    assert_eq!(r["artifact_id"], here["artifact_id"], "{r}");
+
     // A question asked there is withdrawn there, wherever new artifacts
     // go by then.
     let asked = ok(

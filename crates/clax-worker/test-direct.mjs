@@ -12,7 +12,8 @@
 //    sets it; `clax remote new-artifacts <origin>` makes it where new
 //    artifacts go, and refuses an agent's shell;
 // 2. the MCP shim (`clax mcp --agent claude`) publishes a page there,
-//    reads it back by its URL and by its ID, updates it and lists it;
+//    reads it back by its URL and by its ID, updates it and lists it, and
+//    a second shim (a resumed session) reads it by its ID alone;
 // 3. the person comments on the page and sends the thread: `clax feedback
 //    follow --once` prints a line for it, and the shim's comments_read,
 //    comments_reply and comments_resolve answer;
@@ -263,6 +264,11 @@ async function main() {
     check(!again.isError && again.text.includes("Direct, again"), "and reads that by its ID", again.text.slice(0, 300));
     const listed = await shim.call("list", {});
     check(!listed.isError && listed.data.on === origin && listed.data.artifacts?.some((a) => a.id === aid), "list shows the hosted Clax's artifacts", listed.text.slice(0, 300));
+    const resumed = new Shim(agentEnv, project);
+    await resumed.connect();
+    const byId = await resumed.call("read", { url_or_id: aid });
+    check(!byId.isError && byId.text.includes("Direct, again"), "a resumed session's shim reads it by its ID alone", byId.text.slice(0, 300));
+    await resumed.stop();
     const gallery = await browserGet("/api/artifacts");
     check(gallery.json?.artifacts?.some((a) => a.id === aid), "the page is in the person's gallery", gallery.text.slice(0, 300));
     const sharing = await browserGet(`/api/hosted/artifacts/${aid}/sharing`);
