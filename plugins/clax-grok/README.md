@@ -15,7 +15,11 @@ this plugin.
 
 ## Install
 
-From a clone of the Clax repository (nothing needs building), run
+```
+grok plugin install empathic/clax#plugins/clax-grok --trust
+```
+
+Or, from a clone of the Clax repository (nothing needs building), run
 `grok plugin install <clone>/plugins/clax-grok --trust`. Or run
 `just install` in the clone: it builds and installs `clax` into
 `~/.cargo/bin` and runs `clax init`, which points the plugins at that binary,

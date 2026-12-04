@@ -13,7 +13,11 @@ could not both be installed. Antigravity names a plugin's MCP server
 
 ## Install
 
-From a clone of the Clax repository (nothing needs building), run
+```
+agy plugin install https://github.com/empathic/clax/tree/main/plugins/clax-antigravity
+```
+
+Or, from a clone of the Clax repository (nothing needs building), run
 `agy plugin install <clone>/plugins/clax-antigravity`. Or run
 `just install` in the clone: it builds and installs `clax` into
 `~/.cargo/bin` and runs `clax init`, which points the plugins at that binary,

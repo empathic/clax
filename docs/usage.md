@@ -15,15 +15,21 @@ repositories with it, and Clax captures nothing under an older git.
 Install the plugin for your harness; that is all. The plugin downloads the
 Clax release it pins on first use (see "Which clax the plugins run" below).
 
-- Claude Code: `/plugin marketplace add empathic/clax`, then
-  `/plugin install clax@clax`.
-- Codex: `codex plugin marketplace add empathic/clax`, then
-  `codex plugin add clax@clax` (a clone works in place of
-  `empathic/clax`).
-- Grok Build, from a clone: `grok plugin install <clone>/plugins/clax-grok --trust`.
-- Antigravity (the `agy` CLI), from a clone: `agy plugin install
-  <clone>/plugins/clax-antigravity`.
-- Pi, from a clone: `pi install <clone>/plugins/pi`.
+- Claude Code: `claude plugin marketplace add empathic/clax && claude
+  plugin install clax@clax` (or, in Claude Code, `/plugin marketplace add
+  empathic/clax`, then `/plugin install clax@clax`).
+- Codex: `codex plugin marketplace add empathic/clax && codex plugin add
+  clax@clax` (a clone works in place of `empathic/clax`).
+- Grok Build: `grok plugin install empathic/clax#plugins/clax-grok --trust`
+  (or, from a clone, `grok plugin install <clone>/plugins/clax-grok --trust`).
+- Antigravity (the `agy` CLI): `agy plugin install
+  https://github.com/empathic/clax/tree/main/plugins/clax-antigravity` (or,
+  from a clone, `agy plugin install <clone>/plugins/clax-antigravity`).
+- Pi: `pi install npm:@empathic/clax-pi` (or, from a clone, `pi install
+  <clone>/plugins/pi`).
+- Every harness at once: `curl -fsSL
+  https://github.com/empathic/clax/releases/latest/download/install.sh | bash`,
+  then `clax init`.
 
 In Claude Code the tools work in the same session once `/plugin install`
 reports the plugin active; its `SessionStart` hook, which adds the daemon
