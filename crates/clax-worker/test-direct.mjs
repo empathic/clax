@@ -7,18 +7,20 @@
 // 1. This machine is signed in there by device code, the Worker's first
 //    person approving it, and the sign-in is kept in the home as the
 //    daemon and the tools keep it (`hosted/<host>/signin.json`, 0600);
-// 2. the person makes a page there in the browser; the MCP shim (`clax
-//    mcp --agent claude`) reads it by its URL, publishes a new version by
-//    its URL and reads that by its ID, a page it makes with no address
-//    stays on this machine, and a second shim (a resumed session) reads
-//    the hosted page by its ID alone;
+// 2. the person makes a page there with New; the MCP shim (`clax mcp
+//    --agent claude`) reads it by its URL, publishes a new version by its
+//    URL and reads that by its ID, a page it makes with no address stays
+//    on this machine, and a second shim (a resumed session) reads the
+//    hosted page by its ID alone;
 // 3. the person comments on the page and sends the thread: `clax feedback
 //    follow --once` prints a line for it, and the shim's comments_read,
 //    comments_reply and comments_resolve answer;
 // 4. a `wait_for_feedback` call left open answers when a second thread is
 //    sent;
 // 5. `clax hook stop` blocks the stop with a third thread's comment;
-// 6. once the person revokes the token, the next call says to sign in
+// 6. the person makes a second page with New and sends its brief to the
+//    shim's agent, which hears it and publishes that page there;
+// 7. once the person revokes the token, the next call says to sign in
 //    again and the sign-in is marked refused (or, once the daemon notices,
 //    removed); a call by the page's ID alone says so too.
 //
@@ -210,6 +212,9 @@ async function main() {
       check(sent.status === 200, "and sends the thread to the agent", sent.text.slice(0, 300));
       return made.json.thread.id;
     };
+    /** A page the person starts with New, titled `title`, from `brief`. */
+    const newPage = (title, brief) =>
+      send(port, "POST", "/api/artifacts:new", { host, cookie, origin, "sec-fetch-site": "same-origin", "content-type": "application/json", "idempotency-key": `direct-${title}` }, JSON.stringify({ title, brief }));
 
     // This machine's daemon, on a free port of its own.
     const daemonPort = await freePort();
@@ -238,12 +243,12 @@ async function main() {
     await shim.connect();
 
     // 2. The person's page there, worked on by the shim.
-    const made = await browser("POST", "/api/artifacts", { title: "Direct", files: { "index.html": { content: "<!doctype html><title>Direct</title><main><h1>Direct</h1></main>", encoding: "utf8" } } });
+    const made = await newPage("Direct", "A page about the direct path.");
     const aid = made.json?.artifact?.id;
     const url = `${origin}/a/${aid}`;
-    check(made.status === 201 && typeof aid === "string", "the person makes a page in the browser", made.text.slice(0, 300));
+    check(made.status === 201 && typeof aid === "string", "the person makes a page with New", made.text.slice(0, 300));
     const read = await shim.call("read", { url_or_id: url });
-    check(!read.isError && read.text.includes("<h1>Direct</h1>"), "the shim reads it by its URL", read.text.slice(0, 300));
+    check(!read.isError && read.data.artifact_id === aid && read.data.version === 1, "the shim reads it by its URL", read.text.slice(0, 300));
     const updated = await shim.call("publish", { url, if_version: 1, html: "<!doctype html><title>Direct</title><main><h1>Direct, again</h1></main>" });
     check(!updated.isError && updated.data.version === 2 && updated.data.url === url, "publishes a new version there by its URL", updated.text.slice(0, 300));
     const again = await shim.call("read", { url_or_id: aid });
@@ -291,7 +296,20 @@ async function main() {
     }
     check(stop.status === 0 && decision.decision === "block" && String(decision.reason).includes("And the footer."), "clax hook stop blocks the stop with the comment", stop);
 
-    // 6. A revoked token is said, and sent no more.
+    // 6. A page made with New, built by the attached agent.
+    const second = await newPage("Second", "Make a page that says hello.");
+    const bid = second.json?.artifact?.id;
+    const agents = await browserGet(`/api/agents?artifact=${bid}`);
+    const mine = (agents.json?.agents ?? []).find((a) => a.live && !a.builtin);
+    check(second.status === 201 && mine !== undefined, "the attached agent is offered for a page made with New", agents.text.slice(0, 400));
+    const briefed = await browser("POST", `/api/artifacts/${bid}/threads/${second.json.thread.id}/send`, { to: mine.handle ?? mine.name });
+    check(briefed.status === 200, "the person sends it the brief", briefed.text.slice(0, 300));
+    const heard = await shim.call("wait_for_feedback", { timeout_s: 100 });
+    check(!heard.isError && heard.text.includes("Make a page that says hello.") && heard.text.includes(`${origin}/a/${bid}`), "the agent hears the brief", heard.text.slice(0, 400));
+    const built = await shim.call("publish", { url: `${origin}/a/${bid}`, if_version: 1, html: "<!doctype html><title>Second</title><main><h1>Hello</h1></main>" });
+    check(!built.isError && built.data.version === 2, "and builds the page there", built.text.slice(0, 300));
+
+    // 7. A revoked token is said, and sent no more.
     const revoked = await browser("DELETE", `/api/hosted/agent-tokens/${issued.json.grant_id}`, {});
     check(revoked.status === 200, "the person revokes the machine's token", revoked.text.slice(0, 300));
     const refused = await shim.call("read", { url_or_id: url });
