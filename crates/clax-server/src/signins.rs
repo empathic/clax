@@ -8,7 +8,9 @@
 //!   forgotten ([`forget`]).
 //! - A sign-in a client made itself, which the store holds no connected
 //!   remote for, is taken in as one ([`sync`], run when the daemon starts
-//!   and before it answers what a URL names or lists its remotes).
+//!   and before it answers what a URL names or lists its remotes). A
+//!   remote whose token a client found refused there
+//!   ([`clax_core::hosted::refuse`]) is signed out.
 //!
 //! The Clax app's sign-in ([`clax_store::remotes::CLIENT_KIND_APP`]) is its
 //! person's device, with rights an agent's token has not: it is never
@@ -81,9 +83,20 @@ pub async fn sync(s: &AppState) {
         }
     };
     for r in remotes.iter().filter(|r| shared(r)) {
-        if !signed_in.iter().any(|i| i.origin == r.origin) {
-            keep(s, r).await;
+        if signed_in.iter().any(|i| i.origin == r.origin) {
+            continue;
         }
+        // A client found this remote's token refused there: the remote is
+        // signed out, as when the daemon finds it so itself.
+        if let Some(refused) = SignIn::refused_token(&s.home, &r.origin) {
+            let id = r.id.clone();
+            let held = s.store_call(move |st| st.remote_token(&id)).await;
+            if held.is_ok_and(|t| t.is_some_and(|t| t.expose() == refused.expose())) {
+                public::sign_out(s, r).await;
+                continue;
+            }
+        }
+        keep(s, r).await;
     }
     let mut adopted = false;
     for i in signed_in {

@@ -370,7 +370,7 @@ impl Reply {
 /// The client every request goes out on. It follows no redirect: a
 /// signed request and its body never go to a URL a daemon names.
 #[cfg(not(target_arch = "wasm32"))]
-fn http_client() -> reqwest::Client {
+pub(crate) fn http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -384,7 +384,7 @@ fn http_client() -> reqwest::Client {
 /// redirect policy to set (it follows redirects), and the deadline is set
 /// on each request ([`Conn::request`]).
 #[cfg(target_arch = "wasm32")]
-fn http_client() -> reqwest::Client {
+pub(crate) fn http_client() -> reqwest::Client {
     reqwest::Client::new()
 }
 
@@ -2551,7 +2551,9 @@ async fn attempt_remote(
             Next::GiveUp => {
                 let message = match signer {
                     Some(s) => refusal_message(&code, &message, s),
+                    // Revoked there: the sign-in is used no more.
                     None if code == "invalid_token" => {
+                        clax_core::hosted::refuse(remote);
                         clax_core::hosted::signed_out_message(&remote.config.url)
                     }
                     None => message,

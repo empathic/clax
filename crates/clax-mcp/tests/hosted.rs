@@ -218,12 +218,15 @@ async fn a_pushed_copys_address_is_still_the_local_artifact() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_revoked_sign_in_says_to_sign_in_again() {
+async fn a_revoked_sign_in_is_used_no_more_and_says_to_sign_in_again() {
+    use clax_core::hosted::SignIn;
     let public = Public::new().await;
     let local = TestServer::spawn().await;
     let sign_in = public.sign_in_home(&local.home).await;
     let aid = public.publish().await;
     let url = format!("{}/a/{aid}", public.origin);
+    let t = tools(&local, "cc-3");
+    ok(&t, "read", json!({"url_or_id": url})).await;
     let (s, v) = public
         .browser(
             Method::DELETE,
@@ -232,7 +235,7 @@ async fn a_revoked_sign_in_says_to_sign_in_again() {
         )
         .await;
     assert_eq!(s, 200, "{v}");
-    let (v, failed) = call(&tools(&local, "cc-3"), "read", json!({"url_or_id": url})).await;
+    let (v, failed) = call(&t, "read", json!({"url_or_id": url})).await;
     assert!(failed, "{v}");
     assert_eq!(v["error"]["code"], "invalid_token", "{v}");
     let message = v["error"]["message"].as_str().unwrap();
@@ -240,7 +243,40 @@ async fn a_revoked_sign_in_says_to_sign_in_again() {
         message.contains(&format!("clax remote add {}", public.origin)),
         "{message}"
     );
-    assert!(!message.contains(sign_in.token.expose()), "{message}");
+    assert!(!v.to_string().contains(sign_in.token.expose()), "{v}");
+
+    // The token is sent no more: the address is not this machine's to
+    // reach until the person signs in again.
+    assert!(SignIn::load(&local.home, &public.origin).is_none());
+    assert_eq!(
+        SignIn::refused_token(&local.home, &public.origin)
+            .unwrap()
+            .expose(),
+        sign_in.token.expose()
+    );
+    assert!(t.hosted_tools().is_empty());
+    let (v, failed) = call(&t, "read", json!({"url_or_id": url})).await;
+    assert!(failed, "{v}");
+    assert_eq!(v["error"]["code"], "remote_sign_in_required", "{v}");
+    let listed = ok(&t, "list", json!({})).await;
+    assert_eq!(listed["feedback"], json!([]), "{listed}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_a_client_found_refused_signs_the_daemons_remote_out() {
+    use clax_core::hosted::SignIn;
+    let public = Public::new().await;
+    let local = TestServer::spawn().await;
+    connect(&local, &public).await;
+    let sign_in = SignIn::load(&local.home, &public.origin).expect("the daemon's sign-in");
+    clax_core::hosted::refuse(&sign_in.remote(&local.home));
+    let remotes = DaemonClient::new(local.base.clone(), local.token.clone(), None)
+        .get("/api/remotes")
+        .await
+        .unwrap();
+    assert_eq!(remotes["remotes"][0]["status"], "signed_out", "{remotes}");
+    assert!(SignIn::load(&local.home, &public.origin).is_none());
+    assert!(SignIn::refused_token(&local.home, &public.origin).is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -431,4 +467,598 @@ async fn a_hosted_clax_that_does_not_answer_holds_no_result_up() {
         assert!(threads_in(&listed).is_empty(), "{listed}");
         tokio::task::yield_now().await;
     }
+}
+
+/// The local daemon's remotes, as the owner's agent lists them.
+async fn remotes_of(local: &TestServer) -> Vec<Value> {
+    DaemonClient::new(local.base.clone(), local.token.clone(), None)
+        .get("/api/remotes")
+        .await
+        .unwrap()["remotes"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Tools whose public Clax is `public`, on its clock.
+fn tools_with_public(local: &TestServer, public: &Public, hsid: &str) -> ClaxTools {
+    let endpoint = clax_mcp::client::Endpoint {
+        base: local.base.clone(),
+        browser_base: format!("http://localhost:{}", local.addr.port()),
+        token: local.token.clone(),
+    };
+    let find: clax_mcp::client::Refresh = std::sync::Arc::new(move || Ok(endpoint.clone()));
+    let client = DaemonClient::managed(find.clone(), find, registration(hsid));
+    ClaxTools::new(client, String::new(), None, local.home.log_path())
+        .with_opener(Opener::Off)
+        .with_clock(public.clock.clone())
+        .with_hosted(Hosted::new(local.home.clone()).with_public_origin(&public.origin))
+}
+
+/// The user code of the sign-in to `origin` that waits in `home`, which
+/// its person reads on the approval page.
+fn user_code(home: &clax_core::Home, origin: &str) -> String {
+    let pending = clax_core::hosted::PendingSignIn::load(home, origin).expect("a waiting sign-in");
+    let page = url::Url::parse(&pending.verification_url).unwrap();
+    let code = page.query_pairs().find(|(k, _)| k == "code").unwrap().1;
+    code.into_owned()
+}
+
+/// What a result must never show: a token, a device code, or the approval
+/// page's code.
+fn names_no_secret(result: &Value, home: &clax_core::Home, origin: &str) {
+    let text = result.to_string();
+    assert!(!text.contains("cxa_") && !text.contains("cxd_"), "{text}");
+    assert!(!text.contains("device?code"), "{text}");
+    if let Some(p) = clax_core::hosted::PendingSignIn::load(home, origin) {
+        assert!(!text.contains(p.device_code.expose()), "{text}");
+        assert!(!text.contains(&user_code(home, origin)), "{text}");
+    }
+    if let Some(s) = clax_core::hosted::SignIn::load(home, origin) {
+        assert!(!text.contains(s.token.expose()), "{text}");
+    }
+}
+
+#[cfg(unix)]
+fn mode_of(p: &std::path::Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_artifact_goes_where_the_setting_says() {
+    use clax_core::config::NewArtifacts;
+    let public = Public::new().await;
+    let local = TestServer::spawn().await;
+    public.sign_in_home(&local.home).await;
+    let t = tools(&local, "cc-7");
+    let page = json!({"html": "<title>Plan</title><h1>Plan</h1>"});
+
+    // This machine, until the setting says otherwise.
+    let here = ok(&t, "publish", page.clone()).await;
+    assert!(
+        here["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("http://localhost:"),
+        "{here}"
+    );
+    NewArtifacts::Hosted(public.origin.clone())
+        .save(&local.home)
+        .unwrap();
+    let there = ok(&t, "publish", page).await;
+    let aid = there["artifact_id"].as_str().unwrap();
+    assert_eq!(
+        there["url"],
+        json!(format!("{}/a/{aid}", public.origin)),
+        "{there}"
+    );
+    // Its update by ID, and the listing, go there too.
+    let v2 = ok(
+        &t,
+        "publish",
+        json!({"id": aid, "html": "<title>Plan</title><h1>v2</h1>", "if_version": 1}),
+    )
+    .await;
+    assert_eq!(v2["version"], 2, "{v2}");
+    let listed = ok(&t, "list", json!({})).await;
+    assert_eq!(listed["on"], json!(public.origin), "{listed}");
+    let ids: Vec<&str> = listed["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a["id"].as_str())
+        .collect();
+    assert_eq!(ids, [aid], "{listed}");
+    // The agent made it there with no sharing.
+    let (s, sharing) = public
+        .browser(
+            Method::GET,
+            &format!("/api/hosted/artifacts/{aid}/sharing"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(s, 200, "{sharing}");
+    assert!(
+        sharing["people"].as_array().is_none_or(Vec::is_empty),
+        "{sharing}"
+    );
+    assert_eq!(
+        artifacts_of(&local).await.len(),
+        1,
+        "only the first is here"
+    );
+
+    // A setting that names a hosted Clax this machine is not signed in
+    // to says how to ask the person.
+    NewArtifacts::Hosted("https://other.example".into())
+        .save(&local.home)
+        .unwrap();
+    let (v, failed) = call(&t, "list", json!({})).await;
+    assert!(failed, "{v}");
+    assert_eq!(v["error"]["code"], "remote_sign_in_required", "{v}");
+    assert_eq!(v["error"]["request"]["tool"], "connect_instance", "{v}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_public_clax_is_signed_in_to_on_its_own_approval_page_once() {
+    let public = Public::new().await;
+    let local = TestServer::spawn().await;
+    let aid = public.publish().await;
+    let url = format!("{}/a/{aid}", public.origin);
+    let t = tools_with_public(&local, &public, "cc-8");
+
+    let asked = ok(
+        &t,
+        "connect_instance",
+        json!({"url_or_origin": url, "timeout_s": 1}),
+    )
+    .await;
+    assert_eq!(
+        (&asked["status"], &asked["call_again"], &asked["opened"]),
+        (&json!("open"), &json!(true), &json!(false)),
+        "{asked}"
+    );
+    names_no_secret(&asked, &local.home, &public.origin);
+    #[cfg(unix)]
+    assert_eq!(
+        mode_of(
+            &local
+                .home
+                .hosted_dir()
+                .join(format!("localhost_{}/pending.json", public.ts.addr.port()))
+        ),
+        0o600
+    );
+    // A second ask waits on the same sign-in: no second approval page.
+    let code = user_code(&local.home, &public.origin);
+    public.clock.advance(6);
+    let again = ok(
+        &t,
+        "connect_instance",
+        json!({"url_or_origin": url, "timeout_s": 1}),
+    )
+    .await;
+    assert_eq!(again["status"], "open", "{again}");
+    assert!(again.get("opened").is_none(), "{again}");
+    assert_eq!(user_code(&local.home, &public.origin), code);
+
+    let (s, v) = public
+        .browser(
+            Method::POST,
+            &format!("/api/hosted/device/{code}/approve"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    public.clock.advance(6);
+    // The call that needed it goes on, on the hosted Clax.
+    let r = ok(&t, "read", json!({"url_or_id": url})).await;
+    assert_eq!(r["content"], clax_testkit::remotes::PAGE, "{r}");
+    names_no_secret(&r, &local.home, &public.origin);
+    let sign_in = clax_core::hosted::SignIn::load(&local.home, &public.origin).unwrap();
+    assert!(sign_in.token.expose().starts_with("cxa_"));
+    assert!(clax_core::hosted::PendingSignIn::load(&local.home, &public.origin).is_none());
+    #[cfg(unix)]
+    assert_eq!(
+        mode_of(
+            &local
+                .home
+                .hosted_dir()
+                .join(format!("localhost_{}/signin.json", public.ts.addr.port()))
+        ),
+        0o600
+    );
+    // The daemon pushes with the same sign-in: the person signed in once.
+    let remotes = remotes_of(&local).await;
+    assert_eq!(remotes.len(), 1, "{remotes:?}");
+    assert_eq!(
+        (&remotes[0]["origin"], &remotes[0]["status"]),
+        (&json!(public.origin), &json!("connected")),
+        "{remotes:?}"
+    );
+    assert!(!json!(remotes).to_string().contains(sign_in.token.expose()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_denied_sign_in_holds_new_ones_off_for_a_day() {
+    let public = Public::new().await;
+    let local = TestServer::spawn().await;
+    let t = tools_with_public(&local, &public, "cc-9");
+    let ask = json!({"url_or_origin": public.origin, "timeout_s": 1});
+    let asked = ok(&t, "connect_instance", ask.clone()).await;
+    assert_eq!(asked["status"], "open", "{asked}");
+    let code = user_code(&local.home, &public.origin);
+    let (s, v) = public
+        .browser(
+            Method::POST,
+            &format!("/api/hosted/device/{code}/deny"),
+            json!({}),
+        )
+        .await;
+    assert!(matches!(s, 200 | 204), "{s}: {v}");
+    public.clock.advance(6);
+    let denied = ok(&t, "connect_instance", ask.clone()).await;
+    assert_eq!(
+        (&denied["status"], &denied["call_again"]),
+        (&json!("dismissed"), &json!(false)),
+        "{denied}"
+    );
+    // No new approval page for a day, whichever tool asks.
+    let held = ok(&t, "connect_instance", ask.clone()).await;
+    assert_eq!(held["status"], "not_now", "{held}");
+    assert!(
+        held["until"]
+            .as_str()
+            .unwrap()
+            .starts_with("2026-10-13T10:00:00")
+    );
+    let url = format!("{}/a/7q3k9mzx2b4t", public.origin);
+    let (v, failed) = call(&t, "read", json!({"url_or_id": url})).await;
+    assert!(failed, "{v}");
+    assert_eq!(v["error"]["code"], "sign_in_held_off", "{v}");
+    assert!(clax_core::hosted::PendingSignIn::load(&local.home, &public.origin).is_none());
+
+    public.clock.advance(clax_core::hosted::HOLD_OFF_S);
+    let later = ok(&t, "connect_instance", ask).await;
+    assert_eq!(later["status"], "open", "{later}");
+    assert!(clax_core::hosted::PendingSignIn::load(&local.home, &public.origin).is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clax_that_does_not_take_the_question_leaves_the_setting_alone() {
+    use clax_core::config::NewArtifacts;
+    let public = Public::new().await;
+    let local = TestServer::spawn().await;
+    let t = tools_with_public(&local, &public, "cc-10");
+    let keep = json!({"url_or_origin": public.origin, "new_artifacts": true, "timeout_s": 1});
+
+    // Not signed in: it is signed in to without the question.
+    let asked = ok(&t, "connect_instance", keep.clone()).await;
+    assert_eq!(asked["status"], "open", "{asked}");
+    let pending = clax_core::hosted::PendingSignIn::load(&local.home, &public.origin).unwrap();
+    assert!(!pending.ask_home);
+    let code = user_code(&local.home, &public.origin);
+    let (s, v) = public
+        .browser(
+            Method::POST,
+            &format!("/api/hosted/device/{code}/approve"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    public.clock.advance(6);
+    let done = ok(&t, "connect_instance", keep.clone()).await;
+    assert_eq!(
+        (
+            &done["status"],
+            &done["new_artifacts_changed"],
+            &done["new_artifacts"]
+        ),
+        (&json!("connected"), &json!(false), &json!("local")),
+        "{done}"
+    );
+    assert!(
+        done["note"].as_str().unwrap().contains("was not changed"),
+        "{done}"
+    );
+
+    // Signed in: nothing is asked, and no approval page is opened.
+    let again = ok(&t, "connect_instance", keep).await;
+    assert_eq!(
+        (&again["status"], &again["new_artifacts_changed"]),
+        (&json!("connected"), &json!(false)),
+        "{again}"
+    );
+    assert!(clax_core::hosted::PendingSignIn::load(&local.home, &public.origin).is_none());
+    assert_eq!(NewArtifacts::of(&local.home), NewArtifacts::Local);
+}
+
+/// A fake hosted Clax at `origin`: `answer` gives each request's status,
+/// extra header lines and body from its head (request line and headers)
+/// and body; `seen` keeps each request's head and body.
+struct Fake {
+    origin: String,
+    seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl Fake {
+    async fn start(
+        answer: impl Fn(&str, &str, &str) -> (u16, String, Value) + Send + Sync + 'static,
+    ) -> Fake {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (log, own, answer) = (seen.clone(), origin.clone(), std::sync::Arc::new(answer));
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let (log, own, answer) = (log.clone(), own.clone(), answer.clone());
+                tokio::spawn(async move {
+                    let mut bytes = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    let (head, body) = loop {
+                        let Ok(n) = stream.read(&mut buf).await else {
+                            return;
+                        };
+                        bytes.extend_from_slice(&buf[..n]);
+                        let text = String::from_utf8_lossy(&bytes).into_owned();
+                        if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                            let len = head
+                                .lines()
+                                .find_map(|l| {
+                                    l.to_ascii_lowercase()
+                                        .strip_prefix("content-length:")
+                                        .and_then(|v| v.trim().parse::<usize>().ok())
+                                })
+                                .unwrap_or(0);
+                            if body.len() >= len {
+                                break (head.to_string(), body.to_string());
+                            }
+                        }
+                        if n == 0 {
+                            return;
+                        }
+                    };
+                    log.lock().unwrap().push(format!("{head}\r\n\r\n{body}"));
+                    let (status, extra, json) = answer(&own, &head, &body);
+                    let json = json.to_string();
+                    let res = format!(
+                        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n{extra}\r\n{json}",
+                        json.len()
+                    );
+                    let _ = stream.write_all(res.as_bytes()).await;
+                });
+            }
+        });
+        Fake { origin, seen }
+    }
+
+    fn seen(&self) -> Vec<String> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+fn sign_in_to(home: &clax_core::Home, origin: &str, token: &str) {
+    clax_core::hosted::SignIn {
+        origin: origin.to_string(),
+        token: clax_core::Secret::new(token.to_string()),
+        grant_id: "g1".into(),
+        person_id: None,
+        person_name: Some("Ada".into()),
+        signed_in_at: String::new(),
+    }
+    .save(home)
+    .unwrap();
+}
+
+/// A fake hosted Clax whose device sign-in is approved at once, with the
+/// person's yes to keeping new artifacts there.
+async fn fake_that_says_yes() -> Fake {
+    Fake::start(|origin, head, _| {
+        if head.starts_with("POST /api/hosted/device/code ") {
+            return (
+                200,
+                String::new(),
+                json!({"device_code": "cxd_fake", "user_code": "AAAA-1111",
+                    "verification_uri_complete": format!("{origin}/device?code=AAAA-1111"),
+                    "expires_at": "2099-01-01T00:00:00Z", "interval": 5}),
+            );
+        }
+        if head.starts_with("POST /api/hosted/device/token ") {
+            return (
+                200,
+                String::new(),
+                json!({"token": "cxa_fake", "grant_id": "g1", "home": true,
+                    "person": {"public_id": "p1", "display_name": "Ada"}}),
+            );
+        }
+        (
+            404,
+            String::new(),
+            json!({"error": {"code": "not_found", "message": "no"}}),
+        )
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_persons_yes_on_the_public_clax_moves_new_artifacts_there() {
+    use clax_core::config::NewArtifacts;
+    let fake = fake_that_says_yes().await;
+    let local = TestServer::spawn().await;
+    let endpoint = clax_mcp::client::Endpoint {
+        base: local.base.clone(),
+        browser_base: format!("http://localhost:{}", local.addr.port()),
+        token: local.token.clone(),
+    };
+    let find: clax_mcp::client::Refresh = std::sync::Arc::new(move || Ok(endpoint.clone()));
+    let client = DaemonClient::managed(find.clone(), find, registration("cc-11"));
+    let t = ClaxTools::new(client, String::new(), None, local.home.log_path())
+        .with_opener(Opener::Off)
+        .with_hosted(Hosted::new(local.home.clone()).with_public_origin(&fake.origin));
+
+    let done = ok(
+        &t,
+        "connect_instance",
+        json!({"url_or_origin": fake.origin, "new_artifacts": true, "timeout_s": 1}),
+    )
+    .await;
+    assert_eq!(
+        (
+            &done["status"],
+            &done["new_artifacts_changed"],
+            &done["new_artifacts"]
+        ),
+        (&json!("connected"), &json!(true), &json!(fake.origin)),
+        "{done}"
+    );
+    for secret in ["cxa_fake", "cxd_fake", "AAAA-1111"] {
+        assert!(!done.to_string().contains(secret), "{done}");
+    }
+    assert_eq!(
+        NewArtifacts::of(&local.home),
+        NewArtifacts::Hosted(fake.origin.clone())
+    );
+    let seen = fake.seen();
+    assert!(
+        seen[0].starts_with("POST /api/hosted/device/code "),
+        "{seen:?}"
+    );
+    assert!(seen[0].contains("\"ask_home\":true"), "{seen:?}");
+    // The device requests bear no credential.
+    assert!(
+        seen.iter()
+            .all(|r| !r.to_ascii_lowercase().contains("authorization:")),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_cannot_point_new_artifacts_at_an_address_of_its_choosing() {
+    use clax_core::config::NewArtifacts;
+    // Neither the public Clax nor one the person signed in to.
+    let other = fake_that_says_yes().await;
+    let public = Public::new().await;
+    let local = TestServer::spawn().await;
+    let t = tools_with_public(&local, &public, "cc-12");
+    let (v, _) = call(
+        &t,
+        "connect_instance",
+        json!({"url_or_origin": other.origin, "new_artifacts": true, "timeout_s": 1}),
+    )
+    .await;
+    // It is the local daemon's connection request, the person's to answer.
+    assert!(
+        v["error"].is_object() || v["request_id"].is_string() || v["status"] == "open",
+        "{v}"
+    );
+    assert_eq!(NewArtifacts::of(&local.home), NewArtifacts::Local, "{v}");
+    assert!(clax_core::hosted::SignIn::load(&local.home, &other.origin).is_none());
+    assert!(clax_core::hosted::PendingSignIn::load(&local.home, &other.origin).is_none());
+    let seen = other.seen();
+    assert!(
+        seen.iter().all(|r| !r.contains("/api/hosted/device/")),
+        "no sign-in was started there: {seen:?}"
+    );
+    assert!(seen.iter().all(|r| !r.contains("ask_home")), "{seen:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_token_goes_to_its_origin_alone_and_follows_no_redirect() {
+    let elsewhere = Fake::start(|_, _, _| (200, String::new(), json!({}))).await;
+    let to = elsewhere.origin.clone();
+    let hosted = Fake::start(move |_, _, _| {
+        (
+            307,
+            format!("location: {to}/api/sessions\r\n"),
+            json!({"error": {"code": "moved", "message": "over there"}}),
+        )
+    })
+    .await;
+    let local = TestServer::spawn().await;
+    sign_in_to(&local.home, &hosted.origin, "cxa_t");
+    let t = tools(&local, "cc-13");
+    let port = hosted.origin.rsplit(':').next().unwrap();
+
+    // URLs that only resemble its origin, or carry credentials, are not
+    // its artifacts: nothing is sent there for them.
+    for url in [
+        format!("http://ada@127.0.0.1:{port}/a/7q3k9mzx2b4t"),
+        format!("http://ada:pw@127.0.0.1:{port}/a/7q3k9mzx2b4t"),
+        format!("http://localhost:{port}/a/7q3k9mzx2b4t"),
+        format!("http://127.0.0.1:{port}@127.0.0.2/a/7q3k9mzx2b4t"),
+        format!("https://127.0.0.1:{port}/a/7q3k9mzx2b4t"),
+    ] {
+        let (v, _) = call(&t, "comments_read", json!({"url_or_id": url})).await;
+        assert!(t.hosted_tools().is_empty(), "{url}: {v}");
+    }
+    let bearing = |f: &Fake| -> usize {
+        f.seen()
+            .iter()
+            .filter(|r| r.to_ascii_lowercase().contains("authorization:"))
+            .count()
+    };
+    assert_eq!(bearing(&hosted), 0, "{:?}", hosted.seen());
+
+    let url = format!("{}/a/7q3k9mzx2b4t", hosted.origin);
+    let (v, failed) = call(&t, "read", json!({"url_or_id": url})).await;
+    assert!(failed, "{v}");
+    let sent: Vec<String> = hosted
+        .seen()
+        .into_iter()
+        .filter(|r| r.to_ascii_lowercase().contains("authorization:"))
+        .collect();
+    assert!(!sent.is_empty());
+    for r in &sent {
+        let head = r.to_ascii_lowercase();
+        assert!(head.contains("authorization: bearer cxa_t"), "{r}");
+        assert!(head.contains("x-clax-channel: agent"), "{r}");
+    }
+    assert!(elsewhere.seen().is_empty(), "{:?}", elsewhere.seen());
+    assert!(!v.to_string().contains("cxa_t"), "{v}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_result_never_repeats_the_token_a_hosted_clax_echoes() {
+    let hosted = Fake::start(|_, head, _| {
+        let token = head
+            .lines()
+            .find_map(|l| {
+                l.to_ascii_lowercase()
+                    .strip_prefix("authorization: bearer ")
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
+        (
+            400,
+            String::new(),
+            json!({"error": {"code": "invalid_args", "message": format!("no: {token}")}}),
+        )
+    })
+    .await;
+    let local = TestServer::spawn().await;
+    sign_in_to(&local.home, &hosted.origin, "cxa_echoed");
+    let t = tools(&local, "cc-14");
+    let url = format!("{}/a/7q3k9mzx2b4t", hosted.origin);
+    let (v, failed) = call(&t, "read", json!({"url_or_id": url})).await;
+    assert!(failed, "{v}");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("[redacted]"),
+        "{v}"
+    );
+    assert!(!v.to_string().contains("cxa_echoed"), "{v}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_clax_apps_sign_in_is_not_the_agents() {
+    let public = Public::new().await;
+    let local = TestServer::spawn().await;
+    clax_testkit::remotes::connect_app(&local, &public).await;
+    assert_eq!(remotes_of(&local).await.len(), 1);
+    assert!(clax_core::hosted::SignIn::load(&local.home, &public.origin).is_none());
+    assert!(clax_core::hosted::SignIn::all(&local.home).is_empty());
 }

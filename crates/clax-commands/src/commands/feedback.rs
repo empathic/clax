@@ -237,14 +237,25 @@ pub(crate) fn follow(
     ready: impl FnMut(&Client, &str, Option<&SessionCredential>) -> anyhow::Result<Ready>,
     on_poll: impl FnMut(&Value) -> anyhow::Result<bool>,
 ) -> anyhow::Result<()> {
-    let find = || Client::discover(home).map(Client::agent_channel);
+    let find = || match Client::discover(home) {
+        Some(c) => Found::Client(Box::new(c.agent_channel())),
+        None => Found::NotYet,
+    };
     follow_on(find, target, pace, queue, ready, on_poll)
 }
 
-/// [`follow`] on the Clax `find` gives a client of each time it is asked
-/// (`None`: none is running yet).
+/// What a follower's look for its Clax found.
+enum Found {
+    Client(Box<Client>),
+    /// None is running yet: look again after a pause.
+    NotYet,
+    /// There is none to follow any more: following ends.
+    Gone,
+}
+
+/// [`follow`] on the Clax `find` gives a client of each time it is asked.
 fn follow_on(
-    find: impl Fn() -> Option<Client>,
+    find: impl Fn() -> Found,
     target: &Target,
     pace: &Pace,
     queue: Option<&str>,
@@ -257,11 +268,15 @@ fn follow_on(
     // The session `ready` last said yes for.
     let mut prepared: Option<String> = None;
     loop {
-        let Some(client) = find() else {
-            // No daemon: wait for one; another client starts it.
-            prepared = None;
-            back_off(&mut backoff);
-            continue;
+        let client = match find() {
+            Found::Client(c) => *c,
+            Found::Gone => return Ok(()),
+            Found::NotYet => {
+                // No daemon: wait for one; another client starts it.
+                prepared = None;
+                back_off(&mut backoff);
+                continue;
+            }
         };
         let cred = credential(&client, target)?;
         let remote_without_file = client.remote().is_some() && cred.is_none();
@@ -364,13 +379,7 @@ pub fn run(_cli: &crate::Cli, home: &Home, cmd: &Cmd) -> anyhow::Result<()> {
     };
     let once = a.once;
     // Prints a poll's lines; whether following ends with it.
-    let print = move |v: &Value| -> anyhow::Result<bool> {
-        let lines: Vec<&str> = v["lines"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
+    let print = move |lines: Vec<String>| -> anyhow::Result<bool> {
         let mut stdout = std::io::stdout().lock();
         for line in &lines {
             writeln!(stdout, "{line}")?;
@@ -394,7 +403,13 @@ pub fn run(_cli: &crate::Cli, home: &Home, cmd: &Cmd) -> anyhow::Result<()> {
                 None,
                 |_, _, _| Ok(Ready::Yes),
                 |v| {
-                    printed = print(v)?;
+                    let lines = v["lines"].as_array().into_iter().flatten();
+                    printed = print(
+                        lines
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect(),
+                    )?;
                     Ok(printed)
                 },
             );
@@ -411,13 +426,21 @@ pub fn run(_cli: &crate::Cli, home: &Home, cmd: &Cmd) -> anyhow::Result<()> {
                 continue;
             }
             following.insert(s.origin.clone());
-            let (target, tx) = (target.clone(), tx.clone());
-            let remote = std::sync::Arc::new(s.remote(home));
+            let (home, target, tx) = (home.clone(), target.clone(), tx.clone());
             std::thread::spawn(move || {
-                let find = || Some(Client::for_remote(remote.clone()).agent_channel());
+                // Followed while this machine is signed in there with the
+                // token it began with: one the hosted Clax refused is sent
+                // no more.
+                let find = || match clax_core::hosted::SignIn::load(&home, &s.origin) {
+                    Some(now) if now.token.expose() == s.token.expose() => Found::Client(Box::new(
+                        Client::for_remote(std::sync::Arc::new(now.remote(&home))).agent_channel(),
+                    )),
+                    _ => Found::Gone,
+                };
                 let mut printed = false;
                 // A hosted Clax that fails is followed no longer; the
-                // others go on.
+                // others go on. Its notices are rendered here, never its
+                // own lines.
                 let _ = follow_on(
                     find,
                     &target,
@@ -425,11 +448,15 @@ pub fn run(_cli: &crate::Cli, home: &Home, cmd: &Cmd) -> anyhow::Result<()> {
                     None,
                     |_, _, _| Ok(Ready::Yes),
                     |v| {
-                        printed = print(v)?;
+                        let lines = clax_core::feedback::hosted_notice_lines(v, &s.origin)
+                            .into_iter()
+                            .map(|l| l.replace(s.token.expose(), "[redacted]"))
+                            .collect();
+                        printed = print(lines)?;
                         Ok(printed)
                     },
                 );
-                let _ = tx.send((s.origin, printed));
+                let _ = tx.send((s.origin.clone(), printed));
             });
         }
         match ended.recv_timeout(HOSTED_LOOK) {
@@ -701,7 +728,7 @@ mod tests {
             };
             let mut lines = Vec::new();
             let r = follow_on(
-                || Some(Client::for_remote(remote.clone()).agent_channel()),
+                || Found::Client(Box::new(Client::for_remote(remote.clone()).agent_channel())),
                 &target,
                 &pace,
                 None,

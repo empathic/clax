@@ -41,6 +41,12 @@ published (or the person asks for an edit), publish a new version of the same
 artifact by passing its `id` or `url`. Tell the person the URL from the result;
 call `open` only when they want it shown in their browser.
 
+Pi works through this machine's Clax: it does not publish to a hosted Clax
+such as clax.dev directly. When the person asks to keep their Clax pages on
+one ("keep my Clax pages on clax.dev"), say so: they set it for their other
+agents with `clax remote new-artifacts <address>`, and
+`clax_publish_public` publishes a page there, asking them first.
+
 ## Page contract
 
 Every page follows this contract so it renders well in the gallery, in light and

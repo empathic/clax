@@ -7,10 +7,21 @@
 //! the local daemon. [`Hosted`] keeps the tools of each hosted Clax the
 //! session has reached, and which artifacts it has seen there, so an ID
 //! alone names its Clax for the rest of the session.
+//!
+//! The tools also sign this machine in themselves, by device code
+//! ([`post`]): to the public Clax ([`Hosted::public_origin`]) the first
+//! time a call needs it, and to a hosted Clax the person is signed in to
+//! already when the agent asks to keep new artifacts there. Any other
+//! address is the local daemon's connection request, which the person
+//! answers in their own Clax.
 
 use crate::render::Handover;
 use crate::tools::ClaxTools;
 use clax_core::Home;
+use clax_core::hosted::SignIn;
+use clax_core::secret::Secret;
+use rmcp::model::{CallToolResult, ContentBlock};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -18,6 +29,8 @@ use std::sync::{Arc, Mutex};
 #[derive(Clone)]
 pub struct Hosted {
     home: Home,
+    public_origin: String,
+    machine: String,
     state: Arc<Mutex<State>>,
 }
 
@@ -31,38 +44,76 @@ struct State {
     local: Option<ClaxTools>,
     /// Feedback a Clax handed over that no tool result has carried yet.
     held: Option<Handover>,
+    /// Every token the session's tools sent a hosted Clax, which no result
+    /// repeats ([`Hosted::redact`]).
+    tokens: Vec<Secret>,
 }
 
 impl Hosted {
-    /// No hosted Clax reached yet.
+    /// No hosted Clax reached yet. The public Clax is
+    /// [`clax_core::hosted::PUBLIC_ORIGIN`].
     pub fn new(home: Home) -> Hosted {
         Hosted {
             home,
+            public_origin: clax_core::hosted::PUBLIC_ORIGIN.to_string(),
+            machine: clax_core::hosted::machine_name(),
             state: Arc::default(),
         }
     }
 
+    /// With `origin` as the public Clax: the one hosted Clax the tools
+    /// sign in to without a connection request.
+    pub fn with_public_origin(mut self, origin: &str) -> Hosted {
+        self.public_origin = origin.to_string();
+        self
+    }
+
     /// The same home, for another agent session: nothing reached yet.
     pub fn fresh(&self) -> Hosted {
-        Hosted::new(self.home.clone())
+        Hosted {
+            state: Arc::default(),
+            ..self.clone()
+        }
     }
 
     pub fn home(&self) -> &Home {
         &self.home
     }
 
-    fn state(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    pub fn public_origin(&self) -> &str {
+        &self.public_origin
     }
 
-    /// The tools of the hosted Clax at `origin`, made by `make` on first
-    /// use.
-    pub fn tools(&self, origin: &str, make: impl FnOnce() -> ClaxTools) -> ClaxTools {
-        self.state()
+    pub fn machine(&self) -> &str {
+        &self.machine
+    }
+
+    /// The state, with every hosted Clax whose sign-in is gone (removed,
+    /// or refused there) forgotten: its tools send its token no more.
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let gone: Vec<String> = st
             .tools
-            .entry(origin.to_string())
-            .or_insert_with(make)
-            .clone()
+            .keys()
+            .filter(|origin| SignIn::load(&self.home, origin).is_none())
+            .cloned()
+            .collect();
+        for origin in gone {
+            st.tools.remove(&origin);
+            st.artifacts.retain(|_, o| *o != origin);
+        }
+        st
+    }
+
+    /// The tools of the hosted Clax `sign_in` is to, made by `make` on
+    /// first use.
+    pub fn tools(&self, sign_in: &SignIn, make: impl FnOnce() -> ClaxTools) -> ClaxTools {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !st.tools.contains_key(&sign_in.origin) {
+            st.tokens.push(sign_in.token.clone());
+            st.tools.insert(sign_in.origin.clone(), make());
+        }
+        st.tools[&sign_in.origin].clone()
     }
 
     /// The tools of every hosted Clax reached, by origin.
@@ -102,22 +153,90 @@ impl Hosted {
         self.state().held.take().unwrap_or_default()
     }
 
-    /// Forgets the hosted Clax at `origin`: its sign-in ended.
-    pub fn forget(&self, origin: &str) {
-        let mut st = self.state();
-        st.tools.remove(origin);
-        st.artifacts.retain(|_, o| o != origin);
-    }
-
-    /// Notes that artifact `id` is on the hosted Clax at `origin`.
+    /// Notes that artifact `id` is on the hosted Clax at `origin`. Text
+    /// that is no artifact ID is not noted.
     pub fn saw(&self, id: &str, origin: &str) {
-        self.state()
-            .artifacts
-            .insert(id.to_string(), origin.to_string());
+        if clax_core::ArtifactId::parse(id).is_ok() {
+            self.state()
+                .artifacts
+                .insert(id.to_string(), origin.to_string());
+        }
     }
 
     /// The hosted Clax artifact `id` was seen on.
     pub fn origin_of(&self, id: &str) -> Option<String> {
         self.state().artifacts.get(id).cloned()
+    }
+
+    /// `result` with every token the session's tools sent a hosted Clax
+    /// replaced by `[redacted]`: whatever a hosted Clax answers, a result
+    /// repeats no token.
+    pub fn redact(&self, mut result: CallToolResult) -> CallToolResult {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        for block in &mut result.content {
+            let Some(text) = block.as_text().map(|t| t.text.clone()) else {
+                continue;
+            };
+            let clean = st
+                .tokens
+                .iter()
+                .filter(|t| !t.expose().is_empty())
+                .fold(text.clone(), |s, t| s.replace(t.expose(), "[redacted]"));
+            if clean != text {
+                *block = ContentBlock::text(clean);
+            }
+        }
+        result
+    }
+}
+
+/// `POST`s JSON `body` to `path` on the hosted Clax at `origin`, with no
+/// credential, following no redirect: its status and its answer, read up
+/// to [`clax_core::hosted::MAX_DEVICE_ANSWER_BYTES`] (an answer that is
+/// not JSON reads as null).
+///
+/// # Errors
+/// A sentence, when the hosted Clax cannot be reached or answers too much.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) async fn post(origin: &str, path: &str, body: &Value) -> Result<(u16, Value), String> {
+    let unreachable = |e: reqwest::Error| format!("{origin} could not be reached: {e}");
+    let mut res = crate::client::http_client()
+        .post(format!("{origin}{path}"))
+        .json(body)
+        .send()
+        .await
+        .map_err(unreachable)?;
+    let status = res.status().as_u16();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = res.chunk().await.map_err(unreachable)? {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() > clax_core::hosted::MAX_DEVICE_ANSWER_BYTES {
+            return Err(format!("{origin} answered more than a sign-in holds"));
+        }
+    }
+    Ok((
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    ))
+}
+
+/// A Worker's tools sign no machine in.
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn post(origin: &str, _path: &str, _body: &Value) -> Result<(u16, Value), String> {
+    Err(format!(
+        "{origin} is signed in to from a native client only"
+    ))
+}
+
+/// Has agent token `token` revoke itself on the hosted Clax at `origin`.
+/// A failure is logged: the token stays until revoked on its People page.
+pub(crate) async fn revoke(origin: &str, token: &Secret) {
+    let sent = crate::client::http_client()
+        .delete(format!("{origin}{}", clax_core::hosted::SELF_REVOKE_PATH))
+        .bearer_auth(token.expose())
+        .send()
+        .await;
+    if !sent.is_ok_and(|r| r.status().is_success()) {
+        tracing::warn!(origin, "a sign-in's spare token was not revoked there");
     }
 }

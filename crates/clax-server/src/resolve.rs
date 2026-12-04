@@ -20,7 +20,8 @@
 //!    its discovery names, when no other connected remote's host or site
 //!    domain overlaps that domain: that remote's artifact. On the origin of a
 //!    remote that refused its token (`signed_out`): one to sign in to
-//!    again.
+//!    again. A URL that carries credentials (`user@host`) is never a
+//!    remote's: steps 2 to 4 answer it a page.
 //! 4. Its origin's `GET /.well-known/clax` says it is a Clax instance:
 //!    one to sign in to.
 //! 5. Otherwise, a page.
@@ -140,6 +141,11 @@ pub async fn resolve(s: &AppState, url: &str) -> Result<Resolved, ApiError> {
         .await?;
     if let Some(own) = own(s, &raw, &u, &remotes)? {
         return Ok(own);
+    }
+    // A URL that carries credentials names no remote's artifact: nothing
+    // is asked of a remote, with its token, for one.
+    if !u.username().is_empty() || u.password().is_some() {
+        return Ok(Resolved::Page { url: raw });
     }
     if let Some(l) = links.iter().find(|l| !l.followed && same_url(&l.url, &u)) {
         return Ok(local(l));

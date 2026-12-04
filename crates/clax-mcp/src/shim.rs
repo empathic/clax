@@ -240,7 +240,10 @@ pub async fn run(
         })
     };
     let client = connect(reg.clone());
-    if harness != Harness::Antigravity {
+    // A home that keeps its new artifacts on a hosted Clax starts no daemon
+    // until a call needs this machine's.
+    let local = clax_core::config::NewArtifacts::of(home) == clax_core::config::NewArtifacts::Local;
+    if harness != Harness::Antigravity && local {
         match client.ensure_session().await {
             Ok(()) => tracing::info!(
                 session = client.session().map(|s| s.id),

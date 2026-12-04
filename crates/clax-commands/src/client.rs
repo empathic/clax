@@ -840,7 +840,18 @@ impl Client {
         stream: bool,
     ) -> anyhow::Result<reqwest::blocking::Response> {
         match (&self.signed, &self.remote) {
-            (Some(s), Some(r)) => s.send(req, r.grant(), stream),
+            (Some(s), Some(r)) => {
+                let res = s.send(req, r.grant(), stream);
+                // Revoked there: a hosted Clax's sign-in is used no more.
+                let revoked = |e: &anyhow::Error| {
+                    e.downcast_ref::<crate::remote::Refused>()
+                        .is_some_and(|x| x.code == "invalid_token")
+                };
+                if r.is_hosted() && res.as_ref().is_err_and(revoked) {
+                    clax_core::hosted::refuse(r);
+                }
+                res
+            }
             (Some(_), None) => bail!("this client holds no grant: connect first"),
             (None, _) => self.send_confirming(req),
         }

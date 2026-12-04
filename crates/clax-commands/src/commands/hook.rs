@@ -526,7 +526,29 @@ impl<'a> HookDaemon<'a> {
         }
     }
 
+    /// [`Self::send_raw`]. A hosted Clax's feedback answer is read as
+    /// data ([`clax_core::feedback::from_hosted`]): its text is rendered
+    /// here from its checked items, and never repeats the sign-in's token.
     fn send(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&serde_json::Value>,
+        timeout: Option<Duration>,
+    ) -> anyhow::Result<serde_json::Value> {
+        let v = self.send_raw(method, path, body, timeout)?;
+        let Some(hosted) = self.client.remote().filter(|r| r.is_hosted()) else {
+            return Ok(v);
+        };
+        if !path.contains("/feedback?") {
+            return Ok(v);
+        }
+        let checked = clax_core::feedback::from_hosted(&v, &hosted.config.url).to_string();
+        let token = hosted.config.access_token.expose();
+        Ok(serde_json::from_str(&checked.replace(token, "[redacted]"))?)
+    }
+
+    fn send_raw(
         &self,
         method: reqwest::Method,
         path: &str,
