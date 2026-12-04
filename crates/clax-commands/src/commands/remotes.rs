@@ -1,11 +1,12 @@
-//! `clax remote add|list|remove|comments|unlink|request`: the public Clax instances this Clax
+//! `clax remote add|list|remove|comments|unlink|request|new-artifacts`: the public Clax instances this Clax
 //! publishes to (the daemon's `/api/remotes`). Adding one signs this Clax
 //! in there by device code: the command opens the public instance's
 //! approval page, the person signed in there approves this machine, and
 //! the daemon receives an agent token of theirs. Not `clax connect`, which
 //! joins another machine's daemon as a person's machine. Adding is the
 //! owner's: an agent asks for one with `clax remote request`, which the
-//! person answers in Clax.
+//! person answers in Clax. `clax remote new-artifacts` shows or sets where
+//! new artifacts go (`[artifacts] new` in config.toml), with no daemon.
 
 use crate::client::Client;
 use clax_core::Home;
@@ -48,6 +49,66 @@ pub enum Cmd {
     /// ANTIGRAVITY_CONVERSATION_ID), else the live session whose harness
     /// process is an ancestor of this one.
     Request(RequestArgs),
+    /// Show or set where new artifacts go: `local` (this machine) or a
+    /// public Clax.
+    ///
+    /// With no argument, prints it. An agent's publish of a new artifact
+    /// follows it.
+    #[command(name = "new-artifacts")]
+    NewArtifacts(NewArtifactsArgs),
+}
+
+#[derive(clap::Args)]
+pub struct NewArtifactsArgs {
+    /// `local`, or the public Clax's address (`https://clax.dev`).
+    pub place: Option<String>,
+}
+
+/// `clax remote new-artifacts [<place>]`: sets `[artifacts] new` when a
+/// place is given, then prints where new artifacts go and, for a public
+/// Clax, whether this machine is signed in there.
+fn new_artifacts(cli: &crate::Cli, home: &Home, a: &NewArtifactsArgs) -> anyhow::Result<()> {
+    use clax_core::config::{HomeConfig, NewArtifacts};
+    if let Some(place) = a.place.as_deref() {
+        // Where the person's artifacts go is theirs to decide: an agent
+        // asks them (the connect_instance tool's `new_artifacts`).
+        if crate::channel::from_process() {
+            anyhow::bail!(
+                "not_for_agents: where new artifacts go is the person's to set; agents: call connect_instance with new_artifacts: true"
+            );
+        }
+        let to = NewArtifacts::parse(place)
+            .or_else(|| NewArtifacts::parse(&format!("https://{}", place.trim())))
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "invalid_args: '{place}' is neither `local` nor a public Clax's address (https://clax.dev)"
+                )
+            })?;
+        home.ensure_dirs()?;
+        to.save(home).map_err(|e| anyhow::anyhow!("{e}"))?;
+    }
+    let now = HomeConfig::load(home.root())
+        .and_then(|c| c.new_artifacts())
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let sign_in = match &now {
+        NewArtifacts::Local => None,
+        NewArtifacts::Hosted(origin) => clax_core::hosted::SignIn::load(home, origin),
+    };
+    let v = json!({
+        "new_artifacts": now.as_setting(),
+        "signed_in": matches!(now, NewArtifacts::Hosted(_)).then_some(sign_in.is_some()),
+    });
+    super::print(cli, v, |_| match (&now, &sign_in) {
+        (NewArtifacts::Local, _) => "new artifacts go to this machine".into(),
+        (NewArtifacts::Hosted(origin), Some(s)) => format!(
+            "new artifacts go to {origin}, as {}",
+            s.person_name.as_deref().unwrap_or("someone")
+        ),
+        (NewArtifacts::Hosted(origin), None) => format!(
+            "new artifacts go to {origin}; this machine is not signed in there: `clax remote add {origin}`"
+        ),
+    });
+    Ok(())
 }
 
 #[derive(clap::Args)]
@@ -188,6 +249,9 @@ fn linked_remote(c: &Client, id: &str, named: Option<&str>) -> anyhow::Result<St
 }
 
 pub fn run(cli: &crate::Cli, home: &Home, cmd: &Cmd) -> anyhow::Result<()> {
+    if let Cmd::NewArtifacts(a) = cmd {
+        return new_artifacts(cli, home, a);
+    }
     let c = Client::connect(home, cli.port_for(home)?)?;
     match cmd {
         Cmd::Comments(a) => {
@@ -226,6 +290,7 @@ pub fn run(cli: &crate::Cli, home: &Home, cmd: &Cmd) -> anyhow::Result<()> {
             });
             Ok(())
         }
+        Cmd::NewArtifacts(_) => unreachable!("handled before a daemon is found"),
         Cmd::Add(a) => add(cli, &c, a),
         Cmd::Request(a) => request(cli, &c, a),
         Cmd::List => {

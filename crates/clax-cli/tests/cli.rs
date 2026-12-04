@@ -14,6 +14,64 @@ fn status_without_daemon_reports_not_running() {
         .stdout(predicate::str::contains("\"running\":false"));
 }
 
+/// Where new artifacts go is shown and set with no daemon, by the person:
+/// an agent's shell is refused.
+#[test]
+fn where_new_artifacts_go_is_the_persons_to_set() {
+    let e = Env::new();
+    let show = || {
+        let out = e
+            .cmd()
+            .args(["remote", "new-artifacts", "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        serde_json::from_slice::<serde_json::Value>(&out).unwrap()
+    };
+    assert_eq!(
+        show(),
+        serde_json::json!({"new_artifacts": "local", "signed_in": null})
+    );
+    e.cmd()
+        .env("CLAX_CHANNEL", "agent")
+        .args(["remote", "new-artifacts", "https://clax.dev"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not_for_agents"));
+    assert_eq!(show()["new_artifacts"], "local");
+    e.cmd()
+        .env("CLAX_CHANNEL", "owner")
+        .args(["remote", "new-artifacts", "clax.dev"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "new artifacts go to https://clax.dev; this machine is not signed in there",
+        ));
+    assert_eq!(
+        show(),
+        serde_json::json!({"new_artifacts": "https://clax.dev", "signed_in": false})
+    );
+    e.cmd()
+        .env("CLAX_CHANNEL", "owner")
+        .args(["remote", "new-artifacts", "http://clax.dev"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("invalid_args"));
+    e.cmd()
+        .env("CLAX_CHANNEL", "owner")
+        .args(["remote", "new-artifacts", "local"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("new artifacts go to this machine"));
+    e.cmd()
+        .args(["status", "--json"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"running\":false"));
+}
+
 #[test]
 fn serve_starts_a_background_daemon_and_stop_ends_it() {
     let e = Env::new();

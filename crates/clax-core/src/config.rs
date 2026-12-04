@@ -32,7 +32,9 @@
 //! [`bin_line`], which the plugins' wrapper reads without a TOML parser,
 //! and nothing else here writes it. `[questions] terminal_after_s` is how
 //! long a mirrored AskUserQuestion waits in Clax before the terminal dialog
-//! ([`HomeConfig::questions_terminal_after_s`]). `[hosted]` turns on hosted
+//! ([`HomeConfig::questions_terminal_after_s`]). `[artifacts] new` is where
+//! a new artifact goes: this machine, or a hosted Clax
+//! ([`HomeConfig::new_artifacts`]). `[hosted]` turns on hosted
 //! mode, in which the daemon serves the public internet at one origin
 //! ([`HomeConfig::hosted`]). Other tables are reserved (spec §5) and
 //! ignored.
@@ -170,7 +172,12 @@ fn defaults() -> Dict {
         terminal_after_s: u64,
     }
     #[derive(Serialize)]
+    struct Artifacts {
+        new: &'static str,
+    }
+    #[derive(Serialize)]
     struct Defaults {
+        artifacts: Artifacts,
         serve: Serve,
         sample: SampleConfig,
         toolpath: ToolpathConfig,
@@ -179,6 +186,9 @@ fn defaults() -> Dict {
         bot: BotConfig,
     }
     let d = Defaults {
+        artifacts: Artifacts {
+            new: NEW_ARTIFACTS_LOCAL,
+        },
         serve: Serve { port: DEFAULT_PORT },
         sample: SampleConfig::default(),
         toolpath: ToolpathConfig::default(),
@@ -498,6 +508,39 @@ impl HomeConfig {
                 ),
             )),
         }
+    }
+
+    /// `[artifacts] new`: where a new artifact goes, `"local"` (this
+    /// machine's Clax, the default) or a hosted Clax's origin
+    /// (`"https://clax.dev"`). `publish` with no `id` or `url` follows it.
+    ///
+    /// # Errors
+    /// `Invalid { code: "bad_config" }` naming the file (or the variable)
+    /// and the key when `[artifacts]` is not a table, or `new` is neither
+    /// `"local"` nor a hosted Clax's origin ([`hosted_origin`]).
+    pub fn new_artifacts(&self) -> Result<NewArtifacts> {
+        if let Some(t) = self.value("artifacts")
+            && t.as_dict().is_none()
+        {
+            return Err(self.bad(
+                "artifacts",
+                "[artifacts]",
+                format!("must be a table, not {}", kind_of(&t)),
+            ));
+        }
+        let Some(v) = self.value("artifacts.new") else {
+            return Ok(NewArtifacts::Local);
+        };
+        v.as_str().and_then(NewArtifacts::parse).ok_or_else(|| {
+            self.bad(
+                "artifacts.new",
+                "[artifacts]",
+                format!(
+                    "new must be \"local\" or a hosted Clax's origin (\"https://clax.dev\"), not {}",
+                    shown(&v)
+                ),
+            )
+        })
     }
 
     /// `[serve] port`: `None` when neither the file nor the environment
@@ -1833,6 +1876,61 @@ pub fn hosted_origin(origin: &str) -> Option<String> {
     ok.then(|| u.origin().ascii_serialization())
 }
 
+/// `[artifacts] new` for this machine's Clax, its default.
+pub const NEW_ARTIFACTS_LOCAL: &str = "local";
+
+/// Where a new artifact goes ([`HomeConfig::new_artifacts`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NewArtifacts {
+    /// This machine's Clax.
+    Local,
+    /// The hosted Clax at this origin.
+    Hosted(String),
+}
+
+impl NewArtifacts {
+    /// `"local"`, or a hosted Clax's origin ([`hosted_origin`]), which is
+    /// normalized; `None` for anything else.
+    pub fn parse(raw: &str) -> Option<NewArtifacts> {
+        let raw = raw.trim();
+        if raw == NEW_ARTIFACTS_LOCAL {
+            return Some(NewArtifacts::Local);
+        }
+        hosted_origin(raw).map(NewArtifacts::Hosted)
+    }
+
+    /// The value of `[artifacts] new` that names it.
+    pub fn as_setting(&self) -> &str {
+        match self {
+            NewArtifacts::Local => NEW_ARTIFACTS_LOCAL,
+            NewArtifacts::Hosted(origin) => origin,
+        }
+    }
+
+    /// Where `home`'s new artifacts go: its `[artifacts] new`, read now.
+    /// A configuration that does not read, or a value that is neither, is
+    /// this machine's Clax.
+    pub fn of(home: &crate::Home) -> NewArtifacts {
+        HomeConfig::load(home.root())
+            .and_then(|c| c.new_artifacts())
+            .unwrap_or(NewArtifacts::Local)
+    }
+
+    /// Writes `[artifacts] new` in `home`'s `config.toml`.
+    ///
+    /// # Errors
+    /// [`settings::write`]'s: `set_by_env` when a variable sets it, or the
+    /// file cannot be read or written.
+    pub fn save(&self, home: &crate::Home) -> Result<()> {
+        settings::write(
+            home.root(),
+            &process_env(),
+            &[("artifacts.new".to_string(), self.as_setting().into())],
+        )
+        .map(drop)
+    }
+}
+
 /// [`HomeConfig::questions_terminal_after_s`] when the key is absent.
 pub const TERMINAL_AFTER_S: u64 = 600;
 /// The largest [`HomeConfig::questions_terminal_after_s`]: under the hook's
@@ -3007,6 +3105,62 @@ mod tests {
             let e = with(t).bin().unwrap_err().to_string();
             assert!(e.contains("config.toml") && e.contains("bin"), "{t}: {e}");
         }
+    }
+
+    #[test]
+    fn new_artifacts_go_to_this_machine_or_a_hosted_clax() {
+        let of = |text: &str| {
+            HomeConfig::from_text("/h/config.toml".into(), text, [])
+                .unwrap()
+                .new_artifacts()
+        };
+        let dev = NewArtifacts::Hosted("https://clax.dev".into());
+        assert_eq!(of("").unwrap(), NewArtifacts::Local);
+        assert_eq!(
+            of("[artifacts]\nnew = \"local\"\n").unwrap(),
+            NewArtifacts::Local
+        );
+        assert_eq!(
+            of("[artifacts]\nnew = \"https://clax.dev/\"\n").unwrap(),
+            dev
+        );
+        for bad in [
+            "[artifacts]\nnew = \"http://clax.dev\"\n",
+            "[artifacts]\nnew = \"https://clax.dev/a/x\"\n",
+            "[artifacts]\nnew = \"here\"\n",
+            "[artifacts]\nnew = 3\n",
+            "artifacts = 3\n",
+        ] {
+            let e = of(bad).unwrap_err().to_string();
+            assert!(e.contains("/h/config.toml"), "{bad}: {e}");
+        }
+        let env = [(
+            "CLAX_ARTIFACTS__NEW".to_string(),
+            "https://clax.dev".to_string(),
+        )];
+        let c = HomeConfig::from_text("/h/config.toml".into(), "", env).unwrap();
+        assert_eq!(c.new_artifacts().unwrap(), dev);
+        assert_eq!(dev.as_setting(), "https://clax.dev");
+        assert_eq!(NewArtifacts::Local.as_setting(), "local");
+    }
+
+    #[test]
+    fn the_new_artifacts_setting_is_written_beside_the_rest_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = crate::Home::at(dir.path().to_path_buf());
+        std::fs::write(dir.path().join(FILE), "# mine\nbin = \"/opt/clax\"\n").unwrap();
+        assert_eq!(NewArtifacts::of(&home), NewArtifacts::Local);
+        let dev = NewArtifacts::Hosted("https://clax.dev".into());
+        dev.save(&home).unwrap();
+        assert_eq!(NewArtifacts::of(&home), dev);
+        let text = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert!(text.starts_with("# mine\nbin = \"/opt/clax\"\n"), "{text}");
+        assert!(
+            text.contains("[artifacts]\nnew = \"https://clax.dev\"\n"),
+            "{text}"
+        );
+        NewArtifacts::Local.save(&home).unwrap();
+        assert_eq!(NewArtifacts::of(&home), NewArtifacts::Local);
     }
 
     #[test]

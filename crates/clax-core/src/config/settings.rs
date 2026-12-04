@@ -3,8 +3,9 @@
 //! writing file-backed fields back into `config.toml` ([`write`]) with
 //! `toml_edit`, which keeps the file's comments, order and spelling.
 //!
-//! The fields are those that have defaults (`[serve]`, `[sample]`,
-//! `[toolpath]`, `[gallery]`, `[questions]`, `[bot]`) and the top-level `bin`. `bin` is
+//! The fields are those that have defaults (`[artifacts]`, `[serve]`,
+//! `[sample]`, `[toolpath]`, `[gallery]`, `[questions]`, `[bot]`) and the
+//! top-level `bin`. `bin` is
 //! listed but not editable here: `clax bin set` writes it, as the one line
 //! the plugins' wrapper reads ([`super::bin_line`]). `[hosted]` is not
 //! listed: a daemon with a `[hosted]` table serves no settings.
@@ -79,9 +80,10 @@ pub struct Change {
 }
 
 /// The keys read on each use rather than when the daemon starts: a change
-/// to one takes effect without a restart. Every reader today reads its
-/// table when the daemon starts.
-const LIVE_KEYS: &[&str] = &[];
+/// to one takes effect without a restart. `artifacts.new` is read by the
+/// agent's tools at each publish; every other reader reads its table when
+/// the daemon starts.
+const LIVE_KEYS: &[&str] = &["artifacts.new"];
 
 /// The keys listed but never written here.
 const READ_ONLY_KEYS: &[&str] = &["bin"];
@@ -147,8 +149,9 @@ pub fn fields_in_effect(running: &HomeConfig, current: &HomeConfig) -> Vec<Field
 /// What is wrong with each table of `cfg` that does not check, as its
 /// reader reports it.
 pub fn problems(cfg: &HomeConfig) -> Vec<Problem> {
-    let checks: [(&'static str, Result<()>); 7] = [
+    let checks: [(&'static str, Result<()>); 8] = [
         ("bin", cfg.bin().map(drop)),
+        ("artifacts", cfg.new_artifacts().map(drop)),
         ("serve", cfg.serve_port().map(drop)),
         ("sample", cfg.sample().map(drop)),
         ("toolpath", cfg.toolpath().map(drop)),
@@ -195,6 +198,7 @@ fn questions_check(cfg: &HomeConfig) -> Result<()> {
 /// The check a write to `table` must pass.
 fn check_table(cfg: &HomeConfig, table: &str) -> Result<()> {
     match table {
+        "artifacts" => cfg.new_artifacts().map(drop),
         "serve" => cfg.serve_port().map(drop),
         "sample" => cfg.sample().map(drop),
         "toolpath" => cfg.toolpath().map(drop),
