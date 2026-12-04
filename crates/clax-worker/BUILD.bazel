@@ -87,6 +87,7 @@ ENTRIES = [
     "e2e-hosted.mjs",
     "test-bot.mjs",
     "test-deploy-config.mjs",
+    "test-direct.mjs",
     "test-feedback.mjs",
     "test-sandbox.mjs",
     "test-smoke-minted.mjs",
@@ -159,6 +160,31 @@ js_test(
     ],
     entry_point = ":test-smoke-minted_mjs",
     env = {"CLAX_WORKER_BUNDLE": "$(rootpath :bundle)"},
+    patch_node_fs = False,
+    tags = ["cpu:2"],
+    timeout = "long",
+)
+
+# An agent's work on a hosted Clax's artifacts, made by the built `clax`
+# straight to the Worker: its MCP shim, `clax feedback follow` and the Stop
+# hook publish, read and take comments there, with no daemon in the home
+# (test-direct.mjs).
+js_test(
+    name = "direct_test",
+    args = ["--no-build"],
+    data = [
+        ":bundle",
+        ":node_modules",
+        ":scripts",
+        "//crates/clax-cli:clax",
+        "//crates/clax-cli:clax_warm",
+        "//web:dist",
+    ],
+    entry_point = ":test-direct_mjs",
+    env = {
+        "CLAX_TEST_BIN": "$(rootpath //crates/clax-cli:clax)",
+        "CLAX_WORKER_BUNDLE": "$(rootpath :bundle)",
+    },
     patch_node_fs = False,
     tags = ["cpu:2"],
     timeout = "long",
