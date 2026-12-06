@@ -33,6 +33,17 @@
 //! the part of its credits that fell within the allowance when it was
 //! charged, the rest being paid (revenue).
 //!
+//! # Purchased credits
+//!
+//! A purchase a payment provider confirmed ([`Store::record_paid_order`])
+//! adds to the person's purchased balance, which does not reset with the
+//! week. A charge draws on it only once the week's allowance is spent: a
+//! row's `purchased_milli` is the part of its credits that came from the
+//! balance. The balance is the sum of the person's purchases less the sum
+//! of their rows' `purchased_milli` ([`WeekUsage::purchased_milli`]), and
+//! a person is out of credits only when both the allowance and the balance
+//! are spent.
+//!
 //! # Where a token rate comes from
 //!
 //! A model's token rate for a unit resolves to the first of
@@ -469,6 +480,9 @@ pub struct UsageRow {
     pub credits_milli: i64,
     /// The part of `credits_milli` drawn from the weekly allowance.
     pub free_milli: i64,
+    /// The part of `credits_milli` drawn from the person's purchased
+    /// balance, the allowance being spent.
+    pub purchased_milli: i64,
     pub key_source: KeySource,
     /// The instance bore the cost: `credits_milli` is 0 ([`Metered::absorbed`]).
     pub absorbed: bool,
@@ -490,7 +504,7 @@ impl UsageRow {
 
 const USAGE_COLS: &str = "id, person, run_id, step_n, line, unit, qty, rate_cost_micro_usd,
     margin_bp, fixed_credits_milli, credit_price_micro_usd, cost_micro_usd, credits_milli,
-    free_milli, key_source, week, at, base_qty, absorbed, estimated, rate_source";
+    free_milli, key_source, week, at, base_qty, absorbed, estimated, rate_source, purchased_milli";
 
 fn row_to_usage(r: &Row<'_>) -> rusqlite::Result<UsageRow> {
     let unit: String = r.get(5)?;
@@ -511,6 +525,7 @@ fn row_to_usage(r: &Row<'_>) -> rusqlite::Result<UsageRow> {
         cost_micro_usd: r.get(11)?,
         credits_milli: r.get(12)?,
         free_milli: r.get(13)?,
+        purchased_milli: r.get(21)?,
         key_source: KeySource::parse(&ks).unwrap_or(KeySource::Instance),
         week: r.get(15)?,
         at: r.get(16)?,
@@ -1005,18 +1020,75 @@ pub struct WeekUsage {
     /// The free tier plus the lift.
     pub weekly_milli: i64,
     pub lift_milli: i64,
+    /// The week's credits charged against the weekly credits: every
+    /// row's credits less its part drawn from the purchased balance.
     pub spent_milli: i64,
-    /// Spent at least 80 % of the weekly credits.
+    /// The purchased balance left: it does not reset with the week.
+    pub purchased_milli: i64,
+    /// The week's credits drawn from the purchased balance.
+    pub purchased_spent_milli: i64,
+    /// Spent at least 80 % of the weekly credits, with no purchased
+    /// balance left.
     pub warn: bool,
-    /// Spent all of them.
+    /// Spent all of the weekly credits and the purchased balance.
     pub exhausted: bool,
 }
 
 impl WeekUsage {
-    /// What is left, never below 0.
+    /// What is left of the weekly credits and the purchased balance, never
+    /// below 0.
     pub fn remaining_milli(&self) -> i64 {
-        (self.weekly_milli - self.spent_milli).max(0)
+        (self.weekly_milli - self.spent_milli)
+            .max(0)
+            .saturating_add(self.purchased_milli)
     }
+}
+
+/// One purchase of credits, as recorded.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Purchase {
+    /// The payment provider (`stripe`).
+    pub provider: String,
+    /// The provider's own reference for the purchase (a Stripe Checkout
+    /// session's ID).
+    pub provider_ref: String,
+    pub person: String,
+    pub credits_milli: i64,
+    /// What was paid, in the currency's minor unit.
+    pub amount_minor: i64,
+    /// The ISO 4217 code, lowercase, as the provider reports it.
+    pub currency: String,
+    pub at: String,
+}
+
+/// A purchase to record ([`Store::record_purchase_in`]).
+#[derive(Clone, Copy, Debug)]
+pub struct NewPurchase<'a> {
+    pub person: &'a str,
+    /// The payment provider (`stripe`).
+    pub provider: &'a str,
+    /// The provider's own reference for the purchase.
+    pub provider_ref: &'a str,
+    pub credits_milli: i64,
+    /// What was paid, in the currency's minor unit.
+    pub amount_minor: i64,
+    pub currency: &'a str,
+}
+
+/// `person`'s purchased balance on `c`: their purchases less what their
+/// usage drew from them, never below 0.
+fn purchased_in(c: &Connection, person: &str) -> Result<i64> {
+    let bought: i64 = c
+        .prepare_cached(
+            "SELECT COALESCE(SUM(credits_milli), 0) FROM credit_purchases WHERE person = ?1",
+        )?
+        .query_row(params![person], |r| r.get(0))?;
+    let drawn: i64 = c
+        .prepare_cached(
+            "SELECT COALESCE(SUM(purchased_milli), 0) FROM usage_rows WHERE person = ?1",
+        )?
+        .query_row(params![person], |r| r.get(0))?;
+    Ok((bought - drawn).max(0))
 }
 
 /// `person`'s lift on `c`, 0 without one.
@@ -1029,12 +1101,15 @@ fn lift_in(c: &Connection, person: &str) -> Result<i64> {
     )
 }
 
-/// The credits `person` spent in week `week` (a [`week_key`]) on `c`.
-fn spent_in(c: &Connection, person: &str, week: &str) -> Result<i64> {
+/// The credits `person` spent in week `week` (a [`week_key`]) on `c`:
+/// those charged against the weekly credits, and those drawn from the
+/// purchased balance.
+fn spent_in(c: &Connection, person: &str, week: &str) -> Result<(i64, i64)> {
     Ok(c.prepare_cached(
-        "SELECT COALESCE(SUM(credits_milli), 0) FROM usage_rows WHERE person = ?1 AND week = ?2",
+        "SELECT COALESCE(SUM(credits_milli - purchased_milli), 0), COALESCE(SUM(purchased_milli), 0)
+         FROM usage_rows WHERE person = ?1 AND week = ?2",
     )?
-    .query_row(params![person, week], |r| r.get(0))?)
+    .query_row(params![person, week], |r| Ok((r.get(0)?, r.get(1)?)))?)
 }
 
 pub(crate) fn week_usage_in(
@@ -1046,7 +1121,8 @@ pub(crate) fn week_usage_in(
     let start = week_start(at);
     let lift = lift_in(c, person)?;
     let weekly = int_setting_in(c, ov, Setting::FreeWeeklyMilli)? + lift;
-    let spent = spent_in(c, person, &week_key(at))?;
+    let (spent, purchased_spent) = spent_in(c, person, &week_key(at))?;
+    let purchased = purchased_in(c, person)?;
     let fmt = |t: DateTime<Utc>| t.format("%Y-%m-%dT00:00:00Z").to_string();
     Ok(WeekUsage {
         start: fmt(start),
@@ -1054,9 +1130,11 @@ pub(crate) fn week_usage_in(
         weekly_milli: weekly,
         lift_milli: lift,
         spent_milli: spent,
+        purchased_milli: purchased,
+        purchased_spent_milli: purchased_spent,
         // spent >= 80 % of weekly, in integers.
-        warn: spent * 5 >= weekly * 4,
-        exhausted: spent >= weekly,
+        warn: purchased == 0 && spent * 5 >= weekly * 4,
+        exhausted: purchased == 0 && spent >= weekly,
     })
 }
 
@@ -1064,7 +1142,8 @@ pub(crate) fn week_usage_in(
 /// given, on `tx`: one usage row each, in order, at its snapshotted rates
 /// or else its line's rates now ([`rate_in`]: a token line that does not
 /// exist resolves through [`model_rate_in`]), recording their source, its
-/// free part what the person's allowance had left. Returns the rows.
+/// free part what the person's allowance had left, and its purchased part
+/// what of the rest their purchased balance held. Returns the rows.
 ///
 /// # Errors
 /// `unknown_cost_line` for an item whose rate resolves to none ([`rate_in`]:
@@ -1083,6 +1162,7 @@ pub(crate) fn charge_in(
     let stamp = clax_core::time::stamp(at);
     let usage = week_usage_in(tx, ov, person, at)?;
     let mut left = usage.weekly_milli - usage.spent_milli;
+    let mut balance = usage.purchased_milli;
     let mut out = Vec::with_capacity(items.len());
     for m in items {
         if m.qty < 0 {
@@ -1120,13 +1200,16 @@ pub(crate) fn charge_in(
             )
         };
         let free = credits.min(left.max(0));
-        left = left.saturating_sub(credits);
+        let purchased = (credits - free).min(balance);
+        balance -= purchased;
+        left = left.saturating_sub(credits - purchased);
         tx.prepare_cached(
             "INSERT INTO usage_rows (person, run_id, step_n, line, unit, qty, rate_cost_micro_usd,
                 margin_bp, fixed_credits_milli, credit_price_micro_usd, base_qty, cost_micro_usd,
-                credits_milli, free_milli, key_source, week, at, absorbed, estimated, rate_source)
+                credits_milli, free_milli, key_source, week, at, absorbed, estimated, rate_source,
+                purchased_milli)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19,
-                     ?20)",
+                     ?20, ?21)",
         )?
         .execute(params![
             person,
@@ -1149,6 +1232,7 @@ pub(crate) fn charge_in(
             m.absorbed,
             m.estimated,
             r.source.as_str(),
+            purchased,
         ])?;
         out.push(UsageRow {
             id: tx.last_insert_rowid(),
@@ -1166,6 +1250,7 @@ pub(crate) fn charge_in(
             cost_micro_usd: cost,
             credits_milli: credits,
             free_milli: free,
+            purchased_milli: purchased,
             key_source: m.key_source,
             absorbed: m.absorbed,
             estimated: m.estimated,
@@ -1905,6 +1990,129 @@ impl Store {
                 .with("reason", reason);
             self.record_audit(tx, ctx, rec)?;
             Ok(true)
+        })
+    }
+
+    /// Records purchase `p`, which its provider confirmed as paid, adding
+    /// its credits to the person's purchased balance and recording `credits.purchase
+    /// {person, provider, provider_ref, credits_milli, amount_minor,
+    /// currency}` under `ctx`. A purchase already recorded under that
+    /// provider and reference is left as it is: the provider may report
+    /// one purchase more than once. Returns whether it was recorded now.
+    ///
+    /// # Errors
+    /// `invalid_purchase` for credits outside 1 to 1,000,000,000,000
+    /// milli-credits, a negative amount, an empty provider, reference or
+    /// currency, or one over 200 characters; `purchase_mismatch` for a
+    /// reference already recorded for another person, credits, amount or
+    /// currency;
+    /// `NotFound` for no live person; the store's.
+    pub(crate) fn record_purchase_in(
+        &self,
+        tx: &Transaction<'_>,
+        ctx: &AuditCtx,
+        p: NewPurchase<'_>,
+    ) -> Result<bool> {
+        let NewPurchase {
+            person,
+            provider,
+            provider_ref,
+            credits_milli,
+            amount_minor,
+            currency,
+        } = p;
+        let named = |s: &str| !s.is_empty() && s.chars().count() <= 200;
+        if !(1..=1_000_000_000_000).contains(&credits_milli)
+            || amount_minor < 0
+            || !named(provider)
+            || !named(provider_ref)
+            || !named(currency)
+        {
+            return Err(CoreError::invalid(
+                "invalid_purchase",
+                "a purchase names its provider, the provider's reference and a currency, \
+                 for credits above 0 and an amount from 0",
+            ));
+        }
+        let had: Option<(String, i64, i64, String)> = tx
+            .prepare_cached(
+                "SELECT person, credits_milli, amount_minor, currency FROM credit_purchases
+                 WHERE provider = ?1 AND provider_ref = ?2",
+            )?
+            .query_row(params![provider, provider_ref], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .optional()?;
+        if let Some((of, c, a, cur)) = had {
+            if of == person && c == credits_milli && a == amount_minor && cur == currency {
+                return Ok(false);
+            }
+            return Err(CoreError::invalid(
+                "purchase_mismatch",
+                format!(
+                    "purchase {provider_ref} of {provider} is already recorded for another \
+                     person, credits or price"
+                ),
+            ));
+        }
+        check_live_person(tx, person)?;
+        let now = self.now();
+        tx.execute(
+            "INSERT INTO credit_purchases (provider, provider_ref, person, credits_milli,
+                amount_minor, currency, at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                provider,
+                provider_ref,
+                person,
+                credits_milli,
+                amount_minor,
+                currency,
+                now
+            ],
+        )?;
+        let rec = AuditRecord::new(AuditKind::CreditsPurchase, now)
+            .with("person", person)
+            .with("provider", provider)
+            .with("provider_ref", provider_ref)
+            .with("credits_milli", credits_milli)
+            .with("amount_minor", amount_minor)
+            .with("currency", currency);
+        self.record_audit(tx, ctx, rec)?;
+        Ok(true)
+    }
+
+    /// [`Store::record_purchase_in`] without an order, for the tests alone:
+    /// a purchase is recorded only against its order
+    /// ([`Store::record_paid_order`]).
+    #[cfg(test)]
+    #[warn(clippy::disallowed_methods)]
+    pub(crate) fn record_purchase(&self, ctx: &AuditCtx, p: NewPurchase<'_>) -> Result<bool> {
+        self.with_tx(|tx| self.record_purchase_in(tx, ctx, p))
+    }
+
+    /// `person`'s purchases, oldest first.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn purchases_of(&self, person: &str) -> Result<Vec<Purchase>> {
+        self.with_read(|c| {
+            Ok(c.prepare_cached(
+                "SELECT provider, provider_ref, person, credits_milli, amount_minor, currency, at
+                 FROM credit_purchases WHERE person = ?1 ORDER BY at, provider, provider_ref",
+            )?
+            .query_map(params![person], |r| {
+                Ok(Purchase {
+                    provider: r.get(0)?,
+                    provider_ref: r.get(1)?,
+                    person: r.get(2)?,
+                    credits_milli: r.get(3)?,
+                    amount_minor: r.get(4)?,
+                    currency: r.get(5)?,
+                    at: r.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
         })
     }
 
@@ -3041,6 +3249,176 @@ mod tests {
         );
         // A refused charge writes nothing.
         assert_eq!(st.usage_rows(OWNER, st.now_utc()).unwrap().len(), 3);
+    }
+
+    /// A purchase of `credits_milli` for `person` under `provider_ref`.
+    fn bought<'a>(person: &'a str, provider_ref: &'a str, credits_milli: i64) -> NewPurchase<'a> {
+        NewPurchase {
+            person,
+            provider: "stripe",
+            provider_ref,
+            credits_milli,
+            // A cent a credit, the default credit price.
+            amount_minor: credits_milli / 1_000,
+            currency: "usd",
+        }
+    }
+
+    #[test]
+    fn purchased_credits_are_spent_after_the_allowance_and_outlast_the_week() {
+        let clock = Arc::new(ManualClock::at("2026-10-25T23:59:50Z"));
+        let (_d, st) = store_with_clock(clock.clone());
+        let sam = person(&st, "Sam", 1);
+        st.set_bot_settings(DAEMON, &[(Setting::FreeWeeklyMilli, Some(json!(2_000)))])
+            .unwrap();
+        let fee = |n: usize| {
+            for _ in 0..n {
+                st.charge(
+                    &sam,
+                    None,
+                    &[Metered::new(LINE_HARNESS_FEE, 1, KeySource::Instance)],
+                )
+                .unwrap();
+            }
+        };
+        // The allowance spent: out of credits.
+        fee(2);
+        let w = st.week_usage_now(&sam).unwrap();
+        assert!(w.exhausted && w.warn, "{w:?}");
+        assert_eq!((w.purchased_milli, w.remaining_milli()), (0, 0));
+
+        // A purchase lifts that at once, and is recorded.
+        assert!(
+            st.record_purchase(DAEMON, bought(&sam, "cs_test_a1", 3_000))
+                .unwrap()
+        );
+        let w = st.week_usage_now(&sam).unwrap();
+        assert!(!w.exhausted && !w.warn, "{w:?}");
+        assert_eq!((w.purchased_milli, w.remaining_milli()), (3_000, 3_000));
+        let ev = st
+            .events_after(0, 100)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.kind == "credits.purchase")
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_str(&ev.body).unwrap();
+        let want = json!({"person": sam, "provider": "stripe", "provider_ref": "cs_test_a1",
+                          "credits_milli": 3_000, "amount_minor": 3, "currency": "usd"});
+        for (k, v) in want.as_object().unwrap() {
+            assert_eq!(&body[k], v, "{k}");
+        }
+
+        // Charges past the allowance draw on the balance, not the week.
+        fee(2);
+        let w = st.week_usage_now(&sam).unwrap();
+        assert_eq!(
+            (w.spent_milli, w.purchased_spent_milli, w.purchased_milli),
+            (2_000, 2_000, 1_000)
+        );
+        let rows = st.usage_rows(&sam, st.now_utc()).unwrap();
+        let parts: Vec<(i64, i64)> = rows
+            .iter()
+            .map(|r| (r.free_milli, r.purchased_milli))
+            .collect();
+        assert_eq!(parts, [(1_000, 0), (1_000, 0), (0, 1_000), (0, 1_000)]);
+
+        // Monday: the allowance is new and is spent first; the balance is
+        // as it was.
+        clock.advance(10);
+        let w = st.week_usage_now(&sam).unwrap();
+        assert_eq!(
+            (w.spent_milli, w.purchased_spent_milli, w.purchased_milli),
+            (0, 0, 1_000)
+        );
+        fee(3);
+        let w = st.week_usage_now(&sam).unwrap();
+        assert_eq!(
+            (w.spent_milli, w.purchased_spent_milli, w.purchased_milli),
+            (2_000, 1_000, 0)
+        );
+        assert!(w.exhausted, "{w:?}");
+
+        // A row larger than the balance draws what is left of it; the
+        // rest is charged past the allowance, as before purchases.
+        st.record_purchase(DAEMON, bought(&sam, "cs_test_a2", 500))
+            .unwrap();
+        fee(1);
+        let w = st.week_usage_now(&sam).unwrap();
+        assert_eq!(
+            (w.spent_milli, w.purchased_spent_milli, w.purchased_milli),
+            (2_500, 1_500, 0)
+        );
+        let last = st.usage_rows(&sam, st.now_utc()).unwrap().pop().unwrap();
+        assert_eq!(
+            (last.credits_milli, last.free_milli, last.purchased_milli),
+            (1_000, 0, 500)
+        );
+    }
+
+    #[test]
+    fn a_purchase_reported_twice_is_recorded_once_and_a_wrong_one_refused() {
+        let (_d, st) = store();
+        let sam = person(&st, "Sam", 1);
+        let kim = person(&st, "Kim", 2);
+        assert!(
+            st.record_purchase(DAEMON, bought(&sam, "cs_test_b1", 1_000))
+                .unwrap()
+        );
+        assert!(
+            !st.record_purchase(DAEMON, bought(&sam, "cs_test_b1", 1_000))
+                .unwrap()
+        );
+        assert_eq!(st.week_usage_now(&sam).unwrap().purchased_milli, 1_000);
+        let all = st.purchases_of(&sam).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(
+            (all[0].provider_ref.as_str(), all[0].credits_milli),
+            ("cs_test_b1", 1_000)
+        );
+        // The same reference for another person, credits or price.
+        for p in [
+            bought(&kim, "cs_test_b1", 1_000),
+            bought(&sam, "cs_test_b1", 2_000),
+            NewPurchase {
+                amount_minor: 2,
+                ..bought(&sam, "cs_test_b1", 1_000)
+            },
+            NewPurchase {
+                currency: "eur",
+                ..bought(&sam, "cs_test_b1", 1_000)
+            },
+        ] {
+            assert!(matches!(
+                st.record_purchase(DAEMON, p),
+                Err(CoreError::Invalid {
+                    code: "purchase_mismatch",
+                    ..
+                })
+            ));
+        }
+        assert_eq!(st.week_usage_now(&kim).unwrap().purchased_milli, 0);
+        // No credits, a negative amount, no reference, no such person.
+        for p in [
+            bought(&sam, "cs_test_b2", 0),
+            NewPurchase {
+                amount_minor: -1,
+                ..bought(&sam, "cs_test_b2", 1_000)
+            },
+            bought(&sam, "", 1_000),
+        ] {
+            assert!(matches!(
+                st.record_purchase(DAEMON, p),
+                Err(CoreError::Invalid {
+                    code: "invalid_purchase",
+                    ..
+                })
+            ));
+        }
+        assert!(
+            st.record_purchase(DAEMON, bought("nobody", "cs_test_b3", 1_000))
+                .is_err()
+        );
+        assert_eq!(st.purchases_of(&sam).unwrap().len(), 1);
     }
 
     #[test]
