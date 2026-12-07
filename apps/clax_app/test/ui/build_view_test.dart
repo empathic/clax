@@ -30,6 +30,7 @@ class FakeBuilds implements BuildControl {
   final _c = StreamController<BuildState>.broadcast(sync: true);
   final states = <String, BuildState>{};
   final calls = <String>[];
+  Object? resumeError;
 
   void emit(BuildState s) {
     states[s.appId] = s;
@@ -51,6 +52,7 @@ class FakeBuilds implements BuildControl {
   @override
   Future<void> resumeBuild(String appId) async {
     calls.add('resume $appId');
+    if (resumeError case final err?) throw err;
   }
 }
 
@@ -861,6 +863,199 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('build-resume')));
       await frames(tester);
       expect(control.calls, ['resume $aid', 'resume $aid']);
+    });
+  });
+
+  group('plan resume & error surfacing', () {
+    test('buildHeadline reflects pending items even when state is done', () {
+      final donePlan = Plan(
+        request: 'r',
+        features: const [
+          PlanFeature(id: 'f1', title: 'Base', status: FeatureStatus.done),
+        ],
+        updatedAt: DateTime.utc(2026, 10, 12),
+      );
+      final addedPlan = Plan(
+        request: 'r',
+        features: const [
+          PlanFeature(id: 'f1', title: 'Base', status: FeatureStatus.done),
+          PlanFeature(id: 'f2', title: 'Export'),
+        ],
+        updatedAt: DateTime.utc(2026, 10, 12),
+      );
+      final stoppedPlan = addedPlan.copyWith(stopped: true);
+      const done = BuildState('a1', BuildPhase.done);
+
+      expect(buildHeadline(donePlan, done), 'Every feature is built');
+      expect(buildHeadline(addedPlan, done), 'Up next: Export');
+      expect(buildHeadline(stoppedPlan, done), 'Build stopped');
+    });
+
+    testWidgets('BuildPlanPanel offers Resume when state is done but plan '
+        'has pending todo items', (tester) async {
+      var resumed = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: claxTheme(Brightness.light, TargetPlatform.android),
+          home: Scaffold(
+            body: BuildPlanPanel(
+              plan: Plan(
+                request: 'r',
+                features: const [
+                  PlanFeature(
+                    id: 'f1',
+                    title: 'Base',
+                    status: FeatureStatus.done,
+                  ),
+                  PlanFeature(id: 'f2', title: 'Export'),
+                ],
+                updatedAt: DateTime.utc(2026, 10, 12),
+              ),
+              state: const BuildState('a1', BuildPhase.done),
+              handle: false,
+              onResume: () => resumed++,
+            ),
+          ),
+        ),
+      );
+      expect(find.text('Up next: Export'), findsOneWidget);
+      expect(find.byKey(const ValueKey('build-resume')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('build-resume')));
+      expect(resumed, 1);
+    });
+
+    testWidgets('PlanChecklist add and restore call onFeatureAdded and show '
+        'toast with Details when resuming fails', (tester) async {
+      final store = PlanStore();
+      await store.set('a1', const [
+        PlanFeature(
+          id: 'f1',
+          title: 'Dropped one',
+          status: FeatureStatus.dropped,
+          droppedByPerson: true,
+        ),
+      ]);
+      var fail = true;
+      var resumeCalls = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: claxTheme(Brightness.light, TargetPlatform.android),
+          home: Scaffold(
+            body: StreamBuilder<Plan?>(
+              stream: store.watch('a1'),
+              builder: (context, snap) => PlanChecklist(
+                plan: snap.data,
+                state: const BuildState('a1', BuildPhase.done),
+                plans: store,
+                planKey: 'a1',
+                onFeatureAdded: () async {
+                  resumeCalls++;
+                  if (fail) throw StateError('worker busy');
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await frames(tester);
+
+      // Adding a feature saves it, clears the field, and shows error toast.
+      await tester.enterText(
+        find.byKey(const ValueKey('add-feature-field')),
+        'Dark mode',
+      );
+      await tester.tap(find.byKey(const ValueKey('add-feature-submit')));
+      await frames(tester);
+      expect(resumeCalls, 1);
+      expect(
+        (await store.get('a1'))!.features.any((f) => f.title == 'Dark mode'),
+        isTrue,
+      );
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const ValueKey('add-feature-field')))
+            .controller!
+            .text,
+        isEmpty,
+      );
+      expect(
+        find.text('Added to the plan, but couldn’t start the build.'),
+        findsOneWidget,
+      );
+      expect(find.text('Details'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 5));
+
+      // Restoring a dropped feature invokes onFeatureAdded and surfaces error.
+      await tester.tap(find.text('Dropped one'));
+      await frames(tester);
+      expect(resumeCalls, 2);
+      expect(
+        (await store.get('a1'))!.feature('f1')!.status,
+        FeatureStatus.todo,
+      );
+      expect(
+        find.text('Restored to the plan, but couldn’t start the build.'),
+        findsOneWidget,
+      );
+      await tester.pump(const Duration(seconds: 5));
+      fail = false;
+    });
+
+    testWidgets('BuildLink.addToPlan returns resumeError and AppScreen '
+        'closes composer while offering Resume toast', (tester) async {
+      control.resumeError = StateError('offline');
+      final res = await link.addToPlan('direct', 'Offline sync');
+      expect(res.feature.title, 'Offline sync');
+      expect(res.resumeError, isA<StateError>());
+
+      phone(tester);
+      final api = FakeClaxApi();
+      final aid = api.seedArtifact('Runs', {'index.html': '<h1>Runs</h1>'});
+      final surface = FakeAppSurface();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AppScreen(
+            aid: aid,
+            base: Uri.parse('http://127.0.0.1:7999'),
+            api: api,
+            surface: surface,
+            voice: FakeVoice.unsupported('no'),
+            settings: AppSettings(),
+            timings: _NoTimings(),
+            worker: const Stream.empty(),
+            build: link,
+          ),
+        ),
+      );
+      surface
+        ..push(Ready(artifact: aid, version: 1, latest: 1, file: 'index.html'))
+        ..push(
+          const StateMsg(
+            commenting: true,
+            draft: Draft(
+              label: 'h1',
+              text: 'Add a dark mode',
+              clip: DraftClip.ready,
+            ),
+            busy: false,
+          ),
+        );
+      await frames(tester);
+      await tester.tap(find.byKey(const ValueKey('add-to-plan')));
+      await frames(tester);
+      expect(surface.hostCalls, contains(isA<CancelDraft>()));
+      expect(
+        find.text(
+          'Added “Add a dark mode” to the plan, but couldn’t start the build.',
+        ),
+        findsOneWidget,
+      );
+      // Tapping Resume on the toast retries resumeBuild.
+      control.resumeError = null;
+      await tester.tap(find.text('Resume'));
+      await frames(tester);
+      expect(control.calls.where((c) => c == 'resume $aid'), hasLength(2));
+      await tester.pump(const Duration(seconds: 5));
     });
   });
 }

@@ -1113,6 +1113,7 @@ class _AppRootState extends State<AppRoot> with WidgetsBindingObserver {
         toolbar: true,
         linked: _checker?.status,
         linkedApps: _linkedHooks,
+        build: _build,
         onOpenApp: _openFromWindow,
         onOpenQuestion: (qid) {
           unawaited(MacWindows.open('main'));
@@ -2656,13 +2657,27 @@ class _AppRootState extends State<AppRoot> with WidgetsBindingObserver {
     unawaited(top.surface?.call(OpenRoute(route)));
   }
 
+  /// Returns straight to Home, closing pushed routes and leaving any split
+  /// pane app or rail destination.
+  void _goHome() {
+    _nav.currentState?.popUntil((r) => r.isFirst);
+    _splitKey.currentState?.go(SplitPlace.home);
+    _sidebar?.select(const HomeSelected());
+  }
+
   /// A tap on the open app's notice: its body brings the app to the
-  /// front, Comment and Threads act on it.
-  void _onNoticeTap(AppNoticeTap t) => _openFromNotice(
-    t.artifact,
-    action: t.action == AppAction.open ? null : t.action,
-    toTop: true,
-  );
+  /// front, Comment and Threads act on it, Home returns straight to Home.
+  void _onNoticeTap(AppNoticeTap t) {
+    if (t.action == AppAction.home) {
+      _goHome();
+      return;
+    }
+    _openFromNotice(
+      t.artifact,
+      action: t.action == AppAction.open ? null : t.action,
+      toTop: true,
+    );
+  }
 
   /// Opens [aid] for a tapped notification, then takes [action] there,
   /// after the core is open. When [aid]'s page is the top app page it is
@@ -3397,6 +3412,7 @@ class _AppRootState extends State<AppRoot> with WidgetsBindingObserver {
     autoDictate: _settings.dictateComments,
     linked: _checker?.status,
     linkedApps: _linkedHooks,
+    build: _build,
     onOpenApp: _openTarget,
     onOpenQuestion: _openQuestion,
     onClosed: () => unawaited(host.loadUnread()),
@@ -3598,6 +3614,7 @@ class _AppRootState extends State<AppRoot> with WidgetsBindingObserver {
         comments: _comments,
         navigator: () => _nav.currentState,
         home: _homeHost?.actions,
+        goHome: _goHome,
         getApps: (_homeHost?.offersGetApps ?? false)
             ? _homeHost?.actions.getApps
             : null,

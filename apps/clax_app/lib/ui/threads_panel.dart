@@ -8,9 +8,9 @@ import 'kit/verbs.dart';
 import 'theme.dart';
 
 /// The panel's tabs.
-enum PanelTab { threads, versions }
+enum PanelTab { threads, plan, versions }
 
-/// The threads and versions panel over an app: a pane beside the page at
+/// The threads, plan and versions panel over an app: a pane beside the page at
 /// `ClaxWidth.expanded` and up ([wide]; the screen sizes it, 320 wide by
 /// default, its edge resizing it within `ClaxLayout.threadsPaneMin` and
 /// `threadsPaneMax`), a lower panel below that. While the app's composer
@@ -29,6 +29,10 @@ class AppPanel extends StatelessWidget {
     required this.onThread,
     required this.onResend,
     required this.versions,
+    this.plan,
+    this.planLabel,
+    this.planActive = false,
+    this.onHome,
     this.composer,
     this.clipOf,
   });
@@ -38,6 +42,9 @@ class AppPanel extends StatelessWidget {
   final PanelTab tab;
   final ValueChanged<PanelTab> onTab;
   final VoidCallback onClose;
+
+  /// Returns straight to Home; null when the screen cannot go home.
+  final VoidCallback? onHome;
 
   /// The open composer, which takes the header's place.
   final Widget? composer;
@@ -49,6 +56,15 @@ class AppPanel extends StatelessWidget {
 
   /// The Versions tab's content.
   final Widget versions;
+
+  /// The Plan tab's content; null hides the Plan segment.
+  final Widget? plan;
+
+  /// Compact Plan tab label when width permits (e.g. "Plan 2/5").
+  final String? planLabel;
+
+  /// Whether the app's build is currently queued or running.
+  final bool planActive;
 
   /// The screenshot of thread [id] (null when it has none or it could not
   /// be read), for a thread whose [ThreadSummary.clip] is set; without it
@@ -63,6 +79,9 @@ class AppPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final c = composer;
+    final activeTab = tab == PanelTab.plan && plan == null
+        ? PanelTab.threads
+        : tab;
     return Material(
       color: scheme.surfaceContainerLow,
       shape: wide
@@ -79,12 +98,14 @@ class AppPanel extends StatelessWidget {
         left: false,
         child: Column(
           children: [
-            c ?? _header(context),
+            c ?? _header(context, activeTab),
             const Divider(height: 1),
             Expanded(
-              child: c != null || tab == PanelTab.threads
-                  ? _threads(context)
-                  : versions,
+              child: switch (c != null ? PanelTab.threads : activeTab) {
+                PanelTab.threads => _threads(context),
+                PanelTab.plan => plan!,
+                PanelTab.versions => versions,
+              },
             ),
           ],
         ),
@@ -92,37 +113,114 @@ class AppPanel extends StatelessWidget {
     );
   }
 
-  Widget _header(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
-    child: Row(
-      children: [
-        Expanded(
-          child: SegmentedButton<PanelTab>(
-            showSelectedIcon: false,
-            segments: const [
-              ButtonSegment(
-                value: PanelTab.threads,
-                label: Text('Threads'),
-                icon: Icon(Icons.forum_outlined),
-              ),
-              ButtonSegment(
-                value: PanelTab.versions,
-                label: Text('Versions'),
-                icon: Icon(Icons.history),
+  Widget _header(BuildContext context, PanelTab activeTab) {
+    final hasPlan = plan != null;
+    Widget tabText(String text) => Text(
+      text,
+      maxLines: 1,
+      softWrap: false,
+      overflow: TextOverflow.ellipsis,
+    );
+    return LayoutBuilder(
+      builder: (context, box) {
+        final compactTwo = !hasPlan && onHome != null && box.maxWidth < 320;
+        final fullPlan = (planLabel ?? 'Plan');
+        final planTitle = box.maxWidth >= 340 ? fullPlan : 'Plan';
+        final Widget planSegmentLabel = planActive
+            ? Row(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Container(
+                    key: const ValueKey('panel-plan-dot'),
+                    width: 6,
+                    height: 6,
+                    decoration: BoxDecoration(
+                      color: claxPalette(context).agent,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                  Flexible(child: tabText(planTitle)),
+                ],
+              )
+            : tabText(planTitle);
+        final segmented = hasPlan
+            ? SegmentedButton<PanelTab>(
+                showSelectedIcon: false,
+                style: const ButtonStyle(
+                  minimumSize: WidgetStatePropertyAll(Size(48, 40)),
+                  padding: WidgetStatePropertyAll(
+                    EdgeInsets.symmetric(horizontal: 6),
+                  ),
+                  tapTargetSize: MaterialTapTargetSize.padded,
+                ),
+                segments: [
+                  ButtonSegment(
+                    value: PanelTab.threads,
+                    label: tabText('Threads'),
+                  ),
+                  ButtonSegment(
+                    value: PanelTab.plan,
+                    label: planSegmentLabel,
+                  ),
+                  ButtonSegment(
+                    value: PanelTab.versions,
+                    label: tabText('Versions'),
+                  ),
+                ],
+                selected: {activeTab},
+                onSelectionChanged: (s) => onTab(s.single),
+              )
+            : SegmentedButton<PanelTab>(
+                showSelectedIcon: false,
+                style: compactTwo
+                    ? const ButtonStyle(
+                        minimumSize: WidgetStatePropertyAll(Size(48, 40)),
+                        padding: WidgetStatePropertyAll(
+                          EdgeInsets.symmetric(horizontal: 8),
+                        ),
+                        tapTargetSize: MaterialTapTargetSize.padded,
+                      )
+                    : null,
+                segments: [
+                  ButtonSegment(
+                    value: PanelTab.threads,
+                    label: tabText('Threads'),
+                    icon: compactTwo ? null : const Icon(Icons.forum_outlined),
+                  ),
+                  ButtonSegment(
+                    value: PanelTab.versions,
+                    label: tabText('Versions'),
+                    icon: compactTwo ? null : const Icon(Icons.history),
+                  ),
+                ],
+                selected: {activeTab},
+                onSelectionChanged: (s) => onTab(s.single),
+              );
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
+          child: Row(
+            children: [
+              Expanded(child: segmented),
+              if (onHome case final home?)
+                IconButton(
+                  key: const ValueKey('panel-home'),
+                  tooltip: 'Home',
+                  onPressed: home,
+                  icon: const Icon(Icons.home_outlined),
+                ),
+              IconButton(
+                tooltip: 'Close',
+                onPressed: onClose,
+                icon: const Icon(Icons.close),
               ),
             ],
-            selected: {tab},
-            onSelectionChanged: (s) => onTab(s.single),
           ),
-        ),
-        IconButton(
-          tooltip: 'Close',
-          onPressed: onClose,
-          icon: const Icon(Icons.close),
-        ),
-      ],
-    ),
-  );
+        );
+      },
+    );
+  }
 
   Widget _threads(BuildContext context) {
     final theme = Theme.of(context);

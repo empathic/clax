@@ -1341,6 +1341,22 @@ void main() {
     expect(screen.initialAction, AppAction.threads);
   });
 
+  testWidgets('a notice Home tap returns straight to Home without reopening '
+      'the app', (tester) async {
+    final notice = FakeAppNotice();
+    await pumpApp(tester, _Rig(key: 'sk-ant-x', notice: notice));
+    await up(tester);
+    final runs = rig.api.seedArtifact('Runs', {'index.html': _page});
+    await openApp(tester, runs);
+    expect(find.byType(AppScreen), findsOneWidget);
+    expect(notice.lastHome, isTrue);
+
+    notice.tap(runs, AppAction.home);
+    await tester.pumpAndSettle();
+    expect(find.byType(AppScreen), findsNothing);
+    expect(find.byType(Launcher), findsOneWidget);
+  });
+
   group('the comment intent', () {
     testWidgets('enters comment mode on the app on top', (tester) async {
       final intents = FakeIntents();

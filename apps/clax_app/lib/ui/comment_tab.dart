@@ -32,6 +32,7 @@ class CommentTab extends StatefulWidget {
     required this.threads,
     this.onComment,
     required this.onThreads,
+    this.onHome,
     this.change,
     required this.at,
     required this.onMoved,
@@ -41,6 +42,9 @@ class CommentTab extends StatefulWidget {
   final int threads;
   final VoidCallback? onComment;
   final VoidCallback onThreads;
+
+  /// Returns straight to Home; null hides Home from the menu.
+  final VoidCallback? onHome;
 
   /// The change in progress; null while none runs.
   final CommentTabChange? change;
@@ -103,6 +107,15 @@ class _CommentTabState extends State<CommentTab> {
             icon: Icons.autorenew_rounded,
             symbol: 'arrow.triangle.2.circlepath',
           ),
+        if (widget.onHome != null) ...[
+          const ClaxMenuItem.separator(),
+          const ClaxMenuItem(
+            'home',
+            'Home',
+            icon: Icons.home_outlined,
+            symbol: 'house',
+          ),
+        ],
       ],
     );
     switch (id) {
@@ -112,6 +125,8 @@ class _CommentTabState extends State<CommentTab> {
         widget.onThreads();
       case 'change':
         change?.onOpen();
+      case 'home':
+        widget.onHome?.call();
     }
   }
 

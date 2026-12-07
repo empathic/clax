@@ -123,6 +123,7 @@ class ClaxMenuBar extends StatefulWidget {
     required this.child,
     this.navigator,
     this.home,
+    this.goHome,
     this.settings,
     this.getApps,
     this.toggleSidebar,
@@ -139,6 +140,10 @@ class ClaxMenuBar extends StatefulWidget {
 
   /// The home screen's flows, once there is a home screen.
   final HomeActions? home;
+
+  /// What App › Home (⇧⌘H / ⇧Ctrl+H) runs; falls back to popping
+  /// [navigator] to its first route when null.
+  final VoidCallback? goHome;
 
   /// Shows Settings; null disables Settings….
   final VoidCallback? settings;
@@ -242,7 +247,7 @@ class _ClaxMenuBarState extends State<ClaxMenuBar> {
     ClaxCommand.comment => widget.comments.comment,
     ClaxCommand.toggleThreads => widget.comments.toggle,
     ClaxCommand.back => _hasNavigator ? _back : null,
-    ClaxCommand.home => _hasNavigator ? _home : null,
+    ClaxCommand.home => widget.goHome ?? (_hasNavigator ? _home : null),
     _ => null,
   };
 

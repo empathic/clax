@@ -88,13 +88,19 @@ final class ChangeAnswered extends ChangeOutcome {
 
 /// Nothing stayed published (a version whose documents were refused is
 /// restored away); when [answered], each thread got a reply that opens
-/// [failurePrefix] and names [reason], and stays open.
+/// [failurePrefix] and names [reason], and stays open. [gaveUp] is true
+/// only when the agent itself ended the run with `give_up` (not out of room).
 final class ChangeFailed extends ChangeOutcome {
-  const ChangeFailed(this.reason, {required this.answered});
+  const ChangeFailed(
+    this.reason, {
+    required this.answered,
+    this.gaveUp = false,
+  });
 
   final String reason;
   @override
   final bool answered;
+  final bool gaveUp;
 }
 
 /// The run was cancelled: nothing was published, replied or acknowledged.
@@ -1496,7 +1502,13 @@ class AgentLoop {
         // The build builds what is left; the reply said so.
         return ChangeAnswered(answered: answered);
       case RunGaveUp(:final reason, :final answered):
-        if (ran.byTool) return ChangeFailed(reason, answered: answered);
+        if (ran.byTool) {
+          return ChangeFailed(
+            reason,
+            answered: answered,
+            gaveUp: ran.giveUp.givenReason != null,
+          );
+        }
         // The runner ended it (a refusal, a broken turn, a model failure):
         // nothing has replied yet.
         return fail(ran.error?.message ?? reason);
