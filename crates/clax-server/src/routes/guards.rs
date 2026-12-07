@@ -160,6 +160,7 @@ mod l10 {
         ("admin::delete_model_rates", Bot),
         ("admin::refresh_catalog", Bot),
         ("admin::usage", Bot),
+        ("admin::waitlist", Bot),
         ("audit_trail::list", Bot),
         ("audit_trail::get", Bot),
         ("artifacts::list", Filtered),

@@ -8,7 +8,12 @@ import type { GeneralAccess, LinkAccess, Share, ShareAccess, ShareCandidate, Sit
 export const ACCESS_LABEL: Record<ShareAccess, string> = { viewer: "Can view", commenter: "Can comment", editor: "Can edit" };
 /** Listed by key: a destructuring `#each` would pull a helper into a shared chunk. */
 export const ACCESSES = Object.keys(ACCESS_LABEL) as ShareAccess[];
-export const LINK_ACCESSES: LinkAccess[] = ["viewer", "commenter"];
+export const LINK_ACCESS_LABEL: Record<LinkAccess, string> = {
+  viewer: "Can view",
+  registered_commenter: "Signed-in users can comment",
+  commenter: "Anyone can comment",
+};
+export const LINK_ACCESSES: LinkAccess[] = ["viewer", "registered_commenter", "commenter"];
 export const GENERAL_LABEL: Record<GeneralAccess, string> = { restricted: "Restricted", link: "Anyone with the link", public: "Public" };
 export const GENERALS = Object.keys(GENERAL_LABEL) as GeneralAccess[];
 export const GENERAL_NOTE: Record<GeneralAccess, string> = {
@@ -16,6 +21,13 @@ export const GENERAL_NOTE: Record<GeneralAccess, string> = {
   link: "Anyone with the link can open it, without signing in.",
   public: "Anyone with the link can open it, and it is listed on this Clax's public page.",
 };
+/** The line under General access, accounting for `registered_commenter`. */
+export function generalNote(general: GeneralAccess, access: LinkAccess): string {
+  if (general === "restricted" || access !== "registered_commenter") return GENERAL_NOTE[general];
+  return general === "public"
+    ? "Anyone with the link can open it, and it is listed on the public page; commenting requires signing in."
+    : "Anyone with the link can open it; commenting requires signing in.";
+}
 /** What each site access means, before the site's address. */
 export const SITE_NOTE: Record<SiteAccess, string> = {
   private: "Only the people with access load its site, at ",

@@ -1726,3 +1726,55 @@ pub async fn usage(
         .await?;
     Ok(Json(v))
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WaitlistQuery {
+    #[serde(default)]
+    limit: Option<i64>,
+    #[serde(default)]
+    offset: Option<i64>,
+}
+
+/// `GET /api/admin/waitlist?limit=&offset=`: lists the general sign-up
+/// waitlist newest-first for the owner and admins; agents get 403
+/// `not_for_agents`. Records `view.admin {page: "waitlist"}`.
+pub async fn waitlist(
+    State(s): State<AppState>,
+    d: DeniedToGrants,
+    who: Identity,
+    q: Result<Query<WaitlistQuery>, QueryRejection>,
+) -> Result<Json<Value>, ApiError> {
+    d.refuse_agents()?;
+    let (caller, _) = admin(&s, &d).await?;
+    let q = q
+        .map(|Query(q)| q)
+        .map_err(|e| ApiError::bad_request("invalid_query", e.body_text()))?;
+    let limit = q.limit.unwrap_or(200);
+    if !(1..=1000).contains(&limit) {
+        return Err(ApiError::bad_request(
+            "invalid_query",
+            "limit must be between 1 and 1000",
+        ));
+    }
+    let offset = q.offset.unwrap_or(0);
+    if offset < 0 {
+        return Err(ApiError::bad_request(
+            "invalid_query",
+            "offset must be non-negative",
+        ));
+    }
+    let bot = s.bot.clone();
+    let v = s
+        .store_call(move |st| {
+            let page = st.list_waitlist(limit, offset)?;
+            viewed(st, &bot, &who, &caller, "waitlist", None)?;
+            Ok(json!({
+                "total": page.total,
+                "entries": page.entries,
+                "next_offset": page.next_offset,
+            }))
+        })
+        .await?;
+    Ok(Json(v))
+}

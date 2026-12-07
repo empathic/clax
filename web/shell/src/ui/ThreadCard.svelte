@@ -96,6 +96,8 @@
     readOnly?: boolean;
     /** No reply box (the artifact's comments are off); Resolve, Send and Reopen stay. */
     noReply?: boolean;
+    /** No Resolve or Reopen buttons (the viewer cannot resolve threads here). */
+    noResolve?: boolean;
     /** No Send (the viewer may not send here now); Resolve and Reopen stay. */
     noSend?: boolean;
     /** Other people writing a reply here now (the live layers), given the thread's ID. */
@@ -115,7 +117,7 @@
     onagent?: OpenAgent;
     onSelect(t: Thread): void; onSend(t: Thread, to?: string | null): void; onResolve(t: Thread): void; onReply(t: Thread, body: string): void | Promise<unknown>; onHover?(t: Thread | null): void;
   };
-  let { t, n, now, me, selected, file, fresh = false, history, outdated, agent, who = [], onWant, dests, when, marker = null, versions = [], onSeen, checked = false, onToggle, send: sendButton, fold, badge, meta, tools, clip, readOnly: ro = false, noReply = false, noSend = false, writers, onReplyText, draft = "", onagent, onSelect, onSend, onResolve, onUndo, onReply, onHover }: Props = $props();
+  let { t, n, now, me, selected, file, fresh = false, history, outdated, agent, who = [], onWant, dests, when, marker = null, versions = [], onSeen, checked = false, onToggle, send: sendButton, fold, badge, meta, tools, clip, readOnly: ro = false, noReply = false, noResolve = false, noSend = false, writers, onReplyText, draft = "", onagent, onSelect, onSend, onResolve, onUndo, onReply, onHover }: Props = $props();
   // A thread whose link ended is history here: read-only.
   const readOnly = $derived(ro || !!t.linked?.unlinked);
   const tag = $derived(linkTag(t));
@@ -304,7 +306,7 @@
       >{@render chip()}<span class="muted small when">{when}</span>
     {/if}
     <!-- Resolve closes the whole thread, so it sits in the thread's head, apart from the reply box. -->
-    {#if open && !readOnly}
+    {#if open && !readOnly && !noResolve}
       {#if t.status === "open"}<button type="button" class="res" title="Close this thread: it stops needing anyone. You can undo it." onclick={e => { e.stopPropagation(); resolveNow(e); }}><span aria-hidden="true">{"✓ "}</span>Resolve thread</button>
       {:else}<button type="button" class="res" onclick={e => { e.stopPropagation(); hint = guardedAction(e, "reopen", () => onResolve(t)); }}>Reopen</button>{/if}
     {/if}
