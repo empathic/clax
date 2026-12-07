@@ -172,6 +172,27 @@ describe("comments in the shell", () => {
     expect(f).toHaveBeenCalled();
   });
 
+  it("refuses openComposer, create and reply when commentGate is forbidden or sign_in_required", async () => {
+    daemon();
+    let gate: "allowed" | "forbidden" | "sign_in_required" = "allowed";
+    const { h, ui } = setup({ comments: {} }, "allow", { commentGate: () => gate });
+    const { threadId } = (await h.call("create", [{ anchor: T("x").anchor, text: "hi" }])) as { threadId: string };
+    const f = daemon();
+    const d = { anchor: T("x").anchor, version: 1 };
+    for (const [nextGate, expected] of [
+      ["forbidden", "view-only"],
+      ["sign_in_required", "sign in to comment"],
+    ] as const) {
+      gate = nextGate;
+      gesture(true);
+      await expect(h.call("openComposer", [d])).rejects.toMatchObject({ code: "unavailable", message: expect.stringContaining(expected) });
+      await expect(h.call("create", [{ anchor: T("x").anchor, text: "hi" }])).rejects.toMatchObject({ code: "unavailable", message: expect.stringContaining(expected) });
+      await expect(h.call("reply", [threadId, "more"])).rejects.toMatchObject({ code: "unavailable", message: expect.stringContaining(expected) });
+    }
+    expect(ui.openComposer).not.toHaveBeenCalled();
+    expect(f).not.toHaveBeenCalled();
+  });
+
   it("a comment the daemon refuses comments_off is unavailable, not forbidden", async () => {
     daemon();
     const { h } = setup({ comments: {} });

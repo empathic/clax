@@ -167,6 +167,7 @@ pub mod tags;
 pub mod threads;
 pub mod viewers;
 pub mod visibility;
+pub mod waitlist;
 pub mod watches;
 
 pub mod toolpath;

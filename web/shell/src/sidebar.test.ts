@@ -738,4 +738,19 @@ describe("Sidebar as the extension's side panel mounts it", () => {
     expect(m.root.innerHTML.replace(/<!--[^]*?-->/g, "")).toBe(pinned);
     m.unmount();
   });
+
+  it("hides Resolve and Reopen when noResolve is true and suppresses redundant no-reply text when noReply is boolean true", () => {
+    const threads: Thread[] = [
+      { ...base, id: "a", anchor, status: "open", sent_to_agent: false, comments: [comment("a1", "viewer", "Alex", "two columns")] },
+      { ...base, id: "c", anchor, status: "resolved", resolved_at: base.created_at, resolved_by: "viewer:p_me", sent_to_agent: false, comments: [comment("c1", "viewer", "Alex", "old")] },
+    ];
+    const m = mount(Sidebar, { threads, numbers: new Map([["a", 1]]), resolved: { a: { id: "a", found: true, method: "exact" as const, rect: null } }, selected: null, file: "index.html",
+      now: new Date(base.created_at), versions: [], shown: 1, agent: "claude", me: null, working: [], agents: [], sendTo: null, commenting: false,
+      noReply: true, noResolve: true, noSend: true,
+      onSelect: vi.fn(), onSend: vi.fn(), onResolve: vi.fn(), onReply: vi.fn() });
+    expect(m.root.querySelector('input[aria-label="Reply"]')).toBeNull();
+    expect(m.root.querySelector(".no-reply")).toBeNull();
+    expect([...m.root.querySelectorAll(".thread-card .actions button")].map(b => b.textContent)).toEqual([]);
+    m.unmount();
+  });
 });

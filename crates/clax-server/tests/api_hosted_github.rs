@@ -666,3 +666,227 @@ async fn a_github_sign_in_returns_to_a_safe_next_and_nowhere_else() {
         assert!(cookie_of(&res, "clax_session").is_some(), "{next:?}");
     }
 }
+
+#[tokio::test]
+async fn hosted_me_and_signin_links_expose_github_login() {
+    let site = Site::new(200).await;
+    site.account(1, "TheOwner", Some("Ada Lovelace"));
+    site.account(2, "sam", Some("Sam Lee"));
+    let owner_session = site.sign_in(1).await.unwrap();
+    let sam_session = site.sign_in(2).await.unwrap();
+
+    let owner_me = site.me(&owner_session).await;
+    assert_eq!(owner_me["person"]["owner"], true, "{owner_me}");
+    assert_eq!(owner_me["person"]["github_login"], "TheOwner", "{owner_me}");
+    let sam_me = site.me(&sam_session).await;
+    assert_eq!(sam_me["person"]["owner"], false, "{sam_me}");
+    assert_eq!(sam_me["person"]["github_login"], "sam", "{sam_me}");
+
+    // One-use sign-in link peek carries github_login.
+    let link_res: Value = site
+        .http
+        .post(format!("{}/api/hosted/signin-links", site.ts.base))
+        .header(HOST, &site.host)
+        .header(ORIGIN, format!("http://{}", site.host))
+        .header(COOKIE, &sam_session)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let code = link_res["url"]
+        .as_str()
+        .unwrap()
+        .rsplit('/')
+        .next()
+        .unwrap();
+    let peek: Value = site
+        .get(&format!("/api/hosted/signin-links/{code}"), None)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(peek["github_login"], "sam", "{peek}");
+
+    // An invite-redeemed person has github_login = null.
+    let inv: Value = site
+        .http
+        .post(format!("{}/api/people/invites", site.ts.base))
+        .header(HOST, &site.host)
+        .header(ORIGIN, format!("http://{}", site.host))
+        .header(COOKIE, &owner_session)
+        .json(&json!({"name": "Invited Mia"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let inv_code = inv["invite"]["url"]
+        .as_str()
+        .unwrap()
+        .rsplit('/')
+        .next()
+        .unwrap();
+    let acc = site
+        .http
+        .post(format!(
+            "{}/api/hosted/invites/{inv_code}/accept",
+            site.ts.base
+        ))
+        .header(HOST, &site.host)
+        .header(ORIGIN, format!("http://{}", site.host))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(acc.status(), 200);
+    let mia_session = format!(
+        "clax_session={}",
+        cookie_of(&acc, "clax_session").expect("invite session")
+    );
+    let mia_me = site.me(&mia_session).await;
+    assert!(mia_me["person"]["github_login"].is_null(), "{mia_me}");
+}
+
+#[tokio::test]
+async fn waitlist_captures_emails_with_csrf_rate_limit_and_admin_listing() {
+    let site = Site::new(200).await;
+    site.account(1, "TheOwner", Some("Ada"));
+    site.account(2, "sam", Some("Sam"));
+    let owner_session = site.sign_in(1).await.unwrap();
+    let sam_session = site.sign_in(2).await.unwrap();
+    let owner_token = site.token(&owner_session).await;
+    let origin = format!("http://{}", site.host);
+
+    // Wrong / missing Origin is rejected 403 forbidden_origin.
+    let bad_origin = site
+        .http
+        .post(format!("{}/api/hosted/waitlist", site.ts.base))
+        .header(HOST, &site.host)
+        .header(ORIGIN, "https://evil.example")
+        .json(&json!({"email": "a@example.com"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_origin.status(), 403);
+    let body: Value = bad_origin.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "forbidden_origin");
+
+    // Authorization header is rejected 403 browser_required.
+    let with_auth = site
+        .http
+        .post(format!("{}/api/hosted/waitlist", site.ts.base))
+        .header(HOST, &site.host)
+        .header(ORIGIN, &origin)
+        .header("authorization", format!("Bearer {owner_token}"))
+        .json(&json!({"email": "a@example.com"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(with_auth.status(), 403);
+
+    // Invalid email rejected 400 invalid_email.
+    let bad_email = site
+        .http
+        .post(format!("{}/api/hosted/waitlist", site.ts.base))
+        .header(HOST, &site.host)
+        .header(ORIGIN, &origin)
+        .json(&json!({"email": "not-an-email"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_email.status(), 400);
+    let body: Value = bad_email.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "invalid_email");
+
+    // Valid submissions and case-duplicate idempotency (burst of 5 allowed, 6th rate-limited).
+    // Note: the invalid_email request above already consumed 1 of the 5 burst tokens.
+    let mut statuses = Vec::new();
+    for email in [
+        "Alice@Example.com",
+        "alice@example.com",
+        "bob@example.com",
+        "carol@example.com",
+        "dave@example.com",
+    ] {
+        let res = site
+            .http
+            .post(format!("{}/api/hosted/waitlist", site.ts.base))
+            .header(HOST, &site.host)
+            .header(ORIGIN, &origin)
+            .json(&json!({"email": email}))
+            .send()
+            .await
+            .unwrap();
+        let st = res.status().as_u16();
+        if st == 200 {
+            assert_eq!(
+                res.headers()
+                    .get(reqwest::header::CACHE_CONTROL)
+                    .and_then(|v| v.to_str().ok()),
+                Some("no-store")
+            );
+            let v: Value = res.json().await.unwrap();
+            assert_eq!(v, json!({"ok": true}));
+        }
+        statuses.push(st);
+    }
+    assert_eq!(statuses, vec![200, 200, 200, 200, 429]);
+
+    // GET /api/admin/waitlist authorization matrix:
+    // Anonymous -> 401
+    let anon_res = site.get("/api/admin/waitlist", None).send().await.unwrap();
+    assert_eq!(anon_res.status(), 401);
+    // Non-admin member -> 403
+    let member_res = site
+        .get("/api/admin/waitlist", Some(&sam_session))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(member_res.status(), 403);
+    // Owner agent token -> 403
+    let agent_res = site
+        .http
+        .get(format!("{}/api/admin/waitlist", site.ts.base))
+        .header(HOST, &site.host)
+        .header("authorization", format!("Bearer {owner_token}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(agent_res.status(), 403);
+
+    // Owner browser -> 200 with 3 distinct deduplicated entries + view.admin audit event.
+    let admin_res = site
+        .get("/api/admin/waitlist?limit=2&offset=0", Some(&owner_session))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(admin_res.status(), 200);
+    let page: Value = admin_res.json().await.unwrap();
+    assert_eq!(page["total"], 3, "{page}");
+    assert_eq!(page["entries"].as_array().unwrap().len(), 2, "{page}");
+    assert_eq!(page["next_offset"], 2, "{page}");
+
+    let view_admin_pages: Vec<String> = site
+        .ts
+        .store
+        .events_after(0, 10_000)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == "view.admin")
+        .filter_map(|e| {
+            serde_json::from_str::<Value>(&e.body)
+                .ok()
+                .and_then(|v| v["page"].as_str().map(str::to_string))
+        })
+        .collect();
+    assert!(
+        view_admin_pages.iter().any(|p| p == "waitlist"),
+        "expected view.admin waitlist audit record: {view_admin_pages:?}"
+    );
+}

@@ -37,7 +37,11 @@
   let pickAccess = $state<api.LinkAccess>("commenter");
   let copied = $state<string | null>(null);
   const msg = refusal;
-  const ACCESS: Record<api.LinkAccess, string> = { viewer: "Can view", commenter: "Can comment" };
+  const ACCESS: Record<api.LinkAccess, string> = {
+    viewer: "Can view",
+    registered_commenter: "Signed-in users can comment",
+    commenter: "Anyone can comment",
+  };
   // Listed by key, not by destructured entries: a destructuring `#each`
   // pulls a runtime helper into the chunk both entries load.
   const LEVELS = Object.keys(ACCESS) as api.LinkAccess[];
@@ -71,7 +75,7 @@
 {#if has("me")}
 <section class="pcard hosted-me" aria-labelledby="hm-h">
   <h3 id="hm-h">This browser</h3>
-  <div class="line"><span>Signed in as <strong>{person?.display_name ?? "an unnamed person"}</strong>{person?.owner ? " (the owner)" : ""}</span><span class="sp"></span>
+  <div class="line"><span>Signed in as <strong>{person?.display_name ?? "an unnamed person"}</strong>{#if person?.github_login}{" "}(@{person.github_login}){/if}{person?.owner ? " (the owner)" : ""}</span><span class="sp"></span>
     <button type="button" onclick={makeLink}>Sign in another device</button>
     <button type="button" class="ghost" onclick={signOut}>Sign out</button></div>
   {#if link}

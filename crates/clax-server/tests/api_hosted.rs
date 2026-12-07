@@ -10413,3 +10413,217 @@ async fn an_ordinary_agent_token_asks_too_and_a_denial_is_read() {
     let (s, _) = site.ask_queue(&token, "Second").await;
     assert_eq!(s, 201);
 }
+
+#[tokio::test]
+async fn registered_commenter_link_lets_members_comment_and_refuses_guests_and_anonymous() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let sam = site.member(&owner, "Sam").await;
+    let aid = site
+        .ts
+        .publish("Public notes", &[("index.html", "<p>hello</p>")])
+        .await["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (s, created_owner_thread) = site.thread(&owner, &aid, "owner thread").await;
+    assert_eq!(s, 201, "{created_owner_thread}");
+    let tid = created_owner_thread["thread"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Without link access, a member with no explicit rights cannot see the page.
+    let (s, _) = site.get(&sam, &format!("/api/artifacts/{aid}")).await;
+    assert_eq!(s, 404);
+
+    // Invalid access rejected with updated message.
+    let (s, v) = site
+        .send(
+            &owner,
+            reqwest::Method::PUT,
+            &format!("/api/hosted/artifacts/{aid}/link"),
+            json!({"access": "editor"}),
+        )
+        .await;
+    assert_eq!((s, code(&v)), (400, "invalid_args"), "{v}");
+
+    // Owner shares publicly with commenting restricted to registered users.
+    let (s, v) = site
+        .send(
+            &owner,
+            reqwest::Method::PUT,
+            &format!("/api/hosted/artifacts/{aid}/link"),
+            json!({"access": "registered_commenter"}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["access"], "registered_commenter");
+
+    // Anonymous visitor reads artifact & threads with private cache headers and sign_in_required gate.
+    let anon = Browser::default();
+    let res = site
+        .req(
+            &anon,
+            reqwest::Method::GET,
+            &format!("/api/artifacts/{aid}"),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(
+        res.headers()
+            .get(reqwest::header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("private, no-cache")
+    );
+    assert_eq!(
+        res.headers()
+            .get(reqwest::header::VARY)
+            .and_then(|v| v.to_str().ok()),
+        Some("Cookie")
+    );
+    let art: Value = res.json().await.unwrap();
+    assert_eq!(art["artifact"]["comment_gate"], "sign_in_required", "{art}");
+    assert_eq!(art["artifact"]["may_comment"], false, "{art}");
+
+    let (s, _) = site
+        .get(&anon, &format!("/api/artifacts/{aid}/threads"))
+        .await;
+    assert_eq!(s, 200);
+
+    // Anonymous POST thread -> 401 sign_in_required.
+    let (s, v) = site.thread(&anon, &aid, "anon comment").await;
+    assert_eq!((s, code(&v)), (401, "sign_in_required"), "{v}");
+
+    // Minting a guest session via PUT /api/viewers/me cannot bypass registration.
+    let mut guest = Browser::default();
+    site.sign_in_put(&mut guest, json!({"display_name": "Mia"}))
+        .await;
+    let (s, art_g) = site.get(&guest, &format!("/api/artifacts/{aid}")).await;
+    assert_eq!(s, 200);
+    assert_eq!(
+        art_g["artifact"]["comment_gate"], "sign_in_required",
+        "{art_g}"
+    );
+    assert_eq!(art_g["artifact"]["may_comment"], false, "{art_g}");
+
+    let (s, v) = site.thread(&guest, &aid, "guest bypass").await;
+    assert_eq!((s, code(&v)), (403, "not_permitted"), "{v}");
+    let (s, v) = site
+        .post(
+            &guest,
+            &format!("/api/artifacts/{aid}/threads/{tid}/comments"),
+            json!({"body": "guest reply"}),
+        )
+        .await;
+    assert_eq!((s, code(&v)), (403, "not_permitted"), "{v}");
+
+    // Signed-in member (with no explicit per-person share) comments and replies freely.
+    let (s, art_m) = site.get(&sam, &format!("/api/artifacts/{aid}")).await;
+    assert_eq!(s, 200);
+    assert_eq!(art_m["artifact"]["comment_gate"], "allowed", "{art_m}");
+    assert_eq!(art_m["artifact"]["may_comment"], true, "{art_m}");
+    let (s, created) = site.thread(&sam, &aid, "member thread").await;
+    assert_eq!(s, 201, "{created}");
+    let (s, replied) = site
+        .post(
+            &sam,
+            &format!("/api/artifacts/{aid}/threads/{tid}/comments"),
+            json!({"body": "member reply"}),
+        )
+        .await;
+    assert_eq!(s, 201, "{replied}");
+}
+
+#[tokio::test]
+async fn comment_gate_and_may_comment_match_across_link_modes_and_comments_toggle() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let aid = site
+        .ts
+        .publish("Gate test", &[("index.html", "<p>x</p>")])
+        .await["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let anon = Browser::default();
+    let res = site
+        .req(&anon, reqwest::Method::PUT, "/api/viewers/me")
+        .json(&json!({"display_name": "Mia"}))
+        .send()
+        .await
+        .unwrap();
+    let guest_cookie = res
+        .headers()
+        .get_all(SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find_map(|s| s.strip_prefix("clax_session="))
+        .and_then(|s| s.split(';').next())
+        .unwrap()
+        .to_string();
+    let guest = Browser {
+        cookie: Some(guest_cookie),
+    };
+
+    // Viewer link -> forbidden for anon and guest.
+    let (s, _) = site
+        .send(
+            &owner,
+            reqwest::Method::PUT,
+            &format!("/api/hosted/artifacts/{aid}/link"),
+            json!({"access": "viewer"}),
+        )
+        .await;
+    assert_eq!(s, 200);
+    for b in [&anon, &guest] {
+        let (s, v) = site.get(b, &format!("/api/artifacts/{aid}")).await;
+        assert_eq!(s, 200);
+        assert_eq!(v["artifact"]["comment_gate"], "forbidden");
+        assert_eq!(v["artifact"]["may_comment"], false);
+    }
+
+    // Commenter link -> guest_name_required for anon, allowed for guest.
+    let (s, _) = site
+        .send(
+            &owner,
+            reqwest::Method::PUT,
+            &format!("/api/hosted/artifacts/{aid}/link"),
+            json!({"access": "commenter"}),
+        )
+        .await;
+    assert_eq!(s, 200);
+    let (_, v_anon) = site.get(&anon, &format!("/api/artifacts/{aid}")).await;
+    assert_eq!(v_anon["artifact"]["comment_gate"], "guest_name_required");
+    assert_eq!(v_anon["artifact"]["may_comment"], false);
+    let (_, v_guest) = site.get(&guest, &format!("/api/artifacts/{aid}")).await;
+    assert_eq!(v_guest["artifact"]["comment_gate"], "allowed");
+    assert_eq!(v_guest["artifact"]["may_comment"], true);
+
+    // Turning comments off keeps comment_gate orthogonal and sets may_comment false.
+    let (s, _) = site
+        .send(
+            &owner,
+            reqwest::Method::PUT,
+            &format!("/api/hosted/artifacts/{aid}/comments"),
+            json!({"on": false}),
+        )
+        .await;
+    assert_eq!(s, 200);
+    let (_, v_guest_off) = site.get(&guest, &format!("/api/artifacts/{aid}")).await;
+    assert_eq!(v_guest_off["artifact"]["comment_gate"], "allowed");
+    assert_eq!(v_guest_off["artifact"]["may_comment"], false);
+    assert_eq!(v_guest_off["artifact"]["comments"], false);
+
+    // Waitlist returns 404 when GitHub login is not configured.
+    let (s, _) = site
+        .post(
+            &anon,
+            "/api/hosted/waitlist",
+            json!({"email": "a@example.com"}),
+        )
+        .await;
+    assert_eq!(s, 404);
+}

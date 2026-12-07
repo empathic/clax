@@ -797,7 +797,10 @@ async fn set_link(
     let access = match b.access.as_deref() {
         None => None,
         Some(a) => Some(LinkAccess::parse(a).ok_or_else(|| {
-            ApiError::bad_request("invalid_args", "access is viewer, commenter or null")
+            ApiError::bad_request(
+                "invalid_args",
+                "access is viewer, registered_commenter, commenter or null",
+            )
         })?),
     };
     if b.listed == Some(true) && !h.public_gallery {
@@ -1514,6 +1517,35 @@ async fn deny_device(
     Ok(no_store(StatusCode::NO_CONTENT.into_response()))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WaitlistBody {
+    email: String,
+}
+
+/// `POST /api/hosted/waitlist {email}` → `{"ok": true}`: adds `email` to the
+/// general sign-up waitlist on hosted instances with GitHub login configured
+/// (404 otherwise). Enforces browser-only and same-origin checks via the hosted
+/// gate, per-IP rate limiting (`Attempt::Waitlist`), and idempotent storage
+/// without email enumeration.
+async fn join_waitlist(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
+    req: Result<Json<WaitlistBody>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    browser_only(&headers)?;
+    let h = hosted_of(&s);
+    if h.github.is_none() {
+        return Err(ApiError::not_found());
+    }
+    h.attempt(Attempt::Waitlist, &headers, &extensions)?;
+    let b = crate::routes::artifacts::body(req)?;
+    s.store_call(move |st| st.add_waitlist_email(&b.email))
+        .await?;
+    Ok(no_store(Json(json!({"ok": true})).into_response()))
+}
+
 /// The hosted routes, merged into the daemon's router in hosted mode
 /// (`crate::router`), under its agent verification, live-page filter and
 /// extension gateway. Each is under [`OWN_API`] or one of [`OWN_PAGES`] or
@@ -1576,6 +1608,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/hosted/device/{code}", get(peek_device))
         .route("/api/hosted/device/{code}/approve", post(approve_device))
         .route("/api/hosted/device/{code}/deny", post(deny_device))
+        .route("/api/hosted/waitlist", post(join_waitlist))
 }
 
 #[cfg(test)]

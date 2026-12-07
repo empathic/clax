@@ -916,7 +916,7 @@ async fn golden_now() -> Value {
 /// on every install. An artifact's `content_security_policy` says what
 /// `Content-Security-Policy` Clax sends on its own content, on every
 /// install.
-pub const ADDITIVE_KEYS: [&str; 27] = [
+pub const ADDITIVE_KEYS: [&str; 29] = [
     "owner",
     "taken_by",
     "name",
@@ -928,6 +928,8 @@ pub const ADDITIVE_KEYS: [&str; 27] = [
     "may_tag",
     "may_resolve",
     "may_edit",
+    "may_comment",
+    "comment_gate",
     "linked",
     "wake",
     "wakes",
@@ -978,7 +980,8 @@ pub fn solo_value(key: &str, v: &Value, owner: &str) -> bool {
         }
         "owner" | "taken_by" => owners_agent(v),
         "rights" => *v == clax_core::rights::Rights::full().to_json(),
-        "may_fork" | "may_tag" | "may_resolve" | "may_edit" => *v == json!(true),
+        "may_fork" | "may_tag" | "may_resolve" | "may_edit" | "may_comment" => *v == json!(true),
+        "comment_gate" => *v == json!("allowed"),
         "linked" => v.is_null(),
         "wake" => v["when_idle"].is_boolean() && v["do"].is_string(),
         "wakes" => v.is_boolean() || v == "unsure",

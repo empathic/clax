@@ -12,7 +12,7 @@ import { browserCall, Refused } from "../held";
 export { Refused };
 
 /** Who the browser is signed in as. */
-export type HostedPerson = { public_id: string; display_name: string | null; owner: boolean; guest: boolean };
+export type HostedPerson = { public_id: string; display_name: string | null; github_login?: string | null; owner: boolean; guest: boolean };
 /** The Terms of Service and Privacy Policy an instance shows; `agreed` is
  * whether this browser's person agreed to `version` (null for a guest or
  * no session). */
@@ -24,7 +24,7 @@ export type HostedMe = { origin: string; setup_open: boolean; signed_in: boolean
 export type AgentToken = { id: string; label: string; status: string; created_at: string; last_used_at: string | null; ended_at: string | null; kind?: "device" | "agent" };
 /** A new agent token: `token` and the commands that carry it are shown this once. */
 export type NewAgentToken = { id: string; label: string; created_at: string; token: string; mcp_url: string; claude_command: string; codex_config: string; grok_command?: string };
-export type LinkAccess = "viewer" | "commenter";
+export type LinkAccess = "viewer" | "registered_commenter" | "commenter";
 /** A page shared by link; `listed` when the public gallery lists it. */
 export type SharedLink = { artifact_id: string; title: string; access: LinkAccess; url: string; listed?: boolean };
 /** What one person may do at a shared artifact. */
@@ -63,7 +63,7 @@ export const peekInvite = (code: string) => call<{ name: string | null; expires_
 export const acceptInvite = (code: string, replace = false) => call<{ person: HostedPerson }>(`/api/hosted/invites/${e(code)}/accept`, "POST", { replace });
 export const signinLink = () => call<{ url: string; expires_at: string }>("/api/hosted/signin-links", "POST");
 /** Whose account a live sign-in link signs into; spends nothing. */
-export const peekSignin = (code: string) => call<{ public_id: string; name: string | null; owner: boolean; expires_at: string }>(`/api/hosted/signin-links/${e(code)}`);
+export const peekSignin = (code: string) => call<{ public_id: string; name: string | null; github_login?: string | null; owner: boolean; expires_at: string }>(`/api/hosted/signin-links/${e(code)}`);
 /** Redeems a sign-in link; `replace` confirms ending the browser's session of someone else (else 409 `session_exists`). */
 export const acceptSignin = (code: string, replace = false) => call<{ person: HostedPerson }>(`/api/hosted/signin-links/${e(code)}/accept`, "POST", { replace });
 export const signOut = () => call<unknown>("/api/hosted/signout", "POST");
@@ -96,3 +96,5 @@ export const setComments = async (aid: string, on: boolean): Promise<boolean> =>
 export const unshare = (aid: string, id: string) => call<{ share: Share }>(`/api/hosted/artifacts/${e(aid)}/shares/${e(id)}`, "DELETE");
 /** The public gallery, answered to anyone. */
 export const publicArtifacts = () => call<{ artifacts: PublicArtifact[] }>("/api/hosted/public");
+/** Records an email on the general sign-up waitlist (instances with GitHub login). */
+export const joinWaitlist = (email: string) => call<{ ok: boolean }>("/api/hosted/waitlist", "POST", { email });

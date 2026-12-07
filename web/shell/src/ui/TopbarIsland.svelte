@@ -40,7 +40,7 @@
   import { fromStore } from "svelte/store";
   import { getToken } from "../api";
   import { COMMENTS_OFF } from "../failure";
-  import { type ArtifactController, commentsOff, viewReady } from "../view/artifact-controller";
+  import { type ArtifactController, commentGate, commentsOff, signInForHere, viewReady } from "../view/artifact-controller";
   import { analyticsOpen, botOpen, clone, cloneOpen, forkButton, legal, moreMenu, permissions, permissionsOpen, publish, publishOpen, share, shareOpen, usage, who } from "./more-menu.svelte";
   import SampleCount from "./SampleCount.svelte";
   import { feedbackMenu } from "../feedback/slot.svelte";
@@ -76,12 +76,18 @@
   {@const latest = ctl.latest(s)}
   {@const live = s.data.artifact.live}
   {@const off = commentsOff(s)}
+  {@const gate = commentGate(s)}
+  {@const noComment = s.deleted || !!live || !!s.spectator || off || s.showDraft !== null}
   <SampleCount {ctl} />
   {#if Who}<Who {ctl} {s} open={ctl.openCount(s)} />{/if}
   {#if s.declarationStale && !s.newer && !s.deleted}<button class="primary reload" onclick={() => ctl.reloadHere()}>Reload</button>{/if}
-  <button class="comment" data-shell-control="comment" aria-pressed={s.commenting} disabled={s.deleted || !!live || !!s.spectator || off || s.showDraft !== null}
-    title={live ? "Comment on the live page with the Clax extension" : s.spectator ? "Commenting is paused while you're viewing" : off ? COMMENTS_OFF : s.showDraft !== null ? "Comments go on published versions" : undefined}
-    onclick={() => ctl.toggleComment()}>Comment <span class="kc" aria-hidden="true">C</span></button>
+  {#if !noComment && gate === "sign_in_required"}
+    <a class="comment signin-comment" data-shell-control="comment" href={signInForHere()}>Sign in to comment</a>
+  {:else}
+    <button class="comment" data-shell-control="comment" aria-pressed={s.commenting} disabled={noComment || gate === "forbidden"}
+      title={live ? "Comment on the live page with the Clax extension" : s.spectator ? "Commenting is paused while you're viewing" : off ? COMMENTS_OFF : s.showDraft !== null ? "Comments go on published versions" : gate === "forbidden" ? "You have view-only access to this page" : gate === "guest_name_required" ? "Add your name to comment on this page" : undefined}
+      onclick={() => ctl.toggleComment()}>Comment <span class="kc" aria-hidden="true">C</span></button>
+  {/if}
   <button class="threads hide-sm" data-shell-control="threads" aria-pressed={s.panel} onclick={() => ctl.togglePanel()}>Threads <span class="cnt">{ctl.openCount(s)}</span></button>
   <VersionMenu {shown} {latest} newer={s.deleted ? null : s.newer} onLatest={s.deleted ? undefined : () => ctl.reloadLatest()} live={!!live} dot={s.decided?.dot ?? false} open={s.menu === "versions"} onToggle={() => ctl.openMenu("versions")}
     input={() => ({ versions: s.data.versions, latest, shown, now: new Date(), threads: s.threads, numbers: ctl.numbers(s), me: s.me?.public_id ?? null, live: !!live })}
@@ -105,3 +111,8 @@
   {/if}
   <span class="hide-sm"><ThemeSwitch /></span>
 {/if}
+
+<style>
+  :global(.topbar a.signin-comment) { display: inline-flex; align-items: center; padding: 6px 10px; min-height: 32px; border-radius: var(--radius-sm); font: 500 14px/1.15 var(--font); white-space: nowrap; }
+  :global(.topbar a.signin-comment:hover) { background: var(--hover); }
+</style>

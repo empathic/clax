@@ -40,6 +40,10 @@ export type Artifact = {
   may_resolve?: boolean;
   /** From `GET /api/artifacts/<id>` and the bootstrap: the viewer may edit it (publish its versions). */
   may_edit?: boolean;
+  /** From `GET /api/artifacts/<id>` and the bootstrap: whether the caller may comment right now (`comment_gate === "allowed"` and `comments !== false`). */
+  may_comment?: boolean;
+  /** From `GET /api/artifacts/<id>` and the bootstrap: caller identity/rights gate for commenting, orthogonal to the Comments switch. */
+  comment_gate?: CommentGate;
   /** From `GET /api/artifacts/<id>` and the bootstrap: its Comments switch; false, nobody may comment on it. */
   comments?: boolean;
   /** From the same: how many live forks it has. */
@@ -68,6 +72,8 @@ export type Artifact = {
  * site (`self`, every artifact's at first), or no source restrictions (`unrestricted`): its pages then load code
  * from, and send what they read to, any site. */
 export type ContentSecurityPolicy = "self" | "unrestricted";
+/** Whether the caller's identity and rights allow commenting on an artifact. */
+export type CommentGate = "allowed" | "guest_name_required" | "sign_in_required" | "forbidden";
 /** What a version declares that waits for approval: gated capability names,
  * hosts `net` has not approved, and the digest of the declaration shown,
  * which an approval must name. */

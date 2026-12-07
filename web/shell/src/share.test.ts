@@ -5,7 +5,7 @@ import type { Share as ShareRow, Sharing } from "./hosted/api";
 import Share from "./ui/Share.svelte";
 import ShareDialog from "./ui/ShareDialog.svelte";
 import { shareOpen } from "./ui/more-menu.svelte";
-import { linkRequest, parseLogin, shareDetail, shareName, subject, suggest } from "./ui/share-model";
+import { LINK_ACCESSES, LINK_ACCESS_LABEL, generalNote, linkRequest, parseLogin, shareDetail, shareName, subject, suggest } from "./ui/share-model";
 
 const ID = "7q3k9mzx2b4t";
 const BASE = `/api/hosted/artifacts/${ID}`;
@@ -82,9 +82,14 @@ describe("share model", () => {
   });
 
   it("maps general access onto the link request", () => {
+    expect(LINK_ACCESSES).toEqual(["viewer", "registered_commenter", "commenter"]);
+    expect(LINK_ACCESS_LABEL.registered_commenter).toBe("Signed-in users can comment");
     expect(linkRequest("restricted", "commenter")).toEqual({ access: null, listed: false });
+    expect(linkRequest("link", "registered_commenter")).toEqual({ access: "registered_commenter", listed: false });
     expect(linkRequest("link", "commenter")).toEqual({ access: "commenter", listed: false });
     expect(linkRequest("public", "viewer")).toEqual({ access: "viewer", listed: true });
+    expect(generalNote("link", "registered_commenter")).toContain("commenting requires signing in");
+    expect(generalNote("public", "registered_commenter")).toContain("commenting requires signing in");
   });
 });
 
@@ -455,6 +460,26 @@ describe("Share dialog", () => {
     const m = mount(ShareDialog, { id: ID, title: "Plan", initial: open({ public_gallery: false }), onClose: vi.fn() });
     const general = m.root.querySelector<HTMLSelectElement>("select[aria-label='General access']")!;
     expect([...general.options].map(o => o.textContent)).toEqual(["Restricted", "Anyone with the link"]);
+    m.unmount();
+  });
+
+  it("offers signed-in commenter link access and sends registered_commenter", async () => {
+    const state = { sharing: open({ general: "link", link_access: "viewer" }) as Sharing };
+    const sent = serve(state);
+    const m = mount(ShareDialog, { id: ID, title: "Plan", initial: state.sharing as Open, onClose: vi.fn() });
+    const sel = m.root.querySelector<HTMLSelectElement>("select[aria-label='What anyone with the link may do']")!;
+    expect([...sel.options].map(o => [o.value, o.textContent])).toEqual([
+      ["viewer", "Can view"],
+      ["registered_commenter", "Signed-in users can comment"],
+      ["commenter", "Anyone can comment"],
+    ]);
+    state.sharing = open({ general: "link", link_access: "registered_commenter" });
+    flush(() => { sel.value = "registered_commenter"; sel.dispatchEvent(new Event("change", { bubbles: true })); });
+    await vi.waitFor(() => expect(sent).toContainEqual({ method: "PUT", url: `${BASE}/link`, body: { access: "registered_commenter", listed: false } }));
+    await vi.waitFor(() => {
+      flush();
+      expect(m.root.querySelector("[data-testid=general-note]")?.textContent).toContain("commenting requires signing in");
+    });
     m.unmount();
   });
 });
