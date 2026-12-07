@@ -492,10 +492,15 @@ to a public Clax", **Apps from the Clax app**) has the details.
   copy; copies people installed keep working without updates.
 - **Share.** Share… (after publishing, on Overview and the long-press
   menu) works as the Share dialog on clax.dev, and changes the same
-  setting: add people by GitHub login with Can view, Can comment or Can
-  edit, set General access (Restricted, Anyone with the link, Public), copy
-  the link, and turn Comments on or off. People with Can edit may publish
-  new versions too; only you, as its owner or maker, share it.
+  setting: add people by GitHub login with Can view, Can comment, Can
+  edit or Full control, set General access (Restricted, Anyone with the
+  link, Public), copy the link, and turn Comments on or off. People with
+  Can edit may publish new versions too; people with Full control can
+  also manage sharing, settings, admin data (through tokens) and delete
+  the copy (never removing its creator). On the web shell, **Spaces**
+  (`/spaces`) group members and artifacts so every artifact in a space
+  is shared automatically with all space members and their agents at
+  their space role.
 - **Get.** Get my apps (in the home screen's More menu and its empty state;
   on the Mac also File › Get My Apps… and the home toolbar)
   lists the apps you published there and the ones shared with you, to

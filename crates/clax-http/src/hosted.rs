@@ -820,8 +820,8 @@ pub struct MemberRights {
     pub shared: std::sync::Arc<clax_core::rights::Rights>,
 }
 
-/// The share rights of `person` (a public ID; `None` the owner, by the
-/// owner's viewer row); none without such a row.
+/// The share rights of `person` (a public ID; `None` the owner), combining
+/// direct artifact shares and shared spaces.
 ///
 /// # Errors
 /// The store's.
@@ -829,14 +829,7 @@ pub fn shares_of(
     st: &clax_store::Store,
     person: Option<&str>,
 ) -> clax_core::Result<clax_core::rights::Rights> {
-    let pid = match person {
-        Some(p) => Some(p.to_string()),
-        None => st.owner_public_id()?,
-    };
-    match pid.map(|p| st.share_rights_of(&p)) {
-        None | Some(Err(clax_core::CoreError::NotFound)) => Ok(Default::default()),
-        Some(r) => r,
-    }
+    st.share_rights_of_person(person)
 }
 
 impl MemberRights {
@@ -1439,6 +1432,8 @@ pub fn guest_need(method: &Method, path: &str, query: Option<&str>) -> GuestNeed
         | ["inbox"]
         | ["people"]
         | ["tags"]
+        | ["spaces"]
+        | ["spaces", _]
         | ["queues"]
         | ["queues", _]
         | ["queues", _, _]
@@ -2416,6 +2411,19 @@ mod tests {
             assert_eq!(guest_need(&Method::POST, path, None), Refused, "{path}");
         }
         assert_eq!(guest_need(&Method::GET, &format!("{t}/x"), None), Refused);
+        for path in ["/spaces", "/spaces/sp_0123456789"] {
+            assert_eq!(guest_need(&Method::GET, path, None), Gallery, "{path}");
+            assert_eq!(guest_need(&Method::POST, path, None), Refused, "{path}");
+        }
+        assert_eq!(
+            guest_need(&Method::GET, "/spaces/sp_0123456789/extra", None),
+            Refused
+        );
+        assert_eq!(guest_need(&Method::GET, "/api/spaces", None), Refused);
+        assert_eq!(
+            guest_need(&Method::GET, "/api/spaces/sp_0123456789", None),
+            Refused
+        );
     }
 
     #[test]

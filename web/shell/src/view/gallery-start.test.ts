@@ -51,7 +51,8 @@ describe("pageKind", () => {
   };
   it("tells the gallery, the pages beside it and the sign-in pages apart, as the entry's inline script does", () => {
     const cases: [string, string][] = [
-      ["/", "gallery"], ["/a/nothing", "gallery"], ["/inbox", "page"], ["/tags", "page"], ["/queues", "page"], ["/queues/q1/t1", "page"],
+      ["/", "gallery"], ["/a/nothing", "gallery"], ["/inbox", "page"], ["/tags", "page"],
+      ["/spaces", "page"], ["/spaces/sp_1234567890", "page"], ["/queues", "page"], ["/queues/q1/t1", "page"],
       ["/settings", "page"], ["/settings/people", "page"], ["/people", "page"], ["/setup", "auth"], ["/device", "auth"],
       ["/join/abc", "auth"], ["/signin", "auth"], ["/signin/xyz", "auth"], ["/start/", "auth"],
     ];

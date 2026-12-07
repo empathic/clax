@@ -67,6 +67,11 @@ pub struct PublishRequest {
     /// carried into [`ValidatedPublish`].
     #[serde(default)]
     pub forked_from: Option<String>,
+    /// The space ID (`sp_…`) to add the new artifact to atomically on
+    /// creation (`POST /api/artifacts`) alone, and not carried into
+    /// [`ValidatedPublish`].
+    #[serde(default)]
+    pub space_id: Option<String>,
 }
 
 /// A file's decoded bytes and resolved content type.

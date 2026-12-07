@@ -30,6 +30,7 @@
 //! clax://<install>/run/<run ID>                      a ClaxBot run
 //! clax://<install>/cost_line/<line ID>               a credits cost line (`*instance`: the price and free tier)
 //! clax://<install>/queue/<queue ID>                  a report queue
+//! clax://<install>/space/<space ID>                  a shared space
 //! ```
 //!
 //! Every segment is percent-encoded down to RFC 3986's unreserved
@@ -531,6 +532,8 @@ pub enum Obj<'a> {
     CostLine(&'a str),
     /// A report queue, by its ID.
     Queue(&'a str),
+    /// A shared space, by its ID.
+    Space(&'a str),
 }
 
 /// The opaque, install-scoped URI of `obj` (spec §10.2).
@@ -563,6 +566,7 @@ pub fn clax_uri(install: &str, obj: Obj<'_>) -> String {
         Obj::Run(r) => format!("{base}/run/{}", seg(r)),
         Obj::CostLine(l) => format!("{base}/cost_line/{}", seg(l)),
         Obj::Queue(q) => format!("{base}/queue/{}", seg(q)),
+        Obj::Space(sp) => format!("{base}/space/{}", seg(sp)),
     }
 }
 
@@ -799,6 +803,15 @@ impl Event<'_> {
             Some(K::AdminKey) => Some(self.str("person").map_or(Obj::Install, Obj::Person)),
             Some(K::AdminCostLine) => self.str("line").map(Obj::CostLine),
             Some(K::QueueCreate | K::QueueUpdate) => self.str("queue_id").map(Obj::Queue),
+            Some(
+                K::SpaceCreate
+                | K::SpaceUpdate
+                | K::SpaceDelete
+                | K::SpaceMemberSet
+                | K::SpaceMemberRemove
+                | K::SpaceArtifactAdd
+                | K::SpaceArtifactRemove,
+            ) => self.str("space_id").map(Obj::Space),
             _ => None,
         };
         let generic = || match (a, t) {
@@ -1693,6 +1706,47 @@ impl Event<'_> {
                 } else {
                     "Stopped requiring a passkey to confirm".to_string()
                 }
+            }
+            Some(K::SpaceCreate) => {
+                format!(
+                    "Created space {} ({})",
+                    self.show("name"),
+                    self.show("space_id")
+                )
+            }
+            Some(K::SpaceUpdate) => {
+                let fields: Vec<&str> = match self.body.get("fields") {
+                    Some(Value::Object(f)) => f.keys().map(String::as_str).collect(),
+                    _ => Vec::new(),
+                };
+                format!(
+                    "Changed the {} of space {}",
+                    and_list(&fields),
+                    self.show("space_id")
+                )
+            }
+            Some(K::SpaceDelete) => format!(
+                "Deleted space {} ({}), which held {} artifacts",
+                self.show("name"),
+                self.show("space_id"),
+                self.show("artifacts")
+            ),
+            Some(K::SpaceMemberSet) => format!(
+                "Set {} in space {} to {}",
+                self.show("person"),
+                self.show("space_id"),
+                self.show("access")
+            ),
+            Some(K::SpaceMemberRemove) => format!(
+                "Removed {} from space {}",
+                self.show("person"),
+                self.show("space_id")
+            ),
+            Some(K::SpaceArtifactAdd) => {
+                format!("Added {} to space {}", art(), self.show("space_id"))
+            }
+            Some(K::SpaceArtifactRemove) => {
+                format!("Removed {} from space {}", art(), self.show("space_id"))
             }
             Some(K::BackfillSkip) => {
                 return format!(

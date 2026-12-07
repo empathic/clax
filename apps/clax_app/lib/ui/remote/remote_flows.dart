@@ -579,7 +579,7 @@ class RemoteFlows {
         for (final a in await remote.apps(rid)) {
           if (a.artifactId == raid) access = a.access;
         }
-        if (!const {'commenter', 'editor', 'owner'}.contains(access)) {
+        if (!const {'commenter', 'editor', 'admin', 'owner'}.contains(access)) {
           return null;
         }
       }

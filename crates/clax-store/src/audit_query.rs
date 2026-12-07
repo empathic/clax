@@ -165,6 +165,14 @@ fn scope_sql(n: usize) -> String {
                    AND sh.created_at <= e.at
                    AND NOT EXISTS (SELECT 1 FROM audit_events r
                      WHERE r.kind = 'person.revoke' AND r.seq <= e.seq AND r.at >= sh.created_at
+                       AND json_extract(r.body, '$.person') = ?{n}))
+              OR EXISTS (SELECT 1 FROM space_members sm
+                   JOIN space_artifacts sa ON sa.space_id = sm.space_id
+                 WHERE sa.artifact_id = e.artifact_id AND sm.person_id = ?{n}
+                   AND max(sm.created_at, sa.created_at) <= e.at
+                   AND NOT EXISTS (SELECT 1 FROM audit_events r
+                     WHERE r.kind = 'person.revoke' AND r.seq <= e.seq
+                       AND r.at >= max(sm.created_at, sa.created_at)
                        AND json_extract(r.body, '$.person') = ?{n})))))))"
     )
 }

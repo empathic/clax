@@ -127,12 +127,11 @@ impl Store {
     }
 
     /// Whether `person` (`None`: the owner) administers `id`: its maker,
-    /// and on a local Clax the owner.
+    /// on a local Clax the owner, or a person granted `admin` access directly
+    /// or through a space.
     fn push_administers(&self, id: &ArtifactId, person: Option<&str>) -> Result<bool> {
-        if person.is_none() && !self.hosted.load(std::sync::atomic::Ordering::Relaxed) {
-            return Ok(true);
-        }
-        self.artifact_created_by(id.as_str(), person)
+        let hosted = self.hosted.load(std::sync::atomic::Ordering::Relaxed);
+        self.artifact_administered_by(id.as_str(), person, hosted)
     }
 
     /// Records the commits pushed to `id`'s repository past its current

@@ -457,4 +457,45 @@ describe("Share dialog", () => {
     expect([...general.options].map(o => o.textContent)).toEqual(["Restricted", "Anyone with the link"]);
     m.unmount();
   });
+
+  it("offers Full control (admin) access and manages artifact spaces", async () => {
+    const sent: { method: string; url: string; body: unknown }[] = [];
+    const current: Open = open({ spaces: [{ id: "sp_1111111111", name: "Design", role: "admin" }] });
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      if (url === "/api/spaces" && method === "GET") {
+        return new Response(JSON.stringify({
+          spaces: [
+            { id: "sp_1111111111", name: "Design", description: "", role: "admin", member_count: 2, artifact_count: 1, created_by: null, created_at: "x", updated_at: "x" },
+            { id: "sp_2222222222", name: "Product", description: "", role: "editor", member_count: 3, artifact_count: 0, created_by: null, created_at: "x", updated_at: "x" },
+          ],
+        }));
+      }
+      if (url === `${BASE}/sharing` && method === "GET") return new Response(JSON.stringify(current));
+      sent.push({ method, url, body });
+      return new Response(JSON.stringify({ share: sam }), { status: 200 });
+    }));
+    const m = mount(ShareDialog, { id: ID, title: "Plan", initial: current, onClose: vi.fn() });
+    const addRole = m.root.querySelector<HTMLSelectElement>("select[aria-label='Access for the person added']")!;
+    expect([...addRole.options].map(o => [o.value, o.textContent])).toEqual([
+      ["viewer", "Can view"],
+      ["commenter", "Can comment"],
+      ["editor", "Can edit"],
+      ["admin", "Full control"],
+    ]);
+    const addForm = await until(() => m.root.querySelector<HTMLFormElement>("form[aria-label='Add to space']"));
+    flush(() => addForm.requestSubmit());
+    await until(() => sent.some(c => c.url === "/api/spaces/sp_2222222222/artifacts"));
+    await until(() => m.root.querySelector("[role=dialog]")!.getAttribute("aria-busy") === "false");
+    expect(sent.find(c => c.url === "/api/spaces/sp_2222222222/artifacts")).toEqual({
+      method: "POST",
+      url: "/api/spaces/sp_2222222222/artifacts",
+      body: { artifact_id: ID },
+    });
+    const rmBtn = m.root.querySelector<HTMLButtonElement>("button[aria-label='Remove from Design']")!;
+    flush(() => rmBtn.click());
+    await until(() => sent.some(c => c.method === "DELETE" && c.url === `/api/spaces/sp_1111111111/artifacts/${ID}`));
+    m.unmount();
+  });
 });

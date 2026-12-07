@@ -67,6 +67,7 @@ pub mod site_api;
 pub mod site_signin;
 pub mod sites;
 pub mod snapshot;
+pub mod spaces;
 pub mod stream;
 pub mod surface;
 pub mod tags;

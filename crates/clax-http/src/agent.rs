@@ -307,6 +307,19 @@ need!(QueueArtifactPatch, Artifacts, "update", Own, DEFAULT_LIMIT);
 need!(QueueFix, Comments, "reply", Own, DEFAULT_LIMIT);
 need!(QueueDiagnostics, Comments, "read", Own, DEFAULT_LIMIT);
 need!(QueueCommentClip, Comments, "read", Own, DEFAULT_LIMIT);
+// Shared Spaces (`clax_store::spaces`): agents may list their person's
+// spaces, read a space they belong to, and add/remove artifacts (space
+// creation, settings, and membership stay browser/owner-by-hand only).
+need!(SpacesList, None, Own, DEFAULT_LIMIT);
+need!(SpacesGet, None, Own, DEFAULT_LIMIT);
+need!(SpaceArtifactsAdd, Artifacts, "update", Own, DEFAULT_LIMIT);
+need!(
+    SpaceArtifactsRemove,
+    Artifacts,
+    "update",
+    Own,
+    DEFAULT_LIMIT
+);
 
 /// Every route an agent of another machine may reach, by method and the
 /// path it is routed at (`MatchedPath`), with its need: [`verify_layer`]
@@ -598,6 +611,18 @@ pub const ROUTES: &[(&str, &str, NeedInfo)] = &[
         "/api/queues/{qid}/reports/{tid}/comments/{cid}/clip",
         QueueCommentClip::INFO,
     ),
+    ("GET", "/api/spaces", SpacesList::INFO),
+    ("GET", "/api/spaces/{sid}", SpacesGet::INFO),
+    (
+        "POST",
+        "/api/spaces/{sid}/artifacts",
+        SpaceArtifactsAdd::INFO,
+    ),
+    (
+        "DELETE",
+        "/api/spaces/{sid}/artifacts/{aid}",
+        SpaceArtifactsRemove::INFO,
+    ),
 ];
 
 /// A [`ROUTE_NEEDS`] entry: handler, right (type and action), class.
@@ -709,6 +734,10 @@ pub const ROUTE_NEEDS: &[RouteNeed] = &[
     route_need!("queue_agent::fix", QueueFix),
     route_need!("queue_agent::diagnostics", QueueDiagnostics),
     route_need!("queue_agent::comment_clip", QueueCommentClip),
+    route_need!("spaces::list", SpacesList),
+    route_need!("spaces::get", SpacesGet),
+    route_need!("spaces::add_artifact", SpaceArtifactsAdd),
+    route_need!("spaces::remove_artifact", SpaceArtifactsRemove),
 ];
 
 /// The `Filtered` needs whose filter is live: a person's agent reaches
@@ -1176,12 +1205,13 @@ pub fn person_agent_session(c: &Caller) -> Result<(), ApiError> {
 }
 
 /// Whether `c` administers artifact `aid`: may change who may do what
-/// there, its pinned flag and its capabilities included. A person and that
-/// person's agents do at an artifact the person made; the owner and the
-/// owner's agents at every artifact on a local daemon, and on a `hosted`
-/// one at the artifacts the owner made alone. Another person's update
-/// right (an editor's, the owner's by a share included) changes contents
-/// alone.
+/// there, its pinned flag, its tags, its settings, and its capabilities.
+/// A person and that person's agents administer an artifact the person made
+/// or hold effective `ShareAccess::Admin` on (directly or through a space);
+/// the owner and the owner's agents administer every artifact on a local
+/// daemon, and on a `hosted` one the artifacts the owner made or holds
+/// effective `ShareAccess::Admin` on. An editor's update right changes
+/// contents alone.
 ///
 /// # Errors
 /// The store's.
@@ -1195,26 +1225,24 @@ pub fn administers(
         Caller::Owner { .. }
         | Caller::OwnerAgent { .. }
         | Caller::PersonAgent { person: None, .. } => {
-            if hosted {
-                st.artifact_created_by(aid, None)
-            } else {
-                Ok(true)
-            }
+            st.artifact_administered_by(aid, None, hosted)
         }
         Caller::PersonAgent {
             person: Some(p), ..
-        } => st.artifact_created_by(aid, Some(p)),
-        Caller::Person { viewer } => st.artifact_created_by(aid, Some(&viewer.public_id)),
+        } => st.artifact_administered_by(aid, Some(p), hosted),
+        Caller::Person { viewer } => {
+            st.artifact_administered_by(aid, Some(&viewer.public_id), hosted)
+        }
         Caller::Viewer { .. } | Caller::Anonymous => Ok(false),
     }
 }
 
-/// 403 `admin_only`: a change to an artifact's pinned flag or capabilities
-/// from a caller that does not administer it ([`administers`]).
+/// 403 `admin_only`: an administrative change on an artifact from a caller
+/// that does not administer it ([`administers`]).
 pub fn admin_only() -> ApiError {
     ApiError::forbidden(
         "admin_only",
-        "only the page's maker (on a local Clax, the owner too) changes its pin or capabilities",
+        "only the page's maker or an admin (on a local Clax, the owner too) can do that",
     )
 }
 

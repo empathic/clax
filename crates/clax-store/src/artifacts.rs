@@ -523,6 +523,10 @@ impl Store {
                 params![id.as_str()],
             )?;
             tx.execute(
+                "DELETE FROM space_artifacts WHERE artifact_id = ?1",
+                params![id.as_str()],
+            )?;
+            tx.execute(
                 "DELETE FROM leases WHERE artifact_id = ?1",
                 params![id.as_str()],
             )?;
@@ -785,6 +789,7 @@ impl Store {
                     "UPDATE live_merged_pages SET merged_into = NULL WHERE merged_into = ?1",
                     "DELETE FROM live_pending WHERE artifact_id = ?1",
                     "DELETE FROM live_picks WHERE artifact_id = ?1",
+                    "DELETE FROM space_artifacts WHERE artifact_id = ?1",
                 ] {
                     tx.execute(sql, params![id])?;
                 }
@@ -1284,8 +1289,25 @@ impl Store {
         comments: bool,
         forked_from: Option<&ArtifactId>,
     ) -> Result<(Artifact, Version)> {
+        self.create_artifact_with_options_async(ctx, p, session_id, comments, forked_from, None)
+            .await
+    }
+
+    /// [`Store::create_artifact_forked_from_async`] that also adds the new
+    /// artifact to `space_id` atomically inside version 1's transaction
+    /// (`added_by` matches the creator from `ctx.actor`).
+    pub async fn create_artifact_with_options_async(
+        &self,
+        ctx: &AuditCtx,
+        p: ValidatedPublish,
+        session_id: Option<&str>,
+        comments: bool,
+        forked_from: Option<&ArtifactId>,
+        space_id: Option<(&str, Option<&str>)>,
+    ) -> Result<(Artifact, Version)> {
         let id = ArtifactId::generate();
         let from = forked_from.map(|f| f.as_str().to_string());
+        let space = space_id.map(|(sid, by)| (sid.to_string(), by.map(String::from)));
         self.create_artifact_then_async(ctx, &id, p, session_id, |tx, _| {
             tx.execute(
                 "UPDATE artifacts SET comments = ?2 WHERE id = ?1",
@@ -1305,6 +1327,16 @@ impl Store {
                     "UPDATE artifacts SET forked_from_id = ?2, forked_from_version = ?3
                      WHERE id = ?1",
                     params![id.as_str(), from, n],
+                )?;
+            }
+            if let Some((sid, by)) = &space {
+                super::spaces::add_space_artifact_in(
+                    self,
+                    tx,
+                    ctx,
+                    sid,
+                    id.as_str(),
+                    by.as_deref(),
                 )?;
             }
             Ok(())

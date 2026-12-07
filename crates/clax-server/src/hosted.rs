@@ -856,7 +856,7 @@ pub fn may_share(
     } else {
         Some(who.viewer.public_id.as_str())
     };
-    Ok(who.member() && st.artifact_created_by(aid, maker)?)
+    Ok(who.member() && st.artifact_administered_by(aid, maker, true)?)
 }
 
 /// Whether the owner reaches artifact `aid` other than by its link: the
@@ -988,6 +988,12 @@ async fn get_sharing(
             let access = st.link_access(id)?;
             let listed = gallery && st.link_listed(id)?;
             let people: Vec<Value> = st.artifact_shares(id)?.iter().map(share_view).collect();
+            let caller_person = (!who.owner).then_some(who.viewer.public_id.as_str());
+            let spaces: Vec<Value> = st
+                .artifact_spaces_for(id, caller_person)?
+                .into_iter()
+                .map(|sp| json!({"id": sp.id, "name": sp.name, "role": sp.role}))
+                .collect();
             let suggestions = if who.owner {
                 json!(st.share_candidates()?)
             } else {
@@ -1002,6 +1008,7 @@ async fn get_sharing(
                 "link_access": access,
                 "url": url,
                 "people": people,
+                "spaces": spaces,
                 "suggestions": suggestions,
                 "site_access": crate::routes::artifacts::site_access_of(st, &aid)?,
                 "content_security_policy": crate::routes::content_security_policy::of(st, &aid)?,
@@ -1021,7 +1028,7 @@ struct ShareBody {
     /// A person's public ID.
     #[serde(default)]
     person: Option<String>,
-    /// `viewer`, `commenter` or `editor`.
+    /// `viewer`, `commenter`, `editor` or `admin`.
     access: String,
 }
 
@@ -1048,7 +1055,10 @@ async fn put_share(
     let aid = clax_http::headers::parse_id(&crate::routes::artifacts::path(aid)?)?;
     let b = crate::routes::artifacts::body(req)?;
     let access = ShareAccess::parse(&b.access).ok_or_else(|| {
-        ApiError::bad_request("invalid_args", "access is viewer, commenter or editor")
+        ApiError::bad_request(
+            "invalid_args",
+            "access is viewer, commenter, editor or admin",
+        )
     })?;
     let to = match (b.github_login, b.person) {
         (Some(l), None) => ShareTo::GitHub(l),

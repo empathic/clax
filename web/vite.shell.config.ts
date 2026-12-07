@@ -79,6 +79,7 @@ export const PRELOAD: Record<string, string> = {
   summary: "/src/q/GallerySummary.svelte",
   inbox: "/src/q/InboxPage.svelte",
   tags: "/src/ui/TagsPage.svelte",
+  spaces: "/src/ui/SpacesPage.svelte",
   queues: "/src/queues/Queues.svelte",
   settings: "/src/settings/Settings.svelte",
 };

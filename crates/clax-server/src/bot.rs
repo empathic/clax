@@ -950,13 +950,10 @@ impl BotHost for ServerHost {
                 if caps == cur.capabilities {
                     return Ok(());
                 }
-                let administers = if person == OWNER {
-                    !hosted || st.artifact_created_by(&aid, None)
-                        .map_err(|e| host_error(&e))?
-                } else {
-                    st.artifact_created_by(&aid, Some(&person))
-                        .map_err(|e| host_error(&e))?
-                };
+                let actor_person = (person != OWNER).then_some(person.as_str());
+                let administers = st
+                    .artifact_administered_by(&aid, actor_person, hosted)
+                    .map_err(|e| host_error(&e))?;
                 if administers {
                     Ok(())
                 } else {

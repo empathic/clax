@@ -1948,6 +1948,70 @@ c] [--description d]` and `clax tags delete <tag>` are the owner's; `clax tag
 artifact's; `clax publish --tags a,b` adds tags to what it publishes; and
 `clax list --tag <tag>` (repeatable) filters.
 
+## Shared Spaces and full-control sharing
+
+**Full-control artifact sharing (`admin`).** Per-person artifact shares
+(`PUT /api/hosted/artifacts/<id>/shares`) and space memberships accept four
+ordered access levels: `viewer` < `commenter` < `editor` < `admin` ("Full
+control"). A person granted `admin` directly or through a space holds the full
+admin rule on that artifact:
+
+- Deleting the artifact (`DELETE /api/artifacts/<id>` through a token or agent
+  grant), managing shares, link access, public listing, and the Comments switch
+  (`/api/hosted/artifacts/<id>/sharing`, `shares`, `link`, `comments`), pinning,
+  editing tags, changing or approving capabilities (`clax.json` via API,
+  version restore, git push, or ClaxBot), changing `site_access` and
+  `content_security_policy`, and reading or toggling `analytics`.
+- Reading and writing `db` documents at `admin` level **only through a token**
+  (an agent token or, when another person's artifact is shared with the owner
+  as `admin`, the owner's non-browser daemon token when `db` is declared);
+  browser sessions and site iframes stay capped at `interact` (matching a
+  non-owner creator). On a hosted daemon, a person's agent acting on an
+  artifact outside their reach (`Reach::Beyond`) is capped by their effective
+  share's `db` level.
+- **Creator protection:** a shared `admin` cannot remove, downgrade, or create
+  a share targeting the artifact's creator (`400 already_owner` /
+  `already_creator`). `GET /api/hosted/artifacts/<id>/sharing` keeps
+  `suggestions` owner-only.
+
+**Shared Spaces (`/api/spaces`).** A space (ID `sp_` + 10 Crockford base32
+characters, name 1–80 chars, description 0–300 chars) groups members (each at
+`viewer`, `commenter`, `editor`, or `admin`) and artifacts. Effective access on
+an artifact is the highest of creator, direct `artifact_shares`, and all spaces
+containing that artifact (filtering out deleted artifacts and revoked
+makers/members). Changes to membership or space artifacts immediately take
+effect for users and their agents, notify open streams/rooms, and recheck held
+git tokens.
+
+- `GET /api/spaces` (`Agent<SpacesList>`): lists the caller's spaces
+  (`{spaces}` with `role`, `member_count`, `artifact_count`).
+- `POST /api/spaces {name, description?}` (browser/owner-by-hand only,
+  refuses agents 403 `not_for_agents`): creates a space and enrolls the creator
+  as `admin` → 201 `{space}`.
+- `GET /api/spaces/{sid}` (`Agent<SpacesGet>`): returns
+  `{space, role, members, artifact_ids}` (404 to non-members; fetch full
+  artifact views with `GET /api/artifacts?space={sid}`).
+- `PATCH /api/spaces/{sid} {name?, description?}` and `DELETE /api/spaces/{sid}`
+  (browser/owner-by-hand, space `admin` only): updates or deletes the space
+  without deleting its artifacts.
+- `POST /api/spaces/{sid}/members {person | github_login, access}` and
+  `DELETE /api/spaces/{sid}/members/{pid}` (browser/owner-by-hand; space
+  `admin`, or self-leave on `DELETE`): refuses demoting or removing the last
+  active `admin` (`400 last_admin`).
+- `POST /api/spaces/{sid}/artifacts {artifact_id}` (`Agent<SpaceArtifactsAdd>`):
+  requires space `editor` or `admin`, administering `artifact_id` (`403
+  admin_only` otherwise, preventing privilege escalation), and agent `update`
+  right on `artifact_id`.
+- `DELETE /api/spaces/{sid}/artifacts/{aid}` (`Agent<SpaceArtifactsRemove>`):
+  requires space `admin`, or space `editor` who administers `aid` or added it to
+  the space.
+- `POST /api/artifacts` accepts optional `space_id` (validated for `editor` or
+  `admin` membership before creating the artifact, inserted atomically with
+  version 1; rejected with `400 invalid_args` on version updates). `GET
+  /api/artifacts?space={sid}` filters to artifacts in `sid` (empty list for
+  non-members). On the CLI and MCP tools: `clax publish --space <sid>` /
+  `publish.space_id` and `clax list --space <sid>` / `list.space`.
+
 ## Sessions
 
 A session is one harness conversation. Publishes made through a session's
@@ -6785,6 +6849,10 @@ router), and a test fails when it differs:
 | `POST /api/queues/{qid}/reports/{tid}/fix` | Own | `clax-comments` `reply` | 2 MiB | yes |
 | `GET /api/queues/{qid}/reports/{tid}/diagnostics` | Own | `clax-comments` `read` | 2 MiB | yes |
 | `GET /api/queues/{qid}/reports/{tid}/comments/{cid}/clip` | Own | `clax-comments` `read` | 2 MiB | yes |
+| `GET /api/spaces` | Own | none | 2 MiB | yes |
+| `GET /api/spaces/{sid}` | Own | none | 2 MiB | yes |
+| `POST /api/spaces/{sid}/artifacts` | Own | `clax-artifacts` `update` | 2 MiB | yes |
+| `DELETE /api/spaces/{sid}/artifacts/{aid}` | Own | `clax-artifacts` `update` | 2 MiB | yes |
 
 | Route | Class | Refuses the owner's agents |
 |---|---|---|
@@ -7032,6 +7100,11 @@ router), and a test fails when it differs:
 | `PUT /api/sessions/{id}/remote-watches` | Denied | no |
 | `GET /api/settings` | Denied | yes: 403 `not_for_agents` |
 | `PUT /api/settings` | Denied | yes: 403 `not_for_agents` |
+| `POST /api/spaces` | Denied | yes: 403 `not_for_agents` |
+| `DELETE /api/spaces/{sid}` | Denied | yes: 403 `not_for_agents` |
+| `PATCH /api/spaces/{sid}` | Denied | yes: 403 `not_for_agents` |
+| `POST /api/spaces/{sid}/members` | Denied | yes: 403 `not_for_agents` |
+| `DELETE /api/spaces/{sid}/members/{pid}` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/stream` | Denied | yes: 403 `not_for_agents` |
 | `POST /api/stream/{id}` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/token` | Denied | no |
@@ -7061,6 +7134,8 @@ router), and a test fails when it differs:
 | `GET /settings` | Denied | no |
 | `GET /settings/{screen}` | Denied | no |
 | `GET /site-signin` | Denied | yes: 403 `not_for_agents` |
+| `GET /spaces` | Denied | no |
+| `GET /spaces/{sid}` | Denied | no |
 | `GET /tags` | Denied | no |
 <!-- route-table:end -->
 

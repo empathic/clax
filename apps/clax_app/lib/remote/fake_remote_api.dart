@@ -73,7 +73,7 @@ class FakePublicCopy {
   /// `restricted`, `link` or `public`.
   String general;
 
-  /// What the signed-in account holds on it: `owner`, `editor`,
+  /// What the signed-in account holds on it: `owner`, `admin`, `editor`,
   /// `commenter` or `viewer`.
   String access;
   String? linkAccess;
@@ -340,11 +340,11 @@ class FakeRemoteApi implements RemoteApi {
   }
 
   void _mayShare(FakePublicCopy c) {
-    if (c.access != 'owner') {
+    if (c.access != 'owner' && c.access != 'admin') {
       throw const ClaxApiError(
         status: 403,
         code: 'not_permitted',
-        message: 'only the owner shares it',
+        message: 'only the owner or an admin shares it',
       );
     }
   }
@@ -503,7 +503,7 @@ class FakeRemoteApi implements RemoteApi {
       copies[raid] = c;
     } else {
       c = _copy(r.id, link.raid);
-      if (!const {'owner', 'editor'}.contains(c.access)) {
+      if (!const {'owner', 'admin', 'editor'}.contains(c.access)) {
         throw const ClaxApiError(
           status: 403,
           code: 'not_permitted',
@@ -551,7 +551,7 @@ class FakeRemoteApi implements RemoteApi {
           message: 'not published',
         ));
     final c = _copy(rid, link.raid);
-    if (!const {'owner', 'editor'}.contains(c.access)) {
+    if (!const {'owner', 'admin', 'editor'}.contains(c.access)) {
       throw const ClaxApiError(
         status: 403,
         code: 'not_permitted',
@@ -766,7 +766,7 @@ class FakeRemoteApi implements RemoteApi {
     _call('sharing');
     _reachRemote(rid);
     final c = _copy(rid, raid);
-    if (c.access != 'owner') {
+    if (c.access != 'owner' && c.access != 'admin') {
       return Sharing(artifactId: raid, canShare: false);
     }
     return Sharing(
@@ -796,7 +796,7 @@ class FakeRemoteApi implements RemoteApi {
     _reachRemote(rid);
     final c = _copy(rid, raid);
     _mayShare(c);
-    if (!const {'viewer', 'commenter', 'editor'}.contains(access)) {
+    if (!const {'viewer', 'commenter', 'editor', 'admin'}.contains(access)) {
       throw const ClaxApiError(
         status: 400,
         code: 'invalid_args',

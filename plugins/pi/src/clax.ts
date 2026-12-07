@@ -70,6 +70,7 @@ const PublishArgs = Type.Object({
   note: opt(str("A short change note for the person, at most 280 characters.")),
   addresses: opt(Type.Array(Type.String(), { description: "IDs of the comment threads this version addresses." })),
   tags: opt(Type.Array(Type.String(), { description: "Existing tags (names, from `tags`) to add to the artifact once published. Only the owner makes tags: an unknown one fails before anything is published, listing the tags there are." })),
+  space_id: opt(str("Space ID to place the new artifact in (creation only; requires editor or admin role in that space).")),
 }, strict);
 
 const ReadArgs = Type.Object({
@@ -83,6 +84,7 @@ const ListArgs = Type.Object({
   limit: opt(Type.Integer({ minimum: 0, description: "Most artifacts to return." })),
   scope: opt(Type.Unsafe<"mine" | "all">({ type: "string", enum: ["mine", "all"], description: "`all` (default) lists every artifact; `mine` only those this session created." })),
   tags: opt(Type.Array(Type.String(), { description: "Only artifacts carrying every one of these tags (names or IDs)." })),
+  space: opt(str("Only artifacts in this space (space ID).")),
 }, strict);
 
 const TargetArgs = Type.Object({ url_or_id: urlOrId }, strict);
@@ -1493,6 +1495,10 @@ class Tools {
       for (const t of a.addresses) checkThreadId(t);
       body.addresses = a.addresses;
     }
+    if (a.space_id !== undefined) {
+      if (targetId !== undefined) throw invalid("space_id applies only when creating an artifact, not updating one");
+      body.space_id = a.space_id;
+    }
     const tags = a.tags ?? [];
     if (tags.length > 0) await this.checkTags(c, tags);
     const res = await this.call(async () => {
@@ -1628,7 +1634,7 @@ class Tools {
   async list(ctx: ExtensionContext, a: Static<typeof ListArgs>): Promise<Json> {
     const c = this.clientFor(ctx);
     const tags = a.tags ?? [];
-    const res = await this.call(() => (tags.length > 0 ? c.listTagged(tags) : c.list()));
+    const res = await this.call(() => (tags.length > 0 || a.space !== undefined ? c.listFiltered(tags, a.space) : c.list()));
     const sessionId = c.session()?.id;
     const mine = (x: Json) => a.scope !== "mine" || (sessionId !== undefined && x.owner_session_id === sessionId);
     const artifacts = (res.artifacts ?? []).filter(mine).slice(0, a.limit ?? Infinity).map((x: Json) => ({
@@ -2924,7 +2930,7 @@ export function claxExtension(opts: ClaxOptions = {}): (pi: ExtensionAPI) => voi
     };
 
     define("publish", "Clax publish",
-      "Publish an HTML page as a new artifact, or as a new version of an existing one (pass `id` or `url`, with `if_version`). Give the page as `html` or `file_path`, plus optional supporting `files`. Returns the artifact ID, its URL for the person, the new version number, and `waiting` when a declared capability awaits approval in Clax. Add a short `note` (at most 280 characters) saying what changed, and list the comment threads this version addresses in `addresses`; threads you were marked working on, background threads aside, are added for you. The person sees both as the version's changelog; nothing is resolved by it. Pass `tags` to add existing tags (see `tags`).",
+      "Publish an HTML page as a new artifact, or as a new version of an existing one (pass `id` or `url`, with `if_version`). Give the page as `html` or `file_path`, plus optional supporting `files`. Returns the artifact ID, its URL for the person, the new version number, and `waiting` when a declared capability awaits approval in Clax. Add a short `note` (at most 280 characters) saying what changed, and list the comment threads this version addresses in `addresses`; threads you were marked working on, background threads aside, are added for you. The person sees both as the version's changelog; nothing is resolved by it. Pass `tags` to add existing tags (see `tags`), and `space_id` when creating an artifact to place it directly in a shared space.",
       "Publish an HTML page (artifact) to the local Clax server, or a new version of one",
       PublishArgs, (ctx, a) => tools.publish(ctx, a));
     define("read", "Clax read",
@@ -2932,7 +2938,7 @@ export function claxExtension(opts: ClaxOptions = {}): (pi: ExtensionAPI) => voi
       "Read a published file of a Clax artifact version",
       ReadArgs, (ctx, a) => tools.read(ctx, a));
     define("list", "Clax list",
-      "List artifacts, pinned first and then most recently updated, with their URLs, current versions and tags. `scope: mine` lists only those this session created; `tags` only those carrying every tag named.",
+      "List artifacts, pinned first and then most recently updated, with their URLs, current versions and tags. `scope: mine` lists only those this session created; `tags` only those carrying every tag named; `space` only those in that shared space.",
       "List Clax artifacts with their URLs and current versions",
       ListArgs, (ctx, a) => tools.list(ctx, a));
     define("delete", "Clax delete", "Delete an artifact and all its versions.",
