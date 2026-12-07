@@ -61,13 +61,44 @@ existing="$(open_pr)"
 if [ -z "$existing" ]; then
     main="$(git -C "$ROOT" rev-parse --verify origin/main)"
     main_tree="$(git -C "$ROOT" rev-parse "$main^{tree}")"
+    # True when every difference between $main_tree and merged tree $1 is only
+    # the launcher pin/checksum lines (which prod clears on release bump and
+    # carry sets on main).
+    pin_only_diff() {
+        local t="$1"
+        python3 - "$ROOT" "$main_tree" "$t" <<'PY'
+import re, subprocess, sys
+root, main_tree, merged_tree = sys.argv[1:4]
+paths = subprocess.run(
+    ["git", "-C", root, "diff-tree", "--no-commit-id", "--name-only", "-r", main_tree, merged_tree],
+    capture_output=True, text=True, check=True,
+).stdout.splitlines()
+if not paths:
+    sys.exit(0)
+for p in paths:
+    if p != "scripts/ensure-clax.sh" and not re.fullmatch(r"plugins/[^/]+/scripts/ensure-clax\.sh", p):
+        sys.exit(1)
+diff = subprocess.run(
+    ["git", "-C", root, "diff", "-U0", main_tree, merged_tree],
+    capture_output=True, text=True, check=True,
+).stdout.splitlines()
+allowed = re.compile(r"^[+-](<<<<<<<|=======|>>>>>>>|PINNED_VERSION=|SHA256_[A-Z0-9_]+=)")
+for line in diff:
+    if line.startswith(("+++", "---")):
+        continue
+    if line.startswith(("+", "-")) and not allowed.match(line):
+        sys.exit(1)
+sys.exit(0)
+PY
+    }
     # What the carry brings, for its message: the commits of prod main
     # lacks, back to the newest commit of prod's first-parent line that
     # merges into main changing nothing (a release already carried, or
     # prod's beginning on main).
     carried=""
     while IFS= read -r p; do
-        if [ "$(git -C "$ROOT" merge-tree --write-tree "$main" "$p" 2>/dev/null)" = "$main_tree" ]; then
+        mt="$(git -C "$ROOT" merge-tree --write-tree --name-only "$main" "$p" 2>/dev/null | sed -n 1p || true)"
+        if [ -n "$mt" ] && { [ "$mt" = "$main_tree" ] || pin_only_diff "$mt"; }; then
             carried="$p"
             break
         fi

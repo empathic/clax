@@ -5,7 +5,8 @@
 //! `install` writes the embedded build ([`crate::extension_files::files`])
 //! to a staging directory beside `<home>/extension` and swaps it into place,
 //! so files an older build had and this one lacks are gone. It adds
-//! `host/ensure-clax.sh` (the plugins' wrapper this binary carries) and
+//! `host/ensure-clax.sh` (the wrapper this binary carries, with
+//! `PINNED_VERSION` set to this binary's version) and
 //! `host/launch.sh`, which fixes `CLAX_HOME` to this home and execs the
 //! wrapper's copy with `exec native-host`, since Chrome starts the host with
 //! a minimal environment and no arguments. It then writes
@@ -27,8 +28,9 @@
 //! `uninstall` removes exactly the manifests `installed.json` lists whose
 //! `path` is this home's `launch.sh`, then `<home>/extension`. `status`
 //! reports whether the files match this binary's build, whether
-//! `host/launch.sh` and `host/ensure-clax.sh` are as this binary writes them
-//! and executable (`launcher`), and, per installed
+//! `host/launch.sh` matches this home and `host/ensure-clax.sh` carries this
+//! binary's script body and version pin and both are executable (`launcher`),
+//! and, per installed
 //! browser, whether its manifest is `installed`, `missing`, or `stale`
 //! (another path or origin). Both `install` and `uninstall` hold the init
 //! lock (`<home>/init.lock`), which `clax init` and `clax uninit` already
@@ -163,9 +165,10 @@ pub(crate) fn create_home(home: &Home) -> std::io::Result<()> {
     create_dirs(home.root(), 0o700)
 }
 
-/// The wrapper this binary carries (`scripts/ensure-clax.sh`).
-fn wrapper() -> &'static [u8] {
-    crate::plugin_bin::launcher().as_bytes()
+/// The wrapper this binary writes to `host/ensure-clax.sh`: its embedded
+/// launcher with `PINNED_VERSION` always set to this binary's version.
+fn wrapper() -> String {
+    crate::plugin_bin::host_wrapper(crate::plugin_bin::launcher(), env!("CARGO_PKG_VERSION"))
 }
 
 /// Writes a host manifest: a temporary file beside it, renamed over it, so
@@ -258,7 +261,7 @@ fn write_files(home: &Home, fs: &[(String, Vec<u8>)]) -> anyhow::Result<()> {
             write_mode(&dest, bytes, 0o644)?;
         }
         create_dirs(&staging.join("host"), 0o755)?;
-        write_exec(&staging.join("host/ensure-clax.sh"), wrapper())?;
+        write_exec(&staging.join("host/ensure-clax.sh"), wrapper().as_bytes())?;
         write_exec(
             &staging.join("host/launch.sh"),
             launch_script(home).as_bytes(),
@@ -434,7 +437,14 @@ pub fn status(home: &Home) -> Value {
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::metadata(p).is_ok_and(|m| m.permissions().mode() & 0o111 == 0o111)
             };
-            let same = l == launch_script(home).as_bytes() && w == wrapper();
+            let same = l == launch_script(home).as_bytes()
+                && std::str::from_utf8(&w).is_ok_and(|s| {
+                    crate::plugin_bin::launcher_matches_host(
+                        s,
+                        crate::plugin_bin::launcher(),
+                        env!("CARGO_PKG_VERSION"),
+                    )
+                });
             if same && exec(&host.join("launch.sh")) && exec(&host.join("ensure-clax.sh")) {
                 "current"
             } else {
@@ -522,6 +532,15 @@ pub fn run(cli: &crate::Cli, home: &Home, cmd: &Cmd) -> anyhow::Result<()> {
                 ));
                 lines.extend(host_lines(j));
                 lines.push(j["load_unpacked"].as_str().unwrap_or_default().to_string());
+                let w = wrapper();
+                if !crate::plugin_bin::launcher_has_checksums(&w) {
+                    let r = crate::plugin_bin::resolve(home, None, Some(env!("CARGO_PKG_VERSION")));
+                    if !r.ok || r.pending {
+                        lines.push(
+                            "note: if this binary is a standalone install (not managed by a plugin), run `clax bin set --this` so Chrome's native host can find it".into(),
+                        );
+                    }
+                }
             }
             Cmd::Uninstall => {
                 lines.push(format!(

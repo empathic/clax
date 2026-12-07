@@ -919,15 +919,24 @@ fn root_check(agent: DoctorAgent, root: &Path, binary_version: &str) -> Value {
             ),
         ),
         Some(v) => match std::fs::read_to_string(root.join("scripts/ensure-clax.sh")) {
-            Ok(installed) if installed != launcher() => check(
-                "plugin",
-                false,
-                format!(
-                    "stale plugin: {} ({shown} is version {v}, but its scripts/ensure-clax.sh differs from this clax's)",
-                    agent.reinstall()
-                ),
-            ),
-            _ => check("plugin", true, format!("{shown} (version {v})")),
+            Ok(installed) => {
+                match crate::plugin_bin::check_plugin_launcher(
+                    &installed,
+                    launcher(),
+                    binary_version,
+                ) {
+                    Err(why) => check(
+                        "plugin",
+                        false,
+                        format!(
+                            "stale plugin: {} ({shown} is version {v}, but {why})",
+                            agent.reinstall()
+                        ),
+                    ),
+                    Ok(()) => check("plugin", true, format!("{shown} (version {v})")),
+                }
+            }
+            Err(_) => check("plugin", true, format!("{shown} (version {v})")),
         },
     }
 }
@@ -1735,6 +1744,67 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("ensure-clax.sh differs"),
+            "{p}"
+        );
+    }
+
+    /// Rewrites `PINNED_VERSION` and all four `SHA256_*` values in `text`.
+    fn with_launcher_pin(text: &str, pin: &str, sha: &str) -> String {
+        text.lines()
+            .map(|l| {
+                if l.starts_with("PINNED_VERSION=\"") {
+                    format!("PINNED_VERSION=\"{pin}\"")
+                } else if l.starts_with("SHA256_") && l.contains("=\"") {
+                    let var = l.split('=').next().unwrap();
+                    format!("{var}=\"{sha}\"")
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n"
+    }
+
+    #[test]
+    fn a_marketplace_plugin_pinned_to_this_version_passes_even_when_hashes_differ_from_embedded() {
+        let f = Fixture::new();
+        f.plugin(
+            &format!(".codex/plugins/cache/clax/clax/{V}"),
+            ".codex-plugin/plugin.json",
+            V,
+            DoctorAgent::Codex,
+        );
+        let marketplace_launcher = with_launcher_pin(launcher(), V, &"f".repeat(64));
+        f.write(
+            &format!(".codex/plugins/cache/clax/clax/{V}/scripts/ensure-clax.sh"),
+            &marketplace_launcher,
+        );
+        let (p, _) = plugin_check(DoctorAgent::Codex, &f.dirs(), V);
+        assert_eq!(p["ok"], true, "{p}");
+    }
+
+    #[test]
+    fn a_plugin_copy_pinning_an_older_release_is_stale() {
+        let f = Fixture::new();
+        f.plugin(
+            &format!(".codex/plugins/cache/clax/clax/{V}"),
+            ".codex-plugin/plugin.json",
+            V,
+            DoctorAgent::Codex,
+        );
+        let stale_launcher = with_launcher_pin(launcher(), "0.1.0", &"a".repeat(64));
+        f.write(
+            &format!(".codex/plugins/cache/clax/clax/{V}/scripts/ensure-clax.sh"),
+            &stale_launcher,
+        );
+        let (p, _) = plugin_check(DoctorAgent::Codex, &f.dirs(), V);
+        assert_eq!(p["ok"], false, "{p}");
+        assert!(
+            p["detail"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("pins 0.1.0, not {V}")),
             "{p}"
         );
     }

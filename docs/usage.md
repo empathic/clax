@@ -1884,13 +1884,21 @@ A plugin pins the release its wrapper names (`PINNED_VERSION` and one
 `SHA256_*` per target in `scripts/ensure-clax.sh`; `scripts/pin-release.sh`
 writes them, from the release's `SHA256SUMS`, into that file and into every
 plugin's copy, Pi's included). A release cannot pin itself, since its
-checksums exist only once it is built, so `prod` never holds the pin: the
-plugins install from `main`, which gets the pin in the carry.
-`scripts/test-plugins.sh` (and so `just ci` and CI, which fetches the
-tags) fails while the pin is older than the newest `v*` tag or newer than
-every tag; with no tag at all, nothing may be pinned. The binary a release
-builds carries plugins that pin the previous release; `clax init` points
-them at that binary through the `bin` setting.
+checksums exist only once it is built, so `scripts/bump-version.sh` clears
+`PINNED_VERSION` and all four `SHA256_*` when cutting a release: `prod` and
+the built release binary never carry the previous release's pin or checksums.
+The plugins install from `main`, which gets the pin in the carry.
+`scripts/test-plugins.sh` (via `scripts/check-pin.sh`, and so `just ci` and CI,
+which fetches the tags) requires `PINNED_VERSION` and `SHA256_*` to be empty on
+unreleased release branches and on the exact tagged release commit on `prod`,
+and requires `PINNED_VERSION` to match the newest `v*` tag with all four 64-hex
+checksums on `main` and feature or carry pull requests. When a release binary
+runs `clax extension install`, it writes `host/ensure-clax.sh` with
+`PINNED_VERSION` set to its own version (keeping checksums empty when the
+binary itself is unpinned, so an existing verified managed install runs while
+unverified downloads stay refused); `clax extension status`, `clax doctor`,
+and `clax doctor --agent` check the script body and pin semantically, and
+`clax init` points local plugins at that binary through the `bin` setting.
 
 The release binaries are built by `.github/workflows/release.yml`, called
 by `staging.yml` with `candidate: true`: it checks every version, builds

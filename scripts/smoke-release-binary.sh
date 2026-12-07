@@ -20,8 +20,10 @@ options="$(LC_ALL=C tr -c '[:print:]' '\n' < "$bin" | grep -xE 'ENABLE_MEMORY_MA
     exit 1
 }
 scratch="$(mktemp -d)"
+mkdir -p "$scratch/chrome"
 export HOME="$scratch" CLAX_HOME="$scratch/home" CLAX_CODEX_BIN=""
-unset CLAX_CONFIG_DIR
+export CLAX_NATIVE_HOST_DIRS="chrome=$scratch/chrome"
+unset CLAX_CONFIG_DIR XDG_CONFIG_HOME
 cleanup() { "$bin" stop >/dev/null 2>&1 || true; rm -rf "$scratch"; }
 trap cleanup EXIT
 info="$("$bin" serve --json --port 0)"
@@ -34,4 +36,17 @@ case "$type" in
     text/javascript*) ;;
     *) echo "$bin does not serve the embedded web UI: GET /_clax/bridge.js answered '${type:-an error}' (was web/dist built before cargo build --release?)" >&2; exit 1 ;;
 esac
-echo "ok: $bin is clax $version, bundles SQLite with the store's options, and serves the embedded web UI"
+# The extension's native host launcher pins this binary's own version (never
+# the previous release's) and reports current in `extension status`.
+"$bin" extension install --json >/dev/null
+got_pin="$("$CLAX_HOME/extension/host/ensure-clax.sh" pinned-version)"
+[ "$got_pin" = "$version" ] || {
+    echo "$bin installed host/ensure-clax.sh pinning '$got_pin', not '$version'" >&2
+    exit 1
+}
+ext_launcher="$("$bin" extension status --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["launcher"])')"
+[ "$ext_launcher" = "current" ] || {
+    echo "$bin extension status reported launcher='$ext_launcher', not 'current'" >&2
+    exit 1
+}
+echo "ok: $bin is clax $version, bundles SQLite with the store's options, serves the embedded web UI, and installs a current $version host launcher"

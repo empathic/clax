@@ -241,4 +241,85 @@ else fail "the carry's commit lists the commits of both releases, and none main 
 if "$R/scripts/carry-release.sh" 0.7 "$M" >/dev/null 2>&1; then fail "a version that is not X.Y.Z is a usage error"
 else [ "$?" = 2 ] && pass "a version that is not X.Y.Z is a usage error" || fail "a version that is not X.Y.Z exits 2"; fi
 
+# A second consecutive carried release when prod clears PINNED_VERSION="" and
+# SHA256_*="" on each release while carry sets them on main: carry/0.9.0 still
+# recognizes 0.8.0 as carried and lists only 0.9.0's commits.
+R2="$T/repo2"
+git init -q -b prod "$R2"
+g2() { git -C "$R2" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false "$@"; }
+mkdir -p "$R2/scripts"
+fake_exe "$R2/scripts/check-version.sh" <<'SH'
+#!/usr/bin/env bash
+cd "$(dirname "$0")/.."
+if [ "${1:-}" = --print ]; then cat VERSION; fi
+SH
+fake_exe "$R2/scripts/pin-release.sh" <<'SH'
+#!/usr/bin/env bash
+cd "$(dirname "$0")/.."
+v="${1#v}"
+h="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+cat > scripts/ensure-clax.sh <<EOF
+#!/bin/sh
+CLAX_VERSION="$v"
+PINNED_VERSION="$v"
+SHA256_AARCH64_APPLE_DARWIN="$h"
+EOF
+chmod 755 scripts/ensure-clax.sh
+SH
+ln -s "$HERE/scripts/carry-release.sh" "$R2/scripts/carry-release.sh"
+ln -s "$HERE/scripts/wait-ci.sh" "$R2/scripts/wait-ci.sh"
+cat > "$R2/scripts/ensure-clax.sh" <<'SH'
+#!/bin/sh
+CLAX_VERSION="0.7.0"
+PINNED_VERSION="0.7.0"
+SHA256_AARCH64_APPLE_DARWIN="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+SH
+chmod 755 "$R2/scripts/ensure-clax.sh"
+echo 0.7.0 > "$R2/VERSION"
+g2 add -A; g2 commit -q -m "Release 0.7.0"
+g2 switch -q -c main
+echo f1 > "$R2/f1"; g2 add f1; g2 commit -q -m "feat: one"
+# Cut 0.8.0: unpinned on prod.
+g2 switch -q -c release/0.8.0 prod
+g2 merge -q --no-ff main -m "Merge origin/main into release/0.8.0"
+echo 0.8.0 > "$R2/VERSION"
+cat > "$R2/scripts/ensure-clax.sh" <<'SH'
+#!/bin/sh
+CLAX_VERSION="0.8.0"
+PINNED_VERSION=""
+SHA256_AARCH64_APPLE_DARWIN=""
+SH
+g2 commit -q -am "Release 0.8.0"
+g2 switch -q prod
+g2 merge -q --no-ff release/0.8.0 -m "Merge pull request #81 from empathic/release/0.8.0"
+M08="$(g2 rev-parse HEAD)"
+g2 switch -q --detach prod
+g2 remote add origin "$R2"
+g2 fetch -q origin
+rm -f "$T/state/prs.json"; : > "$T/state/calls"
+FAKE_REPO="$R2" "$R2/scripts/carry-release.sh" 0.8.0 "$M08" >/dev/null 2>&1 || fail "carry 0.8.0 succeeded"
+g2 fetch -q origin
+# Cut 0.9.0 from prod (unpinned 0.8.0) merging main (pinned 0.8.0, taking main's on conflict).
+g2 switch -q -c release/0.9.0 prod
+g2 merge -q --no-ff -X theirs main -m "Merge origin/main into release/0.9.0"
+echo 0.9.0 > "$R2/VERSION"
+cat > "$R2/scripts/ensure-clax.sh" <<'SH'
+#!/bin/sh
+CLAX_VERSION="0.9.0"
+PINNED_VERSION=""
+SHA256_AARCH64_APPLE_DARWIN=""
+SH
+g2 commit -q -am "Release 0.9.0"
+g2 switch -q prod
+g2 merge -q --no-ff release/0.9.0 -m "Merge pull request #82 from empathic/release/0.9.0"
+M09="$(g2 rev-parse HEAD)"
+g2 switch -q --detach prod
+g2 fetch -q origin
+out="$(FAKE_REPO="$R2" "$R2/scripts/carry-release.sh" 0.9.0 "$M09" 2>&1)"; rc=$?
+body2="$(g2 log -1 --format=%B "$(g2 rev-parse refs/heads/carry/0.9.0)")"
+if [ "$rc" = 0 ] && grep -q "Release 0.9.0" <<< "$body2" && ! grep -q "Release 0.8.0" <<< "$body2" \
+    && grep -qx 'PINNED_VERSION="0.9.0"' <(g2 show main:scripts/ensure-clax.sh); then
+    pass "a second release after an unpinned-on-prod carried release lists only the new release's commits"
+else fail "second consecutive unpinned-on-prod carry (rc=$rc: $out; body=$body2)"; fi
+
 exit "$FAILED"
