@@ -65,6 +65,8 @@ export function startBackground(c: typeof chrome) {
     inject: (tabId, origin) => origins.injectOverlay(originsEnv, tabId, origin),
     present: tabId => origins.overlayPresent(originsEnv, tabId),
     store: c.storage.session,
+    local: c.storage.local,
+    reloadTab: async tabId => { await c.tabs.reload(tabId); },
     capture: (windowId, rect, dpr) => captureClip(chromeCapture, windowId, rect, dpr),
     tabActive: async (tabId, windowId) => { const t = await c.tabs.get(tabId); return t.active && t.windowId === windowId; },
     windowOf: async tabId => (await c.tabs.get(tabId)).windowId,

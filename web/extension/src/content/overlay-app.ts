@@ -239,12 +239,28 @@ function startOverlay(env: OverlayEnv, onStop: () => void): () => void {
    * composer page connected; `lost` once the worker said it no longer holds
    * the pick (comment mode is then back, and a new pick replaces the frame). */
   let composer: { pickId: string; frame: HTMLIFrameElement; rect: Rect; shown: boolean; lost: boolean; wait: unknown } | null = null;
+  /** Whether the person holds a non-empty page selection or a lost composer, so auto-reload waits. */
+  const hasSelection = () => {
+    const sel = doc.getSelection?.();
+    return !!sel && !sel.isCollapsed && sel.toString().trim().length > 0;
+  };
+  let lastBusy = false;
+  const syncBusy = () => {
+    const on = hasSelection() || !!composer?.lost;
+    if (on === lastBusy) return;
+    lastBusy = on;
+    void send({ t: "busy", on });
+  };
+  doc.addEventListener("selectionchange", syncBusy);
+  stops.push(() => doc.removeEventListener("selectionchange", syncBusy));
+
   /** Comment mode as the worker's state has it, unless a composer holds the page. */
   const syncMode = () => mode.set(!!state?.commentMode && (composer === null || composer.lost));
   const closeComposer = () => {
     if (composer) timers.clear(composer.wait);
     composer?.frame.remove();
     composer = null;
+    syncBusy();
   };
   stops.push(closeComposer);
   /** The pick whose screenshot is being taken, until the worker opens its composer. */
@@ -443,6 +459,7 @@ function startOverlay(env: OverlayEnv, onStop: () => void): () => void {
         if (composer?.pickId !== m.pickId) break;
         composer.lost = true;
         syncMode();
+        syncBusy();
         break;
       case "off": stop(); break;
     }

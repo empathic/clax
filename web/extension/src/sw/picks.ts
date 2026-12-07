@@ -61,6 +61,8 @@ export type PicksDeps = {
   posted?(tabId: number, page: PageView): void;
   /** Chrome refused the tab's capture for want of activeTab. */
   revoked?(tabId: number): void;
+  /** The tab's open pick closed (posted, cancelled, timed out, or tab closed). */
+  onIdleTab?(tabId: number): void;
   /** Whether the tab is window `windowId`'s active tab (what `captureVisibleTab` captures). */
   tabActive?(tabId: number, windowId: number): Promise<boolean>;
   now(): number;
@@ -115,10 +117,14 @@ export class Picks {
     if (this.byTab.size) return;
     for (const fn of this.idlers.splice(0)) fn();
   }
+  /** Whether tab `tabId` currently holds an open pick or composer. */
+  has(tabId: number): boolean { return this.byTab.has(tabId); }
+
   /** The tab's pick goes. */
   private drop(tabId: number): void {
-    this.byTab.delete(tabId);
+    const had = this.byTab.delete(tabId);
     this.drain();
+    if (had) this.d.onIdleTab?.(tabId);
   }
 
   /** The tab's pick `pickId`, while it is current. */

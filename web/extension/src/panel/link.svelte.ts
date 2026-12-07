@@ -67,6 +67,8 @@ export class PanelLink {
   /** The last action's failure, shown until the next action. */
   private failure: { code: string; message: string } | null = null;
   private closed = false;
+  /** Whether the panel holds an unsent draft (replayed after a worker restart). */
+  private busy = false;
   /** The port is new: its first watch says whether the panel is visible. */
   private fresh = true;
   /** The tab the panel shows (its `?tab=`), or null when the page names none. */
@@ -140,16 +142,27 @@ export class PanelLink {
     if (tabId !== this.tabId) this.failure = null;
     this.tabId = tabId;
     this.post({ t: "watch-tab", tabId });
-    if (this.fresh) { this.fresh = false; this.onVisibility(); }
+    if (this.fresh) {
+      this.fresh = false;
+      this.onVisibility();
+      if (this.busy) this.post({ t: "busy", on: true });
+    }
   }
 
   private follow(): void {
     if (this.pinned !== null) this.watch(this.pinned);
   }
 
+  /** Tells the worker whether the panel holds an unsent draft, deduplicated and replayed on reconnect. */
+  setBusy(on: boolean): void {
+    if (this.busy === on) return;
+    this.busy = on;
+    this.post({ t: "busy", on });
+  }
+
   post(m: PanelToWorker): void {
     if (this.closed) return;
-    if (m.t !== "ping" && m.t !== "visible" && m.t !== "watch-tab" && m.t !== "clip" && m.t !== "far-page" && m.t !== "firsts") this.failure = null;
+    if (m.t !== "ping" && m.t !== "visible" && m.t !== "watch-tab" && m.t !== "busy" && m.t !== "clip" && m.t !== "far-page" && m.t !== "firsts") this.failure = null;
     try { this.port.postMessage(m); } catch { /* the port closed; the link connects again */ }
   }
 

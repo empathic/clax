@@ -1002,3 +1002,52 @@ describe("Panel for the owner's questions and inbox", () => {
     }
   });
 });
+
+describe("Panel: auto-reload controls and busy reporting", () => {
+  const NOW = new Date("2026-10-05T10:01:00.000Z");
+
+  it("shows the Auto-reload on changes checkbox (default ON) when enabled and posts toggle changes", async () => {
+    const l = link(state());
+    const view = render(Panel, { props: { link: l as never, now: NOW } });
+    const box = screen.getByLabelText("Auto-reload on changes") as HTMLInputElement;
+    expect(box.checked).toBe(true);
+    await fireEvent.click(box);
+    expect(l.sent).toContainEqual({ t: "auto-reload", on: false });
+    await view.rerender({ link: link(state({ autoReload: false })) as never, now: NOW });
+    expect((screen.getByLabelText("Auto-reload on changes") as HTMLInputElement).checked).toBe(false);
+    await view.rerender({ link: link(state({ enabled: false, page: null, threads: [] })) as never, now: NOW });
+    expect(screen.queryByLabelText("Auto-reload on changes")).toBeNull();
+  });
+
+  it("shows status cues while reloading or deferred, with a Reload now action", async () => {
+    const l = link(state({ reloadState: "reloading" }));
+    const view = render(Panel, { props: { link: l as never, now: NOW } });
+    expect(screen.getByText("Reloading page…").getAttribute("role")).toBe("status");
+
+    const l2 = link(state({ reloadState: "deferred" }));
+    await view.rerender({ link: l2 as never, now: NOW });
+    expect(screen.getByText("Page updated. Waiting until you finish.").closest("[role='status']")).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Reload now" }));
+    expect(l2.sent).toContainEqual({ t: "reload-now" });
+  });
+
+  it("reports unsent reply text via link.setBusy without treating Search comments as busy", async () => {
+    const busyCalls: boolean[] = [];
+    const l = { ...link(state()), setBusy: (on: boolean) => busyCalls.push(on) };
+    render(Panel, { props: { link: l as never, now: NOW } });
+
+    // Typing in Search comments does not mark busy.
+    await fireEvent.input(screen.getByRole("searchbox", { name: "Search comments" }), { target: { value: "save" } });
+    expect(busyCalls.every(v => v === false)).toBe(true);
+    await fireEvent.input(screen.getByRole("searchbox", { name: "Search comments" }), { target: { value: "" } });
+
+    // Typing in Reply marks busy, and submitting clears it.
+    busyCalls.length = 0;
+    const replyInput = screen.getByLabelText("Reply") as HTMLInputElement;
+    await fireEvent.input(replyInput, { target: { value: "Hold on" } });
+    expect(busyCalls.at(-1)).toBe(true);
+    await fireEvent.keyDown(replyInput, { key: "Enter" });
+    await vi.waitFor(() => expect(busyCalls.at(-1)).toBe(false));
+    expect(l.sent).toContainEqual({ t: "reply", threadId: thread.id, body: "Hold on" });
+  });
+});

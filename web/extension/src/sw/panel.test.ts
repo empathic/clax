@@ -77,6 +77,8 @@ function setup(over: { closed?: boolean; remaining?: number; page?: typeof page 
       setViewer: (v: { display_name: string }) => calls.push(`viewer ${v.display_name}`),
       select: (tabId: number, id: string | null) => calls.push(`select ${tabId} ${id}`),
       setCommentMode: (tabId: number, on: boolean) => calls.push(`comment-mode ${tabId} ${on}`),
+      setAutoReload: (tabId: number, on: boolean) => calls.push(`auto-reload ${tabId} ${on}`),
+      reloadNow: (tabId: number) => calls.push(`reload-now ${tabId}`),
       onTabs: () => [9, 4],
       openThread: (tabId: number, id: string) => { calls.push(`open ${tabId} ${id}`); return id === T1 ? { path: "/users/7?x#/y", origins: over.site ?? ["http://localhost:5173"] } : null; },
       opening: (tabId: number, id: string, url: string) => { calls.push(`opening ${tabId} ${id} ${url}`); },
@@ -396,7 +398,10 @@ describe("panelAction", () => {
     await s.run({ t: "turn-off", tabId: 4 });
     await s.run({ t: "ping" });
     await s.run({ t: "visible", on: true });
-    expect(s.calls).toEqual([`select 4 ${T1}`, `route 4 ${URL1} false`, `route 4 ${URL1} true`, "turn-off 4"]);
+    await s.run({ t: "busy", on: true });
+    await s.run({ t: "auto-reload", on: false });
+    await s.run({ t: "reload-now" });
+    expect(s.calls).toEqual([`select 4 ${T1}`, `route 4 ${URL1} false`, `route 4 ${URL1} true`, "turn-off 4", "auto-reload 4 false", "reload-now 4"]);
   });
 
   it("pairs again on Retry only after a pairing, credential or reachability failure", async () => {
