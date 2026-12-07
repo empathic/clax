@@ -1,9 +1,12 @@
 import 'dart:async';
 
+import 'package:clax_app/agent/backend.dart';
 import 'package:clax_app/agent/loop.dart';
 import 'package:clax_app/agent/plan.dart';
 import 'package:clax_app/agent/prompt.dart';
+import 'package:clax_app/agent/runner.dart';
 import 'package:clax_app/agent/runner/scripted_runner.dart';
+import 'package:clax_app/agent/tools/toolbox.dart';
 import 'package:clax_app/agent/worker.dart';
 import 'package:clax_app/clax/fake_api.dart';
 import 'package:flutter/services.dart';
@@ -36,6 +39,28 @@ class _FailingPlans extends PlanStore {
   @override
   Future<Plan?> get(String appId) =>
       failing ? Future.error(StateError('disk')) : super.get(appId);
+}
+
+/// A runner delegating each run to a sequence of custom callbacks.
+class _CustomRunner implements AgentRunner {
+  _CustomRunner(this._handlers);
+
+  final List<Future<RunOutcome> Function(RunInput, Toolbox)> _handlers;
+  var _index = 0;
+
+  @override
+  String get name => 'scripted';
+
+  @override
+  bool get sendsImages => true;
+
+  @override
+  Future<RunOutcome> run(RunInput input, Toolbox toolbox) {
+    if (_index >= _handlers.length) {
+      throw StateError('unexpected run #$_index');
+    }
+    return _handlers[_index++](input, toolbox);
+  }
 }
 
 /// The worker's builds: continue runs queued until the plan is done, the
@@ -253,5 +278,221 @@ void main() {
     api.sendComment(aid, 'add an export');
     await until(() => worker.buildOf(aid)?.phase == BuildPhase.done);
     expect(api.filesOf(aid, 2)['index.html'], contains('Export'));
+  });
+
+  test('a change that replaces a stopped plan with leftover todo items resumes '
+      'the build', () async {
+    await seedPlan();
+    await plans.spend(aid, buildCapUsd);
+    await plans.setStopped(aid, true);
+    workerWith([
+      const [
+        ScriptedCall('plan_set', {
+          'features': [
+            {'id': 'f1', 'title': 'Log', 'detail': '', 'status': 'done'},
+            {'id': 'f2', 'title': 'Export', 'detail': '', 'status': 'todo'},
+          ],
+        }),
+        ScriptedCall('finish', {'reply': 'Planned it.', 'resolve': true}),
+      ],
+      buildCalls('f2', 'Save', 'Export'),
+    ]).start();
+    await idle();
+    api.sendComment(aid, 'build export instead');
+    await until(() => worker.buildOf(aid)?.phase == BuildPhase.done);
+    expect(api.filesOf(aid, 2)['index.html'], contains('Export'));
+  });
+
+  test('a change that populates a plan and then fails with a runner error '
+      'still starts the build', () async {
+    final custom = _CustomRunner([
+      (input, toolbox) async {
+        await toolbox.call('plan_set', {
+          'features': [
+            {'id': 'f1', 'title': 'Export', 'detail': '', 'status': 'todo'},
+          ],
+        });
+        throw const AgentError('temporary API failure');
+      },
+      (input, toolbox) =>
+          ScriptedRunner.runs([buildCalls('f1', 'Save', 'Export')])
+              .run(input, toolbox),
+    ]);
+    final loop = AgentLoop(
+      api: api,
+      runner: () => custom,
+      prompts: PromptBuilder(rootBundle),
+      model: () => 'claude-haiku-5-5',
+      timings: RecordingTimings(),
+      inspector: FakeInspector(),
+      baseUrl: () => Uri.parse('http://127.0.0.1:7999'),
+      plans: plans,
+      clock: StepClock(),
+    );
+    worker = FeedbackWorker(
+      api: api,
+      loop: loop,
+      session: () async =>
+          (await api.registerAppSession(installId: 'install', pid: 1)).id,
+      delay: (d) async {},
+    );
+    worker.builds.listen(states.add);
+    worker.start();
+    await idle();
+    api.sendComment(aid, 'add an export');
+    await until(() => worker.buildOf(aid)?.phase == BuildPhase.done);
+    expect(api.filesOf(aid, 2)['index.html'], contains('Export'));
+  });
+
+  test('resumeBuild during cancelled build teardown queues and runs the new '
+      'build instead of dropping it', () async {
+    final enteredFirst = Completer<void>();
+    final finishTeardown = Completer<void>();
+    final custom = _CustomRunner([
+      (input, toolbox) async {
+        enteredFirst.complete();
+        await toolbox.state.ctx.cancelled;
+        // Hold teardown until the caller has called resumeBuild.
+        await finishTeardown.future;
+        return const RunCancelled();
+      },
+      (input, toolbox) =>
+          ScriptedRunner.runs([buildCalls('f2', 'Save', 'Keep')])
+              .run(input, toolbox),
+      (input, toolbox) =>
+          ScriptedRunner.runs([buildCalls('f3', 'Keep', 'Export')])
+              .run(input, toolbox),
+    ]);
+    final loop = AgentLoop(
+      api: api,
+      runner: () => custom,
+      prompts: PromptBuilder(rootBundle),
+      model: () => 'claude-haiku-5-5',
+      timings: RecordingTimings(),
+      inspector: FakeInspector(),
+      baseUrl: () => Uri.parse('http://127.0.0.1:7999'),
+      plans: plans,
+      clock: StepClock(),
+    );
+    worker = FeedbackWorker(
+      api: api,
+      loop: loop,
+      session: () async =>
+          (await api.registerAppSession(installId: 'install', pid: 1)).id,
+      delay: (d) async {},
+    );
+    worker.builds.listen(states.add);
+    worker.start();
+    await idle();
+    await seedPlan();
+
+    worker.startBuild(aid);
+    await enteredFirst.future;
+    await worker.stopBuild(aid);
+    // Resume immediately while the cancelled first run is still winding down.
+    await worker.resumeBuild(aid);
+    expect(worker.buildOf(aid)?.phase, BuildPhase.queued);
+    finishTeardown.complete();
+
+    await until(() => worker.buildOf(aid)?.phase == BuildPhase.done);
+    expect(api.currentVersion(aid), 3);
+    expect(api.filesOf(aid, 3)['index.html'], contains('Export'));
+  });
+
+  test('startBuild while an active build finishes its last feature re-checks '
+      'and builds newly added features', () async {
+    await plans.set(aid, const [PlanFeature(id: 'f2', title: 'Chart')]);
+    final afterMark = Completer<void>();
+    final releaseFinish = Completer<void>();
+    final custom = _CustomRunner([
+      (input, toolbox) async {
+        for (final call in buildCalls('f2', 'Save', 'Keep')) {
+          if (call.tool == 'finish') {
+            afterMark.complete();
+            await releaseFinish.future;
+          }
+          await toolbox.call(call.tool, call.input);
+        }
+        return toolbox.state.outcome!;
+      },
+      (input, toolbox) =>
+          ScriptedRunner.runs([buildCalls('p2', 'Keep', 'Dark')])
+              .run(input, toolbox),
+    ]);
+    final loop = AgentLoop(
+      api: api,
+      runner: () => custom,
+      prompts: PromptBuilder(rootBundle),
+      model: () => 'claude-haiku-5-5',
+      timings: RecordingTimings(),
+      inspector: FakeInspector(),
+      baseUrl: () => Uri.parse('http://127.0.0.1:7999'),
+      plans: plans,
+      clock: StepClock(),
+    );
+    worker = FeedbackWorker(
+      api: api,
+      loop: loop,
+      session: () async =>
+          (await api.registerAppSession(installId: 'install', pid: 1)).id,
+      delay: (d) async {},
+    );
+    worker.builds.listen(states.add);
+    worker.start();
+    await idle();
+
+    worker.startBuild(aid);
+    await afterMark.future;
+    // Feature added and startBuild requested while the active run finishes f2.
+    await plans.addFeature(aid, title: 'Dark mode');
+    worker.startBuild(aid);
+    releaseFinish.complete();
+
+    await until(
+      () =>
+          worker.buildOf(aid)?.phase == BuildPhase.done &&
+          api.currentVersion(aid) == 3,
+    );
+    expect(api.filesOf(aid, 3)['index.html'], contains('Dark'));
+  });
+
+  test('_runBuild stops cleanly when the plan is marked stopped during a run',
+      () async {
+    await seedPlan();
+    final custom = _CustomRunner([
+      (input, toolbox) async {
+        for (final call in buildCalls('f2', 'Save', 'Keep')) {
+          await toolbox.call(call.tool, call.input);
+        }
+        await plans.setStopped(aid, true);
+        return toolbox.state.outcome!;
+      },
+    ]);
+    final loop = AgentLoop(
+      api: api,
+      runner: () => custom,
+      prompts: PromptBuilder(rootBundle),
+      model: () => 'claude-haiku-5-5',
+      timings: RecordingTimings(),
+      inspector: FakeInspector(),
+      baseUrl: () => Uri.parse('http://127.0.0.1:7999'),
+      plans: plans,
+      clock: StepClock(),
+    );
+    worker = FeedbackWorker(
+      api: api,
+      loop: loop,
+      session: () async =>
+          (await api.registerAppSession(installId: 'install', pid: 1)).id,
+      delay: (d) async {},
+    );
+    worker.builds.listen(states.add);
+    worker.start();
+    await idle();
+
+    worker.startBuild(aid);
+    await until(() => worker.buildOf(aid)?.phase == BuildPhase.stopped);
+    await idle();
+    expect(api.currentVersion(aid), 2);
   });
 }

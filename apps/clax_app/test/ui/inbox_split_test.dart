@@ -1,7 +1,12 @@
+import 'dart:async';
+
+import 'package:clax_app/agent/plan.dart';
+import 'package:clax_app/agent/worker.dart';
 import 'package:clax_app/clax/fake_api.dart';
 import 'package:clax_app/remote/checker.dart';
 import 'package:clax_app/remote/models.dart';
 import 'package:clax_app/remote/sync_state.dart';
+import 'package:clax_app/ui/build_plan.dart';
 import 'package:clax_app/ui/developer.dart';
 import 'package:clax_app/ui/inbox/inbox_split.dart';
 import 'package:clax_app/ui/inbox_screen.dart';
@@ -61,6 +66,7 @@ void main() {
     bool windowToolbar = false,
     ValueListenable<Map<String, LinkedStatus>>? linked,
     LinkedAppHooks? linkedApps,
+    BuildLink? build,
   }) async {
     tester.view.physicalSize = Size(width, 700);
     tester.view.devicePixelRatio = 1;
@@ -80,6 +86,7 @@ void main() {
             toolbar: windowToolbar,
             linked: linked,
             linkedApps: linkedApps,
+            build: build,
             onOpenApp: (aid, {thread, version, comment}) =>
                 opened.add((aid: aid, thread: thread, version: version)),
             onOpenQuestion: questions.add,
@@ -356,4 +363,39 @@ void main() {
         if ((i as Map)['on'] == true) i['id'],
     ], ['questions']);
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets('opening a reply thread on an app with a plan exposes Plan', (
+    tester,
+  ) async {
+    final plans = PlanStore();
+    await plans.set(aid, const [PlanFeature(id: 'f1', title: 'Weekly sum')]);
+    final control = _InboxBuildControl();
+    addTearDown(control.close);
+    final link = BuildLink(plans: plans, control: control);
+
+    await pump(tester, 900, build: link);
+    await tester.tap(find.text('Clax replied: Fixed it'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ThreadDetail), findsOneWidget);
+    expect(find.byKey(const ValueKey('thread-view-plan')), findsOneWidget);
+    expect(find.byKey(const ValueKey('thread-plan-banner')), findsOneWidget);
+  });
+}
+
+class _InboxBuildControl implements BuildControl {
+  final _builds = StreamController<BuildState>.broadcast();
+
+  @override
+  Stream<BuildState> get builds => _builds.stream;
+
+  @override
+  BuildState? buildOf(String appId) => null;
+
+  @override
+  Future<void> stopBuild(String appId) async {}
+
+  @override
+  Future<void> resumeBuild(String appId) async {}
+
+  void close() => unawaited(_builds.close());
 }

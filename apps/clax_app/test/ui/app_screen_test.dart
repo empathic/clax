@@ -248,6 +248,7 @@ void main() {
     ValueChanged<double>? onThreadsWidth,
     BuildLink? build,
     VoidCallback? onInspect,
+    AppMode mode = AppMode.app,
   }) async {
     phone(tester, size: size);
     final (api, aid) = await (seed ?? _seeded)();
@@ -261,6 +262,7 @@ void main() {
     _current = rig;
     final screen = AppScreen(
       aid: aid,
+      mode: mode,
       base: _base,
       api: api,
       surface: rig.surface,
@@ -4152,6 +4154,178 @@ void main() {
         await tester.tapAt(const Offset(200, 400));
         await tester.pumpAndSettle();
         expect(key('app-panel'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'plan pivots: panel exposes Plan tab, pane More menu opens Plan, '
+      'ChangeSheet shows View plan, and ThreadDetail shows Plan',
+      (tester) async {
+        final plans = PlanStore();
+        final builds = _Builds();
+        final rig = await pumpScreen(
+          tester,
+          size: const Size(1280, 800),
+          build: BuildLink(plans: plans, control: builds),
+          seed: () async {
+            final seeded = await _seeded();
+            await plans.set(seeded.$2, const [
+              PlanFeature(
+                id: 'f1',
+                title: 'Log a run',
+                status: FeatureStatus.done,
+              ),
+              PlanFeature(id: 'f2', title: 'Weekly chart'),
+            ]);
+            return seeded;
+          },
+        );
+        final item = rig.api.sendComment(rig.aid, 'Add weekly chart');
+        rig.surface
+          ..push(rig.ready())
+          ..push(
+            ThreadsMsg([
+              ThreadSummary(
+                id: item.threadId,
+                status: 'open',
+                summary: 'Add weekly chart',
+                sent: true,
+                comments: 1,
+                version: 1,
+              ),
+            ]),
+          );
+        await frames(tester);
+
+        // Wide pane More menu has Plan -> opens side panel straight to Plan tab.
+        await tester.tap(key('pane-more'));
+        await frames(tester);
+        expect(find.text('Plan'), findsOneWidget);
+        await tester.tap(find.text('Plan'));
+        await frames(tester);
+        expect(key('panel-plan'), findsOneWidget);
+        expect(find.text('Weekly chart'), findsOneWidget);
+
+        // Switch to Threads tab and open thread -> ThreadDetail shows Plan.
+        await tester.tap(find.text('Threads'));
+        await frames(tester);
+        await tester.tap(key('thread-${item.threadId}'));
+        await frames(tester);
+        expect(key('thread-view-plan'), findsOneWidget);
+        expect(key('thread-plan-banner'), findsOneWidget);
+        await tester.pageBack();
+        await frames(tester);
+
+        // ChangeSheet offers View plan -> opens build side sheet.
+        rig.surface.push(Sent(item.threadId));
+        await frames(tester);
+        await tester.tap(key('pane-status'));
+        await frames(tester);
+        expect(key('change-view-plan'), findsOneWidget);
+        await tester.tap(key('change-view-plan'));
+        await frames(tester);
+        expect(key('build-side-sheet'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      '1-tap Home jumps straight home past deep page back stack from '
+      'CommentTab, CommentBar, AppPanel, pane-home, and long-press pane-back',
+      (tester) async {
+        // 1. CommentTab Home menu item.
+        var left = 0;
+        var rig = await pumpScreen(
+          tester,
+          notice: FakeAppNotice(allow: false),
+          leave: () => left++,
+        );
+        rig.surface
+          ..push(rig.ready())
+          ..push(const HistoryMsg(back: true));
+        await frames(tester);
+        await tester.tap(key('comment-tab'));
+        await frames(tester);
+        await tester.tap(key('home'));
+        await frames(tester);
+        expect(left, 1);
+
+        // 2. CommentBar Home button.
+        await tester.pumpWidget(const SizedBox());
+        rig = await pumpScreen(tester, leave: () => left++);
+        rig.surface
+          ..push(rig.ready())
+          ..push(const HistoryMsg(back: true));
+        await frames(tester);
+        rig.actions.add(AppAction.comment);
+        await frames(tester);
+        await tester.tap(key('comment-home'));
+        await frames(tester);
+        expect(left, 2);
+
+        // 3. AppPanel Home button.
+        await tester.pumpWidget(const SizedBox());
+        rig = await pumpScreen(tester, leave: () => left++);
+        rig.surface
+          ..push(rig.ready())
+          ..push(const HistoryMsg(back: true));
+        await frames(tester);
+        await openPanel(tester);
+        await tester.tap(key('panel-home'));
+        await frames(tester);
+        expect(left, 3);
+
+        // 4. Wide pane-home button and long-press pane-back.
+        await tester.pumpWidget(const SizedBox());
+        rig = await pumpScreen(
+          tester,
+          size: const Size(1280, 800),
+          leave: () => left++,
+        );
+        rig.surface
+          ..push(rig.ready())
+          ..push(const HistoryMsg(back: true));
+        await frames(tester);
+        await tester.tap(key('pane-home'));
+        await frames(tester);
+        expect(left, 4);
+
+        await tester.longPress(key('pane-back'));
+        await frames(tester);
+        expect(left, 5);
+      },
+    );
+
+    testWidgets(
+      'AppMode.home omits Home controls on CommentTab, CommentBar, AppPanel '
+      'and passes home: false to the notice',
+      (tester) async {
+        final notice = FakeAppNotice();
+        final rig = await pumpScreen(
+          tester,
+          mode: AppMode.home,
+          notice: notice,
+          settings: AppSettings(showCommentTab: true),
+          leave: () {},
+        );
+        rig.surface.push(rig.ready());
+        await frames(tester);
+        expect(notice.lastHome, isFalse);
+
+        // CommentTab has no Home item.
+        await tester.tap(key('comment-tab'));
+        await frames(tester);
+        expect(key('home'), findsNothing);
+        await tester.tapAt(const Offset(10, 10));
+        await frames(tester);
+
+        // CommentBar has no Home button.
+        rig.actions.add(AppAction.comment);
+        await frames(tester);
+        expect(key('comment-home'), findsNothing);
+
+        // AppPanel has no Home button.
+        await openPanel(tester);
+        expect(key('panel-home'), findsNothing);
       },
     );
   });
