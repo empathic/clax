@@ -10450,7 +10450,7 @@
           "REPO_MAPPING:rules_rust+,bazel_tools bazel_tools",
           "REPO_MAPPING:rules_rust+,rules_cc rules_cc+",
           "FILE:@@//Cargo.lock f6f06a628ed8a6870f03fdbd33ae9eacd7a1d0c7827591c8dbf70b41b46660b5",
-          "FILE:@@//Cargo.toml 6a3a71e0b682b27fd2da55d4dc3a9b46ae280ea0038b2c179915adca61f426ce",
+          "FILE:@@//Cargo.toml a2fab76398d31618194b09f66e6270e05fb9cfec75a400aa848c20384fca4958",
           "FILE:@@//crates/clax-core/Cargo.toml 5d7ecc8f8b15ba5fc42b7fb858a499b72e1c37e8a6d4750a294b7fad154d7d16",
           "FILE:@@//crates/clax-fake-exe/Cargo.toml d9b84359e174089cf720dfc6dedb3920f2fb53253b98dd4ecb9216e5fcfcd1df",
           "FILE:@@//crates/clax-server/Cargo.toml 72b946448e1982827c39b79e83ace2d0925e68bdfee0d9a7689a33e0893d322b",
@@ -10473,10 +10473,10 @@
           "FILE:@@//crates/clax-cli/Cargo.toml 332cd860cbd0007c46fba59b2efcdd3bd0ab4cf906c414a2978b3172f9bdeb10",
           "FILE:@@//crates/clax-commands/Cargo.toml c00616ddd03c41c9abf9bd29be5175f2c4ab3445bdfeac08e698cedd6277b4f7",
           "FILE:@@//crates/clax-embedded/Cargo.toml 31e53db9a03c4b152084b37f633fde9415b77e0fdf476195e48484e59b80b533",
-          "FILE:@@//crates/clax-embed/Cargo.toml 8d9eeaa8319b0a4b5053044a07d523a79237784f9cee11a4c9404988b00bfa80",
+          "FILE:@@//crates/clax-embed/Cargo.toml 3d8bd50d4cfc5cad1112ad461aa8361226a1333ff0ced1c52bc32f618c9964ce",
           "FILE:@@//crates/clax-fleet/Cargo.toml c9edd60779a1d606f00ccb10cdcc1882ab8104da8ab74cc4a6eade95e1f66293",
           "FILE:@@//crates/clax-worker/Cargo.toml 9edab82276a7b7fdaee07a353f0694fd6bf7470642c027d9b0dc5b0aebe55767",
-          "FILE:@@//crates/clax-worker/vfs/Cargo.toml 37778405dd64d6417cbb2c373386c83099be67eaebc5df1887b0681b0ffeceb2",
+          "FILE:@@//crates/clax-worker/vfs/Cargo.toml 31aa24ebcb1827453da68d14c5c05a37b54daaf939b9b53d1944e9cad700914c",
           "FILE:@@//bazel/wasm/Cargo.lock 0c445a1924e7c53d34c8e538b3fdf9cc00d1b51f1ca6ea27d8a4eaa58ce853cf"
         ],
         "generatedRepoSpecs": {

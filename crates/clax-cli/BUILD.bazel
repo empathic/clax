@@ -3,8 +3,33 @@ load("//bazel:opt.bzl", "opt_binary")
 load("//bazel:warm.bzl", "warm_binary")
 
 cargo_package(
-    # The modules of tests/integration.rs in three test targets (bazel/cargo.bzl).
-    split_tests = {"integration": {"groups": 3}},
+    # A plugin-free test binary for suites that never install plugins
+    # (clax_test); :clax itself stays unchanged and embeds every plugin.
+    bin_variants = {
+        "clax_test": {
+            "bin": "clax",
+            "dep_overrides": {
+                "//crates/clax-embedded:clax_embedded": "//crates/clax-embedded:clax_embedded_no_plugins",
+            },
+        },
+    },
+    # The modules of tests/integration.rs in three plugin-free test targets plus
+    # one dedicated plugin target (bazel/cargo.bzl).
+    split_tests = {
+        "integration": {
+            "dedicated": {
+                "plugins": [
+                    "bin",
+                    "cli",
+                    "grok_dedupe",
+                    "init",
+                    "switch",
+                    "verify_harnesses",
+                ],
+            },
+            "groups": 3,
+        },
+    },
     # The launcher tests/cli.rs checks the release pins, and the surface
     # files tests/bot_surface.rs checks and converts.
     test_compile_data = [
@@ -13,18 +38,30 @@ cargo_package(
         "//scripts:ensure-clax.sh",
     ],
     test_data = [
-        "//:marketplaces",
-        "//plugins:embedded",
-        "//plugins/pi:embedded",
         "//plugins/pi:test_fixtures",
         "//scripts:all",
         "//web:dist",
         "//web:dist_extension",
     ],
+    test_data_of = {
+        "integration__plugins": [
+            "//:marketplaces",
+            "//plugins:embedded",
+            "//plugins/pi:embedded",
+        ],
+    },
+    # Integration tests spawn CLAX_TEST_BIN and never read clax_embedded
+    # directly, so they link clax_embedded_no_plugins; :clax and :clax_bin_test
+    # still link full :clax_embedded.
+    test_dep_overrides = {
+        "//crates/clax-embedded:clax_embedded": "//crates/clax-embedded:clax_embedded_no_plugins",
+    },
     tests_use_clax = [
-        "clax_bin_test",
         "descriptors",
         "integration",
+    ],
+    tests_use_full_clax = [
+        "integration__plugins",
     ],
 )
 
@@ -32,6 +69,12 @@ cargo_package(
 warm_binary(
     name = "clax_warm",
     binary = ":clax",
+    visibility = ["//visibility:public"],
+)
+
+warm_binary(
+    name = "clax_test_warm",
+    binary = ":clax_test",
     visibility = ["//visibility:public"],
 )
 

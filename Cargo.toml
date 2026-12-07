@@ -69,7 +69,7 @@ repository = "https://github.com/empathic/clax"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(clax_embedded)', 'cfg(clax_split)', 'cfg(clax_split, values(any()))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(clax_embedded)', 'cfg(clax_no_plugins)', 'cfg(clax_split)', 'cfg(clax_split, values(any()))'] }
 
 [workspace.dependencies]
 anyhow = "1"

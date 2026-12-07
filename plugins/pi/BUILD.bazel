@@ -15,22 +15,48 @@ exports_files([
     "pnpm-workspace.yaml",
 ])
 
+# The Pi extension runtime files and scripted-model fixture read by
+# RealClients::run_pi and guards.rs, copied to bazel-bin beside node_modules,
+# without README.md, skills/ or the rest of test/.
 copy_to_bin(
-    name = "files",
+    name = "runtime_files",
     srcs = glob(
         [
             "src/**",
+            "test/fixtures/**",
+        ],
+        exclude = ["**/.qual"],
+    ) + [
+        "package.json",
+        "tsconfig.json",
+    ],
+    visibility = ["//crates/clax-server:__pkg__"],
+)
+
+copy_to_bin(
+    name = "files_rest",
+    srcs = glob(
+        [
             "skills/**",
             "scripts/**",
             "test/**",
         ],
-        exclude = ["**/.qual"],
+        exclude = [
+            "test/fixtures/**",
+            "**/.qual",
+        ],
     ) + [
         "README.md",
-        "package.json",
         "pnpm-workspace.yaml",
-        "tsconfig.json",
         "vitest.config.ts",
+    ],
+)
+
+filegroup(
+    name = "files",
+    srcs = [
+        ":files_rest",
+        ":runtime_files",
     ],
     visibility = ["//visibility:public"],
 )
@@ -69,7 +95,21 @@ filegroup(
     visibility = ["//crates:__subpackages__"],
 )
 
-# pnpm run typecheck and test. The tests start the warmed clax.
+# Only the Pi skill file clax-commands' unit tests include.
+filegroup(
+    name = "skills",
+    srcs = ["skills/clax/SKILL.md"],
+    visibility = ["//crates/clax-commands:__pkg__"],
+)
+
+# The Pi wrapper copy checked by crates/clax-server/src/routes/guards.rs.
+filegroup(
+    name = "scripts",
+    srcs = ["scripts/ensure-clax.sh"],
+    visibility = ["//crates/clax-server:__pkg__"],
+)
+
+# pnpm run typecheck and test. The tests start the warmed clax_test.
 npm_script_test(
     name = "typecheck",
     data = [
@@ -85,14 +125,14 @@ npm_script_test(
     data = [
         ":files",
         ":node_modules",
-        "//crates/clax-cli:clax",
-        "//crates/clax-cli:clax_warm",
+        "//crates/clax-cli:clax_test",
+        "//crates/clax-cli:clax_test_warm",
         "//crates/clax-core:toolpath_vectors_bin",
     ],
-    env = {"CLAX_TEST_BIN": "$(rootpath //crates/clax-cli:clax)"},
+    env = {"CLAX_TEST_BIN": "$(rootpath //crates/clax-cli:clax_test)"},
     script = "test",
     # Run where Bazel ran it once (test/daemon-fixture.ts), not copied.
-    skips = ["crates/clax-cli/clax"],
+    skips = ["crates/clax-cli/clax_test"],
 )
 
 # The Pi files the release script test copies (scripts/test-release.files).

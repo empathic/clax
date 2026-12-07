@@ -30,20 +30,19 @@ pub struct SetArgs {
 }
 
 /// What `clax bin` shows: the resolution, as the plugins' wrapper this
-/// binary carries would make it.
+/// binary carries would make it. Release binaries embed an unpinned launcher
+/// (`PINNED_VERSION=""`), so they fall back to their own package version.
 fn show(cli: &crate::Cli, home: &Home) {
-    let pin = plugin_bin::pinned_version(plugin_bin::launcher());
+    let pin = plugin_bin::pinned_version(plugin_bin::launcher())
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
     let clax_bin = std::env::var("CLAX_BIN").ok();
-    let r = plugin_bin::resolve(home, clax_bin.as_deref(), pin.as_deref());
+    let r = plugin_bin::resolve(home, clax_bin.as_deref(), Some(pin.as_str()));
     let mut out = r.to_json();
     out["pinned_version"] = json!(pin);
     out["setting"] = json!(plugin_bin::current(home));
     super::print(cli, out, |_| {
         let mut lines = vec![format!("the plugins run: {}", r.line())];
-        lines.push(format!(
-            "the release this clax's plugins pin: {}",
-            pin.as_deref().unwrap_or("none")
-        ));
+        lines.push(format!("the release this clax's plugins pin: {pin}"));
         lines.join("\n")
     });
 }

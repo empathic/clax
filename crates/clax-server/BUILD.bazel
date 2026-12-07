@@ -26,13 +26,11 @@ cargo_package(
         "//web:shell_cases",
     ],
     test_data = [
-        "//:marketplaces",
         "//crates/clax-testkit:fixtures",
         "//docs:contract",
-        "//plugins:embedded",
-        "//plugins/pi:embedded",
-        "//plugins/pi:files",
+        "//plugins:claude_commands",
         "//plugins/pi:node_modules",
+        "//plugins/pi:runtime_files",
         "//plugins/pi:test_fixtures",
         "//scripts:hook_scripts",
         "//web:contract_files",
@@ -41,17 +39,24 @@ cargo_package(
     ],
     # The daemon's sources, which tests/daemon_sources.rs alone scans for
     # the name of a host's surface: no other test is rerun for an edit of
-    # crates clax-server does not depend on.
-    test_data_of = {"daemon_sources": [
-        "//crates/clax-bot-js:rust_sources",
-        "//crates/clax-cli:rust_sources",
-        "//crates/clax-commands:rust_sources",
-        "//crates/clax-hooks:rust_sources",
-        "//crates/clax-http:rust_sources",
-        "//crates/clax-mcp:rust_sources",
-        "//crates/clax-realtime:rust_sources",
-        "//crates/clax-worker:rust_sources",
-    ]},
+    # crates clax-server does not depend on. And the hook/command files
+    # src/routes/guards.rs alone checks.
+    test_data_of = {
+        "clax_server_lib_test": [
+            "//plugins:hook_and_command_files",
+            "//plugins/pi:scripts",
+        ],
+        "daemon_sources": [
+            "//crates/clax-bot-js:rust_sources",
+            "//crates/clax-cli:rust_sources",
+            "//crates/clax-commands:rust_sources",
+            "//crates/clax-hooks:rust_sources",
+            "//crates/clax-http:rust_sources",
+            "//crates/clax-mcp:rust_sources",
+            "//crates/clax-realtime:rust_sources",
+            "//crates/clax-worker:rust_sources",
+        ],
+    },
     test_env = {"CLAX_TEST_NODE": "$(rootpath @nodejs//:node_bin)"},
     tests_use_clax = [
         "clax_server_lib_test",

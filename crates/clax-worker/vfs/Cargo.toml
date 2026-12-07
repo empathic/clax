@@ -12,7 +12,7 @@ description = "A SQLite VFS that keeps a database's pages in a page store, such 
 [lints.rust]
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "forbid"
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(clax_embedded)', 'cfg(clax_split)', 'cfg(clax_split, values(any()))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(clax_embedded)', 'cfg(clax_no_plugins)', 'cfg(clax_split)', 'cfg(clax_split, values(any()))'] }
 
 [dependencies]
 # The VFS glue. Its SQLite functions are `extern "C"` declarations, so on

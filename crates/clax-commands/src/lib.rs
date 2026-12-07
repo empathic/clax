@@ -125,19 +125,75 @@ pub(crate) fn reserved_names() -> clax_surface::Reserved {
 #[warn(clippy::disallowed_methods)]
 mod test_bundle {
     use clax_core::embedded::{Bundle, FileTree, MemTree};
+    use std::collections::BTreeMap;
+    use std::sync::LazyLock;
 
-    /// The launcher from the checkout, and no extension or plugin files.
+    /// The launcher and plugin skills from the checkout, and no extension
+    /// files. Only the skills and Antigravity references are included so
+    /// plugin README and manifest edits do not rebuild `clax-commands`.
     pub struct Checkout;
 
     pub static CHECKOUT: Checkout = Checkout;
-    static EMPTY: MemTree = MemTree(std::collections::BTreeMap::new());
+    static EMPTY: MemTree = MemTree(BTreeMap::new());
+    static PLUGINS: LazyLock<MemTree> = LazyLock::new(|| {
+        let files: [(&str, &[u8]); 9] = [
+            (
+                "plugins/claude-code/skills/clax/SKILL.md",
+                include_bytes!("../../../plugins/claude-code/skills/clax/SKILL.md"),
+            ),
+            (
+                "plugins/clax/skills/clax/SKILL.md",
+                include_bytes!("../../../plugins/clax/skills/clax/SKILL.md"),
+            ),
+            (
+                "plugins/clax-grok/skills/clax/SKILL.md",
+                include_bytes!("../../../plugins/clax-grok/skills/clax/SKILL.md"),
+            ),
+            (
+                "plugins/clax-antigravity/skills/clax/SKILL.md",
+                include_bytes!("../../../plugins/clax-antigravity/skills/clax/SKILL.md"),
+            ),
+            (
+                "plugins/pi/skills/clax/SKILL.md",
+                include_bytes!("../../../plugins/pi/skills/clax/SKILL.md"),
+            ),
+            (
+                "plugins/clax-antigravity/skills/clax/references/asking.md",
+                include_bytes!(
+                    "../../../plugins/clax-antigravity/skills/clax/references/asking.md"
+                ),
+            ),
+            (
+                "plugins/clax-antigravity/skills/clax/references/runtime-capabilities.md",
+                include_bytes!(
+                    "../../../plugins/clax-antigravity/skills/clax/references/runtime-capabilities.md"
+                ),
+            ),
+            (
+                "plugins/clax-antigravity/skills/clax/references/tools.md",
+                include_bytes!("../../../plugins/clax-antigravity/skills/clax/references/tools.md"),
+            ),
+            (
+                "plugins/clax-antigravity/skills/clax/references/working-beside-others.md",
+                include_bytes!(
+                    "../../../plugins/clax-antigravity/skills/clax/references/working-beside-others.md"
+                ),
+            ),
+        ];
+        MemTree(
+            files
+                .into_iter()
+                .map(|(p, b)| (p.to_string(), b.to_vec()))
+                .collect(),
+        )
+    });
 
     impl Bundle for Checkout {
         fn extension(&self) -> &dyn FileTree {
             &EMPTY
         }
         fn plugins(&self) -> &dyn FileTree {
-            &EMPTY
+            &*PLUGINS
         }
         fn launcher(&self) -> &'static str {
             include_str!("../../../scripts/ensure-clax.sh")

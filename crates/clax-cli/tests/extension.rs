@@ -101,12 +101,22 @@ fn install_writes_the_extension_the_launcher_and_a_manifest_per_existing_browser
             .mode();
         assert_eq!(mode & 0o111, 0o111, "{f} is executable");
     }
-    let wrapper = std::fs::read(e.p("ax/extension/host/ensure-clax.sh")).unwrap();
-    let repo = clax_fake_exe::repo().join("plugins/claude-code/scripts/ensure-clax.sh");
+    let wrapper = std::fs::read_to_string(e.p("ax/extension/host/ensure-clax.sh")).unwrap();
+    let repo =
+        std::fs::read_to_string(clax_fake_exe::repo().join("scripts/ensure-clax.sh")).unwrap();
+    let version = env!("CARGO_PKG_VERSION");
+    let expected = if repo.contains(&format!("PINNED_VERSION=\"{version}\"\n")) {
+        repo
+    } else {
+        rewrite_launcher_pin(&repo, version, "")
+    };
     assert_eq!(
-        wrapper,
-        std::fs::read(repo).unwrap(),
-        "a copy of the plugins' wrapper"
+        wrapper, expected,
+        "host launcher pins this binary's version"
+    );
+    assert!(
+        wrapper.contains(&format!("PINNED_VERSION=\"{version}\"\n")),
+        "PINNED_VERSION must be {version}"
     );
     for b in ["chrome", "brave"] {
         let m = host_manifest(&e.p(b));
@@ -472,4 +482,124 @@ fn the_installed_launcher_pairs_as_the_owner_under_a_harness_environment() {
     let v: Value = serde_json::from_slice(&stdout[4..]).unwrap();
     assert_eq!(v["type"], "paired", "{v}");
     assert!(v["credential"].as_str().unwrap().starts_with("cxe_"), "{v}");
+}
+
+fn rewrite_launcher_pin(text: &str, pin: &str, sha: &str) -> String {
+    text.lines()
+        .map(|l| {
+            if l.starts_with("PINNED_VERSION=\"") {
+                format!("PINNED_VERSION=\"{pin}\"")
+            } else if l.starts_with("SHA256_") && l.contains("=\"") {
+                let var = l.split('=').next().unwrap();
+                format!("{var}=\"{sha}\"")
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n"
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut map = std::collections::BTreeMap::new();
+    map.insert("x".to_string(), bytes.to_vec());
+    let file = clax_core::embedded::FileTree::get(&clax_core::embedded::MemTree(map), "x").unwrap();
+    file.sha256.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn plant_managed(home: &Path, version: &str) -> PathBuf {
+    let dir = home.join("bin").join(version);
+    let body = format!("#!/bin/sh\necho 'clax {version}'\n");
+    let bin = clax_fake_exe::install(&dir.join("clax"), &body);
+    let bytes = std::fs::read(&bin).unwrap();
+    std::fs::write(dir.join("clax.sha256"), format!("{}\n", sha256_hex(&bytes))).unwrap();
+    bin
+}
+
+#[test]
+fn host_launcher_runs_current_managed_install_over_older_rollback_version() {
+    let e = Env::new();
+    let version = env!("CARGO_PKG_VERSION");
+    let home = e.p("ax");
+    let current = plant_managed(&home, version);
+    let _older = plant_managed(&home, "0.0.1");
+    e.cmd(&["extension", "install"]);
+    let out = Command::new(e.p("ax/extension/host/ensure-clax.sh"))
+        .env_remove("CLAX_BIN")
+        .env("HOME", e.dir.path())
+        .env("CLAX_HOME", &home)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        current.display().to_string()
+    );
+}
+
+#[test]
+fn status_flags_host_launcher_pinned_to_older_release_as_stale_and_accepts_marketplace_hashes() {
+    let e = Env::new();
+    let version = env!("CARGO_PKG_VERSION");
+    e.cmd(&["extension", "install"]);
+    let wrapper = e.p("ax/extension/host/ensure-clax.sh");
+    let original = std::fs::read_to_string(&wrapper).unwrap();
+
+    // A leftover previous-release pin is flagged as stale by both extension
+    // status and `clax doctor`.
+    std::fs::write(
+        &wrapper,
+        rewrite_launcher_pin(&original, "0.0.1", &"a".repeat(64)),
+    )
+    .unwrap();
+    assert_eq!(e.cmd(&["extension", "status"])["launcher"], "stale");
+    let doc_out = Command::new(crate::common::clax())
+        .env("HOME", e.dir.path())
+        .env("CLAX_HOME", e.p("ax"))
+        .env("CLAX_EXTENSION_DIST", e.p("dist"))
+        .env_remove("XDG_CONFIG_HOME")
+        .env(
+            "CLAX_NATIVE_HOST_DIRS",
+            format!(
+                "chrome={}:brave={}",
+                e.p("chrome").display(),
+                e.p("brave").display()
+            ),
+        )
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    let doc: Value = serde_json::from_slice(&doc_out.stdout).unwrap();
+    let ext = doc["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "extension")
+        .unwrap();
+    assert_eq!(ext["warn"], true, "{ext}");
+    assert!(
+        ext["detail"]
+            .as_str()
+            .unwrap()
+            .contains("native host launcher stale"),
+        "{ext}"
+    );
+
+    // Matching pin with marketplace 64-hex hashes is current.
+    std::fs::write(
+        &wrapper,
+        rewrite_launcher_pin(&original, version, &"f".repeat(64)),
+    )
+    .unwrap();
+    assert_eq!(e.cmd(&["extension", "status"])["launcher"], "current");
+
+    // Matching pin with empty hashes (as written by an unpinned release binary)
+    // is also current.
+    std::fs::write(&wrapper, rewrite_launcher_pin(&original, version, "")).unwrap();
+    assert_eq!(e.cmd(&["extension", "status"])["launcher"], "current");
 }
