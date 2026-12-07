@@ -24,6 +24,7 @@
   // outside closes it and focus goes back.
   import { onMount, tick } from "svelte";
   import * as api from "../hosted/api";
+  import * as spacesApi from "../spaces/api";
   import { reasonText } from "../trouble";
   import { inertOutside, trapTab } from "./modal";
   import ContentSecurityPolicySetting from "./ContentSecurityPolicySetting.svelte";
@@ -43,16 +44,23 @@
   let busy = $state(false);
   let err = $state("");
   let copied = $state(false);
+  let mySpaces = $state<spacesApi.SpaceSummary[]>([]);
+  let pickSpace = $state("");
   let panel: HTMLElement | undefined = $state();
   let backdrop: HTMLElement | undefined = $state();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const hints = $derived(chosen ? [] : suggest(query, data.suggestions, data.people));
   const target = $derived(subject(query, chosen, data.suggestions));
   const linkAccess = $derived<api.LinkAccess>(data.link_access ?? "viewer");
+  const inSpaces = $derived(data.spaces ?? []);
+  const addableSpaces = $derived(
+    mySpaces.filter(s => (s.role === "editor" || s.role === "admin") && !inSpaces.some(x => x.id === s.id)),
+  );
 
   onMount(() => {
     const undo = backdrop ? inertOutside(backdrop) : () => {};
     panel?.querySelector<HTMLElement>("input[name=\"who\"]")?.focus();
+    void spacesApi.listSpaces().then(r => { mySpaces = r.spaces; }, () => {});
     return () => { undo(); clearTimeout(timer); if (back?.isConnected) back.focus?.(); };
   });
 
@@ -96,6 +104,13 @@
     box.checked = data.comments;
   }
   const remove = (s: api.Share) => act(() => api.unshare(id, s.id));
+  async function addToSpace(e: Event) {
+    e.preventDefault();
+    const sid = pickSpace || addableSpaces[0]?.id;
+    if (!sid) return;
+    if (await act(() => spacesApi.addSpaceArtifact(sid, id))) pickSpace = "";
+  }
+  const removeFromSpace = (sid: string) => act(() => spacesApi.removeSpaceArtifact(sid, id));
   /** Sets general access from a change of `sel`; a change refused (or one while another is in flight) puts `sel` back to `held()`, the access the dialog last loaded. */
   async function setGeneral(sel: HTMLSelectElement, g: api.GeneralAccess, a: api.LinkAccess, held: () => string) {
     const r = linkRequest(g, a);
@@ -156,7 +171,7 @@
       </select>
       <button type="submit" class="primary" aria-disabled={busy || !target}>Add</button>
     </form>
-    <p class="meta">They get access when they sign in with GitHub. Can edit also publishes new versions and resolves threads; only the owner and the maker share or delete.</p>
+    <p class="meta">They get access when they sign in with GitHub. Can edit also publishes new versions and resolves threads. Full control also shares, changes settings, writes admin data, and deletes it.</p>
 
     <h3>People with access</h3>
     {#if data.people.length}
@@ -174,6 +189,30 @@
       </ul>
     {:else}
       <p class="none">No one yet. The owner and the maker can always open it.</p>
+    {/if}
+
+    {#if inSpaces.length || addableSpaces.length}
+      <h3>Spaces</h3>
+      {#if inSpaces.length}
+        <ul class="shared">
+          {#each inSpaces as sp (sp.id)}
+            <li>
+              <span class="who-l"><a class="nm" href={`/spaces/${encodeURIComponent(sp.id)}`}>{sp.name}</a><span class="lg">Your role: {ACCESS_LABEL[sp.role]}</span></span>
+              {#if sp.role === "editor" || sp.role === "admin"}
+                <button type="button" class="ghost small" disabled={busy} aria-label="Remove from {sp.name}" onclick={() => void removeFromSpace(sp.id)}>Remove</button>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      {#if addableSpaces.length}
+        <form class="add sp-add" onsubmit={addToSpace} aria-label="Add to space">
+          <select aria-label="Space to add this artifact to" disabled={busy} value={pickSpace || addableSpaces[0].id} onchange={e => { pickSpace = e.currentTarget.value; }}>
+            {#each addableSpaces as sp (sp.id)}<option value={sp.id}>{sp.name}</option>{/each}
+          </select>
+          <button type="submit" class="ghost" disabled={busy}>Add to space</button>
+        </form>
+      {/if}
     {/if}
 
     <h3>General access</h3>
@@ -218,6 +257,8 @@
   h2 .t { font-weight: 600; }
   h3 { margin: 18px 0 8px; font-size: 13px; font-weight: 600; }
   .add { display: flex; gap: 8px; align-items: flex-start; flex-wrap: wrap; }
+  .sp-add { margin-top: 8px; }
+  .sp-add select { flex: 1; }
   .add-who { position: relative; flex: 1 1 220px; min-width: 0; }
   .add-who input { width: 100%; box-sizing: border-box; margin: 0; }
   .hints { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 2; list-style: none; margin: 0; padding: 4px 0; background: var(--raised); border: 1px solid var(--border-hover); border-radius: var(--radius-sm); box-shadow: var(--elev-lg); }
