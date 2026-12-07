@@ -17,9 +17,19 @@ class BundleReceiverActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) {
-            val link = BundleIntake.linkOf(intent)
-            val uri = if (link == null) BundleIntake.acceptable(this, BundleIntake.uriOf(intent)) else null
+            val shortcut = if (intent?.action == Intent.ACTION_VIEW) {
+                IntentsChannel.shortcutFromUri(intent.data)
+            } else {
+                null
+            }
+            val link = if (shortcut == null) BundleIntake.linkOf(intent) else null
+            val uri = if (shortcut == null && link == null) {
+                BundleIntake.acceptable(this, BundleIntake.uriOf(intent))
+            } else {
+                null
+            }
             val forward = when {
+                shortcut != null -> IntentsChannel.intentForToken(this, shortcut)
                 link != null -> Intent(this, MainActivity::class.java)
                     .setAction(BundleIntake.ACTION_OPEN_LINK)
                     .setData(link)

@@ -24,6 +24,7 @@ import 'agent/timings.dart';
 import 'home/home_install.dart';
 import 'home/home_settings.dart';
 import 'platform/app_notice.dart';
+import 'platform/app_shortcuts.dart';
 import 'platform/background_work.dart';
 import 'platform/bundle_intake.dart';
 import 'platform/bundle_key.dart';
@@ -285,7 +286,8 @@ Future<AppServices> platformServices({DateTime? launched}) async {
     pendingMake: PendingMake(File('${support.path}/pending-make.json')),
     bundleKey: BundleKey(FlutterBundleSeedStorage()),
     bundleIntake: ChannelBundleIntake(),
-    intents: Platform.isIOS ? ChannelIntents() : null,
+    intents: ChannelIntents(),
+    shortcuts: ChannelAppShortcuts(),
     homeSettings: await homeSettings,
     shippedHome: AssetShippedHome(),
     // A debug build's scripted agent runs its makes in this isolate.

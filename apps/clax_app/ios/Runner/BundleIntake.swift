@@ -1,3 +1,4 @@
+import ClaxIntents
 import Flutter
 import Foundation
 import UIKit
@@ -79,12 +80,13 @@ final class BundleIntake: NSObject, FlutterSceneLifeCycleDelegate {
     took(userActivity)
   }
 
-  /// Takes the `.clax` files and `clax:` links of [contexts]: whether there
+  /// Takes the `.clax` files and Get-in-Clax `clax:` links of [contexts]
+  /// (leaving `clax:` app shortcut URLs to `IntentsChannel`): whether there
   /// was one.
   private func took(_ contexts: Set<UIOpenURLContext>) -> Bool {
     let urls = contexts.map(\.url)
     let clax = urls.filter { $0.isFileURL && $0.pathExtension.lowercased() == "clax" }
-    let links = urls.filter { $0.scheme?.lowercased() == "clax" }
+    let links = urls.filter { $0.scheme?.lowercased() == "clax" && !ShortcutLink.isShortcut($0) }
     for url in clax { send(take(url)) }
     for url in links { send(["url": url.absoluteString]) }
     return !clax.isEmpty || !links.isEmpty

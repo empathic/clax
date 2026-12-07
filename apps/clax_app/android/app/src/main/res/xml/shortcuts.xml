@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Static launcher shortcuts available immediately after install.
+     targetPackage is the applicationId (dev.empathic.clax), while targetClass
+     is MainActivity's Kotlin namespace class. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="new_app"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_new"
+        android:shortcutShortLabel="@string/shortcut_new_short"
+        android:shortcutLongLabel="@string/shortcut_new_long">
+        <intent
+            android:action="dev.empathic.clax.SHORTCUT_NEW"
+            android:targetPackage="dev.empathic.clax"
+            android:targetClass="dev.empathic.clax_app.MainActivity" />
+    </shortcut>
+</shortcuts>
