@@ -56,13 +56,13 @@
 //! the token when it was presented, a hosted session by its cookie's hash,
 //! never a token or a cookie) and what reopens it (the stream's ID; the
 //! artifact; a room socket's peer label and named rooms, and for one opened
-//! on a site host its `SiteCredentials`: the site session's hash, or the
-//! visitor's ID). An object rebuilt
+//! on a site host its `SiteCredentials`: the site session's hash, `Link`
+//! for a cookieless hosted link viewer, or the visitor's ID). An object rebuilt
 //! after hibernation or eviction has empty hubs: at its first event it
 //! reopens each socket as the same caller, checked against the store again
 //! (a hosted session must still be live and still read the page; a site
-//! holder's site session too, a site visitor's site still open to the
-//! world): a
+//! holder's site session too, a link viewer's artifact still shared by link,
+//! a site visitor's site still open to the world): a
 //! stream gets a new stream and its `ready`, and the shell subscribes its
 //! topics again; a live or room socket joins again and is sent its welcome
 //! (and its rooms' peers).
@@ -2564,6 +2564,7 @@ mod tests {
         };
         for site in [
             SiteCredentials::Session("e".repeat(64)),
+            SiteCredentials::Link,
             SiteCredentials::Visitor(format!("v_{}", "0".repeat(22))),
         ] {
             let att = Attachment {

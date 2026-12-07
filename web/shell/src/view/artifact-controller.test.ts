@@ -1392,6 +1392,7 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
         codes(answer);
         fromFrame(frame.contentWindow!, STATE);
         await vi.waitFor(() => expect(ctl.state.get().openInTab).toBe(`${SITE}/_clax/v/2/`));
+        expect(ctl.state.get().cookiesBlocked).toBe(false);
         expect(frame.isConnected).toBe(false);
         expect(document.querySelector("iframe")).toBeNull();
         ctl.dispose();
@@ -1469,6 +1470,7 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
       expect(asks()).toBe(2);
       fromFrame(win, { type: "clax:storage-access", granted: false });
       expect(ctl.state.get().openInTab).toBe(`${SITE}/_clax/v/2/`);
+      expect(ctl.state.get().cookiesBlocked).toBe(true);
       expect(frame.isConnected).toBe(false);
       ctl.dispose();
     });
@@ -1489,6 +1491,58 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
       fromFrame(win, { type: "clax:storage-access", granted: true });
       expect(went).toEqual([CODE, START]);
       expect(ctl.state.get().openInTab).toBe(`${SITE}/_clax/v/2/`);
+      expect(ctl.state.get().cookiesBlocked).toBe(true);
+      ctl.dispose();
+    });
+
+    it("waits for the viewer's press when the frame's answer is waiting, then starts once more on a grant", async () => {
+      const { ctl, frame } = await started();
+      codes(sent);
+      const went = await goes();
+      const win = frame.contentWindow!;
+      const posted: unknown[] = [];
+      win.postMessage = ((m: unknown) => { posted.push(m); }) as Window["postMessage"];
+      const asks = () => posted.filter(m => (m as { type?: string }).type === "clax:storage-access").length;
+      fromFrame(win, STATE);
+      await vi.waitFor(() => expect(went.at(-1)).toBe(CODE));
+      fromFrame(win, { type: "clax:no-cookie" });
+      expect(asks()).toBe(1);
+      // Refused without activation: the frame shows its button, the shell waits.
+      fromFrame(win, { type: "clax:storage-access", granted: false, waiting: true });
+      expect(went).toEqual([CODE]);
+      expect(ctl.state.get().openInTab).toBeNull();
+      // A report while it waits asks nothing more.
+      fromFrame(win, { type: "clax:no-cookie" });
+      expect(asks()).toBe(1);
+      // The press's grant starts the handshake once more.
+      fromFrame(win, { type: "clax:storage-access", granted: true });
+      expect(went).toEqual([CODE, START]);
+      expect(ctl.state.get().openInTab).toBeNull();
+      // If cookies still do not land after that retry, the second answer offers the tab.
+      fromFrame(win, { type: "clax:no-cookie" });
+      fromFrame(win, { type: "clax:storage-access", granted: true });
+      expect(ctl.state.get().openInTab).toBe(`${SITE}/_clax/v/2/`);
+      expect(ctl.state.get().cookiesBlocked).toBe(true);
+      ctl.dispose();
+    });
+
+    it("offers the page in a tab immediately when the viewer's press after waiting is refused", async () => {
+      const { ctl, frame } = await started();
+      codes(sent);
+      const went = await goes();
+      const win = frame.contentWindow!;
+      win.postMessage = (() => {}) as Window["postMessage"];
+      fromFrame(win, STATE);
+      await vi.waitFor(() => expect(went.at(-1)).toBe(CODE));
+      fromFrame(win, { type: "clax:no-cookie" });
+      fromFrame(win, { type: "clax:storage-access", granted: false, waiting: true });
+      expect(ctl.state.get().openInTab).toBeNull();
+      // One refused tap falls straight through to Open in a tab (no second tap).
+      fromFrame(win, { type: "clax:storage-access", granted: false });
+      expect(went).toEqual([CODE]);
+      expect(ctl.state.get().openInTab).toBe(`${SITE}/_clax/v/2/`);
+      expect(ctl.state.get().cookiesBlocked).toBe(true);
+      expect(frame.isConnected).toBe(false);
       ctl.dispose();
     });
 

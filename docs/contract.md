@@ -12045,7 +12045,19 @@ was made; and a run's end, sent until it is acknowledged.
   `Path=/`, for the browser's session), naming a site session of that
   artifact whose holder may read it now: removing a share or the person,
   turning a link off, deleting the artifact or signing out refuses the
-  very next request. On a hosted Clax the owner, the owner's browser and
+  very next request. On a hosted Clax, an artifact shared by link also
+  serves cookieless non-top-level requests (framed navigations,
+  subresources, browser `fetch` calls and `/_clax/api/…`, carrying neither
+  the site cookie nor the state cookie) as a link viewer (`kind: "link"`,
+  `level: "public"`, `can_edit: false`, with `private` caching and
+  `Cross-Origin-Resource-Policy: same-origin`), so browsers that block
+  cross-site iframe cookies render link-shared pages inline inside the
+  shell; top-level navigations still redirect to `/site-signin` (preserving
+  a signed-in member's first-party session), requests carrying a stale site
+  or state cookie are never downgraded, and cookieless room sockets keep
+  `SiteCredentials::Link` (`"link"`) so turning the link off or revoking
+  the maker closes them `4403 revoked` (including across Worker wakes). On
+  a hosted Clax the owner, the owner's browser and
   the daemon token included, holds a session only of an artifact in their
   reach (one the owner made, or one shared with them or open by its
   link): another person's site is not there for them (404 for a code,
@@ -12067,7 +12079,9 @@ was made; and a run's end, sent until it is acknowledged.
   site can set it; host-only, `Path=/`, `HttpOnly`, ten minutes):
   `/_clax/session?code=<code>&next=<path>` redeems the code
   only beside that cookie, so a code minted for one browser signs no other
-  in; a top-level redemption clears the state, a frame's keeps it, and a
+  in (a cookieless frame on a world-open site or a hosted link-shared site,
+  never a live page, redirects straight to `next` with `no-store` and no
+  cookie when redemption finds no state cookie); a top-level redemption clears the state, a frame's keeps it, and a
   handshake reuses the state the browser holds (a fresh one when it holds
   none), so two tabs signing in at once share it. Top-level, the site's redirect to
   `/site-signin` sets the state (`SameSite=Lax`) and names it; framed, the
@@ -12400,9 +12414,14 @@ was made; and a run's end, sent until it is acknowledged.
   document for storage access (`{"type": "clax:storage-access"}`,
   answered `{"type": "clax:storage-access", "granted"}` with
   `document.requestStorageAccess()`'s outcome) and, once it answers,
-  starts the handshake once more; a second report, or a code refused,
-  shows "Open in a tab" with the page's address on its site in place of
-  the frame. The
+  starts the handshake once more. A browser that grants storage access
+  only on the viewer's activation refuses that silent request: for a
+  private site, the no-cookie page then shows "Load the page", answers
+  `{"granted": false, "waiting": true}`, which the shell waits on, and
+  sends the button's outcome as the final answer. A refused tap after
+  waiting, a second report, or a code refused shows "Open in a tab" with
+  the page's address on its site in place of the frame (naming blocked
+  cookies when cookies were blocked). The
   bridge takes orders only from the origin its tag's `data-origin` names
   (the daemon's public origin, always written; for a local daemon's
   loopback names, each of them at its port).

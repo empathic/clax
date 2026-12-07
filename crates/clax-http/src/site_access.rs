@@ -18,19 +18,29 @@
 //!   [`SECURE_SITE_COOKIE`]), naming a site session
 //!   ([`clax_store::site_sessions`]) of this artifact whose holder may read
 //!   it now ([`holder_reads`]): a share removed, a link turned off or a
-//!   browser signed out refuses the very next request. A socket opened on
-//!   it keeps [`SiteCredentials`] (the session ID's SHA-256, never the
-//!   cookie) and is checked again by them ([`SiteCredentials::check`])
+//!   browser signed out refuses the very next request. On a hosted daemon,
+//!   a site shared by link also serves cookieless non-top-level requests
+//!   (framed navigations, subresources and `/_clax/api/…`, carrying neither
+//!   the site cookie nor the state cookie) as
+//!   `SiteCaller::Holder(Holder::Link)` with `private` caching and
+//!   `Cross-Origin-Resource-Policy: same-origin` (so browsers that drop
+//!   cross-site iframe cookies render link-shared pages inline inside the
+//!   shell, while top-level visits still redirect to `/site-signin` and
+//!   expired site sessions are never silently downgraded). A socket opened on
+//!   a site host keeps [`SiteCredentials`] (the session ID's SHA-256, never
+//!   the cookie; `Link` for a cookieless hosted link viewer; or a world
+//!   visitor's ID) and is checked again by them ([`SiteCredentials::check`])
 //!   whenever who may read changes (`clax_core::Event::Access`,
-//!   `Event::SiteAccess`) and when its host reopens it; its messages renew
-//!   the session as requests do (at most once every
+//!   `Event::SiteAccess`) and when its host reopens it; a session socket's
+//!   messages renew the session as requests do (at most once every
 //!   `clax_store::site_sessions::SITE_SESSION_RENEW_SECS`).
 //! - Without one, a navigation (top-level, or of a frame) is sent to the
 //!   public host's `/site-signin?host=<host>&next=<path>&state=<state>`, which makes a
 //!   session when the browser may read the artifact (partitioned for a
 //!   frame), except a frame that sends none of the site's cookies, which
 //!   gets [`no_cookie_page`] (the browser keeps them from it, so that
-//!   sign-in could not land); anything else answers 401
+//!   sign-in could not land; on a refusal without activation the page offers
+//!   a tap-to-grant button); anything else answers 401
 //!   `site_session_required`.
 //!
 //! The cookie is host-only, `HttpOnly` and `Path=/`, and lasts as long as
@@ -108,21 +118,30 @@ pub struct SiteSessionHash(pub String);
 
 /// What a socket opened on a site host keeps to check its caller again
 /// (after a change to who may read, or when its host reopens it): a
-/// holder's site session by its ID's SHA-256, never the cookie; a world
-/// visitor's visitor ID.
+/// holder's site session by its ID's SHA-256, never the cookie; `Link` for
+/// a cookieless hosted link viewer; or a world visitor's visitor ID.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SiteCredentials {
     Session(String),
+    Link,
     Visitor(String),
 }
 
 impl SiteCredentials {
     /// The credentials of a site request whose caller is `caller`, from
-    /// its `extensions` ([`SiteSessionHash`]); `None` for a holder found by
+    /// its `extensions` ([`SiteSessionHash`]); a cookieless [`Holder::Link`]
+    /// keeps [`SiteCredentials::Link`]; `None` for any other holder found by
     /// no site session.
     pub fn of(caller: &SiteCaller, extensions: &axum::http::Extensions) -> Option<SiteCredentials> {
         match caller {
+            SiteCaller::Holder(Holder::Link) => Some(
+                extensions
+                    .get::<SiteSessionHash>()
+                    .map_or(SiteCredentials::Link, |h| {
+                        SiteCredentials::Session(h.0.clone())
+                    }),
+            ),
             SiteCaller::Holder(_) => extensions
                 .get::<SiteSessionHash>()
                 .map(|h| SiteCredentials::Session(h.0.clone())),
@@ -138,8 +157,9 @@ impl SiteCredentials {
     /// Who these let in on artifact `aid`'s site now, as
     /// [`site_access_layer`] would decide a request: a site session that is
     /// live (renewed by this check) and whose holder reads `aid`
-    /// ([`holder_reads`]); a visitor while the site is open to the world.
-    /// `None` when they no longer let anyone in.
+    /// ([`holder_reads`]); a hosted link viewer while `aid` is shared by
+    /// link; a visitor while the site is open to the world. `None` when
+    /// they no longer let anyone in.
     ///
     /// # Errors
     /// The store's.
@@ -154,6 +174,8 @@ impl SiteCredentials {
                 Some(h) if holder_reads(st, hosted, &h, aid)? => Some(SiteCaller::Holder(h)),
                 _ => None,
             }),
+            SiteCredentials::Link => Ok((hosted && holder_reads(st, hosted, &Holder::Link, aid)?)
+                .then_some(SiteCaller::Holder(Holder::Link))),
             SiteCredentials::Visitor(v) => Ok(st
                 .site_open_to_world(aid)?
                 .then(|| SiteCaller::Visitor(v.clone()))),
@@ -643,6 +665,23 @@ fn navigation(method: &Method, headers: &HeaderMap) -> bool {
     dest.is_none_or(|d| d == "empty") && h("accept").is_some_and(|a| a.contains("text/html"))
 }
 
+/// Whether `headers` are a top-level document navigation (never a frame's,
+/// and never a browser `fetch` asking for `text/html`). When
+/// `Sec-Fetch-Mode` is present (every browser), only `navigate` for a
+/// non-framed document destination counts; without it (a non-browser client
+/// such as `curl`), this falls back to `navigation(method, headers) &&
+/// !framed(headers)`.
+fn top_level_navigation(method: &Method, headers: &HeaderMap) -> bool {
+    if method != Method::GET && method != Method::HEAD {
+        return false;
+    }
+    let h = |n: &str| headers.get(n).and_then(|v| v.to_str().ok());
+    if let Some(mode) = h("sec-fetch-mode") {
+        return mode == "navigate" && h("sec-fetch-dest").is_none_or(|d| d == "document");
+    }
+    navigation(method, headers) && !framed(headers)
+}
+
 /// Whether `headers` are a framed navigation's (`Sec-Fetch-Dest: iframe` or
 /// `frame`): a site session made for it is partitioned, a frame being a
 /// third-party context on a site domain of its own.
@@ -684,6 +723,13 @@ pub fn signin_redirect(s: &AppState, headers: &HeaderMap, next: &str) -> Respons
     res
 }
 
+/// Whether `headers` carry either of the site's session cookies (its site
+/// cookie or its state cookie).
+pub fn has_site_cookies(s: &AppState, headers: &HeaderMap) -> bool {
+    let secure = secure(s);
+    cookie_value(headers, site_cookie_name(secure)).is_some() || state_in(headers, secure).is_some()
+}
+
 /// Whether `headers` are a framed request's that carries none of the site's
 /// cookies (its site cookie, its state cookie): the browser keeps them
 /// from the frame, as one that refuses a third-party context's cookies,
@@ -691,10 +737,21 @@ pub fn signin_redirect(s: &AppState, headers: &HeaderMap, next: &str) -> Respons
 /// first (`/_clax/session/start`) and a redemption the site cookie, so a
 /// frame whose browser keeps cookies sends one of them.
 pub fn cookieless_frame(s: &AppState, headers: &HeaderMap) -> bool {
-    let secure = secure(s);
-    framed(headers)
-        && cookie_value(headers, site_cookie_name(secure)).is_none()
-        && state_in(headers, secure).is_none()
+    framed(headers) && !has_site_cookies(s, headers)
+}
+
+/// Whether artifact `aid`'s site can be read by a cookieless frame: any site
+/// open to the world, or on a hosted daemon (`hosted`) one shared by link
+/// ([`holder_reads`] for [`Holder::Link`]).
+///
+/// # Errors
+/// The store's.
+pub fn cookieless_frame_reads(
+    st: &clax_store::Store,
+    hosted: bool,
+    aid: &ArtifactId,
+) -> clax_core::Result<bool> {
+    Ok(st.site_open_to_world(aid)? || (hosted && holder_reads(st, hosted, &Holder::Link, aid)?))
 }
 
 /// How a site sends a navigation without a session on to sign in for
@@ -715,8 +772,12 @@ pub fn signin(s: &AppState, headers: &HeaderMap, next: &str) -> Response {
 /// answers the shell's `{"type": "clax:storage-access"}` with
 /// `document.requestStorageAccess()`'s outcome (`{"type":
 /// "clax:storage-access", "granted"}`), to the shell's window and origin
-/// alone. It runs only its own script (a nonce), only the shell may frame
-/// it, and it says nothing of the artifact.
+/// alone. A browser that refuses that request without the viewer's
+/// activation can grant it from a tap: on a refusal the page shows
+/// a button and answers `{"granted": false, "waiting": true}`, and the
+/// button's request sends the final answer. It runs only its own script and
+/// style (a nonce), only the shell may frame it, and it says nothing of the
+/// artifact.
 pub fn no_cookie_page(s: &AppState, headers: &HeaderMap) -> Response {
     let host = headers
         .get(header::HOST)
@@ -728,24 +789,44 @@ pub fn no_cookie_page(s: &AppState, headers: &HeaderMap) -> Response {
     let list = serde_json::json!(shells)
         .to_string()
         .replace('<', "\\u003c");
-    let html = format!(
-        "<!doctype html><meta charset=\"utf-8\"><script nonce=\"{nonce}\">const S={list};\
-addEventListener(\"message\",e=>{{if(e.source!==parent||!S.includes(e.origin)||!e.data||e.data.type!==\"clax:storage-access\")return;\
-Promise.resolve(document.requestStorageAccess?.()).then(()=>!!document.requestStorageAccess,()=>!1)\
-.then(g=>parent.postMessage({{type:\"clax:storage-access\",granted:g}},e.origin))}});\
-for(const o of S)parent.postMessage({{type:\"clax:no-cookie\"}},o);</script>"
-    );
+    // `{list}` goes in last: the nonce cannot hold it.
+    let html = NO_COOKIE_HTML
+        .replace("{nonce}", &nonce)
+        .replace("{list}", &list);
     let mut res = axum::response::Html(html).into_response();
     let h = res.headers_mut();
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     if let Ok(v) = HeaderValue::from_str(&format!(
-        "default-src 'none'; script-src 'nonce-{nonce}'; frame-ancestors {}",
+        "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; frame-ancestors {}",
         shells.join(" ")
     )) {
         h.insert(header::CONTENT_SECURITY_POLICY, v);
     }
     res
 }
+
+/// [`no_cookie_page`]'s document, with `{nonce}` and `{list}` (the shell's
+/// origins as a JSON array) to fill in.
+const NO_COOKIE_HTML: &str = concat!(
+    "<!doctype html><meta charset=\"utf-8\">",
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">",
+    "<style nonce=\"{nonce}\">body{margin:0;min-height:100vh;display:grid;place-items:center;",
+    "background:#fff;color:#222;font:16px/1.4 system-ui,sans-serif}",
+    "main{max-width:28em;padding:24px;text-align:center}",
+    "button{font:inherit;padding:10px 20px;border-radius:8px;border:1px solid #888;background:#f4f4f4;color:#222}</style>",
+    "<main hidden><p>Your browser asks before this page can use its cookies here.</p>",
+    "<button type=\"button\">Load the page</button></main>",
+    "<script nonce=\"{nonce}\">const S={list};let O=null;",
+    "const ask=()=>Promise.resolve(document.requestStorageAccess?.()).then(()=>!!document.requestStorageAccess,()=>!1);",
+    "const M=document.querySelector(\"main\"),B=M.querySelector(\"button\");",
+    "B.addEventListener(\"click\",()=>{B.disabled=!0;",
+    "ask().then(g=>{if(O)parent.postMessage({type:\"clax:storage-access\",granted:g},O)})});",
+    "addEventListener(\"message\",e=>{if(e.source!==parent||!S.includes(e.origin)||!e.data||e.data.type!==\"clax:storage-access\")return;",
+    "O=e.origin;ask().then(g=>{if(!g&&document.requestStorageAccess){M.hidden=!1;",
+    "parent.postMessage({type:\"clax:storage-access\",granted:!1,waiting:!0},O)}",
+    "else parent.postMessage({type:\"clax:storage-access\",granted:g},O)})});",
+    "for(const o of S)parent.postMessage({type:\"clax:no-cookie\"},o);</script>",
+);
 
 /// Who a request on the public host would read an artifact's site as, and
 /// the browser session (its cookie's SHA-256) a site session made for them
@@ -820,9 +901,21 @@ pub async fn site_access_layer(
         Ok(h) => h,
         Err(e) => return e.into_response(),
     };
+    let hosted = s.hosted.is_some();
+    let no_cookies = !has_site_cookies(&s, req.headers());
+    let check_link =
+        holder.is_none() && no_cookies && !top_level_navigation(req.method(), req.headers());
     let aid = site.artifact.clone();
-    let world = match s.store_call(move |st| st.site_open_to_world(&aid)).await {
-        Ok(w) => w,
+    let (world, link) = match s
+        .store_call(move |st| {
+            let world = st.site_open_to_world(&aid)?;
+            let link =
+                hosted && check_link && !world && holder_reads(st, hosted, &Holder::Link, &aid)?;
+            Ok((world, link))
+        })
+        .await
+    {
+        Ok(v) => v,
         Err(e) => return e.into_response(),
     };
     let caller = match holder {
@@ -860,6 +953,7 @@ pub async fn site_access_layer(
             });
             return res;
         }
+        None if link => SiteCaller::Holder(Holder::Link),
         None if navigation(req.method(), req.headers()) => {
             let next = req
                 .uri()
@@ -1105,5 +1199,71 @@ mod tests {
         h.insert("sec-fetch-dest", HeaderValue::from_static("image"));
         assert!(!navigation(&Method::GET, &h) && !framed(&h));
         assert!(!navigation(&Method::GET, &HeaderMap::new()));
+    }
+
+    #[test]
+    fn top_level_navigation_distinguishes_document_navs_from_fetches_and_frames() {
+        let mut h = HeaderMap::new();
+        h.insert("sec-fetch-mode", HeaderValue::from_static("navigate"));
+        h.insert("sec-fetch-dest", HeaderValue::from_static("document"));
+        assert!(top_level_navigation(&Method::GET, &h));
+        assert!(top_level_navigation(&Method::HEAD, &h));
+        assert!(!top_level_navigation(&Method::POST, &h));
+
+        h.insert("sec-fetch-dest", HeaderValue::from_static("iframe"));
+        assert!(!top_level_navigation(&Method::GET, &h));
+        h.insert("sec-fetch-dest", HeaderValue::from_static("frame"));
+        assert!(!top_level_navigation(&Method::GET, &h));
+        h.insert("sec-fetch-dest", HeaderValue::from_static("image"));
+        assert!(!top_level_navigation(&Method::GET, &h));
+
+        // In-page fetch("partial.html", { headers: { Accept: "text/html" } }):
+        // navigation() treats this as a navigation for Node fetch, but it is
+        // never a top-level document navigation.
+        for mode in ["cors", "same-origin", "no-cors", "websocket"] {
+            let mut f = HeaderMap::new();
+            f.insert("sec-fetch-mode", HeaderValue::from_static(mode));
+            f.insert("sec-fetch-dest", HeaderValue::from_static("empty"));
+            f.insert("accept", HeaderValue::from_static("text/html"));
+            assert!(!top_level_navigation(&Method::GET, &f), "{mode}");
+        }
+
+        // Non-browser client (no Sec-Fetch-Mode) asking for HTML: top-level
+        // unless framed.
+        let mut curl = HeaderMap::new();
+        curl.insert("accept", HeaderValue::from_static("text/html,*/*"));
+        assert!(top_level_navigation(&Method::GET, &curl));
+        curl.insert("sec-fetch-dest", HeaderValue::from_static("iframe"));
+        assert!(!top_level_navigation(&Method::GET, &curl));
+        assert!(!top_level_navigation(&Method::GET, &HeaderMap::new()));
+    }
+
+    #[test]
+    fn site_credentials_keep_link_when_cookieless_and_session_when_cookie_backed() {
+        let mut ext = axum::http::Extensions::new();
+        assert_eq!(
+            SiteCredentials::of(&SiteCaller::Holder(Holder::Link), &ext),
+            Some(SiteCredentials::Link)
+        );
+        assert!(!SiteCredentials::Link.visitor());
+        assert_eq!(
+            serde_json::to_string(&SiteCredentials::Link).unwrap(),
+            "\"link\""
+        );
+        assert_eq!(
+            serde_json::from_str::<SiteCredentials>("\"link\"").unwrap(),
+            SiteCredentials::Link
+        );
+        // Any non-Link holder without a session hash yields no credentials.
+        assert_eq!(
+            SiteCredentials::of(&SiteCaller::Holder(Holder::Owner), &ext),
+            None
+        );
+        // With a SiteSessionHash, Holder::Link keeps its session credentials.
+        ext.insert(SiteSessionHash("a".repeat(64)));
+        assert_eq!(
+            SiteCredentials::of(&SiteCaller::Holder(Holder::Link), &ext),
+            Some(SiteCredentials::Session("a".repeat(64)))
+        );
     }
 }
