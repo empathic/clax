@@ -35,6 +35,7 @@ import { COMMENTS_OFF } from "../failure";
 import { CapError, SPECTATING } from "./errors";
 import { SHELL_QUIET_MS, frameGesture, frameGestureStrict } from "./gesture";
 import type { HandlerFactory } from "./host";
+import { type ComposerPlacement, isComposerPlacement } from "../view/composer-place";
 import type { Working } from "../view/working-model";
 import type { pageWorking } from "./working-page";
 
@@ -103,6 +104,22 @@ const optText = (v: unknown, max: number, name: string): string | null => {
   return v;
 };
 const finite = (v: unknown) => typeof v === "number" && Number.isFinite(v);
+
+function checkPlacement(v: unknown): ComposerPlacement {
+  if (v === undefined) return "near";
+  if (isComposerPlacement(v)) return v;
+  throw invalid('placement is "near", "side" or "corner"');
+}
+
+function checkBox(v: unknown): Box | null {
+  if (v === undefined || v === null) return null;
+  if (typeof v !== "object") throw invalid("atRect is a rectangle");
+  const r = v as Record<string, unknown>;
+  if (!(["x", "y", "w", "h"] as const).every(k => finite(r[k])) || (r.w as number) < 0 || (r.h as number) < 0) {
+    throw invalid("atRect holds finite coordinates and non-negative size");
+  }
+  return { x: r.x as number, y: r.y as number, w: r.w as number, h: r.h as number };
+}
 
 /** An area's placement, rebuilt field by field: its fractions and its
  * optional fingerprint (the daemon checks their ranges). */
@@ -408,15 +425,17 @@ export const commentsHandler: HandlerFactory = (env, grants) => {
       if (disposed) throw closed();
       switch (method) {
         case "openComposer": {
-          const d = (args[0] ?? {}) as { anchor?: unknown; clipPng?: unknown; clipError?: unknown };
+          const d = (args[0] ?? {}) as { anchor?: unknown; clipPng?: unknown; clipError?: unknown; placement?: unknown };
           const anchor = pageAnchor(d.anchor, pageFile());
+          const placement = checkPlacement(d.placement);
           const u = ui();
           // Only from the viewer's own gesture (gesture.ts says exactly what counts); never at load.
           if (!gestured()) return { opened: false };
           opening();
           const clip = d.clipPng instanceof ArrayBuffer && d.clipPng.byteLength > 0 && d.clipPng.byteLength <= MAX_CLIP_BYTES ? new Blob([d.clipPng], { type: "image/png" }) : null;
           const clipError = clip ? undefined : typeof d.clipError === "string" ? d.clipError.slice(0, 200) : d.clipPng instanceof ArrayBuffer ? "the screenshot was too large" : undefined;
-          return { opened: u.openComposer({ anchor, version: env.version, clip, clipError }) };
+          const targetRect = anchor.rect ? { x: anchor.rect.x, y: anchor.rect.y, w: anchor.rect.w, h: anchor.rect.h } : null;
+          return { opened: u.openComposer({ anchor, version: env.version, clip, clipError, placement, targetRect }) };
         }
         case "create": {
           writable();
@@ -496,7 +515,7 @@ export const commentsHandler: HandlerFactory = (env, grants) => {
           return null;
         case "compose": {
           if (!custom) throw invalid("no custom-anchors registration is live");
-          const d = (args[0] ?? {}) as { anchor?: unknown; dom?: unknown; label?: unknown; detail?: unknown; area?: unknown; clipPending?: unknown };
+          const d = (args[0] ?? {}) as { anchor?: unknown; dom?: unknown; label?: unknown; detail?: unknown; area?: unknown; clipPending?: unknown; atRect?: unknown; placement?: unknown };
           const dom = d.dom === true;
           // `area` (comments.d.ts ComposeOptions) only while comment mode is on.
           const area = d.area === true && canArea(ui().state());
@@ -510,6 +529,8 @@ export const commentsHandler: HandlerFactory = (env, grants) => {
           for (const k of ["label", "detail"] as const) {
             if (d[k] !== undefined && (typeof d[k] !== "string" || (d[k] as string).length > MAX_LABEL)) throw invalid(`${k} is text of at most ${MAX_LABEL} characters`);
           }
+          const placement = checkPlacement(d.placement);
+          const targetRect = checkBox(d.atRect);
           const file = pageFile();
           const u = ui();
           if (!gestured()) return { opened: false };
@@ -533,7 +554,7 @@ export const commentsHandler: HandlerFactory = (env, grants) => {
           if (area && dom && d.clipPending === true) {
             const nonce = clipNonce();
             const anchor: Anchor = { kind: "element", selector: d.anchor as string, custom_name: null, ...base };
-            const opened = u.openComposer({ anchor, version: env.version, clip: null, clipError: undefined, label, capturing: true, clipToken: nonce }, { area });
+            const opened = u.openComposer({ anchor, version: env.version, clip: null, clipError: undefined, label, capturing: true, clipToken: nonce, placement, targetRect }, { area });
             if (!opened) return { opened };
             pendingClips.add(nonce);
             return { opened, clipNonce: nonce };
@@ -545,7 +566,7 @@ export const commentsHandler: HandlerFactory = (env, grants) => {
             pageStarted = true;
             u.enterMode?.();
           }
-          return { opened: u.openComposer({ anchor, version: env.version, clip: null, clipError: "anchored by the page", label }, area ? { area } : undefined) };
+          return { opened: u.openComposer({ anchor, version: env.version, clip: null, clipError: "anchored by the page", label, placement, targetRect }, area ? { area } : undefined) };
         }
         case "composeClip": {
           // The clip for a composer an area compose opened; a nonce is used once.

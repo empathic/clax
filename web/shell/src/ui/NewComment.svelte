@@ -8,7 +8,9 @@
   // text and says why in the composer's status line. It loads apart from the
   // sidebar, with whole-comment.ts (Sidebar.svelte imports it when given
   // `compose`).
+  import { untrack } from "svelte";
   import Composer from "./Composer.svelte";
+  import { clearCommentDraft, loadCommentDraft, saveCommentDraft, wholeDraftKey } from "../view/comment-drafts";
   import { WHOLE_LABEL, type WholeHost, postWhole, wholeDraft } from "../view/whole-comment";
   import { POST_FAILED, failureText } from "../failure";
   import { connKept } from "../conn-notice";
@@ -17,19 +19,30 @@
   let { version, host, onText }: { version: number; host: WholeHost; onText?(text: string): void } = $props();
   let open = $state(false);
   let opener: HTMLButtonElement | undefined = $state();
+  const key = $derived(wholeDraftKey(host.id));
+  let saved = $state(untrack(() => loadCommentDraft(wholeDraftKey(host.id))));
+  $effect(() => { saved = loadCommentDraft(key); });
   const draft = $derived(wholeDraft(version, `whole-${version}`));
   // While it holds text, the connection notice says what was written is kept.
-  const typed = (text: string) => { connKept("new-comment", !!text.trim()); onText?.(text); };
+  const typed = (text: string, reason: "input" | "close" = "input") => {
+    connKept("new-comment", !!text.trim());
+    onText?.(text);
+    if (reason === "input") {
+      saved = text.trim() ? text : "";
+      saveCommentDraft(key, text);
+    }
+  };
   // Focus goes back to the box when the composer closes.
   const close = () => { open = false; queueMicrotask(() => opener?.focus()); };
+  const cancel = () => { saved = ""; clearCommentDraft(key); close(); };
 </script>
 
 <div class="new-comment">
   {#if open}
-    <Composer {draft} onText={typed} inline={e => failureText(POST_FAILED, e)} onCancel={close} onSubmit={async body => { await postWhole(host, version, body); close(); }} />
+    <Composer {draft} initialBody={saved} onText={typed} inline={e => failureText(POST_FAILED, e)} onCancel={cancel} onSubmit={async body => { await postWhole(host, version, body); saved = ""; clearCommentDraft(key); close(); }} />
   {:else}
     <button type="button" class="new-comment-open" bind:this={opener} aria-label={`New comment on ${WHOLE_LABEL.toLowerCase()}`}
-      onclick={() => { open = true; }}><span class="plus" aria-hidden="true">+</span>New comment<span class="muted small">on the whole artifact</span></button>
+      onclick={() => { open = true; }}><span class="plus" aria-hidden="true">+</span>New comment<span class="muted small">{saved.trim() ? "Draft saved" : "on the whole artifact"}</span></button>
   {/if}
 </div>
 

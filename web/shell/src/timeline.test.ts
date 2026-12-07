@@ -153,13 +153,13 @@ describe("Reply drafts across the views", () => {
     s.view.unmount();
   });
 
-  it("keeps no draft without a view (the extension's side panel)", () => {
+  it("keeps a reply draft without a view (the extension's side panel) across remounts", () => {
     const first = setup({ view: undefined });
     type(reply(first.root, first.a)!, "half a thought");
     first.view.unmount();
-    // The same thread in a new sidebar.
+    // The same thread in a new sidebar restores its persisted draft.
     const again = mount(Sidebar, { ...first.props, view: undefined });
-    expect(reply(again.root, first.a)!.value).toBe("");
+    expect(reply(again.root, first.a)!.value).toBe("half a thought");
     again.unmount();
   });
 });

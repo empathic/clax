@@ -22,6 +22,7 @@ import { type Recorder, installDiagnostics } from "../../sdk/src/diagnostics";
 import { forgetReporter as forgetKept } from "../../sdk/src/keystore";
 import { ReporterClient, type ReporterAuth } from "../../sdk/src/reporter";
 import type { DiagLine, Report } from "../../sdk/src/types";
+import { forgetOverlayDrafts } from "./drafts";
 import { Session, externalIdOf } from "./model";
 import { CONTEXT_TIMEOUT_MS, type Given, type HostContext, type Mode, type OverlayOptions } from "./options";
 import Overlay from "./Overlay.svelte";
@@ -77,6 +78,7 @@ export async function forgetReporter(r: ReporterRef): Promise<void> {
   for (const k of ["instance", "queue", "user"] as const) if (typeof r?.[k] !== "string" || !r[k]) throw new TypeError(`Clax.forgetReporter: ${k} must be a non-empty string`);
   const instance = r.instance.replace(/\/+$/, "");
   checkInstance(instance, "Clax.forgetReporter");
+  try { forgetOverlayDrafts(r.queue); } catch { /* ignore */ }
   await forgetKept(instance, r.queue, r.user);
 }
 
@@ -141,7 +143,7 @@ export function overlay(opts: OverlayOptions, doc: Document = document): Overlay
   const app = mount(Overlay, {
     target,
     props: {
-      client, doc, host, session,
+      client, doc, host, session, queue: opts.queue,
       picker: (onPick: (p: Picked) => void, onCancel: () => void, onHover?: (what: string | null) => void) => commentPicker(doc, onPick, onCancel, onHover),
       externalId: externalIdOf(doc, opts.externalId),
       launcher: opts.launcher ?? "corner",
@@ -165,7 +167,10 @@ export function overlay(opts: OverlayOptions, doc: Document = document): Overlay
       if (event === "badge" && lastBadge !== null) (fn as (n: number) => void)(lastBadge);
       return () => { set.delete(fn); };
     },
-    forget: () => client.forget(),
+    forget: async () => {
+      try { forgetOverlayDrafts(opts.queue); } catch { /* ignore */ }
+      await client.forget();
+    },
     close() {
       if (!open) return;
       open = false;

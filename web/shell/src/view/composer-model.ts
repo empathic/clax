@@ -1,5 +1,6 @@
-import type { Anchor } from "../../../bridge/src/protocol";
+import type { Anchor, Box } from "../../../bridge/src/protocol";
 import { areaLabel, respaced } from "../threads";
+import type { ComposerPlacement } from "./composer-place";
 
 export { respaced };
 
@@ -12,7 +13,21 @@ export { respaced };
 /** `byPage`: the page opened (or moved) this composer through the `comments`
  * capability, not the viewer's own pick, so its Post takes only a pointer's
  * click (`guardedAction`). */
-export type Draft = { pickId: string; anchor: Anchor; version: number; clip: Blob | null; clipError?: string; label?: string; capturing?: boolean; clipToken?: string; byPage?: boolean; shown?: string };
+export type Draft = {
+  pickId: string;
+  anchor: Anchor;
+  version: number;
+  clip: Blob | null;
+  clipError?: string;
+  label?: string;
+  capturing?: boolean;
+  clipToken?: string;
+  byPage?: boolean;
+  shown?: string;
+  initialBody?: string;
+  placement?: ComposerPlacement;
+  targetRect?: Box | null;
+};
 
 /** How long a composer waits for a screenshot still being taken before it
  * says none was taken (the bridge's clip limit plus a margin; settable for tests). */
