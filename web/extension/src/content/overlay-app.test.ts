@@ -397,4 +397,27 @@ describe("the overlay", () => {
     tell({ t: "close-composer", pickId: "0".repeat(32), posted: true });
     expect(document.documentElement.style.cursor).toBe("");
   });
+
+  it("reports non-empty text selection as busy, deduplicated, and ignores whitespace-only selections", () => {
+    let sel: { isCollapsed: boolean; toString(): string } | null = { isCollapsed: true, toString: () => "" };
+    vi.spyOn(document, "getSelection").mockImplementation(() => sel as unknown as Selection);
+    sent = [];
+
+    // Whitespace-only selection does not mark busy.
+    sel = { isCollapsed: false, toString: () => "   \n " };
+    document.dispatchEvent(new Event("selectionchange"));
+    expect(sent).toEqual([]);
+
+    // Non-empty selection marks busy once, even across repeated selectionchange events.
+    sel = { isCollapsed: false, toString: () => "Save" };
+    document.dispatchEvent(new Event("selectionchange"));
+    document.dispatchEvent(new Event("selectionchange"));
+    expect(sent).toEqual([{ t: "busy", on: true }]);
+
+    // Collapsing clears busy once.
+    sel = { isCollapsed: true, toString: () => "" };
+    document.dispatchEvent(new Event("selectionchange"));
+    document.dispatchEvent(new Event("selectionchange"));
+    expect(sent).toEqual([{ t: "busy", on: true }, { t: "busy", on: false }]);
+  });
 });
