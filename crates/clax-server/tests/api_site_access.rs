@@ -811,6 +811,26 @@ async fn a_frame_without_the_sites_cookies_is_told_so_rather_than_sent_to_sign_i
                 && html.contains("document.requestStorageAccess"),
             "{html}"
         );
+        // A refusal without the viewer's activation shows a button whose
+        // press asks again; its style runs under the same nonce as the script.
+        let nonce = csp
+            .split("'nonce-")
+            .nth(1)
+            .and_then(|r| r.split('\'').next())
+            .unwrap();
+        assert!(csp.contains(&format!("style-src 'nonce-{nonce}'")), "{csp}");
+        assert!(
+            html.contains(&format!("<style nonce=\"{nonce}\">"))
+                && html.contains(&format!("<script nonce=\"{nonce}\">"))
+                && html.contains("<main hidden>")
+                && html.contains("<button type=\"button\">Load the page</button>")
+                && html.contains("granted:!1,waiting:!0"),
+            "{html}"
+        );
+        assert!(
+            !html.contains("{nonce}") && !html.contains("{list}"),
+            "{html}"
+        );
         assert!(!html.contains("secret words"), "{html}");
     }
     // A frame that holds the state cookie, and any top-level visit, still
@@ -5580,5 +5600,1185 @@ async fn a_draft_on_a_site_served_elsewhere_is_served_by_the_instance() {
     assert_eq!(
         *sites.handing.get().unwrap().handed.lock().unwrap(),
         [format!("GET {url}")]
+    );
+}
+
+#[tokio::test]
+async fn turning_the_link_off_closes_a_link_viewers_room_socket() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let aid = site.room_artifact("Board").await;
+    let link = format!("/api/hosted/artifacts/{aid}/link");
+    let set = |access: Value| {
+        site.send(
+            &owner,
+            reqwest::Method::PUT,
+            &link,
+            json!({"access": access}),
+        )
+    };
+    let (s, v) = set(json!("viewer")).await;
+    assert_eq!(s, 200, "{v}");
+    let viewer_cookie = site.site_cookie(&Browser::default(), &aid).await;
+    let mut viewers = site
+        .holder_room(&aid, &viewer_cookie, "000000000000000l")
+        .await;
+    let owner_cookie = site.site_cookie(&owner, &aid).await;
+    let mut owners = site
+        .holder_room(&aid, &owner_cookie, "000000000000000o")
+        .await;
+    // A change that keeps the link leaves the link viewer's socket open.
+    assert_eq!(set(json!("commenter")).await.0, 200);
+    stays_open(&mut viewers).await;
+    assert_eq!(set(Value::Null).await.0, 200);
+    let (code, reason) = closed(&mut viewers).await;
+    assert_eq!((code, reason.as_str()), REVOKED);
+    stays_open(&mut owners).await;
+}
+
+#[tokio::test]
+async fn signing_out_closes_the_room_sockets_of_the_browsers_site_sessions() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let aid = site.room_artifact("Board").await;
+    let (sam, sam_pid) = site.member(&owner, "Sam").await;
+    site.share(&owner, &aid, &sam_pid).await;
+    let sam_cookie = site.site_cookie(&sam, &aid).await;
+    let mut sams = site
+        .holder_room(&aid, &sam_cookie, "000000000000000s")
+        .await;
+    let owner_cookie = site.site_cookie(&owner, &aid).await;
+    let mut owners = site
+        .holder_room(&aid, &owner_cookie, "000000000000000o")
+        .await;
+    let (s, _) = site
+        .send(
+            &owner,
+            reqwest::Method::POST,
+            "/api/hosted/signout",
+            json!({}),
+        )
+        .await;
+    assert_eq!(s, 204);
+    let (code, reason) = closed(&mut owners).await;
+    assert_eq!((code, reason.as_str()), REVOKED);
+    stays_open(&mut sams).await;
+}
+
+#[tokio::test]
+async fn removing_a_person_closes_their_room_socket() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let aid = site.room_artifact("Board").await;
+    let (sam, sam_pid) = site.member(&owner, "Sam").await;
+    site.share(&owner, &aid, &sam_pid).await;
+    let sam_cookie = site.site_cookie(&sam, &aid).await;
+    let mut sams = site
+        .holder_room(&aid, &sam_cookie, "000000000000000s")
+        .await;
+    let owner_cookie = site.site_cookie(&owner, &aid).await;
+    let mut owners = site
+        .holder_room(&aid, &owner_cookie, "000000000000000o")
+        .await;
+    let (s, v) = site
+        .send(
+            &owner,
+            reqwest::Method::DELETE,
+            &format!("/api/people/{sam_pid}"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let (code, reason) = closed(&mut sams).await;
+    assert_eq!((code, reason.as_str()), REVOKED);
+    stays_open(&mut owners).await;
+}
+
+/// Narrowing a person's rights takes away what their old rights let them
+/// read: their room socket on its site closes. (On a hosted Clax an invite
+/// makes a new person only; a person's rights change in People.)
+#[tokio::test]
+async fn narrowing_a_persons_rights_closes_their_room_socket() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let aid = site.room_artifact("Board").await;
+    let (sam, sam_pid) = site.member(&owner, "Sam").await;
+    let rights_at = format!("/api/people/{sam_pid}/rights");
+    let set_rights = |rights: Value| {
+        site.send(
+            &owner,
+            reqwest::Method::PUT,
+            &rights_at,
+            json!({"rights": rights}),
+        )
+    };
+    let reads = json!({"type": "clax-artifacts", "actions": ["read"], "locations": ["*"]});
+    let (s, v) = set_rights(json!([reads])).await;
+    assert_eq!(s, 200, "{v}");
+    let sam_cookie = site.site_cookie(&sam, &aid).await;
+    let mut sams = site
+        .holder_room(&aid, &sam_cookie, "000000000000000s")
+        .await;
+    let owner_cookie = site.site_cookie(&owner, &aid).await;
+    let mut owners = site
+        .holder_room(&aid, &owner_cookie, "000000000000000o")
+        .await;
+    let (s, v) = set_rights(json!([])).await;
+    assert_eq!(s, 200, "{v}");
+    let (code, reason) = closed(&mut sams).await;
+    assert_eq!((code, reason.as_str()), REVOKED);
+    stays_open(&mut owners).await;
+}
+
+/// On a hosted Clax a person reads a site only from a browser that redeemed
+/// their invite (or signed in another way that keeps them a person), so
+/// revoking that invite afterwards changes nothing: the invite is used, the
+/// person stays one, and the room socket the revocation has checked again
+/// stays open.
+#[tokio::test]
+async fn revoking_a_redeemed_invite_leaves_its_persons_room_socket_open() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let aid = site.room_artifact("Board").await;
+    let (sam, sam_pid) = site.member(&owner, "Sam").await;
+    site.share(&owner, &aid, &sam_pid).await;
+    let sam_cookie = site.site_cookie(&sam, &aid).await;
+    let mut sams = site
+        .holder_room(&aid, &sam_cookie, "000000000000000s")
+        .await;
+    let (s, v) = site
+        .send(
+            &owner,
+            reqwest::Method::GET,
+            "/api/people/invites",
+            Value::Null,
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let invites = v["invites"].as_array().unwrap();
+    let sams_invite = invites
+        .iter()
+        .find(|i| i["person"]["public_id"] == sam_pid.as_str())
+        .unwrap_or_else(|| panic!("{v}"));
+    let (s, v) = site
+        .send(
+            &owner,
+            reqwest::Method::DELETE,
+            &format!(
+                "/api/people/invites/{}",
+                sams_invite["id"].as_str().unwrap()
+            ),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    assert!(v["invite"]["used_at"].is_string(), "{v}");
+    assert!(
+        v["invite"]["revoked_at"].is_null(),
+        "used, so unchanged: {v}"
+    );
+    stays_open(&mut sams).await;
+}
+
+/// A site room socket in use renews its site session, so it outlives the
+/// session's hour counted from its opening: an unrelated access change
+/// past that hour leaves it open, while one opened as long ago and unused
+/// since closes; the holder losing the right still closes it.
+#[tokio::test]
+async fn a_site_room_socket_in_use_outlives_its_sessions_first_hour() {
+    use clax_store::site_sessions::{SITE_SESSION_RENEW_SECS, SITE_SESSION_TTL_SECS};
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let aid = site.room_artifact("Board").await;
+    let (sam, sam_pid) = site.member(&owner, "Sam").await;
+    let (mia, _) = site.member(&owner, "Mia").await;
+    let share = site.share(&owner, &aid, &sam_pid).await;
+    let sam_cookie = site.site_cookie(&sam, &aid).await;
+    let mut sams = site
+        .holder_room(&aid, &sam_cookie, "000000000000000s")
+        .await;
+    let owner_cookie = site.site_cookie(&owner, &aid).await;
+    let mut owners = site
+        .holder_room(&aid, &owner_cookie, "000000000000000o")
+        .await;
+    // Sam's page sends messages through the hour; the owner's sends none.
+    for _ in 0..(SITE_SESSION_TTL_SECS / SITE_SESSION_RENEW_SECS) {
+        site.clock.advance(SITE_SESSION_RENEW_SECS);
+        stays_open(&mut sams).await;
+    }
+    site.clock.advance(SITE_SESSION_RENEW_SECS);
+    // Someone else signing out asks every holder's socket to be checked.
+    let (s, _) = site
+        .send(
+            &mia,
+            reqwest::Method::POST,
+            "/api/hosted/signout",
+            json!({}),
+        )
+        .await;
+    assert_eq!(s, 204);
+    stays_open(&mut sams).await;
+    let (code, reason) = closed(&mut owners).await;
+    assert_eq!(
+        (code, reason.as_str()),
+        REVOKED,
+        "the unused session expired"
+    );
+    let (s, _) = site
+        .send(
+            &owner,
+            reqwest::Method::DELETE,
+            &format!("/api/hosted/artifacts/{aid}/shares/{share}"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(s, 200);
+    let (code, reason) = closed(&mut sams).await;
+    assert_eq!((code, reason.as_str()), REVOKED);
+}
+
+/// A site's room socket as a Durable Object holds it
+/// (`clax_server::routes::room::RoomSocket`, reopened after a wake by
+/// `room::reopen` from the site credentials its attachment keeps): it
+/// reopens as its holder while they read the artifact, and asks to be
+/// checked again when who may read changes, after which it neither stays
+/// nor reopens.
+#[tokio::test]
+async fn a_kept_site_room_socket_reopens_as_its_holder_while_they_read() {
+    use clax_http::identity::SocketCredentials;
+    use clax_http::site_access::SiteCredentials;
+    use clax_server::routes::room::{self, RoomStep};
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let aid = site.room_artifact("Board").await;
+    let (sam, sam_pid) = site.member(&owner, "Sam").await;
+    let share = site.share(&owner, &aid, &sam_pid).await;
+    let kept = |cookie: &str| {
+        let value = cookie.split_once('=').unwrap().1;
+        SiteCredentials::Session(clax_core::secret::sha256_hex(value))
+    };
+    let sams = kept(&site.site_cookie(&sam, &aid).await);
+    let owners = kept(&site.site_cookie(&owner, &aid).await);
+    let s = &site.ts.state;
+    // What the site API's room route keeps beside them: no hosted session
+    // and no viewer cookie (the owner's would carry the token's tag).
+    let none = SocketCredentials::default();
+    let Some(Ok((mut sam_room, first))) =
+        room::reopen(s, &aid, "000000000000000s", &[], &none, Some(&sams)).await
+    else {
+        panic!("Sam's socket reopens");
+    };
+    assert!(first[0].contains("welcome"), "{first:?}");
+    assert_eq!(sam_room.site(), Some(&sams));
+    let Some(Ok((mut owner_room, _))) =
+        room::reopen(s, &aid, "000000000000000o", &[], &none, Some(&owners)).await
+    else {
+        panic!("the owner's socket reopens");
+    };
+    // A session that is not one, or another artifact's, reopens nothing.
+    let other = site.room_artifact("Other").await;
+    let forged = SiteCredentials::Session("0".repeat(64));
+    for (a, c) in [(&aid, &forged), (&other, &sams)] {
+        assert!(
+            room::reopen(s, a, "000000000000000f", &[], &none, Some(c))
+                .await
+                .is_none()
+        );
+    }
+    let (st, _) = site
+        .send(
+            &owner,
+            reqwest::Method::DELETE,
+            &format!("/api/hosted/artifacts/{aid}/shares/{share}"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(st, 200);
+    let recheck = |steps: Vec<RoomStep>| {
+        steps.into_iter().find_map(|s| match s {
+            RoomStep::Recheck(c) => Some(c),
+            _ => None,
+        })
+    };
+    let sam_check = recheck(sam_room.drain()).expect("Sam's socket asks to be checked");
+    assert!(!sam_check.stays(s).await, "Sam no longer reads it");
+    let owner_check = recheck(owner_room.drain()).expect("the owner's socket asks too");
+    assert!(owner_check.stays(s).await, "the owner still reads it");
+    assert!(
+        room::reopen(s, &aid, "000000000000000s", &[], &none, Some(&sams))
+            .await
+            .is_none(),
+        "after a wake Sam's socket stays closed"
+    );
+}
+
+#[tokio::test]
+async fn a_kept_visitor_room_socket_reopens_while_the_site_is_open_to_the_world() {
+    use clax_http::identity::SocketCredentials;
+    use clax_http::site_access::SiteCredentials;
+    use clax_server::routes::room::{self, RoomStep};
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let (aid, _) = site.guestbook().await;
+    site.site_access(&owner, &aid, "world").await;
+    let me: Value = site
+        .visitor_api(&aid, reqwest::Method::GET, "whoami", None)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(me["kind"], "visitor", "{me}");
+    let kept = SiteCredentials::Visitor(me["id"].as_str().unwrap().to_string());
+    let s = &site.ts.state;
+    let none = SocketCredentials::default();
+    let Some(Ok((mut socket, _))) =
+        room::reopen(s, &aid, "000000000000000v", &[], &none, Some(&kept)).await
+    else {
+        panic!("the visitor's socket reopens");
+    };
+    // Who may read changing elsewhere asks nothing of a visitor's socket.
+    let (sam, _) = site.member(&owner, "Sam").await;
+    let (st, _) = site
+        .send(
+            &sam,
+            reqwest::Method::POST,
+            "/api/hosted/signout",
+            json!({}),
+        )
+        .await;
+    assert_eq!(st, 204);
+    assert!(
+        !socket
+            .drain()
+            .iter()
+            .any(|s| matches!(s, RoomStep::Recheck(_) | RoomStep::Close(..)))
+    );
+    site.site_access(&owner, &aid, "private").await;
+    assert!(socket.drain().contains(&RoomStep::Close(4403, "revoked")));
+    assert!(
+        room::reopen(s, &aid, "000000000000000v", &[], &none, Some(&kept))
+            .await
+            .is_none(),
+        "closed to the world, it reopens no visitor's socket"
+    );
+}
+
+// The reach rule on a hosted Clax: the owner is a person with extra powers,
+// never universal access, so another person's site opens to them only as
+// the artifacts shared with them, or open by their link, do.
+
+impl Site {
+    /// An artifact person `b` starts in their browser (the gallery's New):
+    /// theirs, beyond the owner's reach.
+    async fn made_by(&self, b: &Browser, title: &str) -> String {
+        let (s, v) = self
+            .send(
+                b,
+                reqwest::Method::POST,
+                "/api/artifacts:new",
+                json!({"title": title, "brief": "x"}),
+            )
+            .await;
+        assert_eq!(s, 201, "{v}");
+        v["artifact"]["id"].as_str().unwrap().to_string()
+    }
+
+    /// `b`'s public ID.
+    async fn pid(&self, b: &Browser) -> String {
+        let (_, me) = self
+            .send(b, reqwest::Method::GET, "/api/hosted/me", Value::Null)
+            .await;
+        me["person"]["public_id"].as_str().unwrap().to_string()
+    }
+
+    /// A site API request on `aid`'s host from its own origin, with site
+    /// cookie `cookie`.
+    async fn site_api(
+        &self,
+        aid: &str,
+        cookie: &str,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> (u16, Value) {
+        let mut r = self
+            .raw
+            .request(method, format!("{}/_clax/api/{path}", self.ts.base))
+            .header(HOST, self.site_host(aid))
+            .header(ORIGIN, format!("http://{}", self.site_host(aid)))
+            .header(COOKIE, cookie);
+        if let Some(b) = body {
+            r = r.json(&b);
+        }
+        let res = r.send().await.unwrap();
+        let s = res.status().as_u16();
+        (s, res.json().await.unwrap_or(Value::Null))
+    }
+}
+
+#[tokio::test]
+async fn the_owner_signs_in_to_no_site_of_another_persons_page() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let (mia, _) = site.member(&owner, "Mia").await;
+    let mias = site.made_by(&mia, "Mia's plan").await;
+    // Mia signs in to her own site.
+    let (s, _) = site.code(&mia, &mias, json!({})).await;
+    assert_eq!(s, 200);
+    // The owner's browser and the owner's token mint no code for it.
+    let (s, _) = site.code(&owner, &mias, json!({})).await;
+    assert_eq!(s, 404);
+    let r = site
+        .ts
+        .authed(
+            site.ts
+                .client
+                .post(format!("{}/api/artifacts/{mias}/site-code", site.ts.base)),
+        )
+        .header(HOST, site.public_host())
+        .header(ORIGIN, &site.origin)
+        .json(&json!({"state": STATE}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404);
+    // A top-level visit is sent to the page, which is not there for them.
+    let host = site.site_host(&mias);
+    let r = site
+        .public(
+            &owner,
+            reqwest::Method::GET,
+            &format!("/site-signin?host={host}&next=%2F&state={STATE}"),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 302);
+    assert_eq!(r.headers()[LOCATION], format!("/a/{mias}"));
+    let r = site
+        .public(&owner, reqwest::Method::GET, &format!("/a/{mias}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404);
+    // And the site itself serves the owner nothing.
+    assert_eq!(site.on_site(&mias, "/", None).await.status(), 401);
+}
+
+#[tokio::test]
+async fn a_page_shared_with_the_owner_opens_on_its_site_at_the_shares_level_alone() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let owner_pid = site.pid(&owner).await;
+    let (mia, _) = site.member(&owner, "Mia").await;
+    let mias = site.made_by(&mia, "Mia's plan").await;
+    let shares = format!("/api/hosted/artifacts/{mias}/shares");
+    let (s, v) = site
+        .send(
+            &mia,
+            reqwest::Method::PUT,
+            &shares,
+            json!({"person": owner_pid, "access": "viewer"}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let share = v["share"]["id"].as_str().unwrap().to_string();
+    let cookie = site.site_cookie(&owner, &mias).await;
+    assert_eq!(site.on_site(&mias, "/", Some(&cookie)).await.status(), 200);
+    // The owner reads as a viewer of Mia's page, never as its admin.
+    let (s, v) = site
+        .site_api(&mias, &cookie, reqwest::Method::GET, "whoami", None)
+        .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["kind"], "owner", "{v}");
+    assert_ne!(v["level"], "admin", "{v}");
+    assert_eq!(v["can_edit"], false, "{v}");
+    // A viewer uploads nothing to it.
+    let form = reqwest::multipart::Form::new().part(
+        "file",
+        reqwest::multipart::Part::bytes(clax_testkit::FAKE_PNG.to_vec())
+            .file_name("a.png")
+            .mime_str("image/png")
+            .unwrap(),
+    );
+    let r = site
+        .raw
+        .post(format!("{}/_clax/api/assets", site.ts.base))
+        .header(HOST, site.site_host(&mias))
+        .header(ORIGIN, format!("http://{}", site.site_host(&mias)))
+        .header(COOKIE, &cookie)
+        .multipart(form)
+        .send()
+        .await
+        .unwrap();
+    let status = r.status().as_u16();
+    assert!(
+        status == 403 || status == 404,
+        "upload: {status} {}",
+        r.text().await.unwrap()
+    );
+    let (_, assets) = site
+        .send(
+            &mia,
+            reqwest::Method::GET,
+            &format!("/api/artifacts/{mias}/assets"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(assets["assets"], json!([]), "{assets}");
+    // Once Mia ends the share, the owner's next request is refused.
+    let (s, _) = site
+        .send(
+            &mia,
+            reqwest::Method::DELETE,
+            &format!("{shares}/{share}"),
+            Value::Null,
+        )
+        .await;
+    assert!(s == 200 || s == 204, "{s}");
+    assert_eq!(site.on_site(&mias, "/", Some(&cookie)).await.status(), 401);
+}
+
+#[tokio::test]
+async fn only_its_maker_opens_a_persons_site_to_the_world_and_revoking_them_takes_it_down() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let owner_pid = site.pid(&owner).await;
+    let (mia, mia_pid) = site.member(&owner, "Mia").await;
+    let mias = site.made_by(&mia, "Mia's plan").await;
+    // Out of the owner's reach, it is not there for them to open.
+    let (s, v) = site.site_access(&owner, &mias, "world").await;
+    assert_eq!(s, 404, "{v}");
+    // Shared with the owner to edit, it is still Mia's to manage.
+    let (s, v) = site
+        .send(
+            &mia,
+            reqwest::Method::PUT,
+            &format!("/api/hosted/artifacts/{mias}/shares"),
+            json!({"person": owner_pid, "access": "editor"}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let (s, v) = site.site_access(&owner, &mias, "world").await;
+    assert_eq!((s, code_of(&v)), (403, "admin_only"), "{v}");
+    assert_eq!(site.on_site(&mias, "/", None).await.status(), 401);
+    // Mia opens it, and anyone reads it: her choice, no leak.
+    let (s, v) = site.site_access(&mia, &mias, "world").await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(site.on_site(&mias, "/", None).await.status(), 200);
+    // Revoking Mia takes her pages down, her world site too, until she is
+    // reinstated.
+    let (s, v) = site
+        .send(
+            &owner,
+            reqwest::Method::DELETE,
+            &format!("/api/people/{mia_pid}"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(site.on_site(&mias, "/", None).await.status(), 401);
+    let (s, v) = site
+        .send(
+            &owner,
+            reqwest::Method::POST,
+            &format!("/api/people/{mia_pid}/reinstate"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(site.on_site(&mias, "/", None).await.status(), 200);
+}
+
+#[tokio::test]
+async fn only_its_maker_serves_a_persons_site_unrestricted() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let owner_pid = site.pid(&owner).await;
+    let (mia, _) = site.member(&owner, "Mia").await;
+    let mias = site.made_by(&mia, "Mia's plan").await;
+    // Shared with the owner to edit, it is still Mia's to manage.
+    let (s, v) = site
+        .send(
+            &mia,
+            reqwest::Method::PUT,
+            &format!("/api/hosted/artifacts/{mias}/shares"),
+            json!({"person": owner_pid, "access": "editor"}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    for v in ["unrestricted", "self"] {
+        let (s, body) = site.content_security_policy(&owner, &mias, v).await;
+        assert_eq!((s, code_of(&body)), (403, "admin_only"), "{v}: {body}");
+    }
+    let aid = clax_core::ArtifactId::parse(&mias).unwrap();
+    assert_eq!(
+        site.ts.store.content_security_policy(&aid).unwrap(),
+        clax_store::site_sessions::ContentSecurityPolicy::SelfOnly
+    );
+    // Mia, its maker, serves it unrestricted, from her browser, and returns
+    // it to `self`.
+    let (s, v) = site
+        .content_security_policy(&mia, &mias, "unrestricted")
+        .await;
+    assert_eq!(
+        (s, &v["artifact"]["content_security_policy"]),
+        (200, &json!("unrestricted")),
+        "{v}"
+    );
+    let (s, v) = site.content_security_policy(&owner, &mias, "self").await;
+    assert_eq!((s, code_of(&v)), (403, "admin_only"), "{v}");
+    let (s, v) = site.content_security_policy(&mia, &mias, "self").await;
+    assert_eq!(
+        (s, &v["artifact"]["content_security_policy"]),
+        (200, &json!("self")),
+        "{v}"
+    );
+}
+
+#[tokio::test]
+async fn revoking_a_person_closes_their_world_sites_visitor_sockets() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let (mia, mia_pid) = site.member(&owner, "Mia").await;
+    let board = site.room_artifact("Board").await;
+    let (mias, _) = site
+        .ts
+        .store
+        .fork_artifact_async(
+            &clax_core::audit::AuditCtx::DAEMON,
+            &clax_core::ArtifactId::parse(&board).unwrap(),
+            None,
+            Some(&mia_pid),
+            None,
+        )
+        .await
+        .unwrap();
+    let mias = mias.id;
+    let (s, v) = site.site_access(&mia, &mias, "world").await;
+    assert_eq!(s, 200, "{v}");
+    let mut visitor = site.visitor_room(&mias).await;
+    let welcome = visitor.next().await.unwrap().unwrap();
+    assert!(welcome.to_text().unwrap().contains("welcome"), "{welcome}");
+    let (s, v) = site
+        .send(
+            &owner,
+            reqwest::Method::DELETE,
+            &format!("/api/people/{mia_pid}"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let (code, reason) = closed(&mut visitor).await;
+    assert_eq!((code, reason.as_str()), REVOKED);
+}
+
+#[tokio::test]
+async fn a_cookieless_frame_on_a_hosted_link_shared_site_loads_directly_until_link_is_turned_off() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let aid = site.artifact("Public plan").await;
+    let link = format!("/api/hosted/artifacts/{aid}/link");
+    let (s, v) = site
+        .send(
+            &owner,
+            reqwest::Method::PUT,
+            &link,
+            json!({"access": "viewer"}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let host = site.site_host(&aid);
+    let site_origin = format!("http://{host}");
+
+    // Framed /_clax/session without cookies redirects straight to `next`,
+    // setting no cookie and spending the presented code.
+    let (s, src) = site
+        .code(
+            &Browser::default(),
+            &aid,
+            json!({"next": "/_clax/v/1/", "partitioned": true}),
+        )
+        .await;
+    assert_eq!(s, 200);
+    let path = &src[src.find("/_clax/session").unwrap()..];
+    let r = site
+        .raw
+        .get(format!("{}{path}", site.ts.base))
+        .header(HOST, &host)
+        .header("sec-fetch-mode", "navigate")
+        .header("sec-fetch-dest", "iframe")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 302);
+    assert_eq!(r.headers()[LOCATION], "/_clax/v/1/");
+    assert_eq!(r.headers()["cache-control"], "no-store");
+    assert!(r.headers().get(SET_COOKIE).is_none());
+    // Replaying that spent code even with the right state cookie mints nothing.
+    let replay = site.redeem(&aid, &src).await;
+    assert!(!sets_session(&replay), "the code was spent");
+
+    // Framed navigation to the page without cookies renders 200 with private
+    // caching, CORP same-origin, no ACAO and frame-ancestors CSP.
+    let r = site
+        .raw
+        .get(format!("{}/_clax/v/1/", site.ts.base))
+        .header(HOST, &host)
+        .header("sec-fetch-mode", "navigate")
+        .header("sec-fetch-dest", "iframe")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.headers()["cache-control"], "private, no-cache");
+    assert_eq!(r.headers()["cross-origin-resource-policy"], "same-origin");
+    assert!(r.headers().get("access-control-allow-origin").is_none());
+    let csp = r.headers()["content-security-policy"].to_str().unwrap();
+    assert!(csp.starts_with("frame-ancestors 'self'"), "{csp}");
+    assert!(r.text().await.unwrap().contains("Public plan"));
+
+    // Current index in a cookieless frame is `private, no-cache`.
+    let r = site
+        .raw
+        .get(format!("{}/", site.ts.base))
+        .header(HOST, &host)
+        .header("sec-fetch-mode", "navigate")
+        .header("sec-fetch-dest", "iframe")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.headers()["cache-control"], "private, no-cache");
+
+    // Subresources, browser fetch() of HTML partials, whoami and artifact
+    // all answer 200 without cookies.
+    let css = site
+        .raw
+        .get(format!("{}/_clax/v/1/a.css", site.ts.base))
+        .header(HOST, &host)
+        .header("sec-fetch-mode", "no-cors")
+        .header("sec-fetch-dest", "style")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(css.status(), 200);
+    assert_eq!(
+        css.headers()["cache-control"],
+        "private, max-age=31536000, immutable"
+    );
+    assert_eq!(css.headers()["cross-origin-resource-policy"], "same-origin");
+
+    let partial = site
+        .raw
+        .get(format!("{}/_clax/v/1/", site.ts.base))
+        .header(HOST, &host)
+        .header("sec-fetch-mode", "cors")
+        .header("sec-fetch-dest", "empty")
+        .header(ACCEPT, "text/html")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(partial.status(), 200);
+
+    let whoami = site
+        .raw
+        .get(format!("{}/_clax/api/whoami", site.ts.base))
+        .header(HOST, &host)
+        .header("sec-fetch-mode", "cors")
+        .header("sec-fetch-dest", "empty")
+        .header("sec-fetch-site", "same-origin")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(whoami.status(), 200);
+    assert_eq!(whoami.headers()["cache-control"], "no-store");
+    let me: Value = whoami.json().await.unwrap();
+    assert_eq!(
+        me,
+        json!({"kind": "link", "level": "public", "can_edit": false}),
+        "{me}"
+    );
+
+    let art = site
+        .raw
+        .get(format!("{}/_clax/api/artifact", site.ts.base))
+        .header(HOST, &host)
+        .header("sec-fetch-site", "same-origin")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(art.status(), 200);
+
+    // Cross-origin API reads remain blocked by origin_ok (403 forbidden_origin).
+    let cross_site = site
+        .raw
+        .get(format!("{}/_clax/api/whoami", site.ts.base))
+        .header(HOST, &host)
+        .header("sec-fetch-site", "cross-site")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cross_site.status(), 403);
+    assert_eq!(
+        code_of(&cross_site.json().await.unwrap()),
+        "forbidden_origin"
+    );
+    let foreign_origin = site
+        .raw
+        .get(format!("{}/_clax/api/whoami", site.ts.base))
+        .header(HOST, &host)
+        .header(ORIGIN, "https://evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(foreign_origin.status(), 403);
+    assert_eq!(
+        code_of(&foreign_origin.json().await.unwrap()),
+        "forbidden_origin"
+    );
+
+    // Top-level navigations (browser document or curl Accept: text/html)
+    // still redirect to /site-signin so signed-in members get their first-party
+    // session.
+    for (mode, dest) in [(Some("navigate"), Some("document")), (None, None)] {
+        let mut req = site
+            .raw
+            .get(format!("{}/", site.ts.base))
+            .header(HOST, &host)
+            .header(ACCEPT, "text/html");
+        if let Some(m) = mode {
+            req = req.header("sec-fetch-mode", m);
+        }
+        if let Some(d) = dest {
+            req = req.header("sec-fetch-dest", d);
+        }
+        let r = req.send().await.unwrap();
+        assert_eq!(r.status(), 302, "{mode:?} {dest:?}");
+        assert!(
+            r.headers()[LOCATION]
+                .to_str()
+                .unwrap()
+                .starts_with(&format!("{}/site-signin?", site.origin)),
+            "{:?}",
+            r.headers()[LOCATION]
+        );
+    }
+
+    // A stale or expired site cookie is never silently downgraded to anonymous
+    // Link: framed navigation goes to /site-signin, subresource answers 401.
+    let stale_nav = site
+        .raw
+        .get(format!("{}/_clax/v/1/", site.ts.base))
+        .header(HOST, &host)
+        .header("sec-fetch-mode", "navigate")
+        .header("sec-fetch-dest", "iframe")
+        .header(COOKIE, "clax_site=expired-or-revoked")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale_nav.status(), 302);
+    assert!(
+        stale_nav.headers()[LOCATION]
+            .to_str()
+            .unwrap()
+            .contains("/site-signin?")
+    );
+    let stale_sub = site
+        .raw
+        .get(format!("{}/_clax/v/1/a.css", site.ts.base))
+        .header(HOST, &host)
+        .header(COOKIE, "clax_site=expired-or-revoked")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale_sub.status(), 401);
+
+    // Turning the link off immediately cuts off cookieless requests.
+    let (s, _) = site
+        .send(&owner, reqwest::Method::PUT, &link, json!({"access": null}))
+        .await;
+    assert_eq!(s, 200);
+    for path in [
+        "/_clax/session?code=nope&next=%2F_clax%2Fv%2F1%2F",
+        "/_clax/v/1/",
+    ] {
+        let r = site
+            .raw
+            .get(format!("{}{path}", site.ts.base))
+            .header(HOST, &host)
+            .header("sec-fetch-mode", "navigate")
+            .header("sec-fetch-dest", "iframe")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200, "{path}");
+        assert_eq!(r.headers()["cache-control"], "no-store", "{path}");
+        let html = r.text().await.unwrap();
+        assert!(html.contains("clax:no-cookie"), "{path}: {html}");
+        assert!(!html.contains("Public plan"), "{path}: {html}");
+    }
+    for path in ["/_clax/v/1/a.css", "/_clax/api/whoami"] {
+        let r = site
+            .raw
+            .get(format!("{}{path}", site.ts.base))
+            .header(HOST, &host)
+            .header(ORIGIN, &site_origin)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 401, "{path}");
+    }
+
+    // Revoking the maker of a link-shared artifact immediately cuts off
+    // cookieless frames until they are reinstated.
+    let (mia, mia_pid) = site.member(&owner, "Mia").await;
+    let mias = site.made_by(&mia, "Mia's link page").await;
+    let (s, v) = site
+        .send(
+            &mia,
+            reqwest::Method::PUT,
+            &format!("/api/hosted/artifacts/{mias}/link"),
+            json!({"access": "viewer"}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let mia_host = site.site_host(&mias);
+    let framed_mia = || {
+        site.raw
+            .get(format!("{}/_clax/v/1/", site.ts.base))
+            .header(HOST, &mia_host)
+            .header("sec-fetch-mode", "navigate")
+            .header("sec-fetch-dest", "iframe")
+            .send()
+    };
+    let ok = framed_mia().await.unwrap();
+    assert_eq!(ok.status(), 200);
+    assert!(!ok.text().await.unwrap().contains("clax:no-cookie"));
+    let (s, v) = site
+        .send(
+            &owner,
+            reqwest::Method::DELETE,
+            &format!("/api/people/{mia_pid}"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let revoked = framed_mia().await.unwrap();
+    assert_eq!(revoked.status(), 200);
+    assert!(revoked.text().await.unwrap().contains("clax:no-cookie"));
+    let (s, v) = site
+        .send(
+            &owner,
+            reqwest::Method::POST,
+            &format!("/api/people/{mia_pid}/reinstate"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let back = framed_mia().await.unwrap();
+    assert_eq!(back.status(), 200);
+    assert!(!back.text().await.unwrap().contains("clax:no-cookie"));
+}
+
+#[tokio::test]
+async fn a_cookieless_frame_on_a_world_site_redirects_to_next_from_session() {
+    // Hosted daemon: world site with no link_access.
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let aid = site.artifact("World doc").await;
+    let (s, v) = site.site_access(&owner, &aid, "world").await;
+    assert_eq!(s, 200, "{v}");
+    let host = site.site_host(&aid);
+    let r = site
+        .raw
+        .get(format!(
+            "{}/_clax/session?code=nope&next=%2F_clax%2Fv%2F1%2F",
+            site.ts.base
+        ))
+        .header(HOST, &host)
+        .header("sec-fetch-mode", "navigate")
+        .header("sec-fetch-dest", "iframe")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 302);
+    assert_eq!(r.headers()[LOCATION], "/_clax/v/1/");
+    assert_eq!(r.headers()["cache-control"], "no-store");
+    assert!(r.headers().get(SET_COOKIE).is_none());
+    let page = site
+        .raw
+        .get(format!("{}/_clax/v/1/", site.ts.base))
+        .header(HOST, &host)
+        .header("sec-fetch-mode", "navigate")
+        .header("sec-fetch-dest", "iframe")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.status(), 200);
+    assert!(page.text().await.unwrap().contains("World doc"));
+    let me: Value = site
+        .visitor_api(&aid, reqwest::Method::GET, "whoami", None)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(me["kind"], "visitor", "{me}");
+    // Closing back to private returns no_cookie_page from /_clax/session.
+    let (s, v) = site.site_access(&owner, &aid, "private").await;
+    assert_eq!(s, 200, "{v}");
+    let closed = site
+        .raw
+        .get(format!(
+            "{}/_clax/session?code=nope&next=%2F_clax%2Fv%2F1%2F",
+            site.ts.base
+        ))
+        .header(HOST, &host)
+        .header("sec-fetch-mode", "navigate")
+        .header("sec-fetch-dest", "iframe")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(closed.status(), 200);
+    assert!(closed.text().await.unwrap().contains("clax:no-cookie"));
+
+    // Local daemon: world site also redirects cookieless frames straight to next.
+    let local = TestServer::spawn().await;
+    let laid = local
+        .publish("Local world", &[("index.html", "<p>hello local world")])
+        .await["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let patch = local
+        .authed(
+            local
+                .client
+                .patch(format!("{}/api/artifacts/{laid}", local.base)),
+        )
+        .json(&json!({"site_access": "world"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(patch.status(), 200);
+    let raw = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let r = raw
+        .get(format!(
+            "{}/_clax/session?code=nope&next=%2F_clax%2Fv%2F1%2F",
+            local.base
+        ))
+        .header(HOST, local.site_host(&laid))
+        .header("sec-fetch-mode", "navigate")
+        .header("sec-fetch-dest", "iframe")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 302);
+    assert_eq!(r.headers()[LOCATION], "/_clax/v/1/");
+    assert_eq!(r.headers()["cache-control"], "no-store");
+    assert!(r.headers().get(SET_COOKIE).is_none());
+}
+
+#[tokio::test]
+async fn a_cookieless_link_room_socket_closes_when_link_turns_off_and_reopens_while_link_is_on() {
+    use clax_http::identity::SocketCredentials;
+    use clax_http::site_access::SiteCredentials;
+    use clax_server::routes::room::{self, RoomStep};
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let aid = site.room_artifact("Public board").await;
+    let link = format!("/api/hosted/artifacts/{aid}/link");
+    let set = |access: Value| {
+        site.send(
+            &owner,
+            reqwest::Method::PUT,
+            &link,
+            json!({"access": access}),
+        )
+    };
+    let (s, v) = set(json!("viewer")).await;
+    assert_eq!(s, 200, "{v}");
+
+    // Open a room WebSocket on the site host without any cookie.
+    let mut req = format!(
+        "{}/_clax/api/room?peer=000000000000000c",
+        site.ts.base.replacen("http://", "ws://", 1)
+    )
+    .into_client_request()
+    .unwrap();
+    let h = req.headers_mut();
+    h.insert("host", site.site_host(&aid).parse().unwrap());
+    h.insert(
+        "origin",
+        format!("http://{}", site.site_host(&aid)).parse().unwrap(),
+    );
+    let mut live = tokio_tungstenite::connect_async(req)
+        .await
+        .expect("cookieless link upgrade")
+        .0;
+    let welcome = live.next().await.unwrap().unwrap();
+    assert!(welcome.to_text().unwrap().contains("welcome"), "{welcome}");
+
+    // Durable Object reopen path with SiteCredentials::Link succeeds while
+    // the link is on, and a non-hosted check refuses it.
+    let s_state = &site.ts.state;
+    let none = SocketCredentials::default();
+    let Some(Ok((mut reopened, first))) = room::reopen(
+        s_state,
+        &aid,
+        "000000000000000r",
+        &[],
+        &none,
+        Some(&SiteCredentials::Link),
+    )
+    .await
+    else {
+        panic!("cookieless link socket reopens while link is on");
+    };
+    assert!(first[0].contains("welcome"), "{first:?}");
+    assert_eq!(reopened.site(), Some(&SiteCredentials::Link));
+    let parsed = clax_core::ArtifactId::parse(&aid).unwrap();
+    assert_eq!(
+        SiteCredentials::Link
+            .check(&site.ts.store, false, &parsed)
+            .unwrap(),
+        None,
+        "a local daemon never admits cookieless link credentials"
+    );
+
+    // Changing link access to commenter keeps the socket open.
+    assert_eq!(set(json!("commenter")).await.0, 200);
+    stays_open(&mut live).await;
+
+    // Turning link access off closes the live socket 4403 revoked, fails the
+    // reopened socket's recheck, and prevents reopening after a wake.
+    assert_eq!(set(Value::Null).await.0, 200);
+    let (code, reason) = closed(&mut live).await;
+    assert_eq!((code, reason.as_str()), REVOKED);
+    let check = reopened
+        .drain()
+        .into_iter()
+        .find_map(|step| match step {
+            RoomStep::Recheck(c) => Some(c),
+            _ => None,
+        })
+        .expect("cookieless link socket asks to be rechecked on Event::Access");
+    assert!(!check.stays(s_state).await, "link is off");
+    assert!(
+        room::reopen(
+            s_state,
+            &aid,
+            "000000000000000r",
+            &[],
+            &none,
+            Some(&SiteCredentials::Link),
+        )
+        .await
+        .is_none(),
+        "after link turns off, reopen refuses SiteCredentials::Link"
     );
 }
