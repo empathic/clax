@@ -24,7 +24,13 @@ pub fn files() -> Vec<(String, Vec<u8>)> {
 /// back; if even that fails, it is kept as `.marketplace.<pid>.old` and the
 /// error says so.
 pub fn materialize(root: &Path) -> std::io::Result<()> {
-    materialize_with(root, &files(), |from, to| std::fs::rename(from, to))
+    let all = files();
+    if all.is_empty() {
+        return Err(std::io::Error::other(
+            "this clax was built without embedded plugins (use //crates/clax-cli:clax, not :clax_test)",
+        ));
+    }
+    materialize_with(root, &all, |from, to| std::fs::rename(from, to))
 }
 
 /// [`materialize`] of `files`, renaming with `rename`.
