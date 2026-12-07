@@ -56,6 +56,7 @@ import 'core/core_client.dart';
 import 'core/core_host.dart';
 import 'core/core_transport.dart';
 import 'platform/app_notice.dart';
+import 'platform/app_shortcuts.dart';
 import 'platform/background_work.dart';
 import 'platform/bundle_intake.dart';
 import 'platform/external_links.dart';
@@ -154,6 +155,7 @@ class AppServices {
     this.bundleKey,
     this.bundleIntake,
     this.intents,
+    this.shortcuts,
     this.bundleFiles,
     this.remote,
     this.heldReplies,
@@ -282,9 +284,12 @@ class AppServices {
   /// when null.
   final BundleIntake? bundleIntake;
 
-  /// The App Intents the person runs in Clax from outside it ("Comment in
-  /// Clax"); none when null.
+  /// The App Intents and OS shortcuts the person runs in Clax from outside it
+  /// (comment, new app, open app); none when null.
   final Intents? intents;
+
+  /// Dynamic OS app shortcuts and home-screen pinning; none when null.
+  final AppShortcuts? shortcuts;
 
   /// Where a shared bundle goes and an imported one comes from; the share
   /// sheet (the save panel on the Mac) and the file picker when null.
@@ -715,8 +720,8 @@ class _AppRootState extends State<AppRoot> with WidgetsBindingObserver {
   /// the core was open.
   ({String aid, AppAction? action})? _pendingOpen;
 
-  /// A "Comment in Clax" run before the core was open.
-  var _pendingComment = false;
+  /// App Intents and OS shortcuts received before the core was open.
+  final _pendingIntents = <AppIntent>[];
 
   /// The app whose page was opened last in this launch.
   String? _lastOpened;
@@ -796,6 +801,10 @@ class _AppRootState extends State<AppRoot> with WidgetsBindingObserver {
   /// screen, from the core's open.
   HomeHost? _homeHost;
 
+  /// Keeps OS app shortcuts synchronized with [_homeHost]; null without
+  /// [AppServices.shortcuts].
+  AppShortcutsSync? _shortcutsSync;
+
   /// What a split window's sidebar lists, over [_homeHost], and what it
   /// has selected (kept across size classes).
   SidebarModel? _sidebar;
@@ -871,6 +880,10 @@ class _AppRootState extends State<AppRoot> with WidgetsBindingObserver {
     lineage: _lineages.entry,
     remote: _remoteFlows,
     showMakeInPane: _showMakeInPane,
+    shortcuts: _s.shortcuts,
+    renderSvgPng: defaultTargetPlatform == TargetPlatform.android
+        ? renderSvgIconPng
+        : null,
   );
 
   /// Selects make [s] in a split window, whose detail then shows its
@@ -1170,6 +1183,7 @@ class _AppRootState extends State<AppRoot> with WidgetsBindingObserver {
     _selection.removeListener(_forgetPaneAim);
     _selection.dispose();
     _sidebarShown.dispose();
+    _shortcutsSync?.dispose();
     _homeHost?.dispose();
     _homeRecovery?.dispose();
     _homeKeeper?.dispose();
@@ -1980,6 +1994,15 @@ class _AppRootState extends State<AppRoot> with WidgetsBindingObserver {
             linked: _checker?.status,
           );
           _homeFlows.host = _homeHost!..setChrome(_chrome);
+          if (_s.shortcuts case final shortcuts?) {
+            _shortcutsSync = AppShortcutsSync(
+              host: _homeHost!,
+              shortcuts: shortcuts,
+              stream: stream,
+              includeIcons: defaultTargetPlatform == TargetPlatform.android,
+              renderSvgPng: renderSvgIconPng,
+            );
+          }
           _sidebar = SidebarModel(
             host: _homeHost!,
             selected: _selection,
@@ -2008,9 +2031,15 @@ class _AppRootState extends State<AppRoot> with WidgetsBindingObserver {
           _pendingOpen = null;
           scheduleMicrotask(() => _openFromNotice(aid, action: action));
         }
-        if (_pendingComment) {
-          _pendingComment = false;
-          scheduleMicrotask(() => unawaited(_commentIntent()));
+        if (_pendingIntents.isNotEmpty) {
+          final queued = List.of(_pendingIntents);
+          _pendingIntents.clear();
+          scheduleMicrotask(() {
+            if (!mounted) return;
+            for (final intent in queued) {
+              _dispatchIntent(intent);
+            }
+          });
         }
         _startBundles();
         _startQueue();
@@ -2047,6 +2076,7 @@ class _AppRootState extends State<AppRoot> with WidgetsBindingObserver {
         _s.connection.nudge();
         _runs.onForeground();
         if (_bundlesStarted) unawaited(_checker?.onForeground());
+        _shortcutsSync?.refreshLayout();
         _renderable.value = true;
         _host?.tell(const q.Woke(foreground: true));
         if (_pausedNotice) {
@@ -2682,21 +2712,84 @@ class _AppRootState extends State<AppRoot> with WidgetsBindingObserver {
     _open(aid, action: action);
   }
 
-  /// An App Intent the person ran ([Intents]); only [Intents.comment] is
-  /// known.
-  void _onIntent(String name) {
-    if (name != Intents.comment) return;
+  /// An App Intent or OS shortcut the person ran ([Intents]): comment, new
+  /// app, or open a specific local app.
+  void _onIntent(String raw) {
+    final intent = AppIntent.parse(raw);
+    if (intent == null) return;
     if (!_wasUp || _base.value == null) {
-      _pendingComment = true;
+      _pendingIntents.add(intent);
       return;
     }
-    unawaited(_commentIntent());
+    _dispatchIntent(intent);
+  }
+
+  void _dispatchIntent(AppIntent intent) {
+    switch (intent) {
+      case CommentAppIntent():
+        unawaited(_commentIntent());
+      case NewAppIntent():
+        unawaited(_newAppIntent());
+      case OpenAppIntent(:final artifactId):
+        unawaited(_openAppIntent(artifactId));
+    }
+  }
+
+  /// "New app" shortcut: brings Clax forward on macOS, returns to Home, and
+  /// opens the New app sheet (without stacking a duplicate if already open).
+  Future<void> _newAppIntent() async {
+    if (widget.windows != null) unawaited(MacWindows.open('main'));
+    if (_homeFlows.newSheetOpen) return;
+    _nav.currentState?.popUntil((r) => r.isFirst);
+    _splitKey.currentState?.go(SplitPlace.home);
+    if (!mounted) return;
+    _homeFlows.newApp();
+  }
+
+  /// "Open app" shortcut: verifies [aid] still exists (falling back to Home
+  /// with a toast and shortcut resync on 404), brings an already-open route to
+  /// front without duplicating it, or opens it on a clean `[Home, App]` stack.
+  Future<void> _openAppIntent(String aid) async {
+    if (widget.windows != null) unawaited(MacWindows.open('main'));
+    try {
+      await _api.getArtifact(aid);
+    } on ClaxApiError catch (e) {
+      if (e.isNotFound) {
+        if (!mounted) return;
+        _nav.currentState?.popUntil((r) => r.isFirst);
+        _splitKey.currentState?.go(SplitPlace.home);
+        _sidebar?.select(const HomeSelected());
+        _homeHost?.forget(aid);
+        _shortcutsSync?.syncNow();
+        if (_nav.currentContext case final context? when context.mounted) {
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            const SnackBar(content: Text('That app was deleted')),
+          );
+        }
+        return;
+      }
+    } on Object {
+      // The core did not answer: opening the app shows why.
+    }
+    if (!mounted) return;
+    for (final existing in _openApps.reversed) {
+      if (existing.aid == aid) {
+        existing.toFront();
+        _shortcutsSync?.recordOpen(aid, _s.clock.now());
+        return;
+      }
+    }
+    if (!_split) {
+      _nav.currentState?.popUntil((r) => r.isFirst);
+    }
+    _open(aid);
   }
 
   /// "Comment in Clax": comment mode on the app on top; with none, on the
   /// app opened last in this launch, else on the newest app but the home
   /// app.
   Future<void> _commentIntent() async {
+    if (widget.windows != null) unawaited(MacWindows.open('main'));
     if (_openApps.lastOrNull case final top?) {
       _openFromNotice(top.aid, action: AppAction.comment);
       return;
@@ -3182,6 +3275,7 @@ class _AppRootState extends State<AppRoot> with WidgetsBindingObserver {
       ),
     );
     _lastOpened = aid;
+    _shortcutsSync?.recordOpen(aid, _s.clock.now());
     unawaited(
       route.popped.whenComplete(() {
         _openApps.remove(open);
@@ -3433,6 +3527,7 @@ class _AppRootState extends State<AppRoot> with WidgetsBindingObserver {
         );
         _openApps.insert(0, open);
         _lastOpened = id;
+        _shortcutsSync?.recordOpen(id, _s.clock.now());
         return open;
       },
       close: (open) {

@@ -57,8 +57,8 @@ public struct CommentInClax: AppIntent {
   }
 }
 
-/// The intent as an App Shortcut: Siri knows its phrase and Shortcuts and
-/// Spotlight list it without the person adding it first.
+/// The app's App Shortcuts: Siri knows their phrases and Shortcuts and
+/// Spotlight list them without the person adding them first.
 public struct ClaxShortcuts: AppShortcutsProvider {
   public static var appShortcuts: [AppShortcut] {
     AppShortcut(
@@ -66,5 +66,18 @@ public struct ClaxShortcuts: AppShortcutsProvider {
       phrases: ["Comment in \(.applicationName)"],
       shortTitle: "Comment",
       systemImageName: "text.bubble")
+    AppShortcut(
+      intent: NewClaxAppIntent(),
+      phrases: [
+        "New app in \(.applicationName)",
+        "Make a new app in \(.applicationName)",
+      ],
+      shortTitle: "New App",
+      systemImageName: "plus")
+    AppShortcut(
+      intent: OpenClaxAppIntent(),
+      phrases: ["Open \(\.$app) in \(.applicationName)"],
+      shortTitle: "Open App",
+      systemImageName: "square.grid.2x2")
   }
 }

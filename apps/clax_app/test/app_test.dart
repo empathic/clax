@@ -14,6 +14,7 @@ import 'package:clax_app/clax/api.dart';
 import 'package:clax_app/clax/fake_api.dart';
 import 'package:clax_app/core/core_client.dart';
 import 'package:clax_app/platform/app_notice.dart';
+import 'package:clax_app/platform/app_shortcuts.dart';
 import 'package:clax_app/platform/intents.dart';
 import 'package:clax_app/platform/secure_key.dart';
 import 'package:clax_app/platform/settings_store.dart';
@@ -77,6 +78,7 @@ class _Rig {
     this.notice,
     this.aiConsent = false,
     this.intents,
+    this.shortcuts,
   }) : dir = Directory.systemTemp.createTempSync('app-test-'),
        key = _Key(key) {
     if (settings != null) {
@@ -96,8 +98,11 @@ class _Rig {
   /// The open app's notice; none (as on macOS) when null.
   final FakeAppNotice? notice;
 
-  /// The App Intents run in Clax; none (as off iOS) when null.
+  /// The App Intents run in Clax; none when null.
   final FakeIntents? intents;
+
+  /// Dynamic OS app shortcuts; none when null.
+  final FakeAppShortcuts? shortcuts;
 
   /// Whether the app gets a [WebViewInspector] over fake surfaces
   /// ([inspectorSurfaces]).
@@ -157,6 +162,7 @@ class _Rig {
     cliSupported: cliSupported,
     notice: notice,
     intents: intents,
+    shortcuts: shortcuts,
     inspector: webInspector
         ? WebViewInspector(
             surface: (_) {
@@ -1415,6 +1421,130 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(AppScreen), findsNothing);
       expect(find.text('No app to comment on yet'), findsOneWidget);
+    });
+  });
+
+  group('app shortcuts and intents', () {
+    testWidgets('cold-start open:<aid> opens that app once the core is up', (
+      tester,
+    ) async {
+      final intents = FakeIntents();
+      final r = _Rig(key: 'sk-ant-x', intents: intents);
+      final aid = r.api.seedArtifact('Runs', {'index.html': _page});
+      intents.launch = [Intents.open(aid)];
+      await pumpApp(tester, r);
+      expect(find.byType(AppScreen), findsNothing);
+      rig.coreHost.set(const CoreReady());
+      await pumpRoute(tester);
+      final screen = tester.widget<AppScreen>(find.byType(AppScreen));
+      expect(screen.aid, aid);
+    });
+
+    testWidgets(
+      'warm-start open:<aid> brings an already-open app to front and swaps '
+      'cleanly to another app',
+      (tester) async {
+        final intents = FakeIntents();
+        await pumpApp(tester, _Rig(key: 'sk-ant-x', intents: intents));
+        await up(tester);
+        final runs = rig.api.seedArtifact('Runs', {'index.html': _page});
+        final notes = rig.api.seedArtifact('Notes', {'index.html': _page});
+
+        intents.run(Intents.open(runs));
+        await pumpRoute(tester);
+        expect(tester.widget<AppScreen>(find.byType(AppScreen)).aid, runs);
+
+        // Running the same shortcut again does not duplicate AppScreen.
+        intents.run(Intents.open(runs));
+        await pumpRoute(tester);
+        expect(
+          tester.widgetList(find.byType(AppScreen, skipOffstage: false)),
+          hasLength(1),
+        );
+
+        // Opening a different app pops the first app back to Home first.
+        intents.run('clax:open/$notes');
+        await pumpRoute(tester);
+        final screens = tester
+            .widgetList<AppScreen>(find.byType(AppScreen, skipOffstage: false))
+            .toList();
+        expect(screens, hasLength(1));
+        expect(screens.single.aid, notes);
+      },
+    );
+
+    testWidgets(
+      'open:<deleted> falls back to Home, shows a toast, and resyncs shortcuts',
+      (tester) async {
+        final intents = FakeIntents();
+        final shortcuts = FakeAppShortcuts();
+        await pumpApp(
+          tester,
+          _Rig(key: 'sk-ant-x', intents: intents, shortcuts: shortcuts),
+        );
+        await up(tester);
+        final runs = rig.api.seedArtifact('Runs', {'index.html': _page});
+        await openApp(tester, runs);
+        final syncsBefore = shortcuts.synced.length;
+
+        intents.run('open:zzzzzzzzzzzz');
+        await tester.pumpAndSettle();
+        expect(find.byType(AppScreen), findsNothing);
+        expect(find.text('That app was deleted'), findsOneWidget);
+        expect(shortcuts.synced.length, greaterThan(syncsBefore));
+      },
+    );
+
+    testWidgets(
+      'cold-start and warm-start new intent opens NewSheet without stacking '
+      'duplicates',
+      (tester) async {
+        final intents = FakeIntents()..launch = [Intents.newApp];
+        await pumpApp(tester, _Rig(key: 'sk-ant-x', intents: intents));
+        rig.coreHost.set(const CoreReady());
+        await tester.pumpAndSettle();
+        expect(find.byType(NewSheet), findsOneWidget);
+
+        // Triggering again while open must not stack a second NewSheet.
+        intents.run('clax:new');
+        await tester.pumpAndSettle();
+        expect(find.byType(NewSheet), findsOneWidget);
+
+        // Dismiss, then trigger warm-start.
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(find.byType(NewSheet), findsNothing);
+
+        intents.run(Intents.newApp);
+        await tester.pumpAndSettle();
+        expect(find.byType(NewSheet), findsOneWidget);
+      },
+    );
+
+    testWidgets('dynamic shortcuts sync in AppRoot as apps are added and deleted', (
+      tester,
+    ) async {
+      final shortcuts = FakeAppShortcuts();
+      final r = _Rig(key: 'sk-ant-x', shortcuts: shortcuts);
+      final runs = r.api.seedArtifact('Runs', {'index.html': _page});
+      await pumpApp(tester, r);
+      await up(tester);
+      expect(shortcuts.synced, isNotEmpty);
+      expect(shortcuts.synced.last.map((i) => i.id), [runs]);
+
+      await rig.api.registerAppSession(installId: 'install', pid: 42);
+      final created = await rig.api.createArtifact(
+        PublishRequest(title: 'Budget', files: {'index.html': _page}),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        shortcuts.synced.last.map((i) => i.id),
+        containsAll([runs, created.artifact.id]),
+      );
+
+      await rig.api.deleteArtifact(created.artifact.id);
+      await tester.pumpAndSettle();
+      expect(shortcuts.synced.last.map((i) => i.id), [runs]);
     });
   });
 

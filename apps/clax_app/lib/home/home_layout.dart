@@ -379,11 +379,16 @@ class HomeLayout extends ChangeNotifier {
   List<HomeApp> _apps = const [];
   Doc? _doc;
   LayoutSections _sections = _newestFirstSections(const []);
+  Map<String, DateTime> _lastOpened = const {};
   Future<void> _queue = Future.value();
   var _dead = false;
 
   /// What the arrangement shows of the apps last loaded.
   LayoutSections get sections => _sections;
+
+  /// When each app was last opened from the home screen, from `layout/main`'s
+  /// `opens` map; empty when the arrangement has not been read or records none.
+  Map<String, DateTime> get lastOpened => _lastOpened;
 
   /// Whether `layout/main` was read and is a layout this release reads.
   bool get readable => _doc != null;
@@ -437,7 +442,25 @@ class HomeLayout extends ChangeNotifier {
       final d? => layoutSections(_fit(d.data), _apps),
       null => _newestFirstSections(_apps),
     };
+    _lastOpened = switch (_doc) {
+      final d? => _opensOf(d.data),
+      null => const {},
+    };
     notifyListeners();
+  }
+
+  static Map<String, DateTime> _opensOf(LayoutJson data) {
+    final raw = _obj(data['opens']);
+    if (raw == null || raw.isEmpty) return const {};
+    final out = <String, DateTime>{};
+    for (final MapEntry(key: id, value: v) in raw.entries) {
+      final last = _obj(v)?['last'];
+      if (last is String) {
+        final at = DateTime.tryParse(last);
+        if (at != null) out[id] = at;
+      }
+    }
+    return Map.unmodifiable(out);
   }
 
   Future<void> _change(LayoutJson Function(LayoutJson) op) => _enqueue(() async {
