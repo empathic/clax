@@ -155,6 +155,11 @@ impl CallScope {
         self.git.is_some()
     }
 
+    /// The captured git field, waiting for the capture.
+    pub async fn git_field(&self) -> Option<GitField> {
+        Some(self.git.as_ref()?.get().await)
+    }
+
     /// The `x-clax-git` value, waiting for the capture.
     pub async fn git_header(&self) -> Option<String> {
         gitctx::encode_header(&self.git.as_ref()?.get().await)

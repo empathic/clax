@@ -944,21 +944,38 @@ impl DaemonClient {
     /// Sends `req` with the current call's `x-clax-git`, unless it has one:
     /// every request but a `GET` waits for the capture, and a `GET` carries
     /// it once it is there, so reads made while it runs are not held up.
+    /// When `x-clax-git` did not yield a full context on a write (for instance
+    /// on hosts with git < 2.44), falls back to attaching a sanitized
+    /// `x-clax-turn` header read directly from `.git` metadata.
     async fn send_once(&self, req: reqwest::RequestBuilder) -> std::result::Result<Reply, Failure> {
         let Some(call) = self.call.as_ref().filter(|c| c.has_git()) else {
             return self.attempt(req).await;
         };
         let (client, built) = req.build_split();
         let mut built = built.map_err(transport_error)?;
+        let is_get = built.method() == reqwest::Method::GET;
+        let mut has_git_context = false;
         if !built.headers().contains_key("x-clax-git") {
-            let value = if built.method() == reqwest::Method::GET {
+            let value = if is_get {
                 call.git_header_now()
             } else {
-                call.git_header().await
+                let field = call.git_field().await;
+                has_git_context = field.as_ref().and_then(|f| f.context()).is_some();
+                field.as_ref().and_then(clax_core::gitctx::encode_header)
             };
             if let Some(v) = value.and_then(|v| reqwest::header::HeaderValue::from_str(&v).ok()) {
                 built.headers_mut().insert("x-clax-git", v);
             }
+        }
+        if !is_get
+            && !has_git_context
+            && !built.headers().contains_key("x-clax-turn")
+            && let Some(cwd) = self.agent_cwd()
+            && let Some(meta) = clax_core::turn_meta::read_git_meta(std::path::Path::new(&cwd))
+            && let Some(encoded) = clax_core::turn_meta::encode_turn_header(&meta)
+            && let Ok(v) = reqwest::header::HeaderValue::from_str(&encoded)
+        {
+            built.headers_mut().insert("x-clax-turn", v);
         }
         self.attempt(reqwest::RequestBuilder::from_parts(client, built))
             .await

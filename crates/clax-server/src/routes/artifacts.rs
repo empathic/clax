@@ -1069,6 +1069,9 @@ pub async fn get(
             if let Some(on) = super::analytics::field(st, &caller, &id, hosted)? {
                 artifact["analytics"] = json!(on);
             }
+            // Whether external context (git turn metadata and Toolpath turn
+            // snippets) is visible on this artifact's threads.
+            artifact["external_info"] = json!(super::external_info::is_visible(st, &id, hosted)?);
             // Whether the caller may edit it (the shell's Edit control).
             artifact["may_edit"] = json!(browser_edits(
                 st,
@@ -1226,6 +1229,9 @@ pub struct PatchBody {
     content_security_policy: Option<String>,
     /// `on` or `off` ([`super::analytics`]).
     analytics: Option<String>,
+    /// Whether external context (git turn metadata and bounded Toolpath
+    /// snippets) is shown on threads ([`super::external_info`]).
+    external_info: Option<bool>,
     /// The approval question an agent's earlier `site_access: "world"` or
     /// `content_security_policy: "unrestricted"` returned.
     question_id: Option<String>,
@@ -1239,6 +1245,7 @@ impl PatchBody {
             && self.site_access.is_none()
             && self.content_security_policy.is_none()
             && self.analytics.is_none()
+            && self.external_info.is_none()
             && self.description.is_none()
             && self.icon.is_none()
             && self.pinned.is_none()
@@ -1246,13 +1253,14 @@ impl PatchBody {
             && self.question_id.is_none()
     }
 
-    /// It changes the site's access, its Content Security Policy or its
-    /// analytics alone, which the owner's or the page's maker's browser
-    /// may do without the token.
+    /// It changes the site's access, its Content Security Policy, its
+    /// analytics, or its external context visibility alone, which the
+    /// owner's or the page's maker's browser may do without the token.
     fn site_only(&self) -> bool {
         (self.site_access.is_some()
             || self.content_security_policy.is_some()
-            || self.analytics.is_some())
+            || self.analytics.is_some()
+            || self.external_info.is_some())
             && self.title.is_none()
             && self.description.is_none()
             && self.icon.is_none()
@@ -1358,16 +1366,18 @@ pub async fn patch(
         .take()
         .map(|v| super::analytics::parse(&v))
         .transpose()?;
+    let external_info = b.external_info.take();
     // At most one setting's change per request.
-    let change = match (world, csp, analytics) {
-        (Some(a), None, None) => Some(SettingChange::SiteAccess(a)),
-        (None, Some(p), None) => Some(SettingChange::ContentSecurityPolicy(p)),
-        (None, None, Some(on)) => Some(SettingChange::Analytics(on)),
-        (None, None, None) => None,
+    let change = match (world, csp, analytics, external_info) {
+        (Some(a), None, None, None) => Some(SettingChange::SiteAccess(a)),
+        (None, Some(p), None, None) => Some(SettingChange::ContentSecurityPolicy(p)),
+        (None, None, Some(on), None) => Some(SettingChange::Analytics(on)),
+        (None, None, None, Some(on)) => Some(SettingChange::ExternalInfo(on)),
+        (None, None, None, None) => None,
         _ => {
             return Err(ApiError::bad_request(
                 "invalid_args",
-                "site_access, content_security_policy and analytics are changed one at a time",
+                "site_access, content_security_policy, analytics and external_info are changed one at a time",
             ));
         }
     };
@@ -1411,6 +1421,9 @@ pub async fn patch(
     if matches!(change, Some(SettingChange::Analytics(_))) && s.store.is_hidden(id.as_str()) {
         // A draft is never counted, so it takes no setting of its own.
         return Err(crate::routes::app_drafts::refused("analytics"));
+    }
+    if matches!(change, Some(SettingChange::ExternalInfo(_))) && s.store.is_hidden(id.as_str()) {
+        return Err(crate::routes::app_drafts::refused("external context"));
     }
     if let Some(c) = &b.capabilities {
         clax_core::capabilities::validate(c)?;
@@ -1507,6 +1520,7 @@ pub async fn patch(
             if let Some(on) = super::analytics::field(st, &caller, &id, hosted)? {
                 view["analytics"] = json!(on);
             }
+            view["external_info"] = json!(super::external_info::is_visible(st, &id, hosted)?);
             Ok(view)
         })
         .await?;

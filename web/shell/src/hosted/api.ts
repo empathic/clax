@@ -43,7 +43,7 @@ export type { ContentSecurityPolicy };
  * is its Comments switch: off, nobody comments there, whatever their access. */
 export type Sharing =
   | { artifact_id: string; can_share: false }
-  | { artifact_id: string; can_share: true; comments: boolean; general: GeneralAccess; public_gallery?: boolean; link_access: LinkAccess | null; url: string; people: Share[]; suggestions: ShareCandidate[]; site_access?: SiteAccess; content_security_policy?: ContentSecurityPolicy; site_url?: string };
+  | { artifact_id: string; can_share: true; comments: boolean; external_info?: boolean; general: GeneralAccess; public_gallery?: boolean; link_access: LinkAccess | null; url: string; people: Share[]; suggestions: ShareCandidate[]; site_access?: SiteAccess; content_security_policy?: ContentSecurityPolicy; site_url?: string };
 /** An artifact in the public gallery. */
 export type PublicArtifact = { artifact_id: string; title: string; url: string };
 
@@ -93,6 +93,9 @@ export const share = (aid: string, to: { github_login: string } | { person: stri
 /** Sets the artifact's Comments switch; the answer is what the daemon now holds. */
 export const setComments = async (aid: string, on: boolean): Promise<boolean> =>
   (await call<{ artifact_id: string; comments: boolean }>(`/api/hosted/artifacts/${e(aid)}/comments`, "PUT", { on })).comments;
+/** Sets whether external context (git metadata and Toolpath turn snippets) is visible on `aid`'s threads. */
+export const setExternalInfo = async (aid: string, on: boolean): Promise<boolean> =>
+  (await call<{ artifact?: { external_info?: boolean } }>(`/api/artifacts/${e(aid)}`, "PATCH", { external_info: on })).artifact?.external_info ?? on;
 export const unshare = (aid: string, id: string) => call<{ share: Share }>(`/api/hosted/artifacts/${e(aid)}/shares/${e(id)}`, "DELETE");
 /** The public gallery, answered to anyone. */
 export const publicArtifacts = () => call<{ artifacts: PublicArtifact[] }>("/api/hosted/public");

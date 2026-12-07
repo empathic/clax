@@ -111,6 +111,7 @@ pub async fn snapshot(
     let presence = s.presence.for_artifact(id.as_str());
     let vf = VisFor::of(&clax_http::auth::Caller::Anonymous, &s);
     let codex = s.feedback_ctx().codex_push();
+    let hosted = s.hosted.is_some();
     let build = id.clone();
     let mut v = s
         .store_call(move |st| {
@@ -120,13 +121,14 @@ pub async fn snapshot(
                 Some(sid) => st.get_session(sid)?,
                 None => None,
             };
-            let artifact = with_owner(
+            let mut artifact = with_owner(
                 &a,
                 owner.as_ref(),
                 &working,
                 &st.participants(&id)?,
                 live_part(st, &a)?.as_ref(),
             );
+            artifact["external_info"] = json!(super::external_info::is_visible(st, &id, hosted)?);
             let vis = vf.build(st)?;
             let mut threads = Vec::new();
             let mut cursor: Option<String> = None;

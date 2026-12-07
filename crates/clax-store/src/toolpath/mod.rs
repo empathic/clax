@@ -43,6 +43,7 @@
 pub mod project;
 pub mod redact;
 pub mod segment;
+pub mod snippet;
 
 pub use redact::Redaction;
 

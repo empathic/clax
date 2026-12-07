@@ -400,7 +400,7 @@ pub(crate) fn take_in(
 pub(crate) const THREAD_SELECT: &str =
     "SELECT t.id, t.artifact_id, t.version_n, t.anchor_json, t.status,
     t.sent_to_agent, t.has_clip, t.created_at, t.resolved_at, t.resolved_by, t.resolved_by_person,
-    t.queue_id
+    t.queue_id, t.resolved_turn_meta_json, t.resolved_audit_seq
     FROM threads t JOIN artifacts a ON a.id = t.artifact_id WHERE a.deleted_at IS NULL";
 
 /// The status of each thread of `?2` (a JSON array of thread IDs) that
@@ -491,6 +491,25 @@ pub struct ThreadExtras {
     pub owner: Option<ThreadOwner>,
     /// Its twin on a remote, when it is linked ([`super::linked`]).
     pub linked: Option<super::linked::LinkedView>,
+    /// The thread's artifact's `external_info` visibility setting.
+    pub external_info: clax_core::turn_meta::ExternalInfo,
+}
+
+/// Parses stored `turn_meta_json` gracefully, dropping corrupt or unsafe JSON.
+pub(crate) fn parse_turn_meta_json(raw: Option<String>) -> Option<clax_core::turn_meta::TurnMeta> {
+    raw.and_then(|j| serde_json::from_str::<clax_core::turn_meta::TurnMeta>(&j).ok())
+        .and_then(clax_core::turn_meta::TurnMeta::sanitize)
+}
+
+/// Sanitizes and serializes optional turn metadata for storage.
+pub(crate) fn encode_turn_meta_json(
+    meta: Option<clax_core::turn_meta::TurnMeta>,
+) -> (Option<clax_core::turn_meta::TurnMeta>, Option<String>) {
+    let sanitized = meta.and_then(clax_core::turn_meta::TurnMeta::sanitize);
+    let json = sanitized
+        .as_ref()
+        .map(|m| serde_json::to_string(m).expect("turn meta serialises"));
+    (sanitized, json)
 }
 
 struct ThreadRow {
@@ -506,6 +525,8 @@ struct ThreadRow {
     resolved_by: Option<String>,
     resolved_by_person: Option<String>,
     queue_id: Option<String>,
+    resolved_turn_meta_json: Option<String>,
+    resolved_audit_seq: Option<i64>,
 }
 
 fn row_to_thread_row(r: &Row<'_>) -> rusqlite::Result<ThreadRow> {
@@ -522,6 +543,8 @@ fn row_to_thread_row(r: &Row<'_>) -> rusqlite::Result<ThreadRow> {
         resolved_by: r.get("resolved_by")?,
         resolved_by_person: r.get("resolved_by_person")?,
         queue_id: r.get("queue_id")?,
+        resolved_turn_meta_json: r.get("resolved_turn_meta_json")?,
+        resolved_audit_seq: r.get("resolved_audit_seq")?,
     })
 }
 
@@ -547,6 +570,8 @@ impl ThreadRow {
             comments,
             resolved_by_person: self.resolved_by_person,
             queue_id: self.queue_id,
+            resolved_turn: parse_turn_meta_json(self.resolved_turn_meta_json),
+            resolved_audit_seq: self.resolved_audit_seq,
         })
     }
 }
@@ -570,6 +595,8 @@ fn row_to_comment(r: &Row<'_>) -> rusqlite::Result<Comment> {
             r.get("agent_person")?,
             r.get("agent_person_name")?,
         ),
+        turn: parse_turn_meta_json(r.get("turn_meta_json")?),
+        audit_seq: r.get("audit_seq")?,
     })
 }
 
@@ -621,7 +648,8 @@ const COMMENT_SELECT: &str = "SELECT c.id, c.thread_id, c.author_kind, c.author_
         s.person AS agent_person, s.name AS agent_name,
         CASE WHEN s.id IS NULL THEN NULL WHEN s.person IS NULL THEN (SELECT display_name FROM viewers WHERE owner = 1)
              ELSE (SELECT display_name FROM viewers WHERE public_id = s.person) END AS agent_person_name,
-        (SELECT lc.author_key FROM linked_comments lc WHERE lc.comment_id = c.id) AS remote_author
+        (SELECT lc.author_key FROM linked_comments lc WHERE lc.comment_id = c.id) AS remote_author,
+        c.turn_meta_json, c.audit_seq
      FROM comments c LEFT JOIN sessions s ON s.id = c.via_session_id";
 
 fn load_comments(c: &Connection, thread_id: &str) -> Result<Vec<Comment>> {
@@ -640,7 +668,8 @@ pub(crate) const COMMENTS_OF_MANY: &str = "SELECT c.id, c.thread_id, c.author_ki
         s.person AS agent_person, s.name AS agent_name,
         CASE WHEN s.id IS NULL THEN NULL WHEN s.person IS NULL THEN (SELECT display_name FROM viewers WHERE owner = 1)
              ELSE (SELECT display_name FROM viewers WHERE public_id = s.person) END AS agent_person_name,
-        (SELECT lc.author_key FROM linked_comments lc WHERE lc.comment_id = c.id) AS remote_author
+        (SELECT lc.author_key FROM linked_comments lc WHERE lc.comment_id = c.id) AS remote_author,
+        c.turn_meta_json, c.audit_seq
      FROM json_each(?1) j CROSS JOIN comments c ON c.thread_id = j.value
      LEFT JOIN sessions s ON s.id = c.via_session_id
      ORDER BY c.thread_id, c.created_at, c.id";
@@ -1070,8 +1099,14 @@ impl Store {
                 agent_person: None,
                 remote_author: None,
                 agent: None,
+                turn: None,
+                audit_seq: None,
             };
-            self.record_audit(tx, ctx, comment_record(id.as_str(), &first))?;
+            let first_seq = self.record_audit(tx, ctx, comment_record(id.as_str(), &first))?;
+            tx.execute(
+                "UPDATE comments SET audit_seq = ?2 WHERE id = ?1",
+                params![cid, first_seq],
+            )?;
             for rec in after {
                 self.record_audit(tx, ctx, rec)?;
             }
@@ -1350,6 +1385,20 @@ impl Store {
         addressed: Option<(&ArtifactId, &str)>,
         key: Option<CommentKey<'_>>,
     ) -> Result<(Keyed<Comment>, clax_core::feedback::Touched)> {
+        self.add_agent_reply_keyed_with_turn(ctx, tid, c, addressed, key, None)
+    }
+
+    /// [`Store::add_agent_reply_keyed`], storing sanitized `turn_meta` when
+    /// supplied.
+    pub fn add_agent_reply_keyed_with_turn(
+        &self,
+        ctx: &AuditCtx,
+        tid: &str,
+        c: NewComment,
+        addressed: Option<(&ArtifactId, &str)>,
+        key: Option<CommentKey<'_>>,
+        turn_meta: Option<clax_core::turn_meta::TurnMeta>,
+    ) -> Result<(Keyed<Comment>, clax_core::feedback::Touched)> {
         let Some(sid) = c.via_session_id.clone() else {
             return Err(CoreError::invalid(
                 "unknown_session",
@@ -1358,27 +1407,28 @@ impl Store {
         };
         let seen = self.seen_comments(tid, &sid)?;
         let mut touched = clax_core::feedback::Touched::default();
-        let comment = self.add_comment_keyed_then(ctx, tid, c, key, |tx, t, _| {
-            check_not_taken_in(tx, tid, &sid)?;
-            if let Some((id, harness)) = addressed {
-                if t.artifact_id != id.as_str() {
-                    return Err(CoreError::NotFound);
+        let comment =
+            self.add_comment_keyed_with_turn_then(ctx, tid, c, key, turn_meta, |tx, t, _| {
+                check_not_taken_in(tx, tid, &sid)?;
+                if let Some((id, harness)) = addressed {
+                    if t.artifact_id != id.as_str() {
+                        return Err(CoreError::NotFound);
+                    }
+                    super::live::mark_pending_in(tx, id, tid, "explicit", harness, &self.now())?;
                 }
-                super::live::mark_pending_in(tx, id, tid, "explicit", harness, &self.now())?;
-            }
-            take_in(
-                self,
-                tx,
-                ctx,
-                tid,
-                &sid,
-                "reply",
-                &seen,
-                &self.now(),
-                &mut touched,
-            )?;
-            Ok(())
-        })?;
+                take_in(
+                    self,
+                    tx,
+                    ctx,
+                    tid,
+                    &sid,
+                    "reply",
+                    &seen,
+                    &self.now(),
+                    &mut touched,
+                )?;
+                Ok(())
+            })?;
         Ok((comment, touched))
     }
 
@@ -1445,6 +1495,18 @@ impl Store {
         key: Option<CommentKey<'_>>,
         then: impl FnOnce(&rusqlite::Transaction<'_>, &Thread, &Comment) -> Result<()>,
     ) -> Result<Keyed<Comment>> {
+        self.add_comment_keyed_with_turn_then(ctx, thread_id, c, key, None, then)
+    }
+
+    fn add_comment_keyed_with_turn_then(
+        &self,
+        ctx: &AuditCtx,
+        thread_id: &str,
+        c: NewComment,
+        key: Option<CommentKey<'_>>,
+        turn_meta: Option<clax_core::turn_meta::TurnMeta>,
+        then: impl FnOnce(&rusqlite::Transaction<'_>, &Thread, &Comment) -> Result<()>,
+    ) -> Result<Keyed<Comment>> {
         self.with_tx(|tx| {
             if let Some(k) = key
                 && let Some((thread_id, comment_id)) = super::linked::comment_key_in(tx, k)?
@@ -1454,7 +1516,7 @@ impl Store {
                     comment_id,
                 });
             }
-            let (comment, t) = self.add_comment_keyed_in(tx, ctx, thread_id, c, key)?;
+            let (comment, t) = self.add_comment_keyed_in(tx, ctx, thread_id, c, key, turn_meta)?;
             then(tx, &t, &comment)?;
             Ok(Keyed::Made(comment))
         })
@@ -1469,7 +1531,7 @@ impl Store {
         thread_id: &str,
         c: NewComment,
     ) -> Result<(Comment, Thread)> {
-        self.add_comment_keyed_in(tx, ctx, thread_id, c, None)
+        self.add_comment_keyed_in(tx, ctx, thread_id, c, None, None)
     }
 
     /// [`Store::add_comment_in`], recording `key` as having made the
@@ -1482,6 +1544,7 @@ impl Store {
         thread_id: &str,
         c: NewComment,
         key: Option<CommentKey<'_>>,
+        turn_meta: Option<clax_core::turn_meta::TurnMeta>,
     ) -> Result<(Comment, Thread)> {
         if c.author_kind != AUTHOR_VIEWER && c.author_kind != AUTHOR_AGENT {
             return Err(CoreError::invalid(
@@ -1493,6 +1556,11 @@ impl Store {
             ));
         }
         check_body(&c.body)?;
+        let (turn, turn_json) = if c.author_kind == AUTHOR_AGENT {
+            encode_turn_meta_json(turn_meta)
+        } else {
+            (None, None)
+        };
         let mut comment = Comment {
             id: new_ulid(),
             thread_id: thread_id.to_string(),
@@ -1511,6 +1579,8 @@ impl Store {
             agent_person: None,
             remote_author: None,
             agent: None,
+            turn,
+            audit_seq: None,
         };
         {
             let t = thread_in(tx, thread_id)?.ok_or(CoreError::NotFound)?;
@@ -1525,9 +1595,9 @@ impl Store {
                 )?;
             }
             tx.execute(
-                "INSERT INTO comments (id, thread_id, author_kind, author_name, author_public_id, via_session_id, via_page, body, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![comment.id, comment.thread_id, comment.author_kind, comment.author_name, comment.author_public_id, c.via_session_id, comment.via_page, comment.body, comment.created_at],
+                "INSERT INTO comments (id, thread_id, author_kind, author_name, author_public_id, via_session_id, via_page, body, created_at, turn_meta_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![comment.id, comment.thread_id, comment.author_kind, comment.author_name, comment.author_public_id, c.via_session_id, comment.via_page, comment.body, comment.created_at, turn_json],
             )?;
             // A page's comment also carries every author of the page, fixed now (M11).
             if comment.via_page {
@@ -1568,7 +1638,12 @@ impl Store {
                     &self.now(),
                 )?;
             }
-            self.record_audit(tx, ctx, comment_record(&t.artifact_id, &comment))?;
+            let seq = self.record_audit(tx, ctx, comment_record(&t.artifact_id, &comment))?;
+            tx.execute(
+                "UPDATE comments SET audit_seq = ?2 WHERE id = ?1",
+                params![comment.id, seq],
+            )?;
+            comment.audit_seq = Some(seq);
             if comment.author_kind == AUTHOR_VIEWER {
                 insert_mentions(tx, &comment.id, &comment.body)?;
             }
@@ -1587,7 +1662,8 @@ impl Store {
                 }
                 tx.execute(
                     "UPDATE threads SET status = 'open', resolved_at = NULL, resolved_by = NULL,
-                        resolved_by_person = NULL WHERE id = ?1",
+                        resolved_by_person = NULL, resolved_turn_meta_json = NULL,
+                        resolved_audit_seq = NULL WHERE id = ?1",
                     params![thread_id],
                 )?;
                 if t.status == "resolved" {
@@ -1795,6 +1871,10 @@ impl Store {
                     names.insert(r.get(0)?, r.get(1)?);
                 }
             }
+            let mut aids: Vec<String> = threads.iter().map(|t| t.artifact_id.clone()).collect();
+            aids.sort();
+            aids.dedup();
+            let ext_info = super::artifacts::external_info_many_in(c, &aids)?;
             Ok(threads
                 .iter()
                 .map(|t| ThreadExtras {
@@ -1809,6 +1889,7 @@ impl Store {
                     addressed_pending: pending.remove(&t.id),
                     owner: owners.remove(&t.id),
                     linked: linked.remove(&t.id),
+                    external_info: ext_info.get(&t.artifact_id).copied().unwrap_or_default(),
                     live_path: live_paths.remove(&t.id),
                     moves: moves
                         .remove(&t.id)
@@ -1916,12 +1997,26 @@ impl Store {
         sess: &clax_core::model::Session,
         live: bool,
     ) -> Result<(Thread, clax_core::feedback::Touched)> {
+        self.resolve_thread_as_with_turn(ctx, id, tid, sess, live, None)
+    }
+
+    /// [`Store::resolve_thread_as`], storing sanitized `turn_meta` when
+    /// supplied.
+    pub fn resolve_thread_as_with_turn(
+        &self,
+        ctx: &AuditCtx,
+        id: &ArtifactId,
+        tid: &str,
+        sess: &clax_core::model::Session,
+        live: bool,
+        turn_meta: Option<clax_core::turn_meta::TurnMeta>,
+    ) -> Result<(Thread, clax_core::feedback::Touched)> {
         let by = format!("agent:{}", sess.harness);
         let person = sess
             .person
             .as_deref()
             .unwrap_or(clax_core::visibility::OWNER);
-        self.resolve_thread_then(ctx, tid, &by, Some(person), |tx, t| {
+        self.resolve_thread_with_turn_then(ctx, tid, &by, Some(person), turn_meta, |tx, t| {
             check_not_taken_in(tx, tid, &sess.id)?;
             if t.artifact_id != id.as_str() {
                 return Err(CoreError::NotFound);
@@ -1946,8 +2041,23 @@ impl Store {
         person: Option<&str>,
         then: impl FnOnce(&rusqlite::Transaction<'_>, &Thread) -> Result<Option<u32>>,
     ) -> Result<(Thread, clax_core::feedback::Touched)> {
-        let touched =
-            self.with_tx(|tx| self.resolve_thread_in(tx, ctx, thread_id, by, person, then))?;
+        self.resolve_thread_with_turn_then(ctx, thread_id, by, person, None, then)
+    }
+
+    fn resolve_thread_with_turn_then(
+        &self,
+        ctx: &AuditCtx,
+        thread_id: &str,
+        by: &str,
+        person: Option<&str>,
+        turn_meta: Option<clax_core::turn_meta::TurnMeta>,
+        then: impl FnOnce(&rusqlite::Transaction<'_>, &Thread) -> Result<Option<u32>>,
+    ) -> Result<(Thread, clax_core::feedback::Touched)> {
+        let touched = self.with_tx(|tx| {
+            self.resolve_thread_reason_with_turn_in(
+                tx, ctx, thread_id, by, person, None, turn_meta, then,
+            )
+        })?;
         Ok((
             self.get_thread(thread_id)?.ok_or(CoreError::NotFound)?,
             touched,
@@ -1965,7 +2075,7 @@ impl Store {
         person: Option<&str>,
         then: impl FnOnce(&rusqlite::Transaction<'_>, &Thread) -> Result<Option<u32>>,
     ) -> Result<clax_core::feedback::Touched> {
-        self.resolve_thread_reason_in(tx, ctx, thread_id, by, person, None, then)
+        self.resolve_thread_reason_with_turn_in(tx, ctx, thread_id, by, person, None, None, then)
     }
 
     /// [`Store::resolve_thread_in`] of a report closed for `reason`
@@ -1985,20 +2095,41 @@ impl Store {
         reason: Option<&str>,
         then: impl FnOnce(&rusqlite::Transaction<'_>, &Thread) -> Result<Option<u32>>,
     ) -> Result<clax_core::feedback::Touched> {
+        self.resolve_thread_reason_with_turn_in(tx, ctx, thread_id, by, person, reason, None, then)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_thread_reason_with_turn_in(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        ctx: &AuditCtx,
+        thread_id: &str,
+        by: &str,
+        person: Option<&str>,
+        reason: Option<&str>,
+        turn_meta: Option<clax_core::turn_meta::TurnMeta>,
+        then: impl FnOnce(&rusqlite::Transaction<'_>, &Thread) -> Result<Option<u32>>,
+    ) -> Result<clax_core::feedback::Touched> {
         {
             let t = thread_in(tx, thread_id)?.ok_or(CoreError::NotFound)?;
             let now = self.now();
-            // The resolver's person goes with the resolver: only when this
-            // resolve is the one `resolved_by` keeps.
+            let (_, turn_json) = if by.starts_with("agent:") {
+                encode_turn_meta_json(turn_meta)
+            } else {
+                (None, None)
+            };
+            // The resolver's person and turn metadata go with the resolver:
+            // only when this resolve is the one `resolved_by` keeps.
             tx.execute(
                 "UPDATE threads SET status = 'resolved', resolved_at = COALESCE(resolved_at, ?2),
                     resolved_by_person = CASE WHEN resolved_by IS NULL THEN ?4 ELSE resolved_by_person END,
+                    resolved_turn_meta_json = CASE WHEN resolved_by IS NULL THEN ?6 ELSE resolved_turn_meta_json END,
                     resolved_by = COALESCE(resolved_by, ?3),
                     report_phase = CASE WHEN status = 'open' THEN NULLIF(report_phase, 'fix_proposed')
                         ELSE report_phase END,
                     resolve_reason = CASE WHEN status = 'open' THEN ?5 ELSE resolve_reason END
                  WHERE id = ?1",
-                params![thread_id, now, by, person, reason],
+                params![thread_id, now, by, person, reason, turn_json],
             )?;
             // A fix still waiting for a verdict gets none now.
             if t.status != "resolved" {
@@ -2024,7 +2155,12 @@ impl Store {
                 if let Some(r) = reason {
                     rec = rec.with("reason", r);
                 }
-                self.record_audit(tx, ctx, rec)?;
+                let seq = self.record_audit(tx, ctx, rec)?;
+                tx.execute(
+                    "UPDATE threads SET resolved_audit_seq = COALESCE(resolved_audit_seq, ?2)
+                     WHERE id = ?1",
+                    params![thread_id, seq],
+                )?;
             }
             // Its open approval requests go with its held rows (spec
             // 2026-10-08 §9.2).
@@ -2079,7 +2215,8 @@ impl Store {
         }
         tx.execute(
             "UPDATE threads SET status = 'open', resolved_at = NULL, resolved_by = NULL,
-                    resolved_by_person = NULL, report_phase = NULLIF(report_phase, 'verified'),
+                    resolved_by_person = NULL, resolved_turn_meta_json = NULL,
+                    resolved_audit_seq = NULL, report_phase = NULLIF(report_phase, 'verified'),
                     resolve_reason = NULL WHERE id = ?1",
             params![thread_id],
         )?;

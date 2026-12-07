@@ -13,9 +13,38 @@ export type FeedbackState = { thread_id: string; state: "sent" | "withheld" | "d
 /** A comment's twin on a remote (linked threads): where it started, and
  * for one from the remote, its author there; `state` while its up-send waits. */
 export type CommentLink = { origin: "remote" | "local"; remote: string; author_kind: string | null; author_name: string | null; state: "pending" | "failed" | null };
+/** Sanitized git & Toolpath turn metadata attached to an agent comment or
+ * thread resolution when external context is visible on the artifact. */
+export type TurnMeta = {
+  repo?: string;
+  branch?: string;
+  commit?: string;
+  commit_url?: string;
+  repo_url?: string;
+  dirty?: boolean;
+  has_trace?: boolean;
+};
+/** One bounded Toolpath step returned by `GET /api/artifacts/{aid}/threads/{tid}/toolpath`. */
+export type SnippetStep = {
+  id: string;
+  kind: string;
+  timestamp: string;
+  actor: { kind: "agent" | "human" | "bot" | "system"; label: string; harness?: string };
+  summary: string;
+  turn?: TurnMeta;
+  refs?: { rel: string; href: string; url?: string }[];
+};
+/** Bounded Toolpath turn snippet payload. */
+export type TurnSnippet = {
+  thread_id: string;
+  comment_id?: string;
+  steps: SnippetStep[];
+  truncated: boolean;
+  total: number;
+};
 export type Comment = { id: string; thread_id: string; author_kind: "viewer" | "agent"; author_name: string; author_public_id?: string | null; via_harness: string | null; via_page?: boolean; body: string; created_at: string;
   /** An agent's reply from a named session: the agent, and its person's public ID (null: the owner's agent) and display name as stored (spec 2026-10-08 §11). */
-  agent?: CommentAgent | null; linked?: CommentLink };
+  agent?: CommentAgent | null; linked?: CommentLink; turn?: TurnMeta };
 export type CommentAgent = { name: string; person: string | null; person_name: string };
 /** A thread's twin on a remote (linked threads, spec 2026-10-15). */
 export type ThreadLink = {
@@ -28,6 +57,8 @@ export type Thread = {
   has_clip: boolean; clip_url: string | null; created_at: string; resolved_at: string | null; resolved_by: string | null;
   /** The display name of the viewer who resolved it, when they have one. */
   resolved_by_name?: string | null;
+  /** Sanitized turn metadata for an agent's resolution when external context is visible. */
+  resolved_turn?: TurnMeta | null;
   comments: Comment[]; feedback_state: FeedbackState | null;
   /** The agent that owns the thread (spec 2026-10-08 §12): its name, its
    * person's public ID (null for the owner's agents) and name. */
