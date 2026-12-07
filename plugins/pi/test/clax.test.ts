@@ -322,8 +322,63 @@ describe("clax Pi extension", () => {
     const listed = json(await pi.callTool("clax_list", { scope: "mine" }, ctx));
     expect(listed.feedback).toEqual([]);
     expect(listed.artifacts).toHaveLength(1);
-    expect(listed.artifacts[0]).toMatchObject({ id: mine.artifact_id, url: mine.url, title: "mine", version: 1, pinned: false });
+    expect(listed.artifacts[0]).toMatchObject({ id: mine.artifact_id, url: mine.url, title: "mine", description: null, version: 1, pinned: false });
     expect(listed.artifacts[0].owner_session_id).toBeTypeOf("string");
+    expect(listed.artifacts[0].owner_cwd).toBe(scratch);
+  });
+
+  it("lists description and owner_cwd, filters by scope project and dir across linked worktrees, and warns on non-owner update", async () => {
+    const repo = join(scratch, "pi-proj");
+    const sub = join(repo, "sub");
+    const wt = join(scratch, "pi-proj-wt");
+    const other = join(scratch, "pi-other");
+    const wtGitDir = join(repo, ".git", "worktrees", "wt");
+    mkdirSync(sub, { recursive: true });
+    mkdirSync(wtGitDir, { recursive: true });
+    mkdirSync(wt, { recursive: true });
+    mkdirSync(join(other, ".git"), { recursive: true });
+    writeFileSync(join(repo, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(wt, ".git"), `gitdir: ${wtGitDir}\n`);
+    writeFileSync(join(wtGitDir, "commondir"), "../..\n");
+    writeFileSync(join(wtGitDir, "HEAD"), "ref: refs/heads/feat\n");
+    writeFileSync(join(other, ".git", "HEAD"), "ref: refs/heads/main\n");
+
+    const a = load(daemon.home, "pi-proj-a", sub);
+    const b = load(daemon.home, "pi-proj-b", wt);
+    const c = load(daemon.home, "pi-other-c", other);
+    await a.pi.emit("session_start", { type: "session_start", reason: "startup" }, a.ctx);
+    await b.pi.emit("session_start", { type: "session_start", reason: "startup" }, b.ctx);
+    await c.pi.emit("session_start", { type: "session_start", reason: "startup" }, c.ctx);
+
+    const pa = json(await a.pi.callTool("clax_publish", { html: "<title>A</title>", title: "A", description: "Repo A summary" }, a.ctx));
+    const pb = json(await b.pi.callTool("clax_publish", { html: "<title>B</title>", title: "B", description: "Worktree B summary" }, b.ctx));
+    const pc = json(await c.pi.callTool("clax_publish", { html: "<title>C</title>", title: "C" }, c.ctx));
+
+    // scope: project from the worktree matches both main repo subdir and linked worktree, not other repo.
+    const proj = json(await b.pi.callTool("clax_list", { scope: "project" }, b.ctx));
+    const projIds = proj.artifacts.map((x: any) => x.id);
+    expect(projIds).toContain(pa.artifact_id);
+    expect(projIds).toContain(pb.artifact_id);
+    expect(projIds).not.toContain(pc.artifact_id);
+    const entryA = proj.artifacts.find((x: any) => x.id === pa.artifact_id);
+    expect(entryA.description).toBe("Repo A summary");
+    expect(entryA.owner_cwd).toBe(sub);
+
+    // dir parameter filters to the other repo.
+    const byDir = json(await a.pi.callTool("clax_list", { dir: other }, a.ctx));
+    expect(byDir.artifacts.map((x: any) => x.id)).toEqual([pc.artifact_id]);
+    expect(byDir.artifacts[0].description).toBeNull();
+
+    // Combining scope: project and dir fails with invalid_args.
+    const both = await a.pi.callTool("clax_list", { scope: "project", dir: other }, a.ctx);
+    expect(both.isError).toBe(true);
+    expect(json(both).error.code).toBe("invalid_args");
+
+    // Non-owner session updating A gets a warning; owner updating A gets none.
+    const nonOwner = json(await b.pi.callTool("clax_publish", { id: pa.artifact_id, html: "<title>A2</title>" }, b.ctx));
+    expect(nonOwner.warning).toContain("watch");
+    const ownerUpd = json(await a.pi.callTool("clax_publish", { id: pa.artifact_id, html: "<title>A3</title>" }, a.ctx));
+    expect(ownerUpd.warning).toBeUndefined();
   });
 
   it("publishes a version whose tags are refused and reports tags_error beside it", async () => {
@@ -635,7 +690,7 @@ describe("clax Pi extension", () => {
         { html: "<p>", tags: ["draft"] },
       ],
       clax_read: [{ url_or_id: id }, { url_or_id: id, path: "a.css", version: 1, max_bytes: 10 }],
-      clax_list: [{}, { limit: 5, scope: "mine" }, { scope: "all" }, { tags: ["draft", "final"] }],
+      clax_list: [{}, { limit: 5, scope: "mine" }, { scope: "all" }, { scope: "project" }, { dir: "/tmp/proj" }, { tags: ["draft", "final"] }],
       clax_delete: [{ url_or_id: id }],
       clax_fork: [{ url_or_id: id }, { url_or_id: id, version: 2 }],
       clax_publish_public: [{ url_or_id: id }, { url_or_id: id, remote: "pub", mode: "fork", question_id: "01J0000000000000000000000A", timeout_s: 5 }],

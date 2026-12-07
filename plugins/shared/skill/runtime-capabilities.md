@@ -144,9 +144,9 @@ What a page written for claude.ai meets in Clax, beyond the gesture rules:
   `search()` works only in the person's browser.
 - `downloads`: at most one prompt at a time and 3 per 30 seconds;
   `request` (export answers) always rejects `request_unknown`.
-- `comments`: `canSendToClaude()` answers `available` while the publishing
-  agent session is live, `no_session` otherwise (never `writers_only`), and
-  `off` under `composer_only`. There is no batch form of `sendToClaude`: one
+- `comments`: `canSendToClaude()` answers `available` while any live agent
+  session watches the artifact with replies armed, `no_session` otherwise
+  (never `writers_only`), and `off` under `composer_only`. There is no batch form of `sendToClaude`: one
   call sends one comment. `reply`, `resolve`, `delete`, and
   `sendToClaude({threadId})` act only on threads the page created in the
   current page load (`not_found` otherwise). On another machine, reopening

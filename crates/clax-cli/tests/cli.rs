@@ -2208,3 +2208,140 @@ fn an_interrupted_toolpath_export_removes_its_partial_file() {
         0
     );
 }
+
+#[test]
+fn list_filters_by_dir_and_project_and_json_includes_description_and_owner_cwd() {
+    let e = Env::new();
+    e.cmd()
+        .args(["serve", "--json", "--port", "0"])
+        .assert()
+        .success();
+    let info: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(e.dir.path().join("ax/daemon.json")).unwrap(),
+    )
+    .unwrap();
+    let base = format!("http://127.0.0.1:{}", info["port"].as_u64().unwrap());
+    let token = info["token"].as_str().unwrap().to_string();
+    let http = reqwest::blocking::Client::new();
+
+    let root = e.dir.path().canonicalize().unwrap();
+    let repo = root.join("cli-proj");
+    let sub = repo.join("sub");
+    let wt = root.join("cli-proj-wt");
+    let wt_sub = wt.join("nested");
+    let wt_gitdir = repo.join(".git/worktrees/wt");
+    let other = root.join("cli-other");
+    for p in [&sub, &wt_sub, &wt_gitdir, &other.join(".git")] {
+        std::fs::create_dir_all(p).unwrap();
+    }
+    std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(
+        wt.join(".git"),
+        format!("gitdir: {}\n", wt_gitdir.display()),
+    )
+    .unwrap();
+    std::fs::write(wt_gitdir.join("commondir"), "../..\n").unwrap();
+    std::fs::write(wt_gitdir.join("HEAD"), "ref: refs/heads/feat\n").unwrap();
+    std::fs::write(other.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+
+    let reg_and_pub = |hsid: &str, cwd: &std::path::Path, title: &str, desc: Option<&str>| {
+        let s: serde_json::Value = http
+            .post(format!("{base}/api/sessions"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({
+                "harness": "claude",
+                "harness_session_id": hsid,
+                "cwd": cwd.to_string_lossy(),
+            }))
+            .send()
+            .unwrap()
+            .json()
+            .unwrap();
+        let sid = s["session"]["id"].as_str().unwrap();
+        let mut body = serde_json::json!({
+            "title": title,
+            "files": {"index.html": {"content": "<p>x</p>", "encoding": "utf8"}}
+        });
+        if let Some(d) = desc {
+            body["description"] = serde_json::json!(d);
+        }
+        let a: serde_json::Value = http
+            .post(format!("{base}/api/artifacts"))
+            .bearer_auth(&token)
+            .header("X-Clax-Session", sid)
+            .json(&body)
+            .send()
+            .unwrap()
+            .json()
+            .unwrap();
+        a["artifact"]["id"].as_str().unwrap().to_string()
+    };
+
+    let a_main = reg_and_pub("cli-main", &sub, "Main Page", Some("Repo summary"));
+    let a_wt = reg_and_pub("cli-wt", &wt, "Worktree Page", None);
+    let a_other = reg_and_pub("cli-other", &other, "Other Page", Some("Other summary"));
+
+    // --dir <worktree-subdir> resolves common git root and returns main + worktree artifacts.
+    let by_dir_out = e
+        .cmd()
+        .args(["list", "--dir"])
+        .arg(&wt_sub)
+        .arg("--json")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let by_dir: serde_json::Value = serde_json::from_slice(&by_dir_out).unwrap();
+    let dir_ids: Vec<&str> = by_dir["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].as_str().unwrap())
+        .collect();
+    assert!(
+        dir_ids.contains(&a_main.as_str()) && dir_ids.contains(&a_wt.as_str()),
+        "{by_dir}"
+    );
+    assert!(!dir_ids.contains(&a_other.as_str()), "{by_dir}");
+    let main_entry = by_dir["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == a_main)
+        .unwrap();
+    assert_eq!(main_entry["description"], "Repo summary");
+    assert_eq!(main_entry["owner_cwd"], sub.to_string_lossy().as_ref());
+
+    // --project from inside the linked worktree subdir returns the same project's artifacts.
+    let by_proj_out = e
+        .cmd()
+        .current_dir(&wt_sub)
+        .args(["list", "--project", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let by_proj: serde_json::Value = serde_json::from_slice(&by_proj_out).unwrap();
+    let proj_ids: Vec<&str> = by_proj["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].as_str().unwrap())
+        .collect();
+    assert!(
+        proj_ids.contains(&a_main.as_str()) && proj_ids.contains(&a_wt.as_str()),
+        "{by_proj}"
+    );
+    assert!(!proj_ids.contains(&a_other.as_str()), "{by_proj}");
+
+    // --dir and --project conflict at CLI parse time.
+    e.cmd()
+        .args(["list", "--project", "--dir"])
+        .arg(&wt_sub)
+        .assert()
+        .failure();
+
+    e.stop();
+}

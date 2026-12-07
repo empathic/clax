@@ -1614,3 +1614,163 @@ async fn a_publish_whose_tags_are_refused_lands_and_reports_tags_error() {
     assert_eq!(r["tags_error"]["code"], "too_many_tags", "{r}");
     assert_eq!(r["tags"].as_array().unwrap().len(), max, "{r}");
 }
+
+#[tokio::test]
+async fn list_returns_description_and_owner_cwd_filters_project_and_warns_non_owner() {
+    let ts = TestServer::spawn().await;
+    let d = tempfile::tempdir().unwrap();
+    let base = d.path().canonicalize().unwrap();
+    let repo = base.join("proj");
+    let sub = repo.join("sub");
+    let wt = base.join("proj-wt");
+    let wt_gitdir = repo.join(".git/worktrees/wt");
+    let other = base.join("other");
+    for p in [&sub, &wt_gitdir, &wt, &other.join(".git")] {
+        std::fs::create_dir_all(p).unwrap();
+    }
+    std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(
+        wt.join(".git"),
+        format!("gitdir: {}\n", wt_gitdir.display()),
+    )
+    .unwrap();
+    std::fs::write(wt_gitdir.join("commondir"), "../..\n").unwrap();
+    std::fs::write(wt_gitdir.join("HEAD"), "ref: refs/heads/feat\n").unwrap();
+    std::fs::write(other.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+
+    async fn make_tools(ts: &TestServer, hsid: &str, cwd: &std::path::Path) -> ClaxTools {
+        let res = ts
+            .post_json(
+                "/api/sessions",
+                serde_json::json!({
+                    "harness": "claude",
+                    "harness_session_id": hsid,
+                    "cwd": cwd.to_string_lossy(),
+                }),
+            )
+            .await;
+        assert_eq!(res.status(), 201);
+        let s: clax_core::model::Session =
+            serde_json::from_value(res.json::<Value>().await.unwrap()["session"].clone()).unwrap();
+        ClaxTools::new(
+            DaemonClient::new(ts.base.clone(), ts.token.clone(), Some(s.id.clone())),
+            format!("http://localhost:{}", ts.addr.port()),
+            Some(s),
+            ts.home.log_path(),
+        )
+    }
+
+    let ta = make_tools(&ts, "mcp-proj-a", &sub).await;
+    let tb = make_tools(&ts, "mcp-proj-b", &wt).await;
+    let tc = make_tools(&ts, "mcp-other-c", &other).await;
+
+    let pa = ok(ta
+        .publish(Parameters(PublishArgs {
+            description: Some("Main repo dashboard".into()),
+            ..html("Alpha", "<p>a</p>")
+        }))
+        .await);
+    let pb = ok(tb.publish(Parameters(html("Beta", "<p>b</p>"))).await);
+    let pc = ok(tc.publish(Parameters(html("Gamma", "<p>c</p>"))).await);
+
+    // #78 + #77: list returns description (or null) and owner_cwd, and filters by scope: project across worktrees.
+    let proj = ok(tb
+        .list(Parameters(ListArgs {
+            scope: Some(ListScope::Project),
+            ..Default::default()
+        }))
+        .await);
+    let ids: Vec<&str> = proj["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&pa["artifact_id"].as_str().unwrap()), "{proj}");
+    assert!(ids.contains(&pb["artifact_id"].as_str().unwrap()), "{proj}");
+    assert!(
+        !ids.contains(&pc["artifact_id"].as_str().unwrap()),
+        "{proj}"
+    );
+    let alpha = proj["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == pa["artifact_id"])
+        .unwrap();
+    assert_eq!(alpha["description"], "Main repo dashboard");
+    assert_eq!(alpha["owner_cwd"], sub.to_string_lossy().as_ref());
+    let beta = proj["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == pb["artifact_id"])
+        .unwrap();
+    assert_eq!(beta["description"], Value::Null);
+    assert_eq!(beta["owner_cwd"], wt.to_string_lossy().as_ref());
+
+    // #77: explicit dir filters to the other repo; scope: project + dir is invalid_args.
+    let by_dir = ok(ta
+        .list(Parameters(ListArgs {
+            dir: Some(other.to_string_lossy().into_owned()),
+            ..Default::default()
+        }))
+        .await);
+    assert_eq!(by_dir["artifacts"].as_array().unwrap().len(), 1);
+    assert_eq!(by_dir["artifacts"][0]["id"], pc["artifact_id"]);
+    let conflict = err(ta
+        .list(Parameters(ListArgs {
+            scope: Some(ListScope::Project),
+            dir: Some(other.to_string_lossy().into_owned()),
+            ..Default::default()
+        }))
+        .await);
+    assert_eq!(conflict["error"]["code"], "invalid_args", "{conflict}");
+
+    // #80: non-owner publish returns warning; owner publish does not.
+    let non_owner = ok(tb
+        .publish(Parameters(PublishArgs {
+            id: Some(pa["artifact_id"].as_str().unwrap().into()),
+            ..html("Alpha", "<p>v2</p>")
+        }))
+        .await);
+    assert!(
+        non_owner["warning"]
+            .as_str()
+            .is_some_and(|w| w.contains("watch")),
+        "{non_owner}"
+    );
+    let own = ok(ta
+        .publish(Parameters(PublishArgs {
+            id: Some(pa["artifact_id"].as_str().unwrap().into()),
+            ..html("Alpha", "<p>v3</p>")
+        }))
+        .await);
+    assert!(own.get("warning").is_none(), "{own}");
+
+    // #80: refused page send surfaces in the next tool call's feedback array and trailing text.
+    let aid = pa["artifact_id"].as_str().unwrap();
+    let res = ts
+        .client
+        .post(format!("{}/api/artifacts/{aid}/page-send-refused", ts.base))
+        .header("cookie", ts.owner_cookie())
+        .header("origin", &ts.base)
+        .json(&serde_json::json!({"reason": "no_session"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 204);
+    let call_res = ta
+        .list(Parameters(ListArgs {
+            limit: Some(1),
+            ..Default::default()
+        }))
+        .await
+        .unwrap();
+    assert_eq!(call_res.content.len(), 2, "{call_res:?}");
+    let first: Value = serde_json::from_str(&call_res.content[0].as_text().unwrap().text).unwrap();
+    assert_eq!(first["feedback"][0]["kind"], "page_send_refused");
+    assert_eq!(first["feedback"][0]["reason"], "no_session");
+    let prose = &call_res.content[1].as_text().unwrap().text;
+    assert!(prose.contains("comments.sendToClaude()"), "{prose}");
+}

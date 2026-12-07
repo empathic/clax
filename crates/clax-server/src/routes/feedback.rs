@@ -9,7 +9,10 @@ use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use clax_core::audit::AuditCtx;
-use clax_core::feedback::{MAX_ACK_IDS, Placeholder, ago, quoted, render_delivery, render_notice};
+use clax_core::feedback::{
+    MAX_ACK_IDS, Placeholder, RefusedPageSendView, ago, quoted, render_delivery, render_notice,
+    render_refused_page_send,
+};
 use clax_core::model::Artifact;
 use clax_core::questions::render_late;
 use clax_core::surface::ActKind;
@@ -157,6 +160,57 @@ async fn where_to_ask(
         s.store_call(move |st| clax_http::surface::suggestion(&st1, st, &sid1, page.as_deref()))
             .await?,
     ))
+}
+
+/// Drains in-memory refused page-send notices for artifacts `session_id`
+/// watches or owns (filtered by `artifact_filter` and caller `rights`),
+/// rendering each artifact's title through `view`. Live pages are skipped.
+fn take_refused_page_sends(
+    st: &Store,
+    ctx: &clax_realtime::feedback::FeedbackCtx,
+    session_id: &str,
+    artifact_filter: Option<&str>,
+    base: &str,
+    view: &Visibility,
+    rights: &clax_http::agent::ReadRights,
+) -> clax_core::Result<Vec<RefusedPageSendView>> {
+    let mut eligible_ids = Vec::new();
+    let mut eligible_arts = std::collections::HashMap::new();
+    for aid in st.watched_and_owned_artifact_ids(session_id)? {
+        if let Some(filter) = artifact_filter
+            && aid != filter
+        {
+            continue;
+        }
+        let Ok(parsed) = clax_core::ArtifactId::parse(&aid) else {
+            continue;
+        };
+        let Some(art) = st.get_artifact(&parsed)? else {
+            continue;
+        };
+        if art.kind == "live" || !rights.allows(&art) {
+            continue;
+        }
+        eligible_ids.push(aid.clone());
+        eligible_arts.insert(aid, art);
+    }
+    let drained = ctx.waiters.take_refused_page_sends(&eligible_ids);
+    let mut views = Vec::with_capacity(drained.len());
+    for rec in drained {
+        let Some(art) = eligible_arts.get(&rec.artifact_id) else {
+            continue;
+        };
+        let title = clax_http::views::thread::visible_title(st, view, art)?;
+        views.push(RefusedPageSendView::new(
+            rec.artifact_id.clone(),
+            title,
+            format!("{base}/a/{}", rec.artifact_id),
+            rec.reason,
+            rec.count,
+            rec.last_at,
+        ));
+    }
+    Ok(views)
 }
 
 /// The response text: the feedback items' text and each placeholder's
@@ -454,7 +508,7 @@ pub async fn poll(
         let audit = audit_now;
         let (view_now, readable_rights) = (view.clone(), rights_now.clone());
         let base = base.clone();
-        let (taken, (answers, late)) = s
+        let (taken, (answers, late), refused) = s
             .store_call(move |st| {
                 let rights = readable_rights;
                 let readable = |a: &Artifact| rights.allows(a);
@@ -464,17 +518,30 @@ pub async fn poll(
                 };
                 let taken = st.take_feedback_readable(&audit, &t, &base, &view_now, readable)?;
                 if taken.stale {
-                    return Ok((taken, Default::default()));
+                    return Ok((taken, Default::default(), Vec::new()));
                 }
                 // Its states go out once the poll has answered (below).
                 clax_realtime::feedback::wake(&ctx, st, &taken.touched);
                 clax_realtime::working::renew_for_tier(&ctx, &t.session_id, t.tier);
                 if t.tier == Tier::Queue {
-                    return Ok((taken, Default::default()));
+                    return Ok((taken, Default::default(), Vec::new()));
                 }
                 clax_realtime::working::mark_items(&ctx, &audit, st, &t.session_id, &taken.items)?;
                 let late = late_answers(st, &t.session_id, &held, &*clock)?;
-                Ok((taken, late))
+                let refused = if matches!(t.tier, Tier::Piggyback | Tier::Wait) {
+                    take_refused_page_sends(
+                        st,
+                        &ctx,
+                        &t.session_id,
+                        t.artifact_id.as_deref(),
+                        &base,
+                        &view_now,
+                        &rights,
+                    )?
+                } else {
+                    Vec::new()
+                };
+                Ok((taken, late, refused))
             })
             .await?;
         vis = Some(view);
@@ -505,6 +572,7 @@ pub async fn poll(
         if !items.is_empty()
             || !placeholders.is_empty()
             || !answers.is_empty()
+            || !refused.is_empty()
             || note.is_some()
             || expired
             || Instant::now() >= deadline
@@ -523,7 +591,19 @@ pub async fn poll(
             } else {
                 None
             };
-            let text = poll_text(&items, &placeholders, &late);
+            let refused_text = (!refused.is_empty()).then(|| {
+                refused
+                    .iter()
+                    .map(render_refused_page_send)
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            });
+            let text = match (poll_text(&items, &placeholders, &late), refused_text) {
+                (Some(t), Some(r)) => Some(format!("{t}\n\n{r}")),
+                (Some(t), None) => Some(t),
+                (None, Some(r)) => Some(r),
+                (None, None) => None,
+            };
             let text = match (text, sugg.as_ref().map(clax_core::surface::line)) {
                 (Some(t), Some(l)) => Some(format!("{t}\n{l}")),
                 (None, Some(l)) => Some(l),
@@ -534,8 +614,13 @@ pub async fn poll(
                 (Some(n), None) => Some(n.clone()),
                 (None, t) => t,
             };
+            let feedback_entries: Vec<Value> = items
+                .iter()
+                .map(|i| json!(i))
+                .chain(refused.iter().map(|r| json!(r)))
+                .collect();
             let mut out = json!({
-                "feedback": items,
+                "feedback": feedback_entries,
                 "answers": answers,
                 "text": text,
                 "waited_s": started.elapsed().as_secs(),

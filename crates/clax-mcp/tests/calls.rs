@@ -262,6 +262,29 @@ async fn arguments_that_fail_the_schema_are_invalid_args() {
                 .contains("deserialize"),
             "{v}"
         );
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("`url_or_id`"),
+            "{v}"
+        );
+        assert!(
+            v["error"]["valid_parameters"]["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p == "url_or_id"),
+            "{v}"
+        );
+        assert!(
+            v["error"]["valid_parameters"]["optional"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p == "max_bytes"),
+            "{v}"
+        );
         assert_eq!(v["feedback"], json!([]), "{v}");
         let r = tools
             .call_direct(
@@ -273,8 +296,38 @@ async fn arguments_that_fail_the_schema_are_invalid_args() {
         let rmcp::model::CallToolResponse::Complete(r) = r else {
             panic!("read completes")
         };
-        assert_eq!(result_json(&r)["error"]["code"], "invalid_args", "{args}");
+        let dv = result_json(&r);
+        assert_eq!(dv["error"]["code"], "invalid_args", "{args}");
+        assert!(
+            dv["error"]["valid_parameters"]["required"].is_array(),
+            "{dv}"
+        );
     }
+    // Nested schema fields (ask -> questions[]) appear in invalid_args too.
+    let bad_ask = call(
+        &c,
+        "ask",
+        json!({"questions": [{"text": "missing header"}]}),
+    )
+    .await;
+    assert_eq!(bad_ask.is_error, Some(true));
+    let av = result_json(&bad_ask);
+    assert_eq!(av["error"]["code"], "invalid_args", "{av}");
+    assert!(
+        av["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("`questions[]`"),
+        "{av}"
+    );
+    assert!(
+        av["error"]["valid_parameters"]["nested"]["questions"]["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p == "header"),
+        "{av}"
+    );
     c.cancel().await.unwrap();
 }
 

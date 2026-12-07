@@ -375,6 +375,65 @@ impl Store {
             Ok(stmt.query_map(params![id.as_str()], row_to_watch)?.collect::<rusqlite::Result<Vec<_>>>()?)
         })
     }
+
+    /// Whether any live session watches `id` with `replies_armed = true`.
+    pub fn has_live_armed_watcher(&self, id: &ArtifactId) -> Result<bool> {
+        self.with_read(|c| {
+            let found: i64 = c.query_row(
+                "SELECT EXISTS (
+                    SELECT 1 FROM watches w
+                    JOIN sessions s ON s.id = w.session_id
+                    WHERE w.artifact_id = ?1 AND w.replies_armed = 1 AND s.ended_at IS NULL
+                )",
+                params![id.as_str()],
+                |r| r.get(0),
+            )?;
+            Ok(found != 0)
+        })
+    }
+
+    /// Artifact IDs watched by at least one live session with `replies_armed = true`.
+    pub fn live_armed_watchers_all(&self) -> Result<std::collections::HashSet<String>> {
+        self.with_read(|c| {
+            let mut stmt = c.prepare(
+                "SELECT DISTINCT w.artifact_id FROM watches w
+                 JOIN sessions s ON s.id = w.session_id
+                 WHERE w.replies_armed = 1 AND s.ended_at IS NULL",
+            )?;
+            Ok(stmt
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<std::collections::HashSet<String>>>()?)
+        })
+    }
+
+    /// Whether `session_id` watches `id`, and if so whether `replies_armed` is true.
+    pub fn watch_armed(&self, session_id: &str, id: &ArtifactId) -> Result<Option<bool>> {
+        self.with_read(|c| {
+            Ok(c.query_row(
+                "SELECT replies_armed FROM watches WHERE session_id = ?1 AND artifact_id = ?2",
+                params![session_id, id.as_str()],
+                |r| Ok(r.get::<_, i64>(0)? != 0),
+            )
+            .optional()?)
+        })
+    }
+
+    /// Live, non-hidden artifact IDs watched or owned by `session_id`.
+    pub fn watched_and_owned_artifact_ids(&self, session_id: &str) -> Result<Vec<String>> {
+        self.with_read(|c| {
+            let mut stmt = c.prepare(
+                "SELECT w.artifact_id FROM watches w
+                 JOIN artifacts a ON a.id = w.artifact_id
+                 WHERE w.session_id = ?1 AND a.deleted_at IS NULL AND a.hidden = 0
+                 UNION
+                 SELECT a.id FROM artifacts a
+                 WHERE a.owner_session_id = ?1 AND a.deleted_at IS NULL AND a.hidden = 0",
+            )?;
+            Ok(stmt
+                .query_map(params![session_id], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?)
+        })
+    }
 }
 
 /// [`Store::ensure_watch`] in transaction `tx`.
@@ -574,5 +633,61 @@ mod tests {
         let w = st.watchers(&aid).unwrap();
         assert_eq!(w.len(), 1);
         assert_eq!(w[0].session_id, a);
+    }
+
+    #[test]
+    fn live_armed_watchers_reflect_arming_session_end_and_restore() {
+        let (_d, st) = store();
+        let aid = artifact(&st, None);
+        let s1 = session(&st, "claude", "h-resume");
+        assert!(!st.has_live_armed_watcher(&aid).unwrap());
+        assert!(!st.live_armed_watchers_all().unwrap().contains(aid.as_str()));
+        assert_eq!(st.watch_armed(&s1, &aid).unwrap(), None);
+
+        // Armed live watcher.
+        st.watch(DAEMON, &s1, &aid, true).unwrap();
+        assert!(st.has_live_armed_watcher(&aid).unwrap());
+        assert!(st.live_armed_watchers_all().unwrap().contains(aid.as_str()));
+        assert_eq!(st.watch_armed(&s1, &aid).unwrap(), Some(true));
+
+        // Disarmed live watcher does not count.
+        st.watch(DAEMON, &s1, &aid, false).unwrap();
+        assert!(!st.has_live_armed_watcher(&aid).unwrap());
+        assert!(!st.live_armed_watchers_all().unwrap().contains(aid.as_str()));
+        assert_eq!(st.watch_armed(&s1, &aid).unwrap(), Some(false));
+
+        // Re-arm, then end session as idle (saving watches for restore).
+        st.watch(DAEMON, &s1, &aid, true).unwrap();
+        st.with_tx(|tx| {
+            tx.execute(
+                "UPDATE sessions SET last_seen_at = '2000-01-01T00:00:00.000Z' WHERE id = ?1",
+                [&s1],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let reaped = st
+            .reap_sessions(std::time::Duration::from_secs(60), &|_| false)
+            .unwrap();
+        assert!(reaped.ended.contains(&s1));
+        assert!(!st.has_live_armed_watcher(&aid).unwrap());
+
+        // New session with the same harness_session_id restores the armed watch.
+        let (s2, restored) = st
+            .register_session_restoring(
+                DAEMON,
+                clax_core::RegisterSession {
+                    harness: "claude".into(),
+                    harness_session_id: Some("h-resume".into()),
+                    cwd: "/tmp".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(restored.is_some());
+        assert_ne!(s2.id, s1);
+        assert!(st.has_live_armed_watcher(&aid).unwrap());
+        assert!(st.live_armed_watchers_all().unwrap().contains(aid.as_str()));
+        assert_eq!(st.watch_armed(&s2.id, &aid).unwrap(), Some(true));
     }
 }

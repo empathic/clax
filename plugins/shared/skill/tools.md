@@ -40,8 +40,10 @@ Arguments:
   "Runtime capabilities").
 
 Returns `artifact_id`, `url` (for the person), `version` (the new version
-number), `title`, `files` (the published paths), `note`, `note_truncated`, and
-`addressed` (the thread IDs linked to the new version), and `waiting` when a declared capability awaits approval in Clax.
+number), `title`, `files` (the published paths), `note`, `note_truncated`,
+`addressed` (the thread IDs linked to the new version), `waiting` when a
+declared capability awaits approval in Clax, and `warning` when updating an
+artifact owned by another session (call `watch` to receive comments on it).
 
 Update workflow: the `version` from the last `publish` or `read` of that artifact
 is the `if_version` for the next update. Pass it whenever you might not be the
@@ -69,11 +71,16 @@ and `content` for text or `content_base64` for binary files under the cap.
 
 ### list
 
-Arguments: `limit` (integer, optional), `scope` (`all`, the default, or `mine`
-for artifacts this session created).
+Arguments: `limit` (integer, optional), `scope` (`all`, the default; `mine`
+for artifacts this session created; or `project` for artifacts from this
+session's directory or git repository, including linked worktrees), `dir`
+(path to filter by directory or git repository; cannot be combined with
+`scope: project`), and `tags` (array of tag names or IDs; matches artifacts
+carrying every tag).
 
-Returns `artifacts`: objects with `id`, `url`, `title`, `version`, `pinned`,
-`updated_at`, `owner_session_id`. Pinned first, then most recently updated.
+Returns `artifacts`: objects with `id`, `url`, `title`, `description`,
+`version`, `pinned`, `tags`, `updated_at`, `owner_session_id`, `owner_cwd`.
+Pinned first, then most recently updated.
 
 ### delete
 

@@ -770,6 +770,11 @@ impl DaemonClient {
         self.state().session
     }
 
+    /// The session ID this client acts as, once known.
+    pub fn session_id(&self) -> Option<String> {
+        self.state().session_id
+    }
+
     /// For a managed client: finds (or starts) the daemon and registers the
     /// session unless both are done. Other clients are always ready.
     pub async fn ensure_session(&self) -> Result<()> {
@@ -1079,8 +1084,7 @@ impl DaemonClient {
 
     /// `GET /api/artifacts`: `{artifacts: [..]}`, pinned first, then most recently updated.
     pub async fn list(&self) -> Result<Value> {
-        self.json(|c| c.request(reqwest::Method::GET, "/api/artifacts"))
-            .await
+        self.list_with(&[], None).await
     }
 
     /// `POST /api/browser-login {next}`: the one-use login path for the
@@ -1149,10 +1153,23 @@ impl DaemonClient {
     /// `GET /api/artifacts?tag=…`: the artifacts carrying every tag in
     /// `tags` (each an ID or a name), as [`Client::list`] gives them.
     pub async fn list_tagged(&self, tags: &[String]) -> Result<Value> {
-        let query: String = url::form_urlencoded::Serializer::new(String::new())
-            .extend_pairs(tags.iter().map(|t| ("tag", t.as_str())))
-            .finish();
-        let path = format!("/api/artifacts?{query}");
+        self.list_with(tags, None).await
+    }
+
+    /// `GET /api/artifacts` with optional repeated `tag` and `dir` query params.
+    pub async fn list_with(&self, tags: &[String], dir: Option<&str>) -> Result<Value> {
+        let path = if tags.is_empty() && dir.is_none() {
+            "/api/artifacts".to_string()
+        } else {
+            let mut ser = url::form_urlencoded::Serializer::new(String::new());
+            for t in tags {
+                ser.append_pair("tag", t);
+            }
+            if let Some(d) = dir {
+                ser.append_pair("dir", d);
+            }
+            format!("/api/artifacts?{}", ser.finish())
+        };
         self.json(|c| c.request(reqwest::Method::GET, &path)).await
     }
 

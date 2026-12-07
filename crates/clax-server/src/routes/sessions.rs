@@ -75,6 +75,7 @@ pub async fn register(
         r.pid = None;
     }
     r.transcript_path = transcript(r.transcript_path)?;
+    r.repo_root = resolve_repo_root(r.repo_root, r.grant_id.is_none(), Some(r.cwd.as_str()))?;
     let audit = audit.agent_side();
     let proved = a.caller.session().map(str::to_string);
     let (ctx, state) = (s.feedback_ctx(), s.clone());
@@ -148,6 +149,38 @@ fn transcript(t: Option<String>) -> Result<Option<String>, ApiError> {
     }
 }
 
+/// A registration's or join's `repo_root`: empty is none; one longer than
+/// [`MAX_TRANSCRIPT_PATH`] or with control characters is 400 `invalid_session`.
+/// On native builds, when a local session (no grant) omitted `repo_root`,
+/// fills it from `cwd` via [`clax_core::names::repo_info`].
+fn resolve_repo_root(
+    r: Option<String>,
+    local: bool,
+    cwd: Option<&str>,
+) -> Result<Option<String>, ApiError> {
+    let root = match r {
+        Some(t) if t.len() > MAX_TRANSCRIPT_PATH || t.chars().any(char::is_control) => {
+            return Err(ApiError::bad_request(
+                "invalid_session",
+                format!(
+                    "repo_root must be at most {MAX_TRANSCRIPT_PATH} bytes, without control characters"
+                ),
+            ));
+        }
+        t => t.filter(|t| !t.is_empty()),
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    if local
+        && root.is_none()
+        && let Some(cwd) = cwd.filter(|c| !c.is_empty())
+    {
+        return Ok(clax_core::names::repo_info(std::path::Path::new(cwd)).root);
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (local, cwd);
+    Ok(root)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JoinBody {
@@ -174,6 +207,9 @@ pub struct JoinBody {
     repo: Option<String>,
     #[serde(default)]
     branch: Option<String>,
+    /// Canonical common git repository root of the hook's `cwd`.
+    #[serde(default)]
+    repo_root: Option<String>,
 }
 
 /// Joins a harness session ID to its session among the caller's
@@ -200,6 +236,7 @@ pub async fn join(
         ));
     }
     let transcript = transcript(b.transcript_path.clone())?;
+    let repo_root = resolve_repo_root(b.repo_root, grant.is_none(), b.cwd.as_deref())?;
     let audit = audit.agent_side();
     let proved = a.caller.session().map(str::to_string);
     let reg = s
@@ -215,6 +252,7 @@ pub async fn join(
                     transcript_path: transcript,
                     repo: b.repo,
                     branch: b.branch,
+                    repo_root,
                 },
                 grant.as_deref(),
                 Proved::Session(proved.as_deref()),

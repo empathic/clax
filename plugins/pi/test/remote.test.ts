@@ -3,14 +3,14 @@
 // registration was answered, keeps that secret in its credential file, and
 // fetches a remote daemon's clips into its cache.
 import { createHash, generateKeyPairSync, verify, type KeyObject } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { claxExtension } from "../src/clax.ts";
 import { DaemonClient, sendRemote } from "../src/client.ts";
-import { repoAndBranch } from "../src/git.ts";
+import { projectRoot, repoAndBranch, repoInfo } from "../src/git.ts";
 import { AGENT_HEADERS, canonical, CLIP_FETCHES_AT_ONCE, credentialFileName, encodeAgentHeaders, loadRemote, parseClipReference, rewriteClipText, MAX_RESPONSE_BYTES, SessionFiles } from "../src/remote.ts";
 import { FakePi, fakeContext } from "./fake-api.ts";
 
@@ -78,6 +78,34 @@ describe("remote mode", () => {
     writeFileSync(join(gitdir, "HEAD"), "0123456789abcdef0123456789abcdef01234567\n");
     expect(repoAndBranch(wt)).toEqual({ repo: "web" });
     expect(repoAndBranch("/")).toEqual({});
+
+    const realRepo = realpathSync(repo);
+    expect(repoInfo(join(repo, "src"))).toEqual({ repo: "web", branch: "fix/chart-axis", repo_root: realRepo });
+    expect(repoInfo(wt)).toEqual({ repo: "web", repo_root: realRepo });
+    expect(projectRoot(join(repo, "src"))).toBe(realRepo);
+    expect(projectRoot(wt)).toBe(realRepo);
+    // Symlink into repo resolves to the same canonical root.
+    const link = join(scratch, "web-link");
+    symlinkSync(join(repo, "src"), link);
+    expect(projectRoot(link)).toBe(realRepo);
+    // Submodule keeps its own root (no commondir).
+    const sub = join(repo, "submod");
+    const modDir = join(repo, ".git", "modules", "submod");
+    mkdirSync(modDir, { recursive: true });
+    mkdirSync(sub, { recursive: true });
+    writeFileSync(join(sub, ".git"), `gitdir: ${modDir}\n`);
+    writeFileSync(join(modDir, "HEAD"), "ref: refs/heads/main\n");
+    expect(projectRoot(sub)).toBe(realpathSync(sub));
+    // Bare repository resolves to its own canonical directory.
+    const bare = join(scratch, "bare.git");
+    mkdirSync(join(bare, "objects"), { recursive: true });
+    mkdirSync(join(bare, "refs"), { recursive: true });
+    writeFileSync(join(bare, "HEAD"), "ref: refs/heads/main\n");
+    expect(repoInfo(bare)).toEqual({ repo: "bare", branch: "main", repo_root: realpathSync(bare) });
+    // Non-git directory resolves to itself.
+    const plain = join(scratch, "plain-dir");
+    mkdirSync(plain, { recursive: true });
+    expect(projectRoot(plain)).toBe(realpathSync(plain));
   });
 
   it("rewrites clip lines to fetched files, keeps withheld ones without a fetch, and never passes a path through", async () => {

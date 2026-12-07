@@ -274,6 +274,10 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
             post(threads::send_batch),
         )
         .route(
+            "/api/artifacts/{aid}/page-send-refused",
+            post(threads::page_send_refused),
+        )
+        .route(
             "/api/artifacts/{aid}/approves-first",
             get(threads::approves_first),
         )

@@ -32,6 +32,9 @@ pub struct JoinSession {
     /// after them.
     pub repo: Option<String>,
     pub branch: Option<String>,
+    /// Canonical common git repository root for `cwd`, when inside a git
+    /// repository.
+    pub repo_root: Option<String>,
 }
 
 /// What a new session got back from its harness session's last end, an
@@ -108,7 +111,8 @@ pub struct EndedSession {
 
 pub(super) const SELECT: &str =
     "SELECT id, harness, harness_session_id, cwd, pid, parent_pid, started_at,
-    last_seen_at, ended_at, agent_handle, grant_id, person, name, name_source FROM sessions";
+    last_seen_at, ended_at, agent_handle, grant_id, person, name, name_source,
+    repo_root FROM sessions";
 
 pub(super) fn row_to_session(r: &Row<'_>) -> rusqlite::Result<Session> {
     Ok(Session {
@@ -126,6 +130,7 @@ pub(super) fn row_to_session(r: &Row<'_>) -> rusqlite::Result<Session> {
         person: r.get("person")?,
         name: r.get("name")?,
         name_source: r.get("name_source")?,
+        repo_root: r.get("repo_root")?,
     })
 }
 
@@ -611,7 +616,8 @@ impl Store {
                                           ELSE COALESCE(parent_pid, ?3) END,
                         harness_session_id = COALESCE(harness_session_id, ?4), last_seen_at = ?5,
                         cwd = CASE WHEN cwd = '' THEN ?6 ELSE cwd END,
-                        transcript_path = COALESCE(?7, transcript_path)
+                        transcript_path = COALESCE(?7, transcript_path),
+                        repo_root = COALESCE(repo_root, ?8)
                      WHERE id = ?1",
                     params![
                         id,
@@ -620,7 +626,8 @@ impl Store {
                         r.harness_session_id,
                         now,
                         r.cwd,
-                        r.transcript_path
+                        r.transcript_path,
+                        r.repo_root
                     ],
                 )?;
                 if facts(tx, &id)? != facts_before {
@@ -671,8 +678,8 @@ impl Store {
             tx.execute(
                 "INSERT INTO sessions (id, harness, harness_session_id, cwd, pid, parent_pid,
                     started_at, last_seen_at, agent_handle, transcript_path,
-                    grant_id, person, name, name_source, secret_sha256)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, 'derived', ?13)",
+                    grant_id, person, name, name_source, secret_sha256, repo_root)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, 'derived', ?13, ?14)",
                 params![
                     id,
                     r.harness,
@@ -686,7 +693,8 @@ impl Store {
                     grant,
                     person,
                     name,
-                    secret.as_ref().map(Secret::sha256_hex)
+                    secret.as_ref().map(Secret::sha256_hex),
+                    r.repo_root
                 ],
             )?;
             self.record_session(tx, ctx, AuditKind::SessionStart, &id, &r.harness)?;
@@ -772,8 +780,10 @@ impl Store {
             transcript_path,
             repo,
             branch,
+            repo_root,
         } = j;
         let (repo, branch) = (repo.as_deref(), branch.as_deref());
+        let repo_root = repo_root.as_deref();
         let (harness, harness_session_id) = (harness.as_str(), harness_session_id.as_str());
         let cwd = cwd.as_deref();
         let transcript_path = transcript_path.as_deref();
@@ -816,9 +826,18 @@ impl Store {
                         "UPDATE sessions SET harness_session_id = COALESCE(harness_session_id, ?2),
                             parent_pid = COALESCE(parent_pid, ?3), last_seen_at = ?4,
                             cwd = CASE WHEN cwd = '' THEN COALESCE(?5, cwd) ELSE cwd END,
-                            transcript_path = COALESCE(?6, transcript_path)
+                            transcript_path = COALESCE(?6, transcript_path),
+                            repo_root = COALESCE(repo_root, ?7)
                          WHERE id = ?1",
-                        params![id, harness_session_id, parent_pid, now, cwd, transcript_path],
+                        params![
+                            id,
+                            harness_session_id,
+                            parent_pid,
+                            now,
+                            cwd,
+                            transcript_path,
+                            repo_root
+                        ],
                     )?;
                     let after = facts(tx, &id)?;
                     if after != before {
@@ -857,8 +876,8 @@ impl Store {
                     tx.execute(
                         "INSERT INTO sessions (id, harness, harness_session_id, cwd, pid, parent_pid,
                             started_at, last_seen_at, agent_handle, transcript_path, grant_id, person,
-                            name, name_source, secret_sha256)
-                         VALUES (?1, ?2, ?3, ?6, NULL, ?4, ?5, ?5, ?7, ?8, ?9, ?10, ?11, 'derived', ?12)",
+                            name, name_source, secret_sha256, repo_root)
+                         VALUES (?1, ?2, ?3, ?6, NULL, ?4, ?5, ?5, ?7, ?8, ?9, ?10, ?11, 'derived', ?12, ?13)",
                         params![
                             id,
                             harness,
@@ -871,7 +890,8 @@ impl Store {
                             grant_id,
                             person,
                             name,
-                            secret.as_ref().map(Secret::sha256_hex)
+                            secret.as_ref().map(Secret::sha256_hex),
+                            repo_root
                         ],
                     )?;
                     self.record_session(tx, ctx, AuditKind::SessionStart, &id, harness)?;
@@ -1859,6 +1879,7 @@ mod tests {
             transcript_path: None,
             repo: None,
             branch: None,
+            repo_root: None,
         }
     }
 
@@ -2661,6 +2682,7 @@ mod tests {
                         transcript_path: None,
                         repo: None,
                         branch: None,
+                        repo_root: None,
                     },
                     None,
                 )
@@ -3610,6 +3632,7 @@ mod tests {
                         ancestor_pids: vec![],
                         repo: None,
                         branch: None,
+                        repo_root: None,
                     },
                     Some(&w.grant),
                 )
@@ -3718,6 +3741,7 @@ mod tests {
                 ancestor_pids: vec![],
                 repo: None,
                 branch: None,
+                repo_root: None,
             };
             let first = st.register_session(DAEMON, shim(10)).unwrap().id;
             st.join_session(DAEMON, hook(10), None).unwrap();
@@ -3822,5 +3846,79 @@ mod tests {
                 "{recs:?}"
             );
         }
+    }
+
+    #[test]
+    fn register_and_join_persist_repo_root() {
+        let (_d, st) = store();
+        // Register with repo_root directly.
+        let s1 = st
+            .register_session(
+                DAEMON,
+                RegisterSession {
+                    harness: "claude".into(),
+                    harness_session_id: Some("h-repo-1".into()),
+                    cwd: "/work/repo-wt/src".into(),
+                    repo_root: Some("/work/repo".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(s1.repo_root.as_deref(), Some("/work/repo"));
+        assert_eq!(
+            st.get_session(&s1.id)
+                .unwrap()
+                .unwrap()
+                .repo_root
+                .as_deref(),
+            Some("/work/repo")
+        );
+
+        // Join creating a new row persists repo_root.
+        let s2 = st
+            .join_session(
+                DAEMON,
+                JoinSession {
+                    harness: "claude".into(),
+                    parent_pid: 42,
+                    harness_session_id: "h-repo-2".into(),
+                    cwd: Some("/work/repo-wt2".into()),
+                    repo_root: Some("/work/repo".into()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(s2.repo_root.as_deref(), Some("/work/repo"));
+
+        // Register without repo_root, then join fills it in via COALESCE.
+        let s3 = st
+            .register_session(
+                DAEMON,
+                RegisterSession {
+                    harness: "codex".into(),
+                    parent_pid: Some(99),
+                    cwd: "/work/other-wt".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(s3.repo_root, None);
+        let s3_joined = st
+            .join_session(
+                DAEMON,
+                JoinSession {
+                    harness: "codex".into(),
+                    parent_pid: 99,
+                    harness_session_id: "h-repo-3".into(),
+                    cwd: Some("/work/other-wt".into()),
+                    repo_root: Some("/work/other".into()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(s3_joined.id, s3.id);
+        assert_eq!(s3_joined.repo_root.as_deref(), Some("/work/other"));
     }
 }

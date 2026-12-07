@@ -96,7 +96,7 @@ pub use error::{CoreError, Result};
 pub use events::{EVENT_BUS_CAPACITY, Event, EventBus, Resume, Stamped};
 pub use feedback::{
     FeedbackBatch, FeedbackItem, FeedbackPhase, FeedbackState, ItemWithheld, Notice, Placeholder,
-    Tier, Touched,
+    RefusedPageSendReason, RefusedPageSendView, Tier, Touched,
 };
 pub use home::Home;
 pub use ids::{

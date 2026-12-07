@@ -915,8 +915,11 @@ async fn golden_now() -> Value {
 /// `pending_capabilities`, say what of its declaration its owner approved,
 /// on every install. An artifact's `content_security_policy` says what
 /// `Content-Security-Policy` Clax sends on its own content, on every
-/// install.
-pub const ADDITIVE_KEYS: [&str; 27] = [
+/// install. `can_send_to_agent` says whether any live session watches the
+/// artifact with replies armed; `owner_cwd` carries the owning session's
+/// working directory for authorized callers; MCP `list` entries carry
+/// `description` and `owner_cwd`.
+pub const ADDITIVE_KEYS: [&str; 30] = [
     "owner",
     "taken_by",
     "name",
@@ -944,6 +947,9 @@ pub const ADDITIVE_KEYS: [&str; 27] = [
     "may_approve",
     "pending_capabilities",
     "content_security_policy",
+    "can_send_to_agent",
+    "owner_cwd",
+    "description",
 ];
 
 /// Whether `v`, the value of item 6's key `key` that the golden lacks, is
@@ -994,6 +1000,8 @@ pub fn solo_value(key: &str, v: &Value, owner: &str) -> bool {
         "may_approve" => *v == json!(true),
         "pending_capabilities" => v.is_null(),
         "content_security_policy" => *v == json!("self"),
+        "can_send_to_agent" => v.is_boolean(),
+        "owner_cwd" | "description" => v.is_null() || v.is_string(),
         _ => false,
     }
 }

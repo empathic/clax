@@ -21,6 +21,7 @@ use clax_http::headers::parse_id;
 use clax_http::state::AppState;
 use clax_http::views::artifact::LivePart;
 use clax_http::views::artifact::live_part;
+use clax_http::views::artifact::strip_session_ids;
 use clax_http::views::artifact::strip_sessions;
 use clax_http::views::artifact::with_owner;
 use clax_http::views::thread::VisFor;
@@ -269,6 +270,133 @@ pub(crate) fn session_header(headers: &HeaderMap) -> Result<Option<String>, ApiE
 #[derive(Deserialize)]
 pub struct ListQuery {
     artifact: Option<String>,
+    dir: Option<String>,
+}
+
+/// Whether the caller may see `owner`'s working directory (`owner_cwd`) or
+/// filter against it with `?dir=`.
+/// - Local daemon token (`holds_token`): local sessions (`grant_id IS NULL`) only.
+/// - Grant caller (`grant.is_some()`): its own grant's sessions only.
+/// - Browsers, LAN viewers, anonymous: never.
+fn sees_owner_cwd(holds_token: bool, grant: Option<&str>, owner: Option<&Session>) -> bool {
+    let Some(owner) = owner else {
+        return false;
+    };
+    if holds_token {
+        owner.grant_id.is_none()
+    } else if let Some(g) = grant {
+        owner.grant_id.as_deref() == Some(g)
+    } else {
+        false
+    }
+}
+
+/// Stamps `"owner_cwd"` on an artifact view when the caller is a daemon-token
+/// or grant caller (never for browsers/anonymous callers).
+fn stamp_owner_cwd(
+    view: &mut Value,
+    holds_token: bool,
+    grant: Option<&str>,
+    owner: Option<&Session>,
+) {
+    if !holds_token && grant.is_none() {
+        return;
+    }
+    let cwd = if sees_owner_cwd(holds_token, grant, owner) {
+        owner.map(|o| o.cwd.as_str()).filter(|c| !c.is_empty())
+    } else {
+        None
+    };
+    view["owner_cwd"] = json!(cwd);
+}
+
+/// Normalized target directory for `?dir=` filtering.
+struct DirFilter {
+    target_dir: String,
+    target_repo_root: Option<String>,
+    local_fs: bool,
+}
+
+impl DirFilter {
+    fn parse(raw: &str, local_fs: bool) -> Result<Self, ApiError> {
+        if raw.trim().is_empty() || raw.len() > 4096 || raw.chars().any(char::is_control) {
+            return Err(ApiError::bad_request(
+                "invalid_query",
+                "dir must be a non-empty path without control characters",
+            ));
+        }
+        let path = std::path::Path::new(raw);
+        let (target_dir, target_repo_root) = if local_fs {
+            (
+                clax_core::names::canonical_or_clean(path),
+                clax_core::names::repo_info(path).root,
+            )
+        } else {
+            (
+                clax_core::names::clean_path(path)
+                    .to_string_lossy()
+                    .into_owned(),
+                None,
+            )
+        };
+        Ok(Self {
+            target_dir,
+            target_repo_root,
+            local_fs,
+        })
+    }
+
+    fn matches(
+        &self,
+        holds_token: bool,
+        grant: Option<&str>,
+        owner: Option<&Session>,
+        cache: &mut std::collections::HashMap<String, (String, Option<String>)>,
+    ) -> bool {
+        if !sees_owner_cwd(holds_token, grant, owner) {
+            return false;
+        }
+        let Some(owner) = owner else {
+            return false;
+        };
+        if owner.cwd.is_empty() {
+            return false;
+        }
+        if !self.local_fs {
+            return clax_core::names::matches_project(
+                &self.target_dir,
+                self.target_repo_root.as_deref(),
+                &owner.cwd,
+                owner.repo_root.as_deref(),
+            );
+        }
+        // Fast path: both sides have stored/computed repo roots; zero fs I/O.
+        if self.target_repo_root.is_some() && owner.repo_root.is_some() {
+            return clax_core::names::matches_project(
+                &self.target_dir,
+                self.target_repo_root.as_deref(),
+                &owner.cwd,
+                owner.repo_root.as_deref(),
+            );
+        }
+        let (owner_cwd, computed_root) = cache
+            .entry(owner.cwd.clone())
+            .or_insert_with(|| {
+                let p = std::path::Path::new(&owner.cwd);
+                (
+                    clax_core::names::canonical_or_clean(p),
+                    clax_core::names::repo_info(p).root,
+                )
+            })
+            .clone();
+        let owner_root = owner.repo_root.as_deref().or(computed_root.as_deref());
+        clax_core::names::matches_project(
+            &self.target_dir,
+            self.target_repo_root.as_deref(),
+            &owner_cwd,
+            owner_root,
+        )
+    }
 }
 
 /// Each live artifact, with the owner fields of [`with_owner`]. Without the
@@ -280,7 +408,9 @@ pub struct ListQuery {
 /// exist. An agent channel's fields are filtered for its reader (spec
 /// §8.3, O9). Drafts are left out for every caller. With `?tag=<id or
 /// name>` (repeatable), only the artifacts carrying every tag named (match
-/// all); a name no tag has matches none.
+/// all); a name no tag has matches none. With `?dir=<path>`, only artifacts
+/// whose authorized `owner_cwd` belongs to the same git repository or
+/// directory subtree are returned.
 pub async fn list(
     State(s): State<AppState>,
     a: Agent<ArtifactsList>,
@@ -291,6 +421,13 @@ pub async fn list(
 ) -> Result<Json<Value>, ApiError> {
     let Query(q) = q.map_err(|e| ApiError::bad_request("invalid_query", e.body_text()))?;
     let tags = super::tags::tag_params(raw.as_deref());
+    let holds_token = a.holds_token();
+    let grant = a.grant().map(str::to_string);
+    let dir_filter = q
+        .dir
+        .as_deref()
+        .map(|d| DirFilter::parse(d, grant.is_none()))
+        .transpose()?;
     let local = clax_http::live_access::sees_live_pages(&headers, &extensions, &s.token);
     let reads = a.read_rights();
     let vf = VisFor::of(&a.caller, &s);
@@ -298,6 +435,7 @@ pub async fn list(
         Some(id) => {
             let working = s.working.for_artifact(id.as_str());
             let wakes = super::sessions::Wakes::for_caller(&s, &a.caller);
+            let grant_for_call = grant.clone();
             s.store_call(move |st| {
                 let Some(a) = st.get_artifact(&id)? else {
                     return Ok(vec![]);
@@ -312,17 +450,36 @@ pub async fn list(
                     Some(sid) => st.get_session(sid)?,
                     None => None,
                 };
+                if let Some(df) = &dir_filter {
+                    let mut cache = std::collections::HashMap::new();
+                    if !df.matches(
+                        holds_token,
+                        grant_for_call.as_deref(),
+                        owner.as_ref(),
+                        &mut cache,
+                    ) {
+                        return Ok(vec![]);
+                    }
+                }
                 let mut participants = st.participants(&id)?;
                 super::sessions::Wakes::mark_with(wakes.as_ref(), &mut participants);
+                let can_send = st.has_live_armed_watcher(&id)?;
                 let mut view = with_owner(
                     &a,
                     owner.as_ref(),
+                    can_send,
                     &working,
                     &participants,
                     live_part(st, &a)?.as_ref(),
                 );
                 let vis = vf.build(st)?;
                 vis.filter_artifact(st, &a, &working, &mut view)?;
+                stamp_owner_cwd(
+                    &mut view,
+                    holds_token,
+                    grant_for_call.as_deref(),
+                    owner.as_ref(),
+                );
                 Ok(vec![view])
             })
             .await?
@@ -330,6 +487,7 @@ pub async fn list(
         None => {
             let all = s.working.all();
             let wakes = super::sessions::Wakes::for_caller(&s, &a.caller);
+            let grant_for_call = grant.clone();
             // The whole listing costs what the home does: the bulk lane.
             s.store_call_bulk(move |st| {
                 let artifacts = st.list_artifacts()?;
@@ -338,6 +496,7 @@ pub async fn list(
                     .into_iter()
                     .map(|s| (s.id.clone(), s))
                     .collect();
+                let armed = st.live_armed_watchers_all()?;
                 let mut participants = st.participants_all()?;
                 for p in participants.values_mut() {
                     super::sessions::Wakes::mark_with(wakes.as_ref(), p);
@@ -396,20 +555,35 @@ pub async fn list(
                     .collect();
                 let none = Participants::default();
                 let vis = vf.build(st)?;
-                artifacts
+                let mut cwd_cache = std::collections::HashMap::new();
+                let mut out = Vec::new();
+                for a in artifacts
                     .iter()
                     .filter(|a| local || a.kind != KIND_LIVE)
                     .filter(|a| !merged.contains(&a.id))
                     .filter(|a| reads.allows(a))
-                    .map(|a| {
-                        let owner = a.owner_session_id.as_ref().and_then(|sid| owners.get(sid));
-                        let working = all.get(&a.id).map(Vec::as_slice).unwrap_or(&[]);
-                        let people = participants.get(&a.id).unwrap_or(&none);
-                        let mut view = with_owner(a, owner, working, people, pages.get(&a.id));
-                        vis.filter_artifact(st, a, working, &mut view)?;
-                        Ok(view)
-                    })
-                    .collect::<clax_core::Result<Vec<_>>>()
+                {
+                    let owner = a.owner_session_id.as_ref().and_then(|sid| owners.get(sid));
+                    if let Some(df) = &dir_filter
+                        && !df.matches(
+                            holds_token,
+                            grant_for_call.as_deref(),
+                            owner,
+                            &mut cwd_cache,
+                        )
+                    {
+                        continue;
+                    }
+                    let working = all.get(&a.id).map(Vec::as_slice).unwrap_or(&[]);
+                    let people = participants.get(&a.id).unwrap_or(&none);
+                    let can_send = armed.contains(&a.id);
+                    let mut view =
+                        with_owner(a, owner, can_send, working, people, pages.get(&a.id));
+                    vis.filter_artifact(st, a, working, &mut view)?;
+                    stamp_owner_cwd(&mut view, holds_token, grant_for_call.as_deref(), owner);
+                    out.push(view);
+                }
+                Ok(out)
             })
             .await?
         }
@@ -426,8 +600,12 @@ pub async fn list(
         mark_brief(&s, &mut artifacts).await?;
     }
     let mut v = json!({"artifacts": artifacts});
-    if !a.holds_token() {
-        strip_sessions(&mut v);
+    if !holds_token {
+        if grant.is_some() {
+            strip_session_ids(&mut v);
+        } else {
+            strip_sessions(&mut v);
+        }
     }
     Ok(Json(v))
 }
@@ -998,6 +1176,9 @@ pub async fn get(
     let reader = SourceReader::new(a.caller.clone(), a.member().cloned(), hosted);
     let (caller, member) = (a.caller.clone(), a.member_rights());
     let browser_member = a.member().cloned();
+    let holds_token = a.holds_token();
+    let grant = a.grant().map(str::to_string);
+    let grant_for_call = grant.clone();
     let wakes = super::sessions::Wakes::for_caller(&s, &a.caller);
     let may_resolve = super::threads::resolves(&a, &s, &id).await?;
     let mut v = s
@@ -1013,14 +1194,22 @@ pub async fn get(
             // which the page shows beside it.
             let mut participants = st.participants(&id)?;
             super::sessions::Wakes::mark_with(wakes.as_ref(), &mut participants);
+            let can_send = st.has_live_armed_watcher(&id)?;
             let mut artifact = with_owner(
                 &a,
                 owner.as_ref(),
+                can_send,
                 &working,
                 &participants,
                 live_part(st, &a)?.as_ref(),
             );
             vis.filter_artifact(st, &a, &working, &mut artifact)?;
+            stamp_owner_cwd(
+                &mut artifact,
+                holds_token,
+                grant_for_call.as_deref(),
+                owner.as_ref(),
+            );
             if let Some(lineage) = forked_from_view(st, &a, &reader, Some(&vis))? {
                 artifact["forked_from"] = lineage;
             }
@@ -1078,8 +1267,12 @@ pub async fn get(
     {
         mark_brief(&s, std::slice::from_mut(art)).await?;
     }
-    if !a.holds_token() {
-        strip_sessions(&mut v);
+    if !holds_token {
+        if grant.is_some() {
+            strip_session_ids(&mut v);
+        } else {
+            strip_sessions(&mut v);
+        }
     }
     // Where the shell frames it (the bootstrap's `site`).
     v["site"] = crate::shell::boot::site_of(&s, &headers);
@@ -1534,20 +1727,20 @@ pub async fn publish(
     let ctx = s.feedback_ctx();
     let vf = VisFor::of(&a.caller, &s);
     let drafts = s.drafts.clone();
-    let (artifact, version) = s
+    let (artifact, version, warning) = s
         .store_call_async(move |st| async move {
             let st = &*st;
             let session = publishing_session(st, &session, grant.as_deref())?;
             let _keyed = lock_key(st, &grant, &key).await;
             // A publish sent again whose first answer was lost: what it made.
-            if let Some(done) = replayed(
+            if let Some((a_val, v_val)) = replayed(
                 st,
                 grant.as_deref(),
                 key.as_deref(),
                 Some(&id),
                 &vf.build(st)?,
             )? {
-                return Ok(done);
+                return Ok((a_val, v_val, None));
             }
             // Read before the clear below: the threads this session was
             // working on are linked to the new version.
@@ -1572,6 +1765,17 @@ pub async fn publish(
             if let Some(sid) = &session {
                 published_from(st, &audit, &ctx, &drafts, sid, &artifact, retarget)?;
             }
+            let warning = match &session {
+                Some(sid) if artifact.owner_session_id.as_deref() != Some(sid.as_str()) => {
+                    let armed = st.watch_armed(sid, &id)?.unwrap_or(false);
+                    Some(if armed {
+                        "this artifact was created by another session (not yours); you are watching it with replies armed, so comments and page sends reach you, though it stays attributed to its creating session".to_string()
+                    } else {
+                        "this artifact was created by another session (not yours) and your watch has replies off: call watch with replies: true so page sends (comments.sendToClaude) and idle wakes reach you".to_string()
+                    })
+                }
+                _ => None,
+            };
             events.publish(Event::Version {
                 artifact_id: artifact.id.clone(),
                 n: version.n,
@@ -1584,7 +1788,8 @@ pub async fn publish(
                     crate::routes::threads::publish_thread(&ctx, st, &t);
                 }
             }
-            vis.filter_published(st, &artifact, &version)
+            let (a_val, v_val) = vis.filter_published(st, &artifact, &version)?;
+            Ok((a_val, v_val, warning))
         })
         .await?;
     // A public twin that follows new versions gets this one.
@@ -1594,6 +1799,9 @@ pub async fn publish(
     let url = format!("/a/{}", artifact["id"].as_str().unwrap_or_default());
     let mut v =
         json!({"artifact": artifact, "version": version, "url": url, "note_truncated": truncated});
+    if let Some(w) = warning {
+        v["warning"] = json!(w);
+    }
     say_pending(&s, &mut v).await?;
     if !a.holds_token() {
         strip_sessions(&mut v);

@@ -9,6 +9,8 @@ export type Artifact = {
   capabilities?: Record<string, unknown>; contract_version?: string; owner_session_id?: string | null;
   /** From `GET /api/artifacts` and `GET /api/artifacts/<id>`: the owner session exists and has not ended. */
   owner_live?: boolean;
+  /** From `GET /api/artifacts` and `GET /api/artifacts/<id>`: any live session watches this artifact with replies armed. */
+  can_send_to_agent?: boolean;
   /** From `GET /api/artifacts` and `GET /api/artifacts/<id>`: the owner session's harness, when it exists. */
   owner_harness?: string | null;
   /** From the same routes: the owner session's agent name (spec 2026-10-08 §11), when it has one. */
