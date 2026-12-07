@@ -359,14 +359,18 @@ one at the next request.
 A daemon takes the same from `[feedback]` in its home's `config.toml`:
 `queue`, `service_grant_file` (a JSON file `{token, private_key}`,
 relative to the home; keep it 0600, as the daemon warns at start when
-its group or others may read it) and, optionally, `origin` (by default a hosted
-daemon's public origin, else its browser address). A hosted daemon with
-no `[feedback]` makes its own queue as clax.dev does (so does `just
-clax-dev-local`, which runs the Worker as clax.dev runs); a local daemon
-that is not hosted reports only with `[feedback]`. `just dev-feedback`
-(`scripts/dev-feedback.sh`) sets it up on the dev home (`~/.clax-dev`)
-with a queue `clax-feedback-dev` for `http://localhost:<port>`, so the
-loop runs locally end to end.
+its group or others may read or write it), and optionally `instance` (an
+upstream Clax origin such as `https://clax.dev` to file reports to over
+signed HTTP; by default this daemon's own origin) and `origin` (by default
+a hosted daemon's public origin, else its browser address — never defaulted
+to `instance`). Set `[feedback] enabled = false` (or
+`CLAX_FEEDBACK__ENABLED=false`) to disable feedback completely. With no
+`[feedback]` table, both hosted daemons (including `just clax-dev-local`)
+and local HTTP daemons (`clax serve`, `just dev`, `just watch`) lazily make
+their own `clax-feedback` queue and service grant without phoning home;
+`clax-embed` and unhosted Workers stay off. `just dev-feedback`
+(`scripts/dev-feedback.sh`) remains available to pin an explicit
+`clax-feedback-dev` queue on `~/.clax-dev`.
 
 ## The deploy workflow
 

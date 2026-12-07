@@ -948,20 +948,26 @@ clax.dev reports problems with Clax itself into its own queue,
   is open, for `app.view`) and the `/_app/feedback/*` paths are also the
   shell's own: your backend's token route lives wherever you like, and
   your page knows its own views.
-- **Configuration**: none, on a hosted instance (clax.dev, and `just
-  clax-dev-local`): the first time a signed-in person's shell asks, once
-  the owner exists, the instance makes its own queue `clax-feedback` (the
-  owner its admin, its public origin the one origin, reporters seeing
-  their own reports) and a service grant of it, keeps both in its store,
-  and mints with them through the public route as above. Later starts
-  reuse them; a deleted queue or a revoked grant is made again, and a
-  moved public origin is added to the queue. The owner sees the queue on
-  the Queues page. To use a queue of your choosing instead, the Worker
-  secrets `CLAX_FEEDBACK_QUEUE` and `CLAX_FEEDBACK_SERVICE_GRANT`, or a
-  `[feedback]` table (`queue`, `service_grant_file`, `origin`) in a
-  daemon's `config.toml`, win; a local daemon that is not hosted
-  reports only with them. The instance mints for itself: the
-  integration's `instance` is the daemon's public origin, and its
-  `origin` is the `[feedback]` origin (default: the same).
-  `docs/prod.md` has the steps; `just dev-feedback` sets up a dev queue
-  on `~/.clax-dev`, so the loop runs locally.
+- **Configuration**: none, on both hosted instances (clax.dev and `just
+  clax-dev-local`) and local HTTP daemons (`clax serve`, `just dev`, `just
+  watch`): the first time a signed-in person's shell asks (on hosted, once
+  the owner exists), the instance makes its own queue `clax-feedback` (the
+  owner its admin, the validated origin — public origin on hosted, or
+  `http://localhost:<port>` / `http://127.0.0.1:<port>` / `[::1]` / bound
+  LAN IP on local — its initial origin, reporters seeing their own reports)
+  and a service grant of it, keeps both in its store, and mints with them
+  through the public route as above without phoning home. Later starts
+  reuse them; a deleted queue or a revoked grant is made again, and a moved
+  or alternate validated origin is added to the queue. The owner sees the
+  queue on the Queues page. Set `[feedback] enabled = false` (or
+  `CLAX_FEEDBACK__ENABLED=false`) to opt out completely. To use a queue of
+  your choosing instead — on this daemon or on an upstream Clax instance
+  such as `https://clax.dev` — set the Worker secrets `CLAX_FEEDBACK_QUEUE`
+  and `CLAX_FEEDBACK_SERVICE_GRANT`, or a `[feedback]` table (`queue`,
+  `service_grant_file`, and optionally `instance` and `origin`) in a
+  daemon's `config.toml`; when `instance` points at another Clax origin,
+  the daemon mints reporter tokens over signed HTTP for this daemon's own
+  origin (`origin` defaults to this daemon's own origin, not `instance`).
+  `docs/prod.md` has the steps; `just dev-feedback` remains available if
+  you want a separate explicit dev queue `clax-feedback-dev` on
+  `~/.clax-dev`.

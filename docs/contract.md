@@ -4923,24 +4923,32 @@ Error codes besides the common ones: `invalid_context`,
 `lease_lost` (409).
 
 **The instance's own feedback queue.** An instance files its people's
-reports about Clax itself into one of its queues, as an integrating
+reports about Clax itself into a report queue, as an integrating
 product's backend does (`crates/clax-server/src/integrations/feedback.rs`,
 `docs/prod.md`): the queue and service grant configured (`[feedback]
-queue, service_grant_file, origin?` in `config.toml`, or the Worker
-secrets `CLAX_FEEDBACK_QUEUE` and `CLAX_FEEDBACK_SERVICE_GRANT`), or, on a
-hosted instance configured with neither, its own: the first time a person
-asks once the owner exists it makes the queue `clax-feedback` (the
-owner's, its public origin the one origin, `reporters_see: own`, recorded
-`queue.create`) and a service grant `instance` of it (`queue.update` `op:
-grant`), keeps both, and makes them again when the queue is deleted or
-the grant revoked, adding a moved public origin to the queue
-(`queue.update` `op: update`). A local instance that is not hosted files
-only when configured. Its two routes are the product's own, behind the
-instance's session, and are no part of the public API; the token route
-sends `POST /api/queues/<qid>/reporter-tokens` the signed request an
-outside backend sends, in process. Who files: every signed-in person, the
-owner and each connected person who is not revoked; agents 403
-`not_for_agents`.
+enabled?, instance?, queue, service_grant_file, origin?` in `config.toml`,
+or the Worker secrets `CLAX_FEEDBACK_QUEUE` and
+`CLAX_FEEDBACK_SERVICE_GRANT`), or, on a hosted instance or local HTTP
+daemon configured with neither (and not disabled with `[feedback] enabled =
+false` / `CLAX_FEEDBACK__ENABLED=false`), its own: the first time a person
+asks (on hosted, once the owner exists; on a local daemon, creating the
+lazy owner row first if absent) it makes the queue `clax-feedback` (the
+owner's, the request's validated origin the initial origin, `reporters_see:
+own`, recorded `queue.create`) and a service grant `instance` of it
+(`queue.update` `op: grant`), keeps both, and makes them again when the
+queue is deleted or the grant revoked, adding a moved or alternate
+validated local origin (`localhost`, `127.0.0.1`, `[::1]`, or a bound LAN
+address) to the queue (`queue.update` `op: update`). Embedded (`clax-embed`)
+and unhosted Worker instances (`port == 0`) keep it off. Its two routes are
+the product's own, behind the instance's session (and guarded against DNS
+rebinding on local daemons by `require_api_host`), and are no part of the
+public API; the token route sends `POST /api/queues/<qid>/reporter-tokens`
+the signed request an outside backend sends, in process for this instance
+or over signed HTTP (redirects disabled, bounded timeouts and body cap,
+single bounded `stale_request` clock-skew retry) when `[feedback] instance`
+targets an upstream Clax instance such as `https://clax.dev`. Who files:
+every signed-in person, the owner and each connected person who is not
+revoked; agents 403 `not_for_agents`.
 
 | Route | Body | Answer |
 |---|---|---|
