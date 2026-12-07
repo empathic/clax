@@ -544,6 +544,101 @@ pub async fn tool_call(
     Ok(tool_call_response(seq))
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadSnippetQuery {
+    /// Optional comment ID anchoring the turn window.
+    #[serde(default)]
+    comment_id: Option<String>,
+    /// Maximum steps returned (`1..=50`, default `20`).
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+/// `GET /api/artifacts/<aid>/threads/<tid>/toolpath[?comment_id=<cid>&limit=<n>]`:
+/// returns a bounded, viewer-safe Toolpath turn snippet for thread `tid`
+/// (`Cache-Control: private, no-store`).
+///
+/// Refuses with 404 when `external_info` is hidden for the artifact, when the
+/// artifact is a hidden draft, when the thread does not belong to `aid`, or
+/// when `comment_id` names a missing or withheld comment. Refuses with 400
+/// `invalid_args` when `limit` is outside `1..=50` or `comment_id` is not a
+/// ULID.
+pub async fn thread_snippet(
+    State(s): State<AppState>,
+    a: clax_http::agent::Agent<clax_http::agent::ThreadToolpath>,
+    p: Result<Path<(String, String)>, PathRejection>,
+    q: Result<axum::extract::Query<ThreadSnippetQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<axum::response::Response, ApiError> {
+    use axum::response::IntoResponse as _;
+    use clax_store::toolpath::snippet::{DEFAULT_SNIPPET_LIMIT, MAX_SNIPPET_LIMIT};
+
+    let (aid, tid) = super::artifacts::path(p)?;
+    let id = clax_http::headers::parse_id(&aid)?;
+    if s.store.is_hidden(id.as_str()) {
+        return Err(ApiError::not_found());
+    }
+    super::threads::sees_threads(&a, &s, &id).await?;
+    let axum::extract::Query(q) =
+        q.map_err(|e| ApiError::bad_request("invalid_args", e.body_text()))?;
+    if let Some(cid) = q.comment_id.as_deref()
+        && !clax_core::is_ulid(cid)
+    {
+        return Err(ApiError::bad_request(
+            "invalid_args",
+            "comment_id must be a comment ID",
+        ));
+    }
+    let limit = match q.limit {
+        None => DEFAULT_SNIPPET_LIMIT,
+        Some(0) => {
+            return Err(ApiError::bad_request(
+                "invalid_args",
+                "limit must be at least 1",
+            ));
+        }
+        Some(n) if n > MAX_SNIPPET_LIMIT => {
+            return Err(ApiError::bad_request(
+                "invalid_args",
+                format!("limit must be at most {MAX_SNIPPET_LIMIT}"),
+            ));
+        }
+        Some(n) => n,
+    };
+    let vf = clax_http::views::thread::VisFor::of(&a.caller, &s);
+    let hosted = s.hosted.is_some();
+    let comment_id = q.comment_id;
+    let snippet = s
+        .store_call(move |st| {
+            if !super::external_info::is_visible(st, &id, hosted)? {
+                return Err(clax_core::CoreError::NotFound);
+            }
+            let thread = super::threads::thread_of(st, &id, &tid)?;
+            let vis = vf.build(st)?;
+            if let Some(cid) = comment_id.as_deref() {
+                let cm = thread
+                    .comments
+                    .iter()
+                    .find(|c| c.id == cid)
+                    .ok_or(clax_core::CoreError::NotFound)?;
+                if !vis.allows_comment(id.as_str(), cm) {
+                    return Err(clax_core::CoreError::NotFound);
+                }
+            }
+            let mut snippet =
+                st.thread_toolpath_snippet(&id, &tid, comment_id.as_deref(), limit)?;
+            vis.filter_turn_snippet(id.as_str(), &tid, &mut snippet);
+            Ok(snippet)
+        })
+        .await?;
+    let mut res = axum::Json(snippet).into_response();
+    res.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("private, no-store"),
+    );
+    Ok(res)
+}
+
 #[cfg(test)]
 #[warn(clippy::disallowed_methods)]
 mod tests {

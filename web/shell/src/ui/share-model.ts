@@ -26,6 +26,13 @@ export const SITE_NOTE: Record<SiteAccess, string> = {
 export const COMMENTS_LABEL = "Comments";
 export const COMMENTS_NOTE = { on: "People who can comment may comment.", off: "Off: nobody can comment, whatever their access." } as const;
 
+/** The External context switch (GitHub issue #8), and the line under it, on and off. */
+export const EXTERNAL_INFO_LABEL = "External context";
+export const EXTERNAL_INFO_NOTE = {
+  on: "Git repository, branch, commit links, and turn traces are shown on threads.",
+  off: "Hidden: git details and turn traces are not shown on threads.",
+} as const;
+
 /** `s` as a GitHub login (an `@` first is dropped), lowercased; null when it is not one. */
 export function parseLogin(s: string): string | null {
   const l = s.trim().replace(/^@/, "");

@@ -31,7 +31,7 @@ type More = Component<{ rawHref: string | null; canCopy: boolean; onCopy(): void
 type CloneT = Component<{ id: string }>;
 type GetT = Component<{ id: string; ghost?: boolean }>;
 type ForkT = Component<{ shown: number; disabled: boolean; onFork(): void }>;
-type ShareT = Component<{ id: string; title: string; onComments?(on: boolean): void }>;
+type ShareT = Component<{ id: string; title: string; onComments?(on: boolean): void; onExternalInfo?(on: boolean): void }>;
 type PermissionsT = Component<{ ctl: ArtifactController }>;
 type PublishT = Component<{ id: string; title: string; latest: number }>;
 

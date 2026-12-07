@@ -298,6 +298,10 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
             get(threads::get).delete(threads::delete),
         )
         .route(
+            "/api/artifacts/{aid}/threads/{tid}/toolpath",
+            get(toolpath::thread_snippet),
+        )
+        .route(
             "/api/artifacts/{aid}/threads/{tid}/clip",
             get(threads::clip),
         )

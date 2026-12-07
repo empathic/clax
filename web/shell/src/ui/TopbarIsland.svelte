@@ -146,7 +146,7 @@
     hrefFor={n => ctl.here(n === latest ? null : n, s)} onChoose={n => { ctl.closeMenu(); ctl.chooseVersion(n); }} />
   <span class="slot" use:late>{#if forkable && Fork}<Fork {shown} disabled={forking} onFork={() => fork(shown)} />{/if}</span>
   <span class="slot" use:late>{#if GetInClax && s.data.artifact.app && !s.deleted}<GetInClax id={ctl.id} ghost={ownerShell || !!s.data.artifact.may_share} />{/if}</span>
-  <span class="slot" use:late>{#if Share && s.data.artifact.may_share && !s.deleted}<Share id={ctl.id} title={s.data.artifact.title} onComments={on => ctl.noteComments(on)} />{/if}</span>
+  <span class="slot" use:late>{#if Share && s.data.artifact.may_share && !s.deleted}<Share id={ctl.id} title={s.data.artifact.title} onComments={on => ctl.noteComments(on)} onExternalInfo={on => ctl.noteExternalInfo(on)} />{/if}</span>
   {#if Clone && !live && !s.deleted}<Clone id={ctl.id} />{/if}
   <span class="slot" use:late>{#if Publish && ownerShell && !live && !s.deleted}<Publish id={ctl.id} title={s.data.artifact.title} {latest} />{/if}</span>
   {#if Permissions && mayApprove}<Permissions {ctl} />{/if}

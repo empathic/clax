@@ -73,7 +73,7 @@ pub fn mentions_agent(body: &str) -> bool {
 /// Best-effort: it runs after the change committed, so a failed read is
 /// logged and that event is not sent, and the caller's answer stands.
 pub(crate) fn publish_thread(ctx: &clax_realtime::feedback::FeedbackCtx, st: &Store, t: &Thread) {
-    match thread_event_views(st, std::slice::from_ref(t), ctx.codex_push()) {
+    match thread_event_views(st, std::slice::from_ref(t), ctx.codex_push(), ctx.hosted) {
         Ok(mut views) => {
             let view = views.pop().expect("one view per thread");
             ctx.events.publish(Event::Thread {
@@ -161,7 +161,7 @@ fn person_agent_comments(c: &Caller, via_page: bool) -> Result<(), ApiError> {
 /// For a person's agent, that it may read the threads of `id` it writes
 /// to: an agent replies to, resolves, reopens or sends only threads it
 /// can list (403 `not_permitted`).
-async fn sees_threads<N: clax_http::agent::Need>(
+pub(crate) async fn sees_threads<N: clax_http::agent::Need>(
     a: &Agent<N>,
     s: &AppState,
     id: &ArtifactId,
@@ -242,7 +242,7 @@ fn refuse_send_comments_off(st: &Store, id: &ArtifactId, resolves: bool) -> clax
 /// # Errors
 /// `NotFound`; [`CoreError::QueueReport`] (409 `queue_report`, naming the
 /// queue) for a report.
-fn thread_of(st: &Store, id: &ArtifactId, tid: &str) -> clax_core::Result<Thread> {
+pub(crate) fn thread_of(st: &Store, id: &ArtifactId, tid: &str) -> clax_core::Result<Thread> {
     match st.get_thread(tid)? {
         Some(t) if t.artifact_id == id.as_str() => match t.queue_id {
             Some(queue_id) => Err(CoreError::QueueReport { queue_id }),
@@ -1081,6 +1081,7 @@ pub async fn comment(
     let (session, grant) = acting(&a.caller);
     let ctx = s.feedback_ctx();
     let live_page = s.live_ids.contains(id.as_str());
+    let hosted = s.hosted.is_some();
     let vf = VisFor::of(&a.caller, &s);
     let app = s.clone();
     // A person's comment (never an agent's) on a thread ClaxBot answered
@@ -1120,6 +1121,13 @@ pub async fn comment(
                     return Ok(Outcome::Guidance(GUIDANCE_REPLY));
                 }
                 let audit = audit.resolve(st)?;
+                let turn_meta = clax_http::audit::turn_meta_from_request(
+                    &who,
+                    &headers,
+                    &audit,
+                    Some(sess.cwd.as_str()),
+                    hosted,
+                );
                 let reply = NewComment {
                     author_public_id: None,
                     author_kind: AUTHOR_AGENT,
@@ -1130,12 +1138,13 @@ pub async fn comment(
                 };
                 // Another live agent's thread refuses the reply (409
                 // `thread_taken`); an unowned one becomes this agent's.
-                let (c, took) = st.add_agent_reply_keyed(
+                let (c, took) = st.add_agent_reply_keyed_with_turn(
                     &audit,
                     &tid,
                     reply,
                     addressed.then_some((&id, sess.harness.as_str())),
                     key,
+                    turn_meta,
                 )?;
                 let c = match c {
                     Keyed::Made(c) => c,
@@ -1218,10 +1227,17 @@ pub async fn comment(
                 }
                 c
             };
+            let show_external = super::external_info::is_visible(st, &id, hosted)?;
+            let mut event_comment = json!(c);
+            clax_http::views::thread::apply_comment_turn_visibility(
+                &c,
+                &mut event_comment,
+                show_external,
+            );
             ctx.events.publish(Event::Comment {
                 artifact_id: aid.clone(),
                 thread_id: tid.clone(),
-                comment: json!(c),
+                comment: event_comment,
             });
             apply(&ctx, st, &touched);
             let t = thread_of(st, &id, &tid)?;
@@ -1231,7 +1247,10 @@ pub async fn comment(
                 clax_http::views::question::announce_thread(&app, st, &tid);
             }
             let view = vis.filter_thread(st, &t, ctx.codex_push(), with_path)?;
-            let mut out = json!({"comment": vis.filter_comment(&aid, &c), "thread": view});
+            let mut out = json!({
+                "comment": vis.filter_comment(&aid, &c, show_external),
+                "thread": view,
+            });
             if addressed {
                 out["addressed"] = json!("pending");
             }
@@ -1631,7 +1650,7 @@ pub async fn send_batch(
                 .iter()
                 .map(|tid| thread_of(st, &id, tid))
                 .collect::<clax_core::Result<Vec<_>>>()?;
-            let public = thread_event_views(st, &sent, ctx.codex_push())?;
+            let public = thread_event_views(st, &sent, ctx.codex_push(), ctx.hosted)?;
             for (t, view) in sent.iter().zip(&public) {
                 ctx.events.publish(Event::Thread {
                     artifact_id: t.artifact_id.clone(),
@@ -1674,6 +1693,7 @@ pub async fn resolve(
     _o: SameOrigin,
     who: Identity,
     audit: DeferredAudit,
+    headers: axum::http::HeaderMap,
     p: Result<Path<(String, String)>, PathRejection>,
     raw: Bytes,
 ) -> Result<Response, ApiError> {
@@ -1691,6 +1711,7 @@ pub async fn resolve(
     let (session, grant) = acting(&a.caller);
     let ctx = s.feedback_ctx();
     let live = s.live_ids.contains(id.as_str());
+    let hosted = s.hosted.is_some();
     let vf = VisFor::of(&a.caller, &s);
     let app = s.clone();
     let o = s
@@ -1731,7 +1752,16 @@ pub async fn resolve(
             let (t, withdrawn) = match &resolver {
                 // Whose agent resolved it: its session's person; refused
                 // when another live agent owns the thread.
-                Some(sess) => st.resolve_thread_as(&audit, &id, &tid, sess, live)?,
+                Some(sess) => {
+                    let turn_meta = clax_http::audit::turn_meta_from_request(
+                        &who,
+                        &headers,
+                        &audit,
+                        Some(sess.cwd.as_str()),
+                        hosted,
+                    );
+                    st.resolve_thread_as_with_turn(&audit, &id, &tid, sess, live, turn_meta)?
+                }
                 None => st.resolve_thread_touched(&audit, &tid, &by)?,
             };
             touched.merge(withdrawn);
