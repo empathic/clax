@@ -212,3 +212,78 @@ test(`a custom anchor thread survives a republish`, async ({ page }) => {
   await expect(f.locator("#status")).toHaveText("mode true");
   await expect(page.locator("button.thread-pin")).toHaveCount(1);
 });
+
+test(`comments.sendToClaude succeeds when an armed watching session replaces an ended owner`, async ({ page, freshDaemon }) => {
+  d = freshDaemon;
+  const auth = { "content-type": "application/json", authorization: `Bearer ${d.token}` };
+  // Session 1 creates the artifact and then ends.
+  const s1 = (await (await fetch(`${d.base}/api/sessions`, {
+    method: "POST", headers: auth,
+    body: JSON.stringify({ harness: "claude", harness_session_id: "e2e-owner-1", cwd: "/tmp" }),
+  })).json()).session.id as string;
+  const created = await (await fetch(`${d.base}/api/artifacts`, {
+    method: "POST", headers: { ...auth, "x-clax-session": s1 },
+    body: JSON.stringify({
+      title: "Handoff Page",
+      capabilities: { comments: {} },
+      files: { "index.html": { content: BOARD, encoding: "utf8" } },
+    }),
+  })).json();
+  const aid = created.artifact.id as string;
+  await fetch(`${d.base}/api/sessions/${s1}`, {
+    method: "PATCH", headers: auth, body: JSON.stringify({ ended: true }),
+  });
+
+  // Session 2 watches the artifact with replies armed.
+  const s2 = (await (await fetch(`${d.base}/api/sessions`, {
+    method: "POST", headers: auth,
+    body: JSON.stringify({ harness: "claude", harness_session_id: "e2e-watcher-2", cwd: "/tmp" }),
+  })).json()).session.id as string;
+  const watchRes = await fetch(`${d.base}/api/sessions/${s2}/watches/${aid}`, {
+    method: "PUT", headers: auth,
+    body: JSON.stringify({ replies_armed: true }),
+  });
+  expect(watchRes.ok).toBe(true);
+
+  const f = await openArtifact(page, d.base, aid, 1);
+  await expect(f.locator("#status")).not.toHaveText("waiting");
+
+  // canSendToClaude resolves "available" even though owner_live is false.
+  const canSend = await f.evaluate(async () => (await (window as any).claude.use("comments")).canSendToClaude());
+  expect(canSend).toBe("available");
+
+  // Install a button that calls sendToClaude on viewer click, then approve the consent dialog.
+  await f.evaluate(() => {
+    const w = window as any;
+    w.sendOut = undefined;
+    const b = document.createElement("button");
+    b.id = "send-btn";
+    b.textContent = "Send";
+    b.style.cssText = "position:fixed;left:8px;top:8px;z-index:9";
+    b.onclick = async () => {
+      const c = await w.claude.use("comments");
+      const anchor = await c.anchorFor(document.querySelector("h2"));
+      w.sendOut = await c.sendToClaude({ anchor, text: "From page to watcher" }).then(
+        (v: unknown) => ({ ok: v }),
+        (e: { code: string }) => ({ err: e.code }),
+      );
+    };
+    document.body.append(b);
+  });
+  await reach(page, f.locator("#send-btn"));
+  await f.locator("#send-btn").click();
+  const allow = page.getByRole("dialog").getByRole("button", { name: "Allow", exact: true });
+  await expect(allow).toBeEnabled();
+  await allow.click();
+  const out = await (await f.waitForFunction(() => (window as any).sendOut)).jsonValue() as { ok?: { threadId: string }; err?: string };
+  expect(out.err).toBeUndefined();
+  expect(out.ok?.threadId).toMatch(/^t_/);
+
+  // Session 2 receives the page-sent comment in its feedback poll.
+  const fb = await (await fetch(`${d.base}/api/sessions/${s2}/feedback?tier=piggyback`, {
+    headers: { authorization: `Bearer ${d.token}` },
+  })).json();
+  expect(fb.feedback).toHaveLength(1);
+  expect(fb.feedback[0].body).toBe("From page to watcher");
+  expect(fb.feedback[0].via_page).toBe(true);
+});

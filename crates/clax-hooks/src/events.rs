@@ -80,12 +80,15 @@ pub fn join(
     }
     if let Some(cwd) = &input.cwd {
         body["cwd"] = json!(cwd);
-        let (repo, branch) = clax_core::names::repo_and_branch(std::path::Path::new(cwd));
-        if let Some(r) = repo {
+        let info = clax_core::names::repo_info(std::path::Path::new(cwd));
+        if let Some(r) = info.repo {
             body["repo"] = json!(r);
         }
-        if let Some(b) = branch {
+        if let Some(b) = info.branch {
             body["branch"] = json!(b);
+        }
+        if let Some(root) = info.root {
+            body["repo_root"] = json!(root);
         }
     }
     if let Some(t) = input.transcript_path.as_deref().filter(|t| !t.is_empty()) {
@@ -114,7 +117,7 @@ fn refused_field(e: &anyhow::Error) -> Option<&'static str> {
     if !msg.starts_with("invalid_json:") {
         return None;
     }
-    ["transcript_path", "repo", "branch"]
+    ["transcript_path", "repo", "branch", "repo_root"]
         .into_iter()
         .find(|f| msg.contains(&format!("unknown field `{f}`")))
 }
