@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Sets up the instance's own feedback integration on a dev home
-# (docs/prod.md, "Feedback: clax.dev's own report queue"), so the loop of
-# docs/superpowers/specs/2026-10-29-feedback-loop-design.md runs locally:
+# Sets up an explicit `[feedback]` queue (`clax-feedback-dev`) on a dev home
+# (docs/prod.md, "Feedback: clax.dev's own report queue"). Local HTTP daemons
+# and hosted instances now lazily create their own `clax-feedback` queue with
+# no `[feedback]` config (opt out with `[feedback] enabled = false`); use this
+# script when you want a separate explicit `clax-feedback-dev` queue and
+# grant file on disk:
 #
 # - the queue `clax-feedback-dev` for http://localhost:<port> (reused when
 #   the home has one), made as the owner;
@@ -10,8 +13,6 @@
 # - `[feedback]` in <home>/config.toml naming both (replacing any there).
 #
 # Then every signed-in person of the home may report: no flag gates it.
-# (A hosted instance needs none of this: with no `[feedback]` it makes its
-# own queue and grant.)
 #
 # The home is $CLAX_HOME, else ~/.clax-dev; its daemon must be running
 # (`just watch`, `just dev` or `just serve`), and it reads `[feedback]` at
