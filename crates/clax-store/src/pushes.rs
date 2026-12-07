@@ -581,6 +581,7 @@ impl Store {
             hidden: Vec::new(),
             step: None,
             publish_key: None,
+            version_tags: Vec::new(),
         };
         self.record_version_locked(
             ctx,
