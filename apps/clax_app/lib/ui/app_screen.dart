@@ -947,7 +947,7 @@ class _AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
     if (!allowed || _toldVisible != true) return;
     final title = await (_title ??= _loadTitle());
     if (!mounted || _toldVisible != true) return;
-    notice.show(this, widget.aid, title);
+    notice.show(this, widget.aid, title, home: widget.mode == AppMode.app);
   }
 
   Future<String> _loadTitle() async {
@@ -990,8 +990,26 @@ class _AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
     }
   }
 
-  /// Comment or Threads, from the notice: comment mode on with the bar (in
-  /// the panel's place unless a composer is open), or the threads panel.
+  /// Whether the screen can jump straight back to Home.
+  bool get _canGoHome =>
+      widget.mode == AppMode.app &&
+      (widget.leave != null || (Navigator.maybeOf(context)?.canPop() ?? false));
+
+  /// Leaves straight for Home in one step, skipping the page's back stack
+  /// and any intermediate app screens.
+  void _goHome() {
+    if (!mounted || !_canGoHome) return;
+    unawaited(_stopDictation());
+    if (widget.leave case final leave?) {
+      leave();
+    } else {
+      Navigator.of(context).popUntil((r) => r.isFirst);
+    }
+  }
+
+  /// Comment, Threads or Home, from the notice: comment mode on with the bar
+  /// (in the panel's place unless a composer is open), the threads panel, or
+  /// straight back to Home.
   void _act(AppAction a) {
     if (!mounted) return;
     switch (a) {
@@ -1002,6 +1020,8 @@ class _AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
       case AppAction.threads:
         setState(() => _tab = PanelTab.threads);
         _setOpen(true);
+      case AppAction.home:
+        if (_canGoHome) _goHome();
       case AppAction.open:
         break;
     }
@@ -2049,9 +2069,9 @@ class _AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
     final b = widget.build;
     final text = _draft == null ? '' : _text.text.trim();
     if (b == null || text.isEmpty) return;
-    final PlanFeature f;
+    final AddToPlanResult result;
     try {
-      f = await b.addToPlan(widget.aid, text);
+      result = await b.addToPlan(widget.aid, text);
     } on Object catch (e) {
       // The composer keeps the text, to send or add again.
       if (mounted) {
@@ -2060,7 +2080,18 @@ class _AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
       return;
     }
     _call(const CancelDraft());
-    if (mounted) _buildToast('Added “${f.title}” to the plan');
+    if (!mounted) return;
+    final (:feature, :resumeError) = result;
+    if (resumeError != null) {
+      logUserMessage('plan', resumeError);
+      _buildToast(
+        'Added “${feature.title}” to the plan, but couldn’t start the build.',
+        action: 'Resume',
+        onAction: () => unawaited(b.control.resumeBuild(widget.aid)),
+      );
+    } else {
+      _buildToast('Added “${feature.title}” to the plan');
+    }
   }
 
   /// Runs the failed change again: with the queue, a Retry (or a Keep
@@ -2154,6 +2185,7 @@ class _AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
         isStopped: widget.isStopped,
         onTryNow: widget.onTryNow,
         replies: !_commentsOff,
+        build: widget.build,
         heldReply: switch (widget.linked?.heldReply) {
           final held? => () => held(widget.aid, id),
           null => null,
@@ -2218,6 +2250,16 @@ class _AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
         questions: () => _questions ?? 0,
         onQuestions: _raiseQuestions,
         onRetry: _canRetry ? () => unawaited(_retryChange()) : null,
+        onViewPlan: widget.build != null && _plan != null
+            ? () => unawaited(
+                showBuildSheet(
+                  context,
+                  widget.build!,
+                  widget.aid,
+                  side: _inPane,
+                ),
+              )
+            : null,
         labelOf: (tid) => _threads.where((t) => t.id == tid).firstOrNull?.label,
       );
     } finally {
@@ -2848,7 +2890,11 @@ class _AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
     screen = ExcludeFocus(excluding: widget.covered, child: screen);
     final own = _ownComments;
     if (macOS && own != null) {
-      screen = ClaxMenuBar(comments: own, child: screen);
+      screen = ClaxMenuBar(
+        comments: own,
+        goHome: _canGoHome ? _goHome : null,
+        child: screen,
+      );
     }
     final leavable =
         _gone ||
@@ -2972,6 +3018,7 @@ class _AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
                   setState(() => _tab = PanelTab.threads);
                   _setOpen(true);
                 },
+                onHome: _canGoHome ? _goHome : null,
                 dictate: _dictate,
                 onVoice: _toggleDictate,
                 onClose: () => _setBar(false),
@@ -3121,6 +3168,7 @@ class _AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
             threads: _openThreads,
             onComment: _commentsOff ? null : () => _act(AppAction.comment),
             onThreads: () => _act(AppAction.threads),
+            onHome: _canGoHome ? _goHome : null,
             change: _changes.working
                 ? (
                     label: 'Change in progress',
@@ -3233,16 +3281,38 @@ class _AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
       surfaceTintColor: Colors.transparent,
       scrolledUnderElevation: 0,
       shape: Border(bottom: BorderSide(color: p.border)),
-      leading: IconButton(
-        key: const ValueKey('pane-back'),
-        tooltip: 'Back',
-        icon: const Icon(Icons.arrow_back),
-        // Through the PopScope: what is over the page, then the page's
-        // history, then the screen.
-        onPressed: closes || _canGoBack || leaves
-            ? () => unawaited(Navigator.maybePop(context))
-            : null,
-      ),
+      leadingWidth: leaves ? 96 : null,
+      leading: leaves
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  key: const ValueKey('pane-back'),
+                  tooltip: 'Back',
+                  icon: const Icon(Icons.arrow_back),
+                  // Through the PopScope: what is over the page, then the
+                  // page's history, then the screen. Long-press jumps to Home.
+                  onPressed: () => unawaited(Navigator.maybePop(context)),
+                  onLongPress: _goHome,
+                ),
+                IconButton(
+                  key: const ValueKey('pane-home'),
+                  tooltip: 'Home',
+                  icon: const Icon(Icons.home_outlined),
+                  onPressed: _goHome,
+                ),
+              ],
+            )
+          : IconButton(
+              key: const ValueKey('pane-back'),
+              tooltip: 'Back',
+              icon: const Icon(Icons.arrow_back),
+              // Through the PopScope: what is over the page, then the page's
+              // history, then the screen.
+              onPressed: closes || _canGoBack
+                  ? () => unawaited(Navigator.maybePop(context))
+                  : null,
+            ),
       titleSpacing: 0,
       title: Text(
         _app?.title ?? '',
@@ -3364,6 +3434,12 @@ class _AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
             'Inspect',
             icon: Icons.manage_search_rounded,
           ),
+        if (widget.build != null && _plan != null)
+          const ClaxMenuItem(
+            'plan',
+            'Plan',
+            icon: Icons.checklist_rounded,
+          ),
         const ClaxMenuItem('versions', 'Versions', icon: Icons.history),
         if (arranged)
           ClaxMenuItem(
@@ -3377,6 +3453,9 @@ class _AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
     switch (choice) {
       case 'inspect':
         widget.onInspect?.call();
+      case 'plan':
+        setState(() => _tab = PanelTab.plan);
+        _setOpen(true);
       case 'versions':
         setState(() => _tab = PanelTab.versions);
         _setOpen(true);
@@ -3415,37 +3494,64 @@ class _AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
           _noticeDismissed ||
           widget.settings.showCommentTab);
 
-  Widget _panel(bool wide, {bool composer = true}) => KeyedSubtree(
-    key: const ValueKey('app-panel'),
-    child: AppPanel(
-      wide: wide,
-      tab: _tab,
-      onTab: (t) => setState(() => _tab = t),
-      onClose: () => _setOpen(false),
-      composer: _draft == null || !composer ? null : _composer(docked: false),
-      clipOf: _clipOf,
-      threads: _threads,
-      onThread: _openThread,
-      onResend: _resend,
-      versions: VersionsTab(
-        api: widget.api,
-        detail: _detail,
-        error: _detailError,
-        shown: _ready?.version,
-        busy: _restoring,
-        onPreview: (n) => _call(LoadVersion(n)),
-        onRestore: (n) => unawaited(_restore(n)),
-        onRetry: _loadVersions,
-        marks: switch (_detail) {
-          final d? => versionMarks(d, _link),
-          null => const {},
-        },
-        onPublish: _link?.isAuthor == true && widget.linked?.publish != null
-            ? _publish
-            : null,
+  Widget _panel(bool wide, {bool composer = true}) {
+    final b = widget.build;
+    final p = _plan;
+    final count = p == null ? null : planCount(p);
+    return KeyedSubtree(
+      key: const ValueKey('app-panel'),
+      child: AppPanel(
+        wide: wide,
+        tab: _tab,
+        onTab: (t) => setState(() => _tab = t),
+        onClose: () => _setOpen(false),
+        onHome: _canGoHome ? _goHome : null,
+        composer: _draft == null || !composer ? null : _composer(docked: false),
+        clipOf: _clipOf,
+        threads: _threads,
+        onThread: _openThread,
+        onResend: _resend,
+        plan: b == null || p == null
+            ? null
+            : BuildWatch(
+                key: const ValueKey('panel-plan'),
+                link: b,
+                appId: widget.aid,
+                builder: (context, plan, state) => BuildPlanPanel(
+                  plan: plan,
+                  state: state,
+                  plans: b.plans,
+                  planKey: widget.aid,
+                  handle: false,
+                  onStop: () => unawaited(b.control.stopBuild(widget.aid)),
+                  onResume: () => unawaited(b.control.resumeBuild(widget.aid)),
+                  onFeatureAdded: () => b.control.resumeBuild(widget.aid),
+                ),
+              ),
+        planLabel: count == null || count.total == 0
+            ? 'Plan'
+            : 'Plan ${count.done}/${count.total}',
+        planActive: _building,
+        versions: VersionsTab(
+          api: widget.api,
+          detail: _detail,
+          error: _detailError,
+          shown: _ready?.version,
+          busy: _restoring,
+          onPreview: (n) => _call(LoadVersion(n)),
+          onRestore: (n) => unawaited(_restore(n)),
+          onRetry: _loadVersions,
+          marks: switch (_detail) {
+            final d? => versionMarks(d, _link),
+            null => const {},
+          },
+          onPublish: _link?.isAuthor == true && widget.linked?.publish != null
+              ? _publish
+              : null,
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 /// Places the composer's popover in the page ([ComposerPopoverLayout.at]

@@ -1150,6 +1150,9 @@ class _MakingScreenState extends State<MakingScreen> {
         onResume: made == null
             ? null
             : () => unawaited(b.control.resumeBuild(made)),
+        onFeatureAdded: made == null
+            ? null
+            : () => b.control.resumeBuild(made),
       ),
     );
   }

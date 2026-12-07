@@ -6,6 +6,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:clax_app/agent/failure.dart';
+import 'package:clax_app/agent/plan.dart';
 import 'package:clax_app/agent/timings.dart';
 import 'package:clax_app/agent/worker.dart';
 import 'package:clax_app/clax/fake_api.dart';
@@ -14,12 +16,15 @@ import 'package:clax_app/platform/secure_key.dart';
 import 'package:clax_app/platform/settings_store.dart';
 import 'package:clax_app/platform/app_notice.dart' show AppAction;
 import 'package:clax_app/ui/app_screen.dart';
+import 'package:clax_app/ui/build_plan.dart';
+import 'package:clax_app/ui/comment_bar.dart';
 import 'package:clax_app/ui/host_protocol.dart';
 import 'package:clax_app/ui/inbox_screen.dart';
 import 'package:clax_app/ui/launcher.dart';
 import 'package:clax_app/ui/settings_screen.dart';
 import 'package:clax_app/ui/theme.dart';
 import 'package:clax_app/ui/thread_detail.dart';
+import 'package:clax_app/ui/threads_panel.dart';
 import 'package:clax_app/ui/tile_label.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -285,4 +290,93 @@ void main() {
     await _settle(tester);
     await expectLater(tester, meetsGuideline(_guideline));
   });
+
+  testWidgets('AppPanel with 3 tabs + Home, CommentBar with Home, and '
+      'ThreadDetail with Plan meet 48×48 dp targets', (tester) async {
+    await _pump(
+      tester,
+      Scaffold(
+        body: AppPanel(
+          wide: false,
+          tab: PanelTab.threads,
+          onTab: (_) {},
+          onClose: () {},
+          onHome: () {},
+          threads: const [],
+          onThread: (_) {},
+          onResend: (_) {},
+          versions: const SizedBox(),
+          plan: const SizedBox(),
+          planLabel: 'Plan 1/3',
+          planActive: true,
+        ),
+        bottomNavigationBar: CommentBar(
+          threadCount: 2,
+          onHome: () {},
+          onWholeApp: () {},
+          onThreads: () {},
+          dictate: false,
+          onVoice: () {},
+          onClose: () {},
+        ),
+      ),
+    );
+    await _settle(tester);
+    await expectLater(tester, meetsGuideline(_guideline));
+
+    final api = FakeClaxApi(clock: () => '2026-10-12T09:14:00Z');
+    final aid = api.seedArtifact('Runs', _page);
+    await api.registerAppSession(installId: 'install', pid: 1);
+    final item = api.sendComment(aid, 'Add weekly charts');
+    await api.replyAsAgent(
+      aid,
+      item.threadId,
+      plannedStopReply(
+        '10 turns',
+        progress: const LimitProgress(stops: 2, spentUsd: 1.5),
+      ),
+    );
+    final plans = PlanStore();
+    await plans.set(aid, const [
+      PlanFeature(id: 'f1', title: 'Base', status: FeatureStatus.done),
+      PlanFeature(id: 'f2', title: 'Weekly charts'),
+    ]);
+    final control = _TargetBuildControl();
+    addTearDown(control.close);
+    await _pump(
+      tester,
+      ThreadDetail(
+        api: api,
+        aid: aid,
+        tid: item.threadId,
+        voice: FakeVoice(),
+        autoDictate: false,
+        onPreview: (_) {},
+        onRetry: (_) async => true,
+        now: () => DateTime.utc(2026, 10, 12, 9, 20),
+        build: BuildLink(plans: plans, control: control),
+      ),
+    );
+    await _settle(tester);
+    expect(find.byKey(const ValueKey('thread-plan-banner')), findsOneWidget);
+    await expectLater(tester, meetsGuideline(_guideline));
+  });
+}
+
+class _TargetBuildControl implements BuildControl {
+  final _builds = StreamController<BuildState>.broadcast();
+
+  @override
+  Stream<BuildState> get builds => _builds.stream;
+
+  @override
+  BuildState? buildOf(String appId) => null;
+
+  @override
+  Future<void> stopBuild(String appId) async {}
+
+  @override
+  Future<void> resumeBuild(String appId) async {}
+
+  void close() => unawaited(_builds.close());
 }

@@ -1550,6 +1550,7 @@ class HomeFlows implements HomeActions {
                       plan: plan,
                       state: state,
                       handle: false,
+                      onStop: () => unawaited(b.control.stopBuild(aid)),
                       onResume: plan.todo.isEmpty
                           ? null
                           : () => unawaited(b.control.resumeBuild(aid)),
