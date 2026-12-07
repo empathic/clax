@@ -685,10 +685,14 @@ void main() {
     copy.access = 'editor';
     await open(
       tester,
-      shows: find.text('Only the owner and the maker of Plant log can share it.'),
+      shows: find.text(
+        'Only the owner, the maker, or an admin of Plant log can share it.',
+      ),
     );
     expect(
-      find.text('Only the owner and the maker of Plant log can share it.'),
+      find.text(
+        'Only the owner, the maker, or an admin of Plant log can share it.',
+      ),
       findsOneWidget,
     );
     expect(find.byKey(const ValueKey('share-who')), findsNothing);

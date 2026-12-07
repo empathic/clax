@@ -138,24 +138,63 @@ impl Store {
         })
     }
 
-    /// The rights the shares of viewer `public_id` alone hold (the owner's
-    /// public ID included), at live artifacts whose maker is not revoked;
-    /// none when it has none. Not the stored rights [`Store::person_rights`]
-    /// adds.
+    /// The rights the shares and spaces of viewer `public_id` alone hold (the
+    /// owner's public ID included), at live artifacts whose maker is not
+    /// revoked; none when it has none. Not the stored rights
+    /// [`Store::person_rights`] adds.
     ///
     /// # Errors
     /// `NotFound` for an unknown public ID.
     pub fn share_rights_of(&self, public_id: &str) -> Result<Rights> {
         self.with_read(|c| {
-            let id: String = c
+            let (id, is_owner): (String, bool) = c
                 .query_row(
-                    "SELECT id FROM viewers WHERE public_id = ?1",
+                    "SELECT id, owner FROM viewers WHERE public_id = ?1",
                     params![public_id],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?
                 .ok_or(CoreError::NotFound)?;
-            Ok(super::shares::share_rights(c, &id)?.unwrap_or_default())
+            let person_key = if is_owner {
+                clax_core::visibility::OWNER
+            } else {
+                public_id
+            };
+            Ok(super::shares::share_rights(c, Some(&id), person_key)?.unwrap_or_default())
+        })
+    }
+
+    /// The rights the direct shares and spaces of `person` (`None` for the
+    /// owner, even before the owner has a viewer row) hold, at live artifacts
+    /// whose maker is not revoked.
+    pub fn share_rights_of_person(&self, person: Option<&str>) -> Result<Rights> {
+        self.with_read(|c| {
+            let (viewer_id, person_key): (Option<String>, &str) = match person {
+                None => {
+                    let id: Option<String> = c
+                        .query_row("SELECT id FROM viewers WHERE owner = 1", [], |r| r.get(0))
+                        .optional()?;
+                    (id, clax_core::visibility::OWNER)
+                }
+                Some(pid) => {
+                    let row: Option<(String, bool)> = c
+                        .query_row(
+                            "SELECT id, owner FROM viewers WHERE public_id = ?1",
+                            params![pid],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )
+                        .optional()?;
+                    match row {
+                        Some((id, true)) => (Some(id), clax_core::visibility::OWNER),
+                        Some((id, false)) => (Some(id), pid),
+                        None => return Ok(Rights::default()),
+                    }
+                }
+            };
+            Ok(
+                super::shares::share_rights(c, viewer_id.as_deref(), person_key)?
+                    .unwrap_or_default(),
+            )
         })
     }
 }

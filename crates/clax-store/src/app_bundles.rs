@@ -490,19 +490,77 @@ impl Store {
                 seen.insert(l.artifact_id.clone());
                 out.push(l);
             }
-            let Some(pid) = person else {
-                return Ok(out);
+            let (viewer_id, person_key): (Option<String>, &str) = match person {
+                None => {
+                    let vid: Option<String> = c
+                        .query_row("SELECT id FROM viewers WHERE owner = 1", [], |r| r.get(0))
+                        .optional()?;
+                    (vid, clax_core::visibility::OWNER)
+                }
+                Some(pid) => {
+                    let row: Option<(String, bool, bool, bool)> = c
+                        .query_row(
+                            "SELECT id, owner, person, person_revoked_at IS NULL
+                               FROM viewers WHERE public_id = ?1",
+                            params![pid],
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                        )
+                        .optional()?;
+                    match row {
+                        Some((id, true, _, _)) => (Some(id), clax_core::visibility::OWNER),
+                        Some((id, false, true, true)) => (Some(id), pid),
+                        _ => return Ok(out),
+                    }
+                }
             };
-            let mut shared = c.prepare(&format!(
-                "SELECT a.id, a.title, a.current_version, {latest}, s.access
-                   FROM artifact_shares s
-                   JOIN viewers v ON v.id = s.viewer_id
-                   JOIN artifacts a ON a.id = s.artifact_id
-                  WHERE v.public_id = ?1 AND a.deleted_at IS NULL
-                    AND EXISTS (SELECT 1 FROM app_bundles b WHERE b.artifact_id = a.id)
-                  ORDER BY lower(a.title), a.id"
+            let mut merged: std::collections::BTreeMap<String, AppListing> = Default::default();
+            let mut record_shared = |l: AppListing| {
+                if seen.contains(&l.artifact_id) {
+                    return;
+                }
+                merged
+                    .entry(l.artifact_id.clone())
+                    .and_modify(|cur| {
+                        if l.share > cur.share {
+                            cur.share = l.share;
+                        }
+                    })
+                    .or_insert(l);
+            };
+            if let Some(vid) = viewer_id {
+                let mut shared = c.prepare(&format!(
+                    "SELECT a.id, a.title, a.current_version, {latest}, s.access
+                       FROM artifact_shares s
+                       JOIN artifacts a ON a.id = s.artifact_id
+                       LEFT JOIN viewers m ON m.public_id = a.person
+                      WHERE s.viewer_id = ?1 AND a.deleted_at IS NULL
+                        AND m.person_revoked_at IS NULL
+                        AND EXISTS (SELECT 1 FROM app_bundles b WHERE b.artifact_id = a.id)"
+                ))?;
+                for l in shared.query_map(params![vid], |r| {
+                    let access: String = r.get(4)?;
+                    Ok(AppListing {
+                        artifact_id: r.get(0)?,
+                        title: r.get(1)?,
+                        version: r.get(2)?,
+                        bundle_version: r.get::<_, i64>(3)? as u64,
+                        share: ShareAccess::parse(&access),
+                    })
+                })? {
+                    record_shared(l?);
+                }
+            }
+            let mut spaced = c.prepare(&format!(
+                "SELECT a.id, a.title, a.current_version, {latest}, sm.access
+                   FROM space_members sm
+                   JOIN space_artifacts sa ON sa.space_id = sm.space_id
+                   JOIN artifacts a ON a.id = sa.artifact_id
+                   LEFT JOIN viewers m ON m.public_id = a.person
+                  WHERE sm.person_id = ?1 AND a.deleted_at IS NULL
+                    AND m.person_revoked_at IS NULL
+                    AND EXISTS (SELECT 1 FROM app_bundles b WHERE b.artifact_id = a.id)"
             ))?;
-            let rows = shared.query_map(params![pid], |r| {
+            for l in spaced.query_map(params![person_key], |r| {
                 let access: String = r.get(4)?;
                 Ok(AppListing {
                     artifact_id: r.get(0)?,
@@ -511,13 +569,17 @@ impl Store {
                     bundle_version: r.get::<_, i64>(3)? as u64,
                     share: ShareAccess::parse(&access),
                 })
-            })?;
-            for l in rows {
-                let l = l?;
-                if seen.insert(l.artifact_id.clone()) {
-                    out.push(l);
-                }
+            })? {
+                record_shared(l?);
             }
+            let mut extra: Vec<AppListing> = merged.into_values().collect();
+            extra.sort_by(|a, b| {
+                a.title
+                    .to_lowercase()
+                    .cmp(&b.title.to_lowercase())
+                    .then_with(|| a.artifact_id.cmp(&b.artifact_id))
+            });
+            out.extend(extra);
             Ok(out)
         })
     }

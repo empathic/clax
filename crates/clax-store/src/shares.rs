@@ -27,7 +27,7 @@ use clax_core::audit::{AuditCtx, AuditKind, AuditRecord};
 use clax_core::rights::Rights;
 use clax_core::{CoreError, Result, new_ulid};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// Longest GitHub login, in characters (GitHub's own limit).
@@ -38,7 +38,7 @@ pub const MAX_SHARES_PER_ARTIFACT: usize = 200;
 pub const MAX_PUBLIC_LISTED: usize = 200;
 
 /// What a share lets its person do at its artifact.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ShareAccess {
     /// [`LinkAccess::Viewer`]'s rights.
@@ -50,6 +50,12 @@ pub enum ShareAccess {
     /// alone. Never delete, share, change who else has access, or change
     /// the pinned flag or capabilities (the server's admin rule).
     Editor,
+    /// Full control over the artifact: everything [`ShareAccess::Editor`]
+    /// holds plus deleting the artifact, managing sharing and settings,
+    /// changing and approving capabilities, reading/toggling analytics, and
+    /// writing `db` documents at the `admin` level through a token. Cannot
+    /// remove or downgrade the artifact's creator.
+    Admin,
 }
 
 impl ShareAccess {
@@ -58,15 +64,17 @@ impl ShareAccess {
             ShareAccess::Viewer => "viewer",
             ShareAccess::Commenter => "commenter",
             ShareAccess::Editor => "editor",
+            ShareAccess::Admin => "admin",
         }
     }
 
-    /// `viewer`, `commenter` or `editor`; anything else is `None`.
+    /// `viewer`, `commenter`, `editor` or `admin`; anything else is `None`.
     pub fn parse(s: &str) -> Option<ShareAccess> {
         match s {
             "viewer" => Some(ShareAccess::Viewer),
             "commenter" => Some(ShareAccess::Commenter),
             "editor" => Some(ShareAccess::Editor),
+            "admin" => Some(ShareAccess::Admin),
             _ => None,
         }
     }
@@ -76,18 +84,25 @@ impl ShareAccess {
         let comments: &[&str] = match self {
             ShareAccess::Viewer => &["read", "watch"],
             ShareAccess::Commenter => &["read", "watch", "write", "reply", "send"],
-            ShareAccess::Editor => clax_core::rights::COMMENT_ACTIONS,
+            ShareAccess::Editor | ShareAccess::Admin => clax_core::rights::COMMENT_ACTIONS,
         };
         let artifacts: &[&str] = match self {
+            ShareAccess::Admin => &["read", "update", "delete"],
             ShareAccess::Editor => &["read", "update"],
-            _ => &["read"],
+            ShareAccess::Viewer | ShareAccess::Commenter => &["read"],
         };
         let mut out = vec![
             json!({"type": "clax-artifacts", "actions": artifacts, "locations": locations}),
             json!({"type": "clax-comments", "actions": comments, "locations": locations}),
         ];
-        if self == ShareAccess::Editor {
-            out.push(json!({"type": "clax-db", "actions": ["read", "write"], "level": "interact", "locations": locations}));
+        match self {
+            ShareAccess::Editor => {
+                out.push(json!({"type": "clax-db", "actions": ["read", "write"], "level": "interact", "locations": locations}));
+            }
+            ShareAccess::Admin => {
+                out.push(json!({"type": "clax-db", "actions": ["read", "write"], "level": "admin", "locations": locations}));
+            }
+            ShareAccess::Viewer | ShareAccess::Commenter => {}
         }
         out
     }
@@ -160,30 +175,142 @@ pub fn github_login(s: &str) -> Result<String> {
     }
 }
 
-/// The rights every share of viewer row `viewer_id` holds, at live
-/// artifacts whose maker is not revoked; `None` when it has none. The one
-/// place a person's per-artifact access is resolved.
-pub(super) fn share_rights(c: &Connection, viewer_id: &str) -> Result<Option<Rights>> {
-    let mut stmt = c.prepare_cached(
-        "SELECT s.access, s.artifact_id FROM artifact_shares s
-           JOIN artifacts a ON a.id = s.artifact_id AND a.deleted_at IS NULL
-           LEFT JOIN viewers m ON m.public_id = a.person
-          WHERE s.viewer_id = ?1 AND m.person_revoked_at IS NULL",
-    )?;
-    let mut by: std::collections::BTreeMap<ShareAccess, Vec<String>> = Default::default();
-    for row in stmt.query_map(params![viewer_id], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-    })? {
-        let (access, aid) = row?;
-        if let Some(a) = ShareAccess::parse(&access) {
-            by.entry(a).or_default().push(aid);
+/// The rights every direct share (`artifact_shares`, when `viewer_id` is
+/// given) and every shared space (`space_members` × `space_artifacts`, for
+/// `person_key`, where [`clax_core::visibility::OWNER`] names the owner)
+/// holds, at live artifacts whose maker is not revoked; `None` when none
+/// apply. The one place a person's per-artifact shared access is resolved,
+/// taking the highest [`ShareAccess`] per artifact.
+pub(super) fn share_rights(
+    c: &Connection,
+    viewer_id: Option<&str>,
+    person_key: &str,
+) -> Result<Option<Rights>> {
+    let mut best: std::collections::BTreeMap<String, ShareAccess> = Default::default();
+    if let Some(vid) = viewer_id {
+        let mut stmt = c.prepare_cached(
+            "SELECT s.access, s.artifact_id FROM artifact_shares s
+               JOIN artifacts a ON a.id = s.artifact_id AND a.deleted_at IS NULL
+               LEFT JOIN viewers m ON m.public_id = a.person
+              WHERE s.viewer_id = ?1 AND m.person_revoked_at IS NULL",
+        )?;
+        for row in stmt.query_map(params![vid], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })? {
+            let (access, aid) = row?;
+            if let Some(a) = ShareAccess::parse(&access) {
+                best.entry(aid)
+                    .and_modify(|cur| *cur = (*cur).max(a))
+                    .or_insert(a);
+            }
         }
     }
-    if by.is_empty() {
+    let member_active = if person_key == clax_core::visibility::OWNER {
+        true
+    } else {
+        c.prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM viewers
+                             WHERE public_id = ?1 AND person = 1 AND person_revoked_at IS NULL)",
+        )?
+        .query_row(params![person_key], |r| r.get::<_, bool>(0))?
+    };
+    if member_active {
+        let mut stmt = c.prepare_cached(
+            "SELECT sm.access, sa.artifact_id
+               FROM space_members sm
+               JOIN space_artifacts sa ON sa.space_id = sm.space_id
+               JOIN artifacts a ON a.id = sa.artifact_id AND a.deleted_at IS NULL
+               LEFT JOIN viewers m ON m.public_id = a.person
+              WHERE sm.person_id = ?1 AND m.person_revoked_at IS NULL",
+        )?;
+        for row in stmt.query_map(params![person_key], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })? {
+            let (access, aid) = row?;
+            if let Some(a) = ShareAccess::parse(&access) {
+                best.entry(aid)
+                    .and_modify(|cur| *cur = (*cur).max(a))
+                    .or_insert(a);
+            }
+        }
+    }
+    if best.is_empty() {
         return Ok(None);
+    }
+    let mut by: std::collections::BTreeMap<ShareAccess, Vec<String>> = Default::default();
+    for (aid, a) in best {
+        by.entry(a).or_default().push(aid);
     }
     let objects: Vec<Value> = by.iter().flat_map(|(a, ls)| a.objects(ls)).collect();
     Ok(Some(Rights::parse_internal(&Value::Array(objects))?))
+}
+
+/// The highest effective [`ShareAccess`] `person` (`None` for the owner)
+/// holds on live artifact `aid` across direct shares and spaces.
+pub(super) fn effective_share_access_in(
+    c: &Connection,
+    aid: &str,
+    person: Option<&str>,
+) -> Result<Option<ShareAccess>> {
+    let live: bool = c
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM artifacts a
+               LEFT JOIN viewers m ON m.public_id = a.person
+              WHERE a.id = ?1 AND a.deleted_at IS NULL AND m.person_revoked_at IS NULL)",
+        )?
+        .query_row(params![aid], |r| r.get(0))?;
+    if !live {
+        return Ok(None);
+    }
+    let (viewer_id, person_key): (Option<String>, &str) = match person {
+        None => {
+            let vid: Option<String> = c
+                .prepare_cached("SELECT id FROM viewers WHERE owner = 1")?
+                .query_row([], |r| r.get(0))
+                .optional()?;
+            (vid, clax_core::visibility::OWNER)
+        }
+        Some(pid) => {
+            let row: Option<(String, bool, bool, bool)> = c
+                .prepare_cached(
+                    "SELECT id, owner, person, person_revoked_at IS NULL
+                       FROM viewers WHERE public_id = ?1",
+                )?
+                .query_row(params![pid], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })
+                .optional()?;
+            match row {
+                Some((id, true, _, _)) => (Some(id), clax_core::visibility::OWNER),
+                Some((id, false, true, true)) => (Some(id), pid),
+                _ => return Ok(None),
+            }
+        }
+    };
+    let mut best: Option<ShareAccess> = None;
+    if let Some(vid) = viewer_id {
+        let direct: Option<String> = c
+            .prepare_cached(
+                "SELECT access FROM artifact_shares WHERE artifact_id = ?1 AND viewer_id = ?2",
+            )?
+            .query_row(params![aid, vid], |r| r.get(0))
+            .optional()?;
+        if let Some(a) = direct.and_then(|s| ShareAccess::parse(&s)) {
+            best = Some(best.map_or(a, |cur| cur.max(a)));
+        }
+    }
+    let mut stmt = c.prepare_cached(
+        "SELECT sm.access
+           FROM space_members sm
+           JOIN space_artifacts sa ON sa.space_id = sm.space_id
+          WHERE sa.artifact_id = ?1 AND sm.person_id = ?2",
+    )?;
+    for row in stmt.query_map(params![aid, person_key], |r| r.get::<_, String>(0))? {
+        if let Some(a) = ShareAccess::parse(&row?) {
+            best = Some(best.map_or(a, |cur| cur.max(a)));
+        }
+    }
+    Ok(best)
 }
 
 /// Binds the shares waiting for GitHub login `login` to viewer row
@@ -201,8 +328,41 @@ pub(super) fn bind_github_shares(
           WHERE viewer_id IS NULL AND github_login = ?1",
         &login,
     )?;
-    let n = waiting.len();
-    give_shares(tx, waiting, viewer_id)?;
+    let target: Option<(bool, String)> = tx
+        .query_row(
+            "SELECT owner, public_id FROM viewers WHERE id = ?1",
+            params![viewer_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let mut keep = Vec::with_capacity(waiting.len());
+    for m in waiting {
+        let is_creator = if let Some((is_owner, ref public_id)) = target {
+            let creator: Option<Option<String>> = tx
+                .query_row(
+                    "SELECT person FROM artifacts WHERE id = ?1",
+                    params![m.artifact_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match creator {
+                Some(None) => is_owner,
+                Some(Some(ref pid)) => pid == public_id,
+                None => false,
+            }
+        } else {
+            false
+        };
+        if is_creator {
+            // A pending GitHub share that resolves onto the artifact's creator
+            // is redundant; drop it so no share row can ever target a creator.
+            tx.execute("DELETE FROM artifact_shares WHERE id = ?1", params![m.id])?;
+        } else {
+            keep.push(m);
+        }
+    }
+    let n = keep.len();
+    give_shares(tx, keep, viewer_id)?;
     Ok(n)
 }
 
@@ -248,8 +408,9 @@ fn moving(tx: &Transaction<'_>, sql: &str, arg: &str) -> Result<Vec<Moving>> {
 
 /// Gives `shares` to viewer row `viewer_id`. A share of an artifact the
 /// person already holds a share of is dropped when it would give less, and
-/// replaces it otherwise. The owner's row takes them as anyone's does: the
-/// owner reads another person's artifact only through its share.
+/// replaces it otherwise. The owner's row takes shares of other people's
+/// artifacts as anyone's does: the owner reads another person's artifact
+/// only through its share.
 fn give_shares(tx: &Transaction<'_>, shares: Vec<Moving>, viewer_id: &str) -> Result<()> {
     for m in shares {
         let held: Option<(String, String)> = tx
@@ -296,17 +457,36 @@ fn row_to_share(r: &rusqlite::Row<'_>) -> rusqlite::Result<Share> {
     })
 }
 
-fn live_artifact(tx: &Connection, aid: &str) -> Result<()> {
-    let live: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM artifacts WHERE id = ?1 AND deleted_at IS NULL)",
+/// Returns the live artifact's creator (`None` for the owner), or
+/// [`CoreError::NotFound`] when no live artifact with ID `aid` exists.
+fn live_artifact_creator(tx: &Connection, aid: &str) -> Result<Option<String>> {
+    tx.query_row(
+        "SELECT person FROM artifacts WHERE id = ?1 AND deleted_at IS NULL",
         params![aid],
         |r| r.get(0),
-    )?;
-    if live {
-        Ok(())
-    } else {
-        Err(CoreError::NotFound)
+    )
+    .optional()?
+    .ok_or(CoreError::NotFound)
+}
+
+fn check_not_creator(
+    creator: Option<&str>,
+    target_is_owner: bool,
+    target_public_id: &str,
+) -> Result<()> {
+    if creator.is_none() && target_is_owner {
+        return Err(CoreError::invalid(
+            "already_owner",
+            "the owner created this artifact",
+        ));
     }
+    if creator == Some(target_public_id) {
+        return Err(CoreError::invalid(
+            "already_creator",
+            "that person created this artifact",
+        ));
+    }
+    Ok(())
 }
 
 fn audit_share(
@@ -323,6 +503,41 @@ fn audit_share(
 }
 
 impl Store {
+    /// The highest effective share access `person` (`None` for the owner)
+    /// holds at live artifact `aid` across direct shares and spaces.
+    pub fn effective_share_access(
+        &self,
+        aid: &str,
+        person: Option<&str>,
+    ) -> Result<Option<ShareAccess>> {
+        self.with_read(|c| effective_share_access_in(c, aid, person))
+    }
+
+    /// Whether `person` (`None` for the owner) holds effective
+    /// [`ShareAccess::Admin`] on live artifact `aid` directly or through a
+    /// space.
+    pub fn has_admin_share(&self, aid: &str, person: Option<&str>) -> Result<bool> {
+        Ok(self.effective_share_access(aid, person)? == Some(ShareAccess::Admin))
+    }
+
+    /// Whether `person` (`None` for the owner) administers artifact `aid`:
+    /// its maker, the owner on a local daemon, or a person granted
+    /// [`ShareAccess::Admin`] directly or via a space.
+    pub fn artifact_administered_by(
+        &self,
+        aid: &str,
+        person: Option<&str>,
+        hosted: bool,
+    ) -> Result<bool> {
+        if !hosted && person.is_none() {
+            return Ok(true);
+        }
+        if self.artifact_created_by(aid, person)? {
+            return Ok(true);
+        }
+        self.has_admin_share(aid, person)
+    }
+
     /// Artifact `aid`'s shares, oldest first.
     pub fn artifact_shares(&self, aid: &str) -> Result<Vec<Share>> {
         self.with_read(|c| {
@@ -342,9 +557,10 @@ impl Store {
     ///
     /// # Errors
     /// `NotFound` for no such live artifact; `unknown_person` for a public
-    /// ID that names no unrevoked person (the owner is one to share with:
-    /// the owner reads another person's artifact only through its share);
-    /// `limit_reached` past
+    /// ID that names no unrevoked person (the owner is one to share with on
+    /// another person's artifact: the owner reads another person's artifact
+    /// only through its share); `already_owner` or `already_creator` when
+    /// targeting the artifact's creator; `limit_reached` past
     /// [`MAX_SHARES_PER_ARTIFACT`].
     pub fn share_artifact(
         &self,
@@ -355,7 +571,7 @@ impl Store {
         by: Option<&str>,
     ) -> Result<Share> {
         self.with_tx(|tx| {
-            live_artifact(tx, aid)?;
+            let creator = live_artifact_creator(tx, aid)?;
             let (viewer, login): (Option<String>, Option<String>) = match to {
                 ShareTo::Person(pid) => {
                     let row: Option<(String, bool, bool, bool)> = tx
@@ -369,7 +585,10 @@ impl Store {
                     match row {
                         // The owner reads another person's artifact only
                         // through a share, as anyone does (the reach rule).
-                        Some((id, true, _, _)) | Some((id, false, true, false)) => {
+                        Some((id, is_owner, is_person, revoked))
+                            if is_owner || (is_person && !revoked) =>
+                        {
+                            check_not_creator(creator.as_deref(), is_owner, pid)?;
                             (Some(id), None)
                         }
                         _ => {
@@ -382,16 +601,22 @@ impl Store {
                 }
                 ShareTo::GitHub(login) => {
                     let login = github_login(login)?;
-                    let known: Option<String> = tx
+                    let known: Option<(String, bool, String)> = tx
                         .query_row(
-                            "SELECT viewer_id FROM github_identities
-                              WHERE lower(login) = ?1 ORDER BY signed_in_at DESC LIMIT 1",
+                            "SELECT gi.viewer_id, v.owner, v.public_id
+                               FROM github_identities gi
+                               JOIN viewers v ON v.id = gi.viewer_id
+                              WHERE lower(gi.login) = ?1
+                              ORDER BY gi.signed_in_at DESC LIMIT 1",
                             params![login],
-                            |r| r.get(0),
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                         )
                         .optional()?;
                     match known {
-                        Some(id) => (Some(id), Some(login)),
+                        Some((id, is_owner, pub_id)) => {
+                            check_not_creator(creator.as_deref(), is_owner, &pub_id)?;
+                            (Some(id), Some(login))
+                        }
                         None => (None, Some(login)),
                     }
                 }
@@ -684,6 +909,18 @@ mod tests {
             rights.db_level(a, "write", &own),
             Some(clax_core::db::Level::Interact)
         );
+        st.share_artifact(DAEMON, a, &to, ShareAccess::Admin, None)
+            .unwrap();
+        assert!(r(RightType::Artifacts, "update"), "an admin publishes");
+        assert!(r(RightType::Artifacts, "delete"), "an admin deletes");
+        assert!(r(RightType::Comments, "resolve"));
+        assert!(st.has_admin_share(a, Some(&sam)).unwrap());
+        assert!(st.artifact_administered_by(a, Some(&sam), true).unwrap());
+        let rights = st.person_rights(&sam).unwrap();
+        assert_eq!(
+            rights.db_level(a, "write", &own),
+            Some(clax_core::db::Level::Admin)
+        );
         assert!(!may(&st, &sam, RightType::Artifacts, "read", other));
         assert_eq!(
             st.artifact_shares(a).unwrap().len(),
@@ -769,16 +1006,19 @@ mod tests {
 
     #[test]
     fn a_login_share_waiting_for_the_owners_account_binds_to_the_owner_at_sign_in() {
-        let (_d, st, _sam) = hosted();
-        let a = artifact(&st, None);
-        let a = a.as_str();
+        let (_d, st, sam) = hosted();
+        let owners_src = artifact(&st, None);
+        let (sams, _) = st
+            .fork_artifact(DAEMON, &owners_src, None, Some(&sam), None)
+            .unwrap();
+        let a = sams.id.as_str();
         let s = st
             .share_artifact(
                 DAEMON,
                 a,
                 &ShareTo::GitHub("ada-gh".into()),
                 ShareAccess::Editor,
-                None,
+                Some(&sam),
             )
             .unwrap();
         assert_eq!(s.person, None, "the login is linked to no one yet");
@@ -794,7 +1034,7 @@ mod tests {
                 a,
                 &ShareTo::GitHub("ada-gh".into()),
                 ShareAccess::Viewer,
-                None,
+                Some(&sam),
             )
             .unwrap();
         assert_eq!(again.person.as_deref(), Some(owner.as_str()));
@@ -842,12 +1082,46 @@ mod tests {
     fn shares_take_the_owner_and_refuse_strangers_bad_logins_and_dead_artifacts() {
         let (_d, st, sam) = hosted();
         let a = artifact(&st, None);
+        let (sams, _) = st
+            .fork_artifact(DAEMON, &a, None, Some(&sam), None)
+            .unwrap();
         let a = a.as_str();
         let owner = st.owner().unwrap().unwrap().public_id;
-        let share = |to: ShareTo| st.share_artifact(DAEMON, a, &to, ShareAccess::Viewer, None);
+        // Sharing Sam's artifact with the owner is allowed; sharing the
+        // owner's own artifact with the owner is refused (`already_owner`).
         assert_eq!(
-            share(ShareTo::Person(owner.clone())).unwrap().person,
-            Some(owner)
+            st.share_artifact(
+                DAEMON,
+                &sams.id,
+                &ShareTo::Person(owner.clone()),
+                ShareAccess::Viewer,
+                Some(&sam),
+            )
+            .unwrap()
+            .person,
+            Some(owner.clone())
+        );
+        let share = |to: ShareTo| st.share_artifact(DAEMON, a, &to, ShareAccess::Viewer, None);
+        assert_eq!(code_of(share(ShareTo::Person(owner))), "already_owner");
+        assert_eq!(
+            code_of(st.share_artifact(
+                DAEMON,
+                &sams.id,
+                &ShareTo::Person(sam.clone()),
+                ShareAccess::Viewer,
+                None
+            )),
+            "already_creator"
+        );
+        assert_eq!(
+            code_of(st.share_artifact(
+                DAEMON,
+                &sams.id,
+                &ShareTo::GitHub("sam-lee".into()),
+                ShareAccess::Editor,
+                None
+            )),
+            "already_creator"
         );
         assert_eq!(
             code_of(share(ShareTo::Person("u_nobody".into()))),
@@ -981,5 +1255,61 @@ mod tests {
             ids(&st).is_empty(),
             "a link stopped then given again is not listed"
         );
+    }
+
+    #[test]
+    fn effective_access_takes_highest_of_direct_and_spaces() {
+        use crate::spaces::SpaceTarget;
+        let (_d, st, sam) = hosted();
+        let a = artifact(&st, None);
+        let sp_ed = st.create_space(DAEMON, "Editors", "", None).unwrap();
+        let sp_ad = st.create_space(DAEMON, "Admins", "", None).unwrap();
+        st.share_artifact(
+            DAEMON,
+            a.as_str(),
+            &ShareTo::Person(sam.clone()),
+            ShareAccess::Viewer,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            st.effective_share_access(a.as_str(), Some(&sam)).unwrap(),
+            Some(ShareAccess::Viewer)
+        );
+        st.set_space_member(
+            DAEMON,
+            &sp_ed.id,
+            &SpaceTarget::Person(sam.clone()),
+            ShareAccess::Editor,
+            None,
+        )
+        .unwrap();
+        st.add_space_artifact(DAEMON, &sp_ed.id, &a, None).unwrap();
+        assert_eq!(
+            st.effective_share_access(a.as_str(), Some(&sam)).unwrap(),
+            Some(ShareAccess::Editor)
+        );
+        st.set_space_member(
+            DAEMON,
+            &sp_ad.id,
+            &SpaceTarget::Person(sam.clone()),
+            ShareAccess::Admin,
+            None,
+        )
+        .unwrap();
+        st.add_space_artifact(DAEMON, &sp_ad.id, &a, None).unwrap();
+        assert_eq!(
+            st.effective_share_access(a.as_str(), Some(&sam)).unwrap(),
+            Some(ShareAccess::Admin)
+        );
+        assert!(may(&st, &sam, RightType::Artifacts, "delete", a.as_str()));
+        // Removing from admin space drops effective access to Editor.
+        st.remove_space_artifact(DAEMON, &sp_ad.id, &a).unwrap();
+        assert_eq!(
+            st.effective_share_access(a.as_str(), Some(&sam)).unwrap(),
+            Some(ShareAccess::Editor)
+        );
+        assert!(!may(&st, &sam, RightType::Artifacts, "delete", a.as_str()));
+        assert!(may(&st, &sam, RightType::Artifacts, "update", a.as_str()));
     }
 }

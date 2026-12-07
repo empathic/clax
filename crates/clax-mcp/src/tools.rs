@@ -126,6 +126,9 @@ pub struct PublishArgs {
     /// published. Only the owner makes tags: an unknown one fails before
     /// anything is published, listing the tags there are.
     pub tags: Option<Vec<String>>,
+    /// Space ID to place the new artifact in (creation only; requires editor or
+    /// admin role in that space).
+    pub space_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
@@ -152,6 +155,8 @@ pub struct ListArgs {
     pub scope: Option<ListScope>,
     /// Only artifacts carrying every one of these tags (names or IDs).
     pub tags: Option<Vec<String>>,
+    /// Only artifacts in this space (space ID).
+    pub space: Option<String>,
 }
 
 /// Which artifacts `list` returns.
@@ -2134,6 +2139,14 @@ impl ClaxTools {
             }
             body["addresses"] = json!(t);
         }
+        if let Some(sid) = a.space_id {
+            if target.is_some() {
+                return Err(invalid(
+                    "space_id applies only when creating an artifact, not updating one",
+                ));
+            }
+            body["space_id"] = json!(sid);
+        }
         let tags = a.tags.unwrap_or_default();
         if !tags.is_empty() {
             self.check_tags(&tags).await?;
@@ -2363,10 +2376,10 @@ impl ClaxTools {
 
     async fn do_list(&self, a: ListArgs) -> Outcome {
         let tags = a.tags.clone().unwrap_or_default();
-        let res = if tags.is_empty() {
+        let res = if tags.is_empty() && a.space.is_none() {
             self.client.list().await
         } else {
-            self.client.list_tagged(&tags).await
+            self.client.list_filtered(&tags, a.space.as_deref()).await
         }
         .map_err(|e| self.fail(e))?;
         let session_id = self.session().map(|s| s.id);
@@ -4641,7 +4654,7 @@ direct_tools!(
 #[tool_router]
 impl ClaxTools {
     #[tool(
-        description = "Publish an HTML page as a new artifact, or as a new version of an existing one (pass `id` or `url`, with `if_version`). Give the page as `html` or `file_path`, plus optional supporting `files`. A new page names the root contract it is written against, `clax@1.0`, as `contract` (or in a `clax.json` among `files`); a later version carries its previous version's, and a new page that names none is given one: `clax@1.0`, or the legacy `claude@0.3` when it calls `window.claude`. Returns the artifact ID, its URL for the person, the new version number, `waiting` when a declared capability awaits approval in Clax, and `warnings`: the contract a new page was given when it named none, and each line that still calls `window.claude`, which a `clax@1.0` page is not served (port it to `window.clax`). Add a short `note` (at most 280 characters) saying what changed, and list the comment threads this version addresses in `addresses`; threads you were marked working on, background threads aside, are added for you. The person sees both as the version's changelog; nothing is resolved by it. Pass `tags` to add existing tags (see `tags`).",
+        description = "Publish an HTML page as a new artifact, or as a new version of an existing one (pass `id` or `url`, with `if_version`). Give the page as `html` or `file_path`, plus optional supporting `files`. A new page names the root contract it is written against, `clax@1.0`, as `contract` (or in a `clax.json` among `files`); a later version carries its previous version's, and a new page that names none is given one: `clax@1.0`, or the legacy `claude@0.3` when it calls `window.claude`. Returns the artifact ID, its URL for the person, the new version number, `waiting` when a declared capability awaits approval in Clax, and `warnings`: the contract a new page was given when it named none, and each line that still calls `window.claude`, which a `clax@1.0` page is not served (port it to `window.clax`). Add a short `note` (at most 280 characters) saying what changed, and list the comment threads this version addresses in `addresses`; threads you were marked working on, background threads aside, are added for you. The person sees both as the version's changelog; nothing is resolved by it. Pass `tags` to add existing tags (see `tags`), and `space_id` when creating an artifact to place it directly in a shared space.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -4668,7 +4681,7 @@ impl ClaxTools {
     }
 
     #[tool(
-        description = "List artifacts, pinned first and then most recently updated, with their URLs, current versions and tags. `scope: mine` lists only those this session created; `tags` only those carrying every tag named.",
+        description = "List artifacts, pinned first and then most recently updated, with their URLs, current versions and tags. `scope: mine` lists only those this session created; `tags` only those carrying every tag named; `space` only those in that shared space.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     pub async fn list(
