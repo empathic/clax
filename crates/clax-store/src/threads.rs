@@ -1075,6 +1075,9 @@ impl Store {
             for rec in after {
                 self.record_audit(tx, ctx, rec)?;
             }
+            // Its up-send to each remote the artifact is linked to commits
+            // with it: no view of the thread lacks its sending state.
+            super::linked::queue_artifact_writes_in(tx, id.as_str(), &now)?;
             Ok(())
         });
         if made.is_err() || before.is_some() {
@@ -1246,7 +1249,7 @@ impl Store {
             return Ok(prev);
         }
         let mut out = None;
-        self.resolve_thread_then(ctx, thread_id, by, person, |tx, _| {
+        self.resolve_thread_then(ctx, thread_id, by, person, None, |tx, _| {
             guard(&super::bot_runs::Tx(tx))?;
             out = Some(self.journal_in(tx, entry, serde_json::Value::Null)?);
             Ok(None)
@@ -1436,7 +1439,9 @@ impl Store {
 
     /// [`Store::add_comment_then`] keyed `key`
     /// ([`Store::add_comment_keyed`]): a key recorded already writes nothing
-    /// and runs no `then`.
+    /// and runs no `then`. The comment's up-sends to the remotes its
+    /// artifact is linked to are queued in its transaction
+    /// ([`Store::scan_linked`]'s rules).
     fn add_comment_keyed_then(
         &self,
         ctx: &AuditCtx,
@@ -1456,6 +1461,9 @@ impl Store {
             }
             let (comment, t) = self.add_comment_keyed_in(tx, ctx, thread_id, c, key)?;
             then(tx, &t, &comment)?;
+            // Its up-send to each remote the artifact is linked to commits
+            // with it: no view of the comment lacks its sending state.
+            super::linked::queue_artifact_writes_in(tx, &t.artifact_id, &self.now())?;
             Ok(Keyed::Made(comment))
         })
     }
@@ -1857,7 +1865,7 @@ impl Store {
         thread_id: &str,
         by: &str,
     ) -> Result<(Thread, clax_core::feedback::Touched)> {
-        self.resolve_thread_then(ctx, thread_id, by, None, |_, _| Ok(None))
+        self.resolve_thread_then(ctx, thread_id, by, None, None, |_, _| Ok(None))
     }
 
     /// An agent's resolve of thread `tid` of artifact `id`, by `by`, that
@@ -1887,7 +1895,7 @@ impl Store {
         live: bool,
         person: Option<&str>,
     ) -> Result<(Thread, clax_core::feedback::Touched)> {
-        self.resolve_thread_then(ctx, tid, by, person, |tx, t| {
+        self.resolve_thread_then(ctx, tid, by, person, None, |tx, t| {
             if t.artifact_id != id.as_str() {
                 return Err(CoreError::NotFound);
             }
@@ -1921,7 +1929,11 @@ impl Store {
             .person
             .as_deref()
             .unwrap_or(clax_core::visibility::OWNER);
-        self.resolve_thread_then(ctx, tid, &by, Some(person), |tx, t| {
+        let agent = Some((
+            sess.name.clone().unwrap_or_else(|| sess.harness.clone()),
+            sess.harness.clone(),
+        ));
+        self.resolve_thread_then(ctx, tid, &by, Some(person), agent, |tx, t| {
             check_not_taken_in(tx, tid, &sess.id)?;
             if t.artifact_id != id.as_str() {
                 return Err(CoreError::NotFound);
@@ -1937,17 +1949,23 @@ impl Store {
 
     /// [`Store::resolve_thread_touched`], running `then` with the thread in
     /// the resolve's transaction; an error from `then` writes nothing. `then`
-    /// answers the version it linked the thread to, if any.
+    /// answers the version it linked the thread to, if any. The resolve's
+    /// up-send to the remotes its artifact is linked to is queued in its
+    /// transaction ([`Store::scan_linked`]'s rules).
     fn resolve_thread_then(
         &self,
         ctx: &AuditCtx,
         thread_id: &str,
         by: &str,
         person: Option<&str>,
+        agent: Option<(String, String)>,
         then: impl FnOnce(&rusqlite::Transaction<'_>, &Thread) -> Result<Option<u32>>,
     ) -> Result<(Thread, clax_core::feedback::Touched)> {
-        let touched =
-            self.with_tx(|tx| self.resolve_thread_in(tx, ctx, thread_id, by, person, then))?;
+        let touched = self.with_tx(|tx| {
+            let touched = self.resolve_thread_in(tx, ctx, thread_id, by, person, then)?;
+            super::linked::queue_thread_writes_in(tx, thread_id, agent, &self.now())?;
+            Ok(touched)
+        })?;
         Ok((
             self.get_thread(thread_id)?.ok_or(CoreError::NotFound)?,
             touched,
@@ -1955,7 +1973,10 @@ impl Store {
     }
 
     /// [`Store::resolve_thread_then`] inside the caller's transaction:
-    /// what it changed.
+    /// what it changed. It queues no up-send to a linked remote: a caller
+    /// making a local change queues it at the end of its transaction
+    /// (`linked::queue_thread_writes_in`), while [`Store::mirror_status`],
+    /// applying the remote's own change, records it as agreed instead.
     pub(crate) fn resolve_thread_in(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -2054,16 +2075,23 @@ impl Store {
     /// Reopens a thread: status `open`, `resolved_at` and `resolved_by`
     /// cleared (and a report's `verified` phase and resolve reason),
     /// recorded as `thread.reopen` under `ctx` in the same transaction.
-    /// Reopening an open thread records nothing.
+    /// Reopening an open thread records nothing. The reopen's up-send to
+    /// the remotes its artifact is linked to is queued in its transaction
+    /// ([`Store::scan_linked`]'s rules).
     ///
     /// # Errors
     /// `NotFound` when the thread or its artifact is gone.
     pub fn reopen_thread(&self, ctx: &AuditCtx, thread_id: &str) -> Result<Thread> {
-        self.with_tx(|tx| self.reopen_thread_in(tx, ctx, thread_id))?;
+        self.with_tx(|tx| {
+            self.reopen_thread_in(tx, ctx, thread_id)?;
+            super::linked::queue_thread_writes_in(tx, thread_id, None, &self.now())?;
+            Ok(())
+        })?;
         self.get_thread(thread_id)?.ok_or(CoreError::NotFound)
     }
 
-    /// [`Store::reopen_thread`] inside the caller's transaction.
+    /// [`Store::reopen_thread`] inside the caller's transaction, queueing
+    /// no up-send ([`Store::resolve_thread_in`]).
     pub(crate) fn reopen_thread_in(
         &self,
         tx: &rusqlite::Transaction<'_>,

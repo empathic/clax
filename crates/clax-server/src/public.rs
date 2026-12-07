@@ -315,19 +315,35 @@ pub struct Forwarded {
     pub body: Vec<u8>,
 }
 
+/// Error code and message for non-2xx HTTP `status` and parsed JSON body `v`.
+/// Preserves structured remote error fields when present, and maps non-JSON
+/// HTTP 413 responses (for example, from an edge proxy or cut-off body) to
+/// `body_too_large` instead of a generic status error.
+fn refusal_of_status(status: u16, v: &Value, fallback_code: &str) -> (String, String) {
+    let code = match v["error"]["code"].as_str() {
+        Some(c) => c.to_string(),
+        None if status == 413 => "body_too_large".to_string(),
+        None => fallback_code.to_string(),
+    };
+    let message = match v["error"]["message"].as_str() {
+        Some(m) => m.to_string(),
+        None if status == 413 => "the request body is too large (HTTP 413)".to_string(),
+        None => format!("HTTP {status}"),
+    };
+    (code, message)
+}
+
 impl Forwarded {
     /// This answer of the remote at `origin` as a refusal: its status and
     /// the error code and message its JSON body names.
     pub fn refusal(&self, origin: &str) -> RemoteFail {
         let v = serde_json::from_slice::<Value>(&self.body).unwrap_or_default();
+        let (code, message) = refusal_of_status(self.status, &v, "refused");
         RemoteFail {
             origin: origin.to_string(),
             status: Some(self.status),
-            code: v["error"]["code"].as_str().unwrap_or("refused").to_string(),
-            message: v["error"]["message"]
-                .as_str()
-                .map(str::to_string)
-                .unwrap_or_else(|| format!("HTTP {}", self.status)),
+            code,
+            message,
             body: Value::Null,
         }
     }
@@ -526,11 +542,7 @@ impl Client {
         if ok {
             return Ok(v);
         }
-        let code = v["error"]["code"].as_str().unwrap_or("error").to_string();
-        let message = v["error"]["message"]
-            .as_str()
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("HTTP {status}"));
+        let (code, message) = refusal_of_status(status, &v, "error");
         Err(fail(Some(status), &code, message, v))
     }
 
@@ -768,7 +780,21 @@ impl Client {
             .map_err(|e| fail(None, "unreachable", e.to_string()))?;
         let status = res.status().as_u16();
         if !(200..300).contains(&status) {
-            return Err(fail(Some(status), "error", format!("HTTP {status}")));
+            let v = if res
+                .content_length()
+                .is_none_or(|n| n <= MAX_ANSWER_BYTES as u64)
+            {
+                read_capped(res, MAX_ANSWER_BYTES)
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|b| serde_json::from_slice(&b).ok())
+                    .unwrap_or(Value::Null)
+            } else {
+                Value::Null
+            };
+            let (code, message) = refusal_of_status(status, &v, "error");
+            return Err(fail(Some(status), &code, message));
         }
         if res.content_length().is_some_and(|n| n > max as u64) {
             return Err(fail(
@@ -1072,35 +1098,78 @@ struct Outgoing {
     agent: (String, String),
 }
 
+/// Whether `path` in local version `curr_n` is identical to `prev_n`
+/// (same content type, byte length, and SHA-256; falls back to reading bytes
+/// when either version predates stored hashes).
+fn file_unchanged(
+    st: &clax_store::Store,
+    aid: &ArtifactId,
+    prev_n: u32,
+    prev: &clax_core::model::FileMeta,
+    curr_n: u32,
+    curr: &clax_core::model::FileMeta,
+    path: &str,
+) -> clax_core::Result<bool> {
+    if prev.content_type != curr.content_type || prev.size != curr.size {
+        return Ok(false);
+    }
+    if let (Some(a), Some(b)) = (&prev.sha256, &curr.sha256) {
+        return Ok(a == b);
+    }
+    let Some((a, _)) = st.read_file(aid, prev_n, path)? else {
+        return Ok(false);
+    };
+    let Some((b, _)) = st.read_file(aid, curr_n, path)? else {
+        return Ok(false);
+    };
+    Ok(a == b)
+}
+
 /// Local versions `from..=to` of `aid` as a push sends them, each naming
 /// the paths the version before it (`from - 1`, when there is one) had
 /// and it dropped (as `None`, which removes them there).
+///
+/// When `delta` is `true`, each version with a preceding version sends only
+/// `index.html` (required by `clax_core::publish::validate`), newly added
+/// files, modified files (different content type, size, or hash), and `None`
+/// for removed paths — letting the remote carry forward unchanged files.
 fn outgoing(
     st: &clax_store::Store,
     aid: &ArtifactId,
     from: u32,
     to: u32,
+    delta: bool,
 ) -> clax_core::Result<Vec<Outgoing>> {
     let versions = st.list_versions(aid)?;
-    let mut prev: Option<Vec<String>> = versions
+    let mut prev: Option<(u32, BTreeMap<String, clax_core::model::FileMeta>)> = versions
         .iter()
         .find(|v| from > 1 && v.n == from - 1)
-        .map(|v| v.files.keys().cloned().collect());
+        .map(|v| (v.n, v.files.clone()));
     let mut out = Vec::new();
     for v in versions.iter().filter(|v| v.n >= from && v.n <= to) {
         let mut files = BTreeMap::new();
-        for path in v.files.keys() {
+        for (path, curr_meta) in &v.files {
+            if delta
+                && path != clax_core::publish::INDEX
+                && let Some((prev_n, prev_files)) = &prev
+                && let Some(prev_meta) = prev_files.get(path)
+                && file_unchanged(st, aid, *prev_n, prev_meta, v.n, curr_meta, path)?
+            {
+                continue;
+            }
             let (bytes, meta) = st
                 .read_file(aid, v.n, path)?
                 .ok_or(clax_core::CoreError::NotFound)?;
             files.insert(path.clone(), Some((bytes, meta.content_type)));
         }
-        for gone in prev.iter().flatten() {
-            if !v.files.contains_key(gone) {
-                files.insert(gone.clone(), None);
+        if let Some((_, prev_files)) = &prev {
+            for gone in prev_files.keys() {
+                if !v.files.contains_key(gone) {
+                    files.insert(gone.clone(), None);
+                }
             }
         }
-        prev = Some(v.files.keys().cloned().collect());
+        prev = Some((v.n, v.files.clone()));
         let session = match &v.session_id {
             Some(sid) => st.get_session(sid)?,
             None => None,
@@ -1575,6 +1644,11 @@ impl Run<'_> {
             Err(f) if f.status == Some(409) && f.code == "conflict" && self.last.is_some() => {
                 let there = f.body["error"]["current"].as_u64().unwrap_or(0) as u32;
                 let l = self.last.clone().expect("checked");
+                if there > 0 {
+                    self.s
+                        .linked
+                        .set_remote_version(self.aid.as_str(), &self.remote.id, there);
+                }
                 return Err(moved(&l, there));
             }
             Err(f) => return Err(f.into()),
@@ -1761,6 +1835,9 @@ async fn push_once(
                     .get(&format!("/api/artifacts/{}", l.remote_artifact_id))
                     .await?;
                 let there = v["artifact"]["current_version"].as_u64().unwrap_or(0) as u32;
+                if there > 0 {
+                    s.linked.set_remote_version(aid.as_str(), &rid, there);
+                }
                 if there != l.remote_n {
                     return Err(moved(l, there));
                 }
@@ -1796,7 +1873,7 @@ async fn push_once(
     };
     let (id, last_n) = (aid.clone(), end);
     let versions = if from <= last_n {
-        s.store_call(move |st| outgoing(st, &id, from, last_n))
+        s.store_call(move |st| outgoing(st, &id, from, last_n, true))
             .await?
     } else {
         Vec::new()
@@ -1857,9 +1934,12 @@ async fn push_once(
         }
     };
     // The link's threads follow: a new link starts its sync, and a thread
-    // held for a version pushed now goes up.
+    // held for a version pushed now goes up. Request a full reconciliation so
+    // the cached remote version and thread state stay current.
+    s.linked
+        .set_remote_version(aid.as_str(), &rid, link.remote_n);
     s.linked.links_changed();
-    s.linked.kick(Some(&rid));
+    s.linked.kick_full(Some(&rid));
     Ok(Pushed {
         link,
         versions: pushed,
@@ -1892,7 +1972,7 @@ async fn push_app(
     }
     let id = aid.clone();
     let mut v = s
-        .store_call(move |st| outgoing(st, &id, version, version))
+        .store_call(move |st| outgoing(st, &id, version, version, false))
         .await?
         .pop()
         .ok_or_else(ApiError::not_found)?;
@@ -1948,8 +2028,10 @@ async fn push_app(
     let (tid, n) = sent?;
     run.record(&tid, version, n, true).await?;
     let link = run.last.take().ok_or_else(ApiError::not_found)?;
+    s.linked
+        .set_remote_version(aid.as_str(), &run.remote.id, link.remote_n);
     s.linked.links_changed();
-    s.linked.kick(Some(&run.remote.id));
+    s.linked.kick_full(Some(&run.remote.id));
     Ok(Pushed {
         link,
         versions: vec![(version, n)],
@@ -2273,6 +2355,202 @@ mod tests {
         assert_ne!(
             version_key("a1", 1, "new:-"),
             version_key("a1", 1, "new:b2")
+        );
+    }
+
+    /// A remote at a local port answering every request with `status`,
+    /// `content_type`, and `body`.
+    async fn answering_status(
+        status: u16,
+        content_type: &'static str,
+        body: &'static str,
+    ) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut c, _)) = l.accept().await else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    let mut req = [0u8; 4096];
+                    let _ = c.read(&mut req).await;
+                    let head = format!(
+                        "HTTP/1.1 {status} Status\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = c.write_all(head.as_bytes()).await;
+                    let _ = c.write_all(body.as_bytes()).await;
+                });
+            }
+        });
+        origin
+    }
+
+    #[tokio::test]
+    async fn http_413_maps_to_body_too_large_for_json_and_non_json_bodies() {
+        // Structured JSON 413 preserves code and exact remote limit message.
+        let json_413 = r#"{"error":{"code":"body_too_large","message":"the request body is too large (limit: 16 MiB)"}}"#;
+        let c = Client::new(
+            &answering_status(413, "application/json", json_413).await,
+            None,
+        );
+        let f = c.post("/api/artifacts", &json!({})).await.unwrap_err();
+        assert_eq!(f.status, Some(413));
+        assert_eq!(f.code, "body_too_large");
+        assert!(f.message.contains("16 MiB"), "{}", f.message);
+
+        // Non-JSON HTML 413 (e.g. edge proxy) maps to body_too_large with a clear message.
+        let c = Client::new(
+            &answering_status(413, "text/html", "<html>413 Payload Too Large</html>").await,
+            None,
+        );
+        let f = c.post("/api/artifacts", &json!({})).await.unwrap_err();
+        assert_eq!(f.status, Some(413));
+        assert_eq!(f.code, "body_too_large");
+        assert!(f.message.contains("413"), "{}", f.message);
+
+        // Forwarded::refusal maps non-JSON 413 identically.
+        let fwd = Forwarded {
+            status: 413,
+            headers: Vec::new(),
+            body: b"<html>too large</html>".to_vec(),
+        };
+        let f = fwd.refusal("https://clax.example");
+        assert_eq!(f.code, "body_too_large");
+        assert!(f.message.contains("413"), "{}", f.message);
+    }
+
+    #[test]
+    fn outgoing_delta_sends_only_changed_added_removed_and_index() {
+        use clax_core::audit::AuditCtx;
+        let dir = tempfile::tempdir().unwrap();
+        let st = clax_store::Store::open(&clax_core::Home::at(dir.path().join("ax"))).unwrap();
+        let req = |files: Value, if_version: Option<u32>| {
+            let mut body = json!({"title": "Delta", "files": files});
+            if let Some(n) = if_version {
+                body["if_version"] = json!(n);
+            }
+            clax_core::publish::validate(serde_json::from_value(body).unwrap()).unwrap()
+        };
+        // v1: index.html + keep.bin + drop.txt + retype.dat + same_len.txt
+        let (a, v1) = st
+            .create_artifact(
+                &AuditCtx::DAEMON,
+                req(
+                    json!({
+                        "index.html": {"content": "<h1>v1</h1>", "encoding": "utf8"},
+                        "keep.bin": {"content": "aGVsbG8=", "encoding": "base64", "content_type": "application/octet-stream"},
+                        "drop.txt": {"content": "bye", "encoding": "utf8", "content_type": "text/plain"},
+                        "retype.dat": {"content": "abc", "encoding": "utf8", "content_type": "text/plain"},
+                        "same_len.txt": {"content": "aaa", "encoding": "utf8", "content_type": "text/plain"}
+                    }),
+                    None,
+                ),
+                None,
+            )
+            .unwrap();
+        let aid = ArtifactId::parse(&a.id).unwrap();
+        // v2: carries keep.bin unchanged, adds added.txt, removes drop.txt, changes retype.dat content_type, changes same_len.txt bytes
+        let (_, v2) = st
+            .publish_version(
+                &AuditCtx::DAEMON,
+                &aid,
+                req(
+                    json!({
+                        "index.html": {"content": "<h1>v2</h1>", "encoding": "utf8"},
+                        "added.txt": {"content": "new", "encoding": "utf8"},
+                        "drop.txt": null,
+                        "retype.dat": {"content": "abc", "encoding": "utf8", "content_type": "application/octet-stream"},
+                        "same_len.txt": {"content": "bbb", "encoding": "utf8", "content_type": "text/plain"}
+                    }),
+                    Some(1),
+                ),
+                None,
+            )
+            .unwrap();
+        // v3: only index.html changes (even identical bytes for index.html must still be sent)
+        st.publish_version(
+            &AuditCtx::DAEMON,
+            &aid,
+            req(
+                json!({
+                    "index.html": {"content": "<h1>v2</h1>", "encoding": "utf8"}
+                }),
+                Some(2),
+            ),
+            None,
+        )
+        .unwrap();
+
+        // Full initial batch 1..=3 with delta=true: v1 has all files, v2 & v3 are deltas.
+        let batch = outgoing(&st, &aid, 1, 3, true).unwrap();
+        assert_eq!(batch.len(), 3);
+        assert!(batch[0].files.contains_key("index.html"));
+        assert!(batch[0].files.contains_key("keep.bin"));
+        assert!(batch[0].files.contains_key("drop.txt"));
+        assert!(batch[0].files.contains_key("retype.dat"));
+        assert!(batch[0].files.contains_key("same_len.txt"));
+
+        assert!(batch[1].files.contains_key("index.html"));
+        assert!(
+            !batch[1].files.contains_key("keep.bin"),
+            "unchanged file omitted"
+        );
+        assert!(batch[1].files.get("added.txt").is_some_and(Option::is_some));
+        assert_eq!(
+            batch[1].files.get("drop.txt"),
+            Some(&None),
+            "removed file sends null"
+        );
+        assert!(
+            batch[1]
+                .files
+                .get("retype.dat")
+                .is_some_and(Option::is_some),
+            "content-type change included"
+        );
+        assert!(
+            batch[1]
+                .files
+                .get("same_len.txt")
+                .is_some_and(Option::is_some),
+            "same-length modified file included"
+        );
+
+        assert_eq!(batch[2].files.len(), 1, "v3 sends only index.html");
+        assert!(batch[2].files.contains_key("index.html"));
+
+        // Update push starting at v2 compares against v1.
+        let upd = outgoing(&st, &aid, 2, 2, true).unwrap();
+        assert_eq!(upd.len(), 1);
+        assert!(!upd[0].files.contains_key("keep.bin"));
+        assert!(upd[0].files.contains_key("added.txt"));
+        assert_eq!(upd[0].files.get("drop.txt"), Some(&None));
+        assert!(upd[0].files.contains_key("retype.dat"));
+        assert!(upd[0].files.contains_key("same_len.txt"));
+
+        // Non-delta mode (app push) sends every file in the version.
+        let full = outgoing(&st, &aid, 2, 2, false).unwrap();
+        assert!(full[0].files.contains_key("keep.bin"));
+
+        // Legacy fallback when sha256 is absent in FileMeta: compares stored bytes.
+        let mut keep1 = v1.files["keep.bin"].clone();
+        let mut keep2 = v2.files["keep.bin"].clone();
+        keep1.sha256 = None;
+        keep2.sha256 = None;
+        assert!(
+            file_unchanged(&st, &aid, 1, &keep1, 2, &keep2, "keep.bin").unwrap(),
+            "byte fallback detects identical content"
+        );
+        let mut diff1 = v1.files["same_len.txt"].clone();
+        let mut diff2 = v2.files["same_len.txt"].clone();
+        diff1.sha256 = None;
+        diff2.sha256 = None;
+        assert!(
+            !file_unchanged(&st, &aid, 1, &diff1, 2, &diff2, "same_len.txt").unwrap(),
+            "byte fallback detects changed bytes of same length"
         );
     }
 }

@@ -46,7 +46,7 @@ use clax_core::model::{Comment, Thread};
 use clax_core::{CoreError, Result, new_ulid};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// A thread or comment that started on the remote.
 pub const ORIGIN_REMOTE: &str = "remote";
@@ -304,6 +304,245 @@ fn link_holds_in(c: &Connection, l: &RemoteLink) -> Result<bool> {
         )
         .optional()?;
     Ok(raid.as_deref() == Some(l.remote_artifact_id.as_str()))
+}
+
+/// Queues, in the caller's transaction, the local writes on artifact
+/// `aid`'s synced links not queued yet, by [`Store::scan_linked`]'s rules:
+/// a write made in the same transaction commits with its up-send rows, so
+/// every view of it read after the commit says it is sending. How many
+/// rows it queued.
+///
+/// Called at the end of a local write's own transaction (a new thread, a
+/// comment, a resolve, a reopen), never inside the helpers a remote's
+/// change shares with them when it is applied here: a change that came
+/// down is recorded as the remote's (its `linked_threads` or
+/// `linked_comments` row, or its `synced_status`) in the transaction that
+/// applies it, so these rules never take it for a local one, and nothing
+/// is sent back up.
+pub(crate) fn queue_artifact_writes_in(c: &Connection, aid: &str, now: &str) -> Result<usize> {
+    queue_artifact_writes_with_agent_in(c, aid, None, now)
+}
+
+/// [`queue_artifact_writes_in`], with an optional `(name, harness)` override
+/// for an agent resolve recorded in this transaction (optionally scoped to a
+/// single `thread_id`).
+pub(crate) fn queue_artifact_writes_with_agent_in(
+    c: &Connection,
+    aid: &str,
+    resolve_agent: Option<(Option<&str>, &(String, String))>,
+    now: &str,
+) -> Result<usize> {
+    let mut stmt = c.prepare_cached(&format!(
+        "SELECT {} FROM remote_links WHERE artifact_id = ?1 ORDER BY created_at, remote_id",
+        super::remotes::LINK_COLS
+    ))?;
+    let links: Vec<RemoteLink> = stmt
+        .query_map(params![aid], super::remotes::row_link)?
+        .collect::<rusqlite::Result<_>>()?;
+    drop(stmt);
+    let mut queued = 0;
+    for l in links.iter().filter(|l| l.synced()) {
+        let remote: Option<(String, String)> = c
+            .query_row(
+                "SELECT name, origin FROM remotes WHERE id = ?1",
+                params![l.remote_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((rname, rorigin)) = remote {
+            queued += queue_link_in(c, l, &rname, &rorigin, resolve_agent, now)?;
+        }
+    }
+    Ok(queued)
+}
+
+/// [`queue_artifact_writes_in`] for the artifact of thread `tid`, passing an
+/// optional `(name, harness)` for an agent resolve of `tid`: nothing when the
+/// thread is gone.
+pub(crate) fn queue_thread_writes_in(
+    c: &Connection,
+    tid: &str,
+    agent: Option<(String, String)>,
+    now: &str,
+) -> Result<usize> {
+    let aid: Option<String> = c
+        .query_row(
+            "SELECT artifact_id FROM threads WHERE id = ?1",
+            params![tid],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match aid {
+        Some(aid) => queue_artifact_writes_with_agent_in(
+            c,
+            &aid,
+            agent.as_ref().map(|a| (Some(tid), a)),
+            now,
+        ),
+        None => Ok(0),
+    }
+}
+
+/// Queues the local writes on link `l` (of remote `rname` at `rorigin`)
+/// not queued yet, on `tx`, inside a transaction: for a two-way link, each
+/// thread the owner or an agent of the owner's started since it was linked
+/// (or last made two-way again), with its first comment; on each linked
+/// thread still linked, each comment of theirs not linked yet, and each
+/// change from the thread's effective pending/agreed status (a resolve only
+/// when theirs). `linked_threads.synced_status` is left at the status both
+/// sides last agreed on and updated only when acknowledged or mirrored.
+fn queue_link_in(
+    tx: &Connection,
+    l: &RemoteLink,
+    rname: &str,
+    rorigin: &str,
+    resolve_agent: Option<(Option<&str>, &(String, String))>,
+    now: &str,
+) -> Result<usize> {
+    let rid = l.remote_id.as_str();
+    let mut queued = 0;
+    if !l.download_only {
+        let mut stmt = tx.prepare(&format!(
+            "SELECT t.id FROM threads t WHERE t.artifact_id = ?1
+               AND t.created_at >= COALESCE((SELECT threads_since FROM remote_links
+                     WHERE artifact_id = ?1 AND remote_id = ?3), ?2)
+               AND NOT EXISTS (SELECT 1 FROM linked_threads lt WHERE lt.thread_id = t.id)
+               AND EXISTS (SELECT 1 FROM comments c WHERE c.id = (
+                     SELECT id FROM comments WHERE thread_id = t.id
+                     ORDER BY created_at, id LIMIT 1) AND {BY_OWNER})
+             ORDER BY t.created_at, t.id"
+        ))?;
+        let fresh: Vec<String> = stmt
+            .query_map(params![l.artifact_id, l.created_at, rid], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        drop(stmt);
+        for tid in fresh {
+            tx.execute(
+                &format!(
+                    "INSERT INTO linked_threads ({LT_COLS}, created_at)
+                     VALUES (?1, ?2, ?3, ?4, NULL, 'local', NULL, 1, 'open', ?5, ?6, NULL, ?7)"
+                ),
+                params![
+                    tid,
+                    rid,
+                    l.artifact_id,
+                    l.remote_artifact_id,
+                    rname,
+                    rorigin,
+                    now
+                ],
+            )?;
+            let first: Option<String> = tx
+                .query_row(
+                    "SELECT id FROM comments WHERE thread_id = ?1 ORDER BY created_at, id LIMIT 1",
+                    params![tid],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(first) = first else { continue };
+            let key = enqueue(
+                tx,
+                rid,
+                &l.artifact_id,
+                &tid,
+                "thread",
+                Some(&first),
+                agent_of_comment(tx, &first)?,
+                now,
+            )?;
+            tx.execute(
+                "INSERT INTO linked_comments (comment_id, thread_id, remote_id, idem_key, origin, created_at)
+                 VALUES (?1, ?2, ?3, ?4, 'local', ?5)",
+                params![first, tid, rid, key, now],
+            )?;
+            queued += 1;
+        }
+    }
+    // Comments on linked threads not linked yet.
+    let mut stmt = tx.prepare(&format!(
+        "SELECT c.id, c.thread_id FROM comments c
+           JOIN linked_threads lt ON lt.thread_id = c.thread_id
+         WHERE lt.remote_id = ?1 AND lt.artifact_id = ?2 AND lt.unlinked_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM linked_comments lc WHERE lc.comment_id = c.id)
+           AND {BY_OWNER}
+         ORDER BY c.created_at, c.id"
+    ))?;
+    let fresh: Vec<(String, String)> = stmt
+        .query_map(params![rid, l.artifact_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    drop(stmt);
+    for (cid, tid) in fresh {
+        let key = enqueue(
+            tx,
+            rid,
+            &l.artifact_id,
+            &tid,
+            "comment",
+            Some(&cid),
+            agent_of_comment(tx, &cid)?,
+            now,
+        )?;
+        tx.execute(
+            "INSERT INTO linked_comments (comment_id, thread_id, remote_id, idem_key, origin, created_at)
+             VALUES (?1, ?2, ?3, ?4, 'local', ?5)",
+            params![cid, tid, rid, key, now],
+        )?;
+        queued += 1;
+    }
+    // Status changes made here, compared against the latest queued status row
+    // (falling back to the agreed `synced_status`). `synced_status` itself is
+    // updated only once acknowledged (`ack_outbox`) or mirrored (`mirror_status`).
+    let mut stmt = tx.prepare(
+        "SELECT t.id, t.status, t.resolved_by FROM threads t
+           JOIN linked_threads lt ON lt.thread_id = t.id
+         WHERE lt.remote_id = ?1 AND lt.artifact_id = ?2 AND lt.unlinked_at IS NULL
+           AND t.status != COALESCE(
+                 (SELECT CASE WHEN o.kind = 'resolve' THEN 'resolved' ELSE 'open' END
+                    FROM linked_outbox o
+                   WHERE o.thread_id = t.id AND o.remote_id = ?1
+                     AND o.kind IN ('resolve', 'reopen')
+                   ORDER BY o.seq DESC LIMIT 1),
+                 lt.synced_status)
+           AND ((t.status = 'open'
+                 AND COALESCE(t.reopened_by_person, '*owner') IN
+                     ('*owner', (SELECT public_id FROM viewers WHERE owner = 1)))
+                OR (t.resolved_by LIKE 'agent:%'
+                    AND COALESCE(t.resolved_by_person, '*owner') IN
+                        ('*owner', (SELECT public_id FROM viewers WHERE owner = 1)))
+                OR t.resolved_by = 'viewer:' ||
+                     (SELECT public_id FROM viewers WHERE owner = 1))
+         ORDER BY t.created_at, t.id",
+    )?;
+    let changed: Vec<(String, String, Option<String>)> = stmt
+        .query_map(params![rid, l.artifact_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    drop(stmt);
+    for (tid, status, by) in changed {
+        let kind = if status == "resolved" {
+            "resolve"
+        } else {
+            "reopen"
+        };
+        let agent = if kind == "resolve" && by.as_deref().is_some_and(|b| b.starts_with("agent:")) {
+            match resolve_agent {
+                Some((only_tid, (name, harness))) if only_tid.is_none_or(|t| t == tid.as_str()) => {
+                    (Some(name.clone()), Some(harness.clone()))
+                }
+                _ => match by.as_deref().and_then(|b| b.strip_prefix("agent:")) {
+                    Some(h) => (Some(h.to_string()), Some(h.to_string())),
+                    None => (None, None),
+                },
+            }
+        } else {
+            (None, None)
+        };
+        enqueue(tx, rid, &l.artifact_id, &tid, kind, None, agent, now)?;
+        queued += 1;
+    }
+
+    Ok(queued)
 }
 
 /// The idempotency key of a local write's up-send: made here, once.
@@ -640,6 +879,40 @@ impl Store {
         })
     }
 
+    /// Whether any comment ID in `rcids` from remote `rid` has not yet been
+    /// recorded in `linked_comments`.
+    pub fn has_unseen_remote_comments(&self, rid: &str, rcids: &[String]) -> Result<bool> {
+        if rcids.is_empty() {
+            return Ok(false);
+        }
+        self.with_read(|c| {
+            let mut stmt = c.prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM linked_comments WHERE remote_id = ?1 AND remote_comment_id = ?2)",
+            )?;
+            for rcid in rcids {
+                let known: bool = stmt.query_row(params![rid, rcid], |r| r.get(0))?;
+                if !known {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+    }
+
+    /// Active paired threads for artifact `aid` on remote `rid`, oldest first.
+    pub fn linked_threads_of(&self, aid: &str, rid: &str) -> Result<Vec<LinkedThread>> {
+        self.with_read(|c| {
+            let mut stmt = c.prepare_cached(&format!(
+                "SELECT {LT_COLS} FROM linked_threads
+                 WHERE artifact_id = ?1 AND remote_id = ?2 AND unlinked_at IS NULL
+                 ORDER BY created_at, thread_id"
+            ))?;
+            Ok(stmt
+                .query_map(params![aid, rid], row_lt)?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
     /// Writes thread `t` of remote `link.remote_id` here, with its first
     /// comment, on local version `version_n` (`twin`: whether that is the
     /// public version's twin), as [`ORIGIN_REMOTE`]. Recorded under `ctx`
@@ -933,6 +1206,134 @@ impl Store {
         })
     }
 
+    /// Whether thread `tid` has a local comment waiting to go up.
+    pub fn comment_pending(&self, tid: &str) -> Result<bool> {
+        self.with_read(|c| {
+            Ok(c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM linked_outbox WHERE thread_id = ?1
+                    AND kind = 'comment')",
+                params![tid],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
+    /// Reconciles a concurrent local-resolve vs. remote-reply conflict on
+    /// thread `tid` of remote `rid` in one transaction: drops the conflicting
+    /// `resolve` outbox row(s), reopens the local thread (`status = 'open'`,
+    /// recording `thread.reopen` in audit), and marks `synced_status = 'open'`
+    /// without queueing a `reopen` up-send.
+    ///
+    /// # Errors
+    /// `NotFound` when the thread is gone.
+    pub fn reconcile_resolve_conflict(
+        &self,
+        ctx: &AuditCtx,
+        tid: &str,
+        rid: &str,
+        seq: Option<i64>,
+    ) -> Result<Thread> {
+        self.with_tx(|tx| {
+            if let Some(seq) = seq {
+                tx.execute("DELETE FROM linked_outbox WHERE seq = ?1", params![seq])?;
+            }
+            tx.execute(
+                "DELETE FROM linked_outbox WHERE remote_id = ?1 AND thread_id = ?2 AND kind = 'resolve'",
+                params![rid, tid],
+            )?;
+            self.reopen_thread_in(tx, ctx, tid)?;
+            tx.execute(
+                "UPDATE linked_threads SET synced_status = 'open'
+                 WHERE thread_id = ?1 AND remote_id = ?2",
+                params![tid, rid],
+            )?;
+            Ok(())
+        })?;
+        self.get_thread(tid)?.ok_or(CoreError::NotFound)
+    }
+
+    /// Counts distinct threads on artifact `aid` that have local changes ahead
+    /// of remote `rid`: pending or failed rows in `linked_outbox` whose link
+    /// has not ended, plus any unscanned eligible local threads, comments, or
+    /// status changes on that link.
+    pub fn threads_ahead_count(&self, aid: &str, rid: &str) -> Result<usize> {
+        self.with_read(|c| {
+            let mut tids: HashSet<String> = HashSet::new();
+            let mut stmt = c.prepare(&format!(
+                "SELECT DISTINCT o.thread_id FROM linked_outbox o
+                 WHERE o.artifact_id = ?1 AND o.remote_id = ?2 AND NOT {ENDED}"
+            ))?;
+            for r in stmt.query_map(params![aid, rid], |r| r.get::<_, String>(0))? {
+                tids.insert(r?);
+            }
+            drop(stmt);
+            let link: Option<RemoteLink> = c
+                .query_row(
+                    &format!(
+                        "SELECT {} FROM remote_links WHERE artifact_id = ?1 AND remote_id = ?2",
+                        super::remotes::LINK_COLS
+                    ),
+                    params![aid, rid],
+                    super::remotes::row_link,
+                )
+                .optional()?;
+            if let Some(l) = link
+                && l.synced()
+            {
+                if !l.download_only {
+                    let mut stmt = c.prepare(&format!(
+                        "SELECT t.id FROM threads t WHERE t.artifact_id = ?1
+                           AND t.created_at >= COALESCE((SELECT threads_since FROM remote_links
+                                 WHERE artifact_id = ?1 AND remote_id = ?3), ?2)
+                           AND NOT EXISTS (SELECT 1 FROM linked_threads lt WHERE lt.thread_id = t.id)
+                           AND EXISTS (SELECT 1 FROM comments c WHERE c.id = (
+                                 SELECT id FROM comments WHERE thread_id = t.id
+                                 ORDER BY created_at, id LIMIT 1) AND {BY_OWNER})"
+                    ))?;
+                    for r in stmt.query_map(params![l.artifact_id, l.created_at, rid], |r| {
+                        r.get::<_, String>(0)
+                    })? {
+                        tids.insert(r?);
+                    }
+                }
+                let mut stmt = c.prepare(&format!(
+                    "SELECT DISTINCT c.thread_id FROM comments c
+                       JOIN linked_threads lt ON lt.thread_id = c.thread_id
+                     WHERE lt.remote_id = ?1 AND lt.artifact_id = ?2 AND lt.unlinked_at IS NULL
+                       AND NOT EXISTS (SELECT 1 FROM linked_comments lc WHERE lc.comment_id = c.id)
+                       AND {BY_OWNER}"
+                ))?;
+                for r in stmt.query_map(params![rid, l.artifact_id], |r| r.get::<_, String>(0))? {
+                    tids.insert(r?);
+                }
+                let mut stmt = c.prepare(
+                    "SELECT t.id FROM threads t
+                       JOIN linked_threads lt ON lt.thread_id = t.id
+                     WHERE lt.remote_id = ?1 AND lt.artifact_id = ?2 AND lt.unlinked_at IS NULL
+                       AND t.status != COALESCE(
+                             (SELECT CASE WHEN o.kind = 'resolve' THEN 'resolved' ELSE 'open' END
+                                FROM linked_outbox o
+                               WHERE o.thread_id = t.id AND o.remote_id = ?1
+                                 AND o.kind IN ('resolve', 'reopen')
+                               ORDER BY o.seq DESC LIMIT 1),
+                             lt.synced_status)
+                       AND ((t.status = 'open'
+                             AND COALESCE(t.reopened_by_person, '*owner') IN
+                                 ('*owner', (SELECT public_id FROM viewers WHERE owner = 1)))
+                            OR (t.resolved_by LIKE 'agent:%'
+                                AND COALESCE(t.resolved_by_person, '*owner') IN
+                                    ('*owner', (SELECT public_id FROM viewers WHERE owner = 1)))
+                            OR t.resolved_by = 'viewer:' ||
+                                 (SELECT public_id FROM viewers WHERE owner = 1))",
+                )?;
+                for r in stmt.query_map(params![rid, l.artifact_id], |r| r.get::<_, String>(0))? {
+                    tids.insert(r?);
+                }
+            }
+            Ok(tids.len())
+        })
+    }
+
     /// Queues the local writes on remote `rid`'s links not queued yet, in
     /// the order they were made: for a two-way link, each thread the owner
     /// or an agent of the owner's started on its artifact since it was
@@ -953,122 +1354,8 @@ impl Store {
             for l in &links {
                 // Read before this transaction: a link ended (or moved)
                 // since queues nothing.
-                if !link_holds_in(tx, l)? {
-                    continue;
-                }
-                if !l.download_only {
-                    let mut stmt = tx.prepare(&format!(
-                        "SELECT t.id FROM threads t WHERE t.artifact_id = ?1
-                           AND t.created_at >= COALESCE((SELECT threads_since FROM remote_links
-                                 WHERE artifact_id = ?1 AND remote_id = ?3), ?2)
-                           AND NOT EXISTS (SELECT 1 FROM linked_threads lt WHERE lt.thread_id = t.id)
-                           AND EXISTS (SELECT 1 FROM comments c WHERE c.id = (
-                                 SELECT id FROM comments WHERE thread_id = t.id
-                                 ORDER BY created_at, id LIMIT 1) AND {BY_OWNER})
-                         ORDER BY t.created_at, t.id"
-                    ))?;
-                    let fresh: Vec<String> = stmt
-                        .query_map(params![l.artifact_id, l.created_at, rid], |r| r.get(0))?
-                        .collect::<rusqlite::Result<_>>()?;
-                    drop(stmt);
-                    for tid in fresh {
-                        tx.execute(
-                            &format!(
-                                "INSERT INTO linked_threads ({LT_COLS}, created_at)
-                                 VALUES (?1, ?2, ?3, ?4, NULL, 'local', NULL, 1, 'open', ?5, ?6, NULL, ?7)"
-                            ),
-                            params![tid, rid, l.artifact_id, l.remote_artifact_id, rname, rorigin, now],
-                        )?;
-                        let first: Option<String> = tx
-                            .query_row(
-                                "SELECT id FROM comments WHERE thread_id = ?1 ORDER BY created_at, id LIMIT 1",
-                                params![tid],
-                                |r| r.get(0),
-                            )
-                            .optional()?;
-                        let Some(first) = first else { continue };
-                        let key = enqueue(
-                            tx,
-                            rid,
-                            &l.artifact_id,
-                            &tid,
-                            "thread",
-                            Some(&first),
-                            agent_of_comment(tx, &first)?,
-                            &now,
-                        )?;
-                        tx.execute(
-                            "INSERT INTO linked_comments (comment_id, thread_id, remote_id, idem_key, origin, created_at)
-                             VALUES (?1, ?2, ?3, ?4, 'local', ?5)",
-                            params![first, tid, rid, key, now],
-                        )?;
-                        queued += 1;
-                    }
-                }
-                // Comments on linked threads not linked yet.
-                let mut stmt = tx.prepare(&format!(
-                    "SELECT c.id, c.thread_id FROM comments c
-                       JOIN linked_threads lt ON lt.thread_id = c.thread_id
-                     WHERE lt.remote_id = ?1 AND lt.artifact_id = ?2 AND lt.unlinked_at IS NULL
-                       AND NOT EXISTS (SELECT 1 FROM linked_comments lc WHERE lc.comment_id = c.id)
-                       AND {BY_OWNER}
-                     ORDER BY c.created_at, c.id"
-                ))?;
-                let fresh: Vec<(String, String)> = stmt
-                    .query_map(params![rid, l.artifact_id], |r| Ok((r.get(0)?, r.get(1)?)))?
-                    .collect::<rusqlite::Result<_>>()?;
-                drop(stmt);
-                for (cid, tid) in fresh {
-                    let key = enqueue(
-                        tx,
-                        rid,
-                        &l.artifact_id,
-                        &tid,
-                        "comment",
-                        Some(&cid),
-                        agent_of_comment(tx, &cid)?,
-                        &now,
-                    )?;
-                    tx.execute(
-                        "INSERT INTO linked_comments (comment_id, thread_id, remote_id, idem_key, origin, created_at)
-                         VALUES (?1, ?2, ?3, ?4, 'local', ?5)",
-                        params![cid, tid, rid, key, now],
-                    )?;
-                    queued += 1;
-                }
-                // Status changes made here.
-                let mut stmt = tx.prepare(
-                    "SELECT t.id, t.status, t.resolved_by FROM threads t
-                       JOIN linked_threads lt ON lt.thread_id = t.id
-                     WHERE lt.remote_id = ?1 AND lt.artifact_id = ?2 AND lt.unlinked_at IS NULL
-                       AND t.status != lt.synced_status
-                       AND ((t.status = 'open'
-                             AND COALESCE(t.reopened_by_person, '*owner') IN
-                                 ('*owner', (SELECT public_id FROM viewers WHERE owner = 1)))
-                            OR (t.resolved_by LIKE 'agent:%'
-                                AND COALESCE(t.resolved_by_person, '*owner') = '*owner')
-                            OR t.resolved_by = 'viewer:' ||
-                                 (SELECT public_id FROM viewers WHERE owner = 1))
-                     ORDER BY t.created_at, t.id",
-                )?;
-                let changed: Vec<(String, String, Option<String>)> = stmt
-                    .query_map(params![rid, l.artifact_id], |r| {
-                        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                    })?
-                    .collect::<rusqlite::Result<_>>()?;
-                drop(stmt);
-                for (tid, status, by) in changed {
-                    let kind = if status == "resolved" { "resolve" } else { "reopen" };
-                    let agent = match by.as_deref().and_then(|b| b.strip_prefix("agent:")) {
-                        Some(h) => (Some(h.to_string()), Some(h.to_string())),
-                        None => (None, None),
-                    };
-                    enqueue(tx, rid, &l.artifact_id, &tid, kind, None, agent, &now)?;
-                    tx.execute(
-                        "UPDATE linked_threads SET synced_status = ?2 WHERE thread_id = ?1",
-                        params![tid, status],
-                    )?;
-                    queued += 1;
+                if link_holds_in(tx, l)? {
+                    queued += queue_link_in(tx, l, &rname, &rorigin, None, &now)?;
                 }
             }
             Ok(queued)
@@ -1194,14 +1481,14 @@ impl Store {
         remote_version: Option<u32>,
     ) -> Result<()> {
         self.with_tx(|tx| {
-            let row: Option<(String, Option<String>)> = tx
+            let row: Option<(String, String, Option<String>)> = tx
                 .query_row(
-                    "SELECT thread_id, comment_id FROM linked_outbox WHERE seq = ?1",
+                    "SELECT thread_id, kind, comment_id FROM linked_outbox WHERE seq = ?1",
                     params![seq],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
-            let Some((tid, cid)) = row else {
+            let Some((tid, kind, cid)) = row else {
                 if let Some((tid, rtid)) = made {
                     tx.execute(
                         "UPDATE linked_threads SET remote_thread_id = ?2,
@@ -1223,6 +1510,17 @@ impl Store {
                 tx.execute(
                     "UPDATE linked_comments SET remote_comment_id = ?2 WHERE comment_id = ?1",
                     params![cid, rcid],
+                )?;
+            }
+            if kind == "resolve" {
+                tx.execute(
+                    "UPDATE linked_threads SET synced_status = 'resolved' WHERE thread_id = ?1",
+                    params![tid],
+                )?;
+            } else if kind == "reopen" {
+                tx.execute(
+                    "UPDATE linked_threads SET synced_status = 'open' WHERE thread_id = ?1",
+                    params![tid],
                 )?;
             }
             tx.execute("DELETE FROM linked_outbox WHERE seq = ?1", params![seq])?;
@@ -1971,9 +2269,9 @@ mod tests {
             public_id: w.owner.clone(),
         };
         w.st.reopen_thread(&owner, &t.id).unwrap();
-        assert_eq!(w.st.scan_linked(&w.rid).unwrap(), 1);
         let out = w.st.outbox_of(&w.rid).unwrap();
-        assert_eq!(out.last().unwrap().kind, "reopen");
+        assert_eq!(out.last().unwrap().kind, "reopen", "queued with the reopen");
+        assert_eq!(w.st.scan_linked(&w.rid).unwrap(), 0);
     }
 
     #[test]
@@ -2124,7 +2422,11 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(w.st.scan_linked(&w.rid).unwrap(), 1);
+        assert_eq!(
+            w.st.scan_linked(&w.rid).unwrap(),
+            0,
+            "queued with the comment"
+        );
         w.st.delete_thread(&AuditCtx::DAEMON, &t.id).unwrap();
         let lt =
             w.st.linked_thread_by_remote(&w.rid, "rt1")
@@ -2173,7 +2475,11 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(w.st.scan_linked(&w.rid).unwrap(), 1);
+        assert_eq!(
+            w.st.scan_linked(&w.rid).unwrap(),
+            0,
+            "queued with the comment"
+        );
         w.st.unlink_remote(&w.aid, &w.rid).unwrap();
         assert_eq!(w.st.unsent_of(&w.aid).unwrap().len(), 1);
         // Pushed to the same remote again: the old write is still the
@@ -2219,8 +2525,11 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(w.st.scan_linked(&w.rid).unwrap(), 1);
-        assert_eq!(w.st.scan_linked(&w.rid).unwrap(), 0, "queued once");
+        assert_eq!(
+            w.st.scan_linked(&w.rid).unwrap(),
+            0,
+            "queued once, with the comment"
+        );
         let out = w.st.outbox_of(&w.rid).unwrap();
         assert_eq!(out[0].comment_id.as_deref(), Some(reply.id.as_str()));
         let key = out[0].idem_key.clone();
@@ -2267,7 +2576,11 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(w.st.scan_linked(&w.rid).unwrap(), 1);
+        assert_eq!(
+            w.st.scan_linked(&w.rid).unwrap(),
+            0,
+            "queued with the thread"
+        );
         let seq = w.st.outbox_of(&w.rid).unwrap()[0].seq;
         // Deleted here while the up-send is out; then its answer arrives.
         w.st.delete_thread(&AuditCtx::DAEMON, &t.id).unwrap();
@@ -2335,7 +2648,9 @@ mod tests {
         .unwrap();
         w.st.resolve_thread(&AuditCtx::DAEMON, &t.id, &format!("viewer:{}", w.owner))
             .unwrap();
-        assert_eq!(w.st.scan_linked(&w.rid).unwrap(), 4);
+        // The thread, each comment and the resolve were queued with
+        // themselves.
+        assert_eq!(w.st.scan_linked(&w.rid).unwrap(), 0);
         let out = w.st.outbox_of(&w.rid).unwrap();
         let kinds: Vec<&str> = out.iter().map(|o| o.kind.as_str()).collect();
         assert_eq!(kinds, ["thread", "comment", "comment", "resolve"]);
@@ -2385,9 +2700,9 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(w.st.scan_linked(&w.rid).unwrap(), 1);
         let out = w.st.outbox_of(&w.rid).unwrap();
         assert_eq!(out.last().unwrap().thread_id, later.id);
+        assert_eq!(w.st.scan_linked(&w.rid).unwrap(), 0);
         w.st.ack_outbox(
             out.last().unwrap().seq,
             Some((&later.id, "rt9")),
@@ -2755,6 +3070,239 @@ mod tests {
         assert!(
             w.st.session_or_keyed_question(&sids[1], Some("other-grant"), &q1.id)
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn synced_status_stays_at_agreed_status_until_ack_and_allows_resolve_then_reopen() {
+        let w = world();
+        let l = link(&w, (1, 1));
+        w.clock.advance(1);
+        let t =
+            w.st.mirror_thread(
+                &AuditCtx::DAEMON,
+                &l,
+                ("clax.example", "https://clax.example"),
+                1,
+                true,
+                MirrorThread {
+                    remote_thread_id: "rt1".into(),
+                    remote_version: 1,
+                    anchor: whole(),
+                    first: mirror("check this", "rc1"),
+                },
+            )
+            .unwrap();
+        let mut owner = AuditCtx::DAEMON;
+        owner.actor = clax_core::audit::Actor::Owner {
+            public_id: w.owner.clone(),
+        };
+        w.st.resolve_thread(&owner, &t.id, &format!("viewer:{}", w.owner))
+            .unwrap();
+        // synced_status stays 'open' until the remote acknowledges the resolve.
+        assert_eq!(
+            w.st.linked_thread(&t.id).unwrap().unwrap().synced_status,
+            "open"
+        );
+        // Repeated scan does not duplicate the pending resolve.
+        assert_eq!(w.st.scan_linked(&w.rid).unwrap(), 0);
+        let out = w.st.outbox_of(&w.rid).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].kind, "resolve");
+        // Reopening before drain queues a reopen right after the resolve.
+        w.st.reopen_thread(&owner, &t.id).unwrap();
+        assert_eq!(w.st.scan_linked(&w.rid).unwrap(), 0);
+        let out = w.st.outbox_of(&w.rid).unwrap();
+        let kinds: Vec<&str> = out.iter().map(|o| o.kind.as_str()).collect();
+        assert_eq!(kinds, ["resolve", "reopen"]);
+        assert_eq!(
+            w.st.linked_thread(&t.id).unwrap().unwrap().synced_status,
+            "open"
+        );
+        // Acking resolve advances synced_status to 'resolved'; acking reopen returns it to 'open'.
+        w.st.ack_outbox(out[0].seq, None, None, None).unwrap();
+        assert_eq!(
+            w.st.linked_thread(&t.id).unwrap().unwrap().synced_status,
+            "resolved"
+        );
+        w.st.ack_outbox(out[1].seq, None, None, None).unwrap();
+        assert_eq!(
+            w.st.linked_thread(&t.id).unwrap().unwrap().synced_status,
+            "open"
+        );
+    }
+
+    #[test]
+    fn agent_resolve_queues_with_session_name_in_same_transaction() {
+        let w = world();
+        let l = link(&w, (1, 1));
+        w.clock.advance(1);
+        let t =
+            w.st.mirror_thread(
+                &AuditCtx::DAEMON,
+                &l,
+                ("clax.example", "https://clax.example"),
+                1,
+                true,
+                MirrorThread {
+                    remote_thread_id: "rt1".into(),
+                    remote_version: 1,
+                    anchor: whole(),
+                    first: mirror("fix me", "rc1"),
+                },
+            )
+            .unwrap();
+        let sess =
+            w.st.register_session(
+                &AuditCtx::DAEMON,
+                crate::RegisterSession {
+                    harness: "claude".into(),
+                    harness_session_id: Some("h-fixer".into()),
+                    cwd: "/w".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        w.st.set_session_name(
+            &AuditCtx::DAEMON,
+            &sess.id,
+            "fixer",
+            crate::sessions::NameSource::Person,
+        )
+        .unwrap();
+        let sess = w.st.get_session(&sess.id).unwrap().unwrap();
+        let id = ArtifactId::parse(&w.aid).unwrap();
+        w.st.resolve_thread_as(&AuditCtx::DAEMON, &id, &t.id, &sess, false)
+            .unwrap();
+        let out = w.st.outbox_of(&w.rid).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].kind, "resolve");
+        assert_eq!(out[0].agent_name.as_deref(), Some("fixer"));
+        assert_eq!(out[0].agent_harness.as_deref(), Some("claude"));
+        assert_eq!(w.st.scan_linked(&w.rid).unwrap(), 0);
+    }
+
+    #[test]
+    fn reconcile_resolve_conflict_reopens_thread_and_drops_resolve_outbox_row() {
+        let w = world();
+        let l = link(&w, (1, 1));
+        w.clock.advance(1);
+        let t =
+            w.st.mirror_thread(
+                &AuditCtx::DAEMON,
+                &l,
+                ("clax.example", "https://clax.example"),
+                1,
+                true,
+                MirrorThread {
+                    remote_thread_id: "rt1".into(),
+                    remote_version: 1,
+                    anchor: whole(),
+                    first: mirror("look here", "rc1"),
+                },
+            )
+            .unwrap();
+        let mut owner = AuditCtx::DAEMON;
+        owner.actor = clax_core::audit::Actor::Owner {
+            public_id: w.owner.clone(),
+        };
+        w.st.resolve_thread(&owner, &t.id, &format!("viewer:{}", w.owner))
+            .unwrap();
+        let seq = w.st.outbox_of(&w.rid).unwrap()[0].seq;
+        assert!(w.st.status_pending(&t.id).unwrap());
+
+        let reopened =
+            w.st.reconcile_resolve_conflict(&AuditCtx::DAEMON, &t.id, &w.rid, Some(seq))
+                .unwrap();
+        assert_eq!(reopened.status, "open");
+        assert!(w.st.outbox_of(&w.rid).unwrap().is_empty());
+        assert_eq!(
+            w.st.linked_thread(&t.id).unwrap().unwrap().synced_status,
+            "open"
+        );
+        assert_eq!(w.st.scan_linked(&w.rid).unwrap(), 0);
+    }
+
+    #[test]
+    fn threads_ahead_count_tracks_pending_and_failed_distinct_threads() {
+        let w = world();
+        let l = link(&w, (1, 1));
+        w.clock.advance(1);
+        assert_eq!(w.st.threads_ahead_count(&w.aid, &w.rid).unwrap(), 0);
+        let t1 =
+            w.st.mirror_thread(
+                &AuditCtx::DAEMON,
+                &l,
+                ("clax.example", "https://clax.example"),
+                1,
+                true,
+                MirrorThread {
+                    remote_thread_id: "rt1".into(),
+                    remote_version: 1,
+                    anchor: whole(),
+                    first: mirror("first", "rc1"),
+                },
+            )
+            .unwrap();
+        let t2 =
+            w.st.mirror_thread(
+                &AuditCtx::DAEMON,
+                &l,
+                ("clax.example", "https://clax.example"),
+                1,
+                true,
+                MirrorThread {
+                    remote_thread_id: "rt2".into(),
+                    remote_version: 1,
+                    anchor: whole(),
+                    first: mirror("second", "rc2"),
+                },
+            )
+            .unwrap();
+        assert_eq!(w.st.threads_ahead_count(&w.aid, &w.rid).unwrap(), 0);
+        // Two writes on t1 count as 1 thread ahead.
+        w.st.add_comment(
+            &AuditCtx::DAEMON,
+            &t1.id,
+            NewComment {
+                author_kind: AUTHOR_VIEWER,
+                author_name: "Owner".into(),
+                author_public_id: Some(w.owner.clone()),
+                via_session_id: None,
+                body: "reply".into(),
+                via_page: false,
+            },
+        )
+        .unwrap();
+        assert!(w.st.comment_pending(&t1.id).unwrap());
+        w.st.resolve_thread(&AuditCtx::DAEMON, &t1.id, &format!("viewer:{}", w.owner))
+            .unwrap();
+        assert_eq!(w.st.threads_ahead_count(&w.aid, &w.rid).unwrap(), 1);
+        // A write on t2 (even if marked failed) counts as a second distinct thread ahead.
+        w.st.add_comment(
+            &AuditCtx::DAEMON,
+            &t2.id,
+            NewComment {
+                author_kind: AUTHOR_VIEWER,
+                author_name: "Owner".into(),
+                author_public_id: Some(w.owner.clone()),
+                via_session_id: None,
+                body: "reply2".into(),
+                via_page: false,
+            },
+        )
+        .unwrap();
+        let last_seq = w.st.outbox_of(&w.rid).unwrap().last().unwrap().seq;
+        w.st.outbox_failed(last_seq, "unreachable").unwrap();
+        assert_eq!(w.st.threads_ahead_count(&w.aid, &w.rid).unwrap(), 2);
+        assert!(
+            w.st.has_unseen_remote_comments(&w.rid, &["rc1".into(), "rc_new".into()])
+                .unwrap()
+        );
+        assert!(
+            !w.st
+                .has_unseen_remote_comments(&w.rid, &["rc1".into(), "rc2".into()])
+                .unwrap()
         );
     }
 }

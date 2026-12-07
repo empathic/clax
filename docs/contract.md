@@ -441,8 +441,15 @@ Errors:
   by letter case; or one path is both a file and a directory.
 - `invalid_encoding`: base64 `content` does not decode.
 - `file_too_large`: one file exceeds 16 MiB.
-- `body_too_large`: the files together exceed 64 MiB decoded, or the request
-  body exceeds 96 MiB.
+- `body_too_large`: on the local daemon, the files together exceed 64 MiB
+  decoded or the request body exceeds 96 MiB. On the Cloudflare Worker
+  (`clax-worker`), a request body exceeds 16 MiB for credentialed requests
+  or 256 KiB for anonymous requests (its 413 JSON message names the active
+  limit, and refused credentialed bodies ending within 32 MiB are drained
+  before answering so proxies deliver the 413 instead of a 502/500). The
+  remote push client preserves `code: "body_too_large"` and the remote's
+  limit message, and normalizes non-JSON HTTP 413 responses to
+  `body_too_large`.
 - `label_too_long`: `label` exceeds 60 characters.
 - `invalid_icon`: `icon.svg` breaks a rule of the icon subset ("Page
   contract"). The message is the sentence to act on; extra field `rule`
@@ -1491,18 +1498,26 @@ as the tool does. An agent never sees the device code or the token.
 [--follow|--no-follow]`, the shell's Publish button, or the
 `publish_public` tool, all `POST /api/artifacts/<id>/push {remote?,
 mode?, auto?, question_id?}` → `{status: "pushed", url, remote, link,
-pushed: [{n, remote_n}], assets_not_pushed}`. The first push creates the
-public artifact from version 1 and publishes each later version in order;
-the link it records (`GET /api/artifacts/<id>/remotes` → `{links:
-[{remote_id, remote_name, origin, remote_artifact_id, url, pushed_n,
-remote_n, auto, behind, pushed_at}], remotes}`) makes each later push send
-only the versions not pushed yet, to the same public artifact. Each version
-carries its label, note and files (a path the version dropped is removed
-there); its publisher there is the person whose token this Clax holds, and
-its agent a session named as the local agent that published it (the
-owner's own versions: a session of the harness `clax`, so they read as the
-person's by hand there, with no agent). Original timestamps are not
-carried. Each version names the idempotency key
+link_state, pushed: [{n, remote_n}], assets_not_pushed}`. The first push
+creates the public artifact from version 1 and publishes each later version
+in order; the link it records (`GET /api/artifacts/<id>/remotes[?refresh=true]`
+→ `{links: [{remote_id, remote_name, origin, remote_artifact_id, url,
+pushed_n, remote_n, auto, behind, state, versions_ahead, versions_behind,
+threads_ahead, threads_behind, pushed_at, ...}], remotes}`) makes each later
+push send only the versions not pushed yet, to the same public artifact.
+For `update`, `fork`, and versions `2..=N` of `new` or initial pushes, each
+version sends only a delta against the immediately preceding version already
+on the remote: `index.html` (always included because publish validation
+requires it), newly added files, modified files (different SHA-256, size, or
+content type), and `null` for removed paths; unchanged carried-forward files
+are omitted so updates stay under the Worker's 16 MiB per-request body cap.
+App-mode pushes (`mode: "app"`) continue to send full snapshots of the
+chosen version. Each version carries its label, note and files; its publisher
+there is the person whose token this Clax holds, and its agent a session
+named as the local agent that published it (the owner's own versions: a
+session of the harness `clax`, so they read as the person's by hand there,
+with no agent). Original timestamps are not carried. Each version names the
+idempotency key
 `clax-push:<artifact>:<n>:<public artifact, or new:<previous or ->>`, so a
 push sent again after a lost answer is answered the version made. When
 someone published on the public copy since this Clax's last push, the push
@@ -1522,12 +1537,22 @@ can, would be published as it is and then again rewritten.) The owner pushes at 
 agents may push its new versions without asking); an agent of the owner's
 waits for the owner's approval (`publish_public`: 202 `{status:
 "approval_pending", question_id, inbox_url}` until answered), which pushes
-the versions up to the one the owner was asked about; an agent's CLI (an
-agent channel with no session) is refused 400 `no_session` before
-anything, pointed at `publish_public`; an agent of another machine is
+the versions up to the one the owner was asked about. An affirmative
+approval is spent only after the push succeeds (concurrent calls with the
+same `question_id` are serialized): if a push fails (for example, 502 or
+413), retrying with or without `question_id` reuses the approval without
+opening a second question, and choosing "Publish and push new versions" on
+an already-linked artifact persists `auto: true` immediately upon approval
+verification. Declined, skipped, or non-browser answers still spend the
+approval immediately (`403 not_approved`, then `409 approval_used`). An
+agent's CLI (an agent channel with no session) is refused 400 `no_session`
+before anything, pointed at `publish_public`; an agent of another machine is
 refused. An automatic push (a link that follows) that is refused leaves a
 `push` item in the owner's inbox (`push: {n, origin, code, message,
-url}`).
+url}`). When `clax push` has no new versions to send, it reports
+`up to date: <url>` only when threads are also in sync; if threads are
+ahead, behind, diverged, failed, or unreachable, it prints the thread
+difference explicitly.
 
 **Linked threads** (spec 2026-10-15-linked-threads-design). A local daemon
 keeps each linked artifact's comment threads in step with its public
@@ -1572,31 +1597,60 @@ the threads changed since the link's cursor (`since`, below), and every
   `<name> (on <remote>)`.
 - Threads made here on a linked artifact after its first push, and every
   reply, resolve and reopen on a linked thread, go up in order (an outbox,
-  per thread) with an idempotency key made here. Comments the owner wrote go
-  up as the token's person; an agent's reply or resolve goes up as that
-  person's agent in a session named as the local agent (the sync hands the
-  thread to that session first), or as the person on a thread not sent to an
-  agent there. A thread on a local version never pushed waits for that
-  version's push; one on the whole artifact goes up on the public copy's
-  latest. Comments that came down never go back up.
+  per thread) with an idempotency key made here. Each local write is queued
+  into `linked_outbox` in its own transaction, so its answer, its event and
+  every read after it carry its `pending` state immediately; a thread,
+  comment or status brought down from the remote is never queued back up.
+  `linked_threads.synced_status` records the status both sides last agreed on
+  and advances only when an outbox status change is acknowledged or a remote
+  status is mirrored. Comments the owner wrote go up as the token's person;
+  an agent's reply or resolve goes up as that person's agent in a session
+  named as the local agent (the sync hands the thread to that session first),
+  falling back to the person on a thread not sent to an agent there or when
+  the remote refuses opening that agent's session (4xx). A thread on a local
+  version never pushed waits for that version's push; one on the whole
+  artifact goes up on the public copy's latest. Comments that came down
+  never go back up.
+- **Resolve-vs-reply conflicts** keep both events and reopen on both sides:
+  - *Local resolved, remote replied:* before sending a `resolve` outbox row,
+    the sync inspects the remote thread; if unseen visible remote comments
+    exist (or if mirroring brings down new remote comments on a locally
+    resolved thread while the remote is open), it mirrors the remote
+    comments, drops the conflicting `resolve` outbox row, and reopens the
+    thread on both sides (`status = "open"`, `synced_status = "open"`,
+    recording `thread.reopen` in the audit journal).
+  - *Remote resolved, local replied:* while a local `comment` outbox row is
+    pending, mirroring does not overwrite local `"open"` with remote
+    `"resolved"`. When an up-sent local reply returns a remote thread whose
+    status is `"resolved"` while `synced_status` is `"open"` (an agent reply
+    does not auto-reopen on the remote), the sync explicitly reopens the
+    remote thread so both sides stay `"open"` with both events kept.
 - A clip of a thread that came down is fetched over the public clip route
   with the token, by a path the daemon builds, and cached at
   `<home>/remote-cache/clips/<local thread ID>.png`; `clip_path` names
   that file, never a path a remote sent.
 - An unreachable remote backs the task off, doubling from 1 s to 5 min;
-  once at 5 min the waiting writes are marked not sent until Retry.
+  once at 5 min the waiting writes are marked not sent until Retry, which
+  tries at once, resets the backoff to 1 s and runs a full reconciliation
+  cycle. Reconnects after a failed feedback poll and pushes also run a full
+  reconciliation cycle and refresh cached remote versions.
 - Thread views carry `linked: {remote_id, remote, remote_origin, url,
   origin ("remote" | "local"), remote_version, twin, unlinked, state
   (null | "pending" | "held" | "failed"), error}` and each linked comment
   `linked: {origin, remote, author_kind, author_name, state}`.
-- `GET /api/artifacts/<id>/remotes` adds, per link, `remote_status` (its
-  remote's: `signed_out` while the remote refuses this Clax's token, its
-  pushes and writes waiting for a new sign-in, which keeps the link),
-  `download_only`,
-  `sync: {unreachable_since, last_error, synced_at}`, `pending` and `failed`
+- `GET /api/artifacts/<id>/remotes[?refresh=true]` adds, per link,
+  `remote_status` (its remote's: `signed_out` while the remote refuses this
+  Clax's token, its pushes and writes waiting for a new sign-in, which keeps
+  the link), unified `state` (`"in_sync" | "ahead" | "behind" | "diverged"`),
+  `versions_ahead` (same as `behind`), `versions_behind`, `threads_ahead`,
+  `threads_behind`, `download_only`, `sync: {unreachable_since, last_error,
+  synced_at}`, `read_error`, `pending`, `failed` and `failed_questions`
   counts, and `unsent`: the writes not sent before a link of the artifact
   ended, which are never sent, even once it is linked to that remote
-  again. `PATCH /api/artifacts/<id>/remotes/<remote>
+  again. By default the route answers from SQLite and cached sync state with
+  no outbound network call; `?refresh=true` runs a best-effort bounded live
+  probe of connected remotes to refresh `versions_behind` and
+  `threads_behind`. `PATCH /api/artifacts/<id>/remotes/<remote>
   {download_only}` (the owner; `clax remote comments <artifact>
   two-way|download-only`) keeps new local threads local while replies and
   resolves on linked threads still go up (made two-way again, a thread
@@ -9745,13 +9799,20 @@ ID>`. An artifact URL whose `#` fragment is neither is the artifact.
   restarts, exits 0 once the session has ended (or, with `--once`, after
   the first poll that printed a line), exits 1 on a refused watch (such
   as `not_a_member`), and exits 2 without a session.
-- `clax status` also lists the working roster: every agent working on an
-  artifact now, newest first, with its harness and handle, the artifact's
-  title and ID, the threads it named (by number), its message, how long it
-  has been working, and its session ID. `--json` adds `working: [{agent,
-  harness, session_id, artifact_id, title, url, thread_ids, threads,
-  message, started_at, for_s}]` (`threads` holds each thread's
-  `<artifact>#<n>`, null for one not found).
+- `clax status [artifact]`: without an argument, shows daemon status and
+  lists the working roster: every agent working on an artifact now, newest
+  first, with its harness and handle, the artifact's title and ID, the
+  threads it named (by number), its message, how long it has been working,
+  and its session ID. `--json` adds `working: [{agent, harness, session_id,
+  artifact_id, title, url, thread_ids, threads, message, started_at,
+  for_s}]` (`threads` holds each thread's `<artifact>#<n>`, null for one
+  not found). With an artifact ID or URL (`clax status <artifact>`), calls
+  `GET /api/artifacts/<id>`, `GET /api/artifacts/<id>/remotes?refresh=true`
+  (tolerating 404 on a hosted or remote daemon), and
+  `GET /api/artifacts/<id>/threads?include_resolved=true`, printing the
+  artifact's version, open/resolved thread counts, and per-remote unified
+  sync state (`in_sync`, `ahead`, `behind`, `diverged`) with version and
+  thread counts (`--json`: `{artifact, threads, links, unsent}`).
 
 ### Other commands and scripts
 

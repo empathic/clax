@@ -163,7 +163,7 @@ clax queue ls --queue <QID>          # a report queue's active reports (CLAX_QUE
 clax queue show <report>             # one report: context, conversation, fixes; also clip, diagnostics
 clax queue claim <report> --session <SID>  # also renew, release, reply, fix --summary …, resolve --reason …
 clax queue follow <QID> --session <SID>    # one JSON line per report filed into the queue or reopened
-clax status                          # show whether the daemon is running, whether a browser is signed in and which agents are working on what
+clax status [ID]                     # show daemon status and working agents, or an artifact's version and thread link sync status
 clax doctor                          # check the home directory, daemon, database, and stored files
 clax doctor --fix                    # also remove stray temp files and stale rows (never live artifacts' rows)
 clax doctor --agent codex            # also check each layer of a harness's plugin: claude, codex, pi, grok or antigravity
@@ -357,7 +357,8 @@ your local Clax or its plugins until you add one.
 ```
 clax remote add https://clax.example   # sign this Clax in there; approve it in the browser
 clax remote list                       # which public Clax instances it is signed in to, and as whom
-clax push <ID>                         # publish an artifact there, or push its new versions
+clax push <ID>                         # publish an artifact there, or push its new versions (delta-only after v1)
+clax status <ID>                       # inspect an artifact's version and thread sync state against linked remotes
 clax push <ID> --to clax.example       # name the public Clax when there are several
 clax push <ID> --follow                # also let agents push its new versions without asking
 clax push <ID> --fork                  # the public copy moved: push onto a fork of it
@@ -372,6 +373,23 @@ prints a code and opens its approval page. Signed in there as the person to
 publish as, check the code and approve: this Clax receives an agent token of
 yours, which Settings, Agents & machines there lists (named `Clax on <host name>`) and
 revokes. Codes last ten minutes and work once.
+
+Worker-hosted public instances (such as `clax.dev`) cap each HTTP request
+body at 16 MiB for credentialed requests (256 KiB anonymous), compared to
+64 MiB decoded / 96 MiB on the local daemon. Version updates sent by
+`clax push` and `publish_public` send only `index.html`, added or modified
+files, and `null` for removed paths (letting the remote carry unchanged
+files forward), so adding or editing a file on an artifact with large media
+stays within the 16 MiB cap. If an agent push fails before succeeding (for
+example with HTTP 502 or 413), the owner's approval remains reusable on
+retry without asking a second time.
+
+Linked artifacts synchronize versions and comment threads in both directions,
+showing a unified sync state (`in sync`, `ahead`, `behind`, or `diverged`)
+with version and thread counts in `clax status <ID>`, in `clax push` output,
+and in the artifact top bar's `Linked` popover. If one side resolves a
+thread while the other side replies concurrently, both events are preserved
+and the thread reopens on both sides so no reply is buried.
 
 An agent cannot add a remote (`clax remote add` under a harness answers
 "This is for people, not agents: open … in a browser; agents: use `clax

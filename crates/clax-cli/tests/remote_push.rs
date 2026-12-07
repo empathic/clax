@@ -435,3 +435,222 @@ async fn an_agent_adding_a_remote_is_pointed_at_remote_request() {
         .unwrap();
     assert_eq!(r["items"][0]["remote_request"]["askers"], 2, "{r}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn status_and_push_report_link_sync_state_and_thread_diffs() {
+    let clock = Arc::new(ManualClock::at("2026-10-12T10:00:00Z"));
+    let public = TestServer::spawn_hosted(clock.clone(), Some(SECRET)).await;
+    let origin = format!("http://localhost:{}", public.addr.port());
+    let cookie = owner_cookie(&public, &origin).await;
+    let e = Env::new();
+    let page = e.dir.path().join("index.html");
+    std::fs::write(&page, "<title>Synced</title><p>v1</p>").unwrap();
+    let v = json_out(
+        &e.cmd()
+            .args(["publish", "--json", "--port", "0"])
+            .arg(&page)
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    );
+    let id = v["id"].as_str().unwrap().to_string();
+
+    // Sign in to hosted remote.
+    let mut add = std::process::Command::new(assert_cmd::cargo::cargo_bin("clax"));
+    add.env("CLAX_HOME", e.dir.path().join("ax"))
+        .env("CLAX_CODEX_BIN", "")
+        .env("HOME", e.dir.path());
+    for var in [
+        "CLAX_CHANNEL",
+        "CLAUDECODE",
+        "CODEX_THREAD_ID",
+        "CODEX_SANDBOX",
+        "CODEX_CI",
+        "PI_CODING_AGENT",
+        "ANTIGRAVITY_AGENT",
+        "ANTIGRAVITY_CONVERSATION_ID",
+    ] {
+        add.env_remove(var);
+    }
+    let mut child = add
+        .args(["remote", "add", &origin, "--no-open", "--name", "pub"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut err = BufReader::new(child.stderr.take().unwrap());
+    let mut first = String::new();
+    err.read_line(&mut first).unwrap();
+    let code = first
+        .split("approve code ")
+        .nth(1)
+        .and_then(|r| r.split(' ').next())
+        .unwrap_or_else(|| panic!("{first}"))
+        .to_string();
+    let res = public
+        .client
+        .post(format!("{}/api/hosted/device/{code}/approve", public.base))
+        .header("host", format!("localhost:{}", public.addr.port()))
+        .header("origin", &origin)
+        .header("cookie", format!("clax_session={cookie}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let out = tokio::task::spawn_blocking(move || child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+
+    // Push v1.
+    let pushed = json_out(
+        &e.cmd()
+            .args(["push", "--json", &id])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    );
+    let raid = pushed["link"]["remote_artifact_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(pushed["link_state"]["state"], "in_sync", "{pushed}");
+
+    // `clax status <id>` works in both owner and agent shells (CLAUDECODE=1).
+    let st_json = json_out(
+        &e.cmd()
+            .env("CLAUDECODE", "1")
+            .args(["status", &id, "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    );
+    assert_eq!(st_json["links"][0]["state"], "in_sync", "{st_json}");
+    let st_text = String::from_utf8(
+        e.cmd()
+            .args(["status", &id])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone(),
+    )
+    .unwrap();
+    assert!(st_text.contains("pub: in sync"), "{st_text}");
+
+    // Publish local v2 -> status reports `ahead` with versions_ahead = 1.
+    std::fs::write(&page, "<title>Synced</title><p>v2</p>").unwrap();
+    e.cmd()
+        .args(["publish", "--json", "--id", &id])
+        .arg(&page)
+        .assert()
+        .success();
+    let st_ahead = json_out(
+        &e.cmd()
+            .args(["status", &id, "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    );
+    assert_eq!(st_ahead["links"][0]["state"], "ahead", "{st_ahead}");
+    assert_eq!(st_ahead["links"][0]["versions_ahead"], 1, "{st_ahead}");
+    e.cmd().args(["push", &id]).assert().success();
+
+    // Publish remote v3 directly -> `clax status <id>` refreshes and reports `behind`.
+    let host = format!("localhost:{}", public.addr.port());
+    let res = public
+        .client
+        .post(format!("{}/api/artifacts/{raid}/versions", public.base))
+        .header("host", &host)
+        .bearer_auth(&public.token)
+        .json(&json!({"if_version": 2, "files": {"index.html": {"content": "<p>remote v3</p>", "encoding": "utf8"}}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 201);
+    let st_behind = json_out(
+        &e.cmd()
+            .args(["status", &id, "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    );
+    assert_eq!(st_behind["links"][0]["state"], "behind", "{st_behind}");
+    assert_eq!(st_behind["links"][0]["versions_behind"], 1, "{st_behind}");
+
+    // Publish local v3 -> `clax status <id>` reports `diverged`!
+    std::fs::write(&page, "<title>Synced</title><p>local v3</p>").unwrap();
+    e.cmd()
+        .args(["publish", "--json", "--id", &id])
+        .arg(&page)
+        .assert()
+        .success();
+    let st_div = json_out(
+        &e.cmd()
+            .args(["status", &id, "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    );
+    assert_eq!(st_div["links"][0]["state"], "diverged", "{st_div}");
+    assert_eq!(st_div["links"][0]["versions_ahead"], 1, "{st_div}");
+    assert_eq!(st_div["links"][0]["versions_behind"], 1, "{st_div}");
+
+    // Push as new to get back in sync, then inject a failed outbox row to verify
+    // `clax push` reports the thread diff instead of printing "up to date".
+    e.cmd().args(["push", &id, "--new"]).assert().success();
+    let db_path = e.dir.path().join("ax/clax.db");
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let rid: String = conn
+            .query_row("SELECT id FROM remotes LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        let now = "2026-10-12T10:05:00Z";
+        conn.execute(
+            "INSERT INTO linked_outbox (remote_id, artifact_id, thread_id, kind, idem_key, failed_at, last_error, created_at)
+             VALUES (?1, ?2, 't_failed', 'comment', 'k_failed', ?3, 'unreachable', ?3)",
+            rusqlite::params![rid, id, now],
+        )
+        .unwrap();
+    }
+    let text = String::from_utf8(
+        e.cmd()
+            .args(["push", &id])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone(),
+    )
+    .unwrap();
+    assert!(
+        text.contains("versions up to date") && text.contains("1 thread write failed"),
+        "{text}"
+    );
+    assert!(!text.starts_with("up to date:"), "{text}");
+
+    // Clear the failed outbox row -> `clax push` reports `up to date: ...`.
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute("DELETE FROM linked_outbox WHERE thread_id = 't_failed'", [])
+            .unwrap();
+    }
+    let text = String::from_utf8(
+        e.cmd()
+            .args(["push", &id])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone(),
+    )
+    .unwrap();
+    assert!(text.starts_with("up to date: "), "{text}");
+}

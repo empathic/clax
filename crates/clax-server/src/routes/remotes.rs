@@ -28,8 +28,8 @@
 use super::artifacts::{body, path};
 use crate::public::{self, Mode, SignIn};
 use axum::Json;
-use axum::extract::rejection::{JsonRejection, PathRejection};
-use axum::extract::{Path, State};
+use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use clax_core::questions::{QOption, Question};
@@ -43,10 +43,12 @@ use clax_http::headers::parse_id;
 use clax_http::identity::Identity;
 use clax_http::state::AppState;
 use clax_http::viewer::SameOrigin;
+use clax_store::linked::OutboxRow;
 use clax_store::questions::{NewQuestion, Source, Status};
 use clax_store::remotes::Remote;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 /// The approval question's options.
 pub const PUBLISH_ONCE: &str = "Publish";
@@ -419,42 +421,36 @@ pub async fn remove(
     };
     let id = r.id.clone();
     let r = s.store_call(move |st| st.remove_remote(&id)).await?;
+    s.linked.clear_remote_state(&r.id);
     s.linked.links_changed();
     Ok(Json(json!({"remote": remote_view(&r), "revoked": revoked})))
 }
 
-/// `GET /api/artifacts/<aid>/remotes` → `{links: [{remote_id, remote_name,
-/// origin, remote_status, url, pushed_n, remote_n, auto, behind,
-/// download_only, sync, read_error, pending, failed, failed_questions}],
-/// remotes, unsent}`: the artifact's public twins (`remote_status`: its
-/// remote's, `signed_out` when the remote refused this Clax's token and
-/// pushes and linked threads wait for a new sign-in; `behind`: local
-/// versions not pushed yet;
-/// `download_only`: local threads stay local; `sync`: how its remote's
-/// linked-threads sync stands, with `unreachable_since`; `read_error`: what
-/// the last cycle could not read of this link's threads, `null` when it
-/// read them all; `pending` and `failed`: its writes waiting to go up, and
-/// those not sent; `failed_questions`: its open questions whose copies were
-/// not sent, which Retry sends too), every connected remote, and `unsent`:
-/// the writes not sent before a link of the artifact ended (never sent, even
-/// once it is linked to that remote again), which
-/// the owner may drop (`POST /api/artifacts/<aid>/unsent:drop`).
-pub async fn for_artifact(
-    State(s): State<AppState>,
-    d: DeniedToGrants,
-    who: Identity,
-    aid: Result<Path<String>, PathRejection>,
-) -> Result<Json<Value>, ApiError> {
-    local_only(&s)?;
-    who.require_owner("publishes to a public Clax")?;
-    asker(&s, &d).await?;
-    let id = parse_id(&path(aid)?)?;
-    let (links, remotes, current, outbox, unsent, questions) = s
+#[derive(Deserialize, Default)]
+pub struct RemotesQuery {
+    /// When `true`, performs a best-effort bounded live probe of each
+    /// connected link's remote version and remote thread differences before
+    /// computing unified link state.
+    #[serde(default)]
+    refresh: bool,
+}
+
+/// Builds the link summary JSON objects for artifact `aid`, all remotes, and
+/// any unsent writes left behind by ended links. When `refresh` is `true`,
+/// performs a bounded live probe of each connected link first.
+async fn link_views(
+    s: &AppState,
+    aid: &ArtifactId,
+    refresh: bool,
+) -> Result<(Vec<Value>, Vec<Remote>, Vec<OutboxRow>), ApiError> {
+    let id = aid.clone();
+    let (links, remotes, current, outbox, unsent, questions, ahead_by_remote) = s
         .store_call(move |st| {
             let a = st.get_artifact(&id)?.ok_or(CoreError::NotFound)?;
             let links = st.remote_links(id.as_str())?;
             let mut outbox = Vec::new();
             let mut questions = Vec::new();
+            let mut ahead_by_remote = HashMap::new();
             for l in &links {
                 outbox.extend(
                     st.outbox_of(&l.remote_id)?
@@ -470,6 +466,10 @@ pub async fn for_artifact(
                                 && q.failed_at.is_some()
                         }),
                 );
+                ahead_by_remote.insert(
+                    l.remote_id.clone(),
+                    st.threads_ahead_count(id.as_str(), &l.remote_id)?,
+                );
             }
             Ok((
                 links,
@@ -478,10 +478,21 @@ pub async fn for_artifact(
                 outbox,
                 st.unsent_of(id.as_str())?,
                 questions,
+                ahead_by_remote,
             ))
         })
         .await?;
-    let links: Vec<Value> = links
+    if refresh {
+        for l in &links {
+            if let Some(r) = remotes
+                .iter()
+                .find(|r| r.id == l.remote_id && r.status == "connected")
+            {
+                let _ = clax_rt::sendable(crate::linked::probe_link(s, l, r)).await;
+            }
+        }
+    }
+    let views: Vec<Value> = links
         .iter()
         .map(|l| {
             let r = remotes.iter().find(|r| r.id == l.remote_id);
@@ -492,6 +503,27 @@ pub async fn for_artifact(
                 .iter()
                 .filter(|q| q.remote_id == l.remote_id)
                 .count();
+            let rs = s.linked.remote_state(&l.artifact_id, &l.remote_id);
+            let versions_ahead = if l.followed {
+                0
+            } else {
+                current.saturating_sub(l.pushed_n)
+            };
+            let versions_behind = if l.followed {
+                0
+            } else {
+                rs.remote_current_version
+                    .unwrap_or(l.remote_n)
+                    .saturating_sub(l.remote_n)
+            };
+            let threads_ahead = ahead_by_remote.get(&l.remote_id).copied().unwrap_or(0);
+            let threads_behind = rs.threads_behind;
+            let state = clax_realtime::linked::link_state(
+                versions_ahead,
+                versions_behind,
+                threads_ahead,
+                threads_behind,
+            );
             json!({
                 "remote_id": l.remote_id,
                 "remote_name": r.map(|r| r.name.clone()),
@@ -502,7 +534,12 @@ pub async fn for_artifact(
                 "pushed_n": l.pushed_n,
                 "remote_n": l.remote_n,
                 "auto": l.auto,
-                "behind": current.saturating_sub(l.pushed_n),
+                "behind": versions_ahead,
+                "state": state,
+                "versions_ahead": versions_ahead,
+                "versions_behind": versions_behind,
+                "threads_ahead": threads_ahead,
+                "threads_behind": threads_behind,
                 "pushed_at": l.pushed_at,
                 "download_only": l.download_only,
                 "sync": s.linked.status(&l.remote_id),
@@ -513,6 +550,42 @@ pub async fn for_artifact(
             })
         })
         .collect();
+    Ok((views, remotes, unsent))
+}
+
+/// `GET /api/artifacts/<aid>/remotes[?refresh=true]` → `{links: [{remote_id,
+/// remote_name, origin, remote_status, url, pushed_n, remote_n, auto, behind,
+/// state, versions_ahead, versions_behind, threads_ahead, threads_behind,
+/// download_only, sync, read_error, pending, failed, failed_questions}],
+/// remotes, unsent}`: the artifact's public twins (`remote_status`: its
+/// remote's, `signed_out` when the remote refused this Clax's token and
+/// pushes and linked threads wait for a new sign-in; `behind` /
+/// `versions_ahead`: local versions not pushed yet; `versions_behind`: remote
+/// versions past `remote_n`; `threads_ahead`: local threads with unsent writes;
+/// `threads_behind`: remote threads differing from local; `state`: unified
+/// `"in_sync" | "ahead" | "behind" | "diverged"`; `download_only`: local
+/// threads stay local; `sync`: how its remote's linked-threads sync stands,
+/// with `unreachable_since`; `read_error`: what the last cycle could not read
+/// of this link's threads, `null` when it read them all; `pending` and
+/// `failed`: its writes waiting to go up, and those not sent;
+/// `failed_questions`: its open questions whose copies were not sent, which
+/// Retry sends too), every connected remote, and `unsent`: the writes not sent
+/// before a link of the artifact ended (never sent, even once it is linked to
+/// that remote again), which the owner may drop
+/// (`POST /api/artifacts/<aid>/unsent:drop`).
+pub async fn for_artifact(
+    State(s): State<AppState>,
+    d: DeniedToGrants,
+    who: Identity,
+    aid: Result<Path<String>, PathRejection>,
+    q: Result<Query<RemotesQuery>, QueryRejection>,
+) -> Result<Json<Value>, ApiError> {
+    local_only(&s)?;
+    who.require_owner("publishes to a public Clax")?;
+    asker(&s, &d).await?;
+    let id = parse_id(&path(aid)?)?;
+    let Query(q) = q.map_err(|e| ApiError::bad_request("invalid_query", e.body_text()))?;
+    let (links, remotes, unsent) = link_views(&s, &id, q.refresh).await?;
     let connected: Vec<Value> = remotes
         .iter()
         .filter(|r| r.status == "connected")
@@ -591,6 +664,7 @@ pub async fn unlink(
     p: Result<Path<(String, String)>, PathRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let (id, r) = owned_link(&s, &d, &who, p).await?;
+    let aid_str = id.as_str().to_string();
     let rid = r.id.clone();
     let unsent = s
         .store_call(move |st| {
@@ -598,6 +672,7 @@ pub async fn unlink(
             st.unsent_of(id.as_str())
         })
         .await?;
+    s.linked.clear_link_state(&aid_str, &r.id);
     s.linked.links_changed();
     Ok(Json(json!({"unlinked": true, "unsent": unsent})))
 }
@@ -810,8 +885,8 @@ pub async fn push(
         };
         require_confirmation(&s, &d.caller(&s).await?, &by, decision).await?;
     }
-    let (auto, upto) = match asking {
-        Asker::Owner => (b.auto, None),
+    let (auto, upto, consume) = match asking {
+        Asker::Owner => (b.auto, None, None),
         Asker::Agent(session) => {
             if b.auto.is_some() {
                 return Err(ApiError::bad_request(
@@ -835,36 +910,80 @@ pub async fn push(
                     )
                         .into_response());
                 }
-                Approval::Granted(auto, upto) => (auto, upto),
+                Approval::Granted {
+                    auto,
+                    upto,
+                    consume,
+                } => (auto, upto, consume),
             }
         }
     };
     let pushed =
         clax_rt::sendable(public::push_from(&s, &id, &remote, mode, auto, upto, new)).await?;
+    if let Some((qid, _guard)) = consume {
+        s.store_call(move |st| st.use_push_approval(&qid)).await?;
+    }
+    let (views, _, _) = link_views(&s, &id, false).await?;
+    let link_state = views
+        .into_iter()
+        .find(|v| v["remote_id"].as_str() == Some(pushed.link.remote_id.as_str()))
+        .map(|v| {
+            json!({
+                "state": v["state"],
+                "versions_ahead": v["versions_ahead"],
+                "versions_behind": v["versions_behind"],
+                "threads_ahead": v["threads_ahead"],
+                "threads_behind": v["threads_behind"],
+                "pending": v["pending"],
+                "failed": v["failed"],
+                "failed_questions": v["failed_questions"],
+                "unreachable_since": v["sync"]["unreachable_since"],
+                "read_error": v["read_error"],
+            })
+        });
     Ok(Json(json!({
         "status": "pushed",
         "url": pushed.link.url,
         "remote": remote_view(&remote),
         "link": pushed.link,
+        "link_state": link_state,
         "pushed": pushed.versions.iter().map(|(n, r)| json!({"n": n, "remote_n": r})).collect::<Vec<_>>(),
         "assets_not_pushed": pushed.assets_not_pushed,
     }))
     .into_response())
 }
 
+type ApprovalLocks = std::sync::Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>;
+
+/// Serializes concurrent pushes presenting the same approval `question_id`
+/// so a succeeded push spends the approval once and a failed push leaves it
+/// reusable. Lock order is strictly `approval_lock` → `public::push_lock`.
+fn approval_lock(qid: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: std::sync::LazyLock<ApprovalLocks> = std::sync::LazyLock::new(Default::default);
+    let mut m = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+    m.retain(|_, l| std::sync::Arc::strong_count(l) > 1);
+    m.entry(qid.to_string()).or_default().clone()
+}
+
 enum Approval {
     /// The owner has yet to answer question `0`.
     Pending(String),
-    /// The owner approved; `Some(true)` lets agents push new versions
-    /// without asking from now on. The push sends versions up to the
-    /// second (the one the owner was asked about), or every one.
-    Granted(Option<bool>, Option<u32>),
+    /// The owner approved; `auto` = `Some(true)` lets agents push new versions
+    /// without asking from now on. `upto` caps the versions pushed. `consume`
+    /// holds the `question_id` and its approval lock guard so the approval is
+    /// spent only after `public::push_from` returns `Ok`.
+    Granted {
+        auto: Option<bool>,
+        upto: Option<u32>,
+        consume: Option<(String, tokio::sync::OwnedMutexGuard<()>)>,
+    },
 }
 
 /// Whether agent session `sid` may push `aid` to `remote` now: a link that
 /// follows new versions (an update), or the owner's answer to the approval
-/// question `qid`; else a question for the owner (one per session,
-/// artifact and remote while it waits).
+/// question `qid` (or an existing unused affirmative approval when `qid` is
+/// omitted after a failed push); else a question for the owner (one per
+/// session, artifact and remote while it waits).
 async fn approval(
     s: &AppState,
     audit: DeferredAudit,
@@ -877,11 +996,44 @@ async fn approval(
     let (a2, r2) = (aid.as_str().to_string(), remote.id.clone());
     let link = s.store_call(move |st| st.remote_link(&a2, &r2)).await?;
     if mode == Mode::Update && link.as_ref().is_some_and(|l| l.auto) {
-        return Ok(Approval::Granted(None, None));
+        return Ok(Approval::Granted {
+            auto: None,
+            upto: None,
+            consume: None,
+        });
     }
-    let Some(qid) = qid else {
-        return ask_owner(s, audit, aid, remote, sid).await;
+    let qid = match qid {
+        Some(qid) => qid,
+        None => {
+            let (sid2, a2, r2) = (sid.to_string(), aid.as_str().to_string(), remote.id.clone());
+            let ready = s
+                .store_call(move |st| {
+                    let Some(existing) = st.open_push_approval(&sid2, &a2, &r2)? else {
+                        return Ok(None);
+                    };
+                    let Some(q) = st.question(&existing)? else {
+                        return Ok(None);
+                    };
+                    let approved = q.status == Status::Answered
+                        && matches!(q.answered_via.as_deref(), Some("shell" | "extension"))
+                        && matches!(
+                            q.answers
+                                .as_ref()
+                                .and_then(|a| a.first())
+                                .and_then(|a| a.selected.first())
+                                .map(String::as_str),
+                            Some(PUBLISH_ONCE | PUBLISH_FOLLOW)
+                        );
+                    Ok(approved.then_some(existing))
+                })
+                .await?;
+            match ready {
+                Some(existing) => existing,
+                None => return ask_owner(s, audit, aid, remote, sid).await,
+            }
+        }
     };
+    let guard = approval_lock(&qid).lock_owned().await;
     let (q2, sid2) = (qid.clone(), sid.to_string());
     let (pa, q) = s
         .store_call(move |st| {
@@ -911,32 +1063,16 @@ async fn approval(
             "this approval was used: push without question_id to ask again",
         ));
     }
-    let refuse = |why: &str| {
-        Err(ApiError::forbidden(
-            "not_approved",
-            format!("the owner did not approve publishing this artifact: {why}"),
-        ))
-    };
     if q.status == Status::Open {
         return Ok(Approval::Pending(qid));
     }
-    // Decided: spent, whatever the decision, so a refusal asks anew.
-    let q3 = qid.clone();
-    let fresh = s.store_call(move |st| st.use_push_approval(&q3)).await?;
-    if !fresh {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "approval_used",
-            "this approval was used: push without question_id to ask again",
-        ));
-    }
     if q.status != Status::Answered {
-        return refuse("they skipped the question");
+        return refuse_approval(s, &qid, "they skipped the question").await;
     }
     // Only a person's own answer counts: Clax's browser or the extension,
     // never the daemon token an agent holds too.
     if !matches!(q.answered_via.as_deref(), Some("shell" | "extension")) {
-        return refuse("answer it in Clax in the browser");
+        return refuse_approval(s, &qid, "answer it in Clax in the browser").await;
     }
     let choice = q
         .answers
@@ -946,10 +1082,45 @@ async fn approval(
         .cloned()
         .unwrap_or_default();
     match choice.as_str() {
-        PUBLISH_ONCE => Ok(Approval::Granted(Some(false), Some(pa.upto))),
-        PUBLISH_FOLLOW => Ok(Approval::Granted(Some(true), Some(pa.upto))),
-        _ => refuse("they chose not to publish"),
+        PUBLISH_ONCE => Ok(Approval::Granted {
+            auto: Some(false),
+            upto: Some(pa.upto),
+            consume: Some((qid, guard)),
+        }),
+        PUBLISH_FOLLOW => {
+            // Persist `auto = true` immediately on an already-linked artifact
+            // so a failed push does not lose the owner's follow choice.
+            if link.as_ref().is_some_and(|l| !l.auto) {
+                let (a2, r2) = (aid.as_str().to_string(), remote.id.clone());
+                s.store_call(move |st| st.set_link_auto(&a2, &r2, true))
+                    .await?;
+            }
+            Ok(Approval::Granted {
+                auto: Some(true),
+                upto: Some(pa.upto),
+                consume: Some((qid, guard)),
+            })
+        }
+        _ => refuse_approval(s, &qid, "they chose not to publish").await,
     }
+}
+
+/// Consumes a declined, skipped, or non-browser approval immediately so
+/// retries must ask the owner anew.
+async fn refuse_approval(s: &AppState, qid: &str, why: &'static str) -> Result<Approval, ApiError> {
+    let q = qid.to_string();
+    let fresh = s.store_call(move |st| st.use_push_approval(&q)).await?;
+    if !fresh {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "approval_used",
+            "this approval was used: push without question_id to ask again",
+        ));
+    }
+    Err(ApiError::forbidden(
+        "not_approved",
+        format!("the owner did not approve publishing this artifact: {why}"),
+    ))
 }
 
 /// Asks the owner whether session `sid` may push `aid` to `remote`: a
