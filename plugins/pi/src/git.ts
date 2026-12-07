@@ -666,16 +666,59 @@ function headLine(path: string): string | undefined {
   }
 }
 
-/** The repository `cwd` is in and its branch (spec §11), read from the
- * files with no `git` process, as `clax_core::names::repo_and_branch`
- * reads them: the nearest directory at or above `cwd` holding `.git` (a
- * directory, or a worktree's file naming its git directory) gives the
- * branch its `HEAD` names (none when detached); the repository is named
- * after its common git directory (a worktree's `commondir` names it), so a
- * worktree is named after its repository. Neither outside a repository. */
-export function repoAndBranch(cwd: string): { repo?: string; branch?: string } {
+/** Canonicalizes `p` when it exists; otherwise canonicalizes its deepest
+ * existing ancestor and appends the remaining segments, matching
+ * `clax_core::names::canonical_or_clean`. */
+function canonicalOrClean(p: string): string {
+  const cleaned = resolve(p);
+  try {
+    return realpathSync(cleaned);
+  } catch { /* fall through to ancestor walk */ }
+  const tail: string[] = [];
+  let cur = cleaned;
+  for (;;) {
+    const up = dirname(cur);
+    if (up === cur) return cleaned;
+    tail.push(basename(cur));
+    cur = up;
+    try {
+      const base = realpathSync(cur);
+      tail.reverse();
+      return join(base, ...tail);
+    } catch { /* keep walking */ }
+  }
+}
+
+/** True when `dir` is a bare git repository (`HEAD` file + `objects/` + `refs/`),
+ * excluding a `.git` metadata directory inside a working tree. */
+function isBareRepoDir(dir: string): boolean {
+  if (basename(dir) === ".git") return false;
+  try {
+    return (
+      statSync(join(dir, "HEAD")).isFile() &&
+      statSync(join(dir, "objects")).isDirectory() &&
+      statSync(join(dir, "refs")).isDirectory()
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Repository name, branch, and canonical common repository root for `cwd`. */
+export interface RepoInfo {
+  repo?: string;
+  branch?: string;
+  repo_root?: string;
+}
+
+/** The repository `cwd` is in, its branch, and its canonical common
+ * repository root, read from the files with no `git` process, matching
+ * `clax_core::names::repo_info`. Linked worktrees share the main repository's
+ * `repo_root` via `commondir`; submodules keep their own worktree root; bare
+ * repositories resolve to their own canonical directory. */
+export function repoInfo(cwd: string): RepoInfo {
   if (!cwd) return {};
-  let dir = resolve(cwd);
+  let dir = canonicalOrClean(cwd);
   for (;;) {
     const dot = join(dir, ".git");
     let st;
@@ -697,21 +740,56 @@ export function repoAndBranch(cwd: string): { repo?: string; branch?: string } {
       let common: string | undefined;
       const c = gitDir ? headLine(join(gitDir, "commondir")) : undefined;
       if (c) {
-        try {
-          common = realpathSync(isAbsolute(c) ? c : join(gitDir!, c));
-        } catch { /* none */ }
+        common = canonicalOrClean(isAbsolute(c) ? c : join(gitDir!, c));
       }
+      const root = common === undefined
+        ? canonicalOrClean(dir)
+        : basename(common) === ".git"
+          ? canonicalOrClean(dirname(common))
+          : common;
       let name = common === undefined ? basename(dir) : basename(common) === ".git" ? basename(dirname(common)) : basename(common);
       if (name.endsWith(".git")) name = name.slice(0, -4);
       const head = gitDir ? headLine(join(gitDir, "HEAD")) : undefined;
       const branch = head?.startsWith("ref: refs/heads/") ? head.slice("ref: refs/heads/".length).trim() : undefined;
-      const out: { repo?: string; branch?: string } = {};
+      const out: RepoInfo = {};
       if (name) out.repo = name;
       if (branch) out.branch = branch;
+      if (root) out.repo_root = root;
+      return out;
+    }
+    if (isBareRepoDir(dir)) {
+      const root = canonicalOrClean(dir);
+      let name = basename(root);
+      if (name.endsWith(".git")) name = name.slice(0, -4);
+      const head = headLine(join(dir, "HEAD"));
+      const branch = head?.startsWith("ref: refs/heads/") ? head.slice("ref: refs/heads/".length).trim() : undefined;
+      const out: RepoInfo = {};
+      if (name) out.repo = name;
+      if (branch) out.branch = branch;
+      if (root) out.repo_root = root;
       return out;
     }
     const up = dirname(dir);
     if (up === dir) return {};
     dir = up;
   }
+}
+
+/** The canonical project root for `cwd`: its common git repository root when
+ * inside a repository (or linked worktree/bare repo), otherwise the
+ * canonicalized (or cleaned) directory path itself. */
+export function projectRoot(cwd: string): string {
+  if (!cwd) return "";
+  return repoInfo(cwd).repo_root ?? canonicalOrClean(cwd);
+}
+
+/** The repository `cwd` is in and its branch (spec §11), read from the
+ * files with no `git` process, as `clax_core::names::repo_and_branch`
+ * reads them. */
+export function repoAndBranch(cwd: string): { repo?: string; branch?: string } {
+  const info = repoInfo(cwd);
+  const out: { repo?: string; branch?: string } = {};
+  if (info.repo !== undefined) out.repo = info.repo;
+  if (info.branch !== undefined) out.branch = info.branch;
+  return out;
 }

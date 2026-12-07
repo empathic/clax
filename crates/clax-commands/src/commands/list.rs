@@ -1,5 +1,6 @@
 use crate::client::Client;
 use clax_core::Home;
+use std::path::PathBuf;
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -10,6 +11,14 @@ pub struct Args {
     /// named.
     #[arg(long = "tag")]
     pub tags: Vec<String>,
+    /// Only artifacts published from this directory or its git repository
+    /// (including linked worktrees).
+    #[arg(long, value_name = "DIR")]
+    pub dir: Option<PathBuf>,
+    /// Only artifacts published from the current project (current working
+    /// directory or its git repository, including linked worktrees).
+    #[arg(long, conflicts_with = "dir")]
+    pub project: bool,
 }
 
 pub fn run(cli: &crate::Cli, home: &Home, a: &Args) -> anyhow::Result<()> {
@@ -35,13 +44,27 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &Args) -> anyhow::Result<()> {
         });
         return Ok(());
     }
-    let path = if a.tags.is_empty() {
+    let dir_filter = if a.project {
+        let cwd = std::env::current_dir()?;
+        Some(clax_core::names::project_root(&cwd))
+    } else if let Some(d) = &a.dir {
+        let abs = if d.is_absolute() {
+            d.clone()
+        } else {
+            std::env::current_dir()?.join(d)
+        };
+        Some(clax_core::names::project_root(&abs))
+    } else {
+        None
+    };
+    let path = if a.tags.is_empty() && dir_filter.is_none() {
         "/api/artifacts".to_string()
     } else {
-        let url = reqwest::Url::parse_with_params(
-            "http://clax/api/artifacts",
-            a.tags.iter().map(|t| ("tag", t.as_str())),
-        )?;
+        let mut params: Vec<(&str, &str)> = a.tags.iter().map(|t| ("tag", t.as_str())).collect();
+        if let Some(d) = &dir_filter {
+            params.push(("dir", d.as_str()));
+        }
+        let url = reqwest::Url::parse_with_params("http://clax/api/artifacts", params)?;
         format!("/api/artifacts?{}", url.query().unwrap_or_default())
     };
     let res = c.get(&path)?;

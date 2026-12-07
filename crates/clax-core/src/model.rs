@@ -164,6 +164,10 @@ pub struct Session {
     /// Who gave the name: `derived`, `agent` or `person`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name_source: Option<String>,
+    /// Canonical common git repository root for `cwd` when inside a git
+    /// repository, captured at session registration or join.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_root: Option<String>,
 }
 
 /// The root contract stored for an artifact that declares none, and the
@@ -363,4 +367,8 @@ pub struct RegisterSession {
     /// The repository's branch, for the agent's name (spec §11).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// Canonical common git repository root for `cwd`, when inside a git
+    /// repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_root: Option<String>,
 }
