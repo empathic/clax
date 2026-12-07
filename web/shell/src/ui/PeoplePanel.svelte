@@ -111,13 +111,14 @@
   // (at phone width while nobody works), the more menu's button, whose People
   // and agents item opened the panel.
   const opener = () => { const b = who(); return b && (b.checkVisibility?.() ?? true) ? b : document.querySelector<HTMLElement>(".topbar button[aria-label=More]") ?? b; };
+  const askingComment = $derived(s.askName === "comment");
   /** The card head of the thread the name is asked for (`s.askName`). */
-  const askedHead = () => [...document.querySelectorAll<HTMLElement>(".thread-card")].find(c => c.dataset.thread === s.askName)?.querySelector<HTMLElement>(".card-head");
+  const askedHead = () => s.askName && s.askName !== "comment" ? [...document.querySelectorAll<HTMLElement>(".thread-card")].find(c => c.dataset.thread === s.askName)?.querySelector<HTMLElement>(".card-head") : null;
   // Asked for a name to reopen a thread: closed with none given, the reopen
   // is forgotten, and focus goes back to that thread's card.
   function close() {
-    const back = s.askName ? askedHead() : null;
-    if (s.askName && !s.me?.display_name && !panel?.querySelector<HTMLInputElement>(".viewer-name")?.value.trim()) ctl.forgetReopen();
+    const back = askedHead();
+    if (s.askName && s.askName !== "comment" && !s.me?.display_name && !panel?.querySelector<HTMLInputElement>(".viewer-name")?.value.trim()) ctl.forgetReopen();
     onClose();
     (back ?? opener())?.focus();
   }
@@ -125,7 +126,7 @@
   // work: it closes, and focus goes to the thread's card in Open.
   $effect(() => {
     const id = s.askName;
-    if (!id || s.threads.find(t => t.id === id)?.status !== "open") return;
+    if (!id || id === "comment" || s.threads.find(t => t.id === id)?.status !== "open") return;
     onClose();
     void settled().then(() => [...document.querySelectorAll<HTMLElement>(".thread-card")].find(c => c.dataset.thread === id)?.querySelector<HTMLElement>(".card-head")?.focus());
   });
@@ -201,7 +202,7 @@
     </div>
   {/snippet}
   <div class="prow edit">
-    {#if s.askName}<p class="ask" role="status">Add your name to reopen the thread: people see it beside what you do.</p>{/if}
+    {#if s.askName}<p class="ask" role="status">{askingComment ? "Add your name to comment on this page: people see it beside what you write." : "Add your name to reopen the thread: people see it beside what you do."}</p>{/if}
     <span>You are {#if s.me?.display_name}<b class="nm">{s.me.display_name}</b>{/if}</span>
     <ViewerName setNotice={ctl.setNotice} onViewer={v => ctl.setMe(v)} />
     <label class="share"><input type="checkbox" checked={s.shareWhere} onchange={e => ctl.setShareWhere(e.currentTarget.checked)} /> Share where I'm looking</label>
