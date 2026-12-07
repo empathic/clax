@@ -11,13 +11,14 @@
     reports: Report[] | null;
     error: string | null;
     expanded: string | null;
+    queue?: string;
     onExpand(id: string | null): void;
     onReply(id: string, body: string): Promise<void>;
     onVerify(id: string): Promise<void>;
     onStillBroken(r: Report): void;
     onClose(): void;
   };
-  let { reports, error, expanded, onExpand, onReply, onVerify, onStillBroken, onClose }: Props = $props();
+  let { reports, error, expanded, queue = "default", onExpand, onReply, onVerify, onStillBroken, onClose }: Props = $props();
 </script>
 
 <section class="panel" aria-label="Your reports">
@@ -40,7 +41,7 @@
             <span class="meta small"><span class="state" data-state={r.state}>{stateLabel(r)}</span>{replies.length === 1 ? "1 reply" : `${replies.length} replies`}</span>
           </button>
           {#if expanded === r.id}
-            <ReportView report={r} {onReply} {onVerify} {onStillBroken} />
+            <ReportView report={r} {queue} {onReply} {onVerify} {onStillBroken} />
           {/if}
         </li>
       {/each}

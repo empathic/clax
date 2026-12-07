@@ -119,9 +119,7 @@ button:disabled { opacity: .5; cursor: default; }
 .gbar button.icon { background: none; border-color: transparent; }
 .gbar button.icon:not(:disabled):hover { background-color: var(--hover); }
 .search { margin-left: auto; width: 260px; min-width: 0; max-width: 50%; }
-/* The gallery's pages fill the window, so the footer under them is below
-   it, where nothing that lands above it is seen moving it. */
-.gal { max-width: 1360px; min-height: 100vh; margin: 0 auto; padding: 28px 32px 40px; }
+.gal { max-width: 1360px; margin: 0 auto; padding: 28px 32px 40px; }
 /* Clax's source, and a hosted Clax's Terms of Service and Privacy Policy, under the gallery, the inbox and People (after main, which People mounts into). */
 .glegal { padding: 0 var(--gutter) 32px; text-align: center; font-size: 12.5px; color: var(--muted); }
 .glegal a { color: inherit; text-decoration: underline; }
@@ -182,7 +180,7 @@ button.tag:not(:disabled):hover { background: var(--tb); border-color: var(--tf)
 .card-tools button { min-height: 28px; padding: 2px 8px; color: var(--muted); }
 .card-tools button:last-child:hover, .card-tools button:last-child:focus-visible { color: var(--danger); }
 .empty { text-align: center; color: var(--muted); padding: 64px 0; }
-.empty-gallery { display: grid; place-items: center; gap: 10px; padding: 80px 0 40px; text-align: center; }
+.empty-gallery { display: grid; place-items: center; gap: 10px; padding: clamp(16px, 4vh, 64px) 0 clamp(12px, 2.5vh, 32px); text-align: center; }
 .empty-gallery p { margin: 0; font: 600 18px var(--font); text-wrap: balance; }
 .empty-gallery code { white-space: nowrap; }
 .empty-gallery p.muted { font: 400 13px/1.9 var(--font); }
@@ -275,9 +273,9 @@ input, select { line-height: 1.2; }
 .stage-foot > .banner { pointer-events: auto; }
 .gesture-hint { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); margin: 0; padding: 8px 12px; background: var(--raised); color: var(--fg); border: 1px solid var(--border-hover); border-radius: var(--radius-sm); box-shadow: var(--elev-lg); font-size: 13px; pointer-events: none; z-index: 4; }
 .page { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
-.viewer { position: relative; flex: 1; min-height: 0; display: flex; }
-.banner { position: absolute; left: 50%; transform: translateX(-50%); top: 12px; max-width: calc(100% - 32px); background: var(--raised); border: 1px solid var(--border-hover); border-radius: var(--radius); padding: 8px 8px 8px 14px; display: flex; gap: 10px; align-items: center; box-shadow: var(--elev-lg); }
-.banner.notice { top: 56px; background: var(--danger-tint); border-color: var(--danger); }
+.viewer { position: relative; flex: 1; min-height: 0; display: flex; overflow: hidden; }
+.banner { position: absolute; left: 50%; transform: translateX(-50%); top: 12px; max-width: calc(100% - 32px); background: var(--raised); border: 1px solid var(--border-hover); border-radius: var(--radius); padding: 8px 8px 8px 14px; display: flex; gap: 10px; align-items: center; box-shadow: var(--elev-lg); z-index: 4; }
+.banner.notice { top: 56px; background: var(--danger-tint); border-color: var(--danger); z-index: 7; }
 .muted { color: var(--muted); }
 .stage { position: relative; flex: 1; min-width: 0; min-height: 0; }
 /* The sidebar's box, which holds its width from the first paint (in the
@@ -286,7 +284,7 @@ input, select { line-height: 1.2; }
    what is placed absolutely inside it (a card's visually hidden text),
    which its scroll then clips: unheld, that text lay far down the list
    and made the whole window scroll. */
-.sidebar { position: relative; width: 392px; flex: none; overflow: auto; border-left: 1px solid var(--border); background: var(--bg); padding: 12px 14px 18px; display: flex; flex-direction: column; gap: 10px; }
+.sidebar { position: relative; width: 392px; flex: none; overflow-x: hidden; overflow-y: auto; border-left: 1px solid var(--border); background: var(--bg); padding: 12px 14px 18px; display: flex; flex-direction: column; gap: 10px; }
 @media (max-width: 700px) { .sidebar { position: absolute; inset: 0; width: auto; z-index: 10; border-left: 0; } }
 /* A thread's number, on a pin over the frame and on its card. */
 .thread-num, .thread-pin { display: inline-grid; place-items: center; width: 22px; height: 22px; min-height: 0; border-radius: 50%; background: var(--you); color: var(--on-you); font: 600 11.5px/1 var(--font); font-variant-numeric: tabular-nums; flex: none; padding: 0; }
@@ -303,6 +301,7 @@ input, select { line-height: 1.2; }
 /* A pin that just appeared or moved takes no press (Pins.svelte). */
 .thread-pin.settling { pointer-events: none; }
 .composer { position: absolute; right: 16px; bottom: 16px; width: min(360px, calc(100% - 32px)); background: var(--raised); border: 1px solid var(--border-hover); border-top: 3px solid var(--you); border-radius: var(--radius); padding: 12px; box-shadow: var(--elev-lg); z-index: 5; }
+.composer.anchored { right: auto; bottom: auto; }
 .composer-quote { margin: 0 0 8px; padding: 4px 8px; font-size: 13px; color: var(--muted); background: var(--comment-hl); border-left: 2px solid var(--you); border-radius: 0 var(--radius-xs) var(--radius-xs) 0; overflow-wrap: anywhere; }
 .composer .clip { max-height: 160px; margin-bottom: 8px; }
 .composer textarea { display: block; width: 100%; resize: vertical; }

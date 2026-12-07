@@ -166,4 +166,52 @@ describe("NewComment", () => {
     expect(v.root.querySelector(".empty-open")!.textContent).toBe("Nothing open. Press C and click anything to comment on it, or use New comment for the whole artifact.");
     v.unmount();
   });
+
+  it("persists an unsent whole-artifact draft across reload, shows Draft saved without stealing focus, and clears on Cancel, Escape, or post", async () => {
+    const { host } = fakeHost();
+    const first = mount(NewComment, { version: 1, host });
+    flush(() => first.root.querySelector<HTMLButtonElement>(".new-comment-open")!.click());
+    const ta = first.root.querySelector<HTMLTextAreaElement>("textarea")!;
+    flush(() => { ta.value = "Draft for whole page"; ta.dispatchEvent(new Event("input", { bubbles: true })); });
+    // Unmount simulates reload: failed post also retains draft.
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: { code: "internal", message: "boom" } }), { status: 500 })));
+    flush(() => first.root.querySelector<HTMLButtonElement>("button[type=submit]")!.click());
+    await vi.waitFor(() => { flush(); expect(first.root.querySelector(".composer .act-hint")?.textContent).toContain("boom"); });
+    first.unmount();
+
+    const second = mount(NewComment, { version: 1, host });
+    expect(second.root.querySelector(".composer")).toBeNull();
+    const trigger = second.root.querySelector<HTMLButtonElement>(".new-comment-open")!;
+    expect(trigger.querySelector(".muted")?.textContent?.trim()).toBe("Draft saved");
+    expect(trigger.getAttribute("aria-label")).toBe("New comment on the whole artifact");
+    expect(document.activeElement).not.toBe(trigger);
+    flush(() => trigger.click());
+    expect(second.root.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("Draft for whole page");
+    // Cancel clears storage.
+    flush(() => [...second.root.querySelectorAll("button")].find(b => b.textContent === "Cancel")!.click());
+    expect(second.root.querySelector<HTMLButtonElement>(".new-comment-open .muted")?.textContent?.trim()).toBe("on the whole artifact");
+    second.unmount();
+
+    // Escape also clears storage.
+    const third = mount(NewComment, { version: 1, host });
+    expect(third.root.querySelector<HTMLButtonElement>(".new-comment-open .muted")?.textContent?.trim()).toBe("on the whole artifact");
+    flush(() => third.root.querySelector<HTMLButtonElement>(".new-comment-open")!.click());
+    const ta3 = third.root.querySelector<HTMLTextAreaElement>("textarea")!;
+    flush(() => { ta3.value = "Drop via Escape"; ta3.dispatchEvent(new Event("input", { bubbles: true })); });
+    flush(() => ta3.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+    expect(third.root.querySelector(".composer")).toBeNull();
+    expect(third.root.querySelector<HTMLButtonElement>(".new-comment-open .muted")?.textContent?.trim()).toBe("on the whole artifact");
+    third.unmount();
+
+    // Successful post clears storage.
+    vi.stubGlobal("fetch", created());
+    const fourth = mount(NewComment, { version: 1, host });
+    flush(() => fourth.root.querySelector<HTMLButtonElement>(".new-comment-open")!.click());
+    const ta4 = fourth.root.querySelector<HTMLTextAreaElement>("textarea")!;
+    flush(() => { ta4.value = "Ship it"; ta4.dispatchEvent(new Event("input", { bubbles: true })); });
+    flush(() => fourth.root.querySelector<HTMLButtonElement>("button[type=submit]")!.click());
+    await vi.waitFor(() => expect(fourth.root.querySelector(".composer")).toBeNull());
+    expect(fourth.root.querySelector<HTMLButtonElement>(".new-comment-open .muted")?.textContent?.trim()).toBe("on the whole artifact");
+    fourth.unmount();
+  });
 });

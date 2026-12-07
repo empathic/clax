@@ -100,7 +100,23 @@ html[data-page="auth"] #app > .gbar, html[data-page="auth"] #app > .gal, html[da
 /* A page beside the gallery while it loads: laid out (what it focuses takes
    focus) but with no height, before the skeleton, until it shows its first data. */
 .gal > .gpage.pending { height: 0; overflow: hidden; }
+/* Flex-column viewport shell for the gallery and its subpages: fills the
+   viewport cleanly without forcing spurious vertical scroll, reserves classic
+   scrollbar gutters so width never jumps when loaded content exceeds 100vh,
+   and hides .glegal until the skeleton finishes so nothing shifts on reveal. */
+@media (min-width: 701px) {
+  html[data-page="gallery"], html[data-page="page"] { scrollbar-gutter: stable; }
+}
+html[data-page="gallery"] #app, html[data-page="page"] #app { display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; }
+html[data-page="gallery"] #app > .gbar, html[data-page="page"] #app > .gbar,
+html[data-page="gallery"] #app > .glegal, html[data-page="page"] #app > .glegal { flex: none; }
+html[data-page="gallery"] .gal, html[data-page="page"] .gal { flex: 1 0 auto; width: 100%; }
+main.gal[aria-busy="true"] + .glegal { display: none; }
 /* Coming back to the gallery, `main` is held tall enough (the inline
    clax-page script's --gback, the place kept in the history entry) to be
    scrolled there at once, until the content is in (ui/Gallery.svelte). */
-html[data-page="gallery"] .gal { min-height: calc(100vh + var(--gback, 0px)); }
+html[data-page="gallery"] .gal { min-height: var(--gback, 0px); }
+/* Reserved haiku slot so the lazy HaikuLine footer never shifts .glegal. */
+.gfoot-slot { margin-top: 4px; min-height: 86px; }
+.gfoot-slot > .gfoot { margin-top: 0; }
+@media (max-width: 700px) { .gfoot-slot { min-height: 112px; } }

@@ -152,9 +152,12 @@ describe("the shell's feedback", () => {
 
   it("sign-out goes on whatever forgetting does: a chunk that fails to load, or a config that never answers", async () => {
     const { forgetThenSignOut } = await import("../hosted/signout");
+    const { loadCommentDraft, replyDraftKey, saveCommentDraft } = await import("../view/comment-drafts");
+    saveCommentDraft(replyDraftKey("a1", "t1"), "Unsent before sign-out");
     const signOut = vi.fn(async () => {});
     await forgetThenSignOut(signOut, () => Promise.reject(new Error("chunk failed")));
     expect(signOut).toHaveBeenCalledTimes(1);
+    expect(loadCommentDraft(replyDraftKey("a1", "t1"))).toBe("");
     // A config request that hangs is cut off when the injected timer fires.
     const { forgetFeedback, FORGET_TIMEOUT_MS } = await import("./forget");
     let fire: (() => void) | null = null;

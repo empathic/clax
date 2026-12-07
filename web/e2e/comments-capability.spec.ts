@@ -212,3 +212,125 @@ test(`a custom anchor thread survives a republish`, async ({ page }) => {
   await expect(f.locator("#status")).toHaveText("mode true");
   await expect(page.locator("button.thread-pin")).toHaveCount(1);
 });
+
+test("openComposer anchors beside its target, flips on collision, respects placement hints, falls back on narrow viewports, and stays below notices", async ({ page }) => {
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>Placement</title><style>
+    body { margin: 0; font: 14px system-ui, sans-serif; }
+    .box { position: fixed; width: 140px; height: 44px; padding: 6px; border: 1px solid #999; }
+    #left-box { left: 24px; top: 140px; }
+    #right-box { right: 24px; top: 140px; }
+    #top-box { left: 24px; top: 12px; }
+  </style></head><body>
+    <div class="box" id="left-box"><button id="open-left">Left</button> <button id="open-side">Side</button> <button id="open-corner">Corner</button></div>
+    <div class="box" id="right-box"><button id="open-right">Right</button></div>
+    <div class="box" id="top-box"><button id="open-top">Top</button></div>
+    <p id="ready">waiting</p>
+    <script>(async () => {
+      const c = await claude.use("comments");
+      const left = document.getElementById("left-box");
+      const right = document.getElementById("right-box");
+      const top = document.getElementById("top-box");
+      document.getElementById("open-left").onclick = () => c.openComposer({ element: left });
+      document.getElementById("open-right").onclick = () => c.openComposer({ element: right });
+      document.getElementById("open-side").onclick = () => c.openComposer({ element: left }, { placement: "side" });
+      document.getElementById("open-corner").onclick = () => c.openComposer({ element: left }, { placement: "corner" });
+      document.getElementById("open-top").onclick = () => c.openComposer({ element: top });
+      document.getElementById("ready").textContent = "ready";
+    })();</script>
+  </body></html>`;
+  const { artifact } = await publishWith(d.base, d.token, "Placement", html, { comments: { composer_only: true } });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const f = await openArtifact(page, d.base, artifact.id, 1);
+  await expect(f.locator("#ready")).toHaveText("ready");
+  const stage = page.locator(".stage");
+  const composer = page.locator(".composer");
+
+  // 1. Default "near" on a left-side target anchors to its right inside the stage.
+  await f.locator("#open-left").click();
+  await expect(composer).toHaveClass(/\banchored\b/);
+  const sb = (await stage.boundingBox())!;
+  const lb = (await f.locator("#left-box").boundingBox())!;
+  const cbLeft = (await composer.boundingBox())!;
+  expect(cbLeft.x).toBeGreaterThanOrEqual(lb.x + lb.width);
+  expect(cbLeft.x + cbLeft.width).toBeLessThanOrEqual(sb.x + sb.width);
+  expect(cbLeft.y).toBeGreaterThanOrEqual(sb.y);
+  await composer.getByRole("button", { name: "Cancel" }).click();
+  await expect(composer).toHaveCount(0);
+
+  // 2. Default "near" on a right-side target flips to its left inside the stage.
+  await reach(page, f.locator("#open-right"));
+  await f.locator("#open-right").click();
+  await expect(composer).toHaveClass(/\banchored\b/);
+  const rb = (await f.locator("#right-box").boundingBox())!;
+  const cbRight = (await composer.boundingBox())!;
+  expect(cbRight.x + cbRight.width).toBeLessThanOrEqual(rb.x);
+  expect(cbRight.x).toBeGreaterThanOrEqual(sb.x);
+  await composer.getByRole("button", { name: "Cancel" }).click();
+  await expect(composer).toHaveCount(0);
+
+  // 3. Explicit placement: "side" aligns horizontally to the stage's right edge.
+  await reach(page, f.locator("#open-side"));
+  await f.locator("#open-side").click();
+  await expect(composer).toHaveClass(/\banchored\b/);
+  const cbSide = (await composer.boundingBox())!;
+  expect(sb.x + sb.width - (cbSide.x + cbSide.width)).toBeLessThanOrEqual(24);
+  expect(Math.abs(cbSide.y - lb.y)).toBeLessThanOrEqual(24);
+  await composer.getByRole("button", { name: "Cancel" }).click();
+  await expect(composer).toHaveCount(0);
+
+  // 4. Explicit placement: "corner" docks in the bottom-right corner without .anchored.
+  await reach(page, f.locator("#open-corner"));
+  await f.locator("#open-corner").click();
+  await expect(composer).toBeVisible();
+  await expect(composer).not.toHaveClass(/\banchored\b/);
+  await composer.getByRole("button", { name: "Cancel" }).click();
+  await expect(composer).toHaveCount(0);
+
+  // 5. Notice banner stays layered above a top-anchored composer.
+  await page.route(`**/api/artifacts/${artifact.id}/threads`, r =>
+    r.request().method() === "POST"
+      ? r.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: { code: "internal", message: "boom" } }) })
+      : r.continue(),
+  );
+  await reach(page, f.locator("#open-top"));
+  await f.locator("#open-top").click();
+  await expect(composer).toHaveClass(/\banchored\b/);
+  await composer.locator("textarea").fill("Check stacking");
+  await composer.getByRole("button", { name: "Post comment" }).click();
+  const notice = page.locator(".banner.notice");
+  await expect(notice).toBeVisible();
+  const [noticeZ, composerZ] = await page.evaluate(() => [
+    Number(getComputedStyle(document.querySelector(".banner.notice")!).zIndex),
+    Number(getComputedStyle(document.querySelector(".composer")!).zIndex),
+  ]);
+  expect(noticeZ).toBeGreaterThan(composerZ);
+  await page.unroute(`**/api/artifacts/${artifact.id}/threads`);
+  // 6. Resizing to a narrow viewport falls back from anchored to the bottom sheet.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(composer).not.toHaveClass(/\banchored\b/);
+  const pageTab = page.locator(".phone-tabs button", { hasText: "Page" });
+  if (await pageTab.isVisible()) await pageTab.click();
+  await composer.getByRole("button", { name: "Cancel" }).click();
+  await expect(composer).toHaveCount(0);
+});
+
+test("openComposer on a narrow viewport opens directly as a bottom sheet", async ({ page }) => {
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>Narrow</title></head><body>
+    <div id="box" style="margin:24px"><button id="open">Comment</button></div>
+    <p id="ready">waiting</p>
+    <script>(async () => {
+      const c = await claude.use("comments");
+      document.getElementById("open").onclick = () => c.openComposer({ element: document.getElementById("box") });
+      document.getElementById("ready").textContent = "ready";
+    })();</script>
+  </body></html>`;
+  const { artifact } = await publishWith(d.base, d.token, "Narrow", html, { comments: { composer_only: true } });
+  await page.setViewportSize({ width: 390, height: 844 });
+  const f = await openArtifact(page, d.base, artifact.id, 1);
+  await expect(f.locator("#ready")).toHaveText("ready");
+  await f.locator("#open").click();
+  const composer = page.locator(".composer");
+  await expect(composer).toBeVisible();
+  await expect(composer).not.toHaveClass(/\banchored\b/);
+  await composer.getByRole("button", { name: "Cancel" }).click();
+});

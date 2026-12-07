@@ -137,7 +137,7 @@ const height = (v: unknown): v is number => typeof v === "number" && Number.isIn
 export type ComposerNote = { t: "lost"; pickId: string } | { t: "dismiss"; pickId: string };
 /** `clipUrl` is a `data:image/png` URL (a service worker cannot make object URLs). */
 export type WorkerToComposer =
-  | { t: "draft"; anchor: Anchor; clipUrl: string | null; clipError: string | null; capturing: boolean }
+  | { t: "draft"; anchor: Anchor; clipUrl: string | null; clipError: string | null; capturing: boolean; pageUrl?: string }
   | { t: "posted"; threadId: string }
   | { t: "failed"; message: string };
 
@@ -458,9 +458,10 @@ export function isToComposer(m: unknown): m is WorkerToComposer {
   if (!obj(m) || !Object.hasOwn(m, "t")) return false;
   const has = (...keys: string[]) => shape(m, ["t", ...keys]);
   switch (m.t) {
-    case "draft": return has("anchor", "clipUrl", "clipError", "capturing") && isAnchor(m.anchor)
+    case "draft": return shape(m, ["t", "anchor", "clipUrl", "clipError", "capturing"], ["pageUrl"]) && isAnchor(m.anchor)
       && (m.clipUrl === null || (typeof m.clipUrl === "string" && m.clipUrl.startsWith("data:image/png;base64,")))
-      && (m.clipError === null || code(m.clipError)) && bool(m.capturing);
+      && (m.clipError === null || code(m.clipError)) && bool(m.capturing)
+      && (m.pageUrl === undefined || url(m.pageUrl));
     case "posted": return has("threadId") && ulid(m.threadId);
     case "failed": return has("message") && str(m.message, MAX_BODY);
     default: return false;

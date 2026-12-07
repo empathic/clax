@@ -43,7 +43,8 @@ A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `sh
   person is one user in all their browsers on this machine: `id()` is the
   same in Chrome and Safari (and is who the CLI acts as), and `isOwner()` is
   true in each.
-- `comments`: `openComposer({element})` opens the viewer's composer; with
+- `comments`: `openComposer({element})` opens the viewer's composer anchored
+  beside the target (optional `placement?: "near" | "side" | "corner"`); with
   `{}` (not `{"composer_only": true}`) the page may also `create`, `reply`,
   `resolve`, `delete`, and `sendToClaude` as the viewer after one consent;
   `{"customAnchors": true}` lets a canvas-like page place pins itself.

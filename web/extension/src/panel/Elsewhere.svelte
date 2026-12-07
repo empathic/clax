@@ -20,6 +20,7 @@
   import ThreadCard from "../../../shell/src/ui/ThreadCard.svelte";
   import { ticker } from "../../../shell/src/ui/ticker.svelte";
   import { agentName, historyOf } from "../../../shell/src/view/history-model";
+  import { clearCommentDraft, loadCommentDraft, replyDraftKey, saveCommentDraft } from "../../../shell/src/view/comment-drafts";
   import { ownTarget } from "../../../shell/src/view/send-menu";
   import { agentNames } from "../../../shell/src/view/working-model";
   import type { FarPage } from "../messages";
@@ -94,6 +95,17 @@
     const p = agentsOf(t).find(a => a.handle === to)?.person;
     return to ? `${by.get(to)}${p && p.public_id !== ownerOf(agentsOf(t), me) ? ` (${p.name}'s)` : ""}` : agentsOf(t).some(a => a.live) ? "…" : "agent";
   };
+  const replyText = (t: Thread, text: string, reason: "input" | "sent" | "unmount" = "input") => {
+    if (reason === "unmount") return;
+    saveCommentDraft(replyDraftKey(t.artifact_id, t.id), text);
+  };
+  const replied = (t: Thread, body: string) => {
+    const key = replyDraftKey(t.artifact_id, t.id);
+    const done = () => { if (loadCommentDraft(key) === body) clearCommentDraft(key); };
+    const r = onReply(t, body) as unknown;
+    if (!(r instanceof Promise)) { done(); return; }
+    return r.then(done);
+  };
   const noop = () => {};
 </script>
 
@@ -119,7 +131,8 @@
           onpointerenter={() => { if (unfolded.includes(t.id)) onFreshen(t); }} onfocusin={() => { if (unfolded.includes(t.id)) onFreshen(t); }}>
           <ThreadCard {t} now={clock.now} {me} {selected} file={t.anchor.file} history={historyOf(t, versionsOf(t), names(t))} outdated={false} agent="agent"
             versions={versionsOf(t)} when={relativeTime(lastActivity(t), clock.now)} fold={fold(t)} {clip} {onSeen}
-            onSelect={noop} onSend={x => onSend(x, targetOf(x))} {onResolve} {onReply}>
+            draft={loadCommentDraft(replyDraftKey(t.artifact_id, t.id))} onReplyText={replyText}
+            onSelect={noop} onSend={x => onSend(x, targetOf(x))} {onResolve} onReply={replied}>
             {#snippet badge()}<span class={`state ${st}`}>{STATUS[st]}</span>{/snippet}
             {#snippet meta()}
               {#if g.page.merged && t.page_path}<span class="at" title={t.page_path}>at {t.page_path}</span>{/if}

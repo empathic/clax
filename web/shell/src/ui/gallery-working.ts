@@ -29,7 +29,7 @@ export class CardSync extends Sync {
     const main = document.querySelector("main.gal");
     if (this.#sites || !main || !(this.gallery.list() ?? []).some(a => a.live)) return;
     const target = document.createElement("div");
-    main.insertBefore(target, main.querySelector(".gfoot"));
+    main.insertBefore(target, main.querySelector(":scope > .gfoot-slot, :scope > .gfoot"));
     this.#sites = { target, view: mount(GallerySites, { target }) };
   }
   override stop(): void {

@@ -13,10 +13,25 @@
 
   // `inline`: a failed post says why in the composer's own status line, in
   // the words `inline` gives for its error.
-  type Props = { draft: Draft; onCancel(): void; onSubmit(body: string): Promise<void>; onText?(text: string): void; onFocused?(): void; onDropped?(): void; send?: boolean; inline?(e: unknown): string };
-  let { draft, onCancel, onSubmit, onText, onFocused, onDropped, send, inline }: Props = $props();
+  type Props = {
+    draft: Draft;
+    initialBody?: string;
+    onCancel(): void;
+    onSubmit(body: string): Promise<void>;
+    onText?(text: string, reason?: "input" | "close", pickId?: string): void;
+    onFocused?(): void;
+    onDropped?(): void;
+    placementStyle?: { left: number; top: number } | null;
+    onFormEl?(el: HTMLElement | undefined): void;
+    send?: boolean;
+    inline?(e: unknown): string;
+  };
+  let { draft, initialBody, onCancel, onSubmit, onText, onFocused, onDropped, placementStyle = null, onFormEl, send, inline }: Props = $props();
   const uid = $props.id();
-  let body = $state("");
+  const pickId = untrack(() => draft.pickId);
+  let body = $state(untrack(() => initialBody ?? ""));
+  let formEl = $state<HTMLElement | undefined>();
+  $effect(() => { onFormEl?.(formEl); return () => onFormEl?.(undefined); });
   let busy = $state(false);
   // A composer the page opened posts only on a pointer's click
   // (`guardedAction`); `hint` says so when a key asked.
@@ -31,7 +46,7 @@
     return () => URL.revokeObjectURL(u);
   });
   // The composer is keyed by its pick: closing it tells the owner the text is gone.
-  onDestroy(() => onText?.(""));
+  onDestroy(() => onText?.("", "close", pickId));
 
   let textarea: HTMLTextAreaElement | undefined;
   // The viewer types at once: focus moves from the page to the textarea as
@@ -41,7 +56,10 @@
   const focus = (el: HTMLTextAreaElement) => {
     textarea = el;
     el.focus();
-    untrack(() => onFocused?.());
+    untrack(() => {
+      if (body.length > 0) el.setSelectionRange(body.length, body.length);
+      onFocused?.();
+    });
   };
 
   const canPost = $derived(!busy && !!body.trim() && !draft.capturing);
@@ -109,7 +127,7 @@
     : `No screenshot${draft.clipError ? `: ${draft.clipError}` : ""}`);
 </script>
 
-<form class="composer" onsubmit={e => { e.preventDefault(); request(); }}>
+<form class="composer" class:anchored={!!placementStyle} style:left={placementStyle ? `${placementStyle.left}px` : undefined} style:top={placementStyle ? `${placementStyle.top}px` : undefined} bind:this={formEl} onsubmit={e => { e.preventDefault(); request(); }}>
   <p class="composer-quote">{composerQuote(draft)}</p>
   {#if draft.anchor.file !== INDEX_FILE}<p class="file-label muted small">on {draft.anchor.file}</p>{/if}
   {#if clipUrl}
@@ -118,7 +136,7 @@
     <p class="muted small" id={`${uid}-status`} role="status">{status}</p>
   {/if}
   <textarea {@attach focus} rows={3} placeholder="Comment… (@agent sends it to the agent)" value={body}
-    oninput={e => { const v = e.currentTarget.value; drop(); body = v; onText?.(v); }}
+    oninput={e => { const v = e.currentTarget.value; drop(); body = v; onText?.(v, "input", pickId); }}
     onkeydown={e => {
       if (e.key === "Escape") onCancel();
       else if (isSubmitKey(e)) {
