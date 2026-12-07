@@ -42,7 +42,8 @@
       const tt = p.ctl.tagTicket();
       try {
         const r = await changeArtifactTags(p.ctl.id, on ? [t.id] : [], on ? [] : [t.id]);
-        if (!p.ctl.disposed) p.ctl.setTags(tt, { tags: r.tags, may: true });
+        const versions = p.ctl.state.get().tags?.versions;
+        if (!p.ctl.disposed) p.ctl.setTags(tt, versions ? { tags: r.tags, may: true, versions } : { tags: r.tags, may: true });
       } catch (e) {
         error = failure(e);
       }

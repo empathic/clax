@@ -142,13 +142,13 @@ server cannot run `clax` at all, its one tool, `status`, says why, and
 ## Use
 
 ```
-clax publish index.html --dir site   # publish a directory; prints the artifact URL (--json gives the ID)
+clax publish index.html --dir site   # publish a directory (--version-tag <tag>, repeatable); prints the URL
 clax open <ID>                       # open an artifact in the browser, signing it in
 clax login [path]                    # print a one-use sign-in link for a browser
 clax logout                          # end every browser's owner session (each needs clax open again)
 clax list                            # list artifacts (--tag <tag>, repeatable: only those carrying every tag)
 clax tags                            # list the tags; the owner makes them: clax tags create|edit|delete
-clax tag <ID> --add draft --remove x # add or remove an artifact's tags (existing tags only)
+clax tag <ID> --add draft --remove x # add, remove, --set, or --clear artifact tags (or --version <N> for version tags)
 clax read <ID> --path style.css      # print a published file (--json gives the read tool's result)
 clax asset upload <ID> photo.png     # upload assets; prints each asset URL
 clax comments                        # open comment threads on every artifact, newest activity first (--all adds resolved)
@@ -156,7 +156,7 @@ clax comments <ID>                   # one artifact's threads
 clax comments <ID>#2                 # show thread #2 in full (also: a thread ID)
 clax comments reply <ID>#2 "Thanks"  # reply as you (- reads stdin); also resolve, reopen, send
 clax comments name "Alex"            # your name, in the CLI and every browser of yours
-clax versions <ID>                   # versions: label, publisher, time, threads addressed
+clax versions <ID>                   # versions: label, tags, publisher, time, threads addressed (--tag <tag> filters; `clax versions tag <ID> <N>` tags a version)
 clax db get <ID> tasks t1            # the page database: get, list, query, set, update, delete, str-replace, batch
 clax queue create <name> --origin <ORIGIN> --write-env .env  # make a queue and its service grant; run by an agent, ask its person for one and wait
 clax queue ls --queue <QID>          # a report queue's active reports (CLAX_QUEUE sets the queue; --state all for every state)
@@ -229,6 +229,8 @@ A host registers its surface with the local daemon at run time, with the daemon'
 A new artifact needs a title: `--title`, or else the page's `<title>`. Updates keep the current title unless `--title` is given.
 
 Tags sort the gallery. The owner keeps one list of them, each a name, a colour (`gray`, `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink` or `brown`) and an optional description: `clax tags create design --colour blue --description "Waiting on a design pass"`, `clax tags edit design --name "Design review"` (the artifacts carrying it follow the rename), `clax tags delete design` (removes it from every artifact). Anyone who may see an artifact sees its tags. The owner tags any artifact, and a person the artifacts they made; agents apply existing tags (`clax publish page.html --tags design,draft`, or the `tag` tool) and never make one: a tag that is not on the list is refused, naming the ones that are.
+
+Version tags are lightweight per-artifact labels pinned to specific versions (`v1.0`, `demo`, `approved`, `rc1`) and created on the fly without instance-owner setup (1–64 characters, no `/`, up to 20 per version, unique ignoring case): attach them at publish time (`clax publish page.html --version-tag v1.0 --version-tag demo`) or after publishing (`clax tag <ID> --version 1 --add v1.0 --remove rc1`, `clax tag <ID> --version 1 --set final`, `clax tag <ID> --version 1 --clear`, or `clax versions tag <ID> 1 --add v1.0`), and filter versions with `clax versions <ID> --tag v1.0`. Anyone who may update the artifact (owner, editors, and permitted agents) can manage its version tags.
 
 To serve connected people on the LAN, stop a running daemon first, then run `clax serve --bind 0.0.0.0`. A local daemon serves this machine: from another machine it answers only connected people's machines and browsers (People, below), and refuses anyone else (403 `forbidden_host`). Each artifact's page is served on its own site, `http://<artifact ID>.localhost:<port>`, which resolves on this machine alone, so the pages themselves open only here; a connected person's browser on another machine has the inbox, People and the comments, not the pages.
 

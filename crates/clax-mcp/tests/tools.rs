@@ -1524,6 +1524,7 @@ async fn tags_lists_publish_applies_tag_changes_and_list_filters() {
             url_or_id: id.clone(),
             add: Some(vec!["final".into()]),
             remove: Some(vec!["draft".into()]),
+            ..Default::default()
         }))
         .await);
     assert_eq!(
@@ -1535,6 +1536,7 @@ async fn tags_lists_publish_applies_tag_changes_and_list_filters() {
             url_or_id: id.clone(),
             add: Some(vec!["urgent".into()]),
             remove: None,
+            ..Default::default()
         }))
         .await);
     assert_eq!(e["error"]["code"], "unknown_tag", "{e}");
@@ -1613,4 +1615,119 @@ async fn a_publish_whose_tags_are_refused_lands_and_reports_tags_error() {
     assert_eq!(r["version"], 2, "{r}");
     assert_eq!(r["tags_error"]["code"], "too_many_tags", "{r}");
     assert_eq!(r["tags"].as_array().unwrap().len(), max, "{r}");
+}
+
+#[tokio::test]
+async fn version_tags_on_publish_read_and_tag_tool() {
+    let ts = TestServer::spawn().await;
+    let t = tools_for(&ts);
+
+    // Invalid version_tags fail before publishing anything.
+    let e = err(t
+        .publish(Parameters(PublishArgs {
+            version_tags: Some(vec!["ok".into(), "bad/tag".into()]),
+            ..html("Ver", "<p>v1</p>")
+        }))
+        .await);
+    assert_eq!(e["error"]["code"], "invalid_tag", "{e}");
+    assert_eq!(
+        ok(t.list(Parameters(ListArgs::default())).await)["artifacts"],
+        serde_json::json!([])
+    );
+
+    // Publish with version_tags returns version_tags; read returns tags.
+    let p = ok(t
+        .publish(Parameters(PublishArgs {
+            version_tags: Some(vec!["  v1.0 ".into(), "Demo".into()]),
+            ..html("Ver", "<p>v1</p>")
+        }))
+        .await);
+    let id = p["artifact_id"].as_str().unwrap().to_string();
+    assert_eq!(
+        p["version_tags"],
+        serde_json::json!(["Demo", "v1.0"]),
+        "{p}"
+    );
+    let r = ok(t
+        .read(Parameters(ReadArgs {
+            url_or_id: id.clone(),
+            ..Default::default()
+        }))
+        .await);
+    assert_eq!(r["tags"], serde_json::json!(["Demo", "v1.0"]), "{r}");
+
+    // Publish v2 without version_tags: version_tags omitted from result, read has [].
+    let p2 = ok(t
+        .publish(Parameters(PublishArgs {
+            id: Some(id.clone()),
+            ..html("Ver", "<p>v2</p>")
+        }))
+        .await);
+    assert!(p2.get("version_tags").is_none(), "{p2}");
+    let r2 = ok(t
+        .read(Parameters(ReadArgs {
+            url_or_id: id.clone(),
+            version: Some(2),
+            ..Default::default()
+        }))
+        .await);
+    assert_eq!(r2["tags"], serde_json::json!([]), "{r2}");
+
+    // `tag` with `version` adds, removes, replaces, and clears.
+    let patched = ok(t
+        .tag(Parameters(TagArgs {
+            url_or_id: id.clone(),
+            version: Some(1),
+            add: Some(vec!["shipped".into()]),
+            remove: Some(vec!["demo".into()]),
+            tags: None,
+        }))
+        .await);
+    assert_eq!(patched["version"], 1);
+    assert_eq!(patched["changed"], true);
+    assert_eq!(patched["tags"], serde_json::json!(["shipped", "v1.0"]));
+
+    let replaced = ok(t
+        .tag(Parameters(TagArgs {
+            url_or_id: id.clone(),
+            version: Some(1),
+            tags: Some(vec!["final".into()]),
+            ..Default::default()
+        }))
+        .await);
+    assert_eq!(replaced["tags"], serde_json::json!(["final"]));
+    assert_eq!(replaced["changed"], true);
+
+    let cleared = ok(t
+        .tag(Parameters(TagArgs {
+            url_or_id: id.clone(),
+            version: Some(1),
+            tags: Some(vec![]),
+            ..Default::default()
+        }))
+        .await);
+    assert_eq!(cleared["tags"], serde_json::json!([]));
+    assert_eq!(cleared["changed"], true);
+
+    // Rejects combining `tags` with `add`/`remove`, and rejects `version: 0`.
+    let e = err(t
+        .tag(Parameters(TagArgs {
+            url_or_id: id.clone(),
+            version: Some(1),
+            add: Some(vec!["a".into()]),
+            tags: Some(vec!["b".into()]),
+            ..Default::default()
+        }))
+        .await);
+    assert_eq!(e["error"]["code"], "invalid_args", "{e}");
+
+    let e = err(t
+        .tag(Parameters(TagArgs {
+            url_or_id: id,
+            version: Some(0),
+            add: Some(vec!["a".into()]),
+            ..Default::default()
+        }))
+        .await);
+    assert_eq!(e["error"]["code"], "invalid_args", "{e}");
 }

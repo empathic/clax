@@ -165,11 +165,11 @@ export type ViewState = {
   /** The overlays the Clax app's host draws itself (`claxHost.init`'s
    * `native`, `app/host.ts`): the stage draws no web version of these. */
   native?: readonly string[];
-  /** The artifact's tags and whether the viewer may set them, as last
-   * refetched or set (a `tags` event, the tag editor); null: as `data`
-   * says (`view/title-tags.ts` `tagsOf`). Kept apart from `data`, whose
+  /** The artifact's tags and whether the viewer may set them (plus fresh
+   * `versions` carrying per-version tags after a refetch or edit); null: as
+   * `data` says (`view/title-tags.ts` `tagsOf`). Kept apart from `data`, whose
    * replacement starts a new capability host. */
-  tags: { tags: TagRef[]; may: boolean } | null;
+  tags: { tags: TagRef[]; may: boolean; versions?: Version[] } | null;
   /** The other sites Clax's lockdown blocked the greeted page from
    * (`clax:blocked`, `blocked.ts`), first reported first: text the page
    * sent, for the notice to name. Empty for a new document. */
@@ -285,12 +285,12 @@ export class ArtifactController {
   /** The declaration in force the capability host of the shown frame was built with. */
   private served: Declared = {};
   private tagsShown = 0;
-  /** A ticket for a request whose answer carries the artifact's tags (a
-   * refetch, the tag editor's change), taken as it starts. */
+  /** A ticket for a request whose answer carries the artifact's or a version's
+   * tags (a refetch, an editor's change), taken as it starts. */
   tagTicket(): number { return ++this.tagsAsked; }
   /** Shows `v`, the tags answered to ticket `t`'s request, unless the answer
    * to a request started later is shown already. */
-  setTags(t: number, v: { tags: TagRef[]; may: boolean }): void {
+  setTags(t: number, v: { tags: TagRef[]; may: boolean; versions?: Version[] }): void {
     if (t < this.tagsShown) return;
     this.tagsShown = t;
     this.set({ tags: v });

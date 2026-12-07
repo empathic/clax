@@ -351,7 +351,7 @@ pub(super) fn segment(h: &History, closed: bool) -> String {
 }
 
 /// The `seq` of the golden history's last row (`tests/toolpath/history.json`).
-const LAST_SEQ: i64 = 131;
+const LAST_SEQ: i64 = 132;
 
 #[test]
 fn a_cloudflare_token_change_is_not_called_a_model_key() {
@@ -3033,4 +3033,79 @@ fn a_whole_artifact_thread_is_recorded_and_exported_under_every_redaction() {
         );
         assert_eq!(change["structural"]["anchor"]["file"], "");
     }
+}
+
+#[test]
+fn version_tags_audit_redacts_tag_strings_under_no_text_while_keeping_version_number() {
+    use crate::test_util::{DAEMON, artifact, store};
+    let (_dir, st) = store();
+    let aid = artifact(&st, None);
+    st.edit_version_tags(
+        DAEMON,
+        &aid,
+        1,
+        None,
+        &crate::version_tags::VersionTagEdit::Change {
+            add: vec!["secret-codename".into()],
+            remove: Vec::new(),
+        },
+    )
+    .unwrap();
+    let h = history();
+    let plain = parse(&store_export(&st, &h, &project::Export::default()).unwrap());
+    let redacted = parse(
+        &store_export(
+            &st,
+            &h,
+            &project::Export {
+                redaction: Redaction {
+                    no_text: true,
+                    ..Redaction::NONE
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    );
+    let step_of = |doc: &Value| {
+        doc["paths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|p| p["steps"].as_array().unwrap())
+            .find(|s| s["meta"]["clax"]["kind"] == "version.tags")
+            .expect("a version.tags step")
+            .clone()
+    };
+    let s_plain = step_of(&plain);
+    let c_plain = s_plain["change"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    assert_eq!(c_plain["structural"]["n"], 1);
+    assert_eq!(c_plain["structural"]["tags"], json!(["secret-codename"]));
+    assert_eq!(c_plain["structural"]["added"], json!(["secret-codename"]));
+
+    let s_red = step_of(&redacted);
+    let c_red = s_red["change"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    assert_eq!(c_red["structural"]["n"], 1);
+    assert!(
+        !c_red["structural"].to_string().contains("secret-codename"),
+        "tag text must redact under no_text: {c_red}"
+    );
+    assert!(
+        c_red["structural"]["tags"].get("redacted").is_some(),
+        "{c_red}"
+    );
+    assert!(
+        c_red["structural"]["added"].get("redacted").is_some(),
+        "{c_red}"
+    );
 }

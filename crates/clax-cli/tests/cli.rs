@@ -222,6 +222,91 @@ fn tags_are_made_applied_listed_and_deleted_from_the_command_line() {
 }
 
 #[test]
+fn version_tags_are_published_edited_and_filtered_from_the_command_line() {
+    let e = Env::new();
+    let v1 = write(e.dir.path(), "v1.html", "<title>Release</title><p>1</p>");
+    let v2 = write(e.dir.path(), "v2.html", "<title>Release</title><p>2</p>");
+
+    // Publish v1 with repeatable --version-tag.
+    let p1 = json_of(
+        &e,
+        &[
+            "publish",
+            "--port",
+            "0",
+            "--version-tag",
+            "v1.0",
+            "--version-tag",
+            "client-demo",
+            v1.to_str().unwrap(),
+        ],
+    );
+    let id = p1["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        p1["version_tags"],
+        serde_json::json!(["client-demo", "v1.0"])
+    );
+
+    // Publish v2 without tags, then tag it via `clax tag --version` and `clax versions tag`.
+    json_of(&e, &["publish", "--id", &id, v2.to_str().unwrap()]);
+    let t = json_of(
+        &e,
+        &[
+            "tag",
+            &id,
+            "--version",
+            "2",
+            "--add",
+            "v2.0",
+            "--add",
+            "client-demo",
+        ],
+    );
+    assert_eq!(t["version"], 2);
+    assert_eq!(t["tags"], serde_json::json!(["client-demo", "v2.0"]));
+
+    let t = json_of(
+        &e,
+        &[
+            "versions", "tag", &id, "2", "--remove", "v2.0", "--add", "shipped",
+        ],
+    );
+    assert_eq!(t["tags"], serde_json::json!(["client-demo", "shipped"]));
+
+    // `clax versions` shows tags in text and JSON, and filters via --tag.
+    e.cmd()
+        .args(["versions", &id])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("[client-demo, shipped]"));
+
+    let only_shipped = json_of(&e, &["versions", &id, "--tag", "SHIPPED"]);
+    let ns: Vec<u64> = only_shipped["versions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["n"].as_u64().unwrap())
+        .collect();
+    assert_eq!(ns, vec![2]);
+
+    let both = json_of(&e, &["versions", &id, "--tag", "client-demo"]);
+    let ns: Vec<u64> = both["versions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["n"].as_u64().unwrap())
+        .collect();
+    assert_eq!(ns, vec![2, 1]);
+
+    // `--set` replaces and `--clear` empties.
+    let set = json_of(&e, &["versions", "tag", &id, "1", "--set", "archived"]);
+    assert_eq!(set["tags"], serde_json::json!(["archived"]));
+    let cleared = json_of(&e, &["tag", &id, "--version", "1", "--clear"]);
+    assert_eq!(cleared["tags"], serde_json::json!([]));
+    e.stop();
+}
+
+#[test]
 fn a_publish_whose_tags_are_refused_publishes_and_exits_non_zero() {
     let e = Env::new();
     let index = write(e.dir.path(), "index.html", "<title>Full</title><p>1</p>");
@@ -1160,6 +1245,7 @@ fn read_prints_the_read_tool_result() {
             "content_type": "text/html",
             "truncated": false,
             "size": 24,
+            "tags": [],
             "content": "<title>Read</title><p>v2",
             "feedback": [],
         })

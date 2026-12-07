@@ -282,6 +282,13 @@ pub enum Event {
         #[serde(skip)]
         carriers: Vec<String>,
     },
+    /// A version's lightweight tags changed ([`crate::version_tags`]). Only
+    /// the artifact's stream topic carries it (never the gallery, never
+    /// `/api/events`, carrying no tag text).
+    VersionTags {
+        artifact_id: String,
+        n: u32,
+    },
 }
 
 impl Event {
@@ -301,6 +308,7 @@ impl Event {
             | Event::Presence { artifact_id, .. }
             | Event::Comments { artifact_id, .. }
             | Event::Permissions { artifact_id }
+            | Event::VersionTags { artifact_id, .. }
             | Event::Doc { artifact_id, .. } => artifact_id,
             Event::Site { .. } => "",
             // Owner-only; it belongs to no artifact's routing.
@@ -354,6 +362,7 @@ impl Event {
             Event::Comments { .. } => "comments",
             Event::Permissions { .. } => "permissions",
             Event::Tags { .. } => "tags",
+            Event::VersionTags { .. } => "version_tags",
         }
     }
 }
@@ -636,6 +645,10 @@ mod tests {
             Event::Tags {
                 artifact_id: None,
                 carriers: vec![],
+            },
+            Event::VersionTags {
+                artifact_id: "a".into(),
+                n: 1,
             },
             Event::Comments {
                 artifact_id: "a".into(),

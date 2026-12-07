@@ -781,7 +781,8 @@ impl Vis {
     }
 
     /// Version `v`'s view `view`: its label and note null when the reader
-    /// may not see them, and each file it may not see left out of `files`,
+    /// may not see them, its version `tags` filtered to authors the reader
+    /// may see, and each file it may not see left out of `files`,
     /// counted in `files_withheld` (with the version's `content_sha256`
     /// null when any is).
     pub fn filter_version(&self, v: &Version, view: &mut Value) {
@@ -791,8 +792,29 @@ impl Vis {
         if !vis.sees(&visibility::authors_of_version(v), &v.artifact_id, None) {
             placeholder::version_text(view);
         }
+        if let Some(arr) = view.get_mut("tags").and_then(Value::as_array_mut) {
+            arr.retain(|t| {
+                t.as_str().is_some_and(|tag| {
+                    let author = v.authors.tags.get(tag).and_then(Option::as_deref);
+                    vis.sees(&[Author::of_token(author)], &v.artifact_id, None)
+                })
+            });
+        }
         let hidden = withheld_files(vis, v);
         placeholder::version_files(view, &hidden);
+    }
+
+    /// Version tags on artifact `aid` visible to this reader: keeps only
+    /// tags authored by people the reader is approved to see (for non-agent
+    /// callers, every tag).
+    pub fn filter_version_tags(&self, aid: &str, tags: &[(String, Option<String>)]) -> Vec<String> {
+        let Some(vis) = self.filtering() else {
+            return tags.iter().map(|(t, _)| t.clone()).collect();
+        };
+        tags.iter()
+            .filter(|(_, person)| vis.sees(&[Author::of_token(person.as_deref())], aid, None))
+            .map(|(t, _)| t.clone())
+            .collect()
     }
 
     /// A view of version `v`'s `files` (`{files, version}`): each file the
@@ -1269,5 +1291,140 @@ impl<'a> Withhold<'a> {
             placeholder::thread_summary(view, count, &authors, approval);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[warn(clippy::disallowed_methods)]
+mod tests {
+    use super::*;
+    use clax_core::Home;
+    use clax_core::audit::AuditCtx;
+    use clax_core::model::VersionAuthors;
+    use clax_store::approvals::{Scope, Via};
+    use clax_store::people::InvitePerson;
+    use std::collections::BTreeMap;
+
+    fn add_person(st: &Store, name: &str) -> String {
+        let (_inv, secret) = st
+            .create_invite(&AuditCtx::DAEMON, InvitePerson::New(name.into()), None)
+            .unwrap();
+        st.redeem_invite_in_browser(&AuditCtx::DAEMON, secret.expose())
+            .unwrap()
+            .who
+            .viewer
+            .public_id
+    }
+
+    #[test]
+    fn filter_version_and_version_tags_isolate_unapproved_authors() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = Store::open(&Home::at(dir.path().join("ax"))).unwrap();
+        let owner_id = st
+            .hosted_setup(&AuditCtx::DAEMON, "Owner")
+            .unwrap()
+            .who
+            .viewer
+            .public_id;
+        let aid = "abcdefghjkmn";
+        let sam = add_person(&st, "Sam");
+        let bob = add_person(&st, "Bob");
+        let carol = add_person(&st, "Carol");
+
+        // Sam's agent approves Bob (everywhere) and always sees Sam,
+        // but has NOT approved Carol or Owner yet.
+        st.approve(
+            &AuditCtx::DAEMON,
+            Some(&sam),
+            &bob,
+            Scope::Everywhere,
+            Via::Shell,
+        )
+        .unwrap();
+        let vf = VisFor {
+            reader: Some(Reader::Person(sam.clone())),
+            generation: st.visibility_generation(),
+            agent: Some(None),
+            handles: Handles::None,
+            viewer: DeliveryViewer::Visitor,
+            clip_links: None,
+        };
+        let vis = vf.build(&st).unwrap();
+
+        let raw = vec![
+            ("by-bob".to_string(), Some(bob.clone())),
+            ("by-carol".to_string(), Some(carol.clone())),
+            ("by-owner".to_string(), None),
+            ("by-sam".to_string(), Some(sam.clone())),
+        ];
+        // Sam has not approved the owner unless explicitly approved; check
+        // owner vs approved vs self vs unapproved.
+        assert_eq!(
+            vis.filter_version_tags(aid, &raw),
+            vec!["by-bob".to_string(), "by-sam".to_string()]
+        );
+
+        // Now approve the owner as well: owner tag becomes visible, Carol still hidden.
+        st.approve(
+            &AuditCtx::DAEMON,
+            Some(&sam),
+            &owner_id,
+            Scope::Everywhere,
+            Via::Shell,
+        )
+        .unwrap();
+        let vf2 = VisFor {
+            generation: st.visibility_generation(),
+            ..vf
+        };
+        let vis2 = vf2.build(&st).unwrap();
+        assert_eq!(
+            vis2.filter_version_tags(aid, &raw),
+            vec![
+                "by-bob".to_string(),
+                "by-owner".to_string(),
+                "by-sam".to_string()
+            ]
+        );
+
+        let mut tag_authors = BTreeMap::new();
+        for (t, p) in &raw {
+            tag_authors.insert(t.clone(), p.clone());
+        }
+        let v = Version {
+            artifact_id: aid.into(),
+            n: 1,
+            label: Some("lbl".into()),
+            created_at: "2026-10-06T00:00:00Z".into(),
+            session_id: None,
+            files: BTreeMap::new(),
+            note: None,
+            addresses: Vec::new(),
+            agent: None,
+            agent_harness: None,
+            content_sha256: None,
+            tags: raw.iter().map(|(t, _)| t.clone()).collect(),
+            authors: VersionAuthors {
+                person: None,
+                by_page: false,
+                files: None,
+                tags: tag_authors,
+            },
+        };
+        let mut view = json!(v);
+        vis2.filter_version(&v, &mut view);
+        assert_eq!(view["tags"], json!(["by-bob", "by-owner", "by-sam"]));
+
+        // Non-agent (unfiltered) reader sees all tags including Carol's.
+        let unfiltered = VisFor {
+            reader: None,
+            ..vf2
+        }
+        .build(&st)
+        .unwrap();
+        assert_eq!(
+            unfiltered.filter_version_tags(aid, &raw),
+            vec!["by-bob", "by-carol", "by-owner", "by-sam"]
+        );
     }
 }

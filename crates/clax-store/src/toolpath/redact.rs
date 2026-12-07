@@ -218,7 +218,9 @@ fn body_class(kind: &str, field: &str) -> Class {
         ("artifact.create", "title") => Text,
         ("artifact.create", "capabilities") => Text,
         ("artifact.create", "kind" | "icon" | "contract_version") => Safe,
-        ("version.publish" | "live.snapshot", "note" | "label" | "title") => Text,
+        ("version.publish" | "live.snapshot", "note" | "label" | "title" | "version_tags") => Text,
+        ("version.tags", "n") => Safe,
+        ("version.tags", "tags" | "added" | "removed") => Text,
         (
             "version.publish" | "live.snapshot",
             "n" | "files" | "content_sha256" | "carried" | "addresses" | "by_page" | "origin"

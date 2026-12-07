@@ -26,6 +26,8 @@ export type ArtifactEvent =
   /** The artifact's tags changed (`artifact_id`), or the list renamed,
    * recoloured or deleted one it carries (`artifact_id` null): refetch it. */
   | { type: "tags"; artifact_id: string | null }
+  /** A version's lightweight tags changed: refetch that version's tags. */
+  | { type: "version_tags"; artifact_id: string; version: number }
   /** The artifact's Comments switch is now `comments` (a sharer turned it). */
   | { type: "comments"; artifact_id: string; comments: boolean }
   /** The artifact's capability approval changed (an approval or a withdrawal): refetch it and its declaration in force. */

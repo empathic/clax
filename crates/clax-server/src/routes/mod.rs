@@ -73,6 +73,7 @@ pub mod tags;
 pub mod threads;
 pub mod token;
 pub mod toolpath;
+pub mod version_tags;
 pub mod viewers;
 pub mod watches;
 pub mod working;

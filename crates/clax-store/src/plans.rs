@@ -281,6 +281,16 @@ fn seed_inbox(c: &Connection, ts: &dyn Fn(usize) -> String) {
             .unwrap();
         }
     }
+    for a in 0..ARTIFACTS {
+        for tag in ["demo", "v1.0"] {
+            c.execute(
+                "INSERT INTO version_tags (artifact_id, version_n, tag, fold, person, created_at)
+                 VALUES (?1, 1, ?2, ?2, NULL, ?3)",
+                params![format!("art{a:04}"), tag, ts(a)],
+            )
+            .unwrap();
+        }
+    }
     for (n, q) in (0..QUESTIONS).step_by(4).enumerate() {
         c.execute(
             "INSERT INTO inbox_items (id, kind, key, question_id, session_id, harness, created_at)
@@ -742,6 +752,18 @@ fn hot_queries() -> Vec<Hot> {
             "SELECT artifact_id FROM artifact_tags WHERE tag_id = ?1".into(),
             vec![t("t_0000000001")],
             &["artifact_tags_by_tag"],
+        ),
+        (
+            "version tags of an artifact",
+            super::version_tags::VERSION_TAGS_OF_ARTIFACT_SQL.into(),
+            vec![aid.clone()],
+            &["version_tags_by_artifact"],
+        ),
+        (
+            "version tags of one version",
+            super::version_tags::VERSION_TAGS_OF_VERSION_SQL.into(),
+            vec![aid.clone(), Value::Integer(1)],
+            &["version_tags_by_artifact"],
         ),
         (
             "attention of one artifact",

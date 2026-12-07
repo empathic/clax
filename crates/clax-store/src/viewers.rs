@@ -390,6 +390,7 @@ fn fold(
         ("sessions", "person"),
         ("artifacts", "person"),
         ("versions", "person"),
+        ("version_tags", "person"),
         ("assets", "person"),
     ] {
         tx.execute(

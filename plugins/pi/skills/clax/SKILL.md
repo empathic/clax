@@ -166,10 +166,13 @@ Arguments:
 - `capabilities` (object, optional): the page's runtime capabilities
   declaration, as a full set, written as the version's `clax.json` (see
   "Runtime capabilities").
+- `version_tags` (array of strings, optional): freeform per-artifact labels
+  (1–64 characters, max 20) attached to this version atomically at publish time.
 
 Returns `artifact_id`, `url` (for the person), `version` (the new version
-number), `title`, `files` (the published paths), `note`, `note_truncated`, and
-`addressed` (the thread IDs linked to the new version), and `waiting` when a declared capability awaits approval in Clax.
+number), `title`, `files` (the published paths), `note`, `note_truncated`,
+`addressed` (the thread IDs linked to the new version), `version_tags` (when
+non-empty), and `waiting` when a declared capability awaits approval in Clax.
 
 Update workflow: the `version` from the last `publish` or `read` of that artifact
 is the `if_version` for the next update. Pass it whenever you might not be the
@@ -193,7 +196,8 @@ Arguments: `url_or_id` (string, required; a URL naming a version such as
 (defaults to the URL's version, else current), `max_bytes` (default 200000).
 
 Returns `artifact_id`, `version`, `path`, `content_type`, `size`, `truncated`,
-and `content` for text or `content_base64` for binary files under the cap.
+`tags` (the version's tags), and `content` for text or `content_base64` for
+binary files under the cap.
 
 ### list
 
@@ -219,6 +223,13 @@ started and did not fail within 1.5 s).
 
 Argument: `url_or_id`. Pins to the top of the gallery or removes the pin.
 Returns `artifact_id` and `pinned`.
+
+### tag
+
+Adds, removes, or replaces tags on an artifact or on a specific version.
+Pass `url_or_id`, optional `version` (when set, tags that version with freeform
+labels of 1–64 chars, max 20; without it, applies existing instance tags from
+`tags`), and either `tags` (replaces; `[]` clears) or `add`/`remove`.
 
 ### asset_upload
 
