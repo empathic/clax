@@ -1240,3 +1240,103 @@ test.describe("with a person connected on the LAN", () => {
     }
   });
 });
+
+test("auto-reloads on agent changes without stale snapshots, defers while busy, and persists the per-origin toggle", async ({ live }) => {
+  const { siteUrl } = live;
+  const h = hook(live);
+  const session = await api(live, "/api/sessions", { method: "POST", body: JSON.stringify({ harness: "claude", harness_session_id: "e2e-autoreload", cwd: "/tmp", pid: null, parent_pid: null }) });
+  const sid: string = session.session?.id ?? session.id;
+  await api(live, `/api/sessions/${sid}/live-watches`, { method: "PUT", body: JSON.stringify({ url: siteUrl }) });
+  const tid = await liveThread(live, siteUrl, "#save", "Save", "Make Save clearer");
+  const aid: string = (await api(live, `/api/live/pages?url=${encodeURIComponent(siteUrl)}`)).page.artifact_id;
+  await api(live, `/api/artifacts/${aid}/threads/${tid}/send`, { method: "POST" });
+
+  const page = await live.ctx.newPage();
+  await page.goto(siteUrl);
+  await expect(page.locator("#save")).toHaveText("Save");
+  const tabId = await tabIdOf(live, siteUrl);
+  await h.comment(tabId, siteUrl);
+  const panel = await SidePanel.open(live, page, tabId);
+  await confirmPairing(live);
+  await expect.poll(() => panel.text()).toContain("Make Save clearer");
+  await expect.poll(() => panel.eval<boolean>('document.querySelector(".auto-reload input")?.checked ?? false')).toBe(true);
+  await expect.poll(async () => (await h.state(tabId))?.resolved[tid]?.found).toBe(true);
+
+  const main = join(live.siteDir, "main.js");
+  // Edit main.js on disk and clear Vite's module cache without emitting an HMR update,
+  // so the change only appears in the browser on a real page reload.
+  const editDisk = (from: string, to: string) => {
+    const text = readFileSync(main, "utf8");
+    expect(text).toContain(from);
+    writeFileSync(main, text.replace(from, to));
+    live.site.moduleGraph.invalidateAll();
+  };
+  const address = async (body: string) => {
+    const r = await api(live, `/api/artifacts/${aid}/threads/${tid}/comments`, { method: "POST", body: JSON.stringify({ body, author_kind: "agent", addressed: true }) }, sid);
+    expect(r.comment?.body, JSON.stringify(r)).toBe(body);
+  };
+  const threadInfo = async () => {
+    const t = (await api(live, `/api/artifacts/${aid}/threads/${tid}`)).thread;
+    return { n: (t.addressed_in as number[]).length, latest: (t.addressed_in as number[]).at(-1) ?? null, pending: t.addressed_pending };
+  };
+
+  // 1. Agent addresses the thread -> real reload happens automatically, and quiet snapshot captures the post-reload DOM.
+  await page.evaluate(() => { (window as unknown as { claxReloadMarker: boolean }).claxReloadMarker = true; });
+  editDisk('const LABEL = "Save"', 'const LABEL = "Save updated"');
+  await expect(page.locator("#save")).toHaveText("Save");
+  await address("Updated label");
+  await expect(page.locator("#save")).toHaveText("Save updated");
+  expect(await page.evaluate(() => (window as unknown as { claxReloadMarker?: boolean }).claxReloadMarker ?? null)).toBeNull();
+  // Set a marker after reload to verify clearing addressed_pending causes no reload loop.
+  await page.evaluate(() => { (window as unknown as { claxPostReload: boolean }).claxPostReload = true; });
+  await expect.poll(async () => { const i = await threadInfo(); return { n: i.n, pending: i.pending }; }).toEqual({ n: 1, pending: null });
+  const v1 = (await threadInfo()).latest!;
+  const snap1 = await fetch(`${live.daemon.base}/api/artifacts/${aid}/versions/${v1}/files/index.html`).then(r => r.text());
+  expect(snap1).toContain(">Save updated</button>");
+  expect(await page.evaluate(() => (window as unknown as { claxPostReload?: boolean }).claxPostReload)).toBe(true);
+
+  // 2. Unsent reply in side panel defers auto-reload; "Reload now" reloads immediately.
+  await panel.eval<void>(`(() => {
+    const input = document.querySelector('input[aria-label="Reply"]');
+    input.value = "Hold on";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+  editDisk('const LABEL = "Save updated"', 'const LABEL = "Save deferred"');
+  await address("Second update");
+  await expect.poll(() => panel.text()).toContain("Page updated. Waiting until you finish.");
+  await expect(page.locator("#save")).toHaveText("Save updated");
+  expect(await page.evaluate(() => (window as unknown as { claxPostReload?: boolean }).claxPostReload)).toBe(true);
+  await panel.click(/^ ?Reload now$/);
+  await expect(page.locator("#save")).toHaveText("Save deferred");
+  await expect.poll(() => panel.text()).not.toContain("Waiting until you finish.");
+  await expect.poll(async () => { const i = await threadInfo(); return { n: i.n, pending: i.pending }; }).toEqual({ n: 2, pending: null });
+
+  // 3. Clearing the unsent reply automatically resumes a deferred reload.
+  editDisk('const LABEL = "Save deferred"', 'const LABEL = "Save resumed"');
+  await address("Third update");
+  await expect.poll(() => panel.text()).toContain("Page updated. Waiting until you finish.");
+  await expect(page.locator("#save")).toHaveText("Save deferred");
+  await panel.eval<void>(`(() => {
+    const input = document.querySelector('input[aria-label="Reply"]');
+    input.value = "";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+  await expect(page.locator("#save")).toHaveText("Save resumed");
+  await expect.poll(async () => { const i = await threadInfo(); return { n: i.n, pending: i.pending }; }).toEqual({ n: 3, pending: null });
+
+  // 4. Toggling Auto-reload OFF suppresses reload and persists across a manual reload.
+  const origin = new URL(siteUrl).origin;
+  await panel.eval<void>('document.querySelector(".auto-reload input").click()');
+  await expect.poll(() => panel.eval<boolean>('document.querySelector(".auto-reload input")?.checked ?? true')).toBe(false);
+  await expect.poll(() => live.sw.evaluate(async o => (await chrome.storage.local.get("autoReload")).autoReload?.[o], origin)).toBe(false);
+  await page.evaluate(() => { (window as unknown as { claxStaysPut: boolean }).claxStaysPut = true; });
+  editDisk('const LABEL = "Save resumed"', 'const LABEL = "Save manual only"');
+  await address("Fourth update while off");
+  await expect.poll(async () => { const i = await threadInfo(); return { n: i.n, pending: i.pending }; }).toEqual({ n: 4, pending: null });
+  expect(await page.evaluate(() => (window as unknown as { claxStaysPut?: boolean }).claxStaysPut)).toBe(true);
+  await expect(page.locator("#save")).toHaveText("Save resumed");
+
+  await page.reload();
+  await expect(page.locator("#save")).toHaveText("Save manual only");
+  await expect.poll(() => panel.eval<boolean>('document.querySelector(".auto-reload input")?.checked ?? true')).toBe(false);
+});

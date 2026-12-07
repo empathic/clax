@@ -20,6 +20,8 @@ describe("messages", () => {
     expect(isFromOverlay({ t: "pick", pickId: "a".repeat(32), url: null, title: "T", snapshot: "<p>", snapshotError: null })).toBe(true);
     expect(isFromOverlay({ t: "quiet", url: null, title: "", snapshot: "<p>", pending: [] })).toBe(false);
     expect(isFromOverlay({ t: "pin", threadId: ULID })).toBe(true);
+    expect(isFromOverlay({ t: "busy", on: true })).toBe(true);
+    expect(isFromOverlay({ t: "busy", on: false })).toBe(true);
     expect(isFromOverlay({ t: "ping" })).toBe(true);
   });
 
@@ -51,6 +53,8 @@ describe("messages", () => {
     expect(isFromOverlay({ t: "resolved", results: new Array(501).fill({ id: ULID, found: true }) })).toBe(false);
     expect(isFromOverlay({ t: "resolved", results: [{ id: "../x", found: true }] })).toBe(false);
     expect(isFromOverlay({ t: "comment-mode", on: "yes" })).toBe(false);
+    expect(isFromOverlay({ t: "busy", on: "yes" })).toBe(false);
+    expect(isFromOverlay({ t: "busy" })).toBe(false);
     expect(isFromOverlay({ t: "pin", threadId: ULID.toLowerCase() })).toBe(false);
   });
 
@@ -333,6 +337,14 @@ describe("messages", () => {
     expect(isFromPanel({ t: "turn-off", origin: "http://localhost:5173" })).toBe(false);
     expect(isFromPanel({ t: "visible", on: false })).toBe(true);
     expect(isFromPanel({ t: "visible", on: "yes" })).toBe(false);
+    expect(isFromPanel({ t: "auto-reload", on: true })).toBe(true);
+    expect(isFromPanel({ t: "auto-reload", on: false })).toBe(true);
+    expect(isFromPanel({ t: "auto-reload", on: "yes" })).toBe(false);
+    expect(isFromPanel({ t: "auto-reload" })).toBe(false);
+    expect(isFromPanel({ t: "reload-now" })).toBe(true);
+    expect(isFromPanel({ t: "reload-now", force: true })).toBe(false);
+    expect(isFromPanel({ t: "busy", on: true })).toBe(true);
+    expect(isFromPanel({ t: "busy", on: "yes" })).toBe(false);
     expect(isFromPanel({ t: "delete", threadId: ULID })).toBe(false);
   });
 
@@ -350,7 +362,7 @@ describe("messages", () => {
       { t: "route", url: "http://x/#/a" }, { t: "capture", pickId, anchor, rect: { x: 0, y: 0, w: 1, h: 1 }, dpr: 1 },
       { t: "pick", pickId, url: "http://x/", title: "T", snapshot: "<p>", snapshotError: null },
       { t: "quiet", url: "http://x/", title: "T", snapshot: "<p>", pending: [] }, { t: "resolved", results: [] }, { t: "comment-mode", on: true },
-      { t: "cancel", pickId }, { t: "pin", threadId: ULID }, { t: "removed" }, { t: "ping" },
+      { t: "busy", on: true }, { t: "cancel", pickId }, { t: "pin", threadId: ULID }, { t: "removed" }, { t: "ping" },
     ];
     const worker = [
       { t: "state", page: null, route: null, threads: [ot()], commentMode: false, pending: false }, { t: "pick-lost", pickId },
@@ -364,6 +376,7 @@ describe("messages", () => {
       { t: "reply", threadId: ULID, body: "ok" }, { t: "resolve", threadId: ULID }, { t: "reopen", threadId: ULID },
       { t: "looked", threadIds: [ULID] }, { t: "set-name", name: "Ana" }, { t: "select", threadId: null }, { t: "comment-mode", on: true },
       { t: "navigate", route: null, artifactId: "7q3k9mzx2b4t" }, { t: "turn-off", tabId: 3 }, { t: "retry" }, { t: "ping" }, { t: "visible", on: true },
+      { t: "auto-reload", on: false }, { t: "reload-now" }, { t: "busy", on: true },
     ];
     const toComposer = [
       { t: "draft", anchor, clipUrl: "data:image/png;base64,iVBORw0KGgo=", clipError: null, capturing: false },

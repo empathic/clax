@@ -16,6 +16,7 @@ import { type ThreadChange, ThreadSync } from "../../../shell/src/view/thread-sy
 import type { Working } from "../../../shell/src/view/working-model";
 import { MAX_FAR, MAX_URL, type OverlayToWorker, type PageView, type PanelState, type PanelToWorker, URL_TOO_LONG, type WorkerToOverlay, type WorkerToPanel, isFromPanel, overlayThread, waitsForSnapshot } from "../messages";
 import type { Api } from "./api";
+import { AutoReload, hasReloadChange } from "./autoreload";
 import { originOf } from "./origins";
 import type { Sites } from "./site";
 
@@ -87,7 +88,7 @@ export const PRESENCE_MS = 30_000;
  * its window, whether it is visible, its hub client (the page's presence
  * topic) and the presence it heard, and its 30 s report. */
 type PanelEntry = {
-  port: chrome.runtime.Port; tabId: number | null; windowId: number; visible: boolean;
+  port: chrome.runtime.Port; tabId: number | null; windowId: number; visible: boolean; busy: boolean;
   hubId: string; aid: string | null; presence: PresenceView[]; beat: ReturnType<typeof setInterval> | null;
 };
 
@@ -114,11 +115,19 @@ type Deps = {
   present?(tabId: number): Promise<boolean>;
   /** Where the tabs are kept across worker restarts (chrome.storage.session). */
   store?: Area;
+  /** Where per-origin preferences (auto-reload) are kept across sessions (chrome.storage.local). */
+  local?: Area;
+  /** Reloads tab `tabId` (`chrome.tabs.reload`). */
+  reloadTab?(tabId: number): Promise<void>;
+  /** Whether tab `tabId` currently has an open pick or composer. */
+  isTabBusy?(tabId: number): boolean;
   /** The window the tab is in now (a tab can move to another): where its panel's owner is reported. */
   windowOf?(tabId: number): Promise<number>;
   /** Every thread of the sites the tabs are on for (spec §7.1). */
   sites?: Pick<Sites, "view" | "follow" | "fromHub" | "origins">;
   now?(): number;
+  after?(ms: number, fn: () => void): unknown;
+  cancel?(handle: unknown): void;
 };
 
 /** How long a closed tab's ID is kept, so an answer still in flight for it writes no record. */
@@ -166,6 +175,10 @@ export class Tabs {
    * (Chrome does not reuse it); a tab turned off keeps it until it is
    * turned on again or closes. */
   private closed = new Map<number, number | null>();
+  /** Tabs whose overlay reported active user input (non-empty text selection or lost composer). */
+  private overlayBusy = new Set<number>();
+  private muteReload = false;
+  private readonly autoReload: AutoReload;
   private viewer: Owner | null = null;
   private streamUp = true;
   private saving = false;
@@ -174,7 +187,32 @@ export class Tabs {
   isReady = false;
 
   constructor(private readonly d: Deps) {
+    this.autoReload = new AutoReload({
+      local: d.local,
+      isBusy: tabId => this.overlayBusy.has(tabId) || this.panelBusy(tabId) || !!this.d.isTabBusy?.(tabId),
+      reloadTab: d.reloadTab,
+      onStateChange: tabId => {
+        if (this.muteReload) return;
+        const s = this.tabs.get(tabId);
+        if (!s) return;
+        this.tellOverlay(tabId, s);
+        this.tellPanels(tabId);
+      },
+      now: d.now,
+      after: d.after,
+      cancel: d.cancel,
+    });
     this.loaded = this.restore().finally(() => { this.isReady = true; this.followSites(); });
+  }
+
+  private panelBusy(tabId: number): boolean {
+    for (const p of this.panels) if (p.tabId === tabId && p.busy) return true;
+    return false;
+  }
+
+  private quietReload<T>(fn: () => T): T {
+    this.muteReload = true;
+    try { return fn(); } finally { this.muteReload = false; }
   }
 
   /** Resolves once the tabs kept before a worker restart are back. */
@@ -210,10 +248,15 @@ export class Tabs {
 
   /** The open threads of the tab's page waiting for a snapshot: what a snapshot taken now covers. */
   pendingIds(tabId: number): string[] {
+    if (this.autoReload.suppressSnapshot(tabId)) return [];
     return (this.tabs.get(tabId)?.threads ?? []).filter(waiting).map(t => t.id);
   }
 
   private async restore(): Promise<void> {
+    await Promise.all([this.autoReload.load(), this.restoreTabs()]);
+  }
+
+  private async restoreTabs(): Promise<void> {
     if (!this.d.store) return;
     try {
       const all = (await this.d.store.get(STORE_KEY))[STORE_KEY];
@@ -313,7 +356,10 @@ export class Tabs {
       .flatMap(p => p.threads.filter(t => t.status === "open").map(t => [t, p.page.path] as const))
       .sort(([a], [b]) => (a.created_at < b.created_at ? 1 : -1)).slice(0, MAX_FAR)
       .map(([t, path]) => ({ ...overlayThread(t), addressed_pending: false, from: t.page_path ?? path }));
-    const m: WorkerToOverlay = { t: "state", page: s.page, route: s.route, threads: [...s.threads.map(overlayThread), ...far].slice(0, 1000), commentMode: s.commentMode, pending: s.pending };
+    const m: WorkerToOverlay = {
+      t: "state", page: s.page, route: s.route, threads: [...s.threads.map(overlayThread), ...far].slice(0, 1000),
+      commentMode: s.commentMode, pending: s.pending && !this.autoReload.suppressSnapshot(tabId),
+    };
     const key = JSON.stringify(m);
     if (this.told.get(tabId) === key) return;
     this.told.set(tabId, key);
@@ -415,6 +461,7 @@ export class Tabs {
     const s = this.tabs.get(tabId);
     if (!s || s.page?.artifact_id !== aid) return;
     const threads = f(s.threads);
+    if (hasReloadChange(s.threads, threads, s.page, s.url)) this.quietReload(() => this.autoReload.trigger(tabId, s.on));
     this.set(tabId, { ...s, threads, pending: pendingOf(threads) });
   }
 
@@ -461,6 +508,7 @@ export class Tabs {
       if (!latest()) return now();
       // Another page: its deltas start with its topics, after this.
       this.syncs.delete(tabId);
+      if (cur.page) this.quietReload(() => this.autoReload.cancel(tabId));
       const next: TabState = {
         ...now(), url, page, route, threads, working, pending: pendingOf(threads), error: null, versions: [], participants: null, resolved: {},
       };
@@ -484,6 +532,7 @@ export class Tabs {
   private tooLong(tabId: number): TabState {
     this.stale.delete(tabId);
     this.syncs.delete(tabId);
+    this.quietReload(() => this.autoReload.cancel(tabId));
     this.d.hub.receive(hubId(tabId), { t: "topics", topics: [] });
     const next: TabState = {
       ...(this.tabs.get(tabId) ?? emptyTab(tabId, "")), url: "", page: null, route: null, threads: [], working: [], pending: false,
@@ -516,8 +565,11 @@ export class Tabs {
    * working after a reload or a hot reload. */
   private newDocument(tabId: number, url: string): void {
     const s = this.tabs.get(tabId) ?? emptyTab(tabId, url);
+    const reloading = this.autoReload.isReloading(tabId);
+    this.quietReload(() => this.autoReload.documentReset(tabId));
+    this.overlayBusy.delete(tabId);
     this.retell(tabId);
-    this.set(tabId, { ...s, overlay: false, commentMode: false, resolved: {}, selected: null });
+    this.set(tabId, { ...s, overlay: false, commentMode: false, resolved: reloading ? s.resolved : {}, selected: reloading ? s.selected : null });
   }
 
   /** Chrome reported a tab Clax is on loading, or done loading (`loaded`),
@@ -588,7 +640,10 @@ export class Tabs {
     const fresh = await this.d.inject(tabId, origin);
     const now = this.tabs.get(tabId);
     if (fresh === null || !now || now.on !== s.on || this.closed.has(tabId)) return null;
-    if (fresh) this.retell(tabId);
+    if (fresh) {
+      this.quietReload(() => this.autoReload.documentReset(tabId));
+      this.retell(tabId);
+    }
     this.set(tabId, { ...now, overlay: true });
     return fresh;
   }
@@ -659,6 +714,8 @@ export class Tabs {
     this.looked.delete(tabId);
     this.told.delete(tabId);
     this.gens.delete(tabId);
+    this.overlayBusy.delete(tabId);
+    this.autoReload.close(tabId);
     this.d.hub.detach(hubId(tabId));
     this.persist();
     this.followSites();
@@ -753,6 +810,29 @@ export class Tabs {
     if (s) this.set(tabId, { ...s, commentMode: on });
   }
 
+  /** Persists auto-reload on/off for the tab's origin and syncs every tab and panel on that origin. */
+  setAutoReload(tabId: number, on: boolean): void {
+    const origin = this.tabs.get(tabId)?.on;
+    if (!origin) return;
+    this.quietReload(() => this.autoReload.setEnabled(origin, on));
+    for (const s of this.tabs.values()) {
+      if (s.on !== origin) continue;
+      this.tellOverlay(s.tabId, s);
+      this.tellPanels(s.tabId);
+    }
+  }
+
+  /** Reloads tab `tabId` immediately (only when Clax is enabled in it), overriding busy deferral and cooldown. */
+  reloadNow(tabId: number): void {
+    if (!this.tabs.get(tabId)?.on) return;
+    this.autoReload.reloadNow(tabId);
+  }
+
+  /** Re-checks busy state for tab `tabId` after an external busy source (such as `Picks`) finishes. */
+  checkReload(tabId: number): void {
+    this.autoReload.checkBusy(tabId);
+  }
+
   /** A thread an action answered with, applied at once (the stream brings it too). */
   applied(tabId: number, thread: Thread): void {
     const aid = this.tabs.get(tabId)?.page?.artifact_id;
@@ -784,7 +864,12 @@ export class Tabs {
   async fromOverlay(tabId: number, _windowId: number, m: OverlayToWorker, senderUrl?: string): Promise<unknown> {
     await this.loaded;
     // An overlay at its start (its first route): it hears the whole state.
-    if (m.t === "route") { this.told.delete(tabId); await this.route(tabId, m.url, this.stale.has(tabId)); return; }
+    if (m.t === "route") {
+      this.quietReload(() => this.autoReload.overlayRoute(tabId));
+      this.told.delete(tabId);
+      await this.route(tabId, m.url, this.stale.has(tabId));
+      return;
+    }
     const known = this.tabs.get(tabId);
     if ((!known || this.stale.has(tabId)) && (senderUrl ?? known?.url)) await this.route(tabId, (senderUrl ?? known?.url)!, true);
     const s = this.tabs.get(tabId) ?? emptyTab(tabId, senderUrl ?? "");
@@ -798,6 +883,11 @@ export class Tabs {
         return;
       }
       case "comment-mode": this.set(tabId, { ...s, commentMode: m.on }); return;
+      case "busy":
+        if (m.on) this.overlayBusy.add(tabId);
+        else this.overlayBusy.delete(tabId);
+        this.autoReload.checkBusy(tabId);
+        return;
       case "pin": this.set(tabId, { ...s, selected: m.threadId }); return;
       case "removed": this.set(tabId, { ...s, overlay: false, error: { code: "overlay_removed", message: "The page removed Clax's overlay." } }); return;
       default: return; // capture, pick, quiet and cancel are the pick flow's (`Picks`); ping keeps the worker alive
@@ -810,6 +900,8 @@ export class Tabs {
       tabId, url: s?.url ?? null, page: s?.page ?? null, route: s?.route ?? null, threads: s?.threads ?? [], resolved: s?.resolved ?? {},
       versions: s?.versions ?? [], working: s?.working ?? [], participants: s?.participants ?? null, viewer: this.viewer,
       commentMode: s?.commentMode ?? false, enabled: !!s?.on, selected: s?.selected ?? null, error: s?.error ?? null,
+      autoReload: s?.on ? this.autoReload.isEnabled(s.on) : true,
+      reloadState: tabId !== null ? this.autoReload.state(tabId) : "idle",
     };
   }
 
@@ -822,14 +914,16 @@ export class Tabs {
     const windowId = Number(name);
     if (!/^\d{1,15}$/.test(name) || !Number.isSafeInteger(windowId)) { port.disconnect(); return false; }
     const entry: PanelEntry = {
-      port, tabId: null, windowId, visible: false,
+      port, tabId: null, windowId, visible: false, busy: false,
       hubId: `panel:${++this.panelSeq}`, aid: null, presence: [], beat: null,
     };
     this.panels.add(entry);
     port.onMessage.addListener((m: unknown) => {
       if (!isFromPanel(m)) return;
       if (m.t === "watch-tab") {
+        const prev = entry.tabId;
         entry.tabId = m.tabId;
+        if (prev !== null && prev !== m.tabId && entry.busy) this.autoReload.checkBusy(prev);
         this.followPage(entry);
         this.tellPanel(entry);
         this.tellSite(entry);
@@ -837,6 +931,11 @@ export class Tabs {
         void this.details(m.tabId);
       } else if (m.t === "visible") {
         if (entry.visible !== m.on) { entry.visible = m.on; this.report(entry); }
+      } else if (m.t === "busy") {
+        if (entry.busy !== m.on) {
+          entry.busy = m.on;
+          if (entry.tabId !== null) this.autoReload.checkBusy(entry.tabId);
+        }
       }
       onMessage(entry.tabId, m, entry.windowId);
     });
@@ -844,6 +943,7 @@ export class Tabs {
       this.panels.delete(entry);
       if (entry.beat !== null) clearInterval(entry.beat);
       this.d.hub.detach(entry.hubId);
+      if (entry.busy && entry.tabId !== null) this.autoReload.checkBusy(entry.tabId);
     });
     return true;
   }

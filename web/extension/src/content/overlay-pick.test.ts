@@ -262,8 +262,11 @@ describe("a pick", () => {
     await opened();
     tell({ t: "composer-ready", pickId: PICK });
     await run();
+    const before = sent.length;
     tell({ t: "pick-lost", pickId: PICK });
+    expect(sent.slice(before)).toEqual([{ t: "busy", on: true }]);
     tell({ t: "close-composer", pickId: PICK, posted: false });
+    expect(sent.slice(before)).toEqual([{ t: "busy", on: true }, { t: "busy", on: false }]);
     expect(frames()).toHaveLength(0);
     expect(mode.on).toBe(true);
   });

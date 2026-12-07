@@ -24,6 +24,10 @@ export type WorkerDeps = {
   present?(tabId: number): Promise<boolean>;
   /** Where the tabs are kept across worker restarts (chrome.storage.session). */
   store?: { get(k: string): Promise<Record<string, unknown>>; set(v: Record<string, unknown>): Promise<void> };
+  /** Where per-origin preferences (auto-reload) are kept across sessions (chrome.storage.local). */
+  local?: { get(k: string): Promise<Record<string, unknown>>; set(v: Record<string, unknown>): Promise<void> };
+  /** Reloads tab `tabId` (`chrome.tabs.reload`). */
+  reloadTab?(tabId: number): Promise<void>;
   /** A pick's screenshot (`captureClip`). */
   capture(windowId: number, rect: Rect, dpr: number): Promise<{ png: Blob } | { error: string }>;
   /** Whether the tab is window `windowId`'s active tab. */
@@ -75,31 +79,38 @@ export function createWorker(d: WorkerDeps): Worker {
   const sites = new Sites({ api, hub, changed: o => tabs?.siteChanged(o) });
   const ib = new WorkerInbox({ api, hub });
   inbox = ib;
-  tabs = new Tabs({ api, hub, toOverlay: d.toOverlay, inject: d.inject, present: d.present, store: d.store, windowOf: d.windowOf, sites });
+  let picks: Picks | null = null;
+  tabs = new Tabs({
+    api, hub, toOverlay: d.toOverlay, inject: d.inject, present: d.present, store: d.store, local: d.local,
+    windowOf: d.windowOf, sites, now: d.now, reloadTab: d.reloadTab,
+    isTabBusy: tabId => picks?.has(tabId) ?? false,
+  });
   const t = tabs;
   api.onRepair = () => t.repaired();
   // Any pairing that lands, the first one too: an owner check that found none runs again.
   pairer.onPaired = () => ib.kick();
   pairer.onSlow = slow => t.hostSlow(slow);
   pairer.onConfirm = waiting => t.hostConfirm(waiting);
-  const picks = new Picks({
+  const p = new Picks({
     api, capture: d.capture, toOverlay: d.toOverlay,
     pendingIds: tabId => t.pendingIds(tabId),
     posted: (tabId, page) => t.posted(tabId, page),
     revoked: tabId => t.revoke(tabId),
+    onIdleTab: tabId => t.checkReload(tabId),
     tabActive: d.tabActive,
     now: d.now ?? (() => Date.now()),
   });
+  picks = p;
   async function fromOverlay(tabId: number, windowId: number, m: OverlayToWorker, senderUrl?: string): Promise<unknown> {
     switch (m.t) {
       // At once: the overlay hides its drawing until the screenshot is taken.
-      case "capture": return picks.capture(tabId, windowId, m);
-      case "cancel": picks.cancel(tabId, m.pickId); return null;
+      case "capture": return p.capture(tabId, windowId, m);
+      case "cancel": p.cancel(tabId, m.pickId); return null;
       // The tab's record first (a restarted worker looks it up again): its pending threads are read from it.
-      case "pick": await t.fromOverlay(tabId, windowId, m, senderUrl); await picks.attach(tabId, m); return null;
-      case "quiet": await t.fromOverlay(tabId, windowId, m, senderUrl); await picks.quiet(tabId, m); return null;
+      case "pick": await t.fromOverlay(tabId, windowId, m, senderUrl); await p.attach(tabId, m); return null;
+      case "quiet": await t.fromOverlay(tabId, windowId, m, senderUrl); await p.quiet(tabId, m); return null;
       default: return t.fromOverlay(tabId, windowId, m, senderUrl);
     }
   }
-  return { pairer, api, hub, tabs: t, picks, sites, inbox: ib, fromOverlay };
+  return { pairer, api, hub, tabs: t, picks: p, sites, inbox: ib, fromOverlay };
 }

@@ -98,6 +98,8 @@ export type OverlayToWorker =
   | { t: "quiet"; url: string; title: string; snapshot: string; pending: string[] }
   | { t: "resolved"; results: AnchorResult[] }
   | { t: "comment-mode"; on: boolean }
+  /** Whether the person holds an active page selection or lost composer, so auto-reload waits. */
+  | { t: "busy"; on: boolean }
   | { t: "cancel"; pickId: string }
   | { t: "pin"; threadId: string }
   | { t: "removed" }
@@ -141,6 +143,9 @@ export type WorkerToComposer =
   | { t: "posted"; threadId: string }
   | { t: "failed"; message: string };
 
+/** The tab's auto-reload state ("idle" unless a reload is scheduled, deferred, or running). */
+export type ReloadState = "idle" | "scheduled" | "deferred" | "reloading";
+
 /** What the side panel shows for its window's active tab. */
 export type PanelState = {
   tabId: number | null;
@@ -159,6 +164,10 @@ export type PanelState = {
   error: { code: string; message: string } | null;
   /** Who is on the page now (its `presence:<aid>` topic, which the worker follows for this panel). */
   presence?: PresenceView[];
+  /** Whether the tab's origin reloads automatically on agent changes (default true). */
+  autoReload?: boolean;
+  /** The tab's current auto-reload state. */
+  reloadState?: ReloadState;
 };
 export type WorkerToPanel =
   | { t: "tab"; state: PanelState }
@@ -278,6 +287,12 @@ export type PanelToWorker =
   | { t: "confirm-pairing" }
   /** Whether the panel's document is visible: the worker reports the owner here only while it is. */
   | { t: "visible"; on: boolean }
+  /** Sets whether the tab's origin reloads automatically on agent changes. */
+  | { t: "auto-reload"; on: boolean }
+  /** Reloads the tab immediately, overriding busy deferral and cooldown. */
+  | { t: "reload-now" }
+  /** Whether the panel holds an unsent draft, so auto-reload waits until the person finishes. */
+  | { t: "busy"; on: boolean }
   | { t: "ping" };
 
 type Obj = Record<string, unknown>;
@@ -359,7 +374,7 @@ export function isFromOverlay(m: unknown): m is OverlayToWorker {
     case "quiet": return has("url", "title", "snapshot", "pending") && url(m.url) && str(m.title, MAX_TITLE) && str(m.snapshot, MAX_SNAPSHOT_CHARS)
       && Array.isArray(m.pending) && m.pending.length <= MAX_PENDING && m.pending.every(ulid);
     case "resolved": return has("results") && Array.isArray(m.results) && m.results.length <= 500 && m.results.every(result);
-    case "comment-mode": return has("on") && bool(m.on);
+    case "comment-mode": case "busy": return has("on") && bool(m.on);
     case "cancel": return has("pickId") && pickId(m.pickId);
     case "pin": return has("threadId") && ulid(m.threadId);
     case "removed": case "ping": return has();
@@ -501,7 +516,7 @@ export function isFromPanel(m: unknown): m is PanelToWorker {
     case "looked": return has("threadIds") && Array.isArray(m.threadIds) && m.threadIds.length <= 50 && m.threadIds.every(ulid);
     case "set-name": return has("name") && str(m.name, 64);
     case "select": return has("threadId") && (m.threadId === null || ulid(m.threadId));
-    case "comment-mode": case "visible": return has("on") && bool(m.on);
+    case "comment-mode": case "visible": case "auto-reload": case "busy": return has("on") && bool(m.on);
     case "navigate": return has("route", "artifactId") && (m.route === null || str(m.route, MAX_ROUTE))
       && typeof m.artifactId === "string" && ARTIFACT_ID.test(m.artifactId);
     case "turn-off": return has("tabId") && count(m.tabId);
@@ -525,7 +540,7 @@ export function isFromPanel(m: unknown): m is PanelToWorker {
     case "inbox-mark-all": return has("req", "filter", "upto") && count(m.req) && (m.filter === null || filter(m.filter)) && (m.upto === null || count(m.upto));
     case "open-url": return has("url", "pageUrl") && daemonPath(m.url) && (m.pageUrl === null || url(m.pageUrl));
     case "open-clax": return has("path") && daemonPath(m.path);
-    case "retry": case "ping": case "confirm-pairing": return has();
+    case "retry": case "ping": case "confirm-pairing": case "reload-now": return has();
     default: return false;
   }
 }

@@ -241,4 +241,33 @@ describe("PanelLink", () => {
     expect(f.ports).toHaveLength(2);
     expect(f.ports[1].sent).toEqual([{ t: "watch-tab", tabId: 7 }, { t: "visible", on: false }]);
   });
+
+  it("deduplicates setBusy, preserves action failures, and replays busy: true after reconnect", async () => {
+    vi.useFakeTimers();
+    const f = fakes();
+    link = new PanelLink(2, ENV(f));
+    await vi.advanceTimersByTimeAsync(0);
+    const p = f.ports[0];
+    p.onMessage.fire({ t: "tab", state: { tabId: 5, error: null } });
+    p.onMessage.fire({ t: "failed", code: "not_found", message: "No such thread." });
+    const before = p.sent.length;
+    link.setBusy(false); // initial false: no-op
+    link.setBusy(true);
+    link.setBusy(true); // deduplicated
+    expect(p.sent.slice(before)).toEqual([{ t: "busy", on: true }]);
+    // Keeping a draft does not clear an action failure.
+    p.onMessage.fire({ t: "tab", state: { tabId: 5, error: null } });
+    expect(link.state?.error).toEqual({ code: "not_found", message: "No such thread." });
+    // After worker restart, busy: true is replayed on the new port.
+    p.onDisconnect.fire();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(f.ports[1].sent).toEqual([{ t: "watch-tab", tabId: 5 }, { t: "visible", on: true }, { t: "busy", on: true }]);
+    // Clearing busy sends false once and stops replaying on later reconnects.
+    link.setBusy(false);
+    link.setBusy(false);
+    expect(f.ports[1].sent.at(-1)).toEqual({ t: "busy", on: false });
+    f.ports[1].onDisconnect.fire();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(f.ports[2].sent).toEqual([{ t: "watch-tab", tabId: 5 }, { t: "visible", on: true }]);
+  });
 });

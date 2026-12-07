@@ -51,6 +51,7 @@ function setup(opts: { clip?: { png: Blob } | { error: string }; fail?: unknown;
   const told: { tabId: number; page: unknown }[] = [];
   const captures: unknown[][] = [];
   const revoked: number[] = [];
+  const idleTabs: number[] = [];
   let now = 0;
   let active = !opts.inactive;
   let pending = opts.pending ?? [];
@@ -75,12 +76,13 @@ function setup(opts: { clip?: { png: Blob } | { error: string }; fail?: unknown;
     pendingIds: () => pending,
     posted: (tabId, p) => told.push({ tabId, page: p }),
     revoked: tabId => revoked.push(tabId),
+    onIdleTab: tabId => idleTabs.push(tabId),
     tabActive: async (_tabId, windowId) => active && windowId === 9,
     now: () => now,
     after: (ms, fn) => { timers.push({ at: now + ms, fn }); },
   });
   return {
-    picks, posted, snapshots, overlay, told, captures, revoked,
+    picks, posted, snapshots, overlay, told, captures, revoked, idleTabs,
     advance: (ms: number) => {
       now += ms;
       const due = timers.filter(t => t.at <= now);
@@ -481,5 +483,45 @@ describe("Picks", () => {
     // The daemon's 409 (nothing pending any more) is not a failure.
     failSnapshots(new ApiFailure("nothing_pending", "", 409));
     await expect(picks.quiet(5, quiet([P1]))).resolves.toBeUndefined();
+  });
+
+  it("tracks open picks per tab with has() and fires onIdleTab on post, cancel, timeout, and close", async () => {
+    const { picks, idleTabs, advance } = setup();
+    expect(picks.has(5)).toBe(false);
+    // Closing a tab with no pick does not fire onIdleTab.
+    picks.close(5);
+    expect(idleTabs).toEqual([]);
+
+    // Post
+    await picks.capture(5, 9, capture(ID(1)));
+    expect(picks.has(5)).toBe(true);
+    const p1 = port(`composer:${ID(1)}`, 5);
+    picks.attachComposer(p1 as never, 5);
+    await picks.attach(5, pick(ID(1)));
+    p1.fire({ t: "post", body: "Done" });
+    await flush();
+    expect(picks.has(5)).toBe(false);
+    expect(idleTabs).toEqual([5]);
+
+    // Cancel
+    await picks.capture(6, 9, capture(ID(2)));
+    expect(picks.has(6)).toBe(true);
+    picks.cancel(6, ID(2));
+    expect(picks.has(6)).toBe(false);
+    expect(idleTabs).toEqual([5, 6]);
+
+    // Timeout
+    await picks.capture(7, 9, capture(ID(3)));
+    expect(picks.has(7)).toBe(true);
+    advance(COMPOSER_WAIT_MS);
+    expect(picks.has(7)).toBe(false);
+    expect(idleTabs).toEqual([5, 6, 7]);
+
+    // Close
+    await picks.capture(8, 9, capture(ID(4)));
+    expect(picks.has(8)).toBe(true);
+    picks.close(8);
+    expect(picks.has(8)).toBe(false);
+    expect(idleTabs).toEqual([5, 6, 7, 8]);
   });
 });
