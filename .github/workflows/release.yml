@@ -189,10 +189,32 @@ jobs:
           # install it into a fresh Clax home.
           scripts/pin-release.sh "v$VERSION"
           export CLAX_HOME="$RUNNER_TEMP/clax-home"
-          unset CLAX_BIN
+          unset CLAX_BIN XDG_CONFIG_HOME
           bin="$(plugins/claude-code/scripts/ensure-clax.sh)"
           test "$bin" = "$CLAX_HOME/bin/$VERSION/clax"
           test "$(plugins/clax/scripts/ensure-clax.sh exec --version)" = "clax $VERSION"
+          # Verify the release binary (compiled before pin-release.sh ran) installs
+          # a host launcher that prefers its own managed install over an older
+          # rollback version, reports launcher=current, and accepts the post-pin
+          # marketplace plugin in `doctor --agent claude`.
+          mkdir -p "$CLAX_HOME/bin/0.0.1" "$RUNNER_TEMP/chrome"
+          printf '#!/bin/sh\necho "clax 0.0.1"\n' > "$CLAX_HOME/bin/0.0.1/clax"
+          chmod 755 "$CLAX_HOME/bin/0.0.1/clax"
+          sha256sum "$CLAX_HOME/bin/0.0.1/clax" | awk '{ print $1 }' > "$CLAX_HOME/bin/0.0.1/clax.sha256"
+          export CLAX_NATIVE_HOST_DIRS="chrome=$RUNNER_TEMP/chrome"
+          "$bin" extension install --json > /dev/null
+          test "$("$CLAX_HOME/extension/host/ensure-clax.sh")" = "$CLAX_HOME/bin/$VERSION/clax"
+          "$bin" extension status --json | python3 -c 'import json, sys; s = json.load(sys.stdin); assert s["launcher"] == "current", s'
+          claude_cache="$RUNNER_TEMP/claude/plugins/cache/clax/clax/$VERSION"
+          mkdir -p "$(dirname "$claude_cache")"
+          cp -R plugins/claude-code "$claude_cache"
+          doctor_json="$(CLAUDE_CONFIG_DIR="$RUNNER_TEMP/claude" "$bin" doctor --agent claude --json || true)"
+          printf '%s' "$doctor_json" | python3 -c '
+          import json, sys
+          checks = {c["name"]: c for c in json.load(sys.stdin)["checks"]}
+          assert checks["plugin"]["ok"] is True, checks["plugin"]
+          assert checks["skill"]["ok"] is True, checks["skill"]
+          '
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with: { name: release-dist, path: dist/, if-no-files-found: error }
       # Each file staging tests and Deploy prod ships, signed as this
