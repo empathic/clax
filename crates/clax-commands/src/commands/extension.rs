@@ -163,13 +163,9 @@ pub(crate) fn create_home(home: &Home) -> std::io::Result<()> {
     create_dirs(home.root(), 0o700)
 }
 
-/// The wrapper this binary carries (the Claude Code plugin's copy).
-fn wrapper() -> anyhow::Result<Vec<u8>> {
-    crate::plugins::files()
-        .into_iter()
-        .find(|(p, _)| p == "plugins/claude-code/scripts/ensure-clax.sh")
-        .map(|(_, b)| b)
-        .ok_or_else(|| anyhow::anyhow!("the plugins' wrapper is missing from this build"))
+/// The wrapper this binary carries (`scripts/ensure-clax.sh`).
+fn wrapper() -> &'static [u8] {
+    crate::plugin_bin::launcher().as_bytes()
 }
 
 /// Writes a host manifest: a temporary file beside it, renamed over it, so
@@ -262,7 +258,7 @@ fn write_files(home: &Home, fs: &[(String, Vec<u8>)]) -> anyhow::Result<()> {
             write_mode(&dest, bytes, 0o644)?;
         }
         create_dirs(&staging.join("host"), 0o755)?;
-        write_exec(&staging.join("host/ensure-clax.sh"), &wrapper()?)?;
+        write_exec(&staging.join("host/ensure-clax.sh"), wrapper())?;
         write_exec(
             &staging.join("host/launch.sh"),
             launch_script(home).as_bytes(),
@@ -438,7 +434,7 @@ pub fn status(home: &Home) -> Value {
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::metadata(p).is_ok_and(|m| m.permissions().mode() & 0o111 == 0o111)
             };
-            let same = l == launch_script(home).as_bytes() && wrapper().is_ok_and(|b| b == w);
+            let same = l == launch_script(home).as_bytes() && w == wrapper();
             if same && exec(&host.join("launch.sh")) && exec(&host.join("ensure-clax.sh")) {
                 "current"
             } else {

@@ -220,7 +220,7 @@ if [ "$ci" = 1 ]; then
     # every crate it runs is no quick check; the pass after this one runs it.
     quick='//scripts/... + //bazel/... - //bazel/wasm/...'
     _pass "quick checks" \
-        "//web:lint + tests($quick) except rdeps($quick, //crates/clax-cli:clax) except attr(tags, \"\\b(manual|exclusive)\\b\", //...)" "$@"
+        "//web:lint + tests($quick) except rdeps($quick, //crates/clax-cli:clax + //crates/clax-cli:clax_test) except attr(tags, \"\\b(manual|exclusive)\\b\", //...)" "$@"
     _run "justfile" ./scripts/test-justfile.sh
     _run "no hard links (tracked files)" ./scripts/check-no-hard-links.sh
     _run "pipefail pipes (tracked files)" ./scripts/check-pipefail-pipes.sh

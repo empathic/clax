@@ -77,11 +77,11 @@ filegroup(
 )
 
 CLAX = [
-    "//crates/clax-cli:clax",
-    "//crates/clax-cli:clax_warm",
+    "//crates/clax-cli:clax_test",
+    "//crates/clax-cli:clax_test_warm",
 ]
 
-CLAX_ENV = {"CLAX_TEST_BIN": "$(rootpath //crates/clax-cli:clax)"}
+CLAX_ENV = {"CLAX_TEST_BIN": "$(rootpath //crates/clax-cli:clax_test)"}
 
 RUST_SOURCES = [
     "//crates/clax-bot-js:rust_sources",
@@ -277,8 +277,6 @@ sh_test(
         ":all",
         "//:Cargo.toml",
         "//crates/clax-mcp:rust_sources",
-        "//plugins:embedded",
-        "//plugins/pi:embedded",
     ],
     env = CLAX_ENV,
 )

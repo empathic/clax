@@ -217,7 +217,13 @@ which declares, with `<lib>` the library's crate name:
 
 A BUILD file names only what a crate reads outside `src/`: what it embeds,
 what its tests read. `//crates/clax-cli:clax_warm` runs the binary once
-("macOS first runs"); `//crates/clax-cli:clax_opt` is the optimized build
+("macOS first runs"); `//crates/clax-cli:clax_test` (with `:clax_test_warm`)
+is the same binary built against `//crates/clax-embedded:clax_embedded_no_plugins`
+(`--cfg clax_no_plugins`, keeping the web UI, extension and launcher but empty
+plugin trees), which `tests_use_clax` and the browser/app/Pi/script tests use
+so edits under `plugins/` do not rebuild or rerun unrelated suites; tests that
+exercise plugin installation declare `tests_use_full_clax` to take `:clax`.
+`//crates/clax-cli:clax_opt` is the optimized build
 (`bazel/opt.bzl`) the perf benchmarks run and `--ci` builds, as the native
 checks build the release binary. `//web:dist` (with `dist_extension`,
 `dist_extension_test`, `dist_e2e`) is the web build, and `//web:dist_sdk`,
