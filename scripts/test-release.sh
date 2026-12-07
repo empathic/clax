@@ -52,6 +52,19 @@ if (cd "$T" && scripts/bump-version.sh 9.8.7 >/dev/null) && [ "$(cd "$T" && scri
     && ! grep -o 'ghcr.io/empathic/clax-fleet:[0-9][0-9A-Za-z.-]*' "$T/docs/kubernetes.md" | grep -v ':9.8.7$' >/dev/null; then
     pass "bump-version writes every version, the launcher copies, skill blocks and fleet image tags included"
 else fail "bump-version writes every version"; fi
+# Bumping to a new version clears PINNED_VERSION and all four SHA256_* across
+# scripts/ensure-clax.sh and all five plugin copies so a release binary never
+# embeds the previous release's pin.
+pin_cleared=1
+for w in scripts/ensure-clax.sh plugins/claude-code/scripts/ensure-clax.sh plugins/clax/scripts/ensure-clax.sh plugins/clax-grok/scripts/ensure-clax.sh plugins/clax-antigravity/scripts/ensure-clax.sh plugins/pi/scripts/ensure-clax.sh; do
+    grep -qx 'PINNED_VERSION=""' "$T/$w" \
+        && ! grep -E '^SHA256_[A-Z0-9_]+="[^"]+"$' "$T/$w" >/dev/null \
+        && [ "$(grep -cE '^SHA256_[A-Z0-9_]+=""$' "$T/$w")" = 4 ] \
+        || pin_cleared=0
+done
+if [ "$pin_cleared" = 1 ] && (cd "$T" && scripts/check-version.sh v9.8.7); then
+    pass "bump-version clears PINNED_VERSION and all four SHA256_* in every wrapper copy"
+else fail "bump-version clears PINNED_VERSION and all four SHA256_* in every wrapper copy"; fi
 # The Worker's two crates keep their own version (0.0.0) in Cargo.lock.
 if grep -A1 -E '^name = "(clax-worker|clax-do-vfs)"$' "$T/Cargo.lock" | grep '^version = ' | grep -v '"0.0.0"' | grep . >/dev/null; then
     fail "bump-version leaves the Worker's crates at 0.0.0"
@@ -74,6 +87,30 @@ for f in plugins/claude-code/scripts/ensure-clax.sh plugins/clax/scripts/ensure-
     if [ "$rc" = 1 ] && echo "$out" | grep "$f CLAX_VERSION: 9.9.9" >/dev/null; then pass "a stray launcher copy is named ($f)"
     else fail "a stray launcher copy is named ($f: $out)"; fi
 done
+# check-version.sh refuses stale PINNED_VERSION, stray SHA256_* with empty pin,
+# and missing/malformed SHA256_* with non-empty pin.
+fresh "$T/stray"
+sed -i.bak 's/^PINNED_VERSION=".*"$/PINNED_VERSION="0.1.0"/' "$T/stray/scripts/ensure-clax.sh"
+out="$(cd "$T/stray" && scripts/check-version.sh 2>&1)"; rc=$?
+if [ "$rc" = 1 ] && echo "$out" | grep "PINNED_VERSION is '0.1.0'" >/dev/null; then
+    pass "check-version refuses a stale PINNED_VERSION"
+else fail "check-version refuses a stale PINNED_VERSION (rc=$rc: $out)"; fi
+
+fresh "$T/stray"
+sed -i.bak 's/^PINNED_VERSION=".*"$/PINNED_VERSION=""/' "$T/stray/scripts/ensure-clax.sh"
+sed -i.bak 's/^SHA256_AARCH64_APPLE_DARWIN=".*"$/SHA256_AARCH64_APPLE_DARWIN="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"/' "$T/stray/scripts/ensure-clax.sh"
+out="$(cd "$T/stray" && scripts/check-version.sh 2>&1)"; rc=$?
+if [ "$rc" = 1 ] && echo "$out" | grep "while PINNED_VERSION is empty" >/dev/null; then
+    pass "check-version refuses non-empty SHA256_* when PINNED_VERSION is empty"
+else fail "check-version refuses non-empty SHA256_* when PINNED_VERSION is empty (rc=$rc: $out)"; fi
+
+fresh "$T/stray"
+sed -i.bak "s/^PINNED_VERSION=\".*\"$/PINNED_VERSION=\"$V\"/" "$T/stray/scripts/ensure-clax.sh"
+sed -i.bak 's/^SHA256_X86_64_APPLE_DARWIN=".*"$/SHA256_X86_64_APPLE_DARWIN=""/' "$T/stray/scripts/ensure-clax.sh"
+out="$(cd "$T/stray" && scripts/check-version.sh 2>&1)"; rc=$?
+if [ "$rc" = 1 ] && echo "$out" | grep "is not a 64-hex SHA256" >/dev/null; then
+    pass "check-version refuses empty SHA256_* when PINNED_VERSION is set"
+else fail "check-version refuses empty SHA256_* when PINNED_VERSION is set (rc=$rc: $out)"; fi
 for f in plugins/claude-code/skills/clax/SKILL.md plugins/clax/skills/clax/SKILL.md plugins/pi/skills/clax/SKILL.md plugins/clax-grok/skills/clax/SKILL.md plugins/clax-antigravity/skills/clax/SKILL.md; do
     fresh "$T/stray"
     sed -i.bak "s/^This is Clax plugin [^ ]*\. /This is Clax plugin 9.9.9. /" "$T/stray/$f"
@@ -180,6 +217,22 @@ if [ "$rc" = 0 ] && [ "$ok" = 1 ] && grep -q "^/ok/v$V/SHA256SUMS$" "$T/requests
     pass "pin-release writes the version and the four checksums into every wrapper copy, the Pi package's included"
 else fail "pin-release writes the pin into every wrapper copy (rc=$rc: $out)"; fi
 
+# pin-release.sh also works starting from a freshly bumped, unpinned tree
+# (PINNED_VERSION="" and SHA256_*="", as on release/X.Y.Z and prod).
+fresh "$T/pin-unpinned"
+(cd "$T/pin-unpinned" && scripts/bump-version.sh 9.8.7 >/dev/null)
+mkdir -p "$REL/good/v9.8.7"
+printf '#!/bin/sh\necho "clax 9.8.7"\n' | fake_exe "$T/bin/clax-987"
+for t in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
+    "$T/scripts/package-release.sh" archive 9.8.7 "$t" "$T/bin/clax-987" "$REL/good/v9.8.7" > /dev/null
+done
+"$T/scripts/package-release.sh" sums "$REL/good/v9.8.7" > /dev/null
+out="$(cd "$T/pin-unpinned" && CLAX_RELEASE_BASE_URL="$BASE/ok" scripts/pin-release.sh v9.8.7 2>&1)"; rc=$?
+if [ "$rc" = 0 ] && grep -qx 'PINNED_VERSION="9.8.7"' "$T/pin-unpinned/scripts/ensure-clax.sh" \
+    && (cd "$T/pin-unpinned" && scripts/check-version.sh v9.8.7); then
+    pass "pin-release succeeds from a freshly bumped unpinned tree and passes check-version"
+else fail "pin-release succeeds from a freshly bumped unpinned tree (rc=$rc: $out)"; fi
+
 fresh "$T/pin"
 before="$(sums_of "$T/pin")"
 out="$(cd "$T/pin" && CLAX_RELEASE_BASE_URL="$BASE/ok" scripts/pin-release.sh v0.0.1 2>&1)"; rc=$?
@@ -283,6 +336,70 @@ out="$(check "$G")"; rc=$?
 if [ "$rc" = 1 ] && grep "cannot tell whether the release v1.2.3 exists: HTTP 502" "$G/err" >/dev/null; then
     pass "release-exists-check: gh failing fails the run"
 else fail "release-exists-check: gh failing (rc=$rc: $out $(cat "$G/err"))"; fi
+
+# --- check-pin.sh (scripts/test-plugins.sh pin states) ----------------------------
+PR="$T/pin-repo"
+fresh "$PR"
+cp "$HERE/scripts/check-pin.sh" "$PR/scripts/check-pin.sh"
+chmod 755 "$PR/scripts/check-pin.sh"
+gp() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$PR" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false "$@"; }
+set_pin_lines() {
+    local pin="$1" sha="$2"
+    python3 - "$PR/scripts/ensure-clax.sh" "$pin" "$sha" <<'PY'
+import pathlib, re, sys
+p, pin, sha = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+t = p.read_text()
+t = re.sub(r'^PINNED_VERSION="[^"]*"$', f'PINNED_VERSION="{pin}"', t, count=1, flags=re.M)
+for var in ("SHA256_AARCH64_APPLE_DARWIN", "SHA256_X86_64_APPLE_DARWIN", "SHA256_X86_64_UNKNOWN_LINUX_MUSL", "SHA256_AARCH64_UNKNOWN_LINUX_MUSL"):
+    t = re.sub(rf'^{var}="[^"]*"$', f'{var}="{sha}"', t, count=1, flags=re.M)
+p.write_text(t)
+PY
+    (cd "$PR" && python3 scripts/sync-plugins.py >/dev/null)
+}
+gp init -q -b main
+(cd "$PR" && scripts/bump-version.sh 1.0.0 >/dev/null)
+gp add -A && gp commit -q -m "Release 1.0.0"
+gp tag v1.0.0
+
+# 1. Exact tagged release commit (HEAD == v1.0.0^{commit}) with empty pin passes.
+if out="$(cd "$PR" && scripts/check-pin.sh 2>&1)"; then
+    pass "check-pin: exact tagged commit v1.0.0 with empty pin passes ($out)"
+else fail "check-pin: exact tagged commit v1.0.0 with empty pin ($out)"; fi
+
+# 2. New commit on main (HEAD != v1.0.0^{commit}) with empty pin fails.
+echo "post-tag" > "$PR/note.txt"
+gp add note.txt && gp commit -q -m "post-tag commit on main"
+out="$(cd "$PR" && scripts/check-pin.sh 2>&1)"; rc=$?
+if [ "$rc" = 1 ] && echo "$out" | grep "newest release tag is v1.0.0" >/dev/null; then
+    pass "check-pin: post-tag main commit with empty pin fails"
+else fail "check-pin: post-tag main commit with empty pin (rc=$rc: $out)"; fi
+
+# 3. Post-tag main commit pinned to 1.0.0 with four valid 64-hex hashes passes.
+H64="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+set_pin_lines "1.0.0" "$H64"
+if out="$(cd "$PR" && scripts/check-pin.sh 2>&1)"; then
+    pass "check-pin: post-tag main commit pinned to v1.0.0 with valid hashes passes"
+else fail "check-pin: post-tag main commit pinned to v1.0.0 ($out)"; fi
+
+# 4. Unreleased release branch (checkout 1.1.0 > newest tag 1.0.0) with empty pin passes.
+(cd "$PR" && scripts/bump-version.sh 1.1.0 >/dev/null)
+if out="$(cd "$PR" && scripts/check-pin.sh 2>&1)"; then
+    pass "check-pin: unreleased 1.1.0 checkout with empty pin passes"
+else fail "check-pin: unreleased 1.1.0 checkout with empty pin ($out)"; fi
+
+# 5. Unreleased 1.1.0 checkout with stale pin 1.0.0 fails.
+set_pin_lines "1.0.0" "$H64"
+out="$(cd "$PR" && scripts/check-pin.sh 2>&1)"; rc=$?
+if [ "$rc" = 1 ] && echo "$out" | grep "unpinned release state, but the wrapper pins clax 1.0.0" >/dev/null; then
+    pass "check-pin: unreleased 1.1.0 checkout with stale pin 1.0.0 fails"
+else fail "check-pin: unreleased 1.1.0 checkout with stale pin (rc=$rc: $out)"; fi
+
+# 6. Unreleased 1.1.0 checkout with empty pin but stray SHA256 fails.
+set_pin_lines "" "$H64"
+out="$(cd "$PR" && scripts/check-pin.sh 2>&1)"; rc=$?
+if [ "$rc" = 1 ] && echo "$out" | grep 'non-empty SHA256_' >/dev/null; then
+    pass "check-pin: unreleased 1.1.0 checkout with stray SHA256 fails"
+else fail "check-pin: unreleased 1.1.0 checkout with stray SHA256 (rc=$rc: $out)"; fi
 
 [ "$FAILED" = 0 ] && echo "release script tests passed" || echo "release script tests FAILED"
 exit "$FAILED"

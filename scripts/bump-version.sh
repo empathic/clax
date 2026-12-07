@@ -51,6 +51,25 @@ for f in ("plugins/claude-code/.claude-plugin/plugin.json", "plugins/clax/.codex
     sub(f, r'(^  "version": ")([^"]+)(")')
 sub(".claude-plugin/marketplace.json", r'("version": ")([^"]+)(")', count=2)
 sub("scripts/ensure-clax.sh", r'(^CLAX_VERSION=")([^"]+)(")')
+# Clear PINNED_VERSION and SHA256_* whenever bumping to a version different from
+# the current pin so a release branch/binary never carries the previous release's
+# pin or checksums.
+ensure_text = pending["scripts/ensure-clax.sh"]
+cur_pin = re.search(r'^PINNED_VERSION="([^"]*)"$', ensure_text, re.M)
+if cur_pin is None:
+    sys.exit('scripts/ensure-clax.sh: expected 1 PINNED_VERSION="..." line, found 0; no file was changed')
+if cur_pin.group(1) != new:
+    for var in (
+        "PINNED_VERSION",
+        "SHA256_AARCH64_APPLE_DARWIN",
+        "SHA256_X86_64_APPLE_DARWIN",
+        "SHA256_X86_64_UNKNOWN_LINUX_MUSL",
+        "SHA256_AARCH64_UNKNOWN_LINUX_MUSL",
+    ):
+        ensure_text, n = re.subn(rf'(^{var}=")([^"]*)(")$', r'\g<1>\g<3>', ensure_text, count=1, flags=re.M)
+        if n != 1:
+            sys.exit(f'scripts/ensure-clax.sh: expected 1 {var}="..." line, found {n}; no file was changed')
+    pending["scripts/ensure-clax.sh"] = ensure_text
 # The clax-fleet image the Kubernetes overlay runs, which the release tag's
 # fleet-image workflow publishes, and the docs' examples of it.
 sub("deploy/k8s/sqlite/kustomization.yaml", r'(^    newTag: ")([^"]+)(")')
