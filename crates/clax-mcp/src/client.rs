@@ -1268,12 +1268,75 @@ impl DaemonClient {
         .await
     }
 
+    /// `PUT /api/artifacts/<id>/tags {tags}`: replaces the tags the artifact
+    /// carries; `{artifact_id, tags, changed}`.
+    pub async fn put_tags(&self, id: &str, body: &Value) -> Result<Value> {
+        self.json(|c| {
+            c.request(reqwest::Method::PUT, &format!("/api/artifacts/{id}/tags"))
+                .json(body)
+        })
+        .await
+    }
+
     /// `PATCH /api/artifacts/<id>/tags {add, remove}`: changes the tags the
     /// artifact carries; `{artifact_id, tags, changed}`.
     pub async fn edit_tags(&self, id: &str, body: &Value) -> Result<Value> {
         self.json(|c| {
             c.request(reqwest::Method::PATCH, &format!("/api/artifacts/{id}/tags"))
                 .json(body)
+        })
+        .await
+    }
+
+    /// `POST /api/artifacts/<id>/versions/<n>/tags {tag}`: idempotently adds
+    /// one version tag; `{artifact_id, version, tags, changed}`.
+    pub async fn post_version_tag(&self, id: &str, n: u32, body: &Value) -> Result<Value> {
+        self.json(|c| {
+            c.request(
+                reqwest::Method::POST,
+                &format!("/api/artifacts/{id}/versions/{n}/tags"),
+            )
+            .json(body)
+        })
+        .await
+    }
+
+    /// `PUT /api/artifacts/<id>/versions/<n>/tags {tags}`: replaces the
+    /// version's tags; `{artifact_id, version, tags, changed}`.
+    pub async fn put_version_tags(&self, id: &str, n: u32, body: &Value) -> Result<Value> {
+        self.json(|c| {
+            c.request(
+                reqwest::Method::PUT,
+                &format!("/api/artifacts/{id}/versions/{n}/tags"),
+            )
+            .json(body)
+        })
+        .await
+    }
+
+    /// `PATCH /api/artifacts/<id>/versions/<n>/tags {add?, remove?}`:
+    /// atomically adds then removes version tags; `{artifact_id, version,
+    /// tags, changed}`.
+    pub async fn patch_version_tags(&self, id: &str, n: u32, body: &Value) -> Result<Value> {
+        self.json(|c| {
+            c.request(
+                reqwest::Method::PATCH,
+                &format!("/api/artifacts/{id}/versions/{n}/tags"),
+            )
+            .json(body)
+        })
+        .await
+    }
+
+    /// `DELETE /api/artifacts/<id>/versions/<n>/tags/<tag>`: idempotently
+    /// removes one version tag; `{artifact_id, version, tags, changed}`.
+    pub async fn delete_version_tag(&self, id: &str, n: u32, tag: &str) -> Result<Value> {
+        let seg = encode_segment(tag);
+        self.json(|c| {
+            c.request(
+                reqwest::Method::DELETE,
+                &format!("/api/artifacts/{id}/versions/{n}/tags/{seg}"),
+            )
         })
         .await
     }

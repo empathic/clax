@@ -1031,6 +1031,7 @@ fn every_route() -> Vec<(String, String, bool)> {
             "stream" => include_str!("../src/routes/stream.rs"),
             "surface" => include_str!("../src/routes/surface.rs"),
             "tags" => include_str!("../src/routes/tags.rs"),
+            "version_tags" => include_str!("../src/routes/version_tags.rs"),
             "threads" => include_str!("../src/routes/threads.rs"),
             "token" => include_str!("../src/routes/token.rs"),
             "toolpath" => include_str!("../src/routes/toolpath.rs"),

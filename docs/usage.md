@@ -154,7 +154,7 @@ server cannot run `clax` at all, its one tool, `status`, says why, and
 ## Use
 
 ```
-clax publish index.html --dir site --contract clax@1.0   # publish a directory; prints the artifact URL (--json gives the ID)
+clax publish index.html --dir site --contract clax@1.0   # publish a directory (--version-tag <tag>, repeatable); prints the URL (--json gives the ID)
 clax open <ID>                       # open an artifact in the browser, signing it in
 clax login [path]                    # print a one-use sign-in link for a browser
 clax logout                          # end every browser's owner session (each needs clax open again)
@@ -162,7 +162,7 @@ clax access list                     # the grants that stand: who gave what to w
 clax access revoke <id>              # end one; a browser whose grant it was is signed out
 clax list                            # list artifacts (--tag <tag>, repeatable: only those carrying every tag)
 clax tags                            # list the tags; the owner makes them: clax tags create|edit|delete
-clax tag <ID> --add draft --remove x # add or remove an artifact's tags (existing tags only)
+clax tag <ID> --add draft --remove x # add, remove, --set, or --clear artifact tags (or --version <N> for version tags)
 clax read <ID> --path style.css      # print a published file (--json gives the read tool's result)
 clax asset upload <ID> photo.png     # upload assets; prints each asset URL
 clax comments                        # open comment threads on every artifact, newest activity first (--all adds resolved)
@@ -170,7 +170,7 @@ clax comments <ID>                   # one artifact's threads
 clax comments <ID>#2                 # show thread #2 in full (also: a thread ID)
 clax comments reply <ID>#2 "Thanks"  # reply as you (- reads stdin); also resolve, reopen, send
 clax comments name "Alex"            # your name, in the CLI and every browser of yours
-clax versions <ID>                   # versions: label, publisher, time, threads addressed
+clax versions <ID>                   # versions: label, tags, publisher, time, threads addressed (--tag <tag> filters; `clax versions tag <ID> <N>` tags a version)
 clax db get <ID> tasks t1            # the page database: get, list, query, set, update, delete, str-replace, batch
 clax queue create <name> --origin <ORIGIN> --write-env .env  # make a queue and its service grant; run by an agent, ask its person for one and wait
 clax queue ls --queue <QID>          # a report queue's active reports (CLAX_QUEUE sets the queue; --state all for every state)
@@ -243,6 +243,8 @@ A host registers its surface with the local daemon at run time, with the daemon'
 A new artifact needs a title: `--title`, or else the page's `<title>`. Updates keep the current title unless `--title` is given.
 
 Tags sort the gallery. The owner keeps one list of them, each a name, a colour (`gray`, `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink` or `brown`) and an optional description: `clax tags create design --colour blue --description "Waiting on a design pass"`, `clax tags edit design --name "Design review"` (the artifacts carrying it follow the rename), `clax tags delete design` (removes it from every artifact). Anyone who may see an artifact sees its tags. The owner tags any artifact, and a person the artifacts they made; agents apply existing tags (`clax publish page.html --tags design,draft`, or the `tag` tool) and never make one: a tag that is not on the list is refused, naming the ones that are.
+
+Version tags are lightweight per-artifact labels pinned to specific versions (`v1.0`, `demo`, `approved`, `rc1`) and created on the fly without instance-owner setup (1–64 characters, no `/`, up to 20 per version, unique ignoring case): attach them at publish time (`clax publish page.html --version-tag v1.0 --version-tag demo`) or after publishing (`clax tag <ID> --version 1 --add v1.0 --remove rc1`, `clax tag <ID> --version 1 --set final`, `clax tag <ID> --version 1 --clear`, or `clax versions tag <ID> 1 --add v1.0`), and filter versions with `clax versions <ID> --tag v1.0`. Anyone who may update the artifact (owner, editors, and permitted agents) can manage its version tags.
 
 The artifact view's More › Inspect opens the clax's Inspect page, `/inspect/<id>`: what the clax is, what it holds and what it has done, read-only, in four tabs. Files is every file of the current version (or of any earlier version, chosen from the list) as a tree; a file opens to what is stored, source as text with line numbers, a raster image as the image, anything else by its size and type. Declares is its capabilities, each active or waiting for approval. Data is its documents by collection, a page at a time. Runs is the ClaxBot runs on it, newest first, with who each was for, how it ended and what it cost; a run opens to its steps. Every tab shows only what you may read: the owner sees everything, someone else what their rights let them (Declares is for whoever approves the clax's capabilities, the list of collections for the owner). The address holds the tab and what is open in it, so a view can be linked and reloaded. On a hosted Clax, Inspect is for signed-in members.
 

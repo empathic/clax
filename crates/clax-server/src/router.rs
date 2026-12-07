@@ -11,6 +11,7 @@ use crate::routes::{
     people, perf, permissions, questions, queue_agent, queue_reporter, queue_requests, queues,
     remote_apps, remote_artifacts, remote_requests, remotes, resolve, room, sample, sessions,
     settings, site_signin, sites, snapshot, stream, surface, tags, threads, token, toolpath,
+    version_tags,
     viewers, watches, working,
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -180,6 +181,16 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
         .route(
             "/api/artifacts/{aid}/tags",
             put(tags::put_artifact).patch(tags::patch_artifact),
+        )
+        .route(
+            "/api/artifacts/{aid}/versions/{n}/tags",
+            post(version_tags::post_version_tag)
+                .put(version_tags::put_version_tags)
+                .patch(version_tags::patch_version_tags),
+        )
+        .route(
+            "/api/artifacts/{aid}/versions/{n}/tags/{tag}",
+            delete(version_tags::delete_version_tag),
         )
         // Report queues: their admins' routes, then their triage routes
         // (spec 2026-10-27-clax-sdk-design §7). The reporter routes carry

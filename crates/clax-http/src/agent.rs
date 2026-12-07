@@ -181,6 +181,24 @@ need!(TagsUpdate, Artifacts, "update", Own, DEFAULT_LIMIT);
 need!(TagsDelete, Artifacts, "update", Own, DEFAULT_LIMIT);
 need!(ArtifactTagsPut, Artifacts, "update", Own, DEFAULT_LIMIT);
 need!(ArtifactTagsPatch, Artifacts, "update", Own, DEFAULT_LIMIT);
+// Version tags are freeform per-artifact strings that editors and agents may
+// write; each row tracks its author so responses go through `Vis` (`Filtered`).
+need!(VersionTagsAdd, Artifacts, "update", Filtered, DEFAULT_LIMIT);
+need!(VersionTagsPut, Artifacts, "update", Filtered, DEFAULT_LIMIT);
+need!(
+    VersionTagsPatch,
+    Artifacts,
+    "update",
+    Filtered,
+    DEFAULT_LIMIT
+);
+need!(
+    VersionTagsRemove,
+    Artifacts,
+    "update",
+    Filtered,
+    DEFAULT_LIMIT
+);
 need!(FileContent, Artifacts, "read", Filtered, DEFAULT_LIMIT);
 need!(AssetsList, Artifacts, "read", Filtered, DEFAULT_LIMIT);
 need!(
@@ -354,6 +372,26 @@ pub const ROUTES: &[(&str, &str, NeedInfo)] = &[
         "PATCH",
         "/api/artifacts/{aid}/tags",
         ArtifactTagsPatch::INFO,
+    ),
+    (
+        "POST",
+        "/api/artifacts/{aid}/versions/{n}/tags",
+        VersionTagsAdd::INFO,
+    ),
+    (
+        "PUT",
+        "/api/artifacts/{aid}/versions/{n}/tags",
+        VersionTagsPut::INFO,
+    ),
+    (
+        "PATCH",
+        "/api/artifacts/{aid}/versions/{n}/tags",
+        VersionTagsPatch::INFO,
+    ),
+    (
+        "DELETE",
+        "/api/artifacts/{aid}/versions/{n}/tags/{tag}",
+        VersionTagsRemove::INFO,
     ),
     (
         "GET",
@@ -634,6 +672,10 @@ pub const ROUTE_NEEDS: &[RouteNeed] = &[
     route_need!("tags::delete", TagsDelete),
     route_need!("tags::put_artifact", ArtifactTagsPut),
     route_need!("tags::patch_artifact", ArtifactTagsPatch),
+    route_need!("version_tags::post_version_tag", VersionTagsAdd),
+    route_need!("version_tags::put_version_tags", VersionTagsPut),
+    route_need!("version_tags::patch_version_tags", VersionTagsPatch),
+    route_need!("version_tags::delete_version_tag", VersionTagsRemove),
     route_need!("content::raw_file", FileContent),
     route_need!("assets::list", AssetsList),
     route_need!("assets::upload", AssetsUpload),
@@ -736,6 +778,10 @@ pub const FILTERED_LIVE: &[&str] = &[
     "VersionsList",
     "VersionGet",
     "Publish",
+    "VersionTagsAdd",
+    "VersionTagsPut",
+    "VersionTagsPatch",
+    "VersionTagsRemove",
     "FilesList",
     "FileContent",
     "AssetsList",

@@ -448,6 +448,7 @@ mod l10 {
             "threads" => include_str!("threads.rs"),
             "token" => include_str!("token.rs"),
             "toolpath" => include_str!("toolpath.rs"),
+            "version_tags" => include_str!("version_tags.rs"),
             "viewers" => include_str!("viewers.rs"),
             "watches" => include_str!("watches.rs"),
             "working" => include_str!("working.rs"),
@@ -1439,6 +1440,30 @@ mod agents {
                 "PATCH",
                 "/api/artifacts/{aid}/tags",
                 Own,
+                Some((Artifacts, "update")),
+            ),
+            (
+                "POST",
+                "/api/artifacts/{aid}/versions/{n}/tags",
+                Filtered,
+                Some((Artifacts, "update")),
+            ),
+            (
+                "PUT",
+                "/api/artifacts/{aid}/versions/{n}/tags",
+                Filtered,
+                Some((Artifacts, "update")),
+            ),
+            (
+                "PATCH",
+                "/api/artifacts/{aid}/versions/{n}/tags",
+                Filtered,
+                Some((Artifacts, "update")),
+            ),
+            (
+                "DELETE",
+                "/api/artifacts/{aid}/versions/{n}/tags/{tag}",
+                Filtered,
                 Some((Artifacts, "update")),
             ),
             (

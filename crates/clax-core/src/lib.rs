@@ -63,6 +63,7 @@ pub mod surface;
 pub mod tags;
 pub mod text;
 pub mod time;
+pub mod version_tags;
 pub mod visibility;
 pub mod wake;
 pub mod webauthn;
