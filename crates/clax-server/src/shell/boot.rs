@@ -273,7 +273,7 @@ pub async fn assemble(
                 loop {
                     let (page, next) = st.list_threads(&lookup, true, cursor.as_deref(), 200)?;
                     threads.extend(clax_http::views::thread::thread_views_as(
-                        st, &page, codex, false, &reads,
+                        st, &page, codex, false, &reads, hosted,
                     )?);
                     match next {
                         Some(c) => cursor = Some(c),
@@ -318,6 +318,9 @@ pub async fn assemble(
                 Err(_) => false,
             };
             artifact["may_tag"] = json!(may_tag);
+            artifact["external_info"] = json!(crate::routes::external_info::is_visible(
+                st, &lookup, hosted
+            )?);
             // Whether a hosted Clax counts visits to its site, for a caller
             // who administers it, as `GET /api/artifacts/<id>` says: the top
             // bar offers Analytics… where it is.

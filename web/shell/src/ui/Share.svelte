@@ -15,9 +15,9 @@
   import { partFailed } from "../conn-notice";
 
   type Open = Extract<api.Sharing, { can_share: true }>;
-  let { id, title, onComments }: { id: string; title: string; onComments?(on: boolean): void } = $props();
+  let { id, title, onComments, onExternalInfo }: { id: string; title: string; onComments?(on: boolean): void; onExternalInfo?(on: boolean): void } = $props();
   let sharing = $state<Open | null>(null);
-  let Dialog: Component<{ id: string; title: string; initial: Open; onClose(): void; onComments?(on: boolean): void }> | null = $state(null);
+  let Dialog: Component<{ id: string; title: string; initial: Open; onClose(): void; onComments?(on: boolean): void; onExternalInfo?(on: boolean): void }> | null = $state(null);
   let open = $state(false);
 
   async function show() {
@@ -43,5 +43,5 @@
   <button type="button" class="icon share hide-sm" aria-haspopup="dialog" aria-label="Share" title="Share this artifact" onclick={show}>
     <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 10V2M5 4.75l3-3 3 3M5.5 7H4v7h8V7h-1.5"/></svg>
   </button>
-  {#if open && Dialog}<Dialog {id} {title} initial={sharing} {onComments} onClose={() => { open = false; }} />{/if}
+  {#if open && Dialog}<Dialog {id} {title} initial={sharing} {onComments} {onExternalInfo} onClose={() => { open = false; }} />{/if}
 {/if}

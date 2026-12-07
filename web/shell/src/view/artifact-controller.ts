@@ -1738,6 +1738,12 @@ export class ArtifactController {
   noteComments(on: boolean): void {
     this.set(s => s.data ? { data: { ...s.data, artifact: { ...s.data.artifact, comments: on } }, ...!on && { commenting: false, draft: null } } : {});
   }
+  /** The artifact's external context switch is now `on`: update metadata and
+   * reload threads so turn metadata and trace triggers follow immediately. */
+  noteExternalInfo(on: boolean): void {
+    this.set(s => s.data ? { data: { ...s.data, artifact: { ...s.data.artifact, external_info: on } } } : {});
+    this.loadThreads();
+  }
   /** Takes a `comments_off` refusal as the switch turned off, and rethrows `e`. */
   refused(e: unknown): never {
     if (e instanceof ApiError && e.code === "comments_off") this.noteComments(false);

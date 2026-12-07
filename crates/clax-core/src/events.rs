@@ -245,6 +245,14 @@ pub enum Event {
         artifact_id: String,
         comments: bool,
     },
+    /// The artifact's external context (`external_info`) switch changed:
+    /// `external_info` is the resolved visibility after it, so open views
+    /// refetch threads to show or hide turn metadata and trace triggers.
+    /// Only the artifact's stream topic carries it; `/api/events` never does.
+    ExternalInfo {
+        artifact_id: String,
+        external_info: bool,
+    },
     /// The artifact's approved declaration changed: an approval or a
     /// withdrawal (`PUT` or `DELETE /api/artifacts/<id>/capability-approval`),
     /// so open views refetch the artifact and its declaration in force. The
@@ -300,6 +308,7 @@ impl Event {
             | Event::Drafts { artifact_id, .. }
             | Event::Presence { artifact_id, .. }
             | Event::Comments { artifact_id, .. }
+            | Event::ExternalInfo { artifact_id, .. }
             | Event::Permissions { artifact_id }
             | Event::Doc { artifact_id, .. } => artifact_id,
             Event::Site { .. } => "",
@@ -352,6 +361,7 @@ impl Event {
             Event::JobsOwner { .. } => "jobs_owner",
             Event::Report { .. } => "report",
             Event::Comments { .. } => "comments",
+            Event::ExternalInfo { .. } => "external_info",
             Event::Permissions { .. } => "permissions",
             Event::Tags { .. } => "tags",
         }
@@ -640,6 +650,10 @@ mod tests {
             Event::Comments {
                 artifact_id: "a".into(),
                 comments: false,
+            },
+            Event::ExternalInfo {
+                artifact_id: "a".into(),
+                external_info: true,
             },
             Event::Permissions {
                 artifact_id: "a".into(),

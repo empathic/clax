@@ -1495,6 +1495,12 @@ mod agents {
             ),
             (
                 "GET",
+                "/api/artifacts/{aid}/threads/{tid}/toolpath",
+                Filtered,
+                Some((Comments, "read")),
+            ),
+            (
+                "GET",
                 "/api/artifacts/{aid}/threads/{tid}/clip",
                 Filtered,
                 Some((Comments, "read")),

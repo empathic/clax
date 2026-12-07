@@ -194,6 +194,14 @@ pub struct Thread {
     /// through its queue's routes alone. Never served.
     #[serde(skip)]
     pub queue_id: Option<String>,
+    /// Sanitized turn metadata captured when an agent resolved the thread.
+    /// Absent when none was captured or external context is hidden.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_turn: Option<crate::turn_meta::TurnMeta>,
+    /// Audit event sequence recorded for this resolution (`audit_events.seq`).
+    /// Used to anchor bounded Toolpath turn snippets; never serialized.
+    #[serde(skip)]
+    pub resolved_audit_seq: Option<i64>,
 }
 
 /// `Comment::author_kind` of a comment a viewer wrote in the browser.
@@ -245,6 +253,15 @@ pub struct Comment {
     /// replies from before agent names).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<CommentAgent>,
+    /// Sanitized turn metadata captured when an agent posted the comment.
+    /// Absent for viewer comments, when none was captured, or when external
+    /// context is hidden.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<crate::turn_meta::TurnMeta>,
+    /// Audit event sequence recorded for this comment (`audit_events.seq`).
+    /// Used to anchor bounded Toolpath turn snippets; never serialized.
+    #[serde(skip)]
+    pub audit_seq: Option<i64>,
 }
 
 /// An agent comment's agent (spec 2026-10-08 §11 "Display"): its current

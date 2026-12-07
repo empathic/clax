@@ -28,6 +28,8 @@ export type ArtifactEvent =
   | { type: "tags"; artifact_id: string | null }
   /** The artifact's Comments switch is now `comments` (a sharer turned it). */
   | { type: "comments"; artifact_id: string; comments: boolean }
+  /** The artifact's external context switch is now `external_info`: refetch threads. */
+  | { type: "external_info"; artifact_id: string; external_info: boolean }
   /** The artifact's capability approval changed (an approval or a withdrawal): refetch it and its declaration in force. */
   | { type: "permissions"; artifact_id: string }
   /** Who has the artifact open, here or away, or was here lately: its whole list. */

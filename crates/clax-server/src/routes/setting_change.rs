@@ -56,6 +56,10 @@ pub enum SettingChange {
     /// when true). Never needs approval; what was counted is kept either
     /// way.
     Analytics(bool),
+    /// Whether external context (git turn metadata and bounded Toolpath turn
+    /// snippets) is shown on this artifact's threads (`external_info`). Never
+    /// needs approval.
+    ExternalInfo(bool),
 }
 
 /// The approval a change needs: its approvals' `remote_id`
@@ -144,6 +148,9 @@ impl SettingChange {
             SettingChange::Analytics(_) => {
                 "only those who administer the page turn the counting of its visits on or off"
             }
+            SettingChange::ExternalInfo(_) => {
+                "only those who administer the page change whether external context is shown on its threads"
+            }
         }
     }
 
@@ -156,6 +163,8 @@ impl SettingChange {
             SettingChange::ContentSecurityPolicy(p) => p.as_str(),
             SettingChange::Analytics(true) => "on",
             SettingChange::Analytics(false) => "off",
+            SettingChange::ExternalInfo(true) => "on",
+            SettingChange::ExternalInfo(false) => "off",
         }
     }
 
@@ -165,6 +174,9 @@ impl SettingChange {
             SettingChange::SiteAccess(a) => st.site_open_to_world(id)? == (a == SiteAccess::World),
             SettingChange::ContentSecurityPolicy(p) => st.content_security_policy(id)? == p,
             SettingChange::Analytics(on) => st.analytics_on(id)? == on,
+            SettingChange::ExternalInfo(on) => {
+                st.external_info(id)? == clax_core::turn_meta::ExternalInfo::from_bool(on)
+            }
         })
     }
 
@@ -180,6 +192,10 @@ impl SettingChange {
             ),
             // Never asked: it needs no approval.
             SettingChange::Analytics(_) => format!("Change how \"{title}\" counts visits?"),
+            // Never asked: it needs no approval.
+            SettingChange::ExternalInfo(_) => {
+                format!("Change whether external context is shown on \"{title}\"?")
+            }
         }
     }
 }
@@ -318,6 +334,17 @@ pub async fn apply(s: &AppState, ctx: AuditCtx, admitted: Admitted) -> Result<()
         SettingChange::Analytics(on) => {
             s.store_call(move |st| st.set_analytics(&ctx, &artifact, on))
                 .await?;
+        }
+        SettingChange::ExternalInfo(on) => {
+            let id = artifact.clone();
+            let setting = clax_core::turn_meta::ExternalInfo::from_bool(on);
+            s.store_call(move |st| st.set_external_info(&ctx, &id, setting))
+                .await?;
+            s.seats.drop_snapshot(artifact.as_str());
+            s.events.publish(clax_core::Event::ExternalInfo {
+                artifact_id: artifact.as_str().to_string(),
+                external_info: on,
+            });
         }
     }
     Ok(())

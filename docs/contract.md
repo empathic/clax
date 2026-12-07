@@ -6721,6 +6721,7 @@ router), and a test fails when it differs:
 | `GET /api/artifacts/{aid}/threads` | Filtered | `clax-comments` `read` | 2 MiB | yes |
 | `POST /api/artifacts/{aid}/threads` | Filtered | `clax-comments` `write` | 16 MiB | yes |
 | `GET /api/artifacts/{aid}/threads/{tid}` | Filtered | `clax-comments` `read` | 2 MiB | yes |
+| `GET /api/artifacts/{aid}/threads/{tid}/toolpath` | Filtered | `clax-comments` `read` | 2 MiB | yes |
 | `DELETE /api/artifacts/{aid}/threads/{tid}` | Own | `clax-comments` `resolve` | 2 MiB | yes |
 | `GET /api/artifacts/{aid}/threads/{tid}/clip` | Filtered | `clax-comments` `read` | 2 MiB | yes |
 | `POST /api/artifacts/{aid}/threads/{tid}/comments` | Filtered | `clax-comments` `reply` | 2 MiB | yes |
@@ -10396,6 +10397,43 @@ hashes are never redacted. Under any option Clax never records diff
 contents, page content, document content, tool argument values, cookies,
 tokens, credentials or URL userinfo. A LAN viewer cannot read the journal,
 the table or an export.
+
+### Thread turn metadata and snippets
+
+When an agent replies to a thread (`POST /api/artifacts/{aid}/threads/{tid}/comments`
+with `author_kind: "agent"`) or resolves one (`POST /api/artifacts/{aid}/threads/{tid}/resolve`
+with `as: "agent"`), Clax records sanitized git turn metadata (`repo`, `branch`,
+`commit`, `commit_url`, `repo_url`, `dirty`) and the audit event sequence ID on
+the comment (`turn`) or thread (`resolved_turn`). Sources are resolved in strict
+priority: validated `x-clax-git`, sanitized `x-clax-turn` (base64url JSON, at
+most 1024 bytes), and on a local daemon only, bounded `.git` metadata read from
+the session's working directory. URLs are strictly allow-listed to
+`https://github.com/<owner>/<repo>` and
+`https://github.com/<owner>/<repo>/commit/<sha>`; local paths, credentials, and
+non-GitHub remote hosts are never emitted. Reopening a thread clears
+`resolved_turn` and its audit sequence ID.
+
+Visibility is controlled per artifact by `external_info` (resolved boolean on
+`GET /api/artifacts/{aid}`, `PATCH /api/artifacts/{aid}`,
+`GET /api/artifacts/{aid}/snapshot`, and `GET /api/hosted/artifacts/{aid}/sharing`).
+New artifacts store `'default'`, which resolves to `true` on a local daemon and
+`false` on a hosted Clax (privacy by default). Administrators toggle it with
+`PATCH /api/artifacts/{aid} {"external_info": true | false}`, which evicts any
+cached spectator snapshot and broadcasts `Event::ExternalInfo` on the
+artifact's stream topic (never `/api/events`). When hidden, `turn` and
+`resolved_turn` are stripped from thread views, comment responses, snapshots,
+and SSE events.
+
+`GET /api/artifacts/{aid}/threads/{tid}/toolpath[?comment_id=<cid>&limit=<n>]`
+(`Cache-Control: private, no-store`; `limit` `1..=50`, default `20`; `400 invalid_args`
+otherwise) returns a bounded, viewer-safe Toolpath turn snippet
+(`{thread_id, comment_id?, steps, truncated, total}`). Each step carries its
+Toolpath step ID (`e<12 digits>`), `kind`, `timestamp`, safe `actor` projection
+(without session IDs, harness session IDs, grant IDs, or install IDs), fixed
+`summary`, optional sanitized `turn`, and GitHub `at-revision` `refs`. The route
+returns `404` when `external_info` is hidden, on hidden drafts, or when
+`comment_id` names a missing or withheld comment; steps authored by withheld
+people are filtered out for agent channels.
 
 ### Conformance
 

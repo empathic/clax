@@ -545,8 +545,26 @@ impl Client {
         body: &Value,
         key: &str,
     ) -> Result<Value, RemoteFail> {
-        self.send(reqwest::Method::POST, path, |r| {
-            r.header(IDEMPOTENCY, key).json(body)
+        self.post_with_turn(path, body, Some(key), None).await
+    }
+
+    /// POST `body` to `path` with optional idempotency key and sanitized
+    /// `x-clax-turn` header.
+    pub(crate) async fn post_with_turn(
+        &self,
+        path: &str,
+        body: &Value,
+        key: Option<&str>,
+        turn_header: Option<&str>,
+    ) -> Result<Value, RemoteFail> {
+        self.send(reqwest::Method::POST, path, |mut r| {
+            if let Some(k) = key {
+                r = r.header(IDEMPOTENCY, k);
+            }
+            if let Some(t) = turn_header {
+                r = r.header(clax_http::audit::TURN_HEADER, t);
+            }
+            r.json(body)
         })
         .await
     }

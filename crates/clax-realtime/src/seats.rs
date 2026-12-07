@@ -261,4 +261,11 @@ impl LiveSeats {
         g.retain(|_, (_, at, _)| now - *at < SNAPSHOT_SHARE_MS);
         g.insert(aid.to_string(), (head, now, body));
     }
+
+    /// Evicts any cached spectator snapshot for `aid` so the next request
+    /// rebuilds with updated visibility (e.g. after toggling `external_info`).
+    pub fn drop_snapshot(&self, aid: &str) {
+        let mut g = self.snapshots.lock().unwrap_or_else(|e| e.into_inner());
+        g.remove(aid);
+    }
 }

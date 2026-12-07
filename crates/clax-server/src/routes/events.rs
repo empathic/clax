@@ -199,6 +199,7 @@ pub async fn events(
                 | Event::Report { .. }
                 | Event::Tags { .. }
                 | Event::Comments { .. }
+                | Event::ExternalInfo { .. }
                 | Event::FeedbackState { .. }
                 | Event::SiteAccess { .. }
                 | Event::Access { .. }

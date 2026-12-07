@@ -91,7 +91,7 @@
   {#if s.data.artifact.app && !s.deleted}
     {#await import("./GetInClax.svelte") then { default: GetInClax }}<GetInClax id={ctl.id} ghost={ownerShell || !!shareOpen.current} />{/await}
   {/if}
-  {#if Share && !s.deleted}<Share id={ctl.id} title={s.data.artifact.title} onComments={on => ctl.noteComments(on)} />{/if}
+  {#if Share && !s.deleted}<Share id={ctl.id} title={s.data.artifact.title} onComments={on => ctl.noteComments(on)} onExternalInfo={on => ctl.noteExternalInfo(on)} />{/if}
   {#if Clone && !live && !s.deleted}<Clone id={ctl.id} />{/if}
   {#if Publish && ownerShell && !live && !s.deleted}<Publish id={ctl.id} title={s.data.artifact.title} {latest} />{/if}
   {@const mayApprove = s.data.artifact.may_approve === true && !s.deleted}

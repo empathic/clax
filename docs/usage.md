@@ -494,7 +494,9 @@ to a public Clax", **Apps from the Clax app**) has the details.
   menu) works as the Share dialog on clax.dev, and changes the same
   setting: add people by GitHub login with Can view, Can comment or Can
   edit, set General access (Restricted, Anyone with the link, Public), copy
-  the link, and turn Comments on or off. People with Can edit may publish
+  the link, and turn Comments or External context (git repository, branch,
+  commit links, and bounded Toolpath turn traces on threads — shown locally
+  by default, hidden on clax.dev until turned on) on or off. People with Can edit may publish
   new versions too; only you, as its owner or maker, share it.
 - **Get.** Get my apps (in the home screen's More menu and its empty state;
   on the Mac also File › Get My Apps… and the home toolbar)

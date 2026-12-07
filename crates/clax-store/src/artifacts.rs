@@ -892,6 +892,81 @@ impl Store {
         })
     }
 
+    /// Returns artifact `aid`'s external context visibility setting
+    /// (`default`, `on`, or `off`). Defaults to [`ExternalInfo::Default`] if
+    /// the artifact does not exist or is deleted.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn external_info(&self, aid: &ArtifactId) -> Result<clax_core::turn_meta::ExternalInfo> {
+        self.with_read(|c| {
+            let raw: Option<String> = c
+                .query_row(
+                    "SELECT external_info FROM artifacts WHERE id = ?1 AND deleted_at IS NULL",
+                    params![aid.as_str()],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(raw
+                .as_deref()
+                .map(clax_core::turn_meta::ExternalInfo::parse_db)
+                .unwrap_or_default())
+        })
+    }
+
+    /// Batch-loads `external_info` for each artifact ID in `ids`.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn external_info_many(
+        &self,
+        ids: &[String],
+    ) -> Result<std::collections::HashMap<String, clax_core::turn_meta::ExternalInfo>> {
+        self.with_read(|c| external_info_many_in(c, ids))
+    }
+
+    /// Sets artifact `aid`'s external context visibility setting (`on` or
+    /// `off`), recorded under `ctx` as `artifact.update` with
+    /// `fields.external_info` when it changes.
+    ///
+    /// # Errors
+    /// `NotFound` when the artifact does not exist or is deleted; the
+    /// database's.
+    pub fn set_external_info(
+        &self,
+        ctx: &AuditCtx,
+        aid: &ArtifactId,
+        setting: clax_core::turn_meta::ExternalInfo,
+    ) -> Result<()> {
+        let value = setting.as_db_str();
+        self.with_tx(|tx| {
+            let before: Option<String> = tx
+                .query_row(
+                    "SELECT external_info FROM artifacts WHERE id = ?1 AND deleted_at IS NULL",
+                    params![aid.as_str()],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(before) = before else {
+                return Err(CoreError::NotFound);
+            };
+            if before == value {
+                return Ok(());
+            }
+            tx.execute(
+                "UPDATE artifacts SET external_info = ?2 WHERE id = ?1",
+                params![aid.as_str(), value],
+            )?;
+            let mut fields = serde_json::Map::new();
+            fields.insert("external_info".into(), value.into());
+            let mut rec =
+                AuditRecord::new(AuditKind::ArtifactUpdate, self.now()).with("fields", fields);
+            rec.ids.artifact = Some(aid.as_str().to_string());
+            self.record_audit(tx, ctx, rec)?;
+            Ok(())
+        })
+    }
+
     #[doc(hidden)]
     pub fn insert_artifact_for_test(&self, title: &str, at: &str) -> ArtifactId {
         let id = ArtifactId::generate();
@@ -906,6 +981,31 @@ impl Store {
         .unwrap();
         id
     }
+}
+
+/// Batch-loads `external_info` for each artifact ID in `ids` inside an open
+/// connection.
+pub(crate) fn external_info_many_in(
+    c: &rusqlite::Connection,
+    ids: &[String],
+) -> Result<std::collections::HashMap<String, clax_core::turn_meta::ExternalInfo>> {
+    let mut out = std::collections::HashMap::new();
+    if ids.is_empty() {
+        return Ok(out);
+    }
+    let arr = serde_json::to_string(ids).expect("string array serialises");
+    let mut stmt = c.prepare_cached(
+        "SELECT a.id, a.external_info FROM json_each(?1) j
+         CROSS JOIN artifacts a ON a.id = j.value
+         WHERE a.deleted_at IS NULL",
+    )?;
+    let mut rows = stmt.query(params![arr])?;
+    while let Some(r) = rows.next()? {
+        let id: String = r.get(0)?;
+        let raw: String = r.get(1)?;
+        out.insert(id, clax_core::turn_meta::ExternalInfo::parse_db(&raw));
+    }
+    Ok(out)
 }
 
 /// Rejects path sets where one path is a `/`-prefix of another (a file and a

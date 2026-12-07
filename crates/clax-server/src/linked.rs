@@ -1481,6 +1481,7 @@ impl Sync {
         path: &str,
         body: &Value,
         key: Option<&str>,
+        turn_header: Option<&str>,
     ) -> Result<Option<Value>, RemoteFail> {
         let fail = |message: String| RemoteFail {
             origin: String::new(),
@@ -1495,10 +1496,7 @@ impl Sync {
             .map_err(|stop| fail(stop.reason().to_string()))?;
         let mut handed = false;
         loop {
-            let wrote = match key {
-                Some(k) => clax_rt::sendable(ac.post_keyed(path, body, k)).await,
-                None => clax_rt::sendable(ac.post(path, body)).await,
-            };
+            let wrote = clax_rt::sendable(ac.post_with_turn(path, body, key, turn_header)).await;
             match wrote {
                 Ok(v) if v.get("guidance").is_none() => return Ok(Some(v)),
                 Ok(_) => return Ok(None),
@@ -1664,6 +1662,12 @@ impl Sync {
                 let path = format!("/api/artifacts/{raid}/threads/{rtid}/comments");
                 self.trying(row.seq).await?;
                 let mut answer: Option<Value> = None;
+                let turn_header = row
+                    .comment_id
+                    .as_deref()
+                    .and_then(|cid| t.comments.iter().find(|cm| cm.id == cid))
+                    .and_then(|cm| cm.turn.as_ref())
+                    .and_then(clax_core::turn_meta::encode_turn_header);
                 if let (Some(name), Some(harness)) = (&row.agent_name, &row.agent_harness) {
                     match self
                         .as_agent(
@@ -1673,6 +1677,7 @@ impl Sync {
                             &path,
                             &json!({"body": body, "author_kind": "agent"}),
                             Some(&row.idem_key),
+                            turn_header.as_deref(),
                         )
                         .await
                     {
@@ -1712,6 +1717,10 @@ impl Sync {
                 if kind == "resolve"
                     && let (Some(name), Some(harness)) = (&row.agent_name, &row.agent_harness)
                 {
+                    let turn_header = t
+                        .resolved_turn
+                        .as_ref()
+                        .and_then(clax_core::turn_meta::encode_turn_header);
                     match self
                         .as_agent(
                             agents,
@@ -1720,6 +1729,7 @@ impl Sync {
                             &path,
                             &json!({"as": "agent"}),
                             None,
+                            turn_header.as_deref(),
                         )
                         .await
                     {
@@ -2259,6 +2269,18 @@ impl Sync {
                                 .collect(),
                         },
                         body,
+                        turn_meta: if kind == "agent" {
+                            c.get("turn")
+                                .and_then(|v| {
+                                    serde_json::from_value::<clax_core::turn_meta::TurnMeta>(
+                                        v.clone(),
+                                    )
+                                    .ok()
+                                })
+                                .and_then(clax_core::turn_meta::TurnMeta::sanitize)
+                        } else {
+                            None
+                        },
                     },
                 ))
             })
@@ -2402,11 +2424,23 @@ impl Sync {
                         t = t2;
                     }
                 }
+                let show_external = clax_core::ArtifactId::parse(&t.artifact_id)
+                    .ok()
+                    .and_then(|aid| {
+                        crate::routes::external_info::is_visible(st, &aid, ctx.hosted).ok()
+                    })
+                    .unwrap_or(!ctx.hosted);
                 for c in &added {
+                    let mut event_comment = json!(c);
+                    clax_http::views::thread::apply_comment_turn_visibility(
+                        c,
+                        &mut event_comment,
+                        show_external,
+                    );
                     ctx.events.publish(Event::Comment {
                         artifact_id: t.artifact_id.clone(),
                         thread_id: tid.clone(),
-                        comment: json!(c),
+                        comment: event_comment,
                     });
                 }
                 apply(&ctx, st, &touched);

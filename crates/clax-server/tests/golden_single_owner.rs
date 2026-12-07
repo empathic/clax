@@ -916,7 +916,7 @@ async fn golden_now() -> Value {
 /// on every install. An artifact's `content_security_policy` says what
 /// `Content-Security-Policy` Clax sends on its own content, on every
 /// install.
-pub const ADDITIVE_KEYS: [&str; 27] = [
+pub const ADDITIVE_KEYS: [&str; 30] = [
     "owner",
     "taken_by",
     "name",
@@ -944,6 +944,9 @@ pub const ADDITIVE_KEYS: [&str; 27] = [
     "may_approve",
     "pending_capabilities",
     "content_security_policy",
+    "external_info",
+    "turn",
+    "resolved_turn",
 ];
 
 /// Whether `v`, the value of item 6's key `key` that the golden lacks, is
@@ -994,6 +997,8 @@ pub fn solo_value(key: &str, v: &Value, owner: &str) -> bool {
         "may_approve" => *v == json!(true),
         "pending_capabilities" => v.is_null(),
         "content_security_policy" => *v == json!("self"),
+        "external_info" => *v == json!(true),
+        "turn" | "resolved_turn" => v.is_object(),
         _ => false,
     }
 }

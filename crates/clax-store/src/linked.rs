@@ -121,6 +121,7 @@ pub struct MirrorComment {
     pub remote_comment_id: String,
     pub author: RemoteAuthor,
     pub body: String,
+    pub turn_meta: Option<clax_core::turn_meta::TurnMeta>,
 }
 
 /// A thread from the remote to write here.
@@ -787,10 +788,15 @@ impl Store {
                 self.visibility_changed();
             }
         }
+        let (turn, turn_json) = if kind == super::threads::AUTHOR_AGENT {
+            super::threads::encode_turn_meta_json(c.turn_meta.clone())
+        } else {
+            (None, None)
+        };
         tx.execute(
-            "INSERT INTO comments (id, thread_id, author_kind, author_name, author_public_id, via_session_id, via_page, body, created_at)
-             VALUES (?1, ?2, ?3, ?4, NULL, NULL, 0, ?5, ?6)",
-            params![cid, tid, kind, c.author.name, c.body, now],
+            "INSERT INTO comments (id, thread_id, author_kind, author_name, author_public_id, via_session_id, via_page, body, created_at, turn_meta_json)
+             VALUES (?1, ?2, ?3, ?4, NULL, NULL, 0, ?5, ?6, ?7)",
+            params![cid, tid, kind, c.author.name, c.body, now, turn_json],
         )?;
         tx.execute(
             "INSERT INTO linked_comments (comment_id, thread_id, remote_id, remote_comment_id, idem_key,
@@ -830,6 +836,8 @@ impl Store {
             // A remote's comment came from no session here: agents read
             // its author through `remote_author_labels`.
             agent: None,
+            turn,
+            audit_seq: None,
         })
     }
 
@@ -1782,6 +1790,7 @@ mod tests {
                 name: "Sam".into(),
             },
             body: text.into(),
+            turn_meta: None,
         }
     }
 

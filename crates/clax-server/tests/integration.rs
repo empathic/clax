@@ -196,6 +196,8 @@ mod api_timeout;
 mod api_tool_call_ids;
 #[cfg(any(not(clax_split), clax_split = "api_toolpath"))]
 mod api_toolpath;
+#[cfg(any(not(clax_split), clax_split = "api_toolpath_threads"))]
+mod api_toolpath_threads;
 #[cfg(any(not(clax_split), clax_split = "api_viewers"))]
 mod api_viewers;
 #[cfg(any(not(clax_split), clax_split = "api_visibility"))]

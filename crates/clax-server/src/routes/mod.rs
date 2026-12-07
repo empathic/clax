@@ -29,6 +29,7 @@ pub mod drafts;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod events;
 pub mod extension;
+pub mod external_info;
 pub mod feedback;
 pub mod git_token;
 pub mod grants;
