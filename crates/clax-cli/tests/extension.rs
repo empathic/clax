@@ -102,7 +102,7 @@ fn install_writes_the_extension_the_launcher_and_a_manifest_per_existing_browser
         assert_eq!(mode & 0o111, 0o111, "{f} is executable");
     }
     let wrapper = std::fs::read(e.p("ax/extension/host/ensure-clax.sh")).unwrap();
-    let repo = clax_fake_exe::repo().join("plugins/claude-code/scripts/ensure-clax.sh");
+    let repo = clax_fake_exe::repo().join("scripts/ensure-clax.sh");
     assert_eq!(
         wrapper,
         std::fs::read(repo).unwrap(),

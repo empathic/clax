@@ -248,6 +248,7 @@ CRATES = {
         "lib_root": "src/lib.rs",
         "lint_flags": [
             "--check-cfg=cfg(clax_embedded)",
+            "--check-cfg=cfg(clax_no_plugins)",
             "--check-cfg=cfg(clax_split)",
             "--check-cfg=cfg(clax_split, values(any()))",
             "-Wunexpected_cfgs",
@@ -809,6 +810,7 @@ CRATES = {
         "lib_root": "src/lib.rs",
         "lint_flags": [
             "--check-cfg=cfg(clax_embedded)",
+            "--check-cfg=cfg(clax_no_plugins)",
             "--check-cfg=cfg(clax_split)",
             "--check-cfg=cfg(clax_split, values(any()))",
             "-Wunexpected_cfgs",
@@ -902,6 +904,7 @@ CRATES = {
 # [workspace.lints.rust] in Cargo.toml, as rustc flags.
 WORKSPACE_RUSTC_FLAGS = [
     "--check-cfg=cfg(clax_embedded)",
+    "--check-cfg=cfg(clax_no_plugins)",
     "--check-cfg=cfg(clax_split)",
     "--check-cfg=cfg(clax_split, values(any()))",
     "-Wunexpected_cfgs",

@@ -375,8 +375,8 @@ E2E_DATA = [
     ":dist_extension_test",
     ":files",
     ":node_modules",
-    "//crates/clax-cli:clax",
-    "//crates/clax-cli:clax_warm",
+    "//crates/clax-cli:clax_test",
+    "//crates/clax-cli:clax_test_warm",
     "//demo:files",
     "@chromium//:browsers",
 ]
@@ -384,11 +384,11 @@ E2E_DATA = [
 E2E_ENV = {
     "CLAX_GALLERY__QUICKSTART": "false",
     "CLAX_E2E_WEB_DIST": "$(rootpath :dist_e2e)",
-    "CLAX_TEST_BIN": "$(rootpath //crates/clax-cli:clax)",
+    "CLAX_TEST_BIN": "$(rootpath //crates/clax-cli:clax_test)",
     "PLAYWRIGHT_BROWSERS_PATH": "$(rootpath @chromium//:browsers)",
 }
 
-E2E_SKIPS = ["crates/clax-cli/clax"]
+E2E_SKIPS = ["crates/clax-cli/clax_test"]
 
 [npm_script_test(
     name = "e2e_" + project.replace("-", "_"),

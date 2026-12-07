@@ -36,4 +36,36 @@ cargo_package(
         "//web:dist",
         "//web:dist_extension",
     ],
+    # Same crate without the plugin trees or marketplaces (plugin_files() is
+    # empty), for targets that never install plugins (clax-embed, clax-fleet,
+    # and //crates/clax-cli:clax_test). Keeps disable_pipelining = True for
+    # the same sandbox-relative web/extension dist paths.
+    lib_variants = {
+        "clax_embedded_no_plugins": {
+            "build_script_data": [
+                "//web:dist",
+                "//web:dist_extension",
+            ],
+            "build_script_env": {
+                "CLAX_EXTENSION_DIST_DIR": "$(execpath //web:dist_extension)",
+                "CLAX_NO_PLUGINS": "1",
+                "CLAX_WEB_DIST_DIR": "$(execpath //web:dist)",
+            },
+            "compile_data": [
+                "//scripts:ensure_clax_bin",
+                "//web:dist",
+                "//web:dist_extension",
+            ],
+            "disable_pipelining": True,
+            "rustc_flags": [
+                "--cfg",
+                "clax_no_plugins",
+            ],
+            "visibility": [
+                "//crates/clax-cli:__pkg__",
+                "//crates/clax-embed:__pkg__",
+                "//crates/clax-fleet:__pkg__",
+            ],
+        },
+    },
 )

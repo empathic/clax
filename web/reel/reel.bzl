@@ -35,7 +35,7 @@ _TAGS = [
 # named as the recorder reads it: paths from the execution root, which
 # record.ts makes absolute.
 _ENV = {
-    "CLAX_E2E_BIN": "$(execpath //crates/clax-cli:clax)",
+    "CLAX_E2E_BIN": "$(execpath //crates/clax-cli:clax_test)",
     "CLAX_E2E_WEB_DIST": "$(execpath //web:dist_e2e)",
     "CLAX_GALLERY__QUICKSTART": "false",
     "PLAYWRIGHT_BROWSERS_PATH": "$(execpath %s)" % _BROWSERS,
@@ -63,8 +63,8 @@ def reel_vignette(name):
     # the recording runs it (macOS assesses each new executable on its first
     # run), the web UI with the test clock, and the pinned browsers.
     in_place = [
-        "//crates/clax-cli:clax",
-        "//crates/clax-cli:clax_warm",
+        "//crates/clax-cli:clax_test",
+        "//crates/clax-cli:clax_test_warm",
         "//web:dist_e2e",
         _BROWSERS,
     ]

@@ -71,7 +71,7 @@ async fn remote_add_signs_in_by_device_code_and_push_publishes_every_version() {
         "{out:?}"
     );
     // `remote add` prints the code and waits; the owner approves there.
-    let mut add = std::process::Command::new(assert_cmd::cargo::cargo_bin("clax"));
+    let mut add = std::process::Command::new(crate::common::clax());
     add.env("CLAX_HOME", e.dir.path().join("ax"))
         .env("CLAX_CODEX_BIN", "")
         .env("HOME", e.dir.path());

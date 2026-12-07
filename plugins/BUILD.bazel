@@ -30,6 +30,50 @@ copy_to_bin(
     visibility = ["//visibility:public"],
 )
 
+# Only the skill and Antigravity reference files clax-commands' unit tests
+# include (crates/clax-commands/src/lib.rs), so plugin README/manifest edits
+# do not rebuild or rerun clax-commands.
+filegroup(
+    name = "skills",
+    srcs = [
+        "claude-code/skills/clax/SKILL.md",
+        "clax-antigravity/skills/clax/SKILL.md",
+        "clax-grok/skills/clax/SKILL.md",
+        "clax/skills/clax/SKILL.md",
+    ] + glob(["clax-antigravity/skills/clax/references/*.md"]),
+    visibility = ["//crates/clax-commands:__pkg__"],
+)
+
+# The hook scripts, hook manifests and Claude slash commands checked by
+# crates/clax-server/src/routes/guards.rs.
+filegroup(
+    name = "hook_and_command_files",
+    srcs = [
+        "claude-code/hooks/hooks.json",
+        "claude-code/scripts/ensure-clax.sh",
+        "claude-code/scripts/tool-hook.sh",
+        "clax-antigravity/hooks.json",
+        "clax-antigravity/scripts/ensure-clax.sh",
+        "clax-antigravity/scripts/tool-hook.sh",
+        "clax-grok/hooks/hooks.json",
+        "clax-grok/scripts/ensure-clax.sh",
+        "clax/hooks/hooks.json",
+        "clax/scripts/ensure-clax.sh",
+        "clax/scripts/tool-hook.sh",
+    ] + glob(["claude-code/commands/*.md"]),
+    visibility = ["//crates/clax-server:__pkg__"],
+)
+
+# The Claude slash commands and wrapper run by RealClients::slash_command_context
+# in crates/clax-server's integration tests.
+filegroup(
+    name = "claude_commands",
+    srcs = glob(["claude-code/commands/*.md"]) + [
+        "claude-code/scripts/ensure-clax.sh",
+    ],
+    visibility = ["//crates/clax-server:__pkg__"],
+)
+
 # The plugin files the release script test copies (scripts/test-release.files).
 exports_files(
     glob(

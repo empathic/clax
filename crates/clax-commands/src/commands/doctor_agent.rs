@@ -87,59 +87,48 @@ impl DoctorAgent {
         }
     }
 
-    /// The skill this binary was built with, as the harness's plugin ships it.
-    fn built_skill(self) -> &'static str {
+    /// Path of the harness's skill under [`clax_core::embedded::Bundle::plugins`].
+    fn skill_path(self) -> &'static str {
         match self {
-            DoctorAgent::Claude => {
-                include_str!("../../../../plugins/claude-code/skills/clax/SKILL.md")
-            }
-            DoctorAgent::Codex => {
-                include_str!("../../../../plugins/clax/skills/clax/SKILL.md")
-            }
-            DoctorAgent::Grok => {
-                include_str!("../../../../plugins/clax-grok/skills/clax/SKILL.md")
-            }
-            DoctorAgent::Antigravity => {
-                include_str!("../../../../plugins/clax-antigravity/skills/clax/SKILL.md")
-            }
-            DoctorAgent::Pi => include_str!("../../../../plugins/pi/skills/clax/SKILL.md"),
+            DoctorAgent::Claude => "plugins/claude-code/skills/clax/SKILL.md",
+            DoctorAgent::Codex => "plugins/clax/skills/clax/SKILL.md",
+            DoctorAgent::Grok => "plugins/clax-grok/skills/clax/SKILL.md",
+            DoctorAgent::Antigravity => "plugins/clax-antigravity/skills/clax/SKILL.md",
+            DoctorAgent::Pi => "plugins/pi/skills/clax/SKILL.md",
         }
+    }
+
+    /// The skill this binary was built with, as the harness's plugin ships it,
+    /// or None when the binary carries no embedded plugins (`:clax_test`).
+    fn built_skill(self) -> Option<String> {
+        let file = crate::embedded().plugins().get(self.skill_path())?;
+        String::from_utf8(file.data.into_owned()).ok()
     }
 
     /// The files beside the skill, `skills/clax/references/<name>`, this
     /// binary was built with: (name, text).
-    fn built_references(self) -> &'static [(&'static str, &'static str)] {
+    fn built_references(self) -> Vec<(&'static str, String)> {
         match self {
-            DoctorAgent::Antigravity => &[
-                (
-                    "asking.md",
-                    include_str!(
-                        "../../../../plugins/clax-antigravity/skills/clax/references/asking.md"
-                    ),
-                ),
-                (
-                    "runtime-capabilities.md",
-                    include_str!(
-                        "../../../../plugins/clax-antigravity/skills/clax/references/runtime-capabilities.md"
-                    ),
-                ),
-                (
-                    "tools.md",
-                    include_str!(
-                        "../../../../plugins/clax-antigravity/skills/clax/references/tools.md"
-                    ),
-                ),
-                (
-                    "working-beside-others.md",
-                    include_str!(
-                        "../../../../plugins/clax-antigravity/skills/clax/references/working-beside-others.md"
-                    ),
-                ),
-            ],
-            _ => &[],
+            DoctorAgent::Antigravity => ANTIGRAVITY_REFS
+                .iter()
+                .filter_map(|name| {
+                    let path = format!("plugins/clax-antigravity/skills/clax/references/{name}");
+                    let file = crate::embedded().plugins().get(&path)?;
+                    Some((*name, String::from_utf8(file.data.into_owned()).ok()?))
+                })
+                .collect(),
+            _ => Vec::new(),
         }
     }
 }
+
+/// The reference files beside Antigravity's `SKILL.md`.
+const ANTIGRAVITY_REFS: &[&str] = &[
+    "asking.md",
+    "runtime-capabilities.md",
+    "tools.md",
+    "working-beside-others.md",
+];
 
 /// Where each harness keeps its configuration.
 pub struct Dirs {
@@ -976,17 +965,33 @@ pub fn skill_check(agent: DoctorAgent, root: Option<&Path>, tool_count: usize) -
                 agent.reinstall()
             ),
         ),
-        Some(_) if text != agent.built_skill() => check(
-            "skill",
-            false,
-            format!(
-                "stale skill: {shown} differs from the skill this clax was built with; {}",
-                agent.reinstall()
-            ),
-        ),
         Some((v, n)) => {
+            let Some(built) = agent.built_skill() else {
+                return check(
+                    "skill",
+                    false,
+                    "this clax was built without embedded plugin skills (use //crates/clax-cli:clax, not :clax_test)",
+                );
+            };
+            if text != built {
+                return check(
+                    "skill",
+                    false,
+                    format!(
+                        "stale skill: {shown} differs from the skill this clax was built with; {}",
+                        agent.reinstall()
+                    ),
+                );
+            }
             let refs = agent.built_references();
-            for (name, built) in refs {
+            if agent == DoctorAgent::Antigravity && refs.len() != ANTIGRAVITY_REFS.len() {
+                return check(
+                    "skill",
+                    false,
+                    "this clax was built without embedded plugin reference files",
+                );
+            }
+            for (name, built) in &refs {
                 let path = root.join("skills/clax/references").join(name);
                 let problem = match std::fs::read_to_string(&path) {
                     Err(_) => "is missing",
@@ -1547,9 +1552,12 @@ mod tests {
                 &json!({"name": "clax", "version": version}).to_string(),
             );
             self.write(&format!("{rel}/scripts/ensure-clax.sh"), launcher());
-            self.write(&format!("{rel}/skills/clax/SKILL.md"), agent.built_skill());
+            self.write(
+                &format!("{rel}/skills/clax/SKILL.md"),
+                &agent.built_skill().unwrap(),
+            );
             for (name, text) in agent.built_references() {
-                self.write(&format!("{rel}/skills/clax/references/{name}"), text);
+                self.write(&format!("{rel}/skills/clax/references/{name}"), &text);
             }
             self.home().join(rel)
         }
@@ -1564,7 +1572,7 @@ mod tests {
             self.write(&format!("{rel}/scripts/ensure-clax.sh"), launcher());
             self.write(
                 &format!("{rel}/skills/clax/SKILL.md"),
-                DoctorAgent::Pi.built_skill(),
+                &DoctorAgent::Pi.built_skill().unwrap(),
             );
             self.home().join(rel)
         }
@@ -2225,7 +2233,7 @@ mod tests {
             DoctorAgent::Pi,
         ] {
             assert_eq!(
-                plugin::skill_block(agent.built_skill()),
+                plugin::skill_block(&agent.built_skill().unwrap()),
                 Some((V.to_string(), ClaxTools::tool_count())),
                 "{agent:?}"
             );
@@ -2423,7 +2431,7 @@ mod tests {
     fn an_antigravity_skill_with_a_changed_or_missing_reference_is_stale() {
         let f = Fixture::new();
         let root = f.plugin(AGY_PLUGIN, AGY_MANIFEST, V, DoctorAgent::Antigravity);
-        let (name, _) = DoctorAgent::Antigravity.built_references()[1];
+        let (name, _) = &DoctorAgent::Antigravity.built_references()[1];
         let reference = root.join("skills/clax/references").join(name);
         std::fs::write(&reference, "edited\n").unwrap();
         let s = skill_check(

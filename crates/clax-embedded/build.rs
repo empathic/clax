@@ -78,17 +78,24 @@ fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("set by cargo"));
     let repo = manifest.join("../..");
     println!("cargo:rerun-if-changed=build.rs");
-    let plugins = root("CLAX_PLUGINS_DIR", format!("{}/plugins", repo.display()));
+    println!("cargo::rerun-if-env-changed=CLAX_NO_PLUGINS");
+    let no_plugins = std::env::var_os("CLAX_NO_PLUGINS").is_some();
     let dist = root(
         "CLAX_EXTENSION_DIST_DIR",
         format!("{}/web/dist-extension/", repo.display()),
     );
     let web = root("CLAX_WEB_DIST_DIR", format!("{}/web/dist/", repo.display()));
     let mut dirs = Vec::new();
-    for d in PLUGIN_DIRS {
-        let name = Path::new("plugins").join(d);
-        walk_root(&plugins, &repo.join("plugins"), d, name, &mut dirs);
-    }
+    let plugins = if no_plugins {
+        None
+    } else {
+        let plugins = root("CLAX_PLUGINS_DIR", format!("{}/plugins", repo.display()));
+        for d in PLUGIN_DIRS {
+            let name = Path::new("plugins").join(d);
+            walk_root(&plugins, &repo.join("plugins"), d, name, &mut dirs);
+        }
+        Some(plugins)
+    };
     let checkout_web = repo.join("web");
     walk_root(
         &dist,
@@ -107,8 +114,11 @@ fn main() {
     for (_, at) in &dirs {
         println!("cargo:rerun-if-changed={}", at.display());
     }
-    for f in FILES {
-        println!("cargo:rerun-if-changed={}", repo.join(f).display());
+    if let Some(plugins) = plugins {
+        for f in FILES {
+            println!("cargo:rerun-if-changed={}", repo.join(f).display());
+        }
+        println!("cargo::rustc-env=CLAX_PLUGINS_DIR={plugins}");
     }
     let list: String = dirs
         .iter()
@@ -116,7 +126,6 @@ fn main() {
         .collect();
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("set by cargo"));
     std::fs::write(out.join("plugin-dirs.txt"), list).expect("OUT_DIR is writable");
-    println!("cargo::rustc-env=CLAX_PLUGINS_DIR={plugins}");
     println!("cargo::rustc-env=CLAX_EXTENSION_DIST_DIR={dist}");
     println!("cargo::rustc-env=CLAX_WEB_DIST_DIR={web}");
 }
