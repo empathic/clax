@@ -383,25 +383,30 @@ impl Core {
 
 /// The instance's own feedback integration from `config`'s `[feedback]`
 /// ([`crate::integrations::feedback`]): its queue, the service grant in
-/// its `service_grant_file`, and its `origin` (by default a hosted core's
-/// public origin, else the daemon's browser address). Without `[feedback]`
-/// it is the instance's own ([`InstanceFeedback::Own`]: on for a hosted
-/// core, off for any other). Off, and logged, when `[feedback]` does not
-/// check or its grant file does not read; the core then serves on.
+/// its `service_grant_file`, optional target `instance` (by default this
+/// daemon's own origin), and `origin` (by default a hosted core's public
+/// origin, else the daemon's browser address). Without `[feedback]` (or with
+/// `enabled = true` and no explicit queue) it is the instance's own
+/// ([`InstanceFeedback::Own`]: on for hosted cores and local HTTP daemons).
+/// With `enabled = false`, or when `[feedback]` does not check or its grant
+/// file does not read, it is off (logged on error); the core then serves on.
 fn feedback_of(config: &clax_core::config::HomeConfig, s: &AppState) -> InstanceFeedback {
     let f = match config.feedback() {
-        Ok(Some(f)) => f,
-        Ok(None) => return InstanceFeedback::Own,
+        Ok(clax_core::config::FeedbackMode::Configured(f)) => f,
+        Ok(clax_core::config::FeedbackMode::Own) => return InstanceFeedback::Own,
+        Ok(clax_core::config::FeedbackMode::Off) => return InstanceFeedback::Off,
         Err(e) => {
             tracing::warn!(error = %e, "[feedback] is off");
             return InstanceFeedback::Off;
         }
     };
-    let instance = s
+    let own_origin = s
         .hosted
         .as_ref()
         .map_or_else(|| s.browser_base.clone(), |h| h.origin.clone());
-    let origin = f.origin.clone().unwrap_or_else(|| instance.clone());
+    let instance = f.instance.clone().unwrap_or_else(|| own_origin.clone());
+    let origin = f.origin.clone().unwrap_or_else(|| own_origin.clone());
+    let external = instance.trim_end_matches('/') != own_origin.trim_end_matches('/');
     let grant = match std::fs::read_to_string(&f.service_grant_file) {
         Ok(g) => g,
         Err(e) => {
@@ -413,12 +418,19 @@ fn feedback_of(config: &clax_core::config::HomeConfig, s: &AppState) -> Instance
         tracing::warn!(
             file = %f.service_grant_file.display(),
             mode = format!("{mode:o}"),
-            "[feedback] service_grant_file is readable by others: chmod 600 it"
+            "[feedback] service_grant_file is readable or writable by others: chmod 600 it"
         );
     }
     match crate::integrations::feedback::integration(&f.queue, &instance, &origin, &grant) {
         Ok(i) => {
-            tracing::info!(queue = %i.queue_id, origin = %i.origin, "feedback integration on");
+            let i = i.with_external(external);
+            tracing::info!(
+                queue = %i.queue_id,
+                instance = %i.instance,
+                origin = %i.origin,
+                external = i.external,
+                "feedback integration on"
+            );
             InstanceFeedback::Configured(Arc::new(i))
         }
         Err(e) => {

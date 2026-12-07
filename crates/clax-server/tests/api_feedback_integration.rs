@@ -403,11 +403,133 @@ async fn the_owner_files_as_their_public_id() {
     assert_eq!(filed["report"]["reporter_id"], owner.as_str());
 }
 
-/// A local daemon (not hosted) configured with none: the integration is
-/// off, and no queue is made.
+/// A local daemon configured with no `[feedback]` makes its own
+/// `clax-feedback` queue and service grant lazily on the first person's
+/// request — even on a brand-new home before any route has created the
+/// owner viewer row — and reuses them across requests.
 #[tokio::test]
-async fn unconfigured_is_404() {
+async fn a_local_daemon_with_no_configuration_makes_its_own_queue_once() {
     let ts = TestServer::spawn().await;
+    let port = ts.addr.port();
+    let localhost_host = format!("localhost:{port}");
+    let localhost_origin = format!("http://{localhost_host}");
+
+    // Fresh local home: no owner row yet, no queue yet.
+    {
+        let conn = rusqlite::Connection::open(ts.home.db_path()).unwrap();
+        let owners: i64 = conn
+            .query_row("SELECT COUNT(*) FROM viewers WHERE owner = 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(owners, 0);
+    }
+
+    // Anonymous LAN viewer gets enabled: false and creates nothing.
+    let guest = ts.viewer(Some("Guest")).await;
+    let v: Value = client()
+        .get(format!("{}/_app/feedback/config", ts.base))
+        .header("host", &localhost_host)
+        .header("cookie", format!("clax_viewer={}", guest.cookie))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["enabled"], false, "{v}");
+    assert!(ts.store.queues_of(None).unwrap().is_empty());
+
+    // Owner's first request lazily creates the owner row, `clax-feedback`,
+    // and one service grant.
+    let res = client()
+        .get(format!("{}/_app/feedback/config", ts.base))
+        .header("host", &localhost_host)
+        .header("cookie", ts.owner_cookie())
+        .header(clax_http::local_trust::PROOF_HEADER, ts.owner_proof())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let cfg: Value = res.json().await.unwrap();
+    assert_eq!(cfg["enabled"], true, "{cfg}");
+    assert_eq!(cfg["instance"], localhost_origin.as_str(), "{cfg}");
+    assert_eq!(cfg["context"]["release"]["channel"], "dev", "{cfg}");
+    let qid = cfg["queue"].as_str().unwrap().to_string();
+    let owner_pid = cfg["user"].as_str().unwrap().to_string();
+
+    let queues = ts.store.queues_of(None).unwrap();
+    assert_eq!(queues.len(), 1, "{queues:?}");
+    assert_eq!(queues[0].id, qid);
+    assert_eq!(queues[0].name, "clax-feedback");
+    assert_eq!(queues[0].origins, vec![localhost_origin.clone()]);
+    assert_eq!(queues[0].reporters_see, ReportersSee::Own);
+    let grants = ts.store.service_grants(&qid).unwrap();
+    assert_eq!(grants.len(), 1);
+
+    // Owner mints a reporter token and files a report into `clax-feedback`.
+    let key = KeyPair::generate();
+    let res = client()
+        .post(format!("{}/_app/feedback/token", ts.base))
+        .header("host", &localhost_host)
+        .header("origin", &localhost_origin)
+        .header("cookie", ts.owner_cookie())
+        .header(clax_http::local_trust::PROOF_HEADER, ts.owner_proof())
+        .json(&json!({"public_key": sig::encode_public(&key.public())}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let tok: Value = res.json().await.unwrap();
+    let token = tok["token"].as_str().unwrap().to_string();
+    assert!(token.starts_with("cxr_"), "{tok}");
+
+    let filed = file_report_at(
+        &ts.base,
+        &localhost_host,
+        &localhost_origin,
+        &qid,
+        &token,
+        &key,
+        ts.store.now_utc().timestamp(),
+    )
+    .await;
+    assert_eq!(
+        filed["report"]["reporter_id"],
+        owner_pid.as_str(),
+        "{filed}"
+    );
+
+    // A connected person reuses the same single queue and grant.
+    let ana = ts.person("Ana").await;
+    let v: Value = client()
+        .get(format!("{}/_app/feedback/config", ts.base))
+        .header("host", &localhost_host)
+        .header("cookie", format!("clax_viewer={}", ana.cookie))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        (&v["enabled"], &v["queue"], &v["user"]),
+        (&json!(true), &json!(qid), &json!(ana.public_id)),
+        "{v}"
+    );
+    assert_eq!(ts.store.queues_of(None).unwrap().len(), 1);
+    assert_eq!(ts.store.service_grants(&qid).unwrap(), grants);
+}
+
+/// A local daemon with `[feedback] enabled = false` (or `InstanceFeedback::Off`)
+/// disables feedback completely and creates no `clax-feedback` queue.
+#[tokio::test]
+async fn a_local_daemon_with_feedback_off_is_404() {
+    let ts =
+        TestServer::spawn_with_clock_and(Arc::new(ManualClock::at("2026-10-29T10:00:00Z")), |s| {
+            s.feedback = InstanceFeedback::Off;
+        })
+        .await;
     let ana = ts.person("Ana").await;
     let res = client()
         .post(format!("{}/_app/feedback/token", ts.base))
@@ -428,6 +550,508 @@ async fn unconfigured_is_404() {
         .unwrap();
     assert_eq!(v["enabled"], false, "{v}");
     assert!(ts.store.queues_of(None).unwrap().is_empty());
+
+    // Verify `Core::start` reads `[feedback] enabled = false` into `InstanceFeedback::Off`.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[feedback]\nenabled = false\n",
+    )
+    .unwrap();
+    let core = clax_server::core::Core::start(
+        clax_server::core::CoreConfig {
+            home: clax_core::Home::at(dir.path().to_path_buf()),
+            version: "test",
+            reap_interval: std::time::Duration::from_secs(60),
+            codex: clax_realtime::push::CodexPush::default(),
+            sample: Arc::new(clax_sample::Sampler::disabled()),
+            web: clax_testkit::web_ui(),
+            hosted: None,
+            require_credential: true,
+            bind: std::net::Ipv4Addr::LOCALHOST.into(),
+            port: 7499,
+            embed: None,
+            quickstart: false,
+            catalog_url: None,
+        },
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(core.state().feedback, InstanceFeedback::Off);
+    core.stop().await;
+}
+
+/// Visiting a local daemon via `127.0.0.1` appends that origin to
+/// `clax-feedback` and mints working tokens for it, while DNS-rebound
+/// `Host` headers are blocked with `403 forbidden_host` before reaching
+/// `/_app/feedback/*`.
+#[tokio::test]
+async fn local_daemon_accepts_127_0_0_1_and_refuses_rebound_host() {
+    let ts = TestServer::spawn().await;
+    let port = ts.addr.port();
+    let localhost_host = format!("localhost:{port}");
+    let localhost_origin = format!("http://{localhost_host}");
+    let ip_host = format!("127.0.0.1:{port}");
+    let ip_origin = format!("http://{ip_host}");
+
+    // First visit on `localhost`.
+    let cfg: Value = client()
+        .get(format!("{}/_app/feedback/config", ts.base))
+        .header("host", &localhost_host)
+        .header("cookie", ts.owner_cookie())
+        .header(clax_http::local_trust::PROOF_HEADER, ts.owner_proof())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(cfg["instance"], localhost_origin.as_str(), "{cfg}");
+    let qid = cfg["queue"].as_str().unwrap().to_string();
+
+    // Second visit on `127.0.0.1`: appends `http://127.0.0.1:<port>` to origins.
+    let cfg: Value = client()
+        .get(format!("{}/_app/feedback/config", ts.base))
+        .header("host", &ip_host)
+        .header("cookie", ts.owner_cookie())
+        .header(clax_http::local_trust::PROOF_HEADER, ts.owner_proof())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(cfg["enabled"], true, "{cfg}");
+    assert_eq!(cfg["instance"], ip_origin.as_str(), "{cfg}");
+    assert_eq!(cfg["queue"], qid.as_str(), "{cfg}");
+    let origins = ts.store.queue(&qid).unwrap().unwrap().origins;
+    assert_eq!(origins, vec![localhost_origin.clone(), ip_origin.clone()]);
+
+    // Minting and filing on `127.0.0.1` succeeds, and same-origin GET badge succeeds.
+    let key = KeyPair::generate();
+    let tok: Value = client()
+        .post(format!("{}/_app/feedback/token", ts.base))
+        .header("host", &ip_host)
+        .header("origin", &ip_origin)
+        .header("cookie", ts.owner_cookie())
+        .header(clax_http::local_trust::PROOF_HEADER, ts.owner_proof())
+        .json(&json!({"public_key": sig::encode_public(&key.public())}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = tok["token"].as_str().unwrap().to_string();
+    let filed = file_report_at(
+        &ts.base,
+        &ip_host,
+        &ip_origin,
+        &qid,
+        &token,
+        &key,
+        ts.store.now_utc().timestamp(),
+    )
+    .await;
+    assert!(filed["report"]["id"].is_string(), "{filed}");
+
+    let badge_path = format!("/api/queues/{qid}/reporter/badge");
+    let nonce = sig::new_nonce();
+    let sig_hdr = key
+        .sign(&SignInput {
+            method: "GET",
+            path_and_query: &badge_path,
+            host: &ip_host,
+            t: ts.store.now_utc().timestamp(),
+            nonce: &nonce,
+            body_sha256: sha2::Sha256::digest([]).into(),
+            token_sha256: Some(clax_core::secret::sha256(&token)),
+            agent_headers_sha256: sig::no_agent_headers_sha256(),
+        })
+        .unwrap()
+        .to_string();
+    let badge_res = client()
+        .get(format!("{}{badge_path}", ts.base))
+        .header("host", &ip_host)
+        .header("sec-fetch-site", "same-origin")
+        .header("authorization", format!("Clax-Reporter {token}"))
+        .header("clax-signature", sig_hdr)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(badge_res.status(), 200);
+
+    // Rebound Host header is rejected with 403 `forbidden_host` and never added to origins.
+    let evil_host = format!("evil.example:{port}");
+    for (method, path) in [
+        ("GET", "/_app/feedback/config"),
+        ("POST", "/_app/feedback/token"),
+    ] {
+        let mut req = client()
+            .request(
+                reqwest::Method::from_bytes(method.as_bytes()).unwrap(),
+                format!("{}{path}", ts.base),
+            )
+            .header("host", &evil_host)
+            .header("cookie", ts.owner_cookie())
+            .header(clax_http::local_trust::PROOF_HEADER, ts.owner_proof());
+        if method == "POST" {
+            req = req.json(&json!({"public_key": sig::encode_public(&key.public())}));
+        }
+        let res = req.send().await.unwrap();
+        assert_eq!(res.status(), 403, "{method} {path}");
+        let v: Value = res.json().await.unwrap();
+        assert_eq!(v["error"]["code"], "forbidden_host", "{method} {path}: {v}");
+    }
+    let origins_after = ts.store.queue(&qid).unwrap().unwrap().origins;
+    assert_eq!(origins_after, vec![localhost_origin, ip_origin]);
+}
+
+/// Files a minimal multipart report at `base` using `Clax-Reporter` signed for `host` & `origin`.
+async fn file_report_at(
+    base: &str,
+    host: &str,
+    origin: &str,
+    qid: &str,
+    token: &str,
+    key: &KeyPair,
+    now: i64,
+) -> Value {
+    let boundary = "clax-localboundary";
+    let mut body = Vec::new();
+    let anchor = clax_testkit::element_anchor().to_string();
+    let page_url = format!("{origin}/");
+    for (name, value) in [
+        ("url", page_url.as_str()),
+        ("title", "Gallery"),
+        ("anchor", anchor.as_str()),
+        ("body", "Local feedback report"),
+    ] {
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\ncontent-disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    let path = format!("/api/queues/{qid}/reporter/reports");
+    let nonce = sig::new_nonce();
+    let signature = key
+        .sign(&SignInput {
+            method: "POST",
+            path_and_query: &path,
+            host,
+            t: now,
+            nonce: &nonce,
+            body_sha256: sha2::Sha256::digest(&body).into(),
+            token_sha256: Some(clax_core::secret::sha256(token)),
+            agent_headers_sha256: sig::no_agent_headers_sha256(),
+        })
+        .unwrap()
+        .to_string();
+    let res = client()
+        .post(format!("{base}{path}"))
+        .header("host", host)
+        .header("origin", origin)
+        .header("authorization", format!("Clax-Reporter {token}"))
+        .header("clax-signature", signature)
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 201);
+    res.json().await.unwrap()
+}
+
+/// Configuring `[feedback] instance = "<upstream>"` mints reporter tokens
+/// from that upstream instance over signed HTTP for this daemon's own
+/// origin, retries `401 stale_request` once with bounded `Date` offset,
+/// refuses redirects without following `Authorization`, and never leaks
+/// grant secrets on failure.
+#[tokio::test]
+async fn local_daemon_mints_from_an_external_instance_over_http() {
+    let clock_b = Arc::new(ManualClock::at("2026-10-29T10:00:00Z"));
+    let b = TestServer::spawn_with_clock_and(clock_b.clone(), |_| {}).await;
+    let qid_b = b
+        .store
+        .create_queue(
+            &AuditCtx::DAEMON,
+            None,
+            NewQueue {
+                name: "upstream-feedback".into(),
+                origins: vec!["https://placeholder.example".into()],
+                reporters_see: ReportersSee::Own,
+            },
+        )
+        .unwrap()
+        .id;
+    let (grant_b, token_b, key_b) = b
+        .store
+        .create_service_grant(&AuditCtx::DAEMON, &qid_b, "local-daemon")
+        .unwrap();
+    let grant_b_token = token_b.expose().to_string();
+    let grant_b_json = json!({
+        "token": grant_b_token,
+        "private_key": base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(key_b.pkcs8().expose()),
+    })
+    .to_string();
+
+    // Local daemon `A` configured to file into upstream `B` over HTTP.
+    let clock_a = Arc::new(ManualClock::at("2026-10-29T10:00:00Z"));
+    let b_base = b.base.clone();
+    let qid_for_a = qid_b.clone();
+    let grant_for_a = grant_b_json.clone();
+    let a = TestServer::spawn_with_clock_and(clock_a.clone(), move |s| {
+        let i = clax_server::integrations::feedback::integration(
+            &qid_for_a,
+            &b_base,
+            &s.browser_base,
+            &grant_for_a,
+        )
+        .unwrap()
+        .with_external(true);
+        s.feedback = InstanceFeedback::Configured(Arc::new(i));
+    })
+    .await;
+    let a_origin = format!("http://localhost:{}", a.addr.port());
+
+    // Allow `A`'s browser origin on `B`'s queue.
+    let patch = b
+        .authed(
+            client()
+                .patch(format!("{}/api/queues/{qid_b}", b.base))
+                .json(&json!({"origins": [a_origin]})),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(patch.status(), 200);
+
+    // `A`'s config points the browser at `B`'s origin and queue.
+    let cfg: Value = client()
+        .get(format!("{}/_app/feedback/config", a.base))
+        .header("cookie", a.owner_cookie())
+        .header(clax_http::local_trust::PROOF_HEADER, a.owner_proof())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(cfg["enabled"], true, "{cfg}");
+    assert_eq!(cfg["instance"], b.base.as_str(), "{cfg}");
+    assert_eq!(cfg["queue"], qid_b.as_str(), "{cfg}");
+    let owner_a_pid = cfg["user"].as_str().unwrap().to_string();
+
+    // `A`'s token route mints from `B` over HTTP, and the token files directly to `B`.
+    let browser_key = KeyPair::generate();
+    let res = client()
+        .post(format!("{}/_app/feedback/token", a.base))
+        .header("cookie", a.owner_cookie())
+        .header(clax_http::local_trust::PROOF_HEADER, a.owner_proof())
+        .json(&json!({"public_key": sig::encode_public(&browser_key.public())}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let minted: Value = res.json().await.unwrap();
+    let reporter_token = minted["token"].as_str().unwrap().to_string();
+    assert!(reporter_token.starts_with("cxr_"), "{minted}");
+
+    let b_host = b.base.strip_prefix("http://").unwrap().to_string();
+    let filed = file_report_at(
+        &b.base,
+        &b_host,
+        &a_origin,
+        &qid_b,
+        &reporter_token,
+        &browser_key,
+        b.store.now_utc().timestamp(),
+    )
+    .await;
+    assert_eq!(filed["report"]["reporter_id"], owner_a_pid.as_str());
+    let listed: Value = b
+        .get_authed(&format!("/api/queues/{qid_b}/reports"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(listed["reports"].as_array().unwrap().len(), 1, "{listed}");
+
+    // Clock skew within `MAX_OFFSET_S` (`B` ahead by 300s): `B` answers `401 stale_request`
+    // with `Date`, `A` retries once with the learned offset and succeeds.
+    clock_b.advance(300);
+    let res = client()
+        .post(format!("{}/_app/feedback/token", a.base))
+        .header("cookie", a.owner_cookie())
+        .header(clax_http::local_trust::PROOF_HEADER, a.owner_proof())
+        .json(&json!({"public_key": sig::encode_public(&KeyPair::generate().public())}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        res.status(),
+        200,
+        "bounded stale_request retry should succeed"
+    );
+
+    // Clock skew past `MAX_OFFSET_S` (total +900s): refuses retry and answers 503.
+    clock_b.advance(600);
+    let res = client()
+        .post(format!("{}/_app/feedback/token", a.base))
+        .header("cookie", a.owner_cookie())
+        .header(clax_http::local_trust::PROOF_HEADER, a.owner_proof())
+        .json(&json!({"public_key": sig::encode_public(&KeyPair::generate().public())}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 503);
+    let err: Value = res.json().await.unwrap();
+    assert_eq!(err["error"]["code"], "feedback_unavailable", "{err}");
+    assert!(!err.to_string().contains(&grant_b_token), "{err}");
+
+    // Revoking `B`'s grant answers 503 without leaking the grant token.
+    clock_a.advance(900);
+    b.store
+        .revoke_service_grant(&AuditCtx::DAEMON, &qid_b, &grant_b.id)
+        .unwrap();
+    let res = client()
+        .post(format!("{}/_app/feedback/token", a.base))
+        .header("cookie", a.owner_cookie())
+        .header(clax_http::local_trust::PROOF_HEADER, a.owner_proof())
+        .json(&json!({"public_key": sig::encode_public(&KeyPair::generate().public())}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 503);
+    let err: Value = res.json().await.unwrap();
+    assert_eq!(err["error"]["code"], "feedback_unavailable", "{err}");
+    assert!(!err.to_string().contains(&grant_b_token), "{err}");
+
+    // Redirect non-follow: upstream `302` never forwards `Authorization: Clax-Queue`
+    // to the redirect target and returns 503 without leaking the grant token.
+    let target_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target_addr = target_listener.local_addr().unwrap();
+    let target_hit = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let target_hit_bg = target_hit.clone();
+    let target_task = tokio::spawn(async move {
+        if let Ok((mut stream, _)) = target_listener.accept().await {
+            use tokio::io::AsyncWriteExt as _;
+            target_hit_bg.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}")
+                .await;
+        }
+    });
+
+    let redirect_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let redirect_addr = redirect_listener.local_addr().unwrap();
+    let redirect_task = tokio::spawn(async move {
+        if let Ok((mut stream, _)) = redirect_listener.accept().await {
+            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+            let mut buf = [0u8; 2048];
+            let _ = stream.read(&mut buf).await;
+            let resp = format!(
+                "HTTP/1.1 302 Found\r\nlocation: http://{target_addr}/steal\r\ncontent-length: 0\r\n\r\n"
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let secret_token = "cxq_SECRET_REDIRECT_TOKEN";
+    let redirect_grant = json!({
+        "token": secret_token,
+        "private_key": base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(KeyPair::generate().pkcs8().expose()),
+    })
+    .to_string();
+    let redirect_base = format!("http://{redirect_addr}");
+    let a_redirect = TestServer::spawn_with_clock_and(
+        Arc::new(ManualClock::at("2026-10-29T10:00:00Z")),
+        move |s| {
+            let i = clax_server::integrations::feedback::integration(
+                "q_redir",
+                &redirect_base,
+                &s.browser_base,
+                &redirect_grant,
+            )
+            .unwrap()
+            .with_external(true);
+            s.feedback = InstanceFeedback::Configured(Arc::new(i));
+        },
+    )
+    .await;
+    let res = client()
+        .post(format!("{}/_app/feedback/token", a_redirect.base))
+        .header("cookie", a_redirect.owner_cookie())
+        .header(
+            clax_http::local_trust::PROOF_HEADER,
+            a_redirect.owner_proof(),
+        )
+        .json(&json!({"public_key": sig::encode_public(&KeyPair::generate().public())}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 503);
+    let err: Value = res.json().await.unwrap();
+    assert_eq!(err["error"]["code"], "feedback_unavailable", "{err}");
+    assert!(!err.to_string().contains(secret_token), "{err}");
+    redirect_task.await.unwrap();
+    assert!(
+        !target_hit.load(std::sync::atomic::Ordering::SeqCst),
+        "redirect target must never be contacted"
+    );
+    target_task.abort();
+
+    // Verify `Core::start` loads `[feedback] instance = ...` with `external = true`
+    // and defaults `origin` to this daemon's `browser_base`, not `instance`.
+    let dir = tempfile::tempdir().unwrap();
+    let grant_path = dir.path().join("grant.json");
+    std::fs::write(&grant_path, &grant_b_json).unwrap();
+    std::fs::write(
+        dir.path().join("config.toml"),
+        format!(
+            "[feedback]\ninstance = \"https://clax.dev\"\nqueue = \"{qid_b}\"\nservice_grant_file = \"grant.json\"\n"
+        ),
+    )
+    .unwrap();
+    let core = clax_server::core::Core::start(
+        clax_server::core::CoreConfig {
+            home: clax_core::Home::at(dir.path().to_path_buf()),
+            version: "test",
+            reap_interval: std::time::Duration::from_secs(60),
+            codex: clax_realtime::push::CodexPush::default(),
+            sample: Arc::new(clax_sample::Sampler::disabled()),
+            web: clax_testkit::web_ui(),
+            hosted: None,
+            require_credential: true,
+            bind: std::net::Ipv4Addr::LOCALHOST.into(),
+            port: 7498,
+            embed: None,
+            quickstart: false,
+            catalog_url: None,
+        },
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    match &core.state().feedback {
+        InstanceFeedback::Configured(i) => {
+            assert_eq!(i.instance, "https://clax.dev");
+            assert_eq!(i.origin, "http://localhost:7498");
+            assert_eq!(i.queue_id, qid_b);
+            assert!(i.external);
+        }
+        other => panic!("expected Configured, got {other:?}"),
+    }
+    core.stop().await;
 }
 
 #[tokio::test]

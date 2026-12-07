@@ -121,16 +121,17 @@ impl EmbedOrigins {
 /// `clax_server::integrations::feedback` is the code that reads it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum InstanceFeedback {
-    /// None was configured: a hosted instance makes its own queue and
-    /// service grant and keeps them in its store
-    /// (`clax_store::Store::own_feedback`), for its public origin; on any
-    /// other the integration is off.
+    /// None was configured: a hosted instance or a local HTTP daemon makes
+    /// its own queue and service grant and keeps them in its store
+    /// (`clax_store::Store::own_feedback`); on `clax-embed` and unhosted
+    /// Worker instances the integration is off.
     #[default]
     Own,
     /// The host configured it (`[feedback]` in `config.toml`, or the
     /// Worker's `CLAX_FEEDBACK_QUEUE` and `CLAX_FEEDBACK_SERVICE_GRANT`).
     Configured(Arc<FeedbackIntegration>),
-    /// Off: the host's configuration of it did not check.
+    /// Off: explicitly disabled (`[feedback] enabled = false`), or the
+    /// host's configuration of it did not check.
     Off,
 }
 
@@ -138,7 +139,7 @@ pub enum InstanceFeedback {
 /// 2026-10-29-feedback-loop-design §10.2): the queue its people report
 /// problems with Clax into, the service grant it mints their reporter
 /// tokens with, and the origin those tokens are bound to, as configured
-/// or as a hosted instance makes them for itself ([`InstanceFeedback`]).
+/// or as the instance makes them for itself ([`InstanceFeedback`]).
 #[derive(Clone, PartialEq, Eq)]
 pub struct FeedbackIntegration {
     /// The queue's ID.
@@ -153,6 +154,19 @@ pub struct FeedbackIntegration {
     /// The page origin the reporter tokens are minted for, one of the
     /// queue's origins (the instance's own, for its own shell).
     pub origin: String,
+    /// Whether `instance` is another Clax server (mints go over signed HTTP
+    /// rather than in-process through this instance's router).
+    pub external: bool,
+}
+
+impl FeedbackIntegration {
+    /// Marks whether mints go over HTTP to an external instance rather than
+    /// in-process through this instance's router.
+    #[must_use]
+    pub fn with_external(mut self, external: bool) -> Self {
+        self.external = external;
+        self
+    }
 }
 
 impl std::fmt::Debug for FeedbackIntegration {
@@ -163,6 +177,7 @@ impl std::fmt::Debug for FeedbackIntegration {
             .field("grant_key_pkcs8", &"…")
             .field("instance", &self.instance)
             .field("origin", &self.origin)
+            .field("external", &self.external)
             .finish()
     }
 }
