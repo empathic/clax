@@ -500,6 +500,10 @@ class HomeHost extends ChangeNotifier {
     return home != null && aid == home;
   }
 
+  /// Whether [aid] is the home app (active or installed by a home install).
+  bool isHome(String aid) =>
+      aid == settings.homeAppId || _installed.contains(aid);
+
   /// [settings] changed (the home app was installed, reset or switched);
   /// the lists leave the new home app out from now on.
   void settingsChanged() => _changed();
@@ -653,6 +657,10 @@ class HomeHost extends ChangeNotifier {
     build: buildOf(a.id),
     sync: syncOf(a.id),
   );
+
+  /// App [a]'s icon object (`{url}`, `{emoji}`, `{word}`, or `{monogram, hue}`),
+  /// sharing the home screen's cached SVG `data:` URLs.
+  Map<String, Object?> iconOf(ArtifactSummary a) => _icon(a);
 
   Map<String, Object?> _icon(ArtifactSummary a) {
     if (icons?.svgOf(a.id) case final svg?) {

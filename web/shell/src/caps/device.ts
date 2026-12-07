@@ -26,6 +26,7 @@
 // (caps/webkit.ts): the app is asked only for the grant (`grant`), and
 // the shell runs the watches itself, ending them with `stopped` when the
 // app stops showing the view. `notify` stays the app's everywhere.
+import { appsHandler, editAppsHandler } from "./apps";
 import { type DeviceCap, type LinkedCap, deviceLink } from "./device-link";
 import { CapError } from "./errors";
 import { frameGesture, hostArrival } from "./gesture";
@@ -58,9 +59,11 @@ function plain(v: unknown, depth = 0): boolean {
   return false;
 }
 
-/** `cap`'s handler; `home` has its own (home.ts), loaded with these. */
+/** `cap`'s handler; `home`, `apps`, and `edit_apps` have their own, loaded with these. */
 export function deviceHandler(cap: LinkedCap): HandlerFactory {
   if (cap === "home") return homeHandler;
+  if (cap === "apps") return appsHandler;
+  if (cap === "edit_apps") return editAppsHandler;
   return env => {
     // The running watches: the app's ID → the page's.
     const watches = new Map<string, string>();

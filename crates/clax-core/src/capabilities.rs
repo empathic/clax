@@ -17,8 +17,8 @@ fn bad(message: impl Into<String>) -> CoreError {
 /// `comments.customAnchors` are booleans; `user.scopes` is an array of
 /// `"profile"` and `"email"`; `room.topics` must pass
 /// [`Topics::from_capabilities`](crate::room::Topics::from_capabilities); `net.hosts` must pass
-/// [`net_hosts`]; `shell` takes no options (`{}`). Other names are stored as
-/// given.
+/// [`net_hosts`]; `shell`, `apps`, and `edit_apps` take no options (`{}`).
+/// Other names are stored as given.
 ///
 /// # Errors
 /// `invalid_capabilities` naming the first problem.
@@ -37,12 +37,16 @@ pub fn validate(caps: &Value) -> Result<()> {
     ReadDecl::check(caps)?;
     crate::room::Topics::from_capabilities(caps)?;
     net_hosts(caps)?;
-    if obj
-        .get("shell")
-        .and_then(Value::as_object)
-        .is_some_and(|o| !o.is_empty())
-    {
-        return Err(bad("capabilities.shell takes no options: declare it as {}"));
+    for name in ["shell", "apps", "edit_apps"] {
+        if obj
+            .get(name)
+            .and_then(Value::as_object)
+            .is_some_and(|o| !o.is_empty())
+        {
+            return Err(bad(format!(
+                "capabilities.{name} takes no options: declare it as {{}}"
+            )));
+        }
     }
     if let Some(c) = obj.get("comments") {
         for k in ["composer_only", "customAnchors"] {
@@ -131,7 +135,17 @@ pub fn net_hosts(caps: &Value) -> Result<Option<Vec<String>>> {
 /// `downloads`, `home`) act only inside the artifact and its own account's
 /// view of it.
 pub const GATED: &[&str] = &[
-    "net", "sample", "account", "shell", "notify", "share", "file", "camera", "location",
+    "net",
+    "sample",
+    "account",
+    "shell",
+    "notify",
+    "share",
+    "file",
+    "camera",
+    "location",
+    "apps",
+    "edit_apps",
 ];
 
 /// What one declaration adds over another: new top-level capability names
@@ -166,6 +180,8 @@ fn label(name: &str) -> &str {
         "file" => "files",
         "camera" => "the camera",
         "location" => "your location",
+        "apps" => "your list of apps",
+        "edit_apps" => "editing other apps",
         other => other,
     }
 }
@@ -340,6 +356,7 @@ mod tests {
             json!({"db": {"read": ["7q3k9mzx2b4t"], "share": {"read": ["8r4m0nay3c5v"]}}}),
             json!({"net": {"hosts": ["api.example.com", "x-1.example.co.uk"]}}),
             json!({"shell": {}}),
+            json!({"apps": {}, "edit_apps": {}}),
         ] {
             validate(&ok).unwrap_or_else(|e| panic!("{ok}: {e}"));
         }
@@ -358,6 +375,44 @@ mod tests {
             ),
             "{e:?}"
         );
+    }
+
+    #[test]
+    fn apps_and_edit_apps_take_no_options() {
+        for (name, bad_caps) in [
+            ("apps", json!({"apps": {"x": 1}})),
+            ("edit_apps", json!({"edit_apps": {"targets": []}})),
+        ] {
+            let e = validate(&bad_caps).unwrap_err();
+            assert!(
+                matches!(
+                    &e,
+                    crate::CoreError::Invalid {
+                        code: "invalid_capabilities",
+                        message,
+                    } if message.contains(&format!("capabilities.{name} takes no options"))
+                ),
+                "{name}: {e:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn apps_and_edit_apps_are_gated_separately() {
+        let both = json!({"apps": {}, "edit_apps": {}});
+        let p = pending(None, &both);
+        assert_eq!(p.capabilities, vec!["apps", "edit_apps"]);
+        assert_eq!(describe(&p), "your list of apps, editing other apps");
+        assert_eq!(in_force(None, &both), json!({}));
+
+        let approved_apps = json!({"apps": {}});
+        let upgrade = pending(Some(&approved_apps), &both);
+        assert_eq!(upgrade.capabilities, vec!["edit_apps"]);
+        assert_eq!(describe(&upgrade), "editing other apps");
+        assert_eq!(in_force(Some(&approved_apps), &both), json!({"apps": {}}));
+
+        // Dropping edit_apps narrows the approval so re-adding it asks again.
+        assert_eq!(narrow(&both, &approved_apps), json!({"apps": {}}));
     }
 
     #[test]

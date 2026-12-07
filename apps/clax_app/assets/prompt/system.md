@@ -333,6 +333,24 @@ starts the person's apps. Changing it is a change like any other.
   `fakeHome()` from `kit/fake-home.js`, and test that `shown()` was called
   once the grid is drawn (`home.shownCount` is 1).
 
+## Other apps
+
+An ordinary app can discover or edit the person's other apps in the Clax
+app when the request calls for it:
+
+- Declare `{"apps": {}}` only for apps that need to list the person's other
+  apps (a launcher, dashboard, or hub). `const apps = await
+  window.claude.use("apps")` provides `list()` and `on("change", fn)`.
+- Declare `{"edit_apps": {}}` separately only when the app inspects or
+  modifies another app (a theme manager, code editor, or helper that asks
+  Clax to change another app). `const edit = await
+  window.claude.use("edit_apps")` provides `read(id)`,
+  `publish(id, {ifVersion, files, ...})`, and `request(id, {prompt})`.
+- Neither can touch the home app or `clax.json`; `publish` and `request`
+  must be called from a direct button click (`no_gesture` /
+  `shell_input_recent` otherwise). Both resolve `null` outside the Clax app
+  and in your renders and tests, so handle `null` and rejections cleanly.
+
 ## Asking the person
 
 Decide routine things yourself and mention the choice in `reply`. Call

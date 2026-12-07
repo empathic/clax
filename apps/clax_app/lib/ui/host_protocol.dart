@@ -677,9 +677,10 @@ final class PageWaitMsg extends HostMessage {
   final bool waiting;
 }
 
-/// A device capability call of the page (`notify`, `share`, `files`,
-/// `camera`, `location`, `home`; `web/shell/src/caps/device-link.ts`), for the app
-/// to make and answer with [DeviceResult] under the same [id].
+/// A device capability call of the page (`notify`, `share`, `file`,
+/// `camera`, `location`, `home`, `apps`, `edit_apps`;
+/// `web/shell/src/caps/device-link.ts`), for the app to make and answer with
+/// [DeviceResult] under the same [id].
 final class DeviceRequest extends HostMessage {
   const DeviceRequest({
     required this.id,
@@ -1025,16 +1026,25 @@ final class RestoreJournal extends HostCall {
 }
 
 /// The app's answer to [DeviceRequest] [id]: [value] when [code] is null,
-/// else the coded error ([code], [message]) the page's call rejects with.
+/// else the coded error ([code], [message], and optional [extra] fields) the
+/// page's call rejects with.
 final class DeviceResult extends HostCall {
-  const DeviceResult.ok(this.id, this.value) : code = null, message = null;
-  const DeviceResult.error(this.id, String this.code, String this.message)
-    : value = null;
+  const DeviceResult.ok(this.id, this.value)
+    : code = null,
+      message = null,
+      extra = null;
+  const DeviceResult.error(
+    this.id,
+    String this.code,
+    String this.message, {
+    this.extra,
+  }) : value = null;
 
   final String id;
   final Object? value;
   final String? code;
   final String? message;
+  final Map<String, Object?>? extra;
 
   @override
   String toJs() {
@@ -1043,7 +1053,7 @@ final class DeviceResult extends HostCall {
         : {
             'id': id,
             'ok': false,
-            'error': {'code': code, 'message': message},
+            'error': {'code': code, 'message': message, ...?extra},
           };
     return 'window.claxHost?.deviceResult(JSON.parse(${jsString(jsonEncode(a))}))';
   }
@@ -1090,6 +1100,20 @@ final class HomeDeviceEvent extends HostCall {
   @override
   String toJs() {
     final a = {'cap': 'home', 'name': name, 'data': data};
+    return 'window.claxHost?.deviceEvent(JSON.parse(${jsString(jsonEncode(a))}))';
+  }
+}
+
+/// A change for an ordinary app's `apps` capability (`apps.on("change", fn)`):
+/// the latest sanitized list of apps for that caller.
+final class AppsDeviceEvent extends HostCall {
+  const AppsDeviceEvent(this.apps);
+
+  final List<Map<String, Object?>> apps;
+
+  @override
+  String toJs() {
+    final a = {'cap': 'apps', 'name': 'change', 'data': apps};
     return 'window.claxHost?.deviceEvent(JSON.parse(${jsString(jsonEncode(a))}))';
   }
 }

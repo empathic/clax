@@ -656,3 +656,34 @@ async fn a_site_holders_head_of_the_artifact_answers_without_the_full_bodys_vali
     assert_eq!(res.headers().get(ETAG), None);
     assert!(res.bytes().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn withdrawing_edit_apps_keeps_apps_approved() {
+    let ts = TestServer::spawn().await;
+    let aid = app(&ts, json!({"apps": {}, "edit_apps": {}})).await;
+    let before = view(&ts, &aid).await;
+    assert_eq!(before["capabilities_in_force"], json!({}));
+    assert_eq!(
+        before["pending_capabilities"]["capabilities"],
+        json!(["apps", "edit_apps"])
+    );
+    ts.approve(&aid).await.expect("apps and edit_apps waited");
+    assert_eq!(
+        view(&ts, &aid).await["capabilities_in_force"],
+        json!({"apps": {}, "edit_apps": {}})
+    );
+    let (status, body) = send(authed(
+        &ts,
+        Method::DELETE,
+        &format!("/api/artifacts/{aid}/capability-approval/edit_apps"),
+    ))
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body, json!({"withdrawn": true, "in_force": {"apps": {}}}));
+    let after = view(&ts, &aid).await;
+    assert_eq!(after["capabilities_in_force"], json!({"apps": {}}));
+    assert_eq!(
+        after["pending_capabilities"]["capabilities"],
+        json!(["edit_apps"])
+    );
+}

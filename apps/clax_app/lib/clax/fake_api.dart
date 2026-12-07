@@ -145,21 +145,34 @@ class FakeClaxApi implements ClaxApi {
 
   // --- test controls ---
 
+  /// Versions published through [publishAsPage] (`by_page = true`), as
+  /// `(aid, version)`.
+  final Set<(String, int)> byPageVersions = {};
+
   /// Adds an artifact at version 1 with [files] and returns its ID.
   String seedArtifact(
     String title,
     Map<String, String> files, {
+    String? description,
     Map<String, Object?> capabilities = const {},
     String? icon,
     String? ownerSession,
+    String kind = 'html',
+    Map<String, FileEntry> entries = const {},
   }) {
     final aid = _newArtifactId();
+    final blobs = <String, _FakeFile>{
+      ..._texts(files),
+      for (final e in entries.entries) e.key: _entryFile(e.key, e.value),
+    };
     _artifacts[aid] = _FakeArtifact(
       id: aid,
       title: title,
+      description: description,
       capabilities: Map.of(capabilities),
       ownerSession: ownerSession,
-      versions: [_version(aid, 1, _texts(files), session: ownerSession)],
+      kind: kind,
+      versions: [_version(aid, 1, blobs, session: ownerSession)],
     )..icon = icon;
     return aid;
   }
@@ -763,6 +776,7 @@ class FakeClaxApi implements ClaxApi {
     }
     final declared = _declare(_requestFiles(r), r.capabilities, files);
     if (r.title != null) a.title = r.title!;
+    if (r.description != null) a.description = r.description;
     if (r.icon != null) a.icon = r.icon;
     if (declared != null) a.capabilities = Map.of(declared);
     a.versions.add(
@@ -780,6 +794,46 @@ class FakeClaxApi implements ClaxApi {
       a.threads[t]!.addressedIn.add(a.current);
     }
     return _landed(a, r.addresses);
+  }
+
+  @override
+  Future<PublishResult> publishAsPage(String aid, PublishRequest r) async {
+    _call('publishAsPage', {'aid': aid, 'request': r});
+    if (r.ifVersion == null) throw ArgumentError('a publish needs ifVersion');
+    final a = _artifact(aid);
+    if (a.kind == 'live') {
+      throw _invalid(
+        'live_page',
+        'a live page takes snapshots from the Clax extension; it cannot be published',
+      );
+    }
+    _checkVersion(a, r.ifVersion!);
+    _needIndex(r);
+    _checkIcon(_requestFiles(r));
+    final files = Map.of(a.versions.last.blobs);
+    for (final e in _requestFiles(r).entries) {
+      if (e.value == null) {
+        files.remove(e.key);
+      } else {
+        files[e.key] = e.value!;
+      }
+    }
+    final declared = _declare(_requestFiles(r), r.capabilities, files);
+    if (r.title != null) a.title = r.title!;
+    if (r.description != null) a.description = r.description;
+    if (r.icon != null) a.icon = r.icon;
+    if (declared != null) a.capabilities = Map.of(declared);
+    a.versions.add(
+      _version(
+        aid,
+        a.current + 1,
+        files,
+        label: r.label,
+        note: r.note,
+      ),
+    );
+    byPageVersions.add((aid, a.current));
+    return _landed(a, const []);
   }
 
   /// What [approveCapabilities] was called with, in order: the artifact,
@@ -1611,6 +1665,38 @@ class FakeClaxApi implements ClaxApi {
     );
     t.comments.add(c);
     if (t.sent) _sendToAgent(a, t, c);
+    return t.view(aid);
+  }
+
+  @override
+  Future<ThreadView> createThread(
+    String aid, {
+    required int version,
+    required String body,
+  }) async {
+    _call('createThread', {'aid': aid, 'version': version, 'body': body});
+    final a = _artifact(aid);
+    if (a.draftOf != null || a.hidden) throw _draftThread();
+    final tid = 'thread-${++_ids}';
+    final (name, publicId) = _author(null);
+    ownerExists = true;
+    final t = _FakeThread(
+      id: tid,
+      versionN: version,
+      anchor: const {'kind': 'artifact', 'file': ''},
+      sent: false,
+      comments: [
+        ThreadComment(
+          id: 'comment-${++_ids}',
+          authorKind: 'viewer',
+          authorName: name,
+          authorPublicId: publicId,
+          body: body,
+          createdAt: _now(),
+        ),
+      ],
+    )..feedbackState = null;
+    a.threads[tid] = t;
     return t.view(aid);
   }
 
@@ -2656,9 +2742,11 @@ class _FakeArtifact {
   _FakeArtifact({
     required this.id,
     required this.title,
+    this.description,
     required this.capabilities,
     required this.versions,
     this.ownerSession,
+    this.kind = 'html',
     this.draftOf,
     this.hidden = false,
     this.createdAt,
@@ -2670,7 +2758,9 @@ class _FakeArtifact {
   final String? draftOf;
   final bool hidden;
   final String? createdAt;
+  final String kind;
   String title;
+  String? description;
   String? icon;
   Map<String, Object?> capabilities;
   final String? ownerSession;
@@ -2683,6 +2773,7 @@ class _FakeArtifact {
   ArtifactSummary summary(String now) => ArtifactSummary(
     id: id,
     title: title,
+    description: description,
     icon: icon,
     currentVersion: current,
     updatedAt: now,
@@ -2690,6 +2781,7 @@ class _FakeArtifact {
     capabilities: capabilities,
     ownerSessionId: ownerSession,
     ownerHarness: ownerSession == null ? null : 'app',
+    kind: kind,
   );
 }
 

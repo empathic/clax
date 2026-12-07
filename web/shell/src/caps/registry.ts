@@ -7,6 +7,7 @@
 // device capabilities), are lazy chunks loaded on the page's first call
 // (lazy.ts), off the artifact entry; those that act only on the viewer's
 // gesture judge it when the call arrives.
+import { APP_CAPS } from "./availability";
 import { commentsHandler } from "./comments";
 import { dbHandler } from "./db";
 import type { LinkedCap } from "./device-link";
@@ -24,18 +25,14 @@ function strictAtArrival(): ArrivalGesture {
   return { composer: strict !== "no_gesture", strict };
 }
 
-/** A device capability's handler (or `home`'s), its code loaded on the page's first call. */
-const device = (cap: LinkedCap) => lazyHandler(() => import("./device").then(m => m.deviceHandler(cap)), composerAtArrival);
+/** A device capability's handler (or `home`, `apps`, `edit_apps`), loaded on the page's first call. */
+const device = (cap: LinkedCap, arrival = composerAtArrival) => lazyHandler(() => import("./device").then(m => m.deviceHandler(cap)), arrival);
 
 export const REGISTRY: Record<string, HandlerFactory> = {
   artifact: lazyHandler(() => import("./artifact").then(m => m.artifactHandler), strictAtArrival),
   comments: commentsHandler,
   db: dbHandler,
-  notify: device("notify"),
-  share: device("share"),
-  file: device("file"),
-  camera: device("camera"),
-  location: device("location"),
+  ...Object.fromEntries(APP_CAPS.map(c => [c, device(c, c === "edit_apps" ? strictAtArrival : undefined)])),
   home: device("home"),
   downloads: lazyHandler(() => import("./downloads").then(m => m.downloadsHandler)),
   net: lazyHandler(() => import("./net").then(m => m.netHandler)),

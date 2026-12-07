@@ -16,6 +16,8 @@ const WORDS: Record<string, Words> = {
   file: { label: "files", detail: "Ask for a file on your device through the Clax app." },
   camera: { label: "the camera", detail: "Use your device's camera through the Clax app." },
   location: { label: "your location", detail: "Read your device's location through the Clax app." },
+  apps: { label: "your list of apps", detail: "See your list of apps through the Clax app." },
+  edit_apps: { label: "editing other apps", detail: "Read and edit your other apps through the Clax app." },
 };
 
 /** What a hosted member's approval leaves to the owner's answer on the page's first use (the owner's approval writes these grants). */

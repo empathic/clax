@@ -499,6 +499,8 @@ List<(IconData, String)> _capabilityRows(Map<String, Object?> capabilities) {
     'camera': (Icons.photo_camera_outlined, 'Uses the camera'),
     'location': (Icons.place_outlined, 'Sees where your device is'),
     'shell': (Icons.touch_app_outlined, 'Points at Clax’s own buttons'),
+    'apps': (Icons.apps_rounded, 'Sees your list of apps'),
+    'edit_apps': (Icons.edit_note_rounded, 'Edits your other apps'),
   };
   return [
     if (capabilities.containsKey('db')) words['db']!,

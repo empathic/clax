@@ -2135,5 +2135,85 @@ void main() {
         );
       },
     );
+
+    test(
+      'publishAsPage sends x-clax-via: page without X-Clax-Session and includes description',
+      () async {
+        api.sessionId = sid;
+        server.json(
+          'POST',
+          '/api/artifacts/$aid/versions',
+          201,
+          publishAnswer(2),
+        );
+        await api.publishAsPage(
+          aid,
+          PublishRequest(
+            ifVersion: 1,
+            title: 'Runs',
+            description: 'Weekly running log',
+            label: 'Theme tweak',
+            note: 'Edited by Theme Editor',
+            files: {'index.html': '<h1>v2</h1>'},
+          ),
+        );
+        final req = only('POST', '/api/artifacts/$aid/versions');
+        expectOwnerCall(req);
+        expect(req.headers['x-clax-via'], 'page');
+        expect(req.json, {
+          'if_version': 1,
+          'title': 'Runs',
+          'description': 'Weekly running log',
+          'label': 'Theme tweak',
+          'note': 'Edited by Theme Editor',
+          'files': {'index.html': '<h1>v2</h1>'},
+        });
+      },
+    );
+
+    test(
+      'createThread posts whole-artifact multipart thread with via_page=false and no X-Clax-Session',
+      () async {
+        api.sessionId = sid;
+        server.json('POST', '/api/artifacts/$aid/threads', 201, {
+          'thread': threadJson(sent: false),
+        });
+        final thread = await api.createThread(
+          aid,
+          version: 3,
+          body: 'Add a dark mode toggle',
+        );
+        expect(thread.id, tid);
+        final req = only('POST', '/api/artifacts/$aid/threads');
+        expectOwnerCall(req);
+        final ct = req.headers['content-type']!;
+        expect(ct, startsWith('multipart/form-data; boundary='));
+        final bodyText = req.body;
+        expect(
+          bodyText,
+          contains('Content-Disposition: form-data; name="version"\r\n\r\n3\r\n'),
+        );
+        expect(
+          bodyText,
+          contains(
+            'Content-Disposition: form-data; name="anchor"\r\n\r\n'
+            '{"kind":"artifact","file":""}\r\n',
+          ),
+        );
+        expect(
+          bodyText,
+          contains(
+            'Content-Disposition: form-data; name="body"\r\n\r\n'
+            'Add a dark mode toggle\r\n',
+          ),
+        );
+        expect(
+          bodyText,
+          contains(
+            'Content-Disposition: form-data; name="via_page"\r\n\r\nfalse\r\n',
+          ),
+        );
+      },
+    );
   });
 }

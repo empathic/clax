@@ -4,10 +4,11 @@
 // shell, or, for `sample`, its own part's finished namespace. The page's own
 // origin's capabilities are the `origin` part's (origin.ts), and a page that
 // is not framed never loads this part.
-import { type Local, buildNamespace, isCapabilityName } from "../capabilities";
+import { buildNamespace, isCapabilityName, isPartCapability } from "../capabilities";
 import type { SamplePart } from "../parts/types";
 import type { Rpc } from "../rpc";
 import type { CapsEnv } from "./comments";
+import { type AppCapName, appNamespace } from "./home";
 import { localsFor } from "./index";
 
 export type UseContext = {
@@ -21,7 +22,7 @@ export async function resolveUse(name: string, o: UseContext): Promise<unknown> 
   const grant = await o.rpc.use(name);
   if (!grant) return null;
   if (name === "sample") return (await o.sample()).sampleNamespace(o.rpc);
-  // `home`'s namespace is whole as caps/home.ts builds it.
-  if (name === "home") return localsFor("home", o.rpc, grant.config, o.env);
-  return buildNamespace(name as Exclude<typeof name, "room" | "sample" | "home">, o.rpc, localsFor(name as never, o.rpc, grant.config, o.env) as Local);
+  // `home`, `apps`, and `edit_apps` namespaces are built whole in caps/home.ts.
+  if (isPartCapability(name)) return appNamespace(name as AppCapName, o.rpc);
+  return buildNamespace(name, o.rpc, localsFor(name, o.rpc, grant.config, o.env));
 }

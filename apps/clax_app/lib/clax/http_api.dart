@@ -148,6 +148,21 @@ class HttpClaxApi implements ClaxApi {
   }
 
   @override
+  Future<PublishResult> publishAsPage(String aid, PublishRequest r) async {
+    if (r.ifVersion == null) {
+      throw ArgumentError.value(r, 'r', 'a publish needs ifVersion');
+    }
+    final j = await _json(
+      'POST',
+      '/api/artifacts/${_seg(aid)}/versions',
+      body: r.toJson(),
+      headers: const {'x-clax-via': 'page'},
+      timeout: publishTimeout,
+    );
+    return _parse(() => PublishResult.fromJson(j));
+  }
+
+  @override
   Future<void> approveCapabilities(
     String aid,
     int version,
@@ -623,6 +638,44 @@ class HttpClaxApi implements ClaxApi {
   @override
   Future<ThreadView> postOwnerComment(String aid, String tid, String body) =>
       _thread('comments', aid, tid, body: {'body': body});
+
+  int _multipartSeq = 0;
+
+  @override
+  Future<ThreadView> createThread(
+    String aid, {
+    required int version,
+    required String body,
+  }) async {
+    var boundary = '----ClaxThreadBoundary${++_multipartSeq}';
+    while (body.contains(boundary)) {
+      boundary = '${boundary}x';
+    }
+    final payload = StringBuffer();
+    void part(String name, String value) {
+      payload
+        ..write('--$boundary\r\n')
+        ..write('Content-Disposition: form-data; name="$name"\r\n\r\n')
+        ..write(value)
+        ..write('\r\n');
+    }
+
+    part('version', '$version');
+    part('anchor', '{"kind":"artifact","file":""}');
+    part('body', body);
+    part('via_page', 'false');
+    payload.write('--$boundary--\r\n');
+
+    final r = await transport.send(
+      'POST',
+      '/api/artifacts/${_seg(aid)}/threads',
+      headers: {'content-type': 'multipart/form-data; boundary=$boundary'},
+      body: Uint8List.fromList(utf8.encode(payload.toString())),
+      timeout: requestTimeout,
+    );
+    final j = _ok(r);
+    return _parse(() => ThreadView.fromJson((j['thread'] as Map).cast()));
+  }
 
   @override
   Future<ThreadView> sendThread(String aid, String tid) =>

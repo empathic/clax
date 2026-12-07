@@ -1,6 +1,6 @@
 // The way from the device capabilities (`notify`, `share`, `file`,
-// `camera`, `location`; caps/device.ts) and `home` (caps/home.ts) to the
-// Clax app that hosts the view.
+// `camera`, `location`; caps/device.ts), `home` (caps/home.ts), and
+// `apps` / `edit_apps` (caps/apps.ts) to the Clax app that hosts the view.
 // The app host (`app/host.ts`) sets `call` in app mode, outside the inspect
 // view, and clears it when it is uninstalled; anywhere else it stays null
 // and the capabilities are not available (`use()` resolves null). Kept apart
@@ -8,8 +8,8 @@
 
 export type DeviceCap = "notify" | "share" | "file" | "camera" | "location";
 
-/** A capability the app answers on this way: the device ones and `home`. */
-export type LinkedCap = DeviceCap | "home";
+/** A capability the app answers on this way: the device ones, `home`, `apps`, and `edit_apps`. */
+export type LinkedCap = DeviceCap | "home" | "apps" | "edit_apps";
 
 /** One call the app is asked to make. */
 export type DeviceCall = { id: string; cap: LinkedCap; method: string; args: unknown[] };
@@ -21,8 +21,9 @@ export type DeviceCall = { id: string; cap: LinkedCap; method: string; args: unk
  * value or rejects with its coded error (a `CapError`). `events` hears what
  * the app pushes, as the app sent it (the host calls each; the handlers
  * check the shape): for a running `location.watch` `{watch, kind:
- * "update", value}` or `{watch, kind: "end", error: {code, message}}`, and
- * for `home` `{cap: "home", name, data}`. */
+ * "update", value}` or `{watch, kind: "end", error: {code, message}}`,
+ * for `home` `{cap: "home", name, data}`, and for `apps`
+ * `{cap: "apps", name: "change", data}`. */
 export const deviceLink: {
   call: ((cap: LinkedCap, method: string, args: unknown[]) => Promise<unknown>) | null;
   home?: (() => Promise<boolean>) | undefined;

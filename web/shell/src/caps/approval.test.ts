@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../api";
-import { approveCapabilities, barText, pendingItems } from "./approval";
+import { approveCapabilities, barText, capabilityTitle, pendingItems } from "./approval";
 
 const SHA = "a".repeat(64);
 
@@ -11,11 +11,18 @@ describe("the approval bar's copy", () => {
     // New hosts on an approved net, and a first declaration.
     expect(barText({ version: 2, capabilities: [], hosts: ["b.example.com"], declaration_sha256: SHA })).toBe("v2 asks for: the internet (b.example.com)");
     expect(barText({ version: 1, capabilities: ["shell", "account"], hosts: [], declaration_sha256: SHA })).toBe("v1 asks for: Clax's controls, sign-in");
+    expect(barText({ version: 2, capabilities: ["apps", "edit_apps"], hosts: [], declaration_sha256: SHA })).toBe("v2 asks for: your list of apps, editing other apps");
+    expect(capabilityTitle("apps")).toBe("Your list of apps");
+    expect(capabilityTitle("edit_apps")).toBe("Editing other apps");
   });
 
   it("each item says what approving lets the page do", () => {
     expect(pendingItems({ version: 1, capabilities: ["sample"], hosts: [], declaration_sha256: SHA })[0].detail)
       .toBe("Ask Claude, paid for by this machine's Anthropic API key, within a daily spending cap.");
+    expect(pendingItems({ version: 1, capabilities: ["apps", "edit_apps"], hosts: [], declaration_sha256: SHA }).map(i => i.detail)).toEqual([
+      "See your list of apps through the Clax app.",
+      "Read and edit your other apps through the Clax app.",
+    ]);
   });
 });
 

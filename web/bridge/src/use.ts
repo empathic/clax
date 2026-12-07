@@ -9,7 +9,7 @@ import { ALIASES } from "./capabilities";
 export function makeUse(resolve: (name: string) => unknown): (name: string) => Promise<unknown> {
   const promises = new Map<string, Promise<unknown>>();
   return function use(name: string): Promise<unknown> {
-    const key = typeof name !== "string" ? "" : Object.prototype.hasOwnProperty.call(ALIASES, name) ? ALIASES[name] : name;
+    const key = typeof name !== "string" ? "" : Object.hasOwn(ALIASES, name) ? ALIASES[name] : name;
     const cached = promises.get(key);
     if (cached) return cached;
     const p = (async () => {

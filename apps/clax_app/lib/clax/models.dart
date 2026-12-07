@@ -239,6 +239,7 @@ class FileEntry {
 class PublishRequest {
   PublishRequest({
     this.title,
+    this.description,
     this.icon,
     this.label,
     this.note,
@@ -252,6 +253,7 @@ class PublishRequest {
        addresses = addresses ?? [];
 
   String? title;
+  String? description;
   String? icon;
   String? label;
   String? note;
@@ -272,6 +274,7 @@ class PublishRequest {
   /// The daemon's publish body; absent fields are left out.
   Json toJson() => {
     'title': ?title,
+    'description': ?description,
     'icon': ?icon,
     'label': ?label,
     'note': ?note,

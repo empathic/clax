@@ -56,6 +56,7 @@ import 'core/core_client.dart';
 import 'core/core_host.dart';
 import 'core/core_transport.dart';
 import 'platform/app_notice.dart';
+import 'platform/apps/apps_host.dart';
 import 'platform/background_work.dart';
 import 'platform/bundle_intake.dart';
 import 'platform/external_links.dart';
@@ -82,6 +83,7 @@ import 'ui/app_menu.dart';
 import 'ui/user_message.dart' show logUserMessage;
 import 'ui/app_inspector_permissions.dart';
 import 'ui/app_screen.dart';
+import 'ui/apps_consent_dialog.dart';
 import 'ui/build_notices.dart';
 import 'ui/build_plan.dart';
 import 'ui/developer.dart';
@@ -151,6 +153,7 @@ class AppServices {
     this.background = const NoBackgroundWork(),
     this.notice,
     this.device,
+    this.appsGrants,
     this.bundleKey,
     this.bundleIntake,
     this.intents,
@@ -264,6 +267,10 @@ class AppServices {
   /// `camera`, `location`), built with the app's consent dialog; without
   /// it every device call is answered `unavailable`.
   final DeviceHost Function(DeviceConsent consent)? device;
+
+  /// The per-app cross-app (`apps` and `edit_apps`) grants store; kept at
+  /// `<support>/apps-grants.json` when null.
+  final AppsGrantStore? appsGrants;
 
   /// The make in flight, offered again at the next launch when the app
   /// ended before it did; in memory unless given.
@@ -689,6 +696,52 @@ class _AppRootState extends State<AppRoot> with WidgetsBindingObserver {
     ),
   );
 
+  /// The per-app cross-app grants (`apps` and `edit_apps`).
+  late final AppsGrantStore _appsGrants =
+      _s.appsGrants ??
+      AppsGrantStore.file(
+        File('${_s.supportDir}/apps-grants.json'),
+        clock: _s.clock,
+      );
+
+  /// The host for the cross-app `apps` and `edit_apps` capabilities.
+  late final AppsHost _appsHost = AppsHost(
+    api: _api,
+    grants: _appsGrants,
+    resolveIcon: _appIconJson,
+    isHome: (aid) => _homeHost?.isHome(aid) ?? false,
+    isUpdating: (aid) => _updating.value.contains(aid),
+    isChanging: _changing,
+    hold: <T>(aid, run) => _runtime.worker.hold(aid, run),
+    canRequestAgent: () => !_needsKey,
+    prompt: DialogAppsConsentPrompter(
+      navigator: () => _nav.currentState,
+      clock: _s.clock,
+    ),
+    clock: _s.clock,
+  );
+
+  Map<String, Object?> _appIconJson(ArtifactSummary app) {
+    if (_homeHost case final host?) return host.iconOf(app);
+    if (_icons.svgOf(app.id) case final svg?) {
+      return {
+        'url': 'data:image/svg+xml;base64,${base64.encode(utf8.encode(svg))}',
+      };
+    }
+    return switch (tileFace(app)) {
+      EmojiFace(:final emoji) => {'emoji': emoji},
+      IconFace() => {'word': app.icon!.trim().toLowerCase()},
+      MonogramFace(:final letters) => {
+        'monogram': letters,
+        'hue': tileHue(app.id),
+      },
+    };
+  }
+
+  void _onAppsIconsChanged() {
+    unawaited(_appsHost.notifyAppsChanged());
+  }
+
   /// The route (`#…`) a tapped reminder asked each app to open at, until
   /// that app's page is up.
   final _routes = <String, String>{};
@@ -862,6 +915,7 @@ class _AppRootState extends State<AppRoot> with WidgetsBindingObserver {
     handOver: _handOver,
     inspectorPermissions: [
       AgentReadPermissions(_consentMemory),
+      OtherAppsPermissions(_appsGrants),
       if (_device case final d?) DevicePermissions(d),
       NetPermissions(_api),
       AiPermissions(_api),
@@ -1055,6 +1109,7 @@ class _AppRootState extends State<AppRoot> with WidgetsBindingObserver {
       _reminderTaps = d.taps.listen(_onReminderTap);
       unawaited(d.start());
     }
+    _icons.addListener(_onAppsIconsChanged);
     unawaited(_loadSettings());
     if (widget.windows case final w?) {
       w.set('settings', (_) => _window(_settingsWindow()));
@@ -1171,6 +1226,9 @@ class _AppRootState extends State<AppRoot> with WidgetsBindingObserver {
     _selection.dispose();
     _sidebarShown.dispose();
     _homeHost?.dispose();
+    _icons.removeListener(_onAppsIconsChanged);
+    _appsHost.dispose();
+    if (_s.appsGrants == null) _appsGrants.dispose();
     _homeRecovery?.dispose();
     _homeKeeper?.dispose();
     unawaited(_homeShown?.cancel());
@@ -1957,11 +2015,19 @@ class _AppRootState extends State<AppRoot> with WidgetsBindingObserver {
           final stream = _stream = _api.stream();
           // The core's stream reconnects by itself.
           unawaited(stream.subscribe(streamTopics).catchError((Object _) {}));
-          // A deleted app's reminders stop and its device answers go.
+          // A deleted app's reminders stop and its device/cross-app answers go.
           _deletions = stream.events.listen((e) {
             final aid = e.data['artifact_id'];
             if (e.type == 'artifact_deleted' && aid is String) {
               unawaited(_device?.forget(aid));
+              unawaited(_appsHost.forget(aid));
+            }
+            if (e.topic == 'gallery' ||
+                e.type == 'artifact_deleted' ||
+                e.type == 'artifact_created' ||
+                e.type == 'artifact_updated' ||
+                (e.type == 'resync' && e.data['topic'] == 'gallery')) {
+              unawaited(_appsHost.notifyAppsChanged());
             }
           });
           _questionEvents = stream.events.listen(_onQuestionEvent);
@@ -3241,6 +3307,7 @@ class _AppRootState extends State<AppRoot> with WidgetsBindingObserver {
       onStoppedLoading: onStoppedLoading,
       covered: covered,
       device: _device,
+      apps: _appsHost,
       build: _build,
       home: _homeHost,
       openApp: _open,
