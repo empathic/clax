@@ -5,6 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PageView } from "../messages";
 import { PAIR_SLOW_MS, REPAIR_MS } from "./pairing";
+import { RELOAD_DEBOUNCE_MS } from "./autoreload";
 import { composerTab, createWorker, type Worker } from "./worker";
 
 const AID = "7q3k9mzx2b4t";
@@ -140,6 +141,7 @@ let pairings = 0;
 const toOverlay: { tabId: number; m: unknown }[] = [];
 const captures: unknown[][] = [];
 const injected: number[] = [];
+const reloaded: number[] = [];
 /** The tabs whose current document has the overlay. */
 const docs = new Set<number>();
 /** A worker as Chrome starts it, over the session and local storage that outlive it. */
@@ -153,6 +155,8 @@ function boot(): Worker {
     inject: async tabId => { if (docs.has(tabId)) return false; docs.add(tabId); injected.push(tabId); return true; },
     present: async tabId => docs.has(tabId),
     store: area(session),
+    local: area(local),
+    reloadTab: async tabId => { reloaded.push(tabId); },
   });
   booted.push(worker);
   return worker;
@@ -164,6 +168,7 @@ afterEach(async () => {
   injected.length = 0;
   toOverlay.length = 0;
   captures.length = 0;
+  reloaded.length = 0;
   docs.clear();
   vi.useRealTimers();
 });
@@ -420,5 +425,26 @@ describe("the pick flow in the worker", () => {
     expect(toOverlay.at(-1)).toEqual({ tabId: 4, m: { t: "close-composer", pickId: PICK, posted: false } });
     await w.fromOverlay(4, 9, { t: "comment-mode", on: true }, URL1);
     expect(w.tabs.state(4)?.commentMode).toBe(true);
+  });
+
+  it("defers auto-reload while a pick is open, and triggers the deferred reload once the pick closes", async () => {
+    d.threads = [full(T1)];
+    w.tabs.turnOn(4, URL1, "http://localhost:5173");
+    await w.tabs.route(4, URL1);
+    await settle();
+    const stream = d.open()[0];
+    expect(stream).toBeDefined();
+    // Open a pick on tab 4.
+    await w.fromOverlay(4, 9, { t: "capture", pickId: PICK, anchor: ANCHOR, rect: { x: 1, y: 2, w: 3, h: 4 }, dpr: 1 }, URL1);
+    // Agent addresses T1 while the composer is open.
+    stream.push(`event: thread\ndata: ${JSON.stringify({ topic: `artifact:${AID}`, artifact_id: AID, thread: { ...full(T1), addressed_pending: { harness: "claude", at: "2026-10-05T10:01:00Z" }, comment_count: 0, last_comment: null } })}\nid: ${stream.id}:1\n\n`);
+    await settle();
+    await vi.advanceTimersByTimeAsync(RELOAD_DEBOUNCE_MS);
+    expect(w.tabs.panelState(4).reloadState).toBe("deferred");
+    expect(reloaded).toEqual([]);
+    // Cancelling the pick lets the deferred reload run automatically.
+    await w.fromOverlay(4, 9, { t: "cancel", pickId: PICK }, URL1);
+    expect(reloaded).toEqual([4]);
+    expect(w.tabs.panelState(4).reloadState).toBe("reloading");
   });
 });
