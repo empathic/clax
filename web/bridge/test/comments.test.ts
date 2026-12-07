@@ -77,7 +77,7 @@ describe("comments (page side)", () => {
     expect(() => (ctl.domAnchor as (el: Element) => unknown)(document.createElement("p"))).toThrow(TypeError);
     await expect((ctl.compose as (a: string, at: unknown) => Promise<unknown>)("", { x: 1, y: 1 })).rejects.toMatchObject({ code: "invalid" });
     await (ctl.compose as (a: string, at: unknown, o: unknown) => Promise<unknown>)("shape-1", { x: 1, y: 1 }, { label: "Red square" });
-    expect(f.rpc.call.mock.calls.find(c => c[1] === "compose")![2]).toEqual([{ anchor: "shape-1", dom: false, label: "Red square", detail: undefined, version: 3 }]);
+    expect(f.rpc.call.mock.calls.find(c => c[1] === "compose")![2]).toEqual([{ anchor: "shape-1", dom: false, label: "Red square", detail: undefined, version: 3, atRect: { x: 1, y: 1, w: 0, h: 0 } }]);
     (ctl.release as () => void)();
     (ctl.release as () => void)();
     expect(commentsContext.live).toBe(false);
@@ -184,5 +184,36 @@ describe("comments (page side)", () => {
     expect(a).toEqual([]);
     off();
     expect(methods()).toContain("unwatchWorking");
+  });
+
+  it("openComposer forwards optional placement on target or options and rejects invalid placement", async () => {
+    const f = fakeRpc();
+    const c = commentsLocals(f.rpc as never, {}, { ctx: commentsContext, clip: () => import("../src/parts/clip") }) as Record<string, (...a: unknown[]) => Promise<unknown>>;
+    const section = document.querySelector("section")!;
+    await c.openComposer({ element: section, placement: "side" });
+    expect((f.rpc.call.mock.calls.at(-1)![2] as [Record<string, unknown>])[0].placement).toBe("side");
+    await c.openComposer({ element: section }, { placement: "corner" });
+    expect((f.rpc.call.mock.calls.at(-1)![2] as [Record<string, unknown>])[0].placement).toBe("corner");
+    await c.openComposer({ element: section, placement: "side" }, { placement: "near" });
+    expect((f.rpc.call.mock.calls.at(-1)![2] as [Record<string, unknown>])[0].placement).toBe("near");
+    await expect(c.openComposer({ element: section, placement: "floating" })).rejects.toMatchObject({ code: "invalid" });
+    await expect(c.openComposer({ element: section }, { placement: "top" })).rejects.toMatchObject({ code: "invalid" });
+    await expect(c.openComposer({ element: section }, "bad")).rejects.toMatchObject({ code: "invalid" });
+  });
+
+  it("customAnchors compose forwards atRect for Element and DocPoint and validates placement", async () => {
+    const f = fakeRpc(() => ({ opened: true }));
+    const on = commentsLocals(f.rpc as never, { customAnchors: true }, { ctx: commentsContext, clip: () => import("../src/parts/clip") }) as { customAnchors(x: unknown): Promise<Record<string, (...a: unknown[]) => unknown>> };
+    const ctl = await on.customAnchors({ mode() {}, threads() {}, reveal() {} });
+    const h2 = document.querySelector("h2")!;
+    vi.spyOn(h2, "getBoundingClientRect").mockReturnValue({ left: 40, top: 60, width: 120, height: 30, right: 160, bottom: 90, x: 40, y: 60, toJSON: () => ({}) } as DOMRect);
+    await ctl.compose("shape-el", h2, { placement: "side" });
+    expect((f.rpc.call.mock.calls.at(-1)![2] as [Record<string, unknown>])[0]).toMatchObject({
+      anchor: "shape-el",
+      atRect: { x: 40, y: 60, w: 120, h: 30 },
+      placement: "side",
+    });
+    await expect(ctl.compose("shape-bad", { x: 10, y: 20 }, { placement: "invalid" }) as Promise<unknown>).rejects.toMatchObject({ code: "invalid" });
+    ctl.release();
   });
 });

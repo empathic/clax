@@ -29,7 +29,8 @@
 // page with the block has the block. Each phone case runs with a fine
 // pointer and with touch, whose controls are taller.
 import type { Page } from "@playwright/test";
-import { test, expect, type Daemon, asLocalViewer, proofHeaders } from "./fixtures";
+import { test, expect, type Daemon, asLocalViewer, proofHeaders, publishAs, registerSession } from "./fixtures";
+import { showThreads } from "./threads-helpers";
 import { CONTENT_MARKS, GALLERY_APART, HEADER_MARKS, formatShifts, landmarks, overlaps, formatTexts, layoutShifts, placesDiffer, recordLayoutShifts, shiftTotal, shownTexts, textHistory } from "./layout-shift";
 import { FORMS, NAME, SUB, type Stage, type Who, hasBlock, headerHolds, loadingShown, seed, stagedVisit } from "./gallery-stages";
 import { quietEval } from "./time";
@@ -217,4 +218,53 @@ test("a gallery document cut inside its frame shows none of it, and whole shows 
   for (const at of cuts) expect.soft(await shows(html.slice(0, at)), `cut at ${at}: ${JSON.stringify(html.slice(at - 40, at))}`).toBe("hidden");
   expect(await shows(html)).toBe("visible");
   expect(await quietEval<boolean>(page, `(() => { const r = document.querySelector("#app > .gbar .home .mark").getBoundingClientRect(); return r.width > 0 && r.height > 0; })()`), "the mark, painted").toBe(true);
+});
+
+test.describe("short shell views fit without spurious overflow", () => {
+  for (const vp of [{ width: 1280, height: 900 }, { width: 899, height: 728 }]) {
+    test(`empty gallery, single-card gallery, /tags, and artifact view have no spurious overflow at ${vp.width}x${vp.height}`, async ({ page, freshDaemon: d }) => {
+      await page.setViewportSize(vp);
+      await seedEmpty(page, d, "owner");
+
+      const checkNoRootOverflow = async (label: string) => {
+        const m = await page.evaluate(() => ({
+          sh: document.documentElement.scrollHeight,
+          ch: document.documentElement.clientHeight,
+          sw: document.documentElement.scrollWidth,
+          cw: document.documentElement.clientWidth,
+        }));
+        expect(m.sh, `${label}: vertical overflow (${m.sh} > ${m.ch})`).toBeLessThanOrEqual(m.ch);
+        expect(m.sw, `${label}: horizontal overflow (${m.sw} > ${m.cw})`).toBeLessThanOrEqual(m.cw);
+      };
+
+      // 1. Empty gallery.
+      await page.goto(`${d.base}/`);
+      await expect(page.locator("main.gal > .empty-gallery")).toBeVisible();
+      await checkNoRootOverflow("empty gallery");
+
+      // 2. Single-card gallery (publish one artifact).
+      const s = await registerSession(d.base, d.token, "claude", `fit-${vp.width}`);
+      const { artifact } = await publishAs(d.base, d.token, s.id, "Single card", { "index.html": "<main><h2>Solo</h2><p>Short artifact.</p></main>" });
+      await page.goto(`${d.base}/`);
+      await expect(page.locator(`a.card[href="/a/${artifact.id}"]`)).toBeVisible();
+      await expect(page.locator(".gfoot-slot .gfoot")).toBeVisible();
+      await checkNoRootOverflow("1-card gallery");
+
+      // 3. Short /tags page.
+      await page.goto(`${d.base}/tags`);
+      await expect(page.locator("main.gal")).not.toHaveAttribute("aria-busy", "true");
+      await expect(page.locator("main.gal .gskel")).toHaveCount(0);
+      await checkNoRootOverflow("/tags");
+
+      // 4. Artifact view root and open sidebar have no spurious overflow.
+      await page.goto(`${d.base}/a/${artifact.id}`);
+      await expect(page.locator("iframe.frame")).toBeVisible();
+      await checkNoRootOverflow("artifact view");
+      await showThreads(page);
+      const sb = page.locator(".sidebar");
+      await expect(sb).toBeVisible();
+      const sbOverflow = await sb.evaluate(el => ({ sw: el.scrollWidth, cw: el.clientWidth }));
+      expect(sbOverflow.sw, `sidebar horizontal overflow (${sbOverflow.sw} > ${sbOverflow.cw})`).toBeLessThanOrEqual(sbOverflow.cw);
+    });
+  }
 });

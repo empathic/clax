@@ -93,7 +93,7 @@ export function createWorker(d: WorkerDeps): Worker {
   async function fromOverlay(tabId: number, windowId: number, m: OverlayToWorker, senderUrl?: string): Promise<unknown> {
     switch (m.t) {
       // At once: the overlay hides its drawing until the screenshot is taken.
-      case "capture": return picks.capture(tabId, windowId, m);
+      case "capture": return picks.capture(tabId, windowId, m, senderUrl);
       case "cancel": picks.cancel(tabId, m.pickId); return null;
       // The tab's record first (a restarted worker looks it up again): its pending threads are read from it.
       case "pick": await t.fromOverlay(tabId, windowId, m, senderUrl); await picks.attach(tabId, m); return null;

@@ -12,13 +12,17 @@
   // verified or resolved report its reporter filed offers "Still broken"
   // too, for a fix that regressed or a close they disagree with; verdicts
   // are offered only on the reporter's own reports (`mine`).
+  import { untrack } from "svelte";
   import type { Report } from "../../sdk/src/types";
+  import { clearOverlayDraft, loadOverlayDraft, replyDraftKey, saveOverlayDraft } from "./drafts";
   import { OUTCOME, failureText, safeLink, waitingFix } from "./model";
 
-  type Props = { report: Report; onReply(id: string, body: string): Promise<void>; onVerify(id: string): Promise<void>; onStillBroken(r: Report): void };
-  let { report: r, onReply, onVerify, onStillBroken }: Props = $props();
+  type Props = { report: Report; queue?: string; onReply(id: string, body: string): Promise<void>; onVerify(id: string): Promise<void>; onStillBroken(r: Report): void };
+  let { report: r, queue = "default", onReply, onVerify, onStillBroken }: Props = $props();
 
-  let text = $state("");
+  const key = $derived(replyDraftKey(queue, r.id));
+  let text = $state(untrack(() => loadOverlayDraft(replyDraftKey(queue, r.id))));
+  $effect(() => { text = loadOverlayDraft(key); });
   let sending = $state(false);
   let error = $state<string | null>(null);
   let verifying = $state(false);
@@ -36,6 +40,7 @@
     try {
       await onReply(r.id, text.trim());
       text = "";
+      clearOverlayDraft(key);
     } catch (e) {
       error = failureText(e);
     } finally {
@@ -104,6 +109,7 @@
   {#if r.status === "open"}
     <form onsubmit={e => { e.preventDefault(); void reply(); }}>
       <textarea rows={2} aria-label="Reply" placeholder="Reply…" bind:value={text}
+        oninput={e => saveOverlayDraft(key, e.currentTarget.value)}
         onkeydown={e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.isComposing) { e.preventDefault(); void reply(); } }}></textarea>
       {#if waiting && waiting.proposer_kind !== "person"}
         <p class="reply-note small muted">A reply goes to {waiting.proposer_name} while they are still at work, and to the queue's people. If the fix did not work, press Still broken.</p>
