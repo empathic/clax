@@ -734,6 +734,12 @@ and, once it is up, `just watch` on this checkout's dev home, or `just dev
 starts both over: the stand-in's data and this checkout's dev home.
 `--port` picks the stand-in's port.
 
+**The Start here page: `just quickstart-preview`.** Serves `web/quickstart`
+from disk at http://localhost:8770/ (another free port when that one is
+taken), with links to the page as the landing page, as a copy on clax.dev,
+on another hosted Clax and on a local Clax. A browser reload shows the
+latest file; open pages reload when a file changes.
+
 **Connecting to a dev clax.dev: `just remote-e2e`.** The end-to-end check of
 reading another Clax (`demo/remote-e2e.ts`): it builds the web UI, the
 Worker and the daemon, starts the Worker with `just clax-dev-local`'s
