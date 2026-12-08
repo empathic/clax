@@ -252,7 +252,7 @@
       body: `${fold("Fewer prompts", `Claude Code asks before each tool call. To allow Clax's, add <code>"mcp__plugin_clax_clax__*"</code> to <code>permissions.allow</code> in <code>~/.claude/settings.json</code>.`)}` },
     "install-codex": { kind: "small", agent: "codex", kicker: "Install · Codex", title: "Codex",
       ways: [
-        { label: "In Codex", body: `<p>In Codex, run:</p>
+        { label: "In Codex CLI", body: `<p>In the Codex CLI, run:</p>
           ${cmd("/plugins")}
           <p>Choose <b>Add Marketplace</b> and enter <code>empathic/clax</code>. Then select <b>Clax</b> and press Enter to install it.</p>
           <p>Then start a new Codex session.</p>` },

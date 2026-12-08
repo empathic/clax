@@ -251,7 +251,7 @@ describe("bringing your own agent", () => {
     expect(ways()[1].getAttribute("aria-pressed")).toBe("true");
     expect(install("codex")).toEqual(["/plugins"]);
     expect(panel()).toContain("Choose Add Marketplace and enter empathic/clax.");
-    expect(ways()[0].textContent).toBe("In Codex");
+    expect(ways()[0].textContent).toBe("In Codex CLI");
     expect(terminal()).toEqual(["codex plugin marketplace add empathic/clax && codex plugin add clax@clax"]);
     expect(install("grok")).toEqual(["/plugins install empathic/clax#plugins/clax-grok"]);
     expect(ways()[0].textContent).toBe("In Grok");
