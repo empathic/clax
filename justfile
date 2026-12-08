@@ -306,6 +306,10 @@ remote-e2e *ARGS:
 clax-dev-local *ARGS:
     node demo/clax-dev-local.ts "$@"
 
+# Run both sides of onboarding in one terminal: clax.dev's stand-in (no reel, its output in target/onboarding/stand-in.log) and this checkout's dev Clax (`just watch`, or `just dev <harness>` when one is named), both stopped on exit (before the harness: --fresh to start both over, the stand-in's data and this checkout's dev home; --port for the stand-in's)
+onboarding *ARGS:
+    ./scripts/onboarding.sh "$@"
+
 # Deploy hosted Clax to the Cloudflare account `npx wrangler login` signed in to (crates/clax-worker/deploy.mjs): bucket, queue, Artifacts namespace, secrets, the public host as a custom domain and the site domain as the route *.<site domain>/*, build, deploy, wait for /healthz and check a site host (args: --zone, --public, --site-domain, --store artifacts|memory, --dry-run, --config-only, --out, --diag, --no-build, --rotate-secrets)
 hosted-deploy *ARGS:
     cd crates/clax-worker && node deploy.mjs "$@"

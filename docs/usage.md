@@ -727,6 +727,13 @@ clax.dev's settings on the first free port of 8788-8797, its data in
 that signs a browser in as a new person every time it is opened, through
 an invite rather than GitHub.
 
+**Onboarding, both sides: `just onboarding`.** Starts `just
+clax-dev-local --no-reel` (its output in `target/onboarding/stand-in.log`)
+and, once it is up, `just watch` on this checkout's dev home, or `just dev
+<harness>` with `just onboarding claude`; exiting stops both. `--fresh`
+starts both over: the stand-in's data and this checkout's dev home.
+`--port` picks the stand-in's port.
+
 **Connecting to a dev clax.dev: `just remote-e2e`.** The end-to-end check of
 reading another Clax (`demo/remote-e2e.ts`): it builds the web UI, the
 Worker and the daemon, starts the Worker with `just clax-dev-local`'s

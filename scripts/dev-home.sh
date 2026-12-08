@@ -1,5 +1,5 @@
-# Sourced by scripts/dev.sh, scripts/watch.sh, the justfile's install and
-# uninstall recipes, and scripts/test-dev.sh.
+# Sourced by scripts/dev.sh, scripts/watch.sh, scripts/onboarding.sh, the
+# justfile's install and uninstall recipes, and scripts/test-dev.sh.
 # shellcheck shell=bash disable=SC2034 # DEV_* are read by the sourcing script
 
 # The ports a linked worktree's dev home takes, the first free one when the
@@ -128,6 +128,22 @@ ensure_dev_home() {
 # is_agents_home <home>: true when <home> is ~/.clax, the home agents use.
 is_agents_home() {
     [ -d "$1" ] && [ "$(cd "$1" && pwd -P)" = "$(cd "$HOME" && pwd -P)/.clax" ]
+}
+
+# fresh_home_ok <home>: true when `just onboarding --fresh` may delete
+# <home>: it is this checkout's own dev home as dev_defaults names it
+# (~/.clax-dev, or ~/.clax-dev-<name> for a linked worktree), and not a
+# symbolic link. Never ~/.clax, a $CLAX_HOME elsewhere, or another
+# checkout's home.
+fresh_home_ok() {
+    dev_defaults
+    [ "$1" = "$DEV_DEFAULT_HOME" ] || return 1
+    case "$1" in
+        "$HOME/.clax-dev" | "$HOME"/.clax-dev-?*) ;;
+        *) return 1 ;;
+    esac
+    case "${1#"$HOME"/}" in */*) return 1 ;; esac
+    [ ! -L "$1" ] && ! is_agents_home "$1"
 }
 
 # daemon_record <home>: sets DAEMON_EXE and DAEMON_PID from <home>/daemon.json,

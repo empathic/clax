@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# `just onboarding [--fresh] [--port <8788-8797>] [claude|codex|grok|antigravity|pi] [harness arguments...]`:
+# both sides of onboarding in one terminal. It starts clax.dev's stand-in
+# (demo/clax-dev-local.ts --no-reel, on --port when given) with its output in
+# target/onboarding/stand-in.log, shows that output until the stand-in is up
+# (its address and sign-in links), then runs this checkout's dev Clax in the
+# foreground: `just watch`, or with a harness `just dev <harness>`
+# (scripts/dev.sh). When that ends, it stops the stand-in by its PID.
+#
+# --fresh starts both sides over: the stand-in's data (its own
+# --fresh) and this checkout's dev home, which is deleted only when it is the
+# home scripts/dev-home.sh derives for this checkout (fresh_home_ok) and no
+# daemon answers on its port.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+. scripts/dev-home.sh
+
+usage() { echo "usage: just onboarding [--fresh] [--port <8788-8797>] [claude|codex|grok|antigravity|pi] [harness arguments...]" >&2; exit 2; }
+fresh=""
+stand_in_args=(--no-reel)
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --fresh) fresh=1; stand_in_args+=(--fresh); shift ;;
+        --port) [ $# -ge 2 ] || usage; stand_in_args+=(--port "$2"); shift 2 ;;
+        -*) usage ;;
+        *) break ;;
+    esac
+done
+case "${1:-}" in
+    "" | claude | codex | grok | antigravity | pi) ;;
+    *) usage ;;
+esac
+
+watch_settings
+if [ -n "$fresh" ]; then
+    if ! fresh_home_ok "$DEV_HOME"; then
+        echo "clax onboarding: --fresh deletes only this checkout's own dev home ($DEV_DEFAULT_HOME), not $DEV_HOME" >&2
+        exit 1
+    fi
+    stop_orphan_daemon "$DEV_HOME"
+    port="$(home_port "$DEV_HOME")"
+    if [ -n "$port" ] && curl -fsS "http://localhost:$port/healthz" >/dev/null 2>&1; then
+        echo "clax onboarding: a daemon answers on port $port, which $DEV_HOME records; stop it first (just stop)" >&2
+        exit 1
+    fi
+    rm -rf -- "$DEV_HOME"
+    echo "clax onboarding: removed the dev home $DEV_HOME"
+fi
+
+log="$PWD/target/onboarding/stand-in.log"
+mkdir -p "${log%/*}"
+: >"$log"
+node demo/clax-dev-local.ts "${stand_in_args[@]}" >"$log" 2>&1 &
+stand_in=$!
+
+cleanup() {
+    trap - EXIT
+    trap '' INT TERM HUP
+    if kill -0 "$stand_in" 2>/dev/null; then
+        echo "clax onboarding: stopping the stand-in (pid $stand_in)"
+        kill "$stand_in" 2>/dev/null || true
+        # It stops its Worker first, which may take up to 20 s.
+        for _ in $(seq 1 300); do
+            kill -0 "$stand_in" 2>/dev/null || return 0
+            sleep 0.1
+        done
+        kill -9 "$stand_in" 2>/dev/null || true
+    fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+
+# Shows what the log gained since the last call.
+shown=0
+show() {
+    local size
+    size="$(wc -c <"$log" | tr -d ' ')"
+    if [ "$size" -gt "$shown" ]; then
+        dd if="$log" bs=1 skip="$shown" count="$((size - shown))" 2>/dev/null
+        shown="$size"
+    fi
+}
+# The stand-in's last line once it is up.
+until grep -qx 'Ctrl-C stops it\.' "$log"; do
+    if ! kill -0 "$stand_in" 2>/dev/null; then
+        show
+        echo "clax onboarding: the stand-in exited; its output is in $log" >&2
+        exit 1
+    fi
+    show
+    sleep 0.5
+done
+show
+echo
+echo "clax onboarding: the stand-in's further output goes to $log. It stops when the dev Clax below exits."
+echo
+
+if [ $# -eq 0 ]; then
+    scripts/watch.sh
+else
+    scripts/dev.sh "$@"
+fi
