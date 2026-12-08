@@ -242,32 +242,32 @@
       body: `<p>Install the Clax plugin in your agent. Pick yours:</p>` },
     "install-claude": { kind: "small", agent: "claude", kicker: "Install · Claude Code", title: "Claude Code",
       ways: [
-        { label: "Terminal", body: `<p>In a terminal, run:</p>
-          ${cmd("claude plugin marketplace add empathic/clax &amp;&amp; claude plugin install clax@clax")}
-          <p>Then start a new Claude Code session.</p>` },
         { label: "In Claude Code", body: `<p>In Claude Code, run these one after the other:</p>
           ${cmds(["/plugin marketplace add empathic/clax", "/plugin install clax@clax"], true)}
           <p>The Clax tools work in that session once the install finishes.</p>` },
+        { label: "Terminal", body: `<p>In a terminal, run:</p>
+          ${cmd("claude plugin marketplace add empathic/clax &amp;&amp; claude plugin install clax@clax")}
+          <p>Then start a new Claude Code session.</p>` },
       ],
       body: `${fold("Fewer prompts", `Claude Code asks before each tool call. To allow Clax's, add <code>"mcp__plugin_clax_clax__*"</code> to <code>permissions.allow</code> in <code>~/.claude/settings.json</code>.`)}` },
     "install-codex": { kind: "small", agent: "codex", kicker: "Install · Codex", title: "Codex",
       ways: [
-        { label: "Terminal", body: `<p>In a terminal, run:</p>
-          ${cmd("codex plugin marketplace add empathic/clax &amp;&amp; codex plugin add clax@clax")}
-          <p>Then start a new Codex session.</p>` },
         { label: "In Codex", body: `<p>In Codex, run:</p>
           ${cmd("/plugins")}
           <p>Choose <b>Add Marketplace</b> and enter <code>empathic/clax</code>. Then select <b>Clax</b> and press Enter to install it.</p>
+          <p>Then start a new Codex session.</p>` },
+        { label: "Terminal", body: `<p>In a terminal, run:</p>
+          ${cmd("codex plugin marketplace add empathic/clax &amp;&amp; codex plugin add clax@clax")}
           <p>Then start a new Codex session.</p>` },
       ],
       body: "" },
     "install-grok": { kind: "small", agent: "grok", kicker: "Install · Grok Build", title: "Grok Build",
       ways: [
-        { label: "Terminal", body: `<p>In a terminal, run:</p>
-          ${cmd("grok plugin install empathic/clax#plugins/clax-grok --trust")}
-          <p>Then start a new Grok session.</p>` },
         { label: "In Grok", body: `<p>In Grok, run:</p>
           ${cmd("/plugins install empathic/clax#plugins/clax-grok")}
+          <p>Then start a new Grok session.</p>` },
+        { label: "Terminal", body: `<p>In a terminal, run:</p>
+          ${cmd("grok plugin install empathic/clax#plugins/clax-grok --trust")}
           <p>Then start a new Grok session.</p>` },
       ],
       body: `${fold("Fewer prompts", "Grok asks before every tool call. For headless runs, pass <code>--always-approve</code>.")}` },

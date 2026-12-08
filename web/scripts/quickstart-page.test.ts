@@ -239,22 +239,23 @@ describe("bringing your own agent", () => {
     const chips = [...document.querySelectorAll("#chart .chip-agent")].map((c) => c.getAttribute("data-pick"));
     expect(chips).toEqual(["claude", "codex", "grok", "antigravity", "pi", "all"]);
     const install = (agent: string) => { open(`install-${agent}`); return offered(); };
-    expect(install("claude")).toEqual(["claude plugin marketplace add empathic/clax && claude plugin install clax@clax"]);
-    expect(install("codex")).toEqual(["codex plugin marketplace add empathic/clax && codex plugin add clax@clax"]);
-    expect(install("grok")).toEqual(["grok plugin install empathic/clax#plugins/clax-grok --trust"]);
     expect(install("antigravity")).toEqual(["agy plugin install https://github.com/empathic/clax/tree/main/plugins/clax-antigravity"]);
     expect(install("pi")).toEqual(["pi install npm:@empathic/clax-pi"]);
     expect(install("all")).toEqual(["curl -fsSL https://github.com/empathic/clax/releases/latest/download/install.sh | bash", "clax init"]);
-    // Three harnesses also install from inside a session, on the switch's other side.
-    const way = (label: string) => [...document.querySelectorAll("#panel .ways button")].find((b) => b.textContent === label) as HTMLButtonElement;
-    const inside = (agent: string, label: string) => { open(`install-${agent}`); way(label).click(); return offered(); };
-    open("install-claude");
-    expect(way("Terminal").getAttribute("aria-pressed")).toBe("true");
-    expect(inside("claude", "In Claude Code")).toEqual(["/plugin marketplace add empathic/clax", "/plugin install clax@clax"]);
-    expect(way("In Claude Code").getAttribute("aria-pressed")).toBe("true");
-    expect(inside("codex", "In Codex")).toEqual(["/plugins"]);
+    // Three harnesses install from inside a session first, with the terminal command on the switch's other side.
+    const ways = () => [...document.querySelectorAll("#panel .ways button")] as HTMLButtonElement[];
+    const terminal = () => { ways()[1].click(); return offered(); };
+    expect(install("claude")).toEqual(["/plugin marketplace add empathic/clax", "/plugin install clax@clax"]);
+    expect(ways().map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["In Claude Code", "true"], ["Terminal", "false"]]);
+    expect(terminal()).toEqual(["claude plugin marketplace add empathic/clax && claude plugin install clax@clax"]);
+    expect(ways()[1].getAttribute("aria-pressed")).toBe("true");
+    expect(install("codex")).toEqual(["/plugins"]);
     expect(panel()).toContain("Choose Add Marketplace and enter empathic/clax.");
-    expect(inside("grok", "In Grok")).toEqual(["/plugins install empathic/clax#plugins/clax-grok"]);
+    expect(ways()[0].textContent).toBe("In Codex");
+    expect(terminal()).toEqual(["codex plugin marketplace add empathic/clax && codex plugin add clax@clax"]);
+    expect(install("grok")).toEqual(["/plugins install empathic/clax#plugins/clax-grok"]);
+    expect(ways()[0].textContent).toBe("In Grok");
+    expect(terminal()).toEqual(["grok plugin install empathic/clax#plugins/clax-grok --trust"]);
     for (const agent of ["antigravity", "pi", "all"]) {
       open(`install-${agent}`);
       expect(document.querySelector("#panel .ways")).toBeNull();
