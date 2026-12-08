@@ -729,9 +729,8 @@ an invite rather than GitHub.
 
 **Onboarding, both sides: `just onboarding`.** Starts `just
 clax-dev-local --no-reel` (its output in `target/onboarding/stand-in.log`)
-and, once it is up, `just watch` on this checkout's dev home, or `just dev
-<harness>` with `just onboarding claude`; exiting stops both. `--fresh`
-starts both over: the stand-in's data and this checkout's dev home.
+and, once it is up, `just watch` on this checkout's dev home; exiting
+stops both. `--fresh` starts both over: the stand-in's data and this checkout's dev home.
 `--port` picks the stand-in's port.
 
 **The Start here page: `just quickstart-preview`.** Serves `web/quickstart`

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# `just onboarding [--fresh] [--port <8788-8797>] [claude|codex|grok|antigravity|pi] [harness arguments...]`:
-# both sides of onboarding in one terminal. It starts clax.dev's stand-in
+# `just onboarding [--fresh] [--port <8788-8797>]`: both sides of
+# onboarding in one terminal. It starts clax.dev's stand-in
 # (demo/clax-dev-local.ts --no-reel, on --port when given) with its output in
 # target/onboarding/stand-in.log, shows that output until the stand-in is up
 # (its address and sign-in links), then runs this checkout's dev Clax in the
-# foreground: `just watch`, or with a harness `just dev <harness>`
-# (scripts/dev.sh). When that ends, it stops the stand-in by its PID.
+# foreground (`just watch`). When that ends, it stops the stand-in by its
+# PID.
 #
 # --fresh starts both sides over: the stand-in's data (its own
 # --fresh) and this checkout's dev home, which is deleted only when it is the
@@ -15,21 +15,16 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 . scripts/dev-home.sh
 
-usage() { echo "usage: just onboarding [--fresh] [--port <8788-8797>] [claude|codex|grok|antigravity|pi] [harness arguments...]" >&2; exit 2; }
+usage() { echo "usage: just onboarding [--fresh] [--port <8788-8797>]" >&2; exit 2; }
 fresh=""
 stand_in_args=(--no-reel)
 while [ $# -gt 0 ]; do
     case "$1" in
         --fresh) fresh=1; stand_in_args+=(--fresh); shift ;;
         --port) [ $# -ge 2 ] || usage; stand_in_args+=(--port "$2"); shift 2 ;;
-        -*) usage ;;
-        *) break ;;
+        *) usage ;;
     esac
 done
-case "${1:-}" in
-    "" | claude | codex | grok | antigravity | pi) ;;
-    *) usage ;;
-esac
 
 watch_settings
 if [ -n "$fresh" ]; then
@@ -95,8 +90,4 @@ echo
 echo "clax onboarding: the stand-in's further output goes to $log. It stops when the dev Clax below exits."
 echo
 
-if [ $# -eq 0 ]; then
-    scripts/watch.sh
-else
-    scripts/dev.sh "$@"
-fi
+scripts/watch.sh
