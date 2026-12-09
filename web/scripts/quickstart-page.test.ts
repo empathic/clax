@@ -57,7 +57,7 @@ function load(shell: unknown, user = userOf(false), referrer = "") {
   new Function(script)();
 }
 
-const at = (origin: string) => shellAt({ origin, url: `${origin}/a/abcd1234efgh` });
+const at = (origin: string) => shellAt({ origin, url: `${origin}/a/abcd1234efgh`, hosted: origin === "https://clax.dev", public: origin === "https://clax.dev" });
 
 const toast = () => document.getElementById("toast")!;
 const saved = () => JSON.parse(localStorage.getItem("clax-quickstart") ?? "null");
@@ -141,10 +141,10 @@ describe("the quickstart notices a sign-in", () => {
     expect(document.querySelector('[data-id="signin"] .fab')!.classList.contains("on")).toBe(true);
   });
 
-  it("is_hosted_under_clax_dev_only", async () => {
-    for (const [origin, hosted] of [["https://eu.clax.dev", true], ["https://clax.dev.evil.example", false], ["https://notclax.dev", false], ["http://localhost:7480", false], ["https://clax.example.com", false]] as const) {
+  it("notices_a_sign_in_only_where_the_shell_says_the_clax_is_hosted", async () => {
+    for (const [origin, hosted] of [["https://eu.clax.dev", true], ["http://localhost:8788", true], ["http://localhost:7480", false], ["https://clax.dev", false]] as const) {
       localStorage.clear();
-      load(at(origin));
+      load(shellAt({ origin, url: `${origin}/a/abcd1234efgh`, hosted, public: false }));
       await settle();
       expect(saved()?.done?.signin === true, origin).toBe(hosted);
       document.body.replaceChildren();
@@ -214,10 +214,10 @@ describe("the attach step names the page's address", () => {
     history.replaceState(null, "", "#attach");
     load(shellAt({ origin: "http://localhost:8788", url: "http://localhost:8788/a/abcd1234efgh", hosted: true, public: true }), userOf(true));
     await settle();
-    const body = document.getElementById("p-body")!.textContent!;
-    expect(body).toContain("Watch http://localhost:8788/a/abcd1234efgh for my comments.");
-    expect(body).toContain("clax.dev opens in your browser and asks you to approve your agent. Press Approve, then come back to this tab.");
-    expect(body).not.toContain("Press Continue");
+    const text = document.getElementById("p-body")!.textContent!;
+    expect(text).toContain("Watch http://localhost:8788/a/abcd1234efgh for my comments.");
+    expect(text).toContain("clax.dev opens in your browser and asks if your agent can work on your pages. Press Approve. Approving brings you back to this page.");
+    expect(text).not.toContain("Press Continue");
     expect(document.querySelector('[data-id="signin"] .t')!.textContent).toBe("Sign in to clax.dev");
     expect(document.querySelector<HTMLAnchorElement>('[data-id="signin"] a.gh')!.href).toBe("http://localhost:8788/auth/github");
   });
@@ -283,7 +283,7 @@ describe("bringing your own agent", () => {
     nextStep().click();
     expect(document.getElementById("p-title")!.textContent).toBe("Attach your agent");
     expect(offered()).toEqual(['Watch the page "Start here: Clax in five minutes" (this page) for my comments.']);
-    expect(panel()).toContain("The first time, clax.dev opens in your browser and asks you to approve your agent. Press Approve, then come back to this tab.");
+    expect(panel()).toContain("The first time, clax.dev opens in your browser and asks if your agent can work on your pages. Press Approve. Approving brings you back to this page.");
     expect(panel()).toContain("it publishes a new version of this page and replies");
     // Moving on with a harness chosen checks its install.
     expect(document.getElementById("progress-text")!.textContent).toBe("1 of 6 steps");
@@ -418,7 +418,7 @@ describe("bringing your own agent", () => {
     jsdom.reconfigure({ url: "http://localhost:8788/start/index.html" });
     try {
       const asked: string[] = [];
-      const me = (pub: boolean) => vi.stubGlobal("fetch", async (url: string) => { asked.push(url); return { ok: true, json: async () => ({ public: pub }) }; });
+      const me = (pub: boolean, legal: unknown = null) => vi.stubGlobal("fetch", async (url: string) => { asked.push(url); return { ok: true, json: async () => ({ public: pub, legal }) }; });
       me(false);
       loadBare();
       (document.querySelector('[data-id="attach"]') as HTMLElement).click();
@@ -429,7 +429,16 @@ describe("bringing your own agent", () => {
       loadBare();
       (document.querySelector('[data-id="attach"]') as HTMLElement).click();
       await settle();
-      expect(panel()).toContain("clax.dev opens in your browser and asks you to approve your agent. Press Approve, then come back to this tab.");
+      expect(panel()).toContain("clax.dev opens in your browser and asks if your agent can work on your pages. Press Approve. Approving brings you back to this page.");
+      // Signing in agrees to the documents the Clax shows, so the sign-in step names them.
+      (document.querySelector('[data-id="signin"]') as HTMLElement).click();
+      expect(panel()).not.toContain("you agree to");
+      me(true, { terms_url: "/terms", privacy_url: "/privacy", version: "1" });
+      loadBare();
+      (document.querySelector('[data-id="signin"]') as HTMLElement).click();
+      await settle();
+      expect(panel()).toContain("By signing in, you agree to the Terms of Service and the Privacy Policy.");
+      expect([...document.querySelectorAll<HTMLAnchorElement>("#panel .legal a")].map((a) => a.getAttribute("href"))).toEqual(["/terms", "/privacy"]);
     } finally { jsdom.reconfigure({ url: before }); }
   });
 
