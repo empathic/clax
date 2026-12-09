@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# `just onboarding [--fresh] [--as-clax-dev] [--port <8788-8797>]`: both sides of
+# `just onboarding [--keep] [--as-clax-dev] [--port <8788-8797>]`: both sides of
 # onboarding in one terminal. It starts clax.dev's stand-in
 # (demo/clax-dev-local.ts --no-reel, on --port when given) with its output in
 # target/onboarding/stand-in.log, shows that output until the stand-in is up
@@ -14,21 +14,23 @@
 # `just dev <harness>`, whose debug build then signs in to it as an agent
 # does to clax.dev (CLAX_PUBLIC_ORIGIN). The file is removed on exit.
 #
-# --fresh starts both sides over: the stand-in's data (its own
-# --fresh) and this checkout's dev home, which is deleted only when it is the
-# home scripts/dev-home.sh derives for this checkout (fresh_home_ok) and no
-# daemon answers on its port.
+# Each run starts both sides over, as a new person meets them: the
+# stand-in's data (its own --fresh) and this checkout's dev home, which is
+# deleted only when it is the home scripts/dev-home.sh derives for this
+# checkout (fresh_home_ok) and no daemon answers on its port. --keep keeps
+# both, with their sign-in and connection.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . scripts/dev-home.sh
 
-usage() { echo "usage: just onboarding [--fresh] [--as-clax-dev] [--port <8788-8797>]" >&2; exit 2; }
-fresh=""
+usage() { echo "usage: just onboarding [--keep] [--as-clax-dev] [--port <8788-8797>]" >&2; exit 2; }
+fresh=1
 as_clax_dev=""
 stand_in_args=(--no-reel)
 while [ $# -gt 0 ]; do
     case "$1" in
-        --fresh) fresh=1; stand_in_args+=(--fresh); shift ;;
+        --keep) fresh=""; shift ;;
+        --fresh) shift ;;
         --as-clax-dev) as_clax_dev=1; stand_in_args+=(--as-clax-dev); shift ;;
         --port) [ $# -ge 2 ] || usage; stand_in_args+=(--port "$2"); shift 2 ;;
         *) usage ;;
@@ -37,8 +39,9 @@ done
 
 watch_settings
 if [ -n "$fresh" ]; then
+    stand_in_args+=(--fresh)
     if ! fresh_home_ok "$DEV_HOME"; then
-        echo "clax onboarding: --fresh deletes only this checkout's own dev home ($DEV_DEFAULT_HOME), not $DEV_HOME" >&2
+        echo "clax onboarding: starting over deletes only this checkout's own dev home ($DEV_DEFAULT_HOME), not $DEV_HOME; pass --keep to keep it" >&2
         exit 1
     fi
     stop_orphan_daemon "$DEV_HOME"
@@ -48,7 +51,7 @@ if [ -n "$fresh" ]; then
         exit 1
     fi
     rm -rf -- "$DEV_HOME"
-    echo "clax onboarding: removed the dev home $DEV_HOME"
+    echo "clax onboarding: starting over: removed the dev home $DEV_HOME (--keep keeps it and the stand-in's data)"
 fi
 
 log="$PWD/target/onboarding/stand-in.log"

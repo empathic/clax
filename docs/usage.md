@@ -731,7 +731,8 @@ an invite rather than GitHub.
 **Onboarding, both sides: `just onboarding`.** Starts `just
 clax-dev-local --no-reel` (its output in `target/onboarding/stand-in.log`)
 and, once it is up, `just watch` on this checkout's dev home; exiting
-stops both. `--fresh` starts both over: the stand-in's data and this checkout's dev home.
+stops both. Each run starts both over, deleting the stand-in's data and this
+checkout's dev home; `--keep` keeps them, with their sign-in and connection.
 `--port` picks the stand-in's port. The stand-in is any other hosted Clax:
 an agent started with `just dev <harness>` asks in your own Clax before it
 connects, and the Start here page says so. `--as-clax-dev` makes it

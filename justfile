@@ -310,7 +310,7 @@ clax-dev-local *ARGS:
 quickstart-preview *ARGS:
     node demo/quickstart-preview.ts "$@"
 
-# Run both sides of onboarding in one terminal: clax.dev's stand-in (no reel, its output in target/onboarding/stand-in.log) and this checkout's dev Clax (`just watch`), both stopped on exit (--fresh to start both over, the stand-in's data and this checkout's dev home; --as-clax-dev has the stand-in be clax.dev to its pages and to `just dev <harness>`, else it is any other hosted Clax; --port for the stand-in's)
+# Run both sides of onboarding in one terminal: clax.dev's stand-in (no reel, its output in target/onboarding/stand-in.log) and this checkout's dev Clax (`just watch`), both stopped on exit (each run starts both over, deleting the stand-in's data and this checkout's dev home; --keep keeps them; --as-clax-dev has the stand-in be clax.dev to its pages and to `just dev <harness>`, else it is any other hosted Clax; --port for the stand-in's)
 onboarding *ARGS:
     ./scripts/onboarding.sh "$@"
 
