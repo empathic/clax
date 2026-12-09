@@ -5,9 +5,9 @@
   // 2026-10-29-remote-instances §3): where the browser `connect_instance`
   // opens lands, with no gallery around it. One question, "Let <agent>
   // work on <name>?" (the person's own agent by its harness's product
-  // name), the agent's reason and the page it is for, one **Approve on
+  // name), the agent's reason and the page it is for, one **Continue to
   // <name>**, and **Not now** and **Never for this Clax** as small
-  // answers. Approving takes this tab to the other Clax's approval page.
+  // answers. The button takes this tab to the other Clax's approval page.
   // When the request's page is on the origin just connected (the one
   // address from the agent this page follows), that page goes along as
   // the approval page's `next`, and Approve there opens it; the daemon
@@ -120,7 +120,7 @@
         {#if came === "denied"}<p class="outcome">You denied it on {name}.</p>{/if}
         {#if waiting}<p class="held" role="status">{waiting.held.message}, then answer again.</p>{/if}
         <div class="acts">
-          <button type="button" class="primary" disabled={busy} onclick={() => answer("connect")}>Approve on {name}</button>
+          <button type="button" class="primary" disabled={busy} onclick={() => answer("connect")}>Continue to {name}</button>
           <span class="others"><button type="button" class="ghost" disabled={busy} onclick={() => answer("not_now")}>Not now</button><button type="button" class="ghost" disabled={busy} onclick={() => answer("never")}>Never for this Clax</button></span>
         </div>
       {:else if status === "approving"}
