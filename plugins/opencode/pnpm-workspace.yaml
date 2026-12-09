@@ -1,0 +1,4 @@
+# No dependency's install script runs: the packages are here for their
+# types. Stated because Bazel's rules for pnpm projects (docs/bazel.md)
+# require it stated.
+allowBuilds: {}

@@ -1,8 +1,17 @@
 load("@bazel_lib//lib:copy_to_bin.bzl", "copy_to_bin")
+load("@npm_opencode//:defs.bzl", "npm_link_all_packages")
 load("//bazel/js:defs.bzl", "npm_script_test")
 
-# The plugin for opencode: one source file and no packages. Its tests run
-# under Node's own test runner (package.json's "test").
+# The plugin for opencode: one source file, with no packages at run time.
+# Its tests run under Node's own test runner (package.json's "test"); the
+# packages of pnpm-lock.yaml are for its type-check alone.
+
+npm_link_all_packages(name = "node_modules")
+
+exports_files([
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+])
 
 copy_to_bin(
     name = "files",
@@ -17,6 +26,7 @@ copy_to_bin(
         "README.md",
         "package.json",
         "server.ts",
+        "tsconfig.json",
     ],
     visibility = ["//visibility:public"],
 )
@@ -47,6 +57,16 @@ copy_to_bin(
     name = "embedded_bin",
     srcs = [":embedded"],
     visibility = ["//visibility:public"],
+)
+
+npm_script_test(
+    name = "typecheck",
+    data = [
+        ":files",
+        ":node_modules",
+        "//plugins/pi:fake_exe",
+    ],
+    script = "typecheck",
 )
 
 npm_script_test(

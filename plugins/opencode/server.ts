@@ -4,13 +4,14 @@
 // a session goes idle and end its Clax session when it is deleted.
 //
 // opencode loads this file as the server part of the plugin directory
-// (`server.ts` at its root). It imports nothing but Node's built-in modules,
-// so the directory needs no install.
+// (`server.ts` at its root). At run time it imports nothing but Node's
+// built-in modules, so the directory needs no install.
 import { spawn, type ChildProcess } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import type { Plugin, Skill } from "@opencode/plugin";
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const WRAPPER = join(ROOT, "scripts", "ensure-clax.sh");
@@ -18,44 +19,6 @@ const SKILL = join(ROOT, "skills", "clax", "SKILL.md");
 const AGENT = ["--agent", "opencode"];
 /** Where a followed session's ID is kept: `follow/<session ID>`. */
 const FOLLOWED = "follow/";
-
-// The parts of opencode's plugin context this plugin uses.
-type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
-type Registration = { dispose(): Promise<void> };
-interface McpEditor {
-  set(name: string, config: Record<string, unknown>): void;
-}
-interface SkillEditor {
-  add(skill: { id: string; name: string; description?: string; path: string; content: string }): void;
-}
-interface ToolExecuteAfter {
-  readonly tool: string;
-  readonly sessionID: string;
-}
-interface SessionIdle {
-  readonly sessionID: string;
-  readonly background: readonly unknown[];
-}
-interface SessionEvent {
-  readonly type: string;
-  readonly data: { readonly sessionID: string };
-}
-export interface Context {
-  readonly mcp: { transform(edit: (editor: McpEditor) => void): Promise<Registration> };
-  readonly skill: { transform(edit: (editor: SkillEditor) => void): Promise<Registration> };
-  readonly tool: { hook(name: "execute.after", run: (event: ToolExecuteAfter) => Promise<void> | void): Promise<Registration> };
-  readonly session: {
-    hook(name: "experimental.idle", run: (event: SessionIdle) => Promise<void> | void): Promise<Registration>;
-    synthetic(input: { sessionID: string; text: string; description?: string; delivery?: "steer" | "queue" }): Promise<unknown>;
-  };
-  readonly event: { subscribe(options: { types: string[]; signal: AbortSignal }): AsyncIterable<SessionEvent> };
-  readonly storage: {
-    set(key: string, value: Json): Promise<void>;
-    remove(key: string): Promise<void>;
-    scan(options: { prefix: string; after?: string; limit?: number }): Promise<{ entries: readonly { key: string }[]; next?: string }>;
-  };
-  readonly location: { readonly directory: string };
-}
 
 /** The skill's frontmatter `description`, and its text after the frontmatter. */
 export function parseSkill(text: string): { description?: string; content: string } {
@@ -83,7 +46,7 @@ function hook(event: string, input: Record<string, unknown>): Promise<string> {
   return run(["exec", "hook", ...AGENT, event], JSON.stringify(input));
 }
 
-async function setup(ctx: Context) {
+async function setup(ctx: Plugin.Context) {
   const skill = parseSkill(readFileSync(SKILL, "utf8"));
   await ctx.mcp.transform((editor) => {
     editor.set("clax", {
@@ -96,7 +59,14 @@ async function setup(ctx: Context) {
     });
   });
   await ctx.skill.transform((editor) => {
-    editor.add({ id: "clax", name: "clax", description: skill.description, path: SKILL, content: skill.content });
+    // opencode brands these strings in its types only.
+    editor.add({
+      id: "clax" as Skill.ID,
+      name: "clax" as Skill.Name,
+      description: skill.description,
+      path: SKILL as Skill.Info["path"],
+      content: skill.content,
+    });
   });
 
   // The sessions that used Clax, and the follower of each.
@@ -206,4 +176,4 @@ async function setup(ctx: Context) {
   };
 }
 
-export default { id: "clax", setup };
+export default { id: "clax", setup } satisfies Plugin.Plugin;
