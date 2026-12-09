@@ -343,6 +343,7 @@ fn no_daemon_prints_nothing_and_starts_none() {
     for (agent, input) in [
         ("claude", "claude-session-start.json"),
         ("antigravity", "antigravity-stop.json"),
+        ("opencode", "opencode-stop.json"),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("ax");
@@ -357,13 +358,18 @@ fn no_daemon_prints_nothing_and_starts_none() {
         // Each run gave up at once on finding no daemon, rather than
         // waiting out its deadline: its log line names that reason, not a
         // timeout. Antigravity's session-start and session-end are not
-        // wired and look for no daemon.
+        // wired and look for no daemon, nor are opencode's hooks but stop
+        // and session-end.
         let log = std::fs::read_to_string(home.join("logs/hooks.log")).unwrap();
         let lines: Vec<&str> = log.lines().collect();
         assert_eq!(lines.len(), 5, "{log}");
         for (line, event) in lines.iter().zip(EVENTS) {
             assert!(line.contains(&format!("event={event} ")), "{line}");
-            let unwired = agent == "antigravity" && event.starts_with("session-");
+            let unwired = match agent {
+                "antigravity" => event.starts_with("session-"),
+                "opencode" => !matches!(event, "stop" | "session-end"),
+                _ => false,
+            };
             let said = if unwired {
                 "stderr=\"\""
             } else {
@@ -1121,6 +1127,63 @@ fn antigravity_stop_continues_the_turn_with_feedback() {
         serde_json::json!({"decision": "continue", "reason": reason})
     );
     never_timed_out(&d.hooks_log());
+}
+
+/// The opencode session ID of every `opencode-*.json` fixture.
+const OPENCODE_SESSION: &str = "ses_0c1a2b3c4d5e6f";
+
+#[test]
+fn opencode_stop_hands_over_feedback_once_and_says_nothing_of_waking() {
+    let d = Daemon::start();
+    let (_sid, aid) = d.session_with_artifact("opencode", OPENCODE_SESSION);
+    let stop = fixture("opencode-stop.json");
+    let r = hook(&d.home(), "opencode", "stop", &stop);
+    assert_eq!(
+        (r.code, r.stdout.as_str()),
+        (Some(0), ""),
+        "the plugin's follower wakes the session: no nudge to start one"
+    );
+    d.sent_thread(&aid, "make it two columns");
+    let r = hook(&d.home(), "opencode", "stop", &stop);
+    assert_eq!(r.code, Some(0));
+    let v = one_line_json(&r.stdout);
+    let reason = v["reason"].as_str().unwrap_or_else(|| panic!("{v}"));
+    assert!(
+        reason.starts_with("[clax] 1 comment sent to you:\n")
+            && reason.contains("make it two columns"),
+        "{reason}"
+    );
+    assert_eq!(
+        v,
+        serde_json::json!({"decision": "block", "reason": reason})
+    );
+    let r = hook(
+        &d.home(),
+        "opencode",
+        "stop",
+        &fixture("opencode-stop-active.json"),
+    );
+    assert_eq!(
+        (r.code, r.stdout.as_str()),
+        (Some(0), ""),
+        "handed over once"
+    );
+    never_timed_out(&d.hooks_log());
+}
+
+#[test]
+fn opencode_session_end_ends_the_row() {
+    let d = Daemon::start();
+    let (sid, _aid) = d.session_with_artifact("opencode", OPENCODE_SESSION);
+    let r = hook(
+        &d.home(),
+        "opencode",
+        "session-end",
+        &fixture("opencode-session-end.json"),
+    );
+    assert_eq!((r.code, r.stdout.as_str()), (Some(0), ""));
+    assert!(d.sessions(true).is_empty());
+    assert!(d.session(&sid)["ended_at"].is_string());
 }
 
 /// A home whose daemon.json names a server that answers as a daemon with

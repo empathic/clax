@@ -41,6 +41,7 @@ pub enum FollowAgent {
     Claude,
     Codex,
     Grok,
+    Opencode,
 }
 
 impl FollowAgent {
@@ -49,6 +50,7 @@ impl FollowAgent {
             FollowAgent::Claude => "claude",
             FollowAgent::Codex => "codex",
             FollowAgent::Grok => "grok",
+            FollowAgent::Opencode => "opencode",
         }
     }
 }
