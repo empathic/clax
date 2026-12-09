@@ -6,6 +6,8 @@
 //! model allows. A request whose outcome is unknown (a timeout, a lost
 //! connection, a 5xx) may or may not have taken effect, and is kept as such.
 
+mod room;
+
 use antithesis_instrumentation as _;
 use antithesis_sdk::{
     assert_always, assert_reachable, assert_sometimes, assert_sometimes_greater_than,
@@ -635,6 +637,211 @@ impl World {
             );
             self.record_publish(&token, &r, false);
         }
+        // A room of each instance, with nothing in its way.
+        for inst in 0..self.insts.len() {
+            let art = {
+                let m = lock(&self.model);
+                m.live(inst).first().map(|&a| m.arts[a].id.clone())
+            };
+            let Some(art) = art else { continue };
+            let socks = (0..3).map(|k| (k % self.pods.len(), k != 2)).collect();
+            self.room_round(inst, &art, &RoomPlan { socks, msgs_each: 4, presences_each: 2 }, true);
+        }
+    }
+}
+
+// ------------------------------------------------------------------ rooms
+
+/// What one room round sends: for each socket the pod it goes through and
+/// whether it carries the owner's token (the `admin` level; without it the
+/// owner's browser is at `interact`), and how much each sends.
+struct RoomPlan {
+    socks: Vec<(usize, bool)>,
+    msgs_each: usize,
+    presences_each: usize,
+}
+
+impl World {
+    /// Opens several sockets on one new named room of an artifact, as tabs
+    /// of the owner's browser, has each set presence and send messages at
+    /// once, and checks what every tab ends up holding. A round judges
+    /// itself only when its last messages reached every tab: a room is
+    /// lossy when a socket dies or falls behind, by design.
+    fn room_round(&self, inst: usize, art: &str, plan: &RoomPlan, after_faults: bool) {
+        let i = &self.insts[inst];
+        let patience: u64 = if after_faults { 5 } else { 1 };
+        let r = self.call(plan.socks[0].0, inst, Auth::Owner, "GET", "/api/token", Body::None, None, TIMEOUT * patience as u32);
+        let Some(token) = r.as_ref().ok().filter(|r| r.ok()).and_then(|r| r.json["token"].as_str().map(String::from)) else {
+            assert_always!(!after_faults, "once faults stop, the owner's browser is given its token", &json!({ "response": describe(&r) }));
+            return;
+        };
+        let name = format!("r{}", self.next());
+        let mut socks: Vec<room::Sock> = Vec::new();
+        for &(pod, with_token) in &plan.socks {
+            let label = format!("p{:015}", self.next());
+            let path = match with_token {
+                true => format!("/api/artifacts/{art}/room?peer={label}&token={token}"),
+                false => format!("/api/artifacts/{art}/room?peer={label}"),
+            };
+            let began = Instant::now();
+            let s = loop {
+                let s = room::Sock::open(&self.pods[pod], pod, &i.host, &i.origin, &i.cookie, &path, &label, &name);
+                // Sockets a fault cut count against the browser's cap until
+                // their pod notices.
+                if s.is_ok() || !after_faults || began.elapsed() > Duration::from_secs(90) {
+                    break s;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            };
+            match s {
+                Ok(s) => socks.push(s),
+                Err(e) => {
+                    assert_reachable!("a room socket does not open", &json!({ "artifact": art, "pod": pod, "error": e }));
+                    assert_always!(!after_faults, "once faults stop, a room socket opens", &json!({ "artifact": art, "pod": pod, "error": e }));
+                    socks.into_iter().for_each(room::Sock::close);
+                    return;
+                }
+            }
+        }
+        let labels: Vec<String> = socks.iter().map(|s| s.label.clone()).collect();
+        assert_sometimes!(
+            socks.iter().any(|s| s.pod != i.shard) && socks.iter().any(|s| s.pod == i.shard),
+            "a room has peers through the pod that owns it and through the other",
+            &json!({ "artifact": art })
+        );
+
+        // Each tab joins the room, one after the other.
+        let mut joined = true;
+        for s in socks.iter_mut() {
+            s.send(json!({ "t": "join", "id": 1, "room": name }));
+            joined &= s.pump(Instant::now() + Duration::from_secs(4 * patience), |s| s.acks.contains_key(&1));
+            assert_always!(
+                !s.acks.contains_key(&1) || (s.listed && s.peers.keys().all(|p| labels.contains(p))),
+                "a room nobody joined before holds only the peers that joined it",
+                &json!({ "artifact": art, "room": name, "socket": s.shown(), "joined": labels })
+            );
+        }
+        assert_always!(joined || !after_faults, "once faults stop, a room socket's join is acknowledged", &json!({ "artifact": art, "room": name, "sockets": socks.iter().map(room::Sock::shown).collect::<Vec<_>>() }));
+
+        // Every tab sends at once: nothing is read until all is written.
+        let mut sent: HashMap<String, Vec<(u64, String)>> = HashMap::new();
+        let mut presence: BTreeMap<String, Value> = labels.iter().map(|l| (l.clone(), json!({}))).collect();
+        let mut tokens: HashSet<String> = HashSet::new();
+        if joined {
+            for n in 0..plan.msgs_each.max(plan.presences_each) {
+                for s in socks.iter_mut() {
+                    if n < plan.presences_each {
+                        let state = json!({ "token": token_of(self.next()), "n": n });
+                        if s.send(json!({ "t": "presence", "room": name, "state": state })) {
+                            presence.insert(s.label.clone(), state);
+                        }
+                    }
+                    if n < plan.msgs_each {
+                        let (id, t) = (10 + n as u64, token_of(self.next()));
+                        s.send(json!({ "t": "emit", "id": id, "room": name, "topic": "play", "data": { "token": t } }));
+                        sent.entry(s.label.clone()).or_default().push((id, t.clone()));
+                        tokens.insert(t);
+                    }
+                }
+            }
+            // Its last message: a tab that holds every tab's has been sent
+            // all that came before them.
+            for s in socks.iter_mut() {
+                let t = format!("end-{}", s.label);
+                s.send(json!({ "t": "emit", "id": 2, "room": name, "topic": "sync", "data": { "token": t } }));
+                sent.entry(s.label.clone()).or_default().push((2, t.clone()));
+                tokens.insert(t);
+            }
+        }
+        let ends: Vec<String> = labels.iter().map(|l| format!("end-{l}")).collect();
+        let has_ends = |s: &room::Sock| ends.iter().all(|e| s.msgs.iter().any(|(_, t)| t == e)) && s.acks.contains_key(&2);
+        let deadline = Instant::now() + Duration::from_secs(8 * patience);
+        while joined && Instant::now() < deadline && !socks.iter().all(|s| has_ends(s) || s.closed.is_some()) {
+            for s in socks.iter_mut() {
+                s.pump(Instant::now() + Duration::from_millis(60), has_ends);
+            }
+        }
+        let whole = joined && socks.iter().all(|s| has_ends(s) && s.closed.is_none() && s.resyncs == 0);
+        let all = |socks: &[room::Sock]| json!({ "artifact": art, "room": name, "instance": i.name,
+                             "sockets": socks.iter().map(|s| { let mut v = s.shown(); v["order"] = json!(s.msgs.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>()); v }).collect::<Vec<_>>() });
+
+        // Whatever happened to the round.
+        for s in &socks {
+            assert_always!(s.wrong.is_empty(), "a room socket is sent only what its protocol allows", &all(&socks));
+            let mut seen = HashSet::new();
+            assert_always!(s.msgs.iter().all(|(_, t)| seen.insert(t)), "a room message reaches a peer at most once", &all(&socks));
+            assert_always!(s.msgs.iter().all(|(_, t)| tokens.contains(t)), "a room relays only the messages sent to it", &all(&socks));
+            assert_always!(
+                s.msgs.iter().all(|(from, t)| sent.get(from).is_some_and(|v| v.iter().any(|(_, x)| x == t))),
+                "a room message names the peer that sent it",
+                &all(&socks)
+            );
+            for (from, list) in &sent {
+                let got: Vec<&String> = s.msgs.iter().filter(|(f, _)| f == from).map(|(_, t)| t).collect();
+                let mut at = 0;
+                let in_order = got.iter().all(|t| match list[at..].iter().position(|(_, x)| &x == t) {
+                    Some(k) => { at += k + 1; true }
+                    None => false,
+                });
+                assert_always!(in_order, "a peer's room messages arrive in the order it sent them", &all(&socks));
+            }
+            assert_sometimes!(s.closed.as_deref().is_some_and(|c| c.starts_with("1001")), "a room socket is closed because its instance stops", &json!({ "artifact": art }));
+            assert_sometimes!(s.closed.as_deref().is_some_and(|c| c.starts_with("4403")), "a room socket is closed because its artifact is gone", &json!({ "artifact": art }));
+            assert_sometimes!(s.closed.as_deref().is_some_and(|c| c.starts_with("read") || c.starts_with("write")), "a room socket loses its connection", &json!({ "artifact": art }));
+        }
+        assert_always!(whole || !after_faults, "once faults stop, a room round reaches every peer", &all(&socks));
+        assert_sometimes!(whole, "a room round reaches every peer", &json!({ "artifact": art }));
+        if !whole {
+            socks.into_iter().for_each(room::Sock::close);
+            return;
+        }
+
+        // The round reached every tab: they must agree.
+        assert_always!(socks.iter().all(|s| s.nacks.is_empty()), "a room member's emit is not refused", &all(&socks));
+        let acked = socks.iter().all(|s| sent[&s.label].iter().all(|(id, _)| s.acks.contains_key(id)));
+        assert_always!(acked, "an emit sent before one that was relayed is answered", &all(&socks));
+        let dropped: HashSet<&String> = socks.iter().flat_map(|s| sent[&s.label].iter().filter(|(id, _)| s.acks.get(id) == Some(&true)).map(|(_, t)| t)).collect();
+        assert_always!(
+            socks.iter().all(|s| tokens.iter().all(|t| dropped.contains(t) || s.msgs.iter().any(|(_, x)| x == t))),
+            "a room message acknowledged as relayed reaches every peer of the room",
+            &all(&socks)
+        );
+        let order = |s: &room::Sock| s.msgs.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>();
+        assert_always!(socks.iter().all(|s| order(s) == order(&socks[0])), "every peer of a room gets its messages in the same order", &all(&socks));
+        // Presence is not ordered against messages: give it a moment.
+        let agree = |socks: &[room::Sock]| socks.iter().all(|s| s.peers == presence);
+        let deadline = Instant::now() + Duration::from_secs(2 * patience);
+        while !agree(&socks) && Instant::now() < deadline {
+            for s in socks.iter_mut() {
+                s.pump(Instant::now() + Duration::from_millis(60), |_| false);
+            }
+        }
+        if socks.iter().all(|s| s.closed.is_none() && s.resyncs == 0) {
+            let mut d = all(&socks);
+            d["expected"] = json!(presence);
+            assert_always!(agree(&socks), "every peer of a room holds the same peers, each with the presence it set last", &d);
+        }
+
+        // One tab closes: the others are told.
+        let gone = socks.pop().expect("a socket");
+        let label = gone.label.clone();
+        gone.close();
+        let deadline = Instant::now() + Duration::from_secs(4 * patience);
+        let told = |socks: &[room::Sock]| socks.iter().all(|s| !s.peers.contains_key(&label));
+        while !told(&socks) && Instant::now() < deadline && socks.iter().all(|s| s.closed.is_none()) {
+            for s in socks.iter_mut() {
+                s.pump(Instant::now() + Duration::from_millis(60), |_| false);
+            }
+        }
+        let open = socks.iter().all(|s| s.closed.is_none());
+        assert_always!(told(&socks) || !after_faults || !open, "once faults stop, a peer that closed its socket leaves the room for every peer", &all(&socks));
+        assert_sometimes!(told(&socks), "a peer that closed its socket leaves the room for every peer", &json!({ "artifact": art }));
+        assert_always!(
+            socks.iter().all(|s| s.left.iter().all(|l| labels.contains(l))),
+            "a room reports as left only peers that were in it",
+            &all(&socks)
+        );
+        socks.into_iter().for_each(room::Sock::close);
     }
 }
 
@@ -1106,6 +1313,25 @@ impl World {
         }
     }
 
+    /// A round of a room: two to four tabs of the owner's browser, through
+    /// either pod, each setting presence and sending messages at once.
+    #[rule(groups = ["main"], weight = 5)]
+    fn room(&self, tc: TestCase) {
+        let (inst, which) = (pick(&tc, self.insts.len()), pick(&tc, 64));
+        let n = 2 + pick(&tc, 3);
+        let socks = (0..n).map(|_| (pick(&tc, self.pods.len()), tc.draw(gs::weighted_booleans(0.7)))).collect();
+        let plan = RoomPlan { socks, msgs_each: 1 + pick(&tc, 5), presences_each: pick(&tc, 4) };
+        self.due();
+        let _g = self.gate.read().unwrap_or_else(|e| e.into_inner());
+        let art = {
+            let m = lock(&self.model);
+            let live = m.live(inst);
+            if live.is_empty() { return }
+            m.arts[live[which % live.len()]].id.clone()
+        };
+        self.room_round(inst, &art, &plan, false);
+    }
+
     /// Requests no tenant should have answered: an unknown host, another
     /// tenant's artifact, a browser write from another origin, a publish
     /// with no credential.
@@ -1171,7 +1397,7 @@ impl World {
     fn create(&self, pod: usize, inst: usize, auth: Auth) -> Result<usize, Result<Resp, String>> {
         let token = token_of(self.next());
         let key = format!("k-{token}");
-        let body = json!({ "title": "workload", "files": page(&token), "capabilities": { "db": {} } });
+        let body = json!({ "title": "workload", "files": page(&token), "capabilities": { "db": {}, "room": { "topics": { "play": "interact", "sync": "interact" } } } });
         let r = self.call(pod, inst, auth, "POST", "/api/artifacts", Body::Json(body), Some(&key), PUBLISH_TIMEOUT);
         let made = r.as_ref().ok().filter(|r| r.ok()).and_then(|r| Some((r.json["artifact"]["id"].as_str()?.to_string(), r.json["version"]["n"].as_u64()? as u32)));
         let Some((id, n)) = made else { return Err(r) };

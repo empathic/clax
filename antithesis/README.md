@@ -30,6 +30,7 @@ each and publishes through both pods. Then its rules, on several threads:
 | `read_version`, `get_artifact`, `list_versions` | reads of versions and of the artifact |
 | `write_doc`, `read_doc` | document writes pinned by `if_version` (sometimes stale or unpinned) and reads |
 | `open_thread`, `comment`, `list_threads` | comment threads as the owner's browser |
+| `room` | a round of a room: two to four tabs of the owner's browser open sockets on a new named room through either pod, each sets presence and sends messages at once, then one closes |
 | `create_artifact`, `delete_artifact` | up to four live artifacts for each instance; a rare delete |
 | `health`, `isolation` | an instance's health through a pod; requests no tenant should have answered |
 | `eventually_rule` | rarely: stops faults, waits for the fleet, checks recovery, ends the timeline |
@@ -51,6 +52,11 @@ or got a 5xx is kept as unknown: it may have taken effect.
   pinned to one version both succeed; a read's version is at or past the
   newest acknowledged write and holds the write acknowledged with it.
 - Threads: the list holds every acknowledged thread and comment.
+- Rooms, for a round whose last messages reached every tab: every tab got
+  every acknowledged message once, in one order; every tab holds the same
+  peers, each with the presence it set last; a tab that closed leaves the
+  room for the others. In any round: no message twice, none from another
+  room, each sender's in the order sent, only frames the protocol allows.
 - Tenants: a host no instance names gets 404; an instance does not serve
   another tenant's artifact; a browser write from another origin and a
   publish with no credential are refused.
@@ -59,10 +65,12 @@ or got a 5xx is kept as unknown: it may have taken effect.
   is answered by the instance whose origin it is.
 - Once faults stop: every pod is ready and serves every instance; every
   acknowledged version is served with its content; every artifact takes a
-  publish pinned to its current version; a deleted artifact stays deleted.
+  publish pinned to its current version; a deleted artifact stays deleted;
+  a room round opens, reaches every tab and reports the tab that closed.
 
-Not covered yet: catalog changes (pause, move, reload), event streams and
-WebSockets, report queues, sharing and invites, drafts, assets, ClaxBot.
+Not covered yet: catalog changes (pause, move, reload), event streams
+(what a page's `onSnapshot` reads), rooms with more than one viewer or on
+a site's host, report queues, sharing and invites, drafts, assets, ClaxBot.
 
 **Build, run locally, launch** (from the repository root):
 
