@@ -72,7 +72,7 @@ if ! CLAX_DEV_CHECKOUT="$T/wt-feature" watch_settings 2>"$T/err" && grep -q "no 
 else fail "no free worktree port ($(cat "$T/err"))"; fi
 rm -rf "$HOME/.clax-dev-other" "$HOME/.clax-dev-another"
 
-# `just onboarding --fresh` deletes only the checkout's own dev home.
+# `just onboarding` deletes only the checkout's own dev home.
 if fresh_home_ok "$HOME/.clax-dev" && CLAX_DEV_CHECKOUT="$T/wt-feature" fresh_home_ok "$HOME/.clax-dev-wt-feature"; then
     pass "fresh_home_ok allows the checkout's own dev home"
 else fail "fresh_home_ok refused the checkout's own dev home"; fi

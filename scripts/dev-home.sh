@@ -130,7 +130,7 @@ is_agents_home() {
     [ -d "$1" ] && [ "$(cd "$1" && pwd -P)" = "$(cd "$HOME" && pwd -P)/.clax" ]
 }
 
-# fresh_home_ok <home>: true when `just onboarding --fresh` may delete
+# fresh_home_ok <home>: true when `just onboarding` may delete
 # <home>: it is this checkout's own dev home as dev_defaults names it
 # (~/.clax-dev, or ~/.clax-dev-<name> for a linked worktree), and not a
 # symbolic link. Never ~/.clax, a $CLAX_HOME elsewhere, or another

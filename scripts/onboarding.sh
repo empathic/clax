@@ -30,7 +30,6 @@ stand_in_args=(--no-reel)
 while [ $# -gt 0 ]; do
     case "$1" in
         --keep) fresh=""; shift ;;
-        --fresh) shift ;;
         --as-clax-dev) as_clax_dev=1; stand_in_args+=(--as-clax-dev); shift ;;
         --port) [ $# -ge 2 ] || usage; stand_in_args+=(--port "$2"); shift 2 ;;
         *) usage ;;
