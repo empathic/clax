@@ -87,8 +87,11 @@ describe("returning to the Clax that asked", () => {
     const assign = vi.spyOn(nav, "assign").mockImplementation(() => {});
     const m = await approvalPage(null, false, to);
     expect(m.root.textContent).toContain("Approving or denying takes you back to localhost:7480.");
-    // Sent here by the machine's own page, the person has no code to compare.
+    // Sent here by the person's own Clax: plain words, no code to compare, no address.
+    expect(m.root.textContent).toContain("Clax on Pixel wants to work on your pages here as you, Sam.");
+    expect(m.root.querySelector('[data-testid="device-own"]')!.textContent).toContain("What it publishes stays private until you share it.");
     expect(m.root.textContent).not.toContain("WXYZ-4821");
+    expect(m.root.textContent).not.toContain("203.0.113.9");
     await press(m, "Approve");
     const back = "http://localhost:7480/a/x?publish=1&clax_signin=approved";
     expect(m.root.querySelector(".leaving p")!.textContent).toBe("Taking you back to localhost:7480 in 3…");
