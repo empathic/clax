@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { flush, mount } from "../test/svelte";
+import { mount } from "../test/svelte";
 import { settle, stubFetch } from "../people/fixtures";
 import { nav } from "../nav";
 import SignIn from "./SignIn.svelte";
 
-afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); document.body.replaceChildren(); history.replaceState(null, "", "/"); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); document.body.replaceChildren(); history.replaceState(null, "", "/"); });
 
 const me = { origin: "https://clax.example", setup_open: false, signed_in: true, person: { public_id: "u_sam", display_name: "Sam", owner: false, guest: false } };
 const waiting = (kind: string | null) => ({ client_name: "Clax on Pixel", peer_ip: "203.0.113.9", client_kind: kind, created_at: "2026-10-22T10:00:00Z", expires_at: "2026-10-22T10:10:00Z", same_address: true });
@@ -82,8 +82,7 @@ describe("returning to the Clax that asked", () => {
     await settle();
   };
 
-  it("approving_counts_down_then_returns_to_the_loopback_page", async () => {
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  it("approving_returns_to_the_loopback_page", async () => {
     const assign = vi.spyOn(nav, "assign").mockImplementation(() => {});
     const m = await approvalPage(null, false, to);
     expect(m.root.textContent).toContain("Approving or denying takes you back to localhost:7480.");
@@ -93,21 +92,13 @@ describe("returning to the Clax that asked", () => {
     expect(m.root.textContent).not.toContain("WXYZ-4821");
     expect(m.root.textContent).not.toContain("203.0.113.9");
     await press(m, "Approve");
-    const back = "http://localhost:7480/a/x?publish=1&clax_signin=approved";
-    expect(m.root.querySelector(".leaving p")!.textContent).toBe("Taking you back to localhost:7480 in 3…");
-    expect(m.root.querySelector<HTMLAnchorElement>(".leaving a.go")!.href).toBe(back);
-    expect(assign).not.toHaveBeenCalled();
-    flush(() => { vi.advanceTimersByTime(3000); });
-    expect(assign).toHaveBeenCalledWith(back);
+    expect(assign).toHaveBeenCalledWith("http://localhost:7480/a/x?publish=1&clax_signin=approved");
   });
 
   it("denying_returns_too", async () => {
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const assign = vi.spyOn(nav, "assign").mockImplementation(() => {});
     const m = await approvalPage(null, false, to);
     await press(m, "Deny");
-    expect(assign).not.toHaveBeenCalled();
-    flush(() => { vi.advanceTimersByTime(3000); });
     expect(assign).toHaveBeenCalledWith("http://localhost:7480/a/x?publish=1&clax_signin=denied");
   });
 
@@ -118,7 +109,6 @@ describe("returning to the Clax that asked", () => {
     expect(m.root.textContent).not.toContain("takes you back to");
     await press(m, "Approve");
     expect(m.root.textContent).toContain("You can close this tab.");
-    expect(m.root.querySelector(".leaving")).toBeNull();
     expect(assign).not.toHaveBeenCalled();
   });
 
@@ -161,27 +151,20 @@ describe("opening the page after Approve", () => {
   };
   let assign: ReturnType<typeof vi.spyOn>;
   beforeEach(() => {
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     assign = vi.spyOn(nav, "assign").mockImplementation(() => {});
   });
 
-  it("approving_counts_down_then_opens_the_page_on_this_origin", async () => {
+  it("approving_opens_the_page_on_this_origin", async () => {
     const m = await at(withNext(PAGE));
     expect(location.pathname + location.search).toBe("/device");
     expect(m.root.querySelector('[data-testid="device-return"]')!.textContent).toBe("Approving opens the page. Denying takes you back to localhost:7480.");
     await press(m, "Approve");
-    expect(m.root.querySelector(".leaving p")!.textContent).toBe("Approved. Opening the page in 3…");
-    expect(m.root.querySelector<HTMLAnchorElement>(".leaving a.go")!.getAttribute("href")).toBe(PAGE);
-    expect(assign).not.toHaveBeenCalled();
-    flush(() => { vi.advanceTimersByTime(3000); });
     expect(assign).toHaveBeenCalledWith(PAGE);
   });
 
   it("denying_still_returns_to_the_loopback_page", async () => {
     const m = await at(withNext(PAGE));
     await press(m, "Deny");
-    expect(m.root.querySelector(".leaving p")!.textContent).toBe("Taking you back to localhost:7480 in 3…");
-    flush(() => { vi.advanceTimersByTime(3000); });
     expect(assign).toHaveBeenCalledWith(`${LOOP}&clax_signin=denied`);
   });
 
@@ -190,7 +173,6 @@ describe("opening the page after Approve", () => {
       const m = await at(withNext(next));
       expect(m.root.querySelector('[data-testid="device-return"]')!.textContent, next).toBe("Approving or denying takes you back to localhost:7480.");
       await press(m, "Approve");
-      flush(() => { vi.advanceTimersByTime(3000); });
       expect(assign, next).toHaveBeenLastCalledWith(`${LOOP}&clax_signin=approved`);
       document.body.replaceChildren();
     }
@@ -200,7 +182,6 @@ describe("opening the page after Approve", () => {
     const m = await at(withNext(PAGE), { return_to: null });
     await press(m, "Approve");
     expect(m.root.textContent).toContain("You can close this tab.");
-    expect(m.root.querySelector(".leaving")).toBeNull();
     expect(assign).not.toHaveBeenCalled();
   });
 
@@ -208,7 +189,6 @@ describe("opening the page after Approve", () => {
     const m = await at(withNext(PAGE), { same_address: false });
     expect(m.root.querySelector('[data-testid="other-address"]')).not.toBeNull();
     await press(m, "Approve");
-    flush(() => { vi.advanceTimersByTime(3000); });
     expect(assign).toHaveBeenLastCalledWith(`${LOOP}&clax_signin=approved`);
   });
 
@@ -224,7 +204,6 @@ describe("opening the page after Approve", () => {
     // GitHub's callback redirects to `back` as it is.
     const m = await at(back.slice("/device".length));
     await press(m, "Approve");
-    flush(() => { vi.advanceTimersByTime(3000); });
     expect(assign).toHaveBeenCalledWith(PAGE);
   });
 
