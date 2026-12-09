@@ -29,10 +29,12 @@ public Clax"), and the data tools `db_get`, `db_list`,
 `queue_resolve`, `queue_get`, `queue_fix`, `queue_watch` and `queue_request` (see "Report queue tools"). The MCP implementation lives in
 `crates/clax-mcp` and is served two ways:
 
-- the stdio shim `clax mcp --agent <claude|codex|grok|antigravity>`, which
+- the stdio shim `clax mcp --agent <claude|codex|grok|antigravity|opencode>`, which
   a harness starts once per session and which attributes publishes to that
   session (Antigravity starts it once per `agy` process, and it keeps a
-  session per conversation: "Antigravity" under "Sessions"; Pi does not use
+  session per conversation: "Antigravity" under "Sessions"; opencode starts
+  it once per project directory, and it keeps a session per opencode
+  session: "opencode" under "Sessions"; Pi does not use
   it, and `--agent pi` is a usage error). The plugins start it
   through `scripts/ensure-clax.sh`, which first runs `clax mcp --preflight`
   (it reads the home, its `config.toml` and the port, checks that a daemon
@@ -59,6 +61,7 @@ Names as the model sees them:
 | Codex | `mcp__clax__<tool>` |
 | Grok Build | `clax_grok__<tool>`, through `search_tool` and `use_tool` |
 | Antigravity | `mcp_clax-antigravity_clax_<tool>` for the eleven eager tools (`publish`, `read`, `list`, `open`, `status`, `watch`, `wait_for_feedback`, `working`, `comments_read`, `comments_reply`, `comments_resolve`); every other tool through `call_mcp_tool` with `ServerName` `clax-antigravity_clax`, after the model reads its schema from `~/.gemini/antigravity-cli/mcp/clax-antigravity_clax/<tool>.json` |
+| opencode | `clax_<tool>` |
 | Pi | `clax_<tool>` |
 
 Every MCP tool carries MCP annotations, all with `openWorldHint: false`
@@ -896,7 +899,9 @@ successful run clears both, and a failure leaves `available` true. Under Codex `
 daemon's reason for having no `codex` (see "Delivery tiers per harness");
 under Pi it is `{"tier": "inject", "available": true, "reason": null}`; under
 Antigravity `tier` is `"wait"`, available while a `wait_for_feedback` call
-of the session is open ("Antigravity" under "Sessions"); under Claude Code it is as shown above. `push` is `null` without a session, or when
+of the session is open ("Antigravity" under "Sessions"); under opencode
+`tier` is `"plugin"`, available while the plugin's `clax feedback follow`
+of the session is connected ("opencode" under "Sessions"); under Claude Code it is as shown above. `push` is `null` without a session, or when
 the daemon could not be asked.
 
 Under Claude Code, `push.tier` is `"channel"` (`available: true`) when the
@@ -1957,15 +1962,16 @@ session published each artifact and whether that session is live.
 
 The shim takes `harness_session_id` from `CLAUDE_CODE_SESSION_ID` under Claude
 Code and from `GROK_SESSION_ID` under Grok Build, else from `CLAX_SESSION_ID`
-for any harness, else sends none. Under Antigravity it takes each session's
-harness session ID from the tool calls instead (see "Antigravity" below).
+for any harness, else sends none. Under Antigravity and opencode it takes
+each session's harness session ID from the tool calls instead (see
+"Antigravity" and "opencode" below).
 
-A session row has `harness` (`claude`, `codex`, `grok`, `antigravity`, `pi`,
-`app`), `harness_session_id` (the harness's own ID, when known), `cwd`, `pid`
+A session row has `harness` (`claude`, `codex`, `grok`, `antigravity`,
+`opencode`, `pi`, `app`), `harness_session_id` (the harness's own ID, when known), `cwd`, `pid`
 (the shim, Pi or Clax app process), `parent_pid`, and timestamps. Registration
-and join accept only those six harness names (anything else is 400
+and join accept only those seven harness names (anything else is 400
 `invalid_args`
-`harness must be one of claude, codex, grok, antigravity, pi, app`); an
+`harness must be one of claude, codex, grok, antigravity, opencode, pi, app`); an
 empty `harness_session_id` on registration counts as none. The daemon matches registrations to existing
 live rows so that a shim and a hook for the same conversation share one row:
 
@@ -1997,8 +2003,9 @@ version one of its steps recorded, or the asker of a question it waits on;
 Pi rows get no heartbeat. An ended row is never revived. A shim or Pi
 extension whose row was ended under it registers a new row with the same
 harness session ID on its next tool call (see `unknown_session`), and a shim
-heartbeat that finds its row ended or gone registers again; a shim that
-reaches a restarted daemon registers again.
+heartbeat that finds its row ended or gone registers again (under opencode,
+only one that finds it gone); a shim that reaches a restarted daemon
+registers again.
 
 When a row ends, its watches are dropped, and each of its comments not yet
 handed over is deleted when another live session is already a target of the
@@ -2019,7 +2026,8 @@ the stop, ends the turn (`POST /api/sessions/<id>/working/end`, with
 `background_work`: whether work is still running in the background. Claude
 Code's `background_tasks` and Grok Build's `backgroundTasks` say so, by any
 running entry but Clax's own listeners; Antigravity's `fullyIdle` does,
-with the subagents its own hooks mark as running; Pi's extension counts
+with the subagents its own hooks mark as running; the opencode plugin
+passes its idle hook's `background`, any entry of which counts; Pi's extension counts
 the subagents its subagent packages report), and the
 `PostToolUse` hook renews them (`POST /api/sessions/<id>/working/renew`) at
 most once a minute per session. The hook command is `scripts/tool-hook.sh`,
@@ -2220,6 +2228,51 @@ permission rule (`clax init`) does not allow.
 `agy plugin import claude` installs the Clax Claude Code plugin in
 Antigravity as `clax`. That copy stands down: see "The wrapper". Exactly
 one Clax MCP server and one set of Clax hooks act in an `agy` process.
+
+### opencode
+
+The Clax plugin for opencode 2 (`plugins/opencode`, a plugin of the
+`@opencode/plugin` API) runs in opencode's server. opencode starts one Clax
+MCP server for each project directory (`clax mcp --agent opencode`, the
+server `clax`, which opencode names `clax_<tool>`; the plugin turns Code
+Mode off for it) and shares it between that directory's sessions and their
+subagents' sessions:
+
+- opencode names the calling session in each `tools/call`'s `_meta`, as
+  `ai.opencode/sessionID`, which is the session's `harness_session_id`. A
+  session's first call registers its Clax session (harness `opencode`, that
+  ID, the shim's `pid` and `parent_pid`, and the shim's working directory,
+  the project's, as `cwd`); the shim heartbeats it from then on. A
+  subagent's session is a session of its own. A call without the key
+  registers with no harness session ID. `CLAX_SESSION_ID` is not read.
+- A Clax session that is ended while the shim runs (the `session-end`
+  hook) is not registered again by a heartbeat; the opencode session's
+  next call registers a new one. On SIGTERM or when stdin closes, the shim
+  ends every session it registered, as under Antigravity.
+
+The plugin, in opencode's server:
+
+- After a session's first Clax tool call it starts `clax feedback follow
+  --agent opencode --harness-session <ID>` for it, and admits each line it
+  prints to the session as a synthetic message (`delivery: "queue"`), which
+  starts the session when idle. It keeps the session IDs it follows in its
+  storage and starts their followers again when it loads; a follower that
+  exits 0 (its session has had no live Clax session for 60 s) is
+  forgotten. Unloading the plugin stops every follower.
+- When such a session finishes its work (opencode's `experimental.idle`
+  hook) it runs `clax hook --agent opencode stop` with `{"session_id",
+  "cwd", "background", "stop_hook_active"}`, and admits a block's `reason`
+  as one synthetic message, which the same execution then runs.
+  `stop_hook_active` is true at the idle that follows such a message.
+- When such a session is deleted or archived it stops the follower and runs
+  `clax hook --agent opencode session-end` with `{"session_id"}`.
+
+`stop` and `session-end` act as for Claude Code, except that `stop` never
+blocks to say that nothing wakes the session: the plugin's follower does.
+The other hook events exit 0 at once. `push` for an `opencode` session is
+`{"tier": "plugin", "available": <a follower of the session is connected>,
+"reason": …}`, and the `watch` result's `wake.do` says to start nothing
+either way.
 
 ### Pi
 
@@ -5353,15 +5406,16 @@ Gemini 3.8 Flash): tier 4 in a one-shot `agy -p` run, and tier 5 in an
 interactive one, including a wake after the wait had been open eleven minutes and a
 wake of a conversation left with `/new`; tiers 1 to 3 were not exercised
 with a comment, nor were a subagent's calls, a client cancelling an open
-wait, or a wait across machine sleep.
+wait, or a wait across machine sleep; opencode 2.4.6 from its source, not
+run live.
 
-| Tier | Claude Code | Codex | Grok Build | Antigravity | Pi |
-|---|---|---|---|---|---|
-| 1, tool result | next clax tool call (shim) | next clax tool call (shim) | next clax tool call (shim) | next clax tool call of the root conversation (shim); none for a subagent's | next `clax_*` tool call (`tool_result` handler) |
-| 2, Stop hook | end of the turn: `{"decision":"block","reason":...}` continues the turn with the payload | same shape and behaviour, measured with `codex exec` | end of the turn: the same shape continues the turn; the hook acts only on `reason` `end_turn` | end of the turn: `{"decision":"continue","reason":...}` continues the turn with the payload as a system message; the hook acts only on `terminationReason` `NO_TOOL_CALL` | none |
-| 3, prompt hook | the person's next message (`UserPromptSubmit` `additionalContext`); also at session start (`SessionStart` `additionalContext`) | only at session start: the `SessionStart` hook adds waiting comments to its `additionalContext`; no `UserPromptSubmit` hook is wired | none: an allowing `UserPromptSubmit` hook's output is discarded and `SessionStart` output is ignored | the first model call of each turn, whether the person or a finished background call started it (`PreInvocation` `injectSteps`, as a system message) | none |
-| 4, `wait_for_feedback` | immediate while waiting | immediate while waiting; one call stays under Codex's 60 s tool limit | immediate while waiting; Grok's tool timeout defaults to 6000 s | immediate while waiting; the call runs in the background, and the plugin sets no tool time limit | immediate while waiting |
-| 5, native push | channel (opt-in launch flag, research preview) or follow fallback: a notice, never the payload. Launched with `--dangerously-load-development-channels plugin:clax@clax`, the shim sends a `notifications/claude/channel` event per comment, which starts a turn when idle and joins the next turn when busy. Otherwise the skill runs `clax feedback follow --once` in the background, and its exit wakes the session. Either way the comment is then delivered by tier 1, 2 or 4 | `codex queue`: an idle attached TUI starts a turn in about 0.2 s; a busy one runs it as its next turn; with no client attached (an exited TUI, a `codex exec` thread) it is held until `codex resume`, and `codex queue` still exits 0 | once the agent has started the monitor (`clax feedback follow`): a notice line wakes an idle session at once and a busy one after its turn; it points at the comment, which then arrives through tier 1, 2 or 4 (from source; not run live) | the open `wait_for_feedback` call with no `timeout_s`: it finishes with the payload, which starts a turn when idle and arrives at the next model call when busy | the extension long-polls and calls `sendUserMessage(..., {deliverAs: "followUp"})`: a turn starts at once when idle, after the current work when busy (from source; not run live) |
+| Tier | Claude Code | Codex | Grok Build | Antigravity | opencode | Pi |
+|---|---|---|---|---|---|---|
+| 1, tool result | next clax tool call (shim) | next clax tool call (shim) | next clax tool call (shim) | next clax tool call of the root conversation (shim); none for a subagent's | next clax tool call (shim) | next `clax_*` tool call (`tool_result` handler) |
+| 2, Stop hook | end of the turn: `{"decision":"block","reason":...}` continues the turn with the payload | same shape and behaviour, measured with `codex exec` | end of the turn: the same shape continues the turn; the hook acts only on `reason` `end_turn` | end of the turn: `{"decision":"continue","reason":...}` continues the turn with the payload as a system message; the hook acts only on `terminationReason` `NO_TOOL_CALL` | when the session finishes its work (`experimental.idle`): the plugin admits the payload as a synthetic message, which the same execution runs | none |
+| 3, prompt hook | the person's next message (`UserPromptSubmit` `additionalContext`); also at session start (`SessionStart` `additionalContext`) | only at session start: the `SessionStart` hook adds waiting comments to its `additionalContext`; no `UserPromptSubmit` hook is wired | none: an allowing `UserPromptSubmit` hook's output is discarded and `SessionStart` output is ignored | the first model call of each turn, whether the person or a finished background call started it (`PreInvocation` `injectSteps`, as a system message) | none | none |
+| 4, `wait_for_feedback` | immediate while waiting | immediate while waiting; one call stays under Codex's 60 s tool limit | immediate while waiting; Grok's tool timeout defaults to 6000 s | immediate while waiting; the call runs in the background, and the plugin sets no tool time limit | immediate while waiting; opencode's tool time limit defaults to 12 hours | immediate while waiting |
+| 5, native push | channel (opt-in launch flag, research preview) or follow fallback: a notice, never the payload. Launched with `--dangerously-load-development-channels plugin:clax@clax`, the shim sends a `notifications/claude/channel` event per comment, which starts a turn when idle and joins the next turn when busy. Otherwise the skill runs `clax feedback follow --once` in the background, and its exit wakes the session. Either way the comment is then delivered by tier 1, 2 or 4 | `codex queue`: an idle attached TUI starts a turn in about 0.2 s; a busy one runs it as its next turn; with no client attached (an exited TUI, a `codex exec` thread) it is held until `codex resume`, and `codex queue` still exits 0 | once the agent has started the monitor (`clax feedback follow`): a notice line wakes an idle session at once and a busy one after its turn; it points at the comment, which then arrives through tier 1, 2 or 4 (from source; not run live) | the open `wait_for_feedback` call with no `timeout_s`: it finishes with the payload, which starts a turn when idle and arrives at the next model call when busy | the plugin's `clax feedback follow`, from the session's first clax tool call: each notice line is admitted as a synthetic message, which starts an idle session and is queued behind a busy one's work; the comment then arrives through tier 1, 2 or 4 | the extension long-polls and calls `sendUserMessage(..., {deliverAs: "followUp"})`: a turn starts at once when idle, after the current work when busy (from source; not run live) |
 
 Tier 1 applies to every successful tool result of a session-bound shim or Pi
 extension, except `wait_for_feedback`, whose result is tier 4. Tiers 2 and 5
@@ -5383,8 +5437,9 @@ where to ask them (`where_to_ask`, under "Agent questions"):
   /api/sessions/<sid>/terminal` does: it withdraws the session's open
   hook in-terminal questions (reason `lapsed`). `SessionStart`'s poll
   sends no flag and records nothing.
-- **Inferred turns:** Codex, Grok Build and Antigravity report no prompts.
-  A `tier=stop_hook` poll of a `codex`, `grok` or `antigravity` session
+- **Inferred turns:** Codex, Grok Build, Antigravity and opencode report
+  no prompts. A `tier=stop_hook` poll of a `codex`, `grok`, `antigravity`
+  or `opencode` session
   records the end of a turn, which counts as a terminal prompt (`terminal_inferred: true`) when
   nothing from Clax (a thread, an answer, an Ask me here) was handed to the
   session since the previous turn. A Stop poll that hands something over
@@ -6032,8 +6087,9 @@ waited_s=<n>` to its `hooks.log` line, never question or answer text:
 the input not an `AskUserQuestion` call), `released` also covers a
 question withdrawn while the hook waited, `skipped` is input that is not
 an `AskUserQuestion` call, and `waited_s` is how long the poll was held.
-Under `--agent codex`, `--agent grok` or `--agent antigravity` both commands
-exit 0 at once. The Codex, Grok and Antigravity plugins wire neither hook.
+Under `--agent codex`, `--agent grok`, `--agent antigravity` or `--agent
+opencode` both commands exit 0 at once. The Codex, Grok, Antigravity and
+opencode plugins wire neither hook.
 
 ### `[questions]` in `config.toml`
 
@@ -8900,7 +8956,11 @@ each harness whose CLI is on `PATH`: `claude plugin marketplace add` and
 `grok plugin uninstall clax-grok --confirm` (failure ignored) and
 `grok plugin install ~/.clax/marketplace/plugins/clax-grok --trust`;
 `agy plugin uninstall clax-antigravity` (failure ignored) and `agy plugin
-install ~/.clax/marketplace/plugins/clax-antigravity`. It first removes the existing Clax registrations and any under Clax's
+install ~/.clax/marketplace/plugins/clax-antigravity`; for opencode, which
+installs no plugin from a directory, a copy of
+`~/.clax/marketplace/plugins/opencode` at `<opencode config>/plugins/clax`
+(`$OPENCODE_CONFIG_DIR`, else `$XDG_CONFIG_HOME/opencode`, else
+`~/.config/opencode`), where opencode loads global plugins. It first removes the existing Clax registrations and any under Clax's
 previous name. A removal command that fails is named in the harness's
 `detail` as ignored, unless the harness's registry, read without error,
 does not list what the command removes. It records what it registered in
@@ -8953,6 +9013,10 @@ it. `agy plugin install` copies the plugin to
 names that copy, not its source, so `clax uninit` keeps the marketplace
 while the listing names `clax-antigravity`, and also when `agy` is not on
 `PATH` but `registrations.json` records an Antigravity registration.
+
+`clax uninit` removes the opencode copy when its `package.json` names the
+Clax plugin (`@empathic/clax-opencode`); a `plugins/clax` there that is not
+Clax's is left alone and named, and `clax init` then fails for opencode.
 
 `just install` builds the web UI, runs `cargo install --locked --root
 "$CARGO_HOME" --path crates/clax-cli` (into `$CARGO_HOME/bin`, by default
@@ -9561,7 +9625,7 @@ which does not fail the run.
 
 ### `clax doctor --agent`
 
-`clax doctor --agent <claude|codex|grok|antigravity|pi>` runs one check per
+`clax doctor --agent <claude|codex|grok|antigravity|opencode|pi>` runs one check per
 layer between a harness and the daemon, each `ok` or failed with the fix:
 
 - `binary`: this `clax`, the one the plugins run and why (`CLAX_BIN`, the
@@ -9574,7 +9638,8 @@ layer between a harness and the daemon, each `ok` or failed with the fix:
   version, with the build, the reason, when the hold ends, and what to do.
 - `plugin`: the harness's installed copy of the plugin; failed when none is
   found, or its manifest version or its wrapper differs from this binary's.
-  For Antigravity, the copy is `~/.gemini/config/plugins/clax-antigravity`.
+  For Antigravity, the copy is `~/.gemini/config/plugins/clax-antigravity`;
+  for opencode, `<opencode config>/plugins/clax`.
   For Pi, the copies are the Clax packages that `<pi dir>/settings.json` and
   the working directory's `.pi/settings.json` lead to (npm, git or local
   sources) and those `pi list --no-approve` prints; the detail names a
@@ -9592,7 +9657,8 @@ layer between a harness and the daemon, each `ok` or failed with the fix:
 - `mcp`: whether the daemon has a live session of the harness.
 - `hooks`: the harness's latest lines in `hooks.log`; failed when the latest
   is a `launcher` failure, or when no Claude Code, Grok or Antigravity hook
-  has run (Pi runs no hooks; Codex hooks are optional).
+  has run (Pi runs no hooks; Codex hooks are optional; opencode's run only
+  once a session that used Clax goes idle or is deleted).
 - `feedback`: each live session's watches and push state, and for Codex
   `codex_push` and `codex_sessions` (native push).
 - `channel` (Claude Code only): whether the installed plugin's manifest
