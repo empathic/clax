@@ -143,7 +143,18 @@ async function browserCdp(profile: string, method: string, params: object): Prom
   }
 }
 
-export const test = base.extend<{ live: Live; variant: Variant; gesture: boolean; bind: string }, { warm: void }>({
+/** The response headers of a cross-origin-isolated site with a strict CSP:
+ * COEP `require-corp` and COOP `same-origin`, with scripts and styles from
+ * its own origin and no `connect-src`. A cross-origin frame loads there only
+ * if its own document declares an embedder policy. */
+export const ISOLATED_HEADERS: Record<string, string> = {
+  "cross-origin-embedder-policy": "require-corp",
+  "cross-origin-opener-policy": "same-origin",
+  "x-frame-options": "SAMEORIGIN",
+  "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; object-src 'none'; connect-src 'none'",
+};
+
+export const test = base.extend<{ live: Live; variant: Variant; gesture: boolean; bind: string; siteHeaders: Record<string, string> | null }, { warm: void }>({
   // Once per worker, before any daemon starts: the binary's first run, so
   // the first-exec scan is not paid inside a daemon's start. Bounded only
   // by the worker fixture's timeout (the suite's hang guard).
@@ -158,9 +169,12 @@ export const test = base.extend<{ live: Live; variant: Variant; gesture: boolean
   gesture: [false, { option: true }],
   /** The address the daemon listens on: every interface for a test that invites a person on the LAN. */
   bind: ["127.0.0.1", { option: true }],
+  /** Response headers of every dev server response (`ISOLATED_HEADERS`);
+   * set, the server has no hot reload, as `connect-src 'none'` refuses its socket. */
+  siteHeaders: [null, { option: true }],
   // Its daemon's start, the host's warm-up and the browser's launch count
   // against the test's timeout, the only bound on each.
-  live: async ({ variant, gesture, bind }, use) => {
+  live: async ({ variant, gesture, bind, siteHeaders }, use) => {
     if (!existsSync(join(EXT_DIR, "manifest.json"))) throw new Error("web/dist-extension-test is missing: run `pnpm run build` in web/");
     // The native host's wrapper runs the `bin` setting's clax: this run's.
     const config = `bin = ${JSON.stringify(process.env.CLAX_E2E_BIN)}\n${NO_KEY_CONFIG}`;
@@ -195,7 +209,7 @@ export const test = base.extend<{ live: Live; variant: Variant; gesture: boolean
     // and at once. A file watcher hears the OS, which may report the copy's
     // own writes late, after its first scan, as changes (a page's change is
     // a full reload), and may drop or delay a test's edit.
-    const site = await createServer({ root: siteDir, configFile: false, logLevel: "silent", server: { port: await freePort(), host: "127.0.0.1", strictPort: true, watch: null } });
+    const site = await createServer({ root: siteDir, configFile: false, logLevel: "silent", server: { port: await freePort(), host: "127.0.0.1", strictPort: true, watch: null, ...(siteHeaders ? { headers: siteHeaders, hmr: false } : {}) } });
     await site.listen();
     const siteUrl = site.resolvedUrls!.local[0].replace("127.0.0.1", "localhost");
     const extDir = join(daemon.home, "extension");
