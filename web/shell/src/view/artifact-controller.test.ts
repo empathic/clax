@@ -1956,10 +1956,22 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     const dataBefore = ctl.state.get().data;
     const srcBefore = frame.getAttribute("src");
     es.emit("version_tags", { type: "version_tags", topic: `artifact:${ID}`, artifact_id: ID, version: 2 });
-    await vi.waitFor(() => expect(ctl.state.get().tags?.versions?.find(v => v.n === 2)?.tags).toEqual(["v1.0", "shipped"]));
+    await vi.waitFor(() => expect(ctl.state.get().tags?.versionTags?.[2]).toEqual(["v1.0", "shipped"]));
     // Data reference and iframe src are untouched so the running page is never restarted.
     expect(ctl.state.get().data).toBe(dataBefore);
     expect(frame.getAttribute("src")).toBe(srcBefore);
+    // Loading a newer version in place (app follow / spectator snapshot) clears stale versionTags overrides
+    // while keeping the newly loaded version list authoritative.
+    ctl.loaded({
+      artifact: { ...loaded.artifact, current_version: 3 },
+      versions: [
+        { artifact_id: ID, n: 1, label: null, created_at: "x", files: {}, tags: ["alpha"] },
+        { artifact_id: ID, n: 2, label: null, created_at: "x", files: {}, tags: ["v1.0", "shipped"] },
+        { artifact_id: ID, n: 3, label: "New", created_at: "y", files: {}, tags: ["latest"] },
+      ],
+    });
+    expect(ctl.state.get().data?.versions.map(v => v.n)).toEqual([1, 2, 3]);
+    expect(ctl.state.get().tags?.versionTags).toBeUndefined();
     ctl.dispose();
   });
 });

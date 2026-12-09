@@ -186,10 +186,10 @@ export type ViewState = {
    * `native`, `app/host.ts`): the stage draws no web version of these. */
   native?: readonly string[];
   /** The artifact's tags and whether the viewer may set them (plus fresh
-   * `versions` carrying per-version tags after a refetch or edit); null: as
-   * `data` says (`view/title-tags.ts` `tagsOf`). Kept apart from `data`, whose
+   * per-version tag lists after a refetch or edit); null: as `data` says
+   * (`view/title-tags.ts` `tagsOf`). Kept apart from `data`, whose
    * replacement starts a new capability host. */
-  tags: { tags: TagRef[]; may: boolean; versions?: Version[] } | null;
+  tags: { tags: TagRef[]; may: boolean; versionTags?: Record<number, string[]> } | null;
   /** The other sites Clax's lockdown blocked the greeted page from
    * (`clax:blocked`, `blocked.ts`), first reported first: text the page
    * sent, for the notice to name. Empty for a new document. */
@@ -335,7 +335,7 @@ export class ArtifactController {
   tagTicket(): number { return ++this.tagsAsked; }
   /** Shows `v`, the tags answered to ticket `t`'s request, unless the answer
    * to a request started later is shown already. */
-  setTags(t: number, v: { tags: TagRef[]; may: boolean; versions?: Version[] }): void {
+  setTags(t: number, v: { tags: TagRef[]; may: boolean; versionTags?: Record<number, string[]> }): void {
     if (t < this.tagsShown) return;
     this.tagsShown = t;
     this.set({ tags: v });
@@ -1089,7 +1089,8 @@ export class ArtifactController {
     }
     this.latestKnown = Math.max(this.latestKnown, d.artifact.current_version);
     // The stream opens after the load starts: a working delta already heard is newer.
-    this.set(s => ({ data: d, working: this.workingAt ? s.working : d.artifact.working ?? [], attention, looked: { ...s.looked, ...attention?.looked }, newer: s.newer !== null && s.newer <= d.artifact.current_version ? null : s.newer }));
+    // Drop cached per-version tag overrides so freshly loaded versions take effect.
+    this.set(s => ({ data: d, tags: s.tags ? { tags: s.tags.tags, may: s.tags.may } : null, working: this.workingAt ? s.working : d.artifact.working ?? [], attention, looked: { ...s.looked, ...attention?.looked }, newer: s.newer !== null && s.newer <= d.artifact.current_version ? null : s.newer }));
     this.agentsChanged(d.artifact.participants?.agents ?? []);
     this.viewChanged();
     this.decideChangelog();
