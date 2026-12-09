@@ -4,7 +4,7 @@
 // question module's chunk carries neither. Pure: no DOM.
 import type { CardPerson, InboxApproval, InboxItem, QAgent } from "../api";
 import { agentLabel, answerText, cutHeader } from "./model";
-import { whose } from "../view/working-model";
+import { harnessLabel, whose } from "../view/working-model";
 import { plainText } from "../view/md-load.svelte";
 import { queueRequestLine } from "./queue-request-line";
 
@@ -89,17 +89,21 @@ export function itemTitle(i: InboxItem, others: InboxItem[] = [], { page = true 
   }
 }
 
-/** A connection request's line, as its card reads: "<agent> wants to
- * connect to <name> (<origin>) to work on <url>" (without "to work on"
- * when it named no page). */
+/** Who asks to connect, as the request's card and its own page say it:
+ * the person's own agent by its harness's product name ("Claude Code"),
+ * anyone else's by its name, and "your agent" when none is named. */
+export const remoteRequestWho = (i: InboxItem, others: InboxItem[] = []): string =>
+  !i.agent ? "your agent" : i.agent.own === false ? named(i.agent, others) : harnessLabel(i.agent.harness);
+
+/** A connection request's line, as its card reads: "<who> wants to work
+ * on <name>", with the instance's origin when its name is not its host and
+ * the page it asked for when it named one. */
 export function remoteRequestText(i: InboxItem, others: InboxItem[] = []): string {
   const r = i.remote_request;
   if (!r) return "A request to connect a Clax";
-  return `${named(i.agent, others)} wants to connect to ${r.name} (${r.origin})${r.url ? ` to work on ${r.url}` : ""}`;
+  const who = remoteRequestWho(i, others);
+  return `${who[0].toUpperCase()}${who.slice(1)} wants to work on ${r.name}${r.origin.endsWith(`//${r.name}`) ? "" : ` (${r.origin})`}${r.url ? `: ${r.url}` : ""}`;
 }
-
-/** Who asks, in a request's own page: "Connect <agent> to <name>?". */
-export const remoteRequestAgent = (i: InboxItem): string => named(i.agent, []);
 
 
 /** An answered question's answers on one line: "Layout: Two · Notes: ok". */

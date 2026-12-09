@@ -391,9 +391,9 @@ clax remote request https://clax.example/a/7q3k9mzx2b4t --reason "to work on the
 ```
 
 The person sees one card in the inbox (and in the agent's thread when it
-was working in one): "<agent> wants to connect to <name> (<origin>) to
-work on <url>", with **Connect** (this Clax's device sign-in, approved on
-the other instance), **Not now** (no new request for a day) and **Never
+was working in one): "<agent> wants to work on <name>", with the page it
+asked for, and **Continue to <name>** (this Clax's device sign-in, approved
+on the other instance, where approving opens that page), **Not now** (no new request for a day) and **Never
 for this Clax** (muted until unmuted in Settings, Remotes).
 The command asks as the agent's own Clax session, which it finds from the
 harness (its session variable, else its process), or `--session`; it waits
