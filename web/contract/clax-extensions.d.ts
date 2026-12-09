@@ -573,11 +573,12 @@ declare namespace ClaxExtensions {
       address(): Promise<Address | null>;
     }
 
-    /** `address()`'s answer: the framing Clax's origin, this artifact's address there, and whether that Clax is a hosted one (people sign in to it) and not a Clax on the viewer's machine. */
+    /** `address()`'s answer: the framing Clax's origin, this artifact's address there, whether that Clax is a hosted one (people sign in to it) and not a Clax on the viewer's machine, and whether it is the public Clax (clax.dev). */
     interface Address {
       origin: string;
       url: string;
       hosted: boolean;
+      public: boolean;
     }
   }
 }
