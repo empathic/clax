@@ -2385,7 +2385,14 @@ mod agents {
             |p: &str| std::fs::read_to_string(root.join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
         // Every copy of the wrapper is the same file.
         let wrapper = read("scripts/ensure-clax.sh");
-        for p in ["claude-code", "clax", "clax-grok", "clax-antigravity", "pi"] {
+        for p in [
+            "claude-code",
+            "clax",
+            "clax-grok",
+            "clax-antigravity",
+            "pi",
+            "opencode",
+        ] {
             assert_eq!(
                 read(&format!("plugins/{p}/scripts/ensure-clax.sh")),
                 wrapper,

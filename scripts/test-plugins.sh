@@ -31,7 +31,9 @@ for f in plugins/claude-code/.claude-plugin/plugin.json plugins/claude-code/.mcp
     plugins/clax-grok/skills/clax/SKILL.md plugins/clax-grok/README.md \
     plugins/clax-antigravity/.antigravity-plugin/plugin.json plugins/clax-antigravity/mcp_config.json \
     plugins/clax-antigravity/hooks.json plugins/clax-antigravity/rules/AGENTS.md \
-    plugins/clax-antigravity/skills/clax/SKILL.md plugins/clax-antigravity/README.md; do
+    plugins/clax-antigravity/skills/clax/SKILL.md plugins/clax-antigravity/README.md \
+    plugins/opencode/package.json plugins/opencode/server.ts \
+    plugins/opencode/skills/clax/SKILL.md plugins/opencode/README.md; do
     [ -f "$f" ] || fail "$f is missing"
 done
 
@@ -349,7 +351,7 @@ else
     pass "no permission relay"
 fi
 
-for wrapper in plugins/claude-code/scripts/ensure-clax.sh plugins/clax/scripts/ensure-clax.sh plugins/clax-grok/scripts/ensure-clax.sh plugins/clax-antigravity/scripts/ensure-clax.sh plugins/pi/scripts/ensure-clax.sh; do
+for wrapper in plugins/claude-code/scripts/ensure-clax.sh plugins/clax/scripts/ensure-clax.sh plugins/clax-grok/scripts/ensure-clax.sh plugins/clax-antigravity/scripts/ensure-clax.sh plugins/pi/scripts/ensure-clax.sh plugins/opencode/scripts/ensure-clax.sh; do
     [ -x "$wrapper" ] || fail "$wrapper is not executable"
 done
 
@@ -467,9 +469,9 @@ trap 'rm -rf "$(dirname "$agy_whole")"' EXIT
 if [ -f "$agy_dir/SKILL.md" ]; then
     awk 'FNR == 1 { body = (NR == 1) } !body && /^## / { body = 1; print "" } body' "$agy_dir/SKILL.md" "${agy_refs[@]}" > "$agy_whole"
 fi
-# The five skills (Claude Code, Codex, Pi, Grok Build, Antigravity), which
-# scripts/sync-plugins.py generates from plugins/shared/skill/.
-skill_copies=(plugins/claude-code/skills/clax/SKILL.md plugins/clax/skills/clax/SKILL.md plugins/pi/skills/clax/SKILL.md plugins/clax-grok/skills/clax/SKILL.md "$agy_whole")
+# The six skills (Claude Code, Codex, Pi, Grok Build, Antigravity, opencode),
+# which scripts/sync-plugins.py generates from plugins/shared/skill/.
+skill_copies=(plugins/claude-code/skills/clax/SKILL.md plugins/clax/skills/clax/SKILL.md plugins/pi/skills/clax/SKILL.md plugins/clax-grok/skills/clax/SKILL.md "$agy_whole" plugins/opencode/skills/clax/SKILL.md)
 # Pipelines below end in `grep ... >/dev/null`, not `grep -q`: under
 # pipefail, `grep -q` exits at its first match and the writer before it can
 # die of SIGPIPE, failing a check whose text was found.
@@ -523,7 +525,7 @@ for f in "${skill_copies[@]}"; do
     if section "$f" "Where to ask" | grep -Ei 'notice|attention' >/dev/null; then fail "$f's Where to ask says 'notice' or 'attention'"; else pass "$f's Where to ask has neither 'notice' nor 'attention'"; fi
     if section "$f" "Asking the person" | grep -F 'Prefer `ask`' >/dev/null; then fail "$f still says 'Prefer \`ask\`'"; else pass "$f no longer prefers ask"; fi
 done
-# The runtime capabilities section is in the five skills and in
+# The runtime capabilities section is in the six skills and in
 # docs/contract.md, and it points at the contract files the daemon serves
 # (built in from web/contract/0.3.0/, which must hold all of them).
 for f in "${skill_copies[@]}" docs/contract.md; do
@@ -548,7 +550,7 @@ for f in "${skill_copies[@]}"; do
     if [ -n "$(section "$f" "Data (db)")" ]; then pass "$f has a Data (db) section"; else fail "$f has no '## Data (db)' section"; fi
 done
 # What an agent may and must not do beside other agents and people (spec
-# 2026-10-08 §16) is in the five skills, and names the rules
+# 2026-10-08 §16) is in the six skills, and names the rules
 # agents most need.
 for f in "${skill_copies[@]}"; do
     if [ -n "$(section "$f" "Working beside other agents and people")" ]; then pass "$f has a Working beside other agents and people section"

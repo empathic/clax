@@ -2,7 +2,7 @@
 //! marketplace directory (`clax init`). The layout matches the repository:
 //! `.claude-plugin/marketplace.json`, `.agents/plugins/marketplace.json`,
 //! `.grok-plugin/marketplace.json` and
-//! `plugins/{claude-code,clax,clax-grok,clax-antigravity,pi}`, so the
+//! `plugins/{claude-code,clax,clax-grok,clax-antigravity,pi,opencode}`, so the
 //! manifests' `./plugins/<name>` sources resolve. The files are the binary's
 //! ([`clax_core::embedded::Bundle::plugins`]).
 
@@ -34,17 +34,47 @@ fn materialize_with(
     rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     let parent = root.parent().expect("the marketplace root has a parent");
-    std::fs::create_dir_all(parent)?;
-    for e in std::fs::read_dir(parent)?.filter_map(Result::ok) {
-        let name = e.file_name().to_string_lossy().to_string();
-        if name.starts_with(".marketplace.") && (name.ends_with(".tmp") || name.ends_with(".old")) {
+    replace_dir_with(root, parent, "marketplace", files, rename)
+}
+
+/// Writes `files` (paths relative to `dir`) as the directory `dir`,
+/// replacing what is there, as [`materialize`] replaces the marketplace:
+/// built in `staging` as `.<name>.<pid>.tmp` and renamed into place, the
+/// previous tree moved aside as `.<name>.<pid>.old` meanwhile. `staging`
+/// is on `dir`'s file system and outside any directory a harness reads.
+pub fn replace_dir(
+    dir: &Path,
+    staging: &Path,
+    name: &str,
+    files: &[(String, Vec<u8>)],
+) -> std::io::Result<()> {
+    replace_dir_with(dir, staging, name, files, |from, to| {
+        std::fs::rename(from, to)
+    })
+}
+
+fn replace_dir_with(
+    dir: &Path,
+    staging: &Path,
+    name: &str,
+    files: &[(String, Vec<u8>)],
+    rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    std::fs::create_dir_all(staging)?;
+    let prefix = format!(".{name}.");
+    for e in std::fs::read_dir(staging)?.filter_map(Result::ok) {
+        let n = e.file_name().to_string_lossy().to_string();
+        if n.starts_with(&prefix) && (n.ends_with(".tmp") || n.ends_with(".old")) {
             let _ = std::fs::remove_dir_all(e.path());
         }
     }
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
     let pid = std::process::id();
-    let tmp = parent.join(format!(".marketplace.{pid}.tmp"));
-    let old = parent.join(format!(".marketplace.{pid}.old"));
-    let result = write_tree(&tmp, files).and_then(|()| swap(root, &tmp, &old, &rename));
+    let tmp = staging.join(format!("{prefix}{pid}.tmp"));
+    let old = staging.join(format!("{prefix}{pid}.old"));
+    let result = write_tree(&tmp, files).and_then(|()| swap(dir, &tmp, &old, name, &rename));
     let _ = std::fs::remove_dir_all(&tmp);
     result
 }
@@ -55,6 +85,7 @@ fn swap(
     root: &Path,
     tmp: &Path,
     old: &Path,
+    name: &str,
     rename: &impl Fn(&Path, &Path) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     let moved = root.exists();
@@ -65,7 +96,7 @@ fn swap(
         if moved && rename(old, root).is_err() {
             return Err(std::io::Error::new(
                 e.kind(),
-                format!("{e}; the previous marketplace is kept at {}", old.display()),
+                format!("{e}; the previous {name} is kept at {}", old.display()),
             ));
         }
         return Err(e);

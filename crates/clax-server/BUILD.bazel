@@ -30,6 +30,7 @@ cargo_package(
         "//crates/clax-testkit:fixtures",
         "//docs:contract",
         "//plugins:embedded",
+        "//plugins/opencode:embedded",
         "//plugins/pi:embedded",
         "//plugins/pi:files",
         "//plugins/pi:node_modules",

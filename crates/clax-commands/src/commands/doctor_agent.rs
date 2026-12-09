@@ -42,6 +42,7 @@ pub enum DoctorAgent {
     Codex,
     Grok,
     Antigravity,
+    Opencode,
     Pi,
 }
 
@@ -59,6 +60,7 @@ impl DoctorAgent {
             DoctorAgent::Codex => "codex",
             DoctorAgent::Grok => "grok",
             DoctorAgent::Antigravity => clax_core::antigravity::HARNESS,
+            DoctorAgent::Opencode => "opencode",
             DoctorAgent::Pi => "pi",
         }
     }
@@ -69,6 +71,7 @@ impl DoctorAgent {
             DoctorAgent::Codex => "Codex",
             DoctorAgent::Grok => "Grok Build",
             DoctorAgent::Antigravity => "Antigravity",
+            DoctorAgent::Opencode => "opencode",
             DoctorAgent::Pi => "Pi",
         }
     }
@@ -81,6 +84,7 @@ impl DoctorAgent {
             DoctorAgent::Codex => "reinstall with `codex plugin add clax@clax`",
             DoctorAgent::Grok => "reinstall with `clax init --agent grok`",
             DoctorAgent::Antigravity => "reinstall with `clax init --agent antigravity`",
+            DoctorAgent::Opencode => "reinstall with `clax init --agent opencode`",
             DoctorAgent::Pi => {
                 "reinstall with `pi install npm:@empathic/clax-pi`, or `clax init` for the copy built into this clax"
             }
@@ -101,6 +105,9 @@ impl DoctorAgent {
             }
             DoctorAgent::Antigravity => {
                 include_str!("../../../../plugins/clax-antigravity/skills/clax/SKILL.md")
+            }
+            DoctorAgent::Opencode => {
+                include_str!("../../../../plugins/opencode/skills/clax/SKILL.md")
             }
             DoctorAgent::Pi => include_str!("../../../../plugins/pi/skills/clax/SKILL.md"),
         }
@@ -155,6 +162,10 @@ pub struct Dirs {
     pub grok_home: PathBuf,
     /// The directory holding Antigravity's `.gemini`: `$HOME`.
     pub antigravity_root: PathBuf,
+    /// opencode's global configuration directory, where it finds global
+    /// plugins: `$OPENCODE_CONFIG_DIR`, else `$XDG_CONFIG_HOME/opencode`,
+    /// else `~/.config/opencode`.
+    pub opencode_config: PathBuf,
 }
 
 impl Dirs {
@@ -184,6 +195,9 @@ impl Dirs {
             pi_dir: var("PI_CODING_AGENT_DIR").unwrap_or_else(|| home.join(".pi/agent")),
             grok_home: var("GROK_HOME").unwrap_or_else(|| home.join(".grok")),
             antigravity_root: home.clone(),
+            opencode_config: var("OPENCODE_CONFIG_DIR")
+                .or_else(|| var("XDG_CONFIG_HOME").map(|d| d.join("opencode")))
+                .unwrap_or_else(|| home.join(".config/opencode")),
             home,
         })
     }
@@ -247,6 +261,8 @@ fn read_json(path: &Path) -> Option<Value> {
 ///   `.grok-plugin/plugin.json` that names clax-grok ([`grok_plugin_copies`]).
 /// - Antigravity: `<antigravity root>/.gemini/config/plugins/clax-antigravity/`,
 ///   where `agy plugin install` puts it.
+/// - opencode: `<opencode config>/plugins/clax/`, where `clax init` puts it
+///   ([`opencode_plugin_dir`]).
 pub fn plugin_roots(agent: DoctorAgent, dirs: &Dirs) -> Vec<PathBuf> {
     let mut roots = match agent {
         DoctorAgent::Codex => cached_copies(
@@ -286,6 +302,10 @@ pub fn plugin_roots(agent: DoctorAgent, dirs: &Dirs) -> Vec<PathBuf> {
         DoctorAgent::Grok => grok_plugin_copies(&dirs.grok_home),
         DoctorAgent::Antigravity => {
             let root = antigravity_plugins(dirs).join(ANTIGRAVITY_PLUGIN);
+            if root.is_dir() { vec![root] } else { vec![] }
+        }
+        DoctorAgent::Opencode => {
+            let root = opencode_plugin_dir(dirs);
             if root.is_dir() { vec![root] } else { vec![] }
         }
     };
@@ -815,12 +835,19 @@ fn antigravity_plugins(dirs: &Dirs) -> PathBuf {
     dirs.antigravity_root.join(".gemini/config/plugins")
 }
 
+/// Where `clax init` installs the opencode plugin: `<opencode
+/// config>/plugins/clax`, a directory opencode loads global plugins from.
+pub fn opencode_plugin_dir(dirs: &Dirs) -> PathBuf {
+    dirs.opencode_config.join("plugins/clax")
+}
+
 fn where_installed(agent: DoctorAgent, dirs: &Dirs) -> String {
     match agent {
         DoctorAgent::Codex => dirs.codex_home.join("plugins/cache").display().to_string(),
         DoctorAgent::Claude => dirs.claude_dir.join("plugins").display().to_string(),
         DoctorAgent::Grok => dirs.grok_home.display().to_string(),
         DoctorAgent::Antigravity => antigravity_plugins(dirs).display().to_string(),
+        DoctorAgent::Opencode => dirs.opencode_config.join("plugins").display().to_string(),
         DoctorAgent::Pi => dirs.pi_dir.join("settings.json").display().to_string(),
     }
 }
@@ -905,6 +932,7 @@ fn install_hint(agent: DoctorAgent) -> &'static str {
         }
         DoctorAgent::Grok => "`clax init --agent grok`",
         DoctorAgent::Antigravity => "`clax init --agent antigravity`",
+        DoctorAgent::Opencode => "`clax init --agent opencode`",
         DoctorAgent::Pi => {
             "`pi install npm:@empathic/clax-pi`, or `clax init` for the copy built into this clax"
         }
@@ -1072,6 +1100,9 @@ fn mcp_sessions_check(agent: DoctorAgent, sessions: &Result<Vec<Value>, String>)
                 DoctorAgent::Antigravity => {
                     " (it registers a conversation's session at the conversation's first Clax tool call, not when agy starts)"
                 }
+                DoctorAgent::Opencode => {
+                    " (it registers a session's Clax session at the session's first Clax tool call, not when opencode starts)"
+                }
                 DoctorAgent::Pi => "",
             };
             check(
@@ -1115,7 +1146,7 @@ pub fn hooks_check(agent: DoctorAgent, home: &Home) -> Value {
     match lines.last() {
         None => check(
             "hooks",
-            agent == DoctorAgent::Codex,
+            matches!(agent, DoctorAgent::Codex | DoctorAgent::Opencode),
             match agent {
                 DoctorAgent::Codex => format!(
                     "no hook has run ({} has no codex line); Codex runs plugin hooks only with `features.hooks = true` and trusted hooks, which are optional",
@@ -1127,6 +1158,10 @@ pub fn hooks_check(agent: DoctorAgent, home: &Home) -> Value {
                 ),
                 DoctorAgent::Antigravity => format!(
                     "no hook has run ({} has no antigravity line); clax-antigravity's hooks run on each turn of a conversation once the plugin is installed",
+                    log.display()
+                ),
+                DoctorAgent::Opencode => format!(
+                    "no hook has run ({} has no opencode line); the plugin runs them when a session that used Clax goes idle or is deleted",
                     log.display()
                 ),
                 _ => format!("no hook has run ({} has no claude line)", log.display()),
@@ -1601,7 +1636,37 @@ mod tests {
         assert_eq!(d.pi_dir, PathBuf::from("/h/.pi/agent"));
         assert_eq!(d.grok_home, PathBuf::from("/h/.grok"));
         assert_eq!(d.antigravity_root, PathBuf::from("/h"));
+        assert_eq!(d.opencode_config, PathBuf::from("/h/.config/opencode"));
         assert!(Dirs::from_env(|_| None).is_none());
+    }
+
+    #[test]
+    fn the_opencode_config_is_its_own_variable_else_under_xdg_config_home() {
+        let with = |vars: &[(&str, &str)]| {
+            let vars: Vec<(String, String)> = vars
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            Dirs::from_env(move |k| {
+                (k == "HOME")
+                    .then(|| "/h".to_string())
+                    .or_else(|| vars.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()))
+            })
+            .unwrap()
+            .opencode_config
+        };
+        assert_eq!(
+            with(&[("XDG_CONFIG_HOME", "/x")]),
+            PathBuf::from("/x/opencode")
+        );
+        assert_eq!(
+            with(&[("XDG_CONFIG_HOME", "/x"), ("OPENCODE_CONFIG_DIR", "/o")]),
+            PathBuf::from("/o")
+        );
+        assert_eq!(
+            with(&[("XDG_CONFIG_HOME", ""), ("OPENCODE_CONFIG_DIR", "")]),
+            PathBuf::from("/h/.config/opencode")
+        );
     }
 
     #[test]
@@ -1635,6 +1700,29 @@ mod tests {
         assert_eq!(found.as_deref(), Some(root.as_path()));
         let s = skill_check(
             DoctorAgent::Codex,
+            found.as_deref(),
+            ClaxTools::tool_count(),
+        );
+        assert_eq!(s["ok"], true, "{s}");
+    }
+
+    #[test]
+    fn the_opencode_copy_clax_init_installs_passes_plugin_and_skill() {
+        let f = Fixture::new();
+        let (p, found) = plugin_check(DoctorAgent::Opencode, &f.dirs(), V);
+        assert_eq!(p["ok"], false, "{p}");
+        let root = f.plugin(
+            ".config/opencode/plugins/clax",
+            "package.json",
+            V,
+            DoctorAgent::Opencode,
+        );
+        assert_eq!(found, None);
+        let (p, found) = plugin_check(DoctorAgent::Opencode, &f.dirs(), V);
+        assert_eq!(p["ok"], true, "{p}");
+        assert_eq!(found.as_deref(), Some(root.as_path()));
+        let s = skill_check(
+            DoctorAgent::Opencode,
             found.as_deref(),
             ClaxTools::tool_count(),
         );

@@ -47,7 +47,7 @@ sub("Cargo.toml", r'(\[workspace\.package\]\s*\nversion\s*=\s*")([^"]+)(")')
 crates = workspace_versioned()
 for crate in crates:
     sub("Cargo.lock", r'(^name = "%s"\nversion = ")([^"]+)(")' % re.escape(crate))
-for f in ("plugins/claude-code/.claude-plugin/plugin.json", "plugins/clax/.codex-plugin/plugin.json", "plugins/clax-grok/.grok-plugin/plugin.json", "plugins/clax-antigravity/.antigravity-plugin/plugin.json", "plugins/pi/package.json"):
+for f in ("plugins/claude-code/.claude-plugin/plugin.json", "plugins/clax/.codex-plugin/plugin.json", "plugins/clax-grok/.grok-plugin/plugin.json", "plugins/clax-antigravity/.antigravity-plugin/plugin.json", "plugins/pi/package.json", "plugins/opencode/package.json"):
     sub(f, r'(^  "version": ")([^"]+)(")')
 sub(".claude-plugin/marketplace.json", r'("version": ")([^"]+)(")', count=2)
 sub("scripts/ensure-clax.sh", r'(^CLAX_VERSION=")([^"]+)(")')
