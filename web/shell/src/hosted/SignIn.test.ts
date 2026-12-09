@@ -40,7 +40,7 @@ describe("the device approval page", () => {
 
   it("says another machine's Clax gets an agent token and shares nothing", async () => {
     const text = (await approvalPage(null)).root.textContent ?? "";
-    expect(text).toContain("It gets an agent token of yours: what it publishes is public as yours, within your rights.");
+    expect(text).toContain("It gets an agent token of yours: what it publishes is yours, within your rights, and stays private until you share it.");
     expect(text).not.toContain("the Clax app");
     expect(text).not.toContain("change who can see or edit");
   });
