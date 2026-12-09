@@ -203,17 +203,35 @@ code { font: 12.5px var(--mono); background: var(--hover); border: 1px solid var
    red-orange rule under the bar. */
 .topbar { position: relative; display: flex; align-items: center; gap: 10px; height: 60px; flex: none; padding: 0 var(--gutter); background: var(--bg); border-bottom: 1px solid var(--border); }
 .topbar.commenting { box-shadow: inset 0 -3px 0 var(--you); }
+.topbar > .home { flex: none; }
 .topbar > .home, .gbar > .home { display: inline-grid; place-items: center; min-width: 32px; min-height: 32px; border-radius: var(--radius-sm); }
-.ttl { min-width: 0; flex: 1; display: flex; flex-flow: row wrap; align-content: center; gap: 1px 8px; }
-/* Wider than a phone the title keeps room for a few words: what is beside it (the people pill) gives way first. */
-@media (min-width: 701px) { .ttl { min-width: min(200px, 20vw); } }
-.ttl h1 { flex: 0 0 100%; margin: 0; font-size: 15px; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The title on a line of its own; under it the by-line, which gives way
+   first (to an ellipsis), and the tags, which keep room for their "+N" and
+   Edit tags and take the rest of the line: never a third line. */
+/* The tags' column is never narrower than its buttons ("+N", Edit tags:
+   the tags' box's min-width, which view/title-tags.ts measures), and the
+   by-line gives way only to them: the chips take what is left, each whole
+   or hidden. The title's box is never
+   narrower than that line: what is beside it (the people pill) gives way. */
+.ttl { min-width: 0; flex: 1000000 1 0; max-width: max-content; display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; gap: 1px 8px; }
+.ttl:has(> .ttags) { grid-template-columns: minmax(0, max-content) minmax(auto, 1fr); grid-template-rows: auto 20px; }
+/* Wider than a phone the title keeps room for a few words too. */
+@media (min-width: 701px) { .ttl { min-width: min(240px, 20vw); } }
+.ttl h1 { grid-column: 1 / -1; margin: 0; font-size: 15px; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ttl .by { flex: 0 1 auto; min-width: 0; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Until the artifact is known (a page without its bootstrap block): a bar in
+   the title's line and one in the by-line's, each a line of its own height,
+   so the title sits where it will once both are written. */
+.ttl h1:empty::before, .ttl .by:empty::before { content: ""; display: inline-block; vertical-align: middle; height: .75em; border-radius: var(--radius-sm); background: var(--hover); }
+.ttl h1:empty::before { width: min(14em, 100%); }
+.ttl .by:empty::before { width: 9em; }
+/* The by-line's line is the height the tags' chips make it, with or without them. */
+.ttl .by { min-height: 20px; }
 /* The artifact's tags beside its by-line (alone under the title on a phone):
    the chips clipped to one line, "+N" for those that do not fit (at phone
    width "N tags" in their place), then Edit tags for a viewer who may set
    them (view/title-tags.ts). */
-.ttags { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: 4px; }
+.ttags { min-width: 0; display: flex; align-items: center; gap: 4px; }
 .ttags .tchips { display: flex; gap: 4px; min-width: 0; overflow: hidden; }
 .ttags .tag { flex: none; max-width: 160px; padding: 0 6px; font-size: 11.5px; line-height: 16px; }
 .ttags .tag[hidden], .ttags .tmore:not([data-over]), .ttags .tm-p, .ttags .te-s { display: none; }
@@ -249,8 +267,10 @@ code { font: 12.5px var(--mono); background: var(--hover); border: 1px solid var
   .ttl .by.app .lineage { display: inline; font-size: inherit; }
   .topbar .version-menu { display: contents; }
   .ttl h1 { font-size: 15px; }
-  /* The title asks for 80px before the roster gets any (the roster gives way first, Who.svelte), and however narrow it gets, its tags never spill over the controls beside it. */
-  .ttl { flex: 1 1 80px; overflow: clip; overflow-clip-margin: 3px; }
+  /* The title asks for 80px before the roster gets any (the roster gives way first, Who.svelte), and however narrow it gets, its tags never spill over the controls beside it. It takes the bar's free room before the room beside the controls does (TopbarIsland.svelte's `.bar-gap`). */
+  .ttl { flex: 1000000 1 80px; overflow: clip; overflow-clip-margin: 3px; }
+  /* The tags' line under the title, held until the artifact is known (the by-line's bar is hidden here). */
+  .ttl.pending::after { content: ""; width: 6em; height: 20px; border-radius: var(--radius-sm); background: linear-gradient(var(--hover), var(--hover)) center / 100% .75em no-repeat; }
   /* Above the home indicator on a phone with no bottom bezel. */
   .phone-tabs { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 12; padding-bottom: env(safe-area-inset-bottom); background: var(--card); border-top: 1px solid var(--border); }
   .phone-tabs button { flex: 1; border: 0; border-radius: 0; background: none; font-size: 15px; color: var(--muted); min-height: 52px; }
