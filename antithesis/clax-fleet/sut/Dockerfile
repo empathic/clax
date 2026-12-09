@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 # clax-fleet for Antithesis: the release binary of deploy/Dockerfile, built
-# for linux/amd64 with Antithesis coverage instrumentation and the
-# assertions of antithesis.patch, on the same Debian release and toolchain.
+# for linux/amd64 with Antithesis coverage instrumentation and the crate's
+# `antithesis` feature (its assertions), on the same Debian release and
+# toolchain.
 # Built from the repository root:
 #
 #   docker build --platform linux/amd64 -f antithesis/clax-fleet/sut/Dockerfile -t clax-fleet:antithesis .
@@ -17,7 +18,7 @@ ARG BUILDARCH
 RUN dpkg --add-architecture amd64 \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
-       gcc-x86-64-linux-gnu g++-x86-64-linux-gnu libc6-dev-amd64-cross binutils patch \
+       gcc-x86-64-linux-gnu g++-x86-64-linux-gnu libc6-dev-amd64-cross binutils \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 # The pinned toolchain alone, without the wasm and iOS targets
@@ -30,7 +31,6 @@ ENV RUSTUP_TOOLCHAIN=1.94.0 \
 RUN rustup target add x86_64-unknown-linux-gnu \
     && rustup component add llvm-tools-preview
 COPY . .
-RUN patch -p1 < antithesis/clax-fleet/sut/antithesis.patch
 # The commit /status reports; scripts/build.sh passes the checkout's.
 ARG CLAX_BUILD_COMMIT=0000000
 ARG COVERAGE=
@@ -40,8 +40,7 @@ ARG COVERAGE=
 ARG JOBS=3
 # The rustflags are those of the Antithesis docs' Rust instrumentation page
 # (/docs/reference/sdk/rust/instrumentation/, compile-time: the release
-# profile has no LTO). Cargo.lock gains the two Antithesis crates here, so
-# the build is not --locked.
+# profile has no LTO).
 RUN --mount=type=cache,id=clax-antithesis-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=clax-antithesis-target-${COVERAGE:-sancov},target=/src/target,sharing=locked \
     set -eu; \
@@ -51,7 +50,7 @@ RUN --mount=type=cache,id=clax-antithesis-registry,target=/usr/local/cargo/regis
     else \
       set -- --config 'target.x86_64-unknown-linux-gnu.rustflags = ["-Ccodegen-units=1", "-Cpasses=sancov-module", "-Cllvm-args=-sanitizer-coverage-level=3", "-Cllvm-args=-sanitizer-coverage-trace-pc-guard", "-Cllvm-args=-sanitizer-coverage-pc-table", "-Clink-args=-Wl,--build-id"]'; \
     fi; \
-    CLAX_BUILD_COMMIT="$CLAX_BUILD_COMMIT" cargo build --release -p clax-fleet -j "$JOBS" \
+    CLAX_BUILD_COMMIT="$CLAX_BUILD_COMMIT" cargo build --release --locked -p clax-fleet --features antithesis -j "$JOBS" \
       --config 'build.target = "x86_64-unknown-linux-gnu"' \
       --config 'profile.release.debug = "line-tables-only"' \
       "$@"; \

@@ -14,10 +14,10 @@ request sent to either pod, so half are forwarded to the owning shard.
 
 **The deployment** (`clax-fleet/config`). The two pods run the release
 binary built with Antithesis coverage instrumentation
-(`clax-fleet/sut/Dockerfile`), with `clax-fleet/sut/antithesis.patch`
-applied in the image only: the instrumentation crate and three assertions
-in `crates/clax-fleet`. The product crates in the repository are not
-changed. The web UI is left out of the image.
+(`clax-fleet/sut/Dockerfile`) and with `clax-fleet`'s `antithesis` Cargo
+feature, which no other build turns on: the instrumentation's runtime and
+three assertions in `crates/clax-fleet/src/fleet.rs`. The web UI is left
+out of the image.
 
 **The driver** (`clax-fleet/driver`) is one Rust program, a
 [hegel](https://hegel.dev) concurrent state machine. At start it sets up

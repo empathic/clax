@@ -29,7 +29,6 @@ docs/*
 !docs/contract.md
 .wrangler
 
-# The workload itself, but the patch this image applies.
+# The workload itself.
 antithesis
-!antithesis/clax-fleet/sut/antithesis.patch
 .claude
