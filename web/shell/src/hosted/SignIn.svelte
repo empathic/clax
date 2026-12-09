@@ -39,7 +39,7 @@
   // written out, as importing the gallery's `Mark` here would move it out
   // of the gallery's entry into a chunk both load.
   import { onMount, tick } from "svelte";
-  import Leaving from "../ui/Leaving.svelte";
+  import { nav } from "../nav";
   import ThemeSwitch from "../ui/ThemeSwitch.svelte";
   import * as api from "./api";
   import { forgetThenSignOut } from "./signout";
@@ -76,8 +76,6 @@
   let deviceCode = $state("");
   let device = $state<api.DeviceRequest | null | false>(null);
   let decided = $state<"approved" | "denied" | null>(null);
-  // Once decided, where this tab goes and what the count says.
-  let leaving = $state<{ to: string; what: string } | null>(null);
   const isApp = $derived(device ? device.client_kind === "clax-app" : false);
   // A token that may only ask the person for a report queue: no sign-in, no publishing.
   const queueOnly = $derived(device ? !!device.scope?.includes("queue.request") : false);
@@ -111,11 +109,11 @@
       await (approve ? api.approveDevice(deviceCode.trim()) : api.denyDevice(deviceCode.trim()));
       decided = approve ? "approved" : "denied";
       if (approve && onward) {
-        leaving = { to: onward, what: "Approved. Opening the page" };
+        nav.assign(onward);
       } else if (back) {
         const u = new URL(back);
         u.searchParams.set("clax_signin", decided);
-        leaving = { to: u.href, what: `Taking you back to ${u.host}` };
+        nav.assign(u.href);
       }
     } catch (x) { err = msg(x); } finally { busy = false; }
   }
@@ -224,17 +222,13 @@
         {/if}
       {:else if decided === "approved" && queueOnly}
         <p data-testid="device-queue-approved"><strong>{device ? device.client_name : "That Clax"}</strong> may now ask you for a report queue. Its request will wait in your inbox.{back ? "" : " You can close this tab."}</p>
-        {#if leaving}<Leaving to={leaving.to} what={leaving.what} />{/if}
       {:else if decided === "denied" && queueOnly}
         <p>Denied: it may not ask you for a report queue.{back ? "" : " You can close this tab."}</p>
-        {#if leaving}<Leaving to={leaving.to} what={leaving.what} />{/if}
       {:else if decided === "approved"}
         <p><strong>{device ? device.client_name : "That Clax"}</strong> is signed in as you. It shows in Settings under {isApp ? "Account, Devices" : "Agents & machines, Agent tokens"}, where you can revoke it.{back ? "" : " You can close this tab."}</p>
-        {#if leaving}<Leaving to={leaving.to} what={leaving.what} />{/if}
         <div class="acts"><a class="go" href={isApp ? "/settings/account#hd-h" : "/settings/agents#ht-h"}>Open Settings</a></div>
       {:else if decided === "denied"}
         <p>Denied: that Clax is not signed in.{back ? "" : " You can close this tab."}</p>
-        {#if leaving}<Leaving to={leaving.to} what={leaving.what} />{/if}
       {:else if device && queueOnly}
         <p><strong>{device.client_name}</strong>, from {device.peer_ip || "an unknown address"}, asks to request a report queue from you, <strong>{me.person.display_name ?? "you"}</strong>.{#if !own}{" "}Check that it shows the code <code>{deviceCode.trim().toUpperCase()}</code>.{/if}</p>
         {#if !device.same_address}<p class="now" data-testid="other-address">It asked from another address than this browser's. Approve only if you started this yourself, just now, on that machine.</p>{/if}
