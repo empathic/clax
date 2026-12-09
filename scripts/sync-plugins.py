@@ -45,6 +45,7 @@ PLUGINS = {
     "clax-grok": ("plugins/clax-grok/.grok-plugin/plugin.json", "", "as the `clax_grok` MCP server"),
     "clax-antigravity": ("plugins/clax-antigravity/.antigravity-plugin/plugin.json", "",
                          "as the `clax-antigravity_clax` MCP server"),
+    "opencode": ("plugins/opencode/package.json", "clax_", "as the `clax` MCP server, named `clax_<tool>`"),
 }
 
 HEAD = ["frontmatter.md", "intro.md", TOOLS]
@@ -81,11 +82,15 @@ SKILLS = {
         AGY + "references/runtime-capabilities.md", "runtime-capabilities.md", "not-yet-available.md"],
     "plugins/clax-antigravity/skills/clax/references/working-beside-others.md": [
         AGY + "references/working-beside-others.md", "working-beside-others.md"],
+    "plugins/opencode/skills/clax/SKILL.md": HEAD + [
+        "harness/opencode/intro.md", "when-to-publish.md", "page-contract.md", "tools.md", "data.md",
+        "comment-loop.md", "where-to-ask.md", "asking.md", "harness/opencode/live-feedback.md",
+        "working-beside-others.md", "runtime-capabilities.md", "not-yet-available.md"],
 }
 
 # script: the plugins that carry a copy of it, in their scripts/
 COPIES = {
-    "scripts/ensure-clax.sh": ["claude-code", "clax", "clax-grok", "clax-antigravity", "pi"],
+    "scripts/ensure-clax.sh": ["claude-code", "clax", "clax-grok", "clax-antigravity", "pi", "opencode"],
     "scripts/tool-hook.sh": ["claude-code", "clax", "clax-antigravity"],
 }
 
@@ -176,6 +181,7 @@ DOC_LISTS = [
     ("plugins/pi/README.md", r"^- ([A-Z][a-z-]+) tools: ", "clax_"),
     ("plugins/clax-grok/README.md", r"^- The `clax_grok` MCP server [^\n]*?: ([a-z-]+) tools", ""),
     ("plugins/clax-antigravity/README.md", r"^- The `clax-antigravity_clax` MCP server [^\n]*?: ([a-z-]+) tools", ""),
+    ("plugins/opencode/README.md", r"^- The `clax` MCP server [^\n]*?: ([a-z-]+) tools", "clax_"),
 ]
 ONES = ("zero one two three four five six seven eight nine ten eleven twelve thirteen "
         "fourteen fifteen sixteen seventeen eighteen nineteen").split()

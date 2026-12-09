@@ -17,7 +17,8 @@
   "overrides": [
     {
       // The test files: unit tests, the browser tests and their helpers,
-      // Pi's tests, the home app's tests and the Worker's test scripts.
+      // Pi's and the opencode plugin's tests, the home app's tests and the
+      // Worker's test scripts.
       "files": [
         "**/*.test.ts",
         "**/*.test.js",
@@ -30,6 +31,7 @@
         "**/extension/test/**",
         "**/sdk/test/**",
         "**/plugins/pi/test/**",
+        "**/plugins/opencode/test/**",
         "**/clax_app/home/tests/**",
         "**/clax_app/home_unit/**",
         "**/clax-worker/e2e*.mjs",

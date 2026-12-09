@@ -67,6 +67,10 @@ plugins/clax-antigravity/skills/clax/references/tools.md
 plugins/clax-antigravity/skills/clax/references/working-beside-others.md
 plugins/clax-antigravity/README.md
 plugins/pi/scripts/ensure-clax.sh
+plugins/opencode/package.json
+plugins/opencode/scripts/ensure-clax.sh
+plugins/opencode/skills/clax/SKILL.md
+plugins/opencode/README.md
 scripts/pin-release.sh
 deploy/k8s/sqlite/kustomization.yaml
 docs/kubernetes.md
@@ -90,6 +94,8 @@ plugins/shared/skill/harness/clax-grok/intro.md
 plugins/shared/skill/harness/clax-grok/live-feedback.md
 plugins/shared/skill/harness/clax/asking.md
 plugins/shared/skill/harness/clax/intro.md
+plugins/shared/skill/harness/opencode/intro.md
+plugins/shared/skill/harness/opencode/live-feedback.md
 plugins/shared/skill/harness/pi/intro.md
 plugins/shared/skill/intro.md
 plugins/shared/skill/not-yet-available.md

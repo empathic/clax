@@ -1,0 +1,11 @@
+{
+  "name": "@empathic/clax-opencode",
+  "version": "0.9.0",
+  "private": true,
+  "description": "Clax for opencode: publish HTML pages to a local Clax server",
+  "license": "GPL-2.0-only",
+  "type": "module",
+  "scripts": {
+    "test": "node --test --test-reporter=dot 'test/*.test.ts'"
+  }
+}
