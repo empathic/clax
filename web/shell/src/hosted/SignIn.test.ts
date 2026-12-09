@@ -87,6 +87,8 @@ describe("returning to the Clax that asked", () => {
     const assign = vi.spyOn(nav, "assign").mockImplementation(() => {});
     const m = await approvalPage(null, false, to);
     expect(m.root.textContent).toContain("Approving or denying takes you back to localhost:7480.");
+    // Sent here by the machine's own page, the person has no code to compare.
+    expect(m.root.textContent).not.toContain("WXYZ-4821");
     await press(m, "Approve");
     const back = "http://localhost:7480/a/x?publish=1&clax_signin=approved";
     expect(m.root.querySelector(".leaving p")!.textContent).toBe("Taking you back to localhost:7480 in 3…");
@@ -109,11 +111,21 @@ describe("returning to the Clax that asked", () => {
   it("keeps_close_this_tab_without_a_return_address", async () => {
     const assign = vi.spyOn(nav, "assign").mockImplementation(() => {});
     const m = await approvalPage(null, false, null);
+    expect(m.root.textContent).toContain("Check that it shows the code WXYZ-4821.");
     expect(m.root.textContent).not.toContain("takes you back to");
     await press(m, "Approve");
     expect(m.root.textContent).toContain("You can close this tab.");
     expect(m.root.querySelector(".leaving")).toBeNull();
     expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("keeps_the_code_when_the_request_came_from_another_address", async () => {
+    history.replaceState(null, "", "/device?code=WXYZ-4821");
+    stubFetch({ "GET /api/hosted/me": me, "GET /api/hosted/device/WXYZ-4821": { ...waiting(null), same_address: false, return_to: to } });
+    const m = mount(SignIn, {});
+    await settle();
+    expect(m.root.textContent).toContain("Check that it shows the code WXYZ-4821.");
+    expect(m.root.querySelector('[data-testid="other-address"]')).not.toBeNull();
   });
 
   it("ignores_a_return_address_that_is_not_loopback", async () => {
