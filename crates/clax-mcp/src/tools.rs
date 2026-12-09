@@ -654,6 +654,31 @@ fn hosted_origin_of(url_or_origin: &str) -> Option<String> {
     clax_core::config::hosted_origin(&u.origin().ascii_serialization())
 }
 
+/// The approval page's address with `next` naming `page`, when `page` is
+/// a page on the same Clax: approving then opens it
+/// (web/shell/src/hosted/SignIn.svelte). Any other `page` leaves the
+/// address as it is.
+fn approval_url(verification: &str, page: Option<&str>) -> String {
+    let (Ok(mut v), Some(Ok(p))) = (
+        url::Url::parse(verification),
+        page.map(|p| url::Url::parse(p.trim())),
+    ) else {
+        return verification.to_string();
+    };
+    if p.origin() != v.origin() || !p.username().is_empty() || p.password().is_some() {
+        return verification.to_string();
+    }
+    let mut next = p.path().to_string();
+    for (mark, part) in [('?', p.query()), ('#', p.fragment())] {
+        if let Some(part) = part {
+            next.push(mark);
+            next.push_str(part);
+        }
+    }
+    v.query_pairs_mut().append_pair("next", &next);
+    v.into()
+}
+
 /// What `ask`'s `approval` asks to see (spec §9.2).
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1815,7 +1840,12 @@ impl ClaxTools {
     /// first ([`Self::sign_in`]), the call waiting for the person as `ask`
     /// waits; any other hosted Clax is refused `remote_sign_in_required`,
     /// naming `connect_instance`.
-    async fn on_origin(&self, hosted: &crate::hosted::Hosted, origin: &str) -> Routed {
+    async fn on_origin(
+        &self,
+        hosted: &crate::hosted::Hosted,
+        origin: &str,
+        address: &str,
+    ) -> Routed {
         if let Some(s) = clax_core::hosted::SignIn::load(hosted.home(), origin) {
             return Routed::On(Box::new(self.tools_on(hosted, &s)));
         }
@@ -1827,7 +1857,10 @@ impl ClaxTools {
                 origin, name, &request,
             )));
         }
-        match self.sign_in(hosted, origin, self.sign_in_wait()).await {
+        match self
+            .sign_in(hosted, origin, Some(address), self.sign_in_wait())
+            .await
+        {
             SignedIn::Done(sign_in) => Routed::On(Box::new(self.tools_on(hosted, &sign_in))),
             other => Routed::Refused(Box::new(other.refusal(origin))),
         }
@@ -1850,8 +1883,15 @@ impl ClaxTools {
     /// waited on again; a new one opens the approval page in the person's
     /// browser, once, and no other is started for
     /// [`clax_core::hosted::HOLD_OFF_S`] unless the person approves it.
+    /// Approving opens `page` when it is a page there ([`approval_url`]).
     /// No result names the approval page, its code or the token.
-    async fn sign_in(&self, hosted: &crate::hosted::Hosted, origin: &str, wait_s: u64) -> SignedIn {
+    async fn sign_in(
+        &self,
+        hosted: &crate::hosted::Hosted,
+        origin: &str,
+        page: Option<&str>,
+        wait_s: u64,
+    ) -> SignedIn {
         use clax_core::hosted::{self as signin, PendingSignIn, Polled};
         let home = hosted.home();
         let now = self.clock.now();
@@ -1879,7 +1919,8 @@ impl ClaxTools {
                 {
                     return SignedIn::Failed(format!("the sign-in could not be kept: {e}"));
                 }
-                opened = Some(self.open_url(&p.verification_url, None).await);
+                let url = approval_url(&p.verification_url, page);
+                opened = Some(self.open_url(&url, None).await);
                 p
             }
         };
@@ -1993,7 +2034,7 @@ impl ClaxTools {
         match place {
             Place::Here => Routed::Here,
             Place::On(s) => Routed::On(Box::new(self.tools_on(hosted, &s))),
-            Place::SignIn(origin) => self.on_origin(hosted, &origin).await,
+            Place::SignIn(origin) => self.on_origin(hosted, &origin, address).await,
         }
     }
 
@@ -4446,7 +4487,7 @@ impl ClaxTools {
         let mut out = json!({"origin": origin, "call_again": false});
         let done = match clax_core::hosted::SignIn::load(hosted.home(), origin) {
             Some(sign_in) => SignedIn::Done(Box::new(sign_in)),
-            None => self.sign_in(hosted, origin, wait).await,
+            None => self.sign_in(hosted, origin, Some(page), wait).await,
         };
         match done {
             SignedIn::Done(_) => {
@@ -6069,6 +6110,24 @@ impl ServerHandler for ClaxTools {
 #[warn(clippy::disallowed_methods)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_approval_page_is_told_only_a_page_on_its_own_clax() {
+        let page = "https://clax.dev/device?code=WXYZ-4821";
+        assert_eq!(
+            approval_url(page, Some("https://clax.dev/a/7q3k9mzx2b4t?v=2#t")),
+            "https://clax.dev/device?code=WXYZ-4821&next=%2Fa%2F7q3k9mzx2b4t%3Fv%3D2%23t"
+        );
+        for other in [
+            None,
+            Some("7q3k9mzx2b4t"),
+            Some("https://evil.example/a/7q3k9mzx2b4t"),
+            Some("http://clax.dev/a/7q3k9mzx2b4t"),
+            Some("https://user@clax.dev/a/7q3k9mzx2b4t"),
+        ] {
+            assert_eq!(approval_url(page, other), page, "{other:?}");
+        }
+    }
 
     #[test]
     fn only_a_plain_http_url_becomes_an_open_location_script() {

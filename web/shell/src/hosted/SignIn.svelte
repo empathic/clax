@@ -13,10 +13,11 @@
   // another machine's Clax signing in as this browser's person (a device
   // code it showed), naming the machine and the address it asked from, or
   // denies it (signed out, it offers GitHub sign-in where the instance has
-  // it, returning to `/device?code=<code>`, with its `next`); asked from
-  // the person's own Clax with a way back to it, Approve opens `?next=`
-  // when that is a path on this origin, and Deny, or Approve without it,
-  // goes back there with `clax_signin=approved|denied`; when the sign-in names itself the Clax app (`client_kind`
+  // it, returning to `/device?code=<code>`, with its `next`); a plain
+  // sign-in asked from this browser's own address is asked without the
+  // code, and Approve opens `?next=` when that is a path on this origin;
+  // with a way back to the person's own Clax, Deny, or Approve without
+  // `next`, goes back there with `clax_signin=approved|denied`; when the sign-in names itself the Clax app (`client_kind`
   // `clax-app`), it says the app may also manage the sharing of their apps; when it asks only to
   // request a report queue (scope `queue.request`), it says that instead of
   // signing in or publishing as them, and that the queue itself is
@@ -82,10 +83,14 @@
   // Where the machine's Clax asked to be sent back to: its own loopback page.
   const back = $derived(device ? loopbackReturn(device.return_to) : null);
   // The person's own Clax sent this browser here from its page: they were
-  // shown no code to check, and the page asks plainly.
+  // shown no code to check.
   const own = $derived(!!(back && device && device.same_address));
-  // The page Approve opens: `?next=`, held only for the own request's plain sign-in.
-  const onward = $derived(own && !isApp && !queueOnly ? next : null);
+  // A sign-in asked from this browser's own address, by the person's own
+  // Clax or by their agent, which opens this page itself: neither shows a
+  // code, and the page asks plainly.
+  const nearby = $derived(!!(device && device.same_address) && !isApp && !queueOnly);
+  // The page Approve opens: `?next=`, held only for such a sign-in.
+  const onward = $derived(nearby ? next : null);
   // GitHub sign-in from the device page returns to it with its code and
   // `next` (`/device?code=<code>&next=<path>`, a path `safeNext` and the
   // server's `safe_next` take as it is), so a person new here signs in and
@@ -235,11 +240,11 @@
         <p class="hint" data-testid="device-queue">It gets a token that can only ask you for a report queue: you approve or deny the queue itself in your inbox. The token ends once that request is decided, or after an hour, and shows on People, where you can revoke it.</p>
         <div class="acts"><button class="primary" type="button" disabled={busy} onclick={() => decide(true)}>Approve</button><button type="button" disabled={busy} onclick={() => decide(false)}>Deny</button></div>
         {#if back}<p class="hint" data-testid="device-return">Approving or denying takes you back to {new URL(back).host}.</p>{/if}
-      {:else if device && own && !isApp}
+      {:else if device && nearby}
         <p><strong>{device.client_name}</strong> wants to work on your pages here as you, <strong>{me.person.display_name ?? "you"}</strong>.</p>
         <p class="hint" data-testid="device-own">It can then publish pages and reply to comments for you. What it publishes stays private until you share it. You can disconnect it in Settings, under Agents &amp; machines.{#if legal}{" "}<span class="legal">What it does here is yours under the <a href={legal.terms_url} target="_blank" rel="noopener">Terms of Service</a>.</span>{/if}</p>
         <div class="acts"><button class="primary" type="button" disabled={busy} onclick={() => decide(true)}>Approve</button><button type="button" disabled={busy} onclick={() => decide(false)}>Deny</button></div>
-        <p class="hint" data-testid="device-return">{onward ? "Approving opens the page. Denying takes" : "Approving or denying takes"} you back to {new URL(back!).host}.</p>
+        {#if onward || back}<p class="hint" data-testid="device-return">{onward ? "Approving opens the page." : ""}{onward && back ? " Denying takes" : back ? "Approving or denying takes" : ""}{back ? ` you back to ${new URL(back).host}.` : ""}</p>{/if}
       {:else if device}
         <p><strong>{device.client_name}</strong>{isApp ? ", the Clax app," : ","} from {device.peer_ip || "an unknown address"}, asks to publish here as you, <strong>{me.person.display_name ?? "you"}</strong>.{#if !own}{" "}Check that it shows the code <code>{deviceCode.trim().toUpperCase()}</code>.{/if}</p>
         {#if !device.same_address}<p class="now" data-testid="other-address">It asked from another address than this browser's. Approve only if you started this sign-in yourself, just now, on that machine: anyone who sent you this link would publish as you.</p>{/if}

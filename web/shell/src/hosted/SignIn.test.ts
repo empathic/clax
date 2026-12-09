@@ -9,11 +9,11 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); document.body.rep
 const me = { origin: "https://clax.example", setup_open: false, signed_in: true, person: { public_id: "u_sam", display_name: "Sam", owner: false, guest: false } };
 const waiting = (kind: string | null) => ({ client_name: "Clax on Pixel", peer_ip: "203.0.113.9", client_kind: kind, created_at: "2026-10-22T10:00:00Z", expires_at: "2026-10-22T10:10:00Z", same_address: true });
 
-async function approvalPage(kind: string | null, owner = false, return_to: string | null = null, scope: string[] | null = null) {
+async function approvalPage(kind: string | null, owner = false, return_to: string | null = null, scope: string[] | null = null, same_address = true) {
   history.replaceState(null, "", "/device?code=WXYZ-4821");
   stubFetch({
     "GET /api/hosted/me": { ...me, person: { ...me.person, owner } },
-    "GET /api/hosted/device/WXYZ-4821": { ...waiting(kind), return_to, scope },
+    "GET /api/hosted/device/WXYZ-4821": { ...waiting(kind), return_to, scope, same_address },
     "POST /api/hosted/device/WXYZ-4821/approve": { token: { id: "t1" } },
     "POST /api/hosted/device/WXYZ-4821/deny": {},
   });
@@ -39,7 +39,7 @@ describe("the device approval page", () => {
   });
 
   it("says another machine's Clax gets an agent token and shares nothing", async () => {
-    const text = (await approvalPage(null)).root.textContent ?? "";
+    const text = (await approvalPage(null, false, null, null, false)).root.textContent ?? "";
     expect(text).toContain("It gets an agent token of yours: what it publishes is yours, within your rights, and stays private until you share it.");
     expect(text).not.toContain("the Clax app");
     expect(text).not.toContain("change who can see or edit");
@@ -66,7 +66,7 @@ describe("a device asking only to request a report queue", () => {
   });
 
   it("keeps the whole sign-in's text without a scope", async () => {
-    const m = await approvalPage(null);
+    const m = await approvalPage(null, false, null, null, false);
     const text = m.root.textContent ?? "";
     expect(text).toContain("Clax on Pixel, from 203.0.113.9, asks to publish here as you, Sam.");
     expect(text).not.toContain("report queue");
@@ -102,14 +102,22 @@ describe("returning to the Clax that asked", () => {
     expect(assign).toHaveBeenCalledWith("http://localhost:7480/a/x?publish=1&clax_signin=denied");
   });
 
-  it("keeps_close_this_tab_without_a_return_address", async () => {
+  it("asks_an_agents_own_sign_in_plainly_and_keeps_close_this_tab", async () => {
     const assign = vi.spyOn(nav, "assign").mockImplementation(() => {});
+    // The agent opened this page itself, from this browser's address: no code was shown anywhere, and there is no way back.
     const m = await approvalPage(null, false, null);
-    expect(m.root.textContent).toContain("Check that it shows the code WXYZ-4821.");
-    expect(m.root.textContent).not.toContain("takes you back to");
+    expect(m.root.textContent).toContain("Clax on Pixel wants to work on your pages here as you, Sam.");
+    expect(m.root.textContent).not.toContain("WXYZ-4821");
+    expect(m.root.querySelector('[data-testid="device-return"]')).toBeNull();
     await press(m, "Approve");
     expect(m.root.textContent).toContain("You can close this tab.");
     expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("keeps_the_code_without_a_return_address_from_another_address", async () => {
+    const m = await approvalPage(null, false, null, null, false);
+    expect(m.root.textContent).toContain("Check that it shows the code WXYZ-4821.");
+    expect(m.root.textContent).not.toContain("takes you back to");
   });
 
   it("keeps_the_code_when_the_request_came_from_another_address", async () => {
@@ -178,11 +186,16 @@ describe("opening the page after Approve", () => {
     }
   });
 
-  it("ignores_next_without_a_way_back_to_the_machine", async () => {
+  it("opens_the_page_without_a_way_back_to_the_machine_too", async () => {
     const m = await at(withNext(PAGE), { return_to: null });
+    expect(m.root.querySelector('[data-testid="device-return"]')!.textContent).toBe("Approving opens the page.");
     await press(m, "Approve");
-    expect(m.root.textContent).toContain("You can close this tab.");
-    expect(assign).not.toHaveBeenCalled();
+    expect(assign).toHaveBeenCalledWith(PAGE);
+    document.body.replaceChildren();
+    const denied = await at(withNext(PAGE), { return_to: null });
+    await press(denied, "Deny");
+    expect(denied.root.textContent).toContain("You can close this tab.");
+    expect(assign).toHaveBeenCalledTimes(1);
   });
 
   it("ignores_next_when_the_request_came_from_another_address", async () => {
