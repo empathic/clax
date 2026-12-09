@@ -436,7 +436,8 @@ works. For any other address the agent asks with `connect_instance`:
    passkeys turned on in Settings, your passkey's).
 3. The same tab goes to the other instance's device sign-in. Signed in
    there as the person to work as, check the code and press **Approve**.
-4. The tab comes back, and once connected goes on to the page.
+4. Approving opens the page there. For a request without a page on that
+   instance, the tab comes back instead, and once connected goes on.
    `connect_instance` answers `connected` and watches the page, so the
    agent shows there.
 

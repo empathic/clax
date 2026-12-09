@@ -26,11 +26,24 @@ export const answerRemote = (id: string, answer: RemoteAnswer, confirm?: string)
 export const requestPage = (id: string) => `/inbox?connect=${encodeURIComponent(id)}`;
 
 /** Connect's next step: this tab goes to the approval page when that page
- * sends it back here, and `null` is returned; otherwise the page to link. */
-export function toApproval(a: Answered): string | null {
+ * sends it back here, and `null` is returned; otherwise the page to link.
+ * `onward`, the request's page on the origin connected ([`pageOnOrigin`]),
+ * goes along as the approval page's `next` (its path there), which that
+ * page opens after Approve. */
+export function toApproval(a: Answered, onward: string | null = null): string | null {
   const url = a.verification_url ?? null;
-  if (url && a.return_to_kept) { nav.assign(url); return null; }
+  if (url && a.return_to_kept) { nav.assign(withNext(url, onward)); return null; }
   return url;
+}
+
+function withNext(url: string, onward: string | null): string {
+  if (!onward) return url;
+  try {
+    const u = new URL(url), to = new URL(onward);
+    if (u.origin !== to.origin) return url;
+    u.searchParams.set("next", to.pathname + to.search + to.hash);
+    return u.href;
+  } catch { return url; }
 }
 
 /** Connection request `id`'s inbox item, or null when it is gone. */

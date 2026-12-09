@@ -13,7 +13,10 @@
   // another machine's Clax signing in as this browser's person (a device
   // code it showed), naming the machine and the address it asked from, or
   // denies it (signed out, it offers GitHub sign-in where the instance has
-  // it, returning to `/device?code=<code>`); when the sign-in names itself the Clax app (`client_kind`
+  // it, returning to `/device?code=<code>`, with its `next`); asked from
+  // the person's own Clax with a way back to it, Approve opens `?next=`
+  // when that is a path on this origin, and Deny, or Approve without it,
+  // goes back there with `clax_signin=approved|denied`; when the sign-in names itself the Clax app (`client_kind`
   // `clax-app`), it says the app may also manage the sharing of their apps; when it asks only to
   // request a report queue (scope `queue.request`), it says that instead of
   // signing in or publishing as them, and that the queue itself is
@@ -41,7 +44,7 @@
   import * as api from "./api";
   import { forgetThenSignOut } from "./signout";
   import { refusal } from "../people/refusal";
-  import { nextOfPage, loopbackReturn } from "./next";
+  import { nextOfPage, loopbackReturn, safeNext } from "./next";
 
   type Page = { kind: "setup" } | { kind: "join"; code: string } | { kind: "signin"; code: string } | { kind: "device" } | { kind: "status" };
   const page: Page = (() => {
@@ -73,8 +76,8 @@
   let deviceCode = $state("");
   let device = $state<api.DeviceRequest | null | false>(null);
   let decided = $state<"approved" | "denied" | null>(null);
-  // Once decided, the machine's page this tab goes back to.
-  let leaving = $state<string | null>(null);
+  // Once decided, where this tab goes and what the count says.
+  let leaving = $state<{ to: string; what: string } | null>(null);
   const isApp = $derived(device ? device.client_kind === "clax-app" : false);
   // A token that may only ask the person for a report queue: no sign-in, no publishing.
   const queueOnly = $derived(device ? !!device.scope?.includes("queue.request") : false);
@@ -83,10 +86,18 @@
   // The person's own Clax sent this browser here from its page: they were
   // shown no code to check, and the page asks plainly.
   const own = $derived(!!(back && device && device.same_address));
-  // GitHub sign-in from the device page returns to it with its code
-  // (`/device?code=<code>`, a path `safeNext` and the server's `safe_next`
-  // take), so a person new here signs in and comes back to approve.
-  const deviceGithub = $derived(`/auth/github?next=${encodeURIComponent(deviceCode.trim() ? `/device?code=${encodeURIComponent(deviceCode.trim())}` : "/device")}`);
+  // The page Approve opens: `?next=`, held only for the own request's plain sign-in.
+  const onward = $derived(own && !isApp && !queueOnly ? next : null);
+  // GitHub sign-in from the device page returns to it with its code and
+  // `next` (`/device?code=<code>&next=<path>`, a path `safeNext` and the
+  // server's `safe_next` take as it is), so a person new here signs in and
+  // comes back to approve. Too long a path drops `next`, keeping the code.
+  const deviceGithub = $derived.by(() => {
+    const code = deviceCode.trim();
+    const plain = code ? `/device?code=${encodeURIComponent(code)}` : "/device";
+    const withNext = next === null ? plain : `${plain}${code ? "&" : "?"}next=${encodeURIComponent(next)}`;
+    return `/auth/github?next=${encodeURIComponent(safeNext(withNext, location.origin) ?? plain)}`;
+  });
   async function lookUp(e?: Event) {
     e?.preventDefault();
     if (busy || !deviceCode.trim()) return;
@@ -99,10 +110,12 @@
     try {
       await (approve ? api.approveDevice(deviceCode.trim()) : api.denyDevice(deviceCode.trim()));
       decided = approve ? "approved" : "denied";
-      if (back) {
+      if (approve && onward) {
+        leaving = { to: onward, what: "Approved. Opening the page" };
+      } else if (back) {
         const u = new URL(back);
         u.searchParams.set("clax_signin", decided);
-        leaving = u.href;
+        leaving = { to: u.href, what: `Taking you back to ${u.host}` };
       }
     } catch (x) { err = msg(x); } finally { busy = false; }
   }
@@ -211,17 +224,17 @@
         {/if}
       {:else if decided === "approved" && queueOnly}
         <p data-testid="device-queue-approved"><strong>{device ? device.client_name : "That Clax"}</strong> may now ask you for a report queue. Its request will wait in your inbox.{back ? "" : " You can close this tab."}</p>
-        {#if leaving}<Leaving to={leaving} what={`Taking you back to ${new URL(leaving).host}`} />{/if}
+        {#if leaving}<Leaving to={leaving.to} what={leaving.what} />{/if}
       {:else if decided === "denied" && queueOnly}
         <p>Denied: it may not ask you for a report queue.{back ? "" : " You can close this tab."}</p>
-        {#if leaving}<Leaving to={leaving} what={`Taking you back to ${new URL(leaving).host}`} />{/if}
+        {#if leaving}<Leaving to={leaving.to} what={leaving.what} />{/if}
       {:else if decided === "approved"}
         <p><strong>{device ? device.client_name : "That Clax"}</strong> is signed in as you. It shows in Settings under {isApp ? "Account, Devices" : "Agents & machines, Agent tokens"}, where you can revoke it.{back ? "" : " You can close this tab."}</p>
-        {#if leaving}<Leaving to={leaving} what={`Taking you back to ${new URL(leaving).host}`} />{/if}
+        {#if leaving}<Leaving to={leaving.to} what={leaving.what} />{/if}
         <div class="acts"><a class="go" href={isApp ? "/settings/account#hd-h" : "/settings/agents#ht-h"}>Open Settings</a></div>
       {:else if decided === "denied"}
         <p>Denied: that Clax is not signed in.{back ? "" : " You can close this tab."}</p>
-        {#if leaving}<Leaving to={leaving} what={`Taking you back to ${new URL(leaving).host}`} />{/if}
+        {#if leaving}<Leaving to={leaving.to} what={leaving.what} />{/if}
       {:else if device && queueOnly}
         <p><strong>{device.client_name}</strong>, from {device.peer_ip || "an unknown address"}, asks to request a report queue from you, <strong>{me.person.display_name ?? "you"}</strong>.{#if !own}{" "}Check that it shows the code <code>{deviceCode.trim().toUpperCase()}</code>.{/if}</p>
         {#if !device.same_address}<p class="now" data-testid="other-address">It asked from another address than this browser's. Approve only if you started this yourself, just now, on that machine.</p>{/if}
@@ -232,7 +245,7 @@
         <p><strong>{device.client_name}</strong> wants to work on your pages here as you, <strong>{me.person.display_name ?? "you"}</strong>.</p>
         <p class="hint" data-testid="device-own">It can then publish pages and reply to comments for you. What it publishes stays private until you share it. You can disconnect it in Settings, under Agents &amp; machines.{#if legal}{" "}<span class="legal">What it does here is yours under the <a href={legal.terms_url} target="_blank" rel="noopener">Terms of Service</a>.</span>{/if}</p>
         <div class="acts"><button class="primary" type="button" disabled={busy} onclick={() => decide(true)}>Approve</button><button type="button" disabled={busy} onclick={() => decide(false)}>Deny</button></div>
-        <p class="hint" data-testid="device-return">Approving or denying takes you back to {new URL(back!).host}.</p>
+        <p class="hint" data-testid="device-return">{onward ? "Approving opens the page. Denying takes" : "Approving or denying takes"} you back to {new URL(back!).host}.</p>
       {:else if device}
         <p><strong>{device.client_name}</strong>{isApp ? ", the Clax app," : ","} from {device.peer_ip || "an unknown address"}, asks to publish here as you, <strong>{me.person.display_name ?? "you"}</strong>.{#if !own}{" "}Check that it shows the code <code>{deviceCode.trim().toUpperCase()}</code>.{/if}</p>
         {#if !device.same_address}<p class="now" data-testid="other-address">It asked from another address than this browser's. Approve only if you started this sign-in yourself, just now, on that machine: anyone who sent you this link would publish as you.</p>{/if}

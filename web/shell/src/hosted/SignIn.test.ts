@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flush, mount } from "../test/svelte";
 import { settle, stubFetch } from "../people/fixtures";
 import { nav } from "../nav";
@@ -136,6 +136,104 @@ describe("returning to the Clax that asked", () => {
     const m = await approvalPage(null, false, "http://evil.example/");
     await press(m, "Approve");
     expect(assign).not.toHaveBeenCalled();
+  });
+});
+
+describe("opening the page after Approve", () => {
+  const LOOP = "http://localhost:7480/inbox?connect=r1";
+  const PAGE = "/a/7q3k9mzx2b4t?thread=t1#c2";
+  const at = async (search: string, device: Record<string, unknown> = {}) => {
+    history.replaceState(null, "", `/device${search}`);
+    stubFetch({
+      "GET /api/hosted/me": me,
+      "GET /api/hosted/device/WXYZ-4821": { ...waiting(null), return_to: LOOP, scope: null, ...device },
+      "POST /api/hosted/device/WXYZ-4821/approve": { token: { id: "t1" } },
+      "POST /api/hosted/device/WXYZ-4821/deny": {},
+    });
+    const m = mount(SignIn, {});
+    await settle();
+    return m;
+  };
+  const withNext = (next: string) => `?code=WXYZ-4821&next=${encodeURIComponent(next)}`;
+  const press = async (m: Awaited<ReturnType<typeof at>>, label: string) => {
+    [...m.root.querySelectorAll("button")].find(b => b.textContent === label)!.click();
+    await settle();
+  };
+  let assign: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    assign = vi.spyOn(nav, "assign").mockImplementation(() => {});
+  });
+
+  it("approving_counts_down_then_opens_the_page_on_this_origin", async () => {
+    const m = await at(withNext(PAGE));
+    expect(location.pathname + location.search).toBe("/device");
+    expect(m.root.querySelector('[data-testid="device-return"]')!.textContent).toBe("Approving opens the page. Denying takes you back to localhost:7480.");
+    await press(m, "Approve");
+    expect(m.root.querySelector(".leaving p")!.textContent).toBe("Approved. Opening the page in 3…");
+    expect(m.root.querySelector<HTMLAnchorElement>(".leaving a.go")!.getAttribute("href")).toBe(PAGE);
+    expect(assign).not.toHaveBeenCalled();
+    flush(() => { vi.advanceTimersByTime(3000); });
+    expect(assign).toHaveBeenCalledWith(PAGE);
+  });
+
+  it("denying_still_returns_to_the_loopback_page", async () => {
+    const m = await at(withNext(PAGE));
+    await press(m, "Deny");
+    expect(m.root.querySelector(".leaving p")!.textContent).toBe("Taking you back to localhost:7480 in 3…");
+    flush(() => { vi.advanceTimersByTime(3000); });
+    expect(assign).toHaveBeenCalledWith(`${LOOP}&clax_signin=denied`);
+  });
+
+  it("ignores_a_next_that_is_not_a_path_on_this_origin", async () => {
+    for (const next of ["https://evil.example/a/x", `${location.origin}/a/x`, "//evil.example/a/x", "javascript:alert(1)", "/\\evil.example/a", "\\evil.example", "a/x"]) {
+      const m = await at(withNext(next));
+      expect(m.root.querySelector('[data-testid="device-return"]')!.textContent, next).toBe("Approving or denying takes you back to localhost:7480.");
+      await press(m, "Approve");
+      flush(() => { vi.advanceTimersByTime(3000); });
+      expect(assign, next).toHaveBeenLastCalledWith(`${LOOP}&clax_signin=approved`);
+      document.body.replaceChildren();
+    }
+  });
+
+  it("ignores_next_without_a_way_back_to_the_machine", async () => {
+    const m = await at(withNext(PAGE), { return_to: null });
+    await press(m, "Approve");
+    expect(m.root.textContent).toContain("You can close this tab.");
+    expect(m.root.querySelector(".leaving")).toBeNull();
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("ignores_next_when_the_request_came_from_another_address", async () => {
+    const m = await at(withNext(PAGE), { same_address: false });
+    expect(m.root.querySelector('[data-testid="other-address"]')).not.toBeNull();
+    await press(m, "Approve");
+    flush(() => { vi.advanceTimersByTime(3000); });
+    expect(assign).toHaveBeenLastCalledWith(`${LOOP}&clax_signin=approved`);
+  });
+
+  it("keeps_next_through_the_github_sign_in", async () => {
+    history.replaceState(null, "", `/device${withNext(PAGE)}`);
+    stubFetch({ "GET /api/hosted/me": { origin: "https://clax.example", setup_open: false, signed_in: false, person: null, github: true } });
+    const out = mount(SignIn, {});
+    await settle();
+    const href = out.root.querySelector<HTMLAnchorElement>("[data-testid=github-signin]")!.getAttribute("href")!;
+    const back = new URLSearchParams(href.slice(href.indexOf("?"))).get("next")!;
+    expect(back).toBe(`/device${withNext(PAGE)}`);
+    document.body.replaceChildren();
+    // GitHub's callback redirects to `back` as it is.
+    const m = await at(back.slice("/device".length));
+    await press(m, "Approve");
+    flush(() => { vi.advanceTimersByTime(3000); });
+    expect(assign).toHaveBeenCalledWith(PAGE);
+  });
+
+  it("drops_a_next_too_long_to_carry_through_github_but_keeps_the_code", async () => {
+    history.replaceState(null, "", `/device${withNext(`/${"a".repeat(2040)}`)}`);
+    stubFetch({ "GET /api/hosted/me": { origin: "https://clax.example", setup_open: false, signed_in: false, person: null, github: true } });
+    const m = mount(SignIn, {});
+    await settle();
+    expect(m.root.querySelector("[data-testid=github-signin]")!.getAttribute("href")).toBe("/auth/github?next=%2Fdevice%3Fcode%3DWXYZ-4821");
   });
 });
 

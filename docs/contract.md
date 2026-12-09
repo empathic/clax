@@ -1531,11 +1531,14 @@ hosted one):
   sign-in for the request's origin and answers `{request,
   verification_url, user_code, expires_at, interval, remote,
   return_to_kept}`: the shell takes the same tab to `verification_url`,
-  where the person approves as themselves, and the approval page then
-  sends them back to the request's own page (`/inbox?connect=<id>` on the
-  origin the answer came to, as `POST /api/remotes`'s `return_to`), which
-  goes on to the page the request named once it is connected, when that
-  page is on the connected origin (`return_to_kept` false: the shell links
+  where the person approves as themselves. When the page the request
+  named is on the connected origin, the shell adds its path there as
+  `next`, and the approval page opens it after Approve. Otherwise, and on
+  Deny, the approval page sends them back to the request's own page
+  (`/inbox?connect=<id>` on the origin the answer came to, as `POST
+  /api/remotes`'s `return_to`), which goes on to the page the request
+  named once it is connected, when that page is on the connected origin
+  (`return_to_kept` false: the shell links
   the approval page and waits; false too for a Connect pressed again while
   its sign-in waits). The daemon then polls the sign-in
   itself, every `interval`, and settles the request `connected` when it
