@@ -1,8 +1,9 @@
 //! The stdio MCP server a harness spawns per session (`clax mcp --agent <harness>`):
 //! it ensures a daemon, registers the harness session, serves [`ClaxTools`]
 //! over stdin/stdout, heartbeats the session, and ends it when stdin closes.
-//! Antigravity's shim serves every conversation of its `agy` process instead,
-//! with a session per root conversation ([`Conversations`]).
+//! Antigravity's and opencode's shims serve every conversation of their
+//! process instead, with a session per root conversation or opencode
+//! session ([`Conversations`]).
 //!
 //! Stdout carries the MCP protocol only; diagnostics go to stderr.
 
@@ -30,6 +31,7 @@ pub enum Harness {
     Codex,
     Grok,
     Antigravity,
+    Opencode,
 }
 
 impl Harness {
@@ -40,6 +42,7 @@ impl Harness {
             Harness::Codex => "codex",
             Harness::Grok => "grok",
             Harness::Antigravity => clax_core::antigravity::HARNESS,
+            Harness::Opencode => "opencode",
         }
     }
 }
@@ -48,12 +51,13 @@ impl Harness {
 /// `env`, the process's working directory `current_dir`, and the parent
 /// process's working directory `parent_cwd`. The harness session ID is
 /// `CLAUDE_CODE_SESSION_ID` under Claude Code and `GROK_SESSION_ID` under
-/// Grok Build, else `CLAX_SESSION_ID`; under Antigravity there is none, since
-/// each conversation's comes from its calls. The working directory is
-/// `CLAUDE_PROJECT_DIR` under Claude Code, else `current_dir`; under Codex and
-/// Antigravity it is `parent_cwd`, else empty, because they start the shim in
-/// the plugin's own directory; under Grok it is `current_dir`, because Grok
-/// starts servers in its own working directory. Empty variables count as unset. The
+/// Grok Build, else `CLAX_SESSION_ID`; under Antigravity and opencode there
+/// is none, since each conversation's comes from its calls. The working
+/// directory is `CLAUDE_PROJECT_DIR` under Claude Code, else `current_dir`;
+/// under Codex and Antigravity it is `parent_cwd`, else empty, because they
+/// start the shim in the plugin's own directory; under Grok and opencode it
+/// is `current_dir`, because they start servers in the session's working
+/// directory. Empty variables count as unset. The
 /// repository and branch that working directory is in name the agent
 /// (spec 2026-10-08 §11), read from the files with no `git` process.
 pub fn registration(
@@ -68,16 +72,16 @@ pub fn registration(
     let own_id = match harness {
         Harness::Claude => var("CLAUDE_CODE_SESSION_ID"),
         Harness::Grok => var("GROK_SESSION_ID"),
-        Harness::Codex | Harness::Antigravity => None,
+        Harness::Codex | Harness::Antigravity | Harness::Opencode => None,
     };
     let harness_session_id = match harness {
-        Harness::Antigravity => None,
+        Harness::Antigravity | Harness::Opencode => None,
         _ => own_id.or_else(|| var("CLAX_SESSION_ID")),
     };
     let dir = match harness {
         Harness::Claude => var("CLAUDE_PROJECT_DIR").map(PathBuf::from).or(current_dir),
         Harness::Codex | Harness::Antigravity => parent_cwd,
-        Harness::Grok => current_dir,
+        Harness::Grok | Harness::Opencode => current_dir,
     };
     let (repo, branch) = dir
         .as_deref()
@@ -188,6 +192,11 @@ fn parse_lsof_cwd(out: &str) -> Option<PathBuf> {
 /// are removed for an ID made of `[A-Za-z0-9._-]`. At start and at exit the
 /// shim also removes every `run/tool-hook/antigravity-*` stamp older than
 /// [`STAMP_AGE`] ([`sweep_stamps`]), whichever conversation it belongs to.
+///
+/// Under opencode, likewise, each opencode session gets its own Clax
+/// session on its first call, and every one is ended on exit; a session
+/// ended meanwhile (the plugin's `session-end` hook) is not registered
+/// again until that opencode session's next call.
 pub async fn run(
     harness: Harness,
     home: &Home,
@@ -240,7 +249,8 @@ pub async fn run(
         })
     };
     let client = connect(reg.clone());
-    if harness != Harness::Antigravity {
+    let per_conversation = matches!(harness, Harness::Antigravity | Harness::Opencode);
+    if !per_conversation {
         match client.ensure_session().await {
             Ok(()) => tracing::info!(
                 session = client.session().map(|s| s.id),
@@ -279,10 +289,16 @@ pub async fn run(
         tools = tools.with_channel(ch);
     }
 
+    if harness == Harness::Opencode {
+        let conversations = Arc::new(Conversations::new(harness, tools, reg, connect, heartbeat));
+        let served = serve(conversations.clone(), None).await;
+        conversations.end_all(END_TIMEOUT).await;
+        return served;
+    }
     if harness == Harness::Antigravity {
         sweep_stamps(home, std::time::SystemTime::now());
         let tools = tools.with_unbounded_wait(true);
-        let conversations = Arc::new(Conversations::new(tools, reg, connect, heartbeat));
+        let conversations = Arc::new(Conversations::new(harness, tools, reg, connect, heartbeat));
         let served = serve(conversations.clone(), None).await;
         for root in conversations.end_all(END_TIMEOUT).await {
             remove_hook_files(home, &root);
@@ -290,7 +306,7 @@ pub async fn run(
         sweep_stamps(home, std::time::SystemTime::now());
         return served;
     }
-    let beating = tokio::spawn(beat(client.clone(), heartbeat));
+    let beating = tokio::spawn(beat(client.clone(), heartbeat, false));
     let served = serve(tools.clone(), forward.then(|| client.clone())).await;
     beating.abort();
     end(&tools, END_TIMEOUT).await;
@@ -298,14 +314,22 @@ pub async fn run(
 }
 
 /// Marks `client`'s session seen every `every`, from one `every` from now,
-/// logging when heartbeats start failing and when they recover. Never ends.
-pub(crate) async fn beat(client: DaemonClient, every: Duration) {
+/// logging when heartbeats start failing and when they recover. Never ends,
+/// unless `until_ended`: then it returns once the session has been ended
+/// by someone else, which it does not register again.
+pub(crate) async fn beat(client: DaemonClient, every: Duration, until_ended: bool) {
     let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut healthy = client.session().is_some();
     loop {
         ticks.tick().await;
-        match client.heartbeat().await {
+        let beat = if until_ended {
+            client.heartbeat_unless_ended().await
+        } else {
+            client.heartbeat().await.map(Some)
+        };
+        match beat {
+            Ok(None) => return,
             Ok(_) if !healthy => {
                 healthy = true;
                 tracing::info!("heartbeat recovered");

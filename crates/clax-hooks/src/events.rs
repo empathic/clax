@@ -504,7 +504,8 @@ fn unwoken(
     daemon: &dyn Daemon,
     w: &StopWake<'_>,
 ) -> anyhow::Result<Option<String>> {
-    // Pi has no Stop hook, and its extension wakes it.
+    // Pi has no Stop hook, and its extension wakes it, as the opencode
+    // plugin's follower wakes an opencode session.
     if !matches!(harness, "claude" | "codex" | "grok" | "antigravity") {
         return Ok(None);
     }

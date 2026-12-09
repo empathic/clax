@@ -58,6 +58,19 @@ impl Shim {
         Shim::spawn(dir, None, "antigravity", ("CLAX_SESSION_ID", "from-env")).await
     }
 
+    /// Starts an opencode shim, as [`Shim::start_antigravity`] does, with
+    /// heartbeats every `heartbeat_ms` when given.
+    async fn start_opencode(heartbeat_ms: Option<u64>) -> Shim {
+        let dir = Shim::serving_daemon();
+        Shim::spawn(
+            dir,
+            heartbeat_ms,
+            "opencode",
+            ("CLAX_SESSION_ID", "from-env"),
+        )
+        .await
+    }
+
     /// A directory whose home `<dir>/ax` a daemon serves.
     fn serving_daemon() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
@@ -959,6 +972,111 @@ async fn every_conversation_is_ended_on_exit_and_its_hook_files_removed() {
     for f in &beside {
         assert!(f.exists(), "{}", f.display());
     }
+    shim.finish().await;
+}
+
+/// The `_meta` of a call from opencode session `session`.
+fn from_opencode(session: &str) -> Value {
+    json!({clax_mcp::conversations::META_OPENCODE_SESSION: session})
+}
+
+/// The live sessions of harness `opencode`, by harness session ID.
+async fn opencode_sessions(shim: &Shim) -> Vec<(Value, Value)> {
+    let mut live: Vec<(Value, Value)> = shim
+        .live_sessions()
+        .await
+        .into_iter()
+        .filter(|s| s["harness"] == "opencode")
+        .map(|s| (s["harness_session_id"].clone(), s["id"].clone()))
+        .collect();
+    live.sort_by_key(|(h, _)| h.to_string());
+    live
+}
+
+#[tokio::test]
+async fn each_opencode_session_gets_a_session_of_its_own_on_its_first_call() {
+    let shim = Shim::start_opencode(None).await;
+    assert_eq!(opencode_sessions(&shim).await, []);
+    let s1 = ok(&shim
+        .call_with_meta(from_opencode("ses_1"), "status", json!({}))
+        .await);
+    let child = ok(&shim
+        .call_with_meta(from_opencode("ses_child"), "status", json!({}))
+        .await);
+    let again = ok(&shim
+        .call_with_meta(from_opencode("ses_1"), "status", json!({}))
+        .await);
+    assert_eq!(again["session"]["id"], s1["session"]["id"]);
+    assert_eq!(
+        opencode_sessions(&shim).await,
+        [
+            (json!("ses_1"), s1["session"]["id"].clone()),
+            (json!("ses_child"), child["session"]["id"].clone()),
+        ]
+    );
+    let work = shim.dir.path().join("work").canonicalize().unwrap();
+    let cwd = PathBuf::from(s1["session"]["cwd"].as_str().unwrap());
+    assert_eq!(cwd.canonicalize().unwrap(), work, "{s1}");
+    shim.finish().await;
+}
+
+#[tokio::test]
+async fn an_opencode_session_ended_elsewhere_stays_ended_until_its_next_call() {
+    let shim = Shim::start_opencode(Some(100)).await;
+    let ended = ok(&shim
+        .call_with_meta(from_opencode("ses_1"), "status", json!({}))
+        .await)["session"]["id"]
+        .clone();
+    // Made after ses_1's, so each of its heartbeats follows one of ses_1's.
+    let clock = ok(&shim
+        .call_with_meta(from_opencode("ses_clock"), "status", json!({}))
+        .await)["session"]["id"]
+        .clone();
+    let token = read_daemon_info(&shim.home()).unwrap().token;
+    let res = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .patch(format!(
+            "{}/api/sessions/{}",
+            shim.daemon_base(),
+            ended.as_str().unwrap()
+        ))
+        .bearer_auth(token)
+        .json(&json!({"ended": true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    // Three heartbeats of ses_clock after the end: ses_1's have run since.
+    for n in 0..3 {
+        let seen = shim
+            .get(&format!("/api/sessions/{}", clock.as_str().unwrap()))
+            .await["session"]["last_seen_at"]
+            .clone();
+        let what = format!("heartbeat {n} of ses_clock after {seen}");
+        within(
+            &what,
+            until(&what, || async {
+                let now = shim
+                    .get(&format!("/api/sessions/{}", clock.as_str().unwrap()))
+                    .await["session"]["last_seen_at"]
+                    .clone();
+                (now.as_str() > seen.as_str()).then_some(())
+            }),
+        )
+        .await;
+    }
+    assert_eq!(
+        opencode_sessions(&shim).await,
+        [(json!("ses_clock"), clock)]
+    );
+
+    let next = ok(&shim
+        .call_with_meta(from_opencode("ses_1"), "status", json!({}))
+        .await);
+    assert_ne!(next["session"]["id"], ended, "{next}");
+    assert_eq!(next["session"]["harness_session_id"], "ses_1", "{next}");
     shim.finish().await;
 }
 

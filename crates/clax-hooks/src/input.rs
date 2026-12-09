@@ -71,12 +71,15 @@ impl HookInput {
     /// running one counts but Clax's own listeners, since a subagent
     /// waiting on a command it started is not listed itself, only that
     /// command. Antigravity sends `fullyIdle`
-    /// ([`HookInput::antigravity_background_work`]).
+    /// ([`HookInput::antigravity_background_work`]). The opencode plugin
+    /// passes its idle hook's `background`, whose every entry is work the
+    /// session or a subagent of it still runs.
     pub fn background_work(&self, harness: &str) -> Option<bool> {
         let key = match harness {
             "claude" => "background_tasks",
             "grok" => "backgroundTasks",
             "antigravity" => return self.antigravity_background_work(false, false),
+            "opencode" => return Some(!self.rest.get("background")?.as_array()?.is_empty()),
             _ => return None,
         };
         let tasks = self.rest.get(key)?.as_array()?;
@@ -177,6 +180,18 @@ mod tests {
         assert_eq!(says("antigravity", r#"{"fullyIdle":true}"#), Some(false));
         assert_eq!(says("antigravity", r#"{"fullyIdle":false}"#), Some(true));
         assert_eq!(says("antigravity", r#"{"conversationId":"c"}"#), None);
+        assert_eq!(
+            says("opencode", r#"{"session_id":"s","background":[]}"#),
+            Some(false)
+        );
+        assert_eq!(
+            says(
+                "opencode",
+                r#"{"session_id":"s","background":[{"kind":"shell","sessionID":"s","shellID":"x","command":"make"}]}"#
+            ),
+            Some(true)
+        );
+        assert_eq!(says("opencode", r#"{"session_id":"s"}"#), None);
         let agy = |j: &str, subagents, wait| {
             HookInput::parse(j).antigravity_background_work(subagents, wait)
         };
