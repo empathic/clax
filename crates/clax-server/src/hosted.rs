@@ -271,18 +271,18 @@ async fn me(
             })
         }
     };
-    let mut me = json!({
-        "origin": h.origin,
-        "setup_open": open,
-        "github": h.github.is_some(),
-        "signed_in": r.session.is_some(),
-        "person": r.session.as_ref().map(person_view),
-        "legal": legal,
-    });
-    if h.as_clax_dev {
-        me["as_clax_dev"] = json!(true);
-    }
-    Ok(no_store(Json(me).into_response()))
+    Ok(no_store(
+        Json(json!({
+            "origin": h.origin,
+            "public": h.public,
+            "setup_open": open,
+            "github": h.github.is_some(),
+            "signed_in": r.session.is_some(),
+            "person": r.session.as_ref().map(person_view),
+            "legal": legal,
+        }))
+        .into_response(),
+    ))
 }
 
 #[derive(Deserialize)]

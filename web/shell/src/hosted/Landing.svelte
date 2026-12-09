@@ -12,15 +12,8 @@
   import * as api from "./api";
 
   let signedIn = $state(false);
-  // A stand-in for clax.dev says so to the page, once both have loaded.
-  let asClaxDev = $state(false);
-  let frame = $state<HTMLIFrameElement | null>(null);
-  let loaded = $state(false);
   onMount(() => {
-    void api.me().then(m => { signedIn = !!m?.signed_in; asClaxDev = m?.as_clax_dev === true; }, () => {});
-  });
-  $effect(() => {
-    if (asClaxDev && loaded) frame?.contentWindow?.postMessage("clax:as-clax-dev", location.origin);
+    void api.me().then(m => { signedIn = !!m?.signed_in; }, () => {});
   });
 </script>
 
@@ -33,7 +26,7 @@
       <button class="primary" type="button" onclick={() => location.assign("/signin")}>Sign in</button>
     {/if}
   </header>
-  <iframe class="lframe" src="/start/index.html" title="Start here: Clax in five minutes" bind:this={frame} onload={() => { loaded = true; }}></iframe>
+  <iframe class="lframe" src="/start/index.html" title="Start here: Clax in five minutes"></iframe>
 </div>
 
 <style>

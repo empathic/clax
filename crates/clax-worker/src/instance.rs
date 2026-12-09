@@ -539,7 +539,7 @@ fn hosted(env: &Env) -> Result<Option<Arc<clax_http::hosted::Hosted>>> {
         .with_legal(legal)
         .with_name(opt("INSTANCE_NAME"))
         .with_reel(reel)
-        .with_as_clax_dev(var(env, "AS_CLAX_DEV") == "1");
+        .standing_in_for_public(var(env, "AS_CLAX_DEV") == "1");
     Ok(Some(Arc::new(h)))
 }
 

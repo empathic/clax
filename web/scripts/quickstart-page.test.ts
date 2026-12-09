@@ -210,9 +210,9 @@ describe("the attach step names the page's address", () => {
     expect(document.querySelector('[data-id="signin"] .t')!.textContent).toBe("Sign in to clax.dev");
   });
 
-  it("a_stand_in_for_clax_dev_reads_as_clax_dev_and_links_to_itself", async () => {
+  it("a_hosted_clax_that_says_it_is_the_public_one_reads_as_clax_dev_and_links_to_itself", async () => {
     history.replaceState(null, "", "#attach");
-    load(shellAt({ origin: "http://localhost:8788", url: "http://localhost:8788/a/abcd1234efgh", hosted: true, as_clax_dev: true }), userOf(true));
+    load(shellAt({ origin: "http://localhost:8788", url: "http://localhost:8788/a/abcd1234efgh", hosted: true, public: true }), userOf(true));
     await settle();
     const body = document.getElementById("p-body")!.textContent!;
     expect(body).toContain("Watch http://localhost:8788/a/abcd1234efgh for my comments.");
@@ -413,17 +413,22 @@ describe("bringing your own agent", () => {
     } finally { jsdom.reconfigure({ url: before }); }
   });
 
-  it("the_landing_page_of_a_stand_in_for_clax_dev_takes_its_shells_word", () => {
+  it("the_landing_page_asks_the_clax_serving_it_whether_it_is_the_public_one", async () => {
     const before = location.href;
     jsdom.reconfigure({ url: "http://localhost:8788/start/index.html" });
     try {
+      const asked: string[] = [];
+      const me = (pub: boolean) => vi.stubGlobal("fetch", async (url: string) => { asked.push(url); return { ok: true, json: async () => ({ public: pub }) }; });
+      me(false);
       loadBare();
       (document.querySelector('[data-id="attach"]') as HTMLElement).click();
+      await settle();
+      expect(asked).toEqual(["/api/hosted/me"]);
       expect(panel()).toContain("Press Continue, then Approve.");
-      // Only the page's own parent, on its own origin, is heard.
-      window.dispatchEvent(new MessageEvent("message", { data: "clax:as-clax-dev", origin: "https://evil.example", source: window.parent }));
-      expect(panel()).toContain("Press Continue, then Approve.");
-      window.dispatchEvent(new MessageEvent("message", { data: "clax:as-clax-dev", origin: location.origin, source: window.parent }));
+      me(true);
+      loadBare();
+      (document.querySelector('[data-id="attach"]') as HTMLElement).click();
+      await settle();
       expect(panel()).toContain("clax.dev opens in your browser and asks you to approve your agent. Press Approve, then come back to this tab.");
     } finally { jsdom.reconfigure({ url: before }); }
   });

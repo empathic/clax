@@ -8610,11 +8610,14 @@ panel or a tab to reach a control.
   the Comment button does, and resolves whether comment mode is on
   afterwards: leaving keeps it on while the viewer's comment holds typed
   text. It needs the viewer's click or key press in the page, as `openComposer` does (see the viewer's gesture under "Runtime capabilities"); while comment mode is on, a click in the page picks what to comment on and never reaches the page, so leave it from a key press; the viewer's Escape or Comment button also leaves it.
-- `address()` resolves `{origin, url}`: `origin` is the origin of the Clax
-  shell that frames the page (`https://clax.dev`, `http://localhost:7480`),
-  and `url` the artifact's address there, `<origin>/a/<ID>`, which shows
-  its latest version (whatever version the frame shows) and is the address
-  to give an agent to watch. It resolves `null` where the shell is not on an
+- `address()` resolves `{origin, url, hosted, public}`: `origin` is the
+  origin of the Clax shell that frames the page (`https://clax.dev`,
+  `http://localhost:7480`), and `url` the artifact's address there,
+  `<origin>/a/<ID>`, which shows its latest version (whatever version the
+  frame shows) and is the address to give an agent to watch. `hosted` says
+  whether that Clax is a hosted one, and `public` whether it is the public
+  Clax (clax.dev), as it says itself in `GET /api/hosted/me`. It resolves
+  `null` where the shell is not on an
   `http` or `https` origin (the Clax app). The page cannot learn either
   itself: its site answers every request, redirects included, with
   `Referrer-Policy: no-referrer`, so its `document.referrer` is empty, and

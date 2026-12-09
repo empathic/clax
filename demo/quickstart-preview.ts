@@ -85,7 +85,7 @@ function runtime(copy: Copy): string {
       can: async () => true,
       highlight: async (control) => { show("Clax rings its " + control + " control"); return true; },
       commentMode: async (on) => { show("comment mode " + (on ? "on" : "off")); return true; },
-      address: async () => ({ origin, url: origin + "/a/" + copy.id, hosted: copy.hosted }),
+      address: async () => ({ origin, url: origin + "/a/" + copy.id, hosted: copy.hosted, public: origin === "https://clax.dev" }),
     },
   };
   window.claude = { use: async (name) => { if (caps[name]) return caps[name]; throw new Error("no " + name); } };
