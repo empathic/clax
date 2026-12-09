@@ -48,7 +48,7 @@ describe("ConnectPage", () => {
     expect(m.root.querySelector(".reason")!.textContent).toBe("“to read the launch plan”");
     expect(m.root.querySelector(".for")!.textContent).toBe(`Page: ${PAGE}`);
     expect(m.root.querySelector(".muted")!.textContent).toBe("Acme Clax is at https://clax.example. You approve on Acme Clax as yourself. Approving opens the page there.");
-    expect([...m.root.querySelectorAll("button.primary")].map(b => b.textContent)).toEqual(["Approve on Acme Clax"]);
+    expect([...m.root.querySelectorAll("button.primary")].map(b => b.textContent)).toEqual(["Continue to Acme Clax"]);
     expect([...m.root.querySelectorAll(".others button")].map(b => b.textContent)).toEqual(["Not now", "Never for this Clax"]);
     expect(m.root.querySelector(".gbar")).not.toBeNull();
     expect(m.root.querySelector(".dlist, .rcard")).toBeNull();
@@ -59,7 +59,7 @@ describe("ConnectPage", () => {
     const calls = stubFetch({ [LIST]: listed(), [ANSWER]: { request: { status: "open" }, verification_url: "https://clax.example/device?code=ABCD-1234", return_to_kept: true } });
     const m = mount(ConnectPage, {});
     await settle();
-    click(button(m.root, "Approve on Acme Clax")!);
+    click(button(m.root, "Continue to Acme Clax")!);
     await settle();
     expect(calls.at(-1)).toEqual({ url: `/api/remotes/requests/${ID}/answer`, method: "POST", body: { answer: "connect" } });
     expect(assign).toHaveBeenCalledWith("https://clax.example/device?code=ABCD-1234&next=%2Fa%2F7q3k9mzx2b4t");
@@ -71,7 +71,7 @@ describe("ConnectPage", () => {
     stubFetch({ [LIST]: listed({ url: "https://clax.example/a/7q3k9mzx2b4t?thread=t1#c2" }), [ANSWER]: { request: { status: "open" }, verification_url: "https://clax.example/device?code=ABCD-1234", return_to_kept: true } });
     const m = mount(ConnectPage, {});
     await settle();
-    click(button(m.root, "Approve on Acme Clax")!);
+    click(button(m.root, "Continue to Acme Clax")!);
     await settle();
     const sent = new URL(assign.mock.calls[0]![0] as string);
     expect(sent.searchParams.get("code")).toBe("ABCD-1234");
@@ -85,7 +85,7 @@ describe("ConnectPage", () => {
       const m = mount(ConnectPage, {});
       await settle();
       expect(m.root.querySelector(".muted")!.textContent).toBe("Acme Clax is at https://clax.example. You approve on Acme Clax as yourself, then come back here.");
-      click(button(m.root, "Approve on Acme Clax")!);
+      click(button(m.root, "Continue to Acme Clax")!);
       await settle();
       expect(assign, String(url)).toHaveBeenLastCalledWith("https://clax.example/device?code=ABCD-1234");
       document.body.replaceChildren();
@@ -103,7 +103,7 @@ describe("ConnectPage", () => {
     }));
     const m = mount(ConnectPage, {});
     await settle();
-    click(button(m.root, "Approve on Acme Clax")!);
+    click(button(m.root, "Continue to Acme Clax")!);
     await settle();
     expect(m.root.querySelector<HTMLAnchorElement>(".outcome a[target=_blank]")!.href).toBe("https://clax.example/device?code=ABCD-1234");
     expect(assign).not.toHaveBeenCalled();
@@ -211,10 +211,10 @@ describe("ConnectPage", () => {
     }));
     const m = mount(ConnectPage, {});
     await settle();
-    click(button(m.root, "Approve on Acme Clax")!);
+    click(button(m.root, "Continue to Acme Clax")!);
     await vi.waitFor(() => { flush(); expect(m.root.querySelector(".held")?.textContent).toContain(`Confirm in your browser: ${CONFIRM_URL}`); });
     expect(assign).not.toHaveBeenCalled();
-    click(button(m.root, "Approve on Acme Clax")!);
+    click(button(m.root, "Continue to Acme Clax")!);
     await settle();
     expect(sent).toEqual([null, "cf_01"]);
     expect(assign).toHaveBeenCalledWith("https://clax.example/device?code=ABCD-1234&next=%2Fa%2F7q3k9mzx2b4t");
@@ -226,7 +226,7 @@ describe("ConnectPage", () => {
     const m = mount(ConnectPage, {});
     await settle();
     expect(m.root.querySelector("h2")!.textContent).toBe("This request is gone");
-    expect(m.root.querySelector("button")?.textContent).not.toBe("Approve on Acme Clax");
+    expect(m.root.querySelector("button")?.textContent).not.toBe("Continue to Acme Clax");
   });
 
   it("shows names, reasons and URLs as text", async () => {
