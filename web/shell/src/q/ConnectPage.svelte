@@ -7,15 +7,18 @@
   // work on <name>?" (the person's own agent by its harness's product
   // name), the agent's reason and the page it is for, one **Approve on
   // <name>**, and **Not now** and **Never for this Clax** as small
-  // answers. Approving takes this tab to the other Clax's approval page,
-  // which sends it back here with `clax_signin=approved|denied`; once the
-  // request is connected the tab goes on to the page it was for, after a
-  // count the person can stop, when that page is on the origin just
-  // connected (the one address from the agent this page follows), else it
-  // says Connected and links it. A denial
-  // shows on the question. When the approval page would not come back, it
-  // is linked and this page waits for the answer itself. Answers held for
-  // the owner's confirmation say where to confirm, as the inbox card does.
+  // answers. Approving takes this tab to the other Clax's approval page.
+  // When the request's page is on the origin just connected (the one
+  // address from the agent this page follows), that page goes along as
+  // the approval page's `next`, and Approve there opens it; the daemon
+  // completes the connection by itself. Otherwise, and on Deny, the
+  // approval page sends the tab back here with
+  // `clax_signin=approved|denied`; once the request is connected the tab
+  // goes on to that page, after a count the person can stop, or says
+  // Connected and links it. A denial shows on the question. When the
+  // approval page would not come back, it is linked and this page waits
+  // for the answer itself. Answers held for the owner's confirmation say
+  // where to confirm, as the inbox card does.
   import { onMount } from "svelte";
   import type { InboxItem, InboxRemoteRequest } from "../api";
   import { type Held, Refused } from "../held";
@@ -45,6 +48,7 @@
   const name = $derived(r?.name ?? "the other Clax");
   const who = $derived(!item?.agent ? "your agent" : item.agent.own === false ? remoteRequestAgent(item) : harnessLabel(item.agent.harness));
   const target = $derived(r ? r.url ?? r.origin : null);
+  const onward = $derived(r ? pageOnOrigin(r) : null);
 
   /** Waits until the request is no longer open; then, approved there and
    * connected, goes on to its page when that is on the connected origin. */
@@ -58,7 +62,7 @@
   }
 
   function goOn() {
-    going = status === "connected" && r ? pageOnOrigin(r) : null;
+    going = status === "connected" ? onward : null;
   }
 
   async function answer(a: RemoteAnswer) {
@@ -68,7 +72,7 @@
       const res = await answerRemote(r.id, a, waiting?.answer === a ? waiting.held.id : undefined);
       waiting = null;
       if (a === "connect") {
-        page = toApproval(res);
+        page = toApproval(res, onward);
         status = page ? "approving" : "connecting";
         if (page) void settle(true).catch(x => { err = refusal(x); });
       } else {
@@ -111,7 +115,7 @@
       <h2 id="cn-h">Let {who} work on {name}?</h2>
       {#if r.reason}<p class="reason">“{r.reason}”</p>{/if}
       {#if r.url}<p class="for">Page: <span class="url">{r.url}</span></p>{/if}
-      <p class="muted">{r.origin.endsWith(`//${name}`) ? "" : `${name} is at ${r.origin}. `}You approve on {name} as yourself, then come back here.</p>
+      <p class="muted">{r.origin.endsWith(`//${name}`) ? "" : `${name} is at ${r.origin}. `}You approve on {name} as yourself{onward ? ". Approving opens the page there." : ", then come back here."}</p>
       {#if status === "open"}
         {#if came === "denied"}<p class="outcome">You denied it on {name}.</p>{/if}
         {#if waiting}<p class="held" role="status">{waiting.held.message}, then answer again.</p>{/if}
