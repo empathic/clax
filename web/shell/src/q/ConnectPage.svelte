@@ -3,10 +3,11 @@
 <script lang="ts">
   // A connection request's own page, `/inbox?connect=<id>` (spec
   // 2026-10-29-remote-instances §3): where the browser `connect_instance`
-  // opens lands, with no gallery around it. One question, "Connect
-  // <agent> to <name>?", the agent's reason and the page it is for, one
-  // **Connect**, and **Not now** and **Never for this Clax** as small
-  // answers. Connect takes this tab to the other Clax's approval page,
+  // opens lands, with no gallery around it. One question, "Let <agent>
+  // work on <name>?" (the person's own agent by its harness's product
+  // name), the agent's reason and the page it is for, one **Approve on
+  // <name>**, and **Not now** and **Never for this Clax** as small
+  // answers. Approving takes this tab to the other Clax's approval page,
   // which sends it back here with `clax_signin=approved|denied`; once the
   // request is connected the tab goes on to the page it was for, after a
   // count the person can stop, when that page is on the origin just
@@ -21,6 +22,7 @@
   import { refusal } from "../people/refusal";
   import Leaving from "../ui/Leaving.svelte";
   import ThemeSwitch from "../ui/ThemeSwitch.svelte";
+  import { harnessLabel } from "../view/working-model";
   import { remoteRequestAgent } from "./inbox-model";
   import { type RemoteAnswer, answerRemote, pageOnOrigin, remoteRequestItem, toApproval, waitRemote } from "./remote-api";
 
@@ -41,6 +43,7 @@
 
   const r = $derived(item ? item.remote_request ?? null : null);
   const name = $derived(r?.name ?? "the other Clax");
+  const who = $derived(!item?.agent ? "your agent" : item.agent.own === false ? remoteRequestAgent(item) : harnessLabel(item.agent.harness));
   const target = $derived(r ? r.url ?? r.origin : null);
 
   /** Waits until the request is no longer open; then, approved there and
@@ -105,15 +108,15 @@
       <h2 id="cn-h">This request is gone</h2>
       <p class="muted">It was answered, or a day passed. <a href="/inbox">Open the inbox</a></p>
     {:else}
-      <h2 id="cn-h">Connect {remoteRequestAgent(item)} to {name}?</h2>
+      <h2 id="cn-h">Let {who} work on {name}?</h2>
       {#if r.reason}<p class="reason">“{r.reason}”</p>{/if}
-      {#if r.url}<p class="for">To work on <span class="url">{r.url}</span></p>{/if}
-      <p class="muted">{r.origin.endsWith(`//${name}`) ? "" : `${name} is at ${r.origin}. `}Connect takes you to {name}, where you approve as yourself. It brings you back here after.</p>
+      {#if r.url}<p class="for">Page: <span class="url">{r.url}</span></p>{/if}
+      <p class="muted">{r.origin.endsWith(`//${name}`) ? "" : `${name} is at ${r.origin}. `}You approve on {name} as yourself, then come back here.</p>
       {#if status === "open"}
         {#if came === "denied"}<p class="outcome">You denied it on {name}.</p>{/if}
         {#if waiting}<p class="held" role="status">{waiting.held.message}, then answer again.</p>{/if}
         <div class="acts">
-          <button type="button" class="primary" disabled={busy} onclick={() => answer("connect")}>Connect</button>
+          <button type="button" class="primary" disabled={busy} onclick={() => answer("connect")}>Approve on {name}</button>
           <span class="others"><button type="button" class="ghost" disabled={busy} onclick={() => answer("not_now")}>Not now</button><button type="button" class="ghost" disabled={busy} onclick={() => answer("never")}>Never for this Clax</button></span>
         </div>
       {:else if status === "approving"}
