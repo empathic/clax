@@ -188,7 +188,7 @@ export function onArtifactEvent(c: ArtifactController, e: ArtifactEvent): void {
   // carries. An answer older than one shown is dropped (`setTags`).
   if (e.type === "tags" || e.type === "version_tags") {
     const tt = c.tagTicket();
-    getArtifact(c.id).then(d => { if (!c.disposed) c.setTags(tt, { tags: d.artifact.tags ?? [], may: !!d.artifact.may_tag, versions: d.versions }); }, () => {});
+    getArtifact(c.id).then(d => { if (!c.disposed) c.setTags(tt, { tags: d.artifact.tags ?? [], may: !!d.artifact.may_tag, versionTags: Object.fromEntries(d.versions.map(v => [v.n, v.tags ?? []])) }); }, () => {});
   }
   // A sharer turned the Comments switch: off, comment mode ends here too.
   if (e.type === "comments") c.noteComments(e.comments);
@@ -216,7 +216,7 @@ export function onArtifactEvent(c: ArtifactController, e: ArtifactEvent): void {
     const at = c.approvalTicket();
     getArtifact(c.id).then(d => {
       const n = d.artifact.current_version;
-      c.setTags(tt, { tags: d.artifact.tags ?? [], may: !!d.artifact.may_tag, versions: d.versions });
+      c.setTags(tt, { tags: d.artifact.tags ?? [], may: !!d.artifact.may_tag, versionTags: Object.fromEntries(d.versions.map(v => [v.n, v.tags ?? []])) });
       c.takeApproval(at, d.artifact);
       // A working delta heard since the request started is newer than its answer.
       c.set(s => ({ working: c.workingAt > t ? s.working : d.artifact.working ?? [], attention: d.attention ?? s.attention, looked: { ...s.looked, ...d.attention?.looked } }));
