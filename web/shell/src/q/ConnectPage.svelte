@@ -25,8 +25,7 @@
   import { refusal } from "../people/refusal";
   import Leaving from "../ui/Leaving.svelte";
   import ThemeSwitch from "../ui/ThemeSwitch.svelte";
-  import { harnessLabel } from "../view/working-model";
-  import { remoteRequestAgent } from "./inbox-model";
+  import { remoteRequestWho } from "./inbox-model";
   import { type RemoteAnswer, answerRemote, pageOnOrigin, remoteRequestItem, toApproval, waitRemote } from "./remote-api";
 
   const asked = new URLSearchParams(location.search);
@@ -46,7 +45,7 @@
 
   const r = $derived(item ? item.remote_request ?? null : null);
   const name = $derived(r?.name ?? "the other Clax");
-  const who = $derived(!item?.agent ? "your agent" : item.agent.own === false ? remoteRequestAgent(item) : harnessLabel(item.agent.harness));
+  const who = $derived(item ? remoteRequestWho(item) : "your agent");
   const target = $derived(r ? r.url ?? r.origin : null);
   const onward = $derived(r ? pageOnOrigin(r) : null);
 

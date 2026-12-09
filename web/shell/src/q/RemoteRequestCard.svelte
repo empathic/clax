@@ -2,18 +2,19 @@
 
 <script lang="ts">
   // An agent's request to connect this Clax to another Clax instance, in
-  // the owner's inbox (spec 2026-10-29-remote-instances §3): "<agent> wants
-  // to connect to <name> (<origin>) to work on <url>", the agent's reason,
-  // and **Connect**, **Not now** and **Never for this Clax**. Connect
-  // starts this Clax's sign-in there and takes this tab to the instance's
-  // approval page, which comes back to the request's own page here
-  // (`ConnectPage`); when it would not come back, the page is linked
-  // instead. Not now holds the instance's requests off for a day; Never
-  // mutes it until it is unmuted in Settings. While an agent is live an
+  // the owner's inbox (spec 2026-10-29-remote-instances §3): "<who> wants
+  // to work on <name>", the page it asked for, the agent's reason, and
+  // **Continue to <name>**, **Not now** and **Never for this Clax**. The
+  // first starts this Clax's sign-in there and takes this tab to the
+  // instance's approval page, where approving opens the page asked for,
+  // or else comes back to the request's own page here (`ConnectPage`);
+  // when it would not come back, the approval page is linked instead.
+  // Not now holds the instance's requests off for a day; Never mutes it
+  // until it is unmuted in Settings. While an agent is live an
   // answer may wait for the owner's confirmation: the card says where to
   // confirm, and the same answer pressed again presents it. A request
   // whose sign-in is waiting on the other instance says so, and its
-  // Connect continues it. An answered request says how it went. Every
+  // button continues it. An answered request says how it went. Every
   // answer is the owner's browser's (M20); the daemon's refusals show as
   // they are. Names and URLs are text.
   import type { InboxItem, InboxRemoteRequest } from "../api";
@@ -21,7 +22,7 @@
   import { type Held, Refused } from "../held";
   import { refusal } from "../people/refusal";
   import { remoteRequestText } from "./inbox-model";
-  import { type RemoteAnswer, answerRemote, toApproval } from "./remote-api";
+  import { type RemoteAnswer, answerRemote, pageOnOrigin, toApproval } from "./remote-api";
 
   let { item, now }: { item: InboxItem; now?: Date } = $props();
   // The request as an answer made here left it, until the item says so.
@@ -50,7 +51,7 @@
       const res = await answerRemote(r.id, a, waiting?.answer === a ? waiting.held.id : undefined);
       waiting = null;
       if (a === "connect") {
-        page = toApproval(res);
+        page = toApproval(res, pageOnOrigin(r));
         made = "connecting";
       } else {
         made = res.request.status;
@@ -75,7 +76,7 @@
     {#if waiting}<p class="meta held" role="status">{waiting.held.message}, then answer again.</p>{/if}
     {#if r?.remote_id}<p class="meta pending" role="status">Waiting for you to approve on {r.name}.</p>{/if}
     <div class="acts">
-      <button type="button" class="primary" disabled={busy} onclick={() => answer("connect")}>{r?.remote_id ? `Continue on ${r.name}` : "Connect"}</button>
+      <button type="button" class="primary" disabled={busy} onclick={() => answer("connect")}>{r?.remote_id ? `Continue on ${r.name}` : `Continue to ${r?.name ?? "the other Clax"}`}</button>
       <button type="button" class="ghost" disabled={busy} onclick={() => answer("not_now")}>Not now</button>
       <button type="button" class="ghost" disabled={busy} onclick={() => answer("never")}>Never for this Clax</button>
     </div>
