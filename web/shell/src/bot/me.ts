@@ -72,3 +72,8 @@ export const isAdmin = (role: Role | null | undefined): boolean => role === "own
 export function hosted(): Promise<boolean> {
   return fetch("/api/hosted/me").then(r => r.ok, () => false);
 }
+
+/** Whether the hosted daemon here stands in for clax.dev on a developer's machine (`as_clax_dev` in its answer). */
+export function asClaxDev(): Promise<boolean> {
+  return fetch("/api/hosted/me").then(r => (r.ok ? r.json() : null)).then(m => m?.as_clax_dev === true, () => false);
+}

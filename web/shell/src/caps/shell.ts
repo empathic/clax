@@ -21,7 +21,7 @@
 //   `Referrer-Policy: no-referrer` leaves its `document.referrer` empty.
 // This module is a lazy chunk (registry.ts), loaded on the page's first call.
 import { shellPath } from "../route";
-import { hosted } from "../bot/me";
+import { asClaxDev, hosted } from "../bot/me";
 import { showCoachMark } from "../ui/coach-mark";
 import { SHELL_CONTROLS, type ShellControl, findControl, isShellControl, revealIfOutside } from "../ui/shell-controls";
 import { CapError } from "./errors";
@@ -30,7 +30,7 @@ import type { HandlerFactory } from "./host";
 
 /** Where the handler finds a shown control, how it rings one (returning its
  * dismiss, or `null` when nothing was drawn), and the shell's own origin. */
-export type ShellDeps = { find(c: ShellControl): HTMLElement | null; mark(el: HTMLElement): (() => void) | null; origin(): string; hosted?(): Promise<boolean> };
+export type ShellDeps = { find(c: ShellControl): HTMLElement | null; mark(el: HTMLElement): (() => void) | null; origin(): string; hosted?(): Promise<boolean>; asClaxDev?(): Promise<boolean> };
 
 /** What `address()` resolves: the shell's origin and the artifact's address
  * in it, or `null` on an origin no agent can open (not `http`/`https`, or on
@@ -72,7 +72,9 @@ export function makeShellHandler(deps: ShellDeps): HandlerFactory {
           }
           case "address": {
             const a = shellAddress(deps.origin(), env.aid);
-            return a && { ...a, hosted: (await deps.hosted?.()) ?? false };
+            if (!a) return a;
+            const here = (await deps.hosted?.()) ?? false;
+            return { ...a, hosted: here, ...(here && (await deps.asClaxDev?.()) ? { as_clax_dev: true } : {}) };
           }
           default:
             throw new CapError("capability_removed", `shell.${String(method)} is not part of this runtime`);
@@ -93,4 +95,5 @@ export const shellHandler: HandlerFactory = makeShellHandler({
   },
   origin: () => location.origin,
   hosted,
+  asClaxDev,
 });

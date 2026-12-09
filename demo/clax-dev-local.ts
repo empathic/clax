@@ -1,6 +1,6 @@
 // clax.dev on this machine (`just clax-dev-local`):
 //
-//   node demo/clax-dev-local.ts [--fresh] [--owner] [--setup] [--port <8788-8797>] [--no-build] [--no-reel]
+//   node demo/clax-dev-local.ts [--fresh] [--owner] [--setup] [--port <8788-8797>] [--no-build] [--no-reel] [--as-clax-dev]
 //
 // The Worker (crates/clax-worker) under `wrangler dev --local` with the
 // settings a production deploy gives it (crates/clax-worker/deploy.mjs,
@@ -13,7 +13,8 @@
 // reel is served by this process rather than Cloudflare Stream, once
 // //web/reel:reel has built in the background (target/clax-dev-local/
 // reel.log; --no-build or --no-reel serves the one built before).
-// Nothing is seeded.
+// Nothing is seeded. --as-clax-dev has its pages read as clax.dev's do
+// (AS_CLAX_DEV); without it they read as any other hosted Clax's.
 // A change under web/ or crates/ rebuilds the web UI and the Worker and
 // restarts the Worker on the same data; reload the page to see it
 // (--no-build serves the build it started with and watches nothing).
@@ -77,11 +78,12 @@ const { values: opts } = parseArgs({
     port: { type: "string" },
     "no-build": { type: "boolean", default: false },
     "no-reel": { type: "boolean", default: false },
+    "as-clax-dev": { type: "boolean", default: false },
     help: { type: "boolean", short: "h" },
   },
 });
 if (opts.help === true) {
-  console.log("usage: just clax-dev-local [--fresh] [--owner] [--setup] [--port <8788-8797>] [--no-build] [--no-reel]\n  (clax.dev's settings on this machine; data kept in target/clax-dev-local/, --fresh starts over, --owner makes your GitHub account the owner, --setup leaves setup open)");
+  console.log("usage: just clax-dev-local [--fresh] [--owner] [--setup] [--port <8788-8797>] [--no-build] [--no-reel] [--as-clax-dev]\n  (clax.dev's settings on this machine; data kept in target/clax-dev-local/, --fresh starts over, --owner makes your GitHub account the owner, --setup leaves setup open)");
   process.exit(0);
 }
 
@@ -368,6 +370,7 @@ const workerOptions = {
   vars: {
     ...devLocalVars({ githubClientId: github.GITHUB_CLIENT_ID, githubClientSecret: github.GITHUB_CLIENT_SECRET, kek: secrets.CLAX_KEK }),
     ...(opts.owner ? { OWNER_GITHUB: github.OWNER_GITHUB } : {}),
+    ...(opts["as-clax-dev"] ? { AS_CLAX_DEV: "1" } : {}),
     REEL_URL: `${sideBase}/reel.mp4`,
     REEL_POSTER_URL: `${sideBase}/reel-poster.jpg`,
   },

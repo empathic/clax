@@ -732,11 +732,13 @@ an invite rather than GitHub.
 clax-dev-local --no-reel` (its output in `target/onboarding/stand-in.log`)
 and, once it is up, `just watch` on this checkout's dev home; exiting
 stops both. `--fresh` starts both over: the stand-in's data and this checkout's dev home.
-`--port` picks the stand-in's port. An agent started with `just dev claude`
-connects to the stand-in as to any other hosted Clax, asking in your own
-Clax first. `CLAX_PUBLIC_ORIGIN=http://localhost:8788 just dev claude`
-signs in to it as an agent does to clax.dev, on its approval page; only a
-debug build reads that variable.
+`--port` picks the stand-in's port. The stand-in is any other hosted Clax:
+an agent started with `just dev <harness>` asks in your own Clax before it
+connects, and the Start here page says so. `--as-clax-dev` makes it
+clax.dev: its pages read as clax.dev's, and that agent signs in on its
+approval page, as one does to clax.dev. Only a debug build and a stand-in on
+localhost can do this (`CLAX_PUBLIC_ORIGIN`, which `just dev` sets from
+`target/onboarding/public-origin`, and the stand-in's `AS_CLAX_DEV`).
 
 **The Start here page: `just quickstart-preview`.** Serves `web/quickstart`
 from disk at http://localhost:8770/ (another free port when that one is

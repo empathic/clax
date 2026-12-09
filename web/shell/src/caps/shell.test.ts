@@ -129,6 +129,11 @@ describe("the shell capability", () => {
     // A hosted Clax says so, whatever its address.
     const standIn = makeShellHandler({ find: () => null, mark: () => null, origin: () => "http://localhost:8788", hosted: async () => true })({ aid: "abcd1234efgh" } as CapEnv, {} as Grants);
     await expect(standIn.call("address", [])).resolves.toEqual({ origin: "http://localhost:8788", url: "http://localhost:8788/a/abcd1234efgh", hosted: true });
+    // A stand-in for clax.dev says that too; a local daemon is never asked.
+    const asClaxDev = makeShellHandler({ find: () => null, mark: () => null, origin: () => "http://localhost:8788", hosted: async () => true, asClaxDev: async () => true })({ aid: "abcd1234efgh" } as CapEnv, {} as Grants);
+    await expect(asClaxDev.call("address", [])).resolves.toEqual({ origin: "http://localhost:8788", url: "http://localhost:8788/a/abcd1234efgh", hosted: true, as_clax_dev: true });
+    const notHosted = makeShellHandler({ find: () => null, mark: () => null, origin: () => "http://localhost:7480", hosted: async () => false, asClaxDev: async () => true })({ aid: "abcd1234efgh" } as CapEnv, {} as Grants);
+    await expect(notHosted.call("address", [])).resolves.toEqual({ origin: "http://localhost:7480", url: "http://localhost:7480/a/abcd1234efgh", hosted: false });
     expect(marked).toEqual([]);
   });
 

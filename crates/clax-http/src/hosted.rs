@@ -143,6 +143,10 @@ pub struct Hosted {
     /// Where the landing page's reel is served from ([`Hosted::with_reel`]);
     /// `None` serves it only if the quickstart release carries it.
     pub reel: Option<Reel>,
+    /// Whether this instance stands in for clax.dev on a developer's
+    /// machine ([`Hosted::with_as_clax_dev`]): its pages then read as
+    /// clax.dev's do.
+    pub as_clax_dev: bool,
     /// A request for the public or content host came from a loopback peer
     /// with `behind_cloudflare` off, and was logged ([`Hosted::note_peer`]).
     proxy_noted: std::sync::atomic::AtomicBool,
@@ -415,6 +419,7 @@ impl Hosted {
             sites: None,
             name: None,
             reel: None,
+            as_clax_dev: false,
             proxy_noted: std::sync::atomic::AtomicBool::new(false),
         })
     }
@@ -492,6 +497,15 @@ impl Hosted {
     /// served from the quickstart release, if it carries them).
     pub fn with_reel(self, reel: Option<Reel>) -> Hosted {
         Hosted { reel, ..self }
+    }
+
+    /// This hosted mode standing in for clax.dev when `on`: kept only at
+    /// an `http://` origin, which hosted mode takes on localhost alone.
+    pub fn with_as_clax_dev(self, on: bool) -> Hosted {
+        Hosted {
+            as_clax_dev: on && !self.secure,
+            ..self
+        }
     }
 
     /// Whether this hosted mode serves the bundled documents at `/terms`
@@ -2206,6 +2220,9 @@ mod tests {
                 .contains("Secure")
         );
         assert!(Hosted::new("http://clax.example", None).is_none());
+        // Only an instance on localhost can stand in for clax.dev.
+        assert!(local.with_as_clax_dev(true).as_clax_dev);
+        assert!(!h.with_as_clax_dev(true).as_clax_dev);
     }
 
     #[test]

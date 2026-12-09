@@ -177,8 +177,12 @@
   const HERE_LOCAL = /\.localhost$/.test(location.hostname);
   /** Whether the shell says the Clax framing this page is a hosted one: its sites may be on `.localhost` too. */
   let HOSTED_HERE = false;
+  /** Whether the hosted Clax here stands in for clax.dev on a developer's machine (it says so): the page then reads as it does on clax.dev. */
+  let AS_CLAX_DEV = false;
   /** The hosted Clax this copy of the page is on, when the shell says so and it is not clax.dev: its origin, else null. */
-  const hereHosted = () => (HOSTED_HERE && SHELL && SHELL !== "https://clax.dev" ? SHELL : null);
+  const hereHosted = () => (!AS_CLAX_DEV && HOSTED_HERE && SHELL && SHELL !== "https://clax.dev" ? SHELL : null);
+  /** Where the sign-in link goes: the hosted Clax here, else clax.dev. */
+  const signInAt = () => hereHosted() || (AS_CLAX_DEV && SHELL) || CLAXDEV;
   /** A hosted Clax's name in the page's text, as CLAXNAME is CLAXDEV's. */
   const nameOf = (origin) => { const u = new URL(origin); return /^(localhost|127\.0\.0\.1|\[::1\])$/.test(u.hostname) ? `this Clax (${u.host})` : u.host; };
   /** How a link to CLAXDEV opens: in the top window on the landing page, else in a new tab. */
@@ -200,7 +204,7 @@
   /** Takes `address()`'s answer, `{origin, url}` or null; anything else is ignored. */
   function placed(a) {
     if (!a || typeof a.origin !== "string" || typeof a.url !== "string") return;
-    SHELL = a.origin; PAGE_URL = a.url; HOSTED_HERE = a.hosted === true;
+    SHELL = a.origin; PAGE_URL = a.url; HOSTED_HERE = a.hosted === true; AS_CLAX_DEV = a.as_clax_dev === true;
   }
   const GH = '<svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>';
 
@@ -231,9 +235,9 @@
     // Getters: a copy on another hosted Clax names that Clax, known once the shell answers.
     signin: { kind: "terminal", kicker: "Start", sub: "With your GitHub account",
       get title() { const h = hereHosted(); return `Sign in to ${h ? nameOf(h) : "clax.dev"}`; },
-      get cta() { return `<a class="gh" href="${hereHosted() || CLAXDEV}${SIGNIN}"${OUT}>${GH}Sign in with GitHub</a>`; },
+      get cta() { return `<a class="gh" href="${signInAt()}${SIGNIN}"${OUT}>${GH}Sign in with GitHub</a>`; },
       get body() { const h = hereHosted(); return `<p>Start with your ${h ? `account on ${nameOf(h)}` : "clax.dev account"}. It's where your pages get public links, where you share them, and where comments come back from.</p>
-        <a class="gh wide" href="${h || CLAXDEV}${SIGNIN}"${OUT}>${GH}Sign in with GitHub</a>
+        <a class="gh wide" href="${signInAt()}${SIGNIN}"${OUT}>${GH}Sign in with GitHub</a>
         ${LANDING ? `<p class="muted-note">You go to GitHub to sign in, then land on your own copy of this page.</p>` : `<p class="muted-note">Sign-in opens in a new tab; this one stays here. Come back when you're done.</p>`}
         <p class="muted-note">Already signed in? Press its ✓ to mark it done.</p>`; } },
     install: { kicker: "Bring your own agent", title: "Bring your own agent", sub: "Install the Clax plugin",
@@ -296,7 +300,7 @@
       // connected from the reader's own Clax first.
       get body() { return `<p>Ask your agent, in its chat, to watch this page:</p>
         ${cmd(PAGE_URL ? `Watch ${PAGE_URL} for my comments.` : `Watch the page "${PAGE_NAME}" (${ARTIFACT}) for my comments.`, { plain: true })}
-        ${HERE_LOCAL && !HOSTED_HERE ? "" : !hereHosted() && CLAXDEV === "https://clax.dev" ? "<p>The first time, clax.dev opens in your browser and asks you to approve your agent. Press <b>Approve</b>, then come back to this tab.</p>" : `<p>The first time, your browser asks if your agent can work on ${hereHosted() ? nameOf(hereHosted()) : CLAXNAME}. Press <b>Continue</b>, then <b>Approve</b>. Approving brings you back to this page.</p>`}
+        ${HERE_LOCAL && !HOSTED_HERE ? "" : !hereHosted() && (AS_CLAX_DEV || CLAXDEV === "https://clax.dev") ? "<p>The first time, clax.dev opens in your browser and asks you to approve your agent. Press <b>Approve</b>, then come back to this tab.</p>" : `<p>The first time, your browser asks if your agent can work on ${hereHosted() ? nameOf(hereHosted()) : CLAXNAME}. Press <b>Continue</b>, then <b>Approve</b>. Approving brings you back to this page.</p>`}
         <p>Your agent shows up in this page's agent list. A comment you send it here reaches it, and it publishes a new version of this page and replies. To check, leave a comment here, write <code>@agent hello</code>, and send it.</p>`; } },
     fork: { kind: "small", kicker: "Next", title: "Make it yours", sub: "Fork any page into your own copy", starter: `Fork the page "${PAGE_NAME}" (${ARTIFACT}) into a page of my own, open it, and watch it.`,
       body: `<p>Fork any page into your own copy that you can change however you like. Press <b>Fork</b> in its top bar (on a phone, it's in the ⋯ menu). Or ask your agent or ClaxBot, as below.</p>
@@ -824,6 +828,13 @@
   new ResizeObserver(() => drawEdges()).observe(chart);
   countIdeas();
 
+  // A stand-in for clax.dev tells its landing page so: the shell around it posts once.
+  if (LANDING) addEventListener("message", (e) => {
+    if (AS_CLAX_DEV || e.origin !== location.origin || e.source !== parent || e.data !== "clax:as-clax-dev") return;
+    AS_CLAX_DEV = true;
+    if (selected === "attach") select(selected, { quiet: true });
+  });
+
   (async () => {
     const c = window.claude;
     if (!c || typeof c.use !== "function") return;
@@ -834,7 +845,7 @@
       syncShow(panel); syncShow(chart);
       try { placed(await shell.address()); } catch (_) {}
       // The open panel names PAGE_URL: draw it again with the shell's answer, keeping its scroll.
-      if (hereHosted() && els.signin) {
+      if ((hereHosted() || AS_CLAX_DEV) && els.signin) {
         els.signin.querySelector(".t").textContent = NODES.signin.title;
         const cta = els.signin.querySelector(".cta");
         if (cta) cta.innerHTML = NODES.signin.cta;
