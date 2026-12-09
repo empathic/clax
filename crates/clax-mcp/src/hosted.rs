@@ -54,11 +54,20 @@ struct State {
 
 impl Hosted {
     /// No hosted Clax reached yet. The public Clax is
-    /// [`clax_core::hosted::PUBLIC_ORIGIN`].
+    /// [`clax_core::hosted::PUBLIC_ORIGIN`]; a debug build takes
+    /// `CLAX_PUBLIC_ORIGIN` in its place, so a stand-in is signed in to
+    /// as clax.dev is.
     pub fn new(home: Home) -> Hosted {
+        #[cfg(debug_assertions)]
+        let dev = std::env::var("CLAX_PUBLIC_ORIGIN").ok();
+        #[cfg(not(debug_assertions))]
+        let dev: Option<String> = None;
         Hosted {
             home,
-            public_origin: clax_core::hosted::PUBLIC_ORIGIN.to_string(),
+            public_origin: dev
+                .map(|o| o.trim_end_matches('/').to_string())
+                .filter(|o| !o.is_empty())
+                .unwrap_or_else(|| clax_core::hosted::PUBLIC_ORIGIN.to_string()),
             machine: clax_core::hosted::machine_name(),
             state: Arc::default(),
         }

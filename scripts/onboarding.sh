@@ -5,7 +5,9 @@
 # target/onboarding/stand-in.log, shows that output until the stand-in is up
 # (its address and sign-in links), then runs this checkout's dev Clax in the
 # foreground (`just watch`). When that ends, it stops the stand-in by its
-# PID.
+# PID. It prints the two ways to start an agent against the stand-in: as
+# clax.dev (CLAX_PUBLIC_ORIGIN, which only a debug build reads) and as any
+# other hosted Clax.
 #
 # --fresh starts both sides over: the stand-in's data (its own
 # --fresh) and this checkout's dev home, which is deleted only when it is the
@@ -17,11 +19,12 @@ cd "$(dirname "$0")/.."
 
 usage() { echo "usage: just onboarding [--fresh] [--port <8788-8797>]" >&2; exit 2; }
 fresh=""
+stand_in_port=8788
 stand_in_args=(--no-reel)
 while [ $# -gt 0 ]; do
     case "$1" in
         --fresh) fresh=1; stand_in_args+=(--fresh); shift ;;
-        --port) [ $# -ge 2 ] || usage; stand_in_args+=(--port "$2"); shift 2 ;;
+        --port) [ $# -ge 2 ] || usage; stand_in_port="$2"; stand_in_args+=(--port "$2"); shift 2 ;;
         *) usage ;;
     esac
 done
@@ -88,6 +91,9 @@ done
 show
 echo
 echo "clax onboarding: the stand-in's further output goes to $log. It stops when the dev Clax below exits."
+echo "clax onboarding: an agent, in another terminal:"
+echo "  as on clax.dev:        CLAX_PUBLIC_ORIGIN=http://localhost:$stand_in_port just dev claude"
+echo "  as on any other Clax:  just dev claude"
 echo
 
 scripts/watch.sh
