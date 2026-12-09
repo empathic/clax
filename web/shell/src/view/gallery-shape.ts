@@ -3,14 +3,16 @@
 // inline `clax-shape` script (`shell/index.html`) reads it where the page
 // carries no bootstrap block (the local owner's every load, and any load
 // through history), and for the heights the block cannot say. Kept in
-// `localStorage` under `SHAPE_KEY`, one entry per page (`topOf`'s path),
-// as the artifact page keeps its drawer: small, validated on the way in
-// and out, and never in the way (storage that throws keeps nothing).
+// `localStorage` under `SHAPE_KEY`, one entry per page (`shapeKeyOf`'s
+// key: each Settings screen its own, a queue's view and a report's each
+// one for every queue), in the shell's kept shapes (`kept-shape.ts`): small, validated on the way
+// in and out, and never in the way (storage that throws keeps nothing).
 //
 // An entry holds the window's width it was measured at (`w`: its heights
 // apply at that width only), the header links' width (`links`), the
 // heights the usage banner, the inbox summary and the tag bar took with
-// their margins (`ban`, `sum`, `tb`: 0 when not shown), and, on the
+// their margins (`ban`, `sum`, `tb`: 0 when not shown), on a page beside
+// the gallery the height its content took in `main` (`ph`), and, on the
 // gallery's list, its cards: under Needs your eyes (`need`) and in the
 // rest (`rest`), each counting the New tile where it leads that group,
 // the height the needs group took without its margin (`nh`: its cards'
@@ -19,8 +21,9 @@
 // Who the browser is matters to none of it beyond a count, and signing
 // out of a hosted Clax forgets it all (`hosted/signout.ts`).
 
-/** Where the shapes are kept. */
-export const SHAPE_KEY = "clax.shape";
+import { keepEntry, outerHeight, readShapes } from "./kept-shape";
+
+export { SHAPE_KEY, forgetShapes, outerHeight } from "./kept-shape";
 
 export type Shape = {
   w: number;
@@ -28,6 +31,7 @@ export type Shape = {
   ban: number;
   sum: number;
   tb: number;
+  ph?: number;
   need?: number;
   nh?: number;
   rest?: number;
@@ -35,8 +39,13 @@ export type Shape = {
   empty?: boolean;
 };
 
-const NUMBERS = ["w", "links", "ban", "sum", "tb", "need", "nh", "rest", "tile"] as const;
-const PAGE = /^\/[a-z]*$/;
+const NUMBERS = ["w", "links", "ban", "sum", "tb", "ph", "need", "nh", "rest", "tile"] as const;
+const PAGE = /^\/([a-z]*|settings\/[a-z-]+|queues\/\*(\/\*)?)$/;
+
+/** The key the page at `path` keeps its shape under: its path, with a
+ * queue's view and a report's each under one key for every queue (the
+ * inline `clax-shape` script reads it the same way). */
+export const shapeKeyOf = (path: string): string => path.replace(/^\/queues\/[^/]+\/[^/]+$/, "/queues/*/*").replace(/^\/queues\/[^/]+$/, "/queues/*");
 
 /** `s` with only its finite, non-negative numbers and a boolean `empty`; null when no `w`. */
 export function cleanShape(s: unknown): Shape | null {
@@ -51,56 +60,28 @@ export function cleanShape(s: unknown): Shape | null {
   return { links: 0, ban: 0, sum: 0, tb: 0, ...out } as Shape;
 }
 
-function readAll(store: Storage): Record<string, Shape> {
-  try {
-    const all = JSON.parse(store.getItem(SHAPE_KEY) ?? "{}") as unknown;
-    if (!all || typeof all !== "object") return {};
-    const out: Record<string, Shape> = {};
-    for (const [k, v] of Object.entries(all)) {
-      const s = PAGE.test(k) ? cleanShape(v) : null;
-      if (s) out[k] = s;
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
-/** The shape kept for the page at `path` (a `topOf` path), or null. */
+/** The shape kept under `path` (a `shapeKeyOf` key), or null. */
 export function keptShape(path: string, store: Storage = localStorage): Shape | null {
-  return readAll(store)[path] ?? null;
+  return PAGE.test(path) ? cleanShape(readShapes(store)[path]) : null;
 }
 
 /** Keeps `s` as the shape of the page at `path`. */
 export function keepShape(path: string, s: Shape, store: Storage = localStorage): void {
   const clean = cleanShape(s);
-  if (!clean || !PAGE.test(path)) return;
-  try {
-    store.setItem(SHAPE_KEY, JSON.stringify({ ...readAll(store), [path]: clean }));
-  } catch { /* not kept */ }
-}
-
-/** Forgets every page's shape. */
-export function forgetShapes(store: Storage = localStorage): void {
-  try { store.removeItem(SHAPE_KEY); } catch { /* none kept */ }
-}
-
-/** `el`'s height with its vertical margins, 0 when it is not laid out. */
-export function outerHeight(el: Element | null): number {
-  if (!el) return 0;
-  const h = el.getBoundingClientRect().height;
-  if (!h) return 0;
-  const cs = getComputedStyle(el);
-  return h + (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0);
+  if (clean && PAGE.test(path)) keepEntry(path, clean, store);
 }
 
 /** The cards the gallery's list showed: under Needs your eyes, in the rest, the New tile, and none at all. */
 export type Cards = { need: number; rest: number; tile: boolean; empty: boolean };
 
 /** The shape of the page now in `doc` (the header's links, and in `main`
- * the banner, the summary and the tag bar), with the list's `cards`. */
+ * the banner, the summary and the tag bar, and a page beside the gallery's
+ * height from `main`'s content top), with the list's `cards`. */
 export function measureShape(doc: Document, cards?: Cards): Shape {
   const main = doc.querySelector("main.gal");
+  // A page beside the gallery: what `main` shows in the skeleton's place
+  // (the page, or the line saying this browser has no inbox).
+  const shown = main && doc.documentElement.dataset.page === "page" ? [...main.children].filter(c => !c.matches(".gskel, .gpage.pending")) : [];
   const s: Shape = {
     w: doc.defaultView?.innerWidth ?? 0,
     links: doc.querySelector(".gbar > .glinks")?.getBoundingClientRect().width ?? 0,
@@ -108,6 +89,10 @@ export function measureShape(doc: Document, cards?: Cards): Shape {
     sum: outerHeight(main?.querySelector(":scope > .inbox-sum:not([hidden])") ?? null),
     tb: outerHeight(main?.querySelector(":scope > .tagbar") ?? null),
   };
+  if (main && shown.length) {
+    const top = main.getBoundingClientRect().top + (parseFloat(getComputedStyle(main).paddingTop) || 0);
+    s.ph = Math.max(0, ...shown.map(c => c.getBoundingClientRect().bottom - top));
+  }
   if (!cards) return s;
   const tile = cards.tile ? 1 : 0;
   const nh = main?.querySelector(":scope > .grp.needs")?.getBoundingClientRect().height ?? 0;
