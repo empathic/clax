@@ -250,6 +250,11 @@ test("one tab moving between the gallery and two artifacts holds at most one str
   });
   const counts: number[] = [];
   const times: number[] = [];
+  // A renderer that crashes ends the step's wait with an empty protocol
+  // error: the failure names the crash, so it does not read as a view that
+  // never came up.
+  let crashed = false;
+  page.on("crash", () => { crashed = true; });
 
   /** Runs `go`; the view it leads to must come up, and the daemon must hold
    * at most one stream once the step settles. Each step's time is logged,
@@ -257,7 +262,7 @@ test("one tab moving between the gallery and two artifacts holds at most one str
   const step = async (label: string, go: () => Promise<unknown>, ready: () => Promise<void>) => {
     const t0 = Date.now();
     await go();
-    await ready().catch(e => { throw new Error(`${label} never became ready (streams open after each step: ${[...counts, "?"].join(",")})\n${e}`); });
+    await ready().catch(e => { throw new Error(`${label} ${crashed ? "crashed the tab's renderer" : "never became ready"} (streams open after each step: ${[...counts, "?"].join(",")})\n${e}`); });
     const ms = Date.now() - t0;
     // The daemon sees a closed stream go once the connection closes.
     let open = (await streams()).open;
