@@ -231,7 +231,7 @@
       {:else if decided === "denied" && queueOnly}
         <p>Denied: it may not ask you for a report queue.{back ? "" : " You can close this tab."}</p>
       {:else if decided === "approved"}
-        <p><strong>{device ? device.client_name : "That Clax"}</strong> is signed in as you. It shows in Settings under {isApp ? "Account, Devices" : "Agents & machines, Agent tokens"}, where you can revoke it.{back ? "" : " You can close this tab."}</p>
+        <p><strong>{device ? device.client_name : "That Clax"}</strong> is signed in as you. It shows in Settings under {isApp ? "Account, Devices" : "Agents & machines, Agent tokens"}, where you can revoke it.{back || onward ? "" : " You can close this tab."}</p>
         <div class="acts"><a class="go" href={isApp ? "/settings/account#hd-h" : "/settings/agents#ht-h"}>Open Settings</a></div>
       {:else if decided === "denied"}
         <p>Denied: that Clax is not signed in.{back ? "" : " You can close this tab."}</p>

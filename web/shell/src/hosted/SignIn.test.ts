@@ -191,6 +191,7 @@ describe("opening the page after Approve", () => {
     expect(m.root.querySelector('[data-testid="device-return"]')!.textContent).toBe("Approving opens the page.");
     await press(m, "Approve");
     expect(assign).toHaveBeenCalledWith(PAGE);
+    expect(m.root.textContent).not.toContain("You can close this tab.");
     document.body.replaceChildren();
     const denied = await at(withNext(PAGE), { return_to: null });
     await press(denied, "Deny");
