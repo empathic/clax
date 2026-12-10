@@ -52,14 +52,16 @@ export const inboxPage = () => import("../q/InboxPage.svelte");
 export const summary = () => import("../q/GallerySummary.svelte");
 
 /** The gallery shell's pages besides the gallery and the inbox, each its own chunk. */
-export type Page = "tags" | "queues" | "settings" | "people" | "admin" | "me" | "audit";
+export type Page = "tags" | "queues" | "settings" | "inspect" | "people" | "admin" | "me" | "audit";
 const PAGES: Partial<Record<Page, () => Promise<{ default: unknown }>>> = {
   tags: () => import("./TagsPage.svelte"),
   queues: () => import("../queues/Queues.svelte"),
   settings: () => import("../settings/Settings.svelte"),
+  inspect: () => import("../inspect/InspectPage.svelte"),
 };
 
-/** `/tags`, `/queues` and `/settings` (with its screens, `/settings/<screen>`): mounts
+/** `/tags`, `/queues`, `/settings` (with its screens, `/settings/<screen>`) and
+ * `/inspect/<id>` (a clax's Inspect page): mounts
  * that page (its own chunk) at the end of `target`, following the page's
  * stream; `ready` is called once the page shows its first data, `failed`
  * when its chunk could not load. The result removes it. A page that moved into Settings

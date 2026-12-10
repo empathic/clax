@@ -3677,6 +3677,27 @@ back and forward carry it to the frame, and a fragment change inside the page
 (a link or a script) replaces the address bar's fragment without a history
 entry of the shell's own; copy link includes it.
 
+`/inspect/<id>` is the clax's Inspect page, one of the gallery's pages,
+which the artifact view's more menu opens (Inspect): what the clax is, what
+it holds and what it has done, read-only, each part a tab. Its query holds
+what is open: `tab` (`files`, the default, `declares`, `data` or `runs`),
+`v` (a version; the current version without it), `file` (a file's
+published path), `c` (a collection of documents) and `run` (a run's ID), so
+a view is linked and reloaded as it was; each choice is a history entry.
+Every part reads the routes the shell already reads, with the viewer's own
+rights: Files a version's files (`GET /api/artifacts/<id>`, each file's
+bytes from `GET /api/artifacts/<id>/versions/<n>/files/<path>`, shown as
+text or, for a raster image, drawn from its bytes, never rendered as
+markup); Declares `GET /api/artifacts/<id>/permissions`; Data `GET
+/api/artifacts/<id>/docs:collections` and `GET /api/artifacts/<id>/docs`;
+Runs `GET /api/bot/runs?artifact=` and, for a run open, `GET
+/api/bot/runs/<id>` and its events. A route that refuses the viewer leaves
+its part empty, saying nothing of what exists.
+The more menu lists Inspect in every browser view of a clax that is not
+deleted, outside the Clax app: on a local daemon to every browser, on a
+hosted one to a signed-in member, since the hosted gate sends a guest or a
+visitor with no session to sign in at every gallery page.
+
 ### The Clax app
 
 The Clax app (`apps/clax_app`, Android, macOS, iPhone and iPad) runs
@@ -4586,10 +4607,23 @@ its members and its service grants:
 | `GET /api/queues` | | `{queues: [{id, name, origins, reporters_see, created_at, role, member}]}`, oldest first: the queues the caller made or is a member of; for the owner and the instance's administrators, every live queue, `role` `admin` and `member` false where they are no member (an agent's `queue_list` reads its person's queues alone, without `member`) |
 | `POST /api/queues` | `{name, origins?, reporters_see?}` | 201 `{queue}`: the caller is its maker, listed first among its members as `admin`; a connected person who administers nothing makes one only while `queues.members_create` is on (below), else 403 `queues_admin_only` |
 | `PATCH /api/queues/<qid>`, `DELETE /api/queues/<qid>` | `{name?, origins?, reporters_see?}` | `{queue}`; 204 |
-| `GET /api/queues/<qid>/members` | | `{members: [{public_id, name, role, maker, owner}]}`: the maker first (`maker` true, always `admin`), then in the order they were added; `owner` marks the owner, whose `public_id` is their viewer's (`*owner` before they have one) |
+| `GET /api/queues/<qid>/members` | | `{members: [{public_id, name, role, maker, owner}], pending: [{id, github_login, role, created_at}], github_logins}`: the maker first (`maker` true, always `admin`), then in the order they were added; `owner` marks the owner, whose `public_id` is their viewer's (`*owner` before they have one). `pending`: the GitHub logins added who have not signed in here yet, oldest first; `github_logins` (`true` on a hosted Clax, where people sign in with GitHub) says whether adding by login is offered |
 | `PUT /api/queues/<qid>/members/<public_id>`, `DELETE` the same | `{role}` (`admin` or `triage`) | 204: adds a connected, unrevoked person, or the owner (`*owner` or the owner's public ID), or changes their role; removes one. 404 `not_found` for anyone else; 400 `queue_maker` for the maker, who stays its admin |
+| `PUT /api/queues/<qid>/members` | `{github_login, role}` | 201 `{member}` (as `members` lists one) when a GitHub account with that login (a leading `@` dropped, any case) has signed in here: its person, or the owner, is a member at once at `role`, or takes it; else 201 `{invite: {id, github_login, role, created_at}}` (as `pending` lists one), which that account's first GitHub sign-in here makes a membership (adding it again changes its role). 400 `invalid_login`, `queue_maker` (the maker's login); 429 `limit_reached` (100 waiting); 404 `not_found` for a blocked account's or a revoked person's; 409 `github_sign_in_off` where no one signs in with GitHub (a local Clax, or a hosted one without GitHub sign-in; `github_logins` false), keeping nothing. An invite is to the login, not to the account: whichever account holds that login when it signs in becomes the member, and an invite waits until it is removed |
+| `DELETE /api/queues/<qid>/members/pending/<id>` | | 204: removes a login still waiting (`pending`'s `id`); one that is none changes nothing |
 | `GET /api/queues/<qid>/people?q=<text>` | | `{people: [{public_id, name, avatar_url, owner}]}`: at most 20 of the people an admin may add, the owner first, then by name: the owner and the connected, unrevoked people (a hosted Clax's members) whose name holds `q` ignoring case, or whose public ID is `q`; `avatar_url` their linked GitHub account's. Nothing else of a person (`GET /api/people` stays the owner's). A blank `q` finds no one; one over 100 characters is 400 `invalid_argument` |
 | `GET /api/queues/<qid>/service-grants`, `POST` the same `{name}`, `DELETE …/<gid>` | | as in "Report queue routes" below |
+
+Someone newly a member of a queue, by either `PUT` (at once, or at the
+sign-in that binds their invite), gets one inbox item of kind `access`
+(`access: {queue_id, queue_name, role, by}`: the queue's name as it is
+now, `null` once it is gone, with `gone` true; `by` the adder's name, or
+`null`; `url` `/queues`), the owner too; a role change, being added again
+after a removal, and an admin adding themselves make none. Audit: each
+member change is `queue.update {queue_id, op: "member", member, role}`
+(`role` null for a removal), each invite `queue.update {queue_id, op:
+"invite", member: <login>, role}` (`role` null when removed; binding it
+records the member change).
 
 The owner and the instance's administrators (the owner and the people the
 owner makes admin, as ClaxBot's admin pages name them) oversee every
@@ -6086,6 +6120,9 @@ An item is made in the same transaction as its source:
   version to a public Clax was refused (the public copy moved, the remote
   unreachable, its token revoked there): one item per artifact, remote and
   version. It adds `push: {n, origin, code, message, url}`.
+- **`access`**: for its person (the owner too), they were added to a
+  report queue, once per queue ("Administering a queue"). It adds
+  `access: {queue_id, queue_name, role, by}`; `url` is `/queues`.
 
 No connected person gets an item about a live page, and a revoked person
 gets none.
@@ -6985,6 +7022,8 @@ router), and a test fails when it differs:
 | `DELETE /api/queues/{qid}` | Denied | yes: 403 `not_for_agents` |
 | `PATCH /api/queues/{qid}` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/queues/{qid}/members` | Denied | yes: 403 `not_for_agents` |
+| `PUT /api/queues/{qid}/members` | Denied | yes: 403 `not_for_agents` |
+| `DELETE /api/queues/{qid}/members/pending/{id}` | Denied | yes: 403 `not_for_agents` |
 | `DELETE /api/queues/{qid}/members/{public_id}` | Denied | yes: 403 `not_for_agents` |
 | `PUT /api/queues/{qid}/members/{public_id}` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/queues/{qid}/people` | Denied | yes: 403 `not_for_agents` |
@@ -7050,6 +7089,7 @@ router), and a test fails when it differs:
 | `GET /connect/b/{code}` | Denied | no |
 | `GET /healthz` | Denied | no |
 | `GET /inbox` | Denied | no |
+| `GET /inspect/{aid}` | Denied | no |
 | `GET /login` | Denied | no |
 | `ANY /mcp` | Denied | no |
 | `POST /mcp/json` | Denied | no |
@@ -10581,6 +10621,7 @@ handle, `*system` as "Clax".
 | `GET /api/agents` | as before; ClaxBot is listed first (`handle: "claxbot"`, `builtin: true`, `live`, or `unavailable: no_flag\|no_credits\|not_configured\|model_not_priced`) where the caller may send | — |
 | `POST /api/bot/runs {thread_ids, artifact_id}`; a send or batch with `to: "claxbot"`; `POST /api/artifacts:new` with `build: "claxbot"`; a person's comment on a thread whose last run ended | the sender (a person, or their agent: the run acts for that person); SameOrigin | `bot.run_start`, or `bot.refused` and 403 `no_flag`, `credits_exhausted`, `not_configured` or `model_not_priced` before any model call |
 | `GET /api/bot/runs?artifact=`, `GET /api/bot/runs/<id>`, `GET /api/bot/runs/<id>/events` | the person a run acts for, admins, and anyone who may read its artifact (read-only); a live page's runs the owner's alone; on a hosted Clax an admin as below | `view.run` |
+| `GET /api/artifacts/<id>/runs` → `{runs}`: every run on the clax of every kind, newest first (at most 100), without steps, each as `GET /api/bot/runs?artifact=` shows it with `origin` (`thread`, `brief`, `agent` a run of the clax's agents, `page` such a run its page started, `eval` a trial of an eval of one of its packs, `other` a host's run bound into it), `agent` (`<pack>/<agent>` or a variant's path, for `agent`, `page` and `eval`; `null` otherwise and to an overseer) and `eval` (the trial's eval ID, else `null`) | whoever may list `GET /api/bot/runs?artifact=` (else 404), each run as that route and `GET /api/bot/runs/<id>` show it: a thread's or a brief's run every such caller's; an agent's, a page's and an eval's their person's and admins' alone; agents 403 `not_for_agents` | — |
 | `POST /api/bot/runs/<id>/cancel`, `GET /api/bot/runs/<id>/draft/<path>` | the person it acts for and admins (403 `not_permitted`, a draft 404); on a hosted Clax a draft for an admin only at an artifact they made | `bot.cancel` |
 | `GET /api/admin/people`, `PUT …/<person>/flags`, `…/credits` | admins | `view.admin {page: people}`, `admin.flag`, `admin.credits` |
 | `PUT /api/admin/people/<person>/role {role}` | the owner alone (403 `owner_only`); the owner's own role 400 `owner_role` | `admin.role` |
