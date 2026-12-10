@@ -18,7 +18,7 @@
   import { partFailed } from "../conn-notice";
   import type VersionPanelT from "./VersionPanel.svelte";
 
-  let { shown, latest, newer = null, dot, open, onToggle, onLatest, input, hrefFor, onChoose, live, candidates = [] }: {
+  let { shown, latest, newer = null, dot, open, onToggle, onLatest, input, hrefFor, onChoose, live, candidates = [], inspect = false }: {
     shown: number; latest: number; dot: boolean; open: boolean; onToggle(): void; input: () => RowInput; hrefFor(n: number): string; onChoose(n: number): void;
     /** The newest version the event stream announced past `latest`, if any. */
     newer?: number | null;
@@ -28,6 +28,8 @@
     live?: boolean;
     /** The artifact's candidates, as its stream last read them. */
     candidates?: CandidateBrief[];
+    /** This browser may open Inspect (`inspectable`): each candidate links to its checks there. */
+    inspect?: boolean;
   } = $props();
   const checking = $derived(candidates.some(c => c.state === "checking"));
   const noun = $derived(live ? "snapshot" : "version");
@@ -56,6 +58,6 @@
     {#if action}<span aria-hidden="true">▾</span>{:else if shown < latest}v{shown}<span>of {latest} ▾</span>{:else}Latest<span>▾</span>{/if}{#if dot}<i class="new" aria-hidden="true"></i>{/if}
   </button>
   {#if open && Panel}
-    <Panel input={input()} {candidates} {hrefFor} {onChoose} onClose={() => { onToggle(); button?.focus(); }} />
+    <Panel input={input()} {candidates} {inspect} {hrefFor} {onChoose} onClose={() => { onToggle(); button?.focus(); }} />
   {/if}
 </div>

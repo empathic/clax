@@ -1168,7 +1168,8 @@ impl StepServices {
 /// Answers the provider of each pack binding ([`PackPin`] in its scope,
 /// no registration): a [`LibraryProvider`] over the pack's files as the
 /// store keeps them by hash, read with one point read of the store and parsed
-/// once, then held while it is among the most recently bound packs (as
+/// once, then held, under the binding's whole pin (its clax among it),
+/// while it is among the most recently bound packs (as
 /// many as a run binds surfaces beside Clax's own,
 /// `crate::joins::MAX_JOINED`). A pack whose files are no longer kept,
 /// or no longer read as a valid pack, is served by no provider: its
@@ -1177,7 +1178,7 @@ pub struct LibraryResolver {
     store: Arc<Store>,
     env: Arc<dyn LibraryEnv>,
     sandbox: Arc<dyn Sandbox>,
-    held: Mutex<Vec<(String, Arc<PackTree>)>>,
+    held: Mutex<Vec<(PackPin, Arc<PackTree>)>>,
     /// Where page operations go; `None`: they answer `unavailable`.
     pages: Option<Arc<PageCalls>>,
 }
@@ -1207,11 +1208,14 @@ impl LibraryResolver {
     }
 
     /// The pack kept for `pin` and its dependencies, read and checked
-    /// when they are not held.
+    /// when they are not held. A tree is held under the whole pin it was
+    /// read for: its pins name that pin's clax, whose versions gate and
+    /// guard every library of the tree, and a hash alone does not name a
+    /// clax (a fork carries its source's packs at their hashes).
     fn pack(&self, pin: &PackPin) -> Option<Arc<PackTree>> {
         {
             let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(at) = held.iter().position(|(hash, _)| *hash == pin.hash) {
+            if let Some(at) = held.iter().position(|(kept, _)| kept == pin) {
                 let hit = held.remove(at);
                 let pack = hit.1.clone();
                 held.push(hit);
@@ -1230,7 +1234,7 @@ impl LibraryResolver {
             }
         };
         let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
-        held.push((pin.hash.clone(), pack.clone()));
+        held.push((pin.clone(), pack.clone()));
         if held.len() > crate::joins::MAX_JOINED {
             held.remove(0);
         }
@@ -1307,8 +1311,24 @@ pub fn read_tree(store: &Store, pin: &PackPin) -> Result<PackTree, String> {
     }
 }
 
+/// The pack `pin` names, read with the packs it depends on ([`read_tree`]):
+/// how every reader with a pin at hand reads a pack (its skills, its page
+/// operations, its surface), a pack that depends on another among them.
+///
+/// # Errors
+/// Why the tree is not served, in words.
+pub fn read_pack(store: &Store, pin: &PackPin) -> Result<ValidPack, String> {
+    read_tree(store, pin)?
+        .packs
+        .into_iter()
+        .find(|p| p.name == pin.name)
+        .ok_or_else(|| format!("its kept files do not read as the pack {}", pin.name))
+}
+
 /// The pack `name` whose kept files (by path from its directory) are
-/// `files`, as a clax holding it alone with the `db` capability reads it.
+/// `files`, as a clax holding it alone with the `db` capability reads it:
+/// for a pack known to depend on no other ([`read_pack`] reads one that
+/// may, by its pin).
 ///
 /// # Errors
 /// The refusals of the check (a pack that depends on another is refused

@@ -176,8 +176,11 @@ pub enum AppDataOp {
     },
     /// [`AppData::kept_states`].
     KeptStates,
-    /// [`AppData::kept_delete`].
-    KeptDelete { name: String },
+    /// [`AppData::kept_delete`], recorded under `audit`.
+    KeptDelete {
+        name: String,
+        audit: super::AuditEnv,
+    },
     /// [`AppData::applied`].
     Applied { op: super::OpId },
     /// [`AppData::kept_index`].
@@ -826,7 +829,9 @@ impl AppData {
                 AppDataReply::KeptWritten(self.kept_commit(&ctx, &name, writes)?)
             }
             AppDataOp::KeptStates => AppDataReply::KeptStates(self.kept_states()?),
-            AppDataOp::KeptDelete { name } => AppDataReply::KeptDeleted(self.kept_delete(&name)?),
+            AppDataOp::KeptDelete { name, audit } => {
+                AppDataReply::KeptDeleted(self.kept_delete(&name, &audit)?)
+            }
             AppDataOp::Applied { op } => AppDataReply::Applied(self.applied(&op)?),
             AppDataOp::KeptIndex => AppDataReply::KeptIndexed(self.kept_index()?),
         })

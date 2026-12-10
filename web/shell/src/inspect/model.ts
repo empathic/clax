@@ -151,6 +151,14 @@ export function changeOf(before: FileMeta | undefined, after: FileMeta | undefin
   return before.size !== after.size ? "changed" : "unknown";
 }
 
+/** What became of a file from a proposed version's base (`before`) to
+ * the proposed version (`after`), as `changeOf` says; but while `withheld`
+ * of its files are withheld from the reader, a base file it does not list
+ * is `withheld`: it may have been changed, or removed. */
+export function candidateChangeOf(before: FileMeta | undefined, after: FileMeta | undefined, withheld: number): Change | "withheld" {
+  return before && !after && withheld > 0 ? "withheld" : changeOf(before, after);
+}
+
 /** The files a comparison lists: those of the version shown (`after`), and
  * those only the version it is compared with (`before`) has, which it
  * shows as removed. */

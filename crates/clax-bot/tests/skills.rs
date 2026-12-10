@@ -13,6 +13,7 @@ use clax_bot::run::CrashPoint;
 use clax_bot::skills::{SKILLS_SURFACE, SkillSource, SkillsProvider, skills_told};
 use clax_bot::{Next, Wait};
 use clax_bot_sandbox::HostError;
+use clax_pack::ValidPack;
 use clax_store::bot_runs::{DriverId, NewRun, RequestKind, RunStatus, Step, StepKind};
 use clax_store::credits::KeySource;
 use clax_store::roles::OWNER;
@@ -66,16 +67,11 @@ impl Source {
 
 #[async_trait::async_trait]
 impl SkillSource for Source {
-    async fn files(
-        &self,
-        hash: &str,
-    ) -> Result<Option<(String, BTreeMap<String, String>)>, HostError> {
-        Ok(self
-            .kept
-            .lock()
-            .unwrap()
-            .get(hash)
-            .map(|f| ("t".to_string(), f.clone())))
+    async fn pack(&self, pin: &PackPin) -> Result<Result<ValidPack, String>, HostError> {
+        let kept = self.kept.lock().unwrap().get(&pin.hash).cloned();
+        Ok(kept
+            .ok_or_else(|| "its files are no longer kept".to_string())
+            .and_then(|f| clax_bot::library::pack_of(&pin.name, &f)))
     }
 
     async fn check(

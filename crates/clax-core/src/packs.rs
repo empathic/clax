@@ -125,6 +125,11 @@ pub struct VersionTree<'a> {
     /// refused for its packs' tests: what was kept of them answers, and
     /// nothing runs again ([`VersionTree::kept_only`]).
     pub kept_only: bool,
+    /// For a candidate's acceptance, what its own checks decided on this
+    /// build, by pack hash ([`VersionTree::checked_by`]): the packs it
+    /// brings are answered from these (else from a decided result kept on
+    /// this build) and no case runs, whatever is kept.
+    pub checked: Option<&'a BTreeMap<String, CasesRun>>,
     /// Who pays for the cases its check runs ([`VersionTree::paid_by`]);
     /// `None` for a version no person or run made (Clax's own), whose
     /// cases whoever answers for the clax pays for.
@@ -150,6 +155,7 @@ impl<'a> VersionTree<'a> {
             files,
             source: None,
             kept_only: false,
+            checked: None,
             payer: None,
             reader,
         }
@@ -167,6 +173,14 @@ impl<'a> VersionTree<'a> {
     #[must_use]
     pub fn kept_only(mut self, kept: bool) -> VersionTree<'a> {
         self.kept_only = kept;
+        self
+    }
+
+    /// This tree, a candidate's accepted on what its checks decided on
+    /// this build, by pack hash (see [`VersionTree::checked`](Self::checked)).
+    #[must_use]
+    pub fn checked_by(mut self, checked: &'a BTreeMap<String, CasesRun>) -> VersionTree<'a> {
+        self.checked = Some(checked);
         self
     }
 

@@ -2868,7 +2868,8 @@ pub const MIGRATIONS: &[&str] = &[
     // many versions, or why it failed. Which store an artifact is in is
     // `repos.db`'s to say (`native_content`); this records the moves for
     // `clax doctor`. A build before it refuses the home (`SchemaNewer`)
-    // rather than look for versions in files that moved.
+    // rather than look for versions in files that moved. An artifact's
+    // delete (which keeps its row in `artifacts`) clears its row.
     // `content_moves` is the migration's mark (`MARKS_AFTER_APP`).
     "CREATE TABLE content_moves (
         artifact_id TEXT PRIMARY KEY REFERENCES artifacts(id) ON DELETE CASCADE,
@@ -2878,7 +2879,12 @@ pub const MIGRATIONS: &[&str] = &[
         failure TEXT,
         CHECK ((moved_at IS NULL) = (failure IS NOT NULL)),
         CHECK ((moved_at IS NULL) = (versions IS NULL))
-    ) WITHOUT ROWID;",
+    ) WITHOUT ROWID;
+    CREATE TRIGGER content_moves_on_delete AFTER UPDATE OF deleted_at ON artifacts
+    WHEN NEW.deleted_at IS NOT NULL
+    BEGIN
+        DELETE FROM content_moves WHERE artifact_id = NEW.id;
+    END;",
 ];
 
 /// The ClaxBot migration, as a schema version (spec
@@ -6551,7 +6557,8 @@ mod tests {
             // The schema as it was at 67 (without 68's analytics and 69's
             // queue requests), with an artifact.
             c.execute_batch(
-                "DROP TABLE content_moves;
+                "DROP TRIGGER content_moves_on_delete;
+                 DROP TABLE content_moves;
                  DROP TRIGGER candidates_on_delete;
                  DROP TABLE checks;
                  DROP TABLE candidates;
@@ -6635,7 +6642,8 @@ mod tests {
             // The schema as it was at 70: the owner's queue, a person's
             // with a triage member, and a row the person's maker had.
             c.execute_batch(
-                "DROP TABLE content_moves;
+                "DROP TRIGGER content_moves_on_delete;
+                 DROP TABLE content_moves;
                  DROP TRIGGER candidates_on_delete;
                  DROP TABLE checks;
                  DROP TABLE candidates;
@@ -6696,7 +6704,8 @@ mod tests {
             // The schema as it was at 71, with an artifact.
             let c = Connection::open(home.db_path()).unwrap();
             c.execute_batch(
-                "DROP TABLE content_moves;
+                "DROP TRIGGER content_moves_on_delete;
+                 DROP TABLE content_moves;
                  DROP TRIGGER candidates_on_delete;
                  DROP TABLE checks;
                  DROP TABLE candidates;
@@ -6767,7 +6776,8 @@ mod tests {
             // The schema as it was at 74.
             let c = Connection::open(home.db_path()).unwrap();
             c.execute_batch(
-                "DROP TABLE content_moves;
+                "DROP TRIGGER content_moves_on_delete;
+                 DROP TABLE content_moves;
                  DROP TRIGGER candidates_on_delete;
                  DROP TABLE checks;
                  DROP TABLE candidates;
@@ -6804,7 +6814,8 @@ mod tests {
             // The schema as it was at 73, with an artifact.
             let c = Connection::open(home.db_path()).unwrap();
             c.execute_batch(
-                "DROP TABLE content_moves;
+                "DROP TRIGGER content_moves_on_delete;
+                 DROP TABLE content_moves;
                  DROP TRIGGER candidates_on_delete;
                  DROP TABLE checks;
                  DROP TABLE candidates;

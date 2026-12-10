@@ -617,6 +617,119 @@ fn a_version_that_does_not_verify_leaves_the_artifact_in_files_and_says_why() {
     assert_eq!(recorded[0].versions, Some(3));
 }
 
+/// A failed move of an artifact since deleted is no longer reported: the
+/// delete clears its row, and a row a home kept from before is not
+/// listed (`clax doctor` and `clax content status` read the list).
+#[test]
+fn a_failed_move_of_a_deleted_artifact_is_not_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let (st, id, _) = one_to_move(dir.path());
+    let home = st.home().clone();
+    std::fs::write(home.version_dir(&id, 1).join("index.html"), "<p>X</p>").unwrap();
+    assert!(matches!(st.move_content(&id).unwrap(), Moved::Failed(_)));
+    assert_eq!(st.content_moves().unwrap().len(), 1);
+    st.delete_artifact(DAEMON, &id).unwrap();
+    assert_eq!(st.content_moves().unwrap(), []);
+    let db = rusqlite::Connection::open(home.db_path()).unwrap();
+    let rows: i64 = db
+        .query_row("SELECT count(*) FROM content_moves", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "the delete cleared its row");
+    // A row left from before the delete cleared it.
+    db.execute(
+        "INSERT INTO content_moves (artifact_id, tried_at, failure) VALUES (?1, 'x', 'why')",
+        [id.as_str()],
+    )
+    .unwrap();
+    assert_eq!(st.content_moves().unwrap(), []);
+}
+
+/// A move that errs (a version file that cannot be read), rather than
+/// one that fails verification, records its error as the failure, and a
+/// later move that succeeds clears it.
+#[test]
+fn a_move_that_errs_records_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let (st, id, _) = one_to_move(dir.path());
+    let home = st.home().clone();
+    let css = clax_core::content::fs::file_path(&home, &id, 1, "a.css");
+    std::fs::remove_file(&css).unwrap();
+    std::fs::create_dir(&css).unwrap();
+    assert!(st.move_content(&id).is_err(), "reading a directory errs");
+    let moved = st.move_all_content().unwrap();
+    let [(moved_id, Moved::Failed(why))] = &moved[..] else {
+        panic!("{moved:?}");
+    };
+    assert_eq!(moved_id, &id);
+    let recorded = st.content_moves().unwrap();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].failure.as_deref(), Some(why.as_str()));
+    assert_eq!(recorded[0].moved_at, None);
+    assert!(!st.native_content().unwrap().in_git(&id).unwrap());
+    std::fs::remove_dir(&css).unwrap();
+    std::fs::write(&css, "a{}").unwrap();
+    assert_eq!(
+        st.move_all_content().unwrap(),
+        [(id.clone(), Moved::Moved(2))]
+    );
+    assert_eq!(st.content_moves().unwrap()[0].failure, None);
+}
+
+/// The manifest hash of `files` counting every file, a root `clax.json`
+/// included: a version's `content_sha256` as builds before content
+/// hashes left `clax.json` out wrote it.
+fn hash_counting_every_file(files: &BTreeMap<String, clax_core::model::FileMeta>) -> String {
+    let mut manifest = Vec::new();
+    for (path, meta) in files {
+        let sha = meta.sha256.as_deref().unwrap();
+        manifest.extend_from_slice(format!("{path}\0{sha}\0{}\n", meta.size).as_bytes());
+    }
+    format!("sha256:{}", clax_core::audit::sha256_hex(&manifest))
+}
+
+/// A version whose `content_sha256` counts its root `clax.json`, as one
+/// written before content hashes left that file out does, moves; a
+/// `content_sha256` neither way gives still fails the move.
+#[test]
+fn a_version_hashed_with_its_clax_json_counted_moves() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = home_in(dir.path(), "files");
+    let st = open(&home, &clock());
+    let (a, _) = st
+        .create_artifact(
+            DAEMON,
+            request(json!({"title": "T", "files": {
+                "index.html": utf8("<p>1</p>"),
+                "clax.json": utf8(r#"{"capabilities": {"db": {}}}"#),
+            }})),
+            None,
+        )
+        .unwrap();
+    let id = ArtifactId::parse(&a.id).unwrap();
+    let v = st.list_versions(&id).unwrap().remove(0);
+    assert!(v.files.contains_key("clax.json"), "{:?}", v.files.keys());
+    let old = hash_counting_every_file(&v.files);
+    assert_ne!(Some(old.as_str()), v.content_sha256.as_deref());
+    drop(st);
+    let st = open(&home_in(dir.path(), "git"), &clock());
+    let db = rusqlite::Connection::open(home.db_path()).unwrap();
+    let set = |hash: &str| {
+        db.execute(
+            "UPDATE versions SET content_sha256 = ?2 WHERE artifact_id = ?1 AND n = 1",
+            [id.as_str(), hash],
+        )
+        .unwrap();
+    };
+    set(&format!("sha256:{}", "0".repeat(64)));
+    let Moved::Failed(why) = st.move_content(&id).unwrap() else {
+        panic!("a content_sha256 of no files moved");
+    };
+    assert!(why.contains("content_sha256"), "{why}");
+    set(&old);
+    assert_eq!(st.move_content(&id).unwrap(), Moved::Moved(1));
+    assert_eq!(st.content_moves().unwrap()[0].failure, None);
+}
+
 #[test]
 fn a_home_that_keeps_new_artifacts_in_files_moves_nothing() {
     let dir = tempfile::tempdir().unwrap();

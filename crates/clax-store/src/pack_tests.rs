@@ -15,7 +15,9 @@
 //!   line (`crate::credits::tests_line`), through the same ledger as a
 //!   run's usage. A kept result runs nothing again, so charges nothing.
 //! - **Pruned.** A result some version references on the current build is
-//!   kept. The others (refused hashes, other builds' results) only spare a
+//!   kept, and so is one a check of a candidate still checking names (its
+//!   hash and build), which no version references until it is accepted.
+//!   The others (refused hashes, other builds' results) only spare a
 //!   repeat of the same bytes its run, so only the newest `keep_others` of
 //!   them are kept ([`Store::keep_pack_test_result`]; the daemon keeps as
 //!   many as its static checks' cache holds).
@@ -124,7 +126,8 @@ impl Store {
     /// `report`, ran now. It replaces a kept result only when that one is
     /// `inconclusive`; a decided one stays. Answers the result kept after.
     /// Then prunes: of the results no version references on `build` (other
-    /// builds' among them), only the newest `keep_others` stay, this one
+    /// builds' among them) and no check of a candidate still checking
+    /// names, only the newest `keep_others` stay, this one
     /// first: newest by the order they were kept in (`seq`, bumped when a
     /// result is replaced), never by `ran_at`, which results kept in one
     /// clock tick share.
@@ -179,6 +182,10 @@ impl Store {
                     SELECT hash, clax_pack, build FROM pack_test_results r
                     WHERE NOT (r.build = ?1
                                AND EXISTS (SELECT 1 FROM pack_versions v WHERE v.hash = r.hash))
+                      AND NOT EXISTS (SELECT 1 FROM checks k
+                               JOIN candidates c ON c.id = k.candidate_id
+                               WHERE c.state = 'checking' AND k.hash = r.hash
+                                 AND k.build = r.build)
                     ORDER BY (hash = ?2 AND clax_pack = ?4 AND build = ?1) DESC, seq DESC
                     LIMIT -1 OFFSET ?3)",
                 params![

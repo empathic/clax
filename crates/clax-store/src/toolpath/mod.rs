@@ -1465,6 +1465,12 @@ impl Event<'_> {
                     self.show("tag_id")
                 )
             }
+            Some(K::KeptDelete) => format!(
+                "Deleted the long-lived state {} of {} ({} parts)",
+                self.show("name"),
+                art(),
+                self.show("parts")
+            ),
             Some(K::TagDelete) => format!(
                 "Deleted tag {} ({}), which {} artifacts carried",
                 self.show("name"),

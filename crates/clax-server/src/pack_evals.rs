@@ -59,12 +59,14 @@
 //! ends (its events), and while any eval is to settle at most the longest
 //! a read of its state waits apart ([`max_wait_ms`]), so a run that ended
 //! with no event is judged too; the Worker drives it from its alarm,
-//! which it keeps set while any eval is to settle. Once every trial is
-//! judged a running eval is `ended`, and the scratch stores are removed.
-//! Deleting the clax stops its evals' runs
-//! (`clax_store::Store::delete_artifact`) and its evals go; their scratch
-//! stores are removed by the next [`settle_due`], which removes every
-//! store no kept eval names.
+//! which it sets when a trial's run has ended
+//! (`clax_store::Store::pack_evals_ready`) and, after a settle that
+//! failed, after its back-off. Once every trial is judged a running eval
+//! is `ended`, and the scratch stores are removed. Deleting the clax
+//! stops its evals' runs (`clax_store::Store::delete_artifact`) and its
+//! evals go; their scratch stores are removed by the next [`settle_due`],
+//! which removes every store of no eval to settle (one an eval's settle
+//! cut short or failed to remove too).
 
 use crate::agent_runs::{ResolvedAgent, StartRefusal, resolve_agent};
 use clax_bot::library::Fixture;
@@ -133,7 +135,8 @@ async fn on_stores<T: Send + 'static>(
 }
 
 /// Removes eval `id`'s scratch stores; a failure is logged, and what
-/// stays is removed by a later [`settle_due`].
+/// stays is removed by a later [`settle_due`]'s sweep, which removes the
+/// stores of every eval with nothing left to settle.
 async fn remove_stores(s: &AppState, id: &str) {
     let id2 = id.to_string();
     if let Err(e) = on_stores(s, move |t| t.remove(&id2)).await {
@@ -995,9 +998,11 @@ impl Drop for Starting {
     }
 }
 
-/// Removes the scratch stores no kept eval names (an eval removed with its
-/// clax, or pruned, or a start cut short), but those of a start making its
-/// eval.
+/// Removes the scratch stores of no eval to settle
+/// (`clax_store::Store::pack_evals_to_settle`: an eval removed with its
+/// clax, or pruned, a start cut short, or an eval with nothing left to
+/// judge whose settle was cut short or failed to remove them), but those
+/// of a start making its eval.
 async fn sweep(s: &AppState) -> clax_core::Result<()> {
     let names = on_stores(s, |t| t.evals()).await?;
     // A start's ID is in STARTING from before its stores are made until
@@ -1010,16 +1015,21 @@ async fn sweep(s: &AppState) -> clax_core::Result<()> {
             .filter(|n| !starting.contains(n))
             .collect()
     };
+    // An eval kept with nothing left to settle needs its stores no more:
+    // a settle cut short after it ended the eval, or whose removal failed,
+    // left them.
     let orphans = s
         .store
         .call(move |st| {
-            let mut out = Vec::new();
-            for n in candidates {
-                if st.pack_eval(&n)?.is_none() {
-                    out.push(n);
-                }
-            }
-            Ok(out)
+            let live: std::collections::BTreeSet<String> = st
+                .pack_evals_to_settle()?
+                .into_iter()
+                .map(|e| e.id)
+                .collect();
+            Ok(candidates
+                .into_iter()
+                .filter(|n| !live.contains(n))
+                .collect::<Vec<_>>())
         })
         .await?;
     for id in orphans {
@@ -1058,7 +1068,7 @@ impl Unsettled {
 /// (`clax_store::Store::pack_evals_to_settle`), from its trials' runs and
 /// stores as they are now ([`settle`]: a cancelled eval's trials too, and
 /// an eval whose every trial is judged ends and loses its stores); then
-/// removes the scratch stores no kept eval names. What is left.
+/// removes the scratch stores of no eval to settle. What is left.
 ///
 /// The one way evals are settled but for a read of an eval's state, on
 /// both targets: the native daemon's [`drive`] calls it, and the Worker's

@@ -498,11 +498,12 @@ async fn a_right_revoked_after_a_write_answers_the_write_and_refuses_the_next_ca
 }
 
 /// A commit that landed, whose journal row was lost, and whose run lost
-/// its right before the step was made again: the step's commit is
-/// answered as it landed (the artifact's store holds it under the call's
-/// operation ID), with no second write; the next call is `forbidden`.
+/// its right before the step was made again: the snapshot kept with the
+/// step may no longer be read, so the run ends `failed` with `forbidden`
+/// before its script runs again (reference 13.8); the commit stands,
+/// written once, and is not made or answered again.
 #[tokio::test]
-async fn a_commit_that_landed_is_answered_after_its_right_is_revoked() {
+async fn a_commit_that_landed_stands_when_its_right_is_revoked_before_the_step_is_made_again() {
     let env = Env::new().await;
     one_script(
         &env,
@@ -531,23 +532,18 @@ async fn a_commit_that_landed_is_answered_after_its_right_is_revoked() {
     assert_eq!(gone, 1);
     drop(c);
     env.host.lock().kept_refused.push(OWNER.into());
-    assert_eq!(finish(&env, &run).await, RunStatus::Finished);
-    let payload = script_payload(&env, &run);
-    assert_eq!(
-        payload["outcome"]["value"],
-        json!({"first": 1, "second": "forbidden"}),
-        "{payload}"
-    );
+    assert_eq!(finish(&env, &run).await, RunStatus::Failed);
+    assert_eq!(env.run_row(&run).reason.as_deref(), Some("forbidden"));
     assert_eq!(part(&env, STATE, "a"), (json!(1), v), "written once");
     assert_eq!(parts(&env, STATE).len(), 1);
-    let commit = env
-        .store
-        .bot_calls(&run, 2)
-        .unwrap()
-        .into_iter()
-        .find(|c| c.op() == "kept.commit")
-        .unwrap();
-    assert!(commit.ok());
+    // The script did not run again: its commit was not made again.
+    assert!(
+        !env.store
+            .bot_calls(&run, 2)
+            .unwrap()
+            .iter()
+            .any(|c| c.op() == "kept.commit")
+    );
 }
 
 /// A snapshot read that fails for a while (the store busy) fails the

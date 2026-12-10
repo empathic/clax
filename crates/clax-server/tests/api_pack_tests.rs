@@ -202,6 +202,33 @@ async fn a_publish_s_suite_is_charged_to_its_publisher_once() {
     );
 }
 
+/// A version's suite is charged and its result kept in one transaction:
+/// when its result cannot be kept, its publisher is not charged either,
+/// so the next publish that runs it charges once.
+#[tokio::test]
+async fn a_suite_whose_result_is_not_kept_is_not_charged() {
+    let ts = TestServer::spawn().await;
+    let suites = install(&ts, Costing(SandboxTests::for_daemon()));
+    let db = rusqlite::Connection::open(ts.home.db_path()).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER refuse_results BEFORE INSERT ON pack_test_results
+         BEGIN SELECT RAISE(ABORT, 'no result kept'); END;",
+    )
+    .unwrap();
+    let (s, v) = publish(&ts, None, 0, "<p>1", &[]).await;
+    assert_ne!(s, 201, "{v}");
+    assert_eq!(suites.runs(), 1, "its suite ran");
+    let owner = clax_store::roles::OWNER;
+    assert!(tests_rows(&ts, owner).is_empty(), "and was not charged");
+    db.execute_batch("DROP TRIGGER refuse_results").unwrap();
+    let (s, v) = publish(&ts, None, 0, "<p>1", &[]).await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(
+        tests_rows(&ts, owner),
+        [(owner.to_string(), None, 2 * COMPUTE)]
+    );
+}
+
 /// A publisher whose week's credits are used up is refused
 /// `credits_exhausted`, as a run's start is, before any case runs.
 #[tokio::test]

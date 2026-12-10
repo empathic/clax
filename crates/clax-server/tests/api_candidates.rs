@@ -1014,6 +1014,8 @@ struct Gated {
     inner: SandboxTests,
     gate: tokio::sync::Semaphore,
     started: std::sync::atomic::AtomicUsize,
+    /// The build it says it is, when the test changed it.
+    build: std::sync::Mutex<Option<String>>,
 }
 
 impl Gated {
@@ -1025,12 +1027,22 @@ impl Gated {
     fn started(&self) -> usize {
         self.started.load(std::sync::atomic::Ordering::SeqCst)
     }
+
+    /// Says it is build `build` from now on, as a daemon restarted on a
+    /// new build is.
+    fn rebuild(&self, build: &str) {
+        *self.build.lock().unwrap() = Some(build.to_string());
+    }
 }
 
 #[async_trait::async_trait]
 impl clax_server::pack_tests::PackTests for Gated {
     fn build(&self) -> String {
-        clax_server::pack_tests::PackTests::build(&self.inner)
+        self.build
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| clax_server::pack_tests::PackTests::build(&self.inner))
     }
 
     async fn run(
@@ -1064,6 +1076,7 @@ fn gate(ts: &TestServer) -> Arc<Gated> {
         inner: SandboxTests::for_daemon(),
         gate: tokio::sync::Semaphore::new(0),
         started: std::sync::atomic::AtomicUsize::new(0),
+        build: std::sync::Mutex::new(None),
     });
     let tests = clax_server::pack_tests::Tests::new(
         gated.clone(),
@@ -1526,6 +1539,278 @@ async fn a_suite_already_kept_answers_a_candidate_and_charges_nothing() {
     );
 }
 
+/// A candidate's acceptance runs no case: its checks are its evidence, and
+/// its passed result outlives the other suites kept while it checked (a
+/// result a candidate still checking names is never pruned). Its suite
+/// ran and was charged once.
+#[tokio::test]
+async fn a_candidates_acceptance_runs_no_case_when_other_results_were_kept_meanwhile() {
+    let ts = TestServer::spawn().await;
+    let gated = gate(&ts);
+    gated.open();
+    let aid = board(&ts).await;
+    hold_candidates(&ts);
+    let lib = commented_library("outlived");
+    let (s, v) = publish(
+        &ts,
+        Some(&aid),
+        1,
+        "<p>2",
+        &[("packs/board/lib.js", Some(&lib))],
+        true,
+    )
+    .await;
+    assert_eq!(s, 202, "{v}");
+    let cid = v["candidate"]["id"].as_str().unwrap().to_string();
+    let (charges, started) = (board_charges(&ts).len(), gated.started());
+    let store = ts.store.clone();
+    let others = clax_server::pack_tests::KEPT_UNCARRIED + 1;
+    // Once its check is decided, as many other suites' results are kept
+    // as the store keeps unreferenced, and more.
+    let kept_meanwhile = move |c: &clax_store::candidates::Candidate| {
+        let check = store.candidate_checks(&c.id).unwrap().remove(0);
+        for i in 0..others {
+            store
+                .keep_pack_test_result(
+                    &format!("sha256:{i:064x}"),
+                    "1.0",
+                    &check.build,
+                    clax_store::pack_tests::TestStatus::Passed,
+                    &json!({}),
+                    clax_server::pack_tests::KEPT_UNCARRIED,
+                )
+                .unwrap();
+        }
+    };
+    ts.store
+        .settle_candidate_async(
+            &AuditCtx::DAEMON,
+            &cid,
+            &kept_meanwhile,
+            &clax_store::candidates::plain_failure,
+        )
+        .await
+        .unwrap();
+    let cand = ts.store.candidate(&cid).unwrap().unwrap();
+    assert_eq!(cand.version_n, Some(2), "{cand:?}");
+    let one_suite = 2;
+    assert_eq!(gated.started(), started + one_suite, "its suite ran once");
+    assert_eq!(
+        board_charges(&ts).len(),
+        charges + 1,
+        "and was charged once"
+    );
+    let check = ts.store.candidate_checks(&cid).unwrap().remove(0);
+    let pack = ts
+        .store
+        .version_packs(&ArtifactId::parse(&aid).unwrap(), 2)
+        .unwrap()
+        .remove(0);
+    assert!(
+        ts.store
+            .pack_test_result(&pack.hash, &pack.clax_pack, &check.build)
+            .unwrap()
+            .is_some(),
+        "its result was not pruned while it checked"
+    );
+}
+
+/// A candidate whose checks were decided on a build other than the one
+/// that accepts it (a daemon restarted on a new build) is checked again
+/// on this build as a check of its own, charged once for that build, and
+/// its acceptance runs nothing.
+#[tokio::test]
+async fn a_candidate_checked_on_another_build_is_checked_again_before_it_is_accepted() {
+    let ts = TestServer::spawn().await;
+    let gated = gate(&ts);
+    gated.open();
+    let aid = board(&ts).await;
+    hold_candidates(&ts);
+    let lib = commented_library("rebuilt");
+    let (s, v) = publish(
+        &ts,
+        Some(&aid),
+        1,
+        "<p>2",
+        &[("packs/board/lib.js", Some(&lib))],
+        true,
+    )
+    .await;
+    assert_eq!(s, 202, "{v}");
+    let cid = v["candidate"]["id"].as_str().unwrap().to_string();
+    let charges = board_charges(&ts).len();
+    let rebuilt = gated.clone();
+    let on_check = move |_: &clax_store::candidates::Candidate| rebuilt.rebuild("next");
+    ts.store
+        .settle_candidate_async(
+            &AuditCtx::DAEMON,
+            &cid,
+            &on_check,
+            &clax_store::candidates::plain_failure,
+        )
+        .await
+        .unwrap();
+    let cand = ts.store.candidate(&cid).unwrap().unwrap();
+    assert_eq!(cand.version_n, Some(2), "{cand:?}");
+    let checks = ts.store.candidate_checks(&cid).unwrap();
+    let decided: Vec<(&str, CheckState, bool)> = checks
+        .iter()
+        .map(|c| (c.build.as_str(), c.state, c.charged.is_some()))
+        .collect();
+    assert_eq!(decided.len(), 2, "{decided:?}");
+    assert_ne!(decided[0].0, "next");
+    assert_eq!(decided[1], ("next", CheckState::Passed, true));
+    assert_eq!(
+        board_charges(&ts).len(),
+        charges + 2,
+        "once for each build: its checks', nothing at acceptance"
+    );
+}
+
+/// Who each record of `aid` after `seq` names, and through what: its kind,
+/// actor and channel.
+fn attributed_after(ts: &TestServer, aid: &str, seq: i64) -> Vec<(String, Value, Value)> {
+    ts.store
+        .events_after(seq, 1000)
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.ids.artifact.as_deref() == Some(aid))
+        .map(|r| {
+            let body: Value = serde_json::from_str(&r.body).unwrap();
+            (
+                r.kind,
+                serde_json::from_str(&r.actor).unwrap(),
+                body["via"].clone(),
+            )
+        })
+        .collect()
+}
+
+/// A version published through a candidate is attributed exactly as the
+/// same publish with no case to run: its `version.publish`, and its
+/// check's decision, name whoever proposed it and through what, never
+/// Clax itself.
+#[tokio::test]
+async fn a_version_published_through_a_candidate_is_attributed_to_its_proposer() {
+    let ts = TestServer::spawn().await;
+    let aid = board(&ts).await;
+    let seq = last_seq(&ts);
+    let (s, v) = publish(&ts, Some(&aid), 1, "<p>2", &[], false).await;
+    assert_eq!(s, 201, "{v}");
+    let plain = attributed_after(&ts, &aid, seq);
+    assert_eq!(plain.len(), 1, "{plain:?}");
+    let (_, actor, via) = plain.into_iter().next().unwrap();
+    let seq = last_seq(&ts);
+    let lib = commented_library("attributed");
+    let (s, v) = publish(
+        &ts,
+        Some(&aid),
+        2,
+        "<p>3",
+        &[("packs/board/lib.js", Some(&lib))],
+        false,
+    )
+    .await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(v["candidate"]["state"], "published", "{v}");
+    let records = attributed_after(&ts, &aid, seq);
+    let kinds: Vec<&str> = records.iter().map(|(k, _, _)| k.as_str()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "version.propose",
+            "check.start",
+            "check.result",
+            "version.publish"
+        ]
+    );
+    for (kind, a, v) in &records {
+        assert_eq!((a, v), (&actor, &via), "{kind}");
+    }
+}
+
+/// `POST …/versions:restore` of `version` over `if_version`, asking for an
+/// answer at once when `at_once`.
+async fn restore(
+    ts: &TestServer,
+    aid: &str,
+    version: u32,
+    if_version: u32,
+    at_once: bool,
+) -> (u16, Value) {
+    let mut req = ts.authed(
+        ts.client
+            .post(format!("{}/api/artifacts/{aid}/versions:restore", ts.base))
+            .json(&json!({"version": version, "if_version": if_version})),
+    );
+    if at_once {
+        req = req.header("prefer", "respond-async");
+    }
+    send(req).await
+}
+
+/// A restore that brings back a pack undecided on this build is proposed
+/// as a publish of the same files is: a candidate whose check runs its
+/// cases, waited on (or answered at once with `Prefer: respond-async`),
+/// published as the restore it is when they pass.
+#[tokio::test]
+async fn a_restore_whose_pack_is_undecided_is_a_candidate() {
+    let ts = TestServer::spawn().await;
+    let gated = gate(&ts);
+    gated.open();
+    let aid = board(&ts).await;
+    let lib = commented_library("restored");
+    let (s, v) = publish(
+        &ts,
+        Some(&aid),
+        1,
+        "<p>2",
+        &[("packs/board/lib.js", Some(&lib))],
+        false,
+    )
+    .await;
+    assert_eq!(s, 201, "{v}");
+    // A new build: version 1's pack has no result on it.
+    gated.rebuild("next");
+    let started = gated.started();
+    let (s, v) = restore(&ts, &aid, 1, 2, false).await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(v["version"]["n"], 3, "{v}");
+    assert_eq!(v["version"]["label"], "Restored v1", "{v}");
+    assert_eq!(v["candidate"]["state"], "published", "{v}");
+    let cid = v["candidate"]["id"].as_str().unwrap();
+    let checks = ts.store.candidate_checks(cid).unwrap();
+    let decided: Vec<(&str, &str, CheckState)> = checks
+        .iter()
+        .map(|c| (c.name.as_str(), c.build.as_str(), c.state))
+        .collect();
+    assert_eq!(decided, [("cases:board", "next", CheckState::Passed)]);
+    assert_eq!(gated.started(), started + 2, "its suite ran once");
+    // Version 3's files are version 1's.
+    let id = ArtifactId::parse(&aid).unwrap();
+    let (one, three) = (
+        ts.store.get_version(&id, 1).unwrap().unwrap(),
+        ts.store.get_version(&id, 3).unwrap().unwrap(),
+    );
+    let shas = |v: &clax_core::model::Version| -> Vec<(String, Option<String>)> {
+        v.files
+            .iter()
+            .map(|(p, m)| (p.clone(), m.sha256.clone()))
+            .collect()
+    };
+    assert_eq!(shas(&three), shas(&one));
+    // Answered at once: the candidate, which settles after.
+    gated.rebuild("later");
+    let (s, v) = restore(&ts, &aid, 2, 3, true).await;
+    assert_eq!(s, 202, "{v}");
+    let cid = v["candidate"]["id"].as_str().unwrap().to_string();
+    let n = clax_testkit::until("the restore's candidate is published", || async {
+        ts.store.candidate(&cid).unwrap().unwrap().version_n
+    })
+    .await;
+    assert_eq!(n, 4);
+}
+
 /// A candidate whose base is no longer current when its checks would run
 /// is refused `conflict` before any of them runs, so its suite is neither
 /// run nor charged.
@@ -1728,4 +2013,48 @@ async fn a_run_waiting_on_its_candidate_goes_on_after_a_restart() {
     assert_eq!(candidates_of_run(&next, &aid, &rid).len(), 1);
     assert_eq!(publish_row(&next, &rid).result(), &json!({"version": 2}));
     assert_eq!(fake.left(), 0);
+}
+
+/// A settle by [`clax_server::candidates::Checker::settle_due`] dropped
+/// part way (the Worker's alarm drops its timed work when ClaxBot's drive
+/// ends first) gives the candidate up: the next `settle_due` settles it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_settle_dropped_part_way_leaves_the_candidate_to_the_next() {
+    use futures::future::{Either, select};
+    let ts = TestServer::spawn().await;
+    let aid = board(&ts).await;
+    let checker = clax_server::candidates::install(&ts.state);
+    hold_candidates(&ts);
+    let gated = gate(&ts);
+    let lib = commented_library("dropped");
+    let (s, v) = publish(
+        &ts,
+        Some(&aid),
+        1,
+        "<p>2",
+        &[("packs/board/lib.js", Some(&lib))],
+        true,
+    )
+    .await;
+    assert_eq!(s, 202, "{v}");
+    let cid = v["candidate"]["id"].as_str().unwrap().to_string();
+    assert!(!checker.settling(&cid));
+    // The settle reaches the candidate's cases, and is dropped there.
+    let first = Box::pin(checker.settle_due());
+    let started = Box::pin(clax_testkit::until("the cases start", || async {
+        (gated.started() > 0).then_some(())
+    }));
+    match select(first, started).await {
+        Either::Left(_) => panic!("the settle ended with its cases held"),
+        Either::Right(((), first)) => {
+            assert!(checker.settling(&cid), "held while it settles");
+            drop(first);
+        }
+    }
+    assert!(!checker.settling(&cid), "the dropped settle gave it up");
+    gated.open();
+    assert!(!checker.settle_due().await, "nothing is left checking");
+    let cand = ts.store.candidate(&cid).unwrap().unwrap();
+    assert_eq!(cand.state, CandidateState::Published);
+    assert_eq!(current(&ts, &aid), 2);
 }

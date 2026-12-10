@@ -152,7 +152,7 @@ export type BotStep = {
    * name and the parts the step began with, read and committed, by name
    * and version, never a value (the step's payload holds the same,
    * docs/superpowers/plans/2026-12-01-claxbot-packs-long-lived-state.md
-   * section 10). Not sent by the daemon's step view yet. */
+   * section 10). */
   kept?: StepKept | null;
 };
 /** One part of a long-lived state as a step names it. */
@@ -193,9 +193,8 @@ export type Tier = "quick" | "default" | "complex";
  * or a variant writer's text, and the result is the run's: untrusted,
  * shown as text.
  *
- * The rest is what the run keeps as it was made and the panel shows when
- * the view gives it; the daemon's view does not give it yet: the packs it
- * bound, each at its hash; the packs left out, each with why (`name_taken`,
+ * The rest is what the run keeps as it was made, which the panel shows:
+ * the packs it bound, each at its hash; the packs left out, each with why (`name_taken`,
  * `limit`, `unsupported`, `tests_failed`, `tests_inconclusive`); the
  * variant it ran, with its version and the SHA-256 of the copy it kept;
  * its model tier; and the long-lived state it was started on. */

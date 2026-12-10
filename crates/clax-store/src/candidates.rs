@@ -736,6 +736,62 @@ impl Store {
         })
     }
 
+    /// Whom candidate `id`'s settling is recorded as: the actor, channel,
+    /// git state and tool call its `version.propose` was recorded under,
+    /// so its checks' decisions, its `version.publish` and its
+    /// `version.refuse` are attributed as a publish of the same files
+    /// with no case to run would be. A candidate whose proposal is not in
+    /// the journal reads as an unknown actor (`anonymous`), never as the
+    /// owner or Clax.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn candidate_ctx(&self, id: &str) -> Result<AuditCtx> {
+        let row: Option<(String, String)> = self.with_read(|c| {
+            Ok(c.query_row(
+                "SELECT e.actor, e.body FROM audit_events e
+                 JOIN candidates c ON c.artifact_id = e.artifact_id
+                 WHERE c.id = ?1 AND e.kind = 'version.propose'
+                   AND json_extract(e.body, '$.candidate') = ?1
+                 ORDER BY e.seq LIMIT 1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+        })?;
+        let unknown = AuditCtx {
+            actor: clax_core::audit::Actor::Anonymous,
+            ..AuditCtx::DAEMON
+        };
+        let Some((actor, body)) = row else {
+            return Ok(unknown);
+        };
+        let body: serde_json::Map<String, Value> = serde_json::from_str(&body).unwrap_or_default();
+        let Ok(actor) = serde_json::from_str(&actor) else {
+            return Ok(unknown);
+        };
+        let field = |k: &str| body.get(k).cloned();
+        let git = match (field("git"), field("git_capture")) {
+            (Some(g), _) => serde_json::from_value(g)
+                .map(clax_core::gitctx::GitField::Ok)
+                .unwrap_or_default(),
+            (None, Some(Value::String(c))) => clax_core::gitctx::CAPTURE_OUTCOMES
+                .iter()
+                .find(|o| **o == c)
+                .map(|o| clax_core::gitctx::GitField::Capture(o))
+                .unwrap_or_default(),
+            _ => clax_core::gitctx::GitField::Absent,
+        };
+        Ok(AuditCtx {
+            actor,
+            via: field("via")
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or(clax_core::audit::Via::Daemon),
+            git,
+            call: field("call").and_then(|v| serde_json::from_value(v).ok()),
+        })
+    }
+
     /// The candidate `id`.
     ///
     /// # Errors
@@ -1495,7 +1551,7 @@ impl Store {
             CandidateState::Checking => {}
         }
         let aid = ArtifactId::parse(&cand.artifact_id)?;
-        if let Err(e) = self.run_candidate_checks(ctx, &aid, &cand, on_check).await {
+        if let Err(e) = self.check_candidate(ctx, &aid, &cand, on_check).await {
             let (reason, detail, current) = refusal_of(&e);
             let refused = self.refuse_candidate_answering(
                 ctx,
@@ -1542,6 +1598,119 @@ impl Store {
         reader: &'a BranchRead<'a>,
     ) -> VersionTree<'a> {
         VersionTree::new(aid, cand.base + 1, packs, &cand.files, reader).paid_by(cand.payer())
+    }
+
+    /// Runs `cand`'s checks still running ([`Store::run_candidate_checks`]);
+    /// then, while none refuses it, checks again on this build each pack
+    /// that is due on it ([`clax_core::packs::VersionCheck::due`]) and no
+    /// check of `cand` decided on it: a build changed since its checks
+    /// ran. Each such pack is a new check of `cand`, run as any check is
+    /// (outside the content lock, charged once for its hash and build,
+    /// within what is left of the suite's budget from its proposal), so
+    /// its acceptance has a decision of its own for every pack it brings
+    /// and runs no case.
+    ///
+    /// # Errors
+    /// [`Store::run_candidate_checks`]'s; the version check's refusal.
+    async fn check_candidate(
+        &self,
+        ctx: &AuditCtx,
+        aid: &ArtifactId,
+        cand: &Candidate,
+        on_check: &(dyn Fn(&Candidate) + Send + Sync),
+    ) -> Result<()> {
+        loop {
+            self.run_candidate_checks(ctx, aid, cand, on_check).await?;
+            if !self.recheck_on_this_build(ctx, aid, cand).await? {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Starts a check of `cand` on this build for each pack due on it that
+    /// no check of `cand` decided on it, unless one of its checks refuses
+    /// it already: whether any was started.
+    async fn recheck_on_this_build(
+        &self,
+        ctx: &AuditCtx,
+        aid: &ArtifactId,
+        cand: &Candidate,
+    ) -> Result<bool> {
+        let Some(check) = self.version_check() else {
+            return Ok(false);
+        };
+        let checks = self.candidate_checks(&cand.id)?;
+        if checks.iter().any(|c| c.state.refuses()) {
+            return Ok(false);
+        }
+        let reader = BranchRead {
+            content: &*self.content,
+            id: aid,
+            branch: &cand.id,
+        };
+        let manifest = reader
+            .read(clax_core::manifest::MANIFEST_PATH)
+            .await?
+            .unwrap_or_default();
+        let packs = clax_core::packs::listed(&manifest).unwrap_or_default();
+        if packs.is_empty() {
+            return Ok(false);
+        }
+        let tree = self.candidate_tree(aid, cand, &packs, &reader);
+        let due = check.due(&tree).await?;
+        let new: Vec<NewCheck> = due
+            .packs
+            .iter()
+            .filter(|p| {
+                !checks
+                    .iter()
+                    .any(|c| c.build == due.build && c.hash.as_deref() == Some(p.hash.as_str()))
+            })
+            .map(|p| NewCheck::cases(&p.name, &p.hash, &due.build))
+            .collect();
+        if new.is_empty() {
+            return Ok(false);
+        }
+        self.with_tx(|tx| {
+            let now = self.now();
+            for n in &new {
+                self.start_check_in(tx, ctx, aid, Some(&cand.id), None, n, &now)?;
+            }
+            Ok(())
+        })?;
+        Ok(true)
+    }
+
+    /// What `cand`'s checks decided on `build`, by pack hash: what its
+    /// acceptance is answered from.
+    ///
+    /// # Errors
+    /// The store's.
+    fn checked_on(&self, cand: &Candidate, build: &str) -> Result<BTreeMap<String, CasesRun>> {
+        Ok(self
+            .candidate_checks(&cand.id)?
+            .into_iter()
+            .filter(|c| c.build == build)
+            .filter_map(|c| {
+                let outcome = match c.state {
+                    CheckState::Passed => CasesOutcome::Passed,
+                    CheckState::Failed => CasesOutcome::Failed,
+                    CheckState::Inconclusive => CasesOutcome::Inconclusive,
+                    CheckState::Running | CheckState::Skipped => return None,
+                };
+                Some((
+                    c.hash?,
+                    CasesRun {
+                        outcome,
+                        passed: c.passed.unwrap_or(0),
+                        total: c.total.unwrap_or(0),
+                        failing: c.failing.into_iter().map(|f| (f.name, f.code)).collect(),
+                        compute: c.compute.unwrap_or(0),
+                        credits_milli: c.credits_milli.unwrap_or(0),
+                    },
+                ))
+            })
+            .collect())
     }
 
     /// Runs the cases of each of `cand`'s checks still running, recording
@@ -1662,6 +1831,14 @@ impl Store {
                 version: None,
             })?;
         let p = declared.into_publish(files, cand.base, &cand.id);
+        let build = self
+            .version_check()
+            .and_then(|c| c.tests_build())
+            .unwrap_or_default();
+        let accepting = super::packs::Accepting {
+            checked: self.checked_on(cand, &build)?,
+            payer: cand.payer(),
+        };
         let (a, v, ()) = self
             .write_version_step_async(
                 ctx,
@@ -1670,7 +1847,7 @@ impl Store {
                 &p,
                 &prev,
                 cand.session_id.as_deref(),
-                super::artifacts::VersionStep::Candidate,
+                super::artifacts::VersionStep::Candidate(&accepting),
                 |tx, n| {
                     may_still_publish_in(self, tx, aid, cand)?;
                     self.record_key_in(tx, &p, aid, n)?;

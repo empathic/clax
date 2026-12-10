@@ -482,16 +482,12 @@ pub(crate) fn bindings_of(
     // The pack with the packs its library calls (reference 8.10), at the
     // hashes its version records: a pack that depends on another reads
     // only with it.
-    let tree = clax_bot::library::read_tree(st, &pin).map_err(|why| {
+    let pack = clax_bot::library::read_pack(st, &pin).map_err(|why| {
         clax_core::CoreError::invalid(
             "internal",
             format!("the pack {} does not read: {why}", p.name),
         )
     })?;
-    let pack = tree
-        .pack(&p.name)
-        .cloned()
-        .ok_or(clax_core::CoreError::NotFound)?;
     // Every operation of the pack's surface is answered: by its library,
     // or by an open page (`clax_bot::page_calls`).
     let held: Vec<String> = held

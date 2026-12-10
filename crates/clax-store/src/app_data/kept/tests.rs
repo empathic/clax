@@ -24,6 +24,10 @@ fn ctx() -> WriteCtx {
     WriteCtx::of(DAEMON)
 }
 
+fn daemon() -> AuditEnv {
+    AuditEnv::of(DAEMON)
+}
+
 fn set(part: &str, pin: KeptPin, json: &str) -> KeptWrite {
     KeptWrite {
         part: part.into(),
@@ -528,7 +532,10 @@ fn names_follow_the_stores_path_grammar() {
     ] {
         assert!(refused(commit(name, "p")), "state name {name:?}");
         assert!(ad.kept_read(name, None).is_err(), "read of {name:?}");
-        assert!(ad.kept_delete(name).is_err(), "delete of {name:?}");
+        assert!(
+            ad.kept_delete(name, &daemon()).is_err(),
+            "delete of {name:?}"
+        );
     }
     for part in ["", "a/b", "..", "update", "then", "a b"] {
         assert!(refused(commit("s", part)), "part name {part:?}");
@@ -634,8 +641,8 @@ fn reads_are_in_part_order_and_states_summarise() {
         ]
     );
     // Removing a state removes its parts only.
-    assert_eq!(ad.kept_delete("b").unwrap(), 3);
-    assert_eq!(ad.kept_delete("b").unwrap(), 0);
+    assert_eq!(ad.kept_delete("b", &daemon()).unwrap(), 3);
+    assert_eq!(ad.kept_delete("b", &daemon()).unwrap(), 0);
     assert_eq!(ad.kept_states().unwrap().len(), 1);
     assert_eq!(parts(&ad, "a/x").len(), 1);
 }
@@ -714,7 +721,8 @@ fn kept_operations_cross_the_wire() {
     );
     assert_eq!(
         send(AppDataOp::KeptDelete {
-            name: "runs/r".into()
+            name: "runs/r".into(),
+            audit: daemon(),
         })
         .into_kept_deleted()
         .unwrap(),
@@ -722,6 +730,7 @@ fn kept_operations_cross_the_wire() {
     );
     match send(AppDataOp::KeptDelete {
         name: "a//b".into(),
+        audit: daemon(),
     })
     .into_kept_deleted()
     {

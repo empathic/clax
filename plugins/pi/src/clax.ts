@@ -829,6 +829,10 @@ function checkThreadId(tid: string): void {
   if (!ULID_RE.test(tid)) throw invalid(`'${tid}' is not a thread ID`);
 }
 
+function checkRunId(rid: string): void {
+  if (!ULID_RE.test(rid)) throw invalid(`'${rid}' is not a run ID`);
+}
+
 function checkQueueId(qid: string): void {
   if (!ULID_RE.test(qid)) throw invalid(`'${qid}' is not a queue ID`);
 }
@@ -2368,7 +2372,7 @@ class Tools {
   async agentRun(ctx: ExtensionContext, a: Static<typeof AgentRunArgs>, cancel: boolean): Promise<Json> {
     const c = this.clientFor(ctx);
     const { id } = await this.resolveRef(c, a.url_or_id);
-    checkThreadId(a.run_id);
+    checkRunId(a.run_id);
     try {
       return await c.agentRun(id, a.run_id, cancel);
     } catch (e) {

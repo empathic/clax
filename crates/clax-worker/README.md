@@ -101,15 +101,20 @@ Cloudflare lets one Durable Object have ten dynamic Workers in flight, and
 a script's host call may load the clax's library service inside it (its
 first pack library call; every later call, a dependency's among them, is
 a request to that one isolate). `src/sandbox/budget.rs` admits each load
-so that no script can wait on a load that cannot start: a script reserves
-room for itself, its service when it may start one (`Script::serves`) and
-a publish's case when it may publish (`Script::publishes`) before it
-loads, waiting its turn first come first served; the service and the
-case, started inside the script's host calls, take the other slots. Each
-person has a share of the ten (3 for each run `per_person_concurrency`
-lets them have at once): a load its person's share holds back waits
-without holding back anyone else's. Its module docs state the invariant
-and why nothing deadlocks.
+so that no script can wait on a load that cannot start: an outermost load
+(a script, or a pack's case run outside any script: a candidate's check,
+or a publish's own cases) reserves its chain's whole room before it
+loads, waiting its turn first come first served: one slot for itself and
+one more for a script that may start a library service
+(`Script::serves`), two at most. The service, started inside the
+script's host call, takes the other slot. A script's host calls run no
+pack's case: its `draft.publish` proposes a candidate, whose checks run
+later as outermost loads. A publish's case run at once (one that holds
+its clax's content lock) is granted on its first try or refused, never
+waiting. Each person has a share of the ten (2 for each run
+`per_person_concurrency` lets them have at once): a load its person's
+share holds back waits without holding back anyone else's. Its module
+docs state the invariant and why nothing deadlocks.
 
 `test-sandbox.mjs` runs the conformance suite under `wrangler dev
 --local`. Two cases end otherwise here, by how V8 differs from QuickJS

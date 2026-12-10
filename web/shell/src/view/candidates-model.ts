@@ -134,6 +134,17 @@ export function applyCandidateEvent(list: readonly CandidateBrief[], e: Candidat
   return list.map(c => (c.id === e.candidate_id ? { ...c, state: e.state, checks_done: e.checks_done, checks_total: e.checks_total } : c));
 }
 
+/** What a reader of the candidates does on event `e`: shows `next` (the
+ * list with the event applied) at once, null when the list does not hold
+ * the candidate; and reads the list again (`reread`) when it does not, when
+ * the candidate settled (the event carries no reason or failing case), or
+ * when a read is in flight (`reading`), whose answer may predate the event
+ * and is to be dropped. */
+export function onCandidateEvent(list: readonly CandidateBrief[], e: CandidateEvent, reading: boolean): { next: CandidateBrief[] | null; reread: boolean } {
+  const next = applyCandidateEvent(list, e);
+  return { next, reread: next === null || reading || e.state !== "checking" };
+}
+
 /** Whether any candidate is checking: the version menu marks it. */
 export const anyChecking = (list: readonly CandidateBrief[]): boolean => list.some(c => c.state === "checking");
 

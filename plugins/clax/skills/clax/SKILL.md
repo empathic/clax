@@ -645,7 +645,8 @@ A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `sh
   them from a click handler (all but `notify.list` and `notify.cancel`
   reject `no_gesture` otherwise). `location.watch` follows the device only
   while the app is on screen. See "Device capabilities in the Clax app"
-  below.
+  under "Runtime capabilities in detail" in Clax's
+  `docs/contract.md`.
 - `home` (Clax's own): the Clax app's home screen. Declaring it grants
   nothing: the app serves it to the one app it shows as its home screen,
   and `use("home")` resolves `null` for every other app, in a browser and
@@ -656,7 +657,9 @@ A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `sh
   `true`), `shown()` once the home screen is drawn, `tiles(list)`
   after each render that moves its tiles, `chrome()` (the window's form
   and the pointer in use), and `on(name, fn)`. Types: `ClaxExtensions.Home` in
-  `clax-extensions.d.ts`. See "The home screen's capability" below.
+  `clax-extensions.d.ts`. See "The home screen's capability"
+  under "Runtime capabilities in detail" in Clax's
+  `docs/contract.md`.
 - `bot` (Clax's own): the clax's ClaxBot agents, for whoever answers for
   the clax (on a person's own Clax its owner, on a hosted one its maker;
   `null` for anyone else).
@@ -668,7 +671,9 @@ A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `sh
   `done` is the kind's result and `on("step" | "parked" | "resumed", fn)`
   says how it goes. Declare `{"bot": {}}`; `{"bot": {"pays": "author"}}`
   is refused at start for now. Types: `ClaxExtensions.Bot` in
-  `clax-extensions.d.ts`. See "The `bot` capability" below.
+  `clax-extensions.d.ts`. See "The `bot` capability"
+  under "Runtime capabilities in detail" in Clax's
+  `docs/contract.md`.
 - `permissions`: `state()` and `request()`; the only prompt is the consent
   to the first page-written comment.
 

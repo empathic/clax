@@ -371,8 +371,16 @@ pub async fn register(
                     crate::agent_runs::not_bound(&name, &bound.hash, binds, "register again"),
                 )));
             }
-            let texts = st.pack_text(&bound.hash)?.ok_or(CoreError::NotFound)?;
-            let pack = clax_bot::library::pack_of(&name, &texts.files).map_err(|why| {
+            // Read with the packs it depends on, as its runs' provider
+            // reads it.
+            let pin = clax_bot::library::PackPin {
+                artifact: id2.as_str().to_string(),
+                name: name.clone(),
+                hash: bound.hash.clone(),
+                version: bound.version,
+                data: bound.data,
+            };
+            let pack = clax_bot::library::read_pack(st, &pin).map_err(|why| {
                 CoreError::invalid("internal", format!("the pack {name} does not read: {why}"))
             })?;
             Ok(Ok((bound.hash, pack)))

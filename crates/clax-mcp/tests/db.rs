@@ -728,6 +728,13 @@ async fn the_agent_tools_start_read_and_stop_a_run_of_a_clax_s_agent() {
         url_or_id: aid.clone(),
         run_id: id.into(),
     };
+    for e in [
+        err(t.agent_run(Parameters(run("x"))).await),
+        err(t.agent_cancel(Parameters(run("x"))).await),
+    ] {
+        assert_eq!(e["code"], "invalid_args", "{e}");
+        assert_eq!(e["message"], "'x' is not a run ID", "{e}");
+    }
     let v = ok(t.agent_run(Parameters(run(&run_id))).await);
     assert_eq!(v["run"]["kind"], "board.task", "{v}");
     let v = ok(t.agent_cancel(Parameters(run(&run_id))).await);

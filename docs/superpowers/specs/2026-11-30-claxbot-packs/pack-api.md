@@ -3290,7 +3290,8 @@ is a change to the part.
   `delete`. Long-lived state is written only by `kept.update` (13.5).
 - **A step keeps the snapshot it began with,** so a step executed again (a
   crash, a park, a failed commit) begins with the same `kept` and makes the
-  calls it made. The store keeps one version of each part, so the step
+  calls it made, once the run is found still allowed to read it (13.8).
+  The store keeps one version of each part, so the step
   keeps the parts it began with, their values with it, until it is
   committed; its commit keeps their names and versions alone, with those
   its calls read and committed.
@@ -3431,8 +3432,11 @@ item of a queue in one update, each gets a different item.
   `forbidden`, a commit's checked again in the transaction just before its
   write; once the write has landed its answer is the call's, whatever is
   revoked after. A snapshot that may no longer be read ends the run
-  `failed` with the reason `forbidden` before its script runs. What was
-  committed before stands.
+  `failed` with the reason `forbidden` before its script runs, the
+  snapshot kept with a step executed again (13.4) as much as a first
+  read: a commit of that step that landed before the revoke is not
+  answered again, since its script does not run. What was committed
+  before stands.
 - **A run records the state it was started on,** beside its artifact, its
   version and each pack's hash (9.3).
 

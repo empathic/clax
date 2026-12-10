@@ -12,7 +12,9 @@
 //! 1. A staging repository `m-<id>` a crashed move left is deleted.
 //! 2. Each version row is checked against its files: each recorded file's
 //!    size and SHA-256 against its bytes, and the row's `content_sha256`
-//!    against the manifest hash of its files. A version whose directory is
+//!    against the manifest hash of its files (for a version with a root
+//!    `clax.json`, written before that hash left it out, the hash
+//!    counting it). A version whose directory is
 //!    absent (its content lost before) stays absent.
 //! 3. Each present version is written, oldest first, into `m-<id>` through
 //!    `GitContent` (on a view of the host that names `a-<id>` `m-<id>`), as
@@ -244,7 +246,8 @@ impl Store {
     /// ([`Store::content_to_move`]), when the home keeps new artifacts in
     /// git; answers each artifact tried with what its move did (none for a
     /// store given its content, which is not the home's). A move that
-    /// errs is logged and answered as failed; the rest go on.
+    /// errs is logged, its error recorded in `content_moves` as a
+    /// verification failure is, and answered as failed; the rest go on.
     ///
     /// # Errors
     /// Listing the artifacts.
@@ -261,7 +264,9 @@ impl Store {
                 Ok(m) => m,
                 Err(e) => {
                     tracing::warn!(artifact = id.as_str(), error = %e, "an artifact's versions did not move into git");
-                    Moved::Failed(e.to_string())
+                    let why = e.to_string();
+                    self.record_move_failure(&id, &why)?;
+                    Moved::Failed(why)
                 }
             };
             out.push((id, moved));
@@ -371,7 +376,15 @@ impl Store {
             if let Some((src, src_n)) = source_in_git
                 && same_as_source(&native, &src, src_n, &files).await?
             {
-                written = git.fork(&src, src_n, &paths, id, &meta).await.is_ok();
+                match git.fork(&src, src_n, &paths, id, &meta).await {
+                    Ok(_) => written = true,
+                    // Its own files are written instead, and verified.
+                    Err(e) => tracing::warn!(
+                        artifact = id.as_str(),
+                        error = %e,
+                        "a fork's first version did not move as its source's history"
+                    ),
+                }
             }
             if !written {
                 let meta = match (&forked, n == 1) {
@@ -505,29 +518,40 @@ impl Store {
     ) -> Result<Moved> {
         host.delete(staged).await.map_err(git_err)?;
         tracing::warn!(artifact = id.as_str(), why = %why, "an artifact's versions stay in files: they did not verify");
+        self.record_move_failure(id, &why)?;
+        Ok(Moved::Failed(why))
+    }
+
+    /// Records `why` the move of `id` failed (it stays in files), unless
+    /// its row in `artifacts` is gone. A staging repository left behind is
+    /// deleted by the next move.
+    fn record_move_failure(&self, id: &ArtifactId, why: &str) -> Result<()> {
         let now = self.now();
         self.with_tx(|tx| {
             tx.execute(
                 "INSERT INTO content_moves (artifact_id, tried_at, moved_at, versions, failure)
-                 VALUES (?1, ?2, NULL, NULL, ?3)
+                 SELECT ?1, ?2, NULL, NULL, ?3 WHERE EXISTS (SELECT 1 FROM artifacts WHERE id = ?1)
                  ON CONFLICT (artifact_id) DO UPDATE SET tried_at = ?2, moved_at = NULL,
                      versions = NULL, failure = ?3",
                 params![id.as_str(), now, why],
             )?;
             Ok(())
-        })?;
-        Ok(Moved::Failed(why))
+        })
     }
 
-    /// Every artifact's move as `content_moves` records it, by artifact.
+    /// Every artifact's move as `content_moves` records it, by artifact,
+    /// deleted artifacts aside (their delete clears their row; a row kept
+    /// from before is not listed).
     ///
     /// # Errors
     /// Database errors.
     pub fn content_moves(&self) -> Result<Vec<ContentMove>> {
         self.with_read(|c| {
             let mut st = c.prepare(
-                "SELECT artifact_id, tried_at, moved_at, versions, failure FROM content_moves
-                 ORDER BY artifact_id",
+                "SELECT m.artifact_id, m.tried_at, m.moved_at, m.versions, m.failure
+                   FROM content_moves m JOIN artifacts a ON a.id = m.artifact_id
+                  WHERE a.deleted_at IS NULL
+                  ORDER BY m.artifact_id",
             )?;
             Ok(st
                 .query_map([], |r| {
@@ -638,9 +662,33 @@ async fn same_as_source(
     Ok(true)
 }
 
+/// The manifest hash of `files` as builds before
+/// [`clax_core::audit::content_manifest_sha256`] left a root `clax.json`
+/// out computed it: every file counted.
+fn manifest_sha256_counting_every_file(
+    files: &BTreeMap<String, clax_core::model::FileMeta>,
+) -> Option<String> {
+    let mut manifest = Vec::new();
+    for (path, meta) in files {
+        let sha = meta.sha256.as_deref()?;
+        manifest.extend_from_slice(path.as_bytes());
+        manifest.push(0);
+        manifest.extend_from_slice(sha.as_bytes());
+        manifest.push(0);
+        manifest.extend_from_slice(meta.size.to_string().as_bytes());
+        manifest.push(b'\n');
+    }
+    Some(format!(
+        "sha256:{}",
+        clax_core::audit::sha256_hex(&manifest)
+    ))
+}
+
 /// Version `v` of `id`'s recorded files from the files, each checked
 /// against the row (its size and SHA-256), and the row's `content_sha256`
-/// against them; `Err` naming the first mismatch.
+/// against them: the hash of today's manifest, or, for a version written
+/// before it left a root `clax.json` out, the hash counting every file;
+/// `Err` naming the first mismatch.
 async fn check_version(
     native: &NativeContent,
     id: &ArtifactId,
@@ -651,6 +699,12 @@ async fn check_version(
         v.content_sha256.as_deref(),
         clax_core::audit::content_manifest_sha256(&v.files),
     ) && recorded != computed
+        && v.files
+            .contains_key(clax_core::manifest::MANIFEST_PATH)
+            .then(|| manifest_sha256_counting_every_file(&v.files))
+            .flatten()
+            .as_deref()
+            != Some(recorded)
     {
         return Ok(Err(format!(
             "version {n}'s content_sha256 {recorded} is not its files' {computed}"

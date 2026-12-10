@@ -410,19 +410,44 @@ impl Tests {
         Ok(st.flags_of(person)?.claxbot_unenforced || !st.week_usage_now(person)?.exhausted)
     }
 
-    /// Charges `payer` `compute` (MiB·ms) of `pack`'s cases on its tests
-    /// line, at their key source.
+    /// Charges `payer` `compute` (MiB·ms) of `p`'s cases on its tests line,
+    /// at their key source, and keeps the result its suite came to
+    /// (`status`, `report`) on `build`, in one transaction
+    /// (`Store::charge_and_keep_pack_test_result`): a suite is never
+    /// charged without its result kept, nor kept without its charge. Every
+    /// suite a version check runs is charged here. Answers the credits
+    /// charged and the result kept after.
     ///
     /// # Errors
     /// The store's.
-    fn charge(st: &Store, payer: &Payer, pack: &str, compute: i64) -> Result<i64> {
-        if compute <= 0 {
-            return Ok(0);
-        }
-        let ks = st.key_source_of(payer.person())?;
-        let usage =
-            clax_store::credits::Metered::new(clax_store::credits::tests_line(pack), compute, ks);
-        st.charge_pack_tests(payer, &[usage])
+    fn charge_and_keep(
+        st: &Store,
+        payer: &Payer,
+        p: &VersionPack,
+        build: &str,
+        compute: i64,
+        status: TestStatus,
+        report: &Value,
+    ) -> Result<(i64, clax_store::pack_tests::TestResult)> {
+        let usage = if compute > 0 {
+            vec![clax_store::credits::Metered::new(
+                clax_store::credits::tests_line(&p.name),
+                compute,
+                st.key_source_of(payer.person())?,
+            )]
+        } else {
+            Vec::new()
+        };
+        st.charge_and_keep_pack_test_result(
+            payer,
+            &usage,
+            &p.hash,
+            &p.clax_pack,
+            build,
+            status,
+            report,
+            KEPT_UNCARRIED,
+        )
     }
 
     /// A daemon's: [`SandboxTests::for_daemon`] over `state`'s store, its
@@ -628,8 +653,7 @@ impl Tests {
             n,
             &clax_store::candidates::NewCheck::cases(&pack.name, &pack.hash, build),
         )?;
-        let mut cost: Option<(i64, i64, Payer)> = None;
-        let (status, report) = match report
+        let (status, report, cost) = match report
             .valid
             .iter()
             .find(|v| v.name == pack.name && v.hash.to_string() == pack.hash)
@@ -645,23 +669,27 @@ impl Tests {
                 let (results, compute) = self
                     .run_within(v, &report.valid, self.clock.now(), &payer)
                     .await;
-                let credits = Tests::charge(&st, &payer, &pack.name, compute)?;
-                cost = Some((compute, credits, payer));
-                report_of(v, build, &results)
+                let (status, report) = report_of(v, build, &results);
+                let (credits, _) =
+                    Tests::charge_and_keep(&st, &payer, pack, build, compute, status, &report)?;
+                (status, report, Some((compute, credits, payer)))
             }
             // This build's static checks no longer let the pack in: decided
             // failed, from those checks, so it binds nothing until it is
-            // fixed and published again.
-            None => (TestStatus::Failed, statically_refused(pack, build, report)),
+            // fixed and published again. Nothing ran, so nothing is charged.
+            None => {
+                let report = statically_refused(pack, build, report);
+                st.keep_pack_test_result(
+                    &pack.hash,
+                    &pack.clax_pack,
+                    build,
+                    TestStatus::Failed,
+                    &report,
+                    KEPT_UNCARRIED,
+                )?;
+                (TestStatus::Failed, report, None)
+            }
         };
-        st.keep_pack_test_result(
-            &pack.hash,
-            &pack.clax_pack,
-            build,
-            status,
-            &report,
-            KEPT_UNCARRIED,
-        )?;
         st.decide_check(&ctx, &check.id, &check_result(status, &report, cost))?;
         Ok(true)
     }
@@ -775,25 +803,8 @@ impl Tests {
         Tests::admit(&st, &payer)?;
         let (results, compute) = self.run_within(v, valid, started, &payer).await;
         let (status, report) = report_of(v, &build, &results);
-        let usage = if compute > 0 {
-            vec![clax_store::credits::Metered::new(
-                clax_store::credits::tests_line(&p.name),
-                compute,
-                st.key_source_of(payer.person())?,
-            )]
-        } else {
-            Vec::new()
-        };
-        let (credits_milli, kept) = st.charge_and_keep_pack_test_result(
-            &payer,
-            &usage,
-            &p.hash,
-            &p.clax_pack,
-            &build,
-            status,
-            &report,
-            KEPT_UNCARRIED,
-        )?;
+        let (credits_milli, kept) =
+            Tests::charge_and_keep(&st, &payer, p, &build, compute, status, &report)?;
         Ok(cases_run(&kept, compute, credits_milli))
     }
 
@@ -869,6 +880,16 @@ impl Tests {
                 }
                 continue;
             }
+            // A candidate's acceptance: answered from what its own checks
+            // decided on this build, else from a decided result kept on
+            // it. Nothing runs, so nothing is charged again, whatever was
+            // pruned since its checks.
+            if let Some(checked) = tree.checked {
+                if let Some(r) = accepted_on(checked.get(&p.hash), kept, p, &build) {
+                    refused.push(r);
+                }
+                continue;
+            }
             match kept {
                 Some(r) if r.status == TestStatus::Passed => {}
                 Some(r) if r.status == TestStatus::Failed => refused.push((r.status, r.report)),
@@ -929,16 +950,9 @@ impl Tests {
                 // a run waiting on this lock is never waited on here.
                 let (results, compute) =
                     clax_bot_sandbox::at_once(self.run_within(v, &valid, started, &payer)).await;
-                Tests::charge(&st, &payer, &p.name, compute)?;
                 let (status, report) = report_of(v, &build, &results);
-                let kept = st.keep_pack_test_result(
-                    &p.hash,
-                    &p.clax_pack,
-                    &build,
-                    status,
-                    &report,
-                    KEPT_UNCARRIED,
-                )?;
+                let (_, kept) =
+                    Tests::charge_and_keep(&st, &payer, p, &build, compute, status, &report)?;
                 if kept.status != TestStatus::Passed && !carries {
                     refused.push((kept.status, kept.report));
                 }
@@ -949,6 +963,53 @@ impl Tests {
         }
         refused.sort_by(|a, b| a.1["pack"].as_str().cmp(&b.1["pack"].as_str()));
         Err(refusal(refused))
+    }
+}
+
+/// What refuses pack `p` of a candidate at its acceptance on `build`,
+/// given what its check decided there (`checked`) and the result kept
+/// there (`kept`): nothing when either says it passed; else the refusal
+/// from the kept report when it agrees with the check, else from the
+/// check; and `inconclusive` when neither decided it.
+fn accepted_on(
+    checked: Option<&clax_core::packs::CasesRun>,
+    kept: Option<clax_store::pack_tests::TestResult>,
+    p: &VersionPack,
+    build: &str,
+) -> Option<(TestStatus, Value)> {
+    use clax_core::packs::CasesOutcome;
+    let status_of = |o: CasesOutcome| match o {
+        CasesOutcome::Passed => TestStatus::Passed,
+        CasesOutcome::Failed => TestStatus::Failed,
+        CasesOutcome::Inconclusive => TestStatus::Inconclusive,
+    };
+    match (checked, kept) {
+        (Some(c), _) if c.outcome == CasesOutcome::Passed => None,
+        (Some(c), Some(r)) if r.status == status_of(c.outcome) => Some((r.status, r.report)),
+        (Some(c), _) => {
+            let cases: Vec<Value> = c
+                .failing
+                .iter()
+                .map(|(name, status)| json!({"name": name, "status": status}))
+                .collect();
+            Some((
+                status_of(c.outcome),
+                json!({
+                    "pack": p.name, "hash": p.hash, "build": build,
+                    "passed": c.passed, "total": c.total, "cases": cases,
+                }),
+            ))
+        }
+        (None, Some(r)) if r.status == TestStatus::Passed => None,
+        (None, Some(r)) if r.status == TestStatus::Failed => Some((r.status, r.report)),
+        (None, _) => Some((
+            TestStatus::Inconclusive,
+            json!({
+                "pack": p.name, "hash": p.hash, "build": build,
+                "passed": 0, "total": 0, "cases": [],
+                "undecided": "no check of the candidate decided its cases on this build",
+            }),
+        )),
     }
 }
 
@@ -1223,8 +1284,12 @@ fn statically_refused(pack: &VersionPack, build: &str, report: &clax_pack::Repor
 
 /// One pack's report as a sentence: `packs/board: 1 of 2 tests failed
 /// (move-to-doing)`, or for one this build's static checks refused,
-/// `packs/board: refused by this build's checks (<the first refusal>)`.
+/// `packs/board: refused by this build's checks (<the first refusal>)`,
+/// or for a candidate's pack nothing decided, `packs/board: <why>`.
 fn sentence(report: &Value) -> String {
+    if let Some(why) = report["undecided"].as_str() {
+        return format!("packs/{}: {why}", report["pack"].as_str().unwrap_or(""));
+    }
     if let Some(first) = report["refused"].get(0).and_then(Value::as_str) {
         return format!(
             "packs/{}: refused by this build's checks ({first})",

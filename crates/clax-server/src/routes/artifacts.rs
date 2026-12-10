@@ -1810,8 +1810,13 @@ pub struct RestoreBody {
 
 /// `POST /api/artifacts/<aid>/versions:restore` `{version, if_version}`:
 /// republishes version `version`'s files as a new version, in one store
-/// transaction ([`Store::restore_version`]), without a publish's checks on
-/// them (they are history); documents are untouched. Optional `title`,
+/// transaction ([`Store::propose_restore_async`]), without a publish's checks on
+/// them (they are history); documents are untouched. Its packs are
+/// checked as a publish's are: a restore that brings a pack whose cases
+/// must run on this build is proposed as a candidate, waited on as a
+/// publish waits (its answer then carries `candidate`, or the
+/// candidate's refusal), or answered 202 `{candidate, url}` at once with
+/// `Prefer: respond-async`. Optional `title`,
 /// `icon`, `capabilities`, `label` and `note` are set in the same version
 /// as a publish sets them (checked as a publish's: 400
 /// `invalid_capabilities`, `label_too_long`); without them the declaration
@@ -1899,21 +1904,24 @@ pub async fn restore(
     }
     let session = session_header(&headers)?;
     let events = s.events.clone();
-    let (artifact, version) = s
+    // Subscribed before the restore, as a publish's wait is.
+    let mut settled_rx = s.events.subscribe();
+    let respond_async = prefers_async(&headers);
+    let outcome = s
         .store_call_async(move |st| async move {
             let st = &*st;
             let session = publishing_session(st, &session, None)?;
             let approved = st.capability_approval(&id)?;
-            let (artifact, version) = st
-                .restore_version_declaring_async(
-                    &audit,
-                    &id,
-                    n,
-                    if_version,
-                    session.as_deref(),
-                    declaration,
-                )
-                .await?;
+            let (artifact, version) = match st
+                .propose_restore_async(&audit, &id, n, if_version, session.as_deref(), declaration)
+                .await?
+            {
+                Proposed::Published(a, v) => (a, v),
+                Proposed::Checking(cand, _) => {
+                    events.publish(crate::candidates::event_of(st, &cand));
+                    return Ok(Restored::Checking(Box::new(cand), approved));
+                }
+            };
             super::permissions::tell_if_narrowed(st, &events, &id, approved.as_ref())?;
             events.publish(Event::Version {
                 artifact_id: artifact.id.clone(),
@@ -1922,14 +1930,54 @@ pub async fn restore(
                 title: Some(artifact.title.clone()),
                 at: Some(version.created_at.clone()),
             });
-            Ok((artifact, version))
+            Ok(Restored::Done(Box::new((artifact, version))))
         })
         .await?;
+    let (artifact, version, candidate) = match outcome {
+        Restored::Done(made) => (made.0, made.1, None),
+        Restored::Checking(candidate, approved) => {
+            if respond_async {
+                let url = format!("/a/{}", candidate.artifact_id);
+                let v = json!({"candidate": candidate_brief(&candidate), "url": url,
+                               "note_truncated": truncated});
+                return Ok((StatusCode::ACCEPTED, Json(v)));
+            }
+            // The version and its event come with the candidate's
+            // acceptance (`crate::candidates`).
+            wait_settled(&s, &mut settled_rx, &candidate.id).await?;
+            let (events, cid) = (s.events.clone(), candidate.id.clone());
+            s.store_call(move |st| {
+                let cand = st.candidate(&cid)?.ok_or(CoreError::NotFound)?;
+                let Some(n) = cand.version_n else {
+                    return Err(clax_store::candidates::refusal_error(&cand));
+                };
+                let id = clax_core::ArtifactId::parse(&cand.artifact_id)?;
+                let artifact = st.get_artifact(&id)?.ok_or(CoreError::NotFound)?;
+                let version = st.get_version(&id, n)?.ok_or(CoreError::NotFound)?;
+                super::permissions::tell_if_narrowed(st, &events, &id, approved.as_ref())?;
+                Ok((artifact, version, Some(candidate_brief(&cand))))
+            })
+            .await?
+        }
+    };
     let url = format!("/a/{}", artifact.id);
     let mut v =
         json!({"artifact": artifact, "version": version, "url": url, "note_truncated": truncated});
+    if let Some(c) = candidate {
+        v["candidate"] = c;
+    }
     say_pending(&s, &mut v).await?;
     Ok((StatusCode::CREATED, Json(v)))
+}
+
+/// What a restore's store call came to: the version made, or a candidate
+/// checking and the capability approval held before it.
+enum Restored {
+    Done(Box<(clax_core::model::Artifact, clax_core::model::Version)>),
+    Checking(
+        Box<clax_store::candidates::Candidate>,
+        Option<clax_store::capability_approvals::Approval>,
+    ),
 }
 
 /// Sets `answer`'s `pending_capabilities` (a publish answer's): what its

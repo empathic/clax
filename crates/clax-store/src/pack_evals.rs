@@ -398,6 +398,34 @@ impl Store {
         })
     }
 
+    /// What a settle of the evals (`clax_server::pack_evals::settle_due`)
+    /// would do now, sorted: the run of each trial not judged whose run
+    /// has ended or is no longer kept, and `eval:<id>` for each running
+    /// eval with no trial left to judge, which a settle ends. Empty while
+    /// every eval to settle waits on runs that have not ended, parked
+    /// ones included: what the Worker's alarm is set by.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn pack_evals_ready(&self) -> Result<Vec<String>> {
+        self.with_read(|c| {
+            let mut q = c.prepare_cached(
+                "SELECT t.run_id FROM pack_eval_trials t
+                   LEFT JOIN bot_runs r ON r.id = t.run_id
+                  WHERE t.verdict IS NULL AND t.run_id IS NOT NULL
+                    AND (r.id IS NULL OR r.status IN ('finished', 'gave_up', 'stopped', 'failed'))
+                 UNION
+                 SELECT 'eval:' || e.id FROM pack_evals e
+                  WHERE e.status = 'running' AND NOT EXISTS (
+                    SELECT 1 FROM pack_eval_trials t
+                     WHERE t.eval_id = e.id AND t.verdict IS NULL)
+                 ORDER BY 1",
+            )?;
+            let rows = q.query_map([], |r| r.get::<_, String>(0))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
     /// Judges the trial of eval `eval` at `ordinal`: `verdict`, `report`
     /// and the credits its run spent, when it was not judged before.
     /// Whether this call judged it.

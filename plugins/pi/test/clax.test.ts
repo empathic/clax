@@ -1398,6 +1398,16 @@ describe("comments", () => {
     expect(json(res).error).toEqual({ code: "invalid_args", message: "'81K6AB3Q9X7N2M4P5R6S8T0V1W' is not a thread ID" });
   });
 
+  it("refuses a run ID that is not a canonical ULID, naming a run ID", async () => {
+    const { pi, ctx } = load(daemon.home, "pi-bad-run");
+    const aid = parts(await pi.callToolAsPi("clax_publish", { html: "<h2>Runs</h2>", title: "Pi run ULID" }, ctx)).json.artifact_id;
+    for (const tool of ["clax_agent_run", "clax_agent_cancel"]) {
+      const res = await pi.callTool(tool, { url_or_id: aid, run_id: "x" }, ctx);
+      expect(res.isError).toBe(true);
+      expect(json(res).error).toEqual({ code: "invalid_args", message: "'x' is not a run ID" });
+    }
+  });
+
   it("session_shutdown stops the injection loop during its poll without leaving a retry timer", async () => {
     const polls = trackPolls("pi-inject-stop");
     const { pi, ctx } = load(daemon.home, "pi-inject-stop");

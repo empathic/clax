@@ -6,18 +6,25 @@
   // may read (`GET …/candidates`), newest first. One open (`cand` in the
   // address) shows its checks (each with its result and what it cost), why
   // it was refused, and its files compared with its base version, a file
-  // open showing what changed, line by line. Everything shown is the
-  // pack's and the publisher's text: shown as text.
+  // open showing what changed, line by line, as Files compares two versions
+  // (FileDiff). A base file the candidate lists no longer may be withheld
+  // from the reader rather than removed: when files are withheld, it says
+  // so and never calls such a file removed. Everything shown is the pack's
+  // and the publisher's text: shown as text. The list and the open
+  // candidate follow the artifact's events while the page is open.
   import { type Version, getToken } from "../api";
   import { shownText } from "../caps/shown-text";
-  import { lineDiff } from "../ui/line-diff";
-  import { type CandidateBrief, type CandidateFull, type Check, candidateFileUrl, candidateLine, checkLine, costText, reasonText, whoProposed } from "../view/candidates-model";
+  import type { EventStream } from "../stream";
+  import { type CandidateBrief, type CandidateEvent, type CandidateFull, type Check, candidateFileUrl, candidateLine, checkLine, costText, onCandidateEvent, reasonText, whoProposed } from "../view/candidates-model";
   import { candidate, candidateFileText, candidates, fileText, versionChecks } from "./api";
-  import { bytesText, changeOf, comparedFiles } from "./model";
+  import FileDiff from "./FileDiff.svelte";
+  import { bytesText, candidateChangeOf, comparedFiles } from "./model";
 
-  let { id, versions, current, candidate: open, file, onCandidate, onFile }: {
+  let { id, versions, current, candidate: open, file, onCandidate, onFile, stream = null }: {
     id: string; versions: Version[]; current: number; candidate: string | null; file: string | null;
     onCandidate(id: string | null): void; onFile(path: string | null): void;
+    /** The page's event stream: the list and the open candidate follow the artifact's `candidate` events. */
+    stream?: Pick<EventStream, "watch"> | null;
   } = $props();
 
   // The owner's shell holds the token: their own proposals read "you".
@@ -29,38 +36,62 @@
   let full = $state<CandidateFull | null>(null);
   let error = $state<string | null>(null);
   const fail = (e: unknown) => { error = `This part could not load: ${e instanceof Error ? e.message : String(e)}`; };
+  // Each read takes a ticket; an answer older than the newest change (a
+  // later read, or an event applied since it started) is dropped.
+  let listTicket = 0;
+  let listReading = false;
+  let fullTicket = 0;
+  function readList(aid: string) {
+    const t = ++listTicket;
+    listReading = true;
+    void candidates(aid).then(r => { if (t === listTicket) { listReading = false; list = r?.candidates ?? []; } }, e => { if (t === listTicket) { listReading = false; fail(e); } });
+  }
+  function readFull(aid: string, c: string) {
+    const t = ++fullTicket;
+    void candidate(aid, c).then(r => { if (t === fullTicket) full = r?.candidate ?? null; }, e => { if (t === fullTicket) fail(e); });
+  }
   $effect(() => {
+    readList(id);
     let gone = false;
-    void candidates(id).then(r => { if (!gone) list = r?.candidates ?? []; }, fail);
     void versionChecks(id, current).then(r => { if (!gone) own = r?.checks ?? []; }, fail);
-    return () => { gone = true; };
+    return () => { gone = true; listTicket++; };
   });
   $effect(() => {
     const c = open;
     full = null;
-    if (!c) return;
-    let gone = false;
-    void candidate(id, c).then(r => { if (!gone) full = r?.candidate ?? null; }, fail);
-    return () => { gone = true; };
+    if (c) readFull(id, c);
+    return () => { fullTicket++; };
+  });
+  // Live: a candidate event moves the list's line as the version menu's
+  // does (`onCandidateEvent`) and reads the open candidate again when it
+  // names it (a check decided, or the candidate settled); a reconnect reads
+  // both again.
+  $effect(() => {
+    const aid = id;
+    if (!stream) return;
+    return stream.watch([`artifact:${aid}`], e => {
+      if (e.type === "candidate") {
+        const ev = e as unknown as CandidateEvent;
+        const { next, reread } = list ? onCandidateEvent(list, ev, listReading) : { next: null, reread: true };
+        if (next) { listTicket++; listReading = false; list = next; }
+        if (reread) readList(aid);
+        if (open === ev.candidate_id) readFull(aid, open);
+      } else if (e.type === "ready" || e.type === "resync") {
+        readList(aid);
+        if (open) readFull(aid, open);
+      }
+    });
   });
 
   // The open candidate's files against its base's.
   const base = $derived(full ? (versions.find(v => v.n === full!.base)?.files ?? {}) : {});
   const listed = $derived(full ? Object.entries(comparedFiles(full.files, base)).sort(([a], [b]) => a.localeCompare(b)) : []);
-  let diff = $state<{ before: string; after: string } | null>(null);
-  $effect(() => {
-    const c = full;
-    const f = file;
-    diff = null;
-    if (!c || !f || !c.files_kept) return;
-    let gone = false;
-    const before = Object.hasOwn(base, f) ? fileText(id, c.base, f) : Promise.resolve("");
-    const after = Object.hasOwn(c.files, f) ? candidateFileText(c, f) : Promise.resolve("");
-    void Promise.all([before, after]).then(([b, a]) => { if (!gone) diff = { before: b, after: a }; }, fail);
-    return () => { gone = true; };
-  });
-  const lines = $derived(diff ? lineDiff(diff.before, diff.after) : []);
-  const mark = { same: "  ", del: "- ", add: "+ " } as const;
+  const withheld = $derived(full?.files_withheld ?? 0);
+  const changeAt = (c: CandidateFull, path: string) =>
+    candidateChangeOf(Object.hasOwn(base, path) ? base[path] : undefined, Object.hasOwn(c.files, path) ? c.files[path] : undefined, c.files_withheld ?? 0);
+  // The open file, compared when it is one of the list's and may be opened.
+  const opened = $derived(full && file !== null && full.files_kept && listed.some(([p]) => p === file) && !["same", "withheld"].includes(changeAt(full, file)) ? file : null);
+  const readSide = (c: CandidateFull, f: string) => (side: "before" | "after") => (side === "before" ? fileText(id, c.base, f) : candidateFileText(c, f));
 </script>
 
 {#snippet checkRows(checks: Check[])}
@@ -88,19 +119,19 @@
       {#if full.checks.length}{@render checkRows(full.checks)}{:else}<p class="inone">No checks.</p>{/if}
       <h3>{full.state === "published" ? "Its files" : "Its branch's files"}, compared with v{full.base}</h3>
       {#if !full.files_kept}<p class="inone">Its branch is no longer kept.</p>{/if}
+      {#if withheld > 0}<p class="ifacts" data-withheld>{withheld} {withheld === 1 ? "file of it is" : "files of it are"} withheld from you.</p>{/if}
       <ul class="icfiles">
         {#each listed as [path, meta] (path)}
-          {@const ch = changeOf(base[path], full.files[path])}
+          {@const ch = changeAt(full, path)}
           <li class={["icfile", ch]}>
-            <button type="button" class="ghost" disabled={!full.files_kept || ch === "same"} onclick={() => onFile(path)} aria-current={file === path ? "true" : undefined}>{shownText(path)}</button>
-            <small>{ch} · {bytesText(meta.size)}</small>
+            <button type="button" class="ghost" disabled={!full.files_kept || ch === "same" || ch === "withheld"} onclick={() => onFile(path)} aria-current={file === path ? "true" : undefined}>{shownText(path)}</button>
+            <small>{ch === "withheld" ? "withheld or removed" : ch} · {bytesText(meta.size)}</small>
             {#if full.files_kept && Object.hasOwn(full.files, path)}<a href={candidateFileUrl(full, path)} target="_blank" rel="noopener">raw</a>{/if}
           </li>
         {/each}
       </ul>
-      {#if file && diff}
-        <pre class="idiff" aria-label={`What changed in ${file}`}>{#each lines as l, i (i)}<span class={l.kind}>{mark[l.kind]}{l.text}
-</span>{/each}</pre>
+      {#if opened}
+        <div class="icdiff"><FileDiff path={opened} before={Object.hasOwn(base, opened) ? base[opened] : undefined} after={Object.hasOwn(full.files, opened) ? full.files[opened] : undefined} read={readSide(full, opened)} label={`What changed in ${shownText(opened)}`} /></div>
       {/if}
     {:else}
       <p class="inone">Loading…</p>
@@ -137,8 +168,6 @@
   small { color: var(--muted); }
   .ifacts { margin: 8px 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
   .icfile button { overflow-wrap: anywhere; text-align: left; }
-  .icfile.same button { color: var(--muted); }
-  .idiff { margin: 10px 0; padding: 10px; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); overflow: auto; font: 12.5px/1.45 var(--mono, monospace); }
-  .idiff .del { color: var(--danger); }
-  .idiff .add { color: var(--accent-ink); }
+  .icfile.same button, .icfile.withheld button { color: var(--muted); }
+  .icdiff { margin: 10px 0; }
 </style>

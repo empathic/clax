@@ -2,7 +2,7 @@
 
 <script lang="ts">
   // The Inspect page (`/inspect/<id>`, from the artifact view's more menu):
-  // what a clax is, what it holds and what it has done, read-only, in four
+  // what a clax is, what it holds and what it has done, read-only, in five
   // parts, each a tab: Files (every file of a version, as a tree, each
   // opening to its stored contents, or compared with another version),
   // Checks (the current version's checks on this build, and each proposed
@@ -76,7 +76,7 @@
       {#if route.tab === "files"}
         <InspectFiles id={route.id} {versions} current={artifact.current_version} version={route.version} compare={route.compare} file={route.file} onFile={f => go({ file: f })} onVersion={n => go({ version: n === artifact!.current_version ? null : n, file: route!.file })} onCompare={n => go({ compare: n })} />
       {:else if route.tab === "checks"}
-        <InspectChecks id={route.id} {versions} current={artifact.current_version} candidate={route.candidate} file={route.file} onCandidate={c => go({ candidate: c, file: null })} onFile={f => go({ file: f })} />
+        <InspectChecks id={route.id} {versions} current={artifact.current_version} candidate={route.candidate} file={route.file} stream={p.stream} onCandidate={c => go({ candidate: c, file: null })} onFile={f => go({ file: f })} />
       {:else if route.tab === "declares"}
         <InspectDeclares id={route.id} onOpen={openFile} />
       {:else if route.tab === "data"}

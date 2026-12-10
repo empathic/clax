@@ -116,6 +116,12 @@ pub struct PublishArgs {
     /// published. Only the owner makes tags: an unknown one fails before
     /// anything is published, listing the tags there are.
     pub tags: Option<Vec<String>>,
+    /// Whether an update whose packs have cases to run answers at once
+    /// with its candidate (`Prefer: respond-async`) instead of waiting for
+    /// its checks: `clax publish --no-wait`'s. Not a tool argument.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub respond_async: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
@@ -967,6 +973,25 @@ pub fn withheld_note(n: u64, name: &str) -> Option<Value> {
     })
 }
 
+/// The line a publish's result says of the candidate it came from, whose
+/// checks are `checks`: `checked: <passed> of <total> cases passed`,
+/// summed over its packs' cases on the build that accepted it; `None`
+/// when it ran no case check.
+fn checked_line(checks: &Value) -> Option<String> {
+    let cases: Vec<&Value> = checks
+        .as_array()?
+        .iter()
+        .filter(|c| c["name"].as_str().is_some_and(|n| n.starts_with("cases:")))
+        .collect();
+    let build = cases.last()?["build"].clone();
+    let (mut passed, mut total) = (0u64, 0u64);
+    for c in cases.iter().filter(|c| c["build"] == build) {
+        passed += c["passed"].as_u64().unwrap_or(0);
+        total += c["total"].as_u64().unwrap_or(0);
+    }
+    Some(format!("checked: {passed} of {total} cases passed"))
+}
+
 /// The line a publish result carries when the answer's
 /// `pending_capabilities` says what waits for approval, `None` when
 /// nothing does: `Waiting for approval in Clax: the internet
@@ -1094,6 +1119,15 @@ fn check_thread_id(tid: &str) -> Result<(), CallToolResult> {
         Ok(())
     } else {
         Err(invalid(format!("'{tid}' is not a thread ID")))
+    }
+}
+
+/// `invalid_args` unless `rid` (a run's ID) is a ULID, as `check_thread_id`.
+fn check_run_id(rid: &str) -> Result<(), CallToolResult> {
+    if clax_core::is_ulid(rid) {
+        Ok(())
+    } else {
+        Err(invalid(format!("'{rid}' is not a run ID")))
     }
 }
 
@@ -2188,9 +2222,23 @@ impl ClaxTools {
                     }
                 };
                 body["if_version"] = json!(current);
-                match self.client.publish_version(&id, &body).await {
+                let sent = if a.respond_async {
+                    self.client.propose_version(&id, &body).await
+                } else {
+                    self.client.publish_version(&id, &body).await
+                };
+                match sent {
                     Err(e @ ClientError::Api { status: 409, .. }) => {
                         return Err(self.conflict(&id, e).await);
+                    }
+                    // Proposed, not yet published: its candidate, which
+                    // settles after (and whose tags are not applied).
+                    Ok(r) if r.get("version").is_none() && r["candidate"].is_object() => {
+                        return Ok(json!({
+                            "artifact_id": id,
+                            "url": self.artifact_url(&id),
+                            "candidate": r["candidate"],
+                        }));
                     }
                     r => r,
                 }
@@ -2215,6 +2263,15 @@ impl ClaxTools {
         });
         if let Some(waiting) = waiting_line(&res["pending_capabilities"]) {
             out["waiting"] = json!(waiting);
+        }
+        // A version that came from a candidate: what its checks ran.
+        if let Some(url) = res["candidate"]["url"].as_str()
+            && let Ok(cand) = self.client.get(url).await
+        {
+            out["candidate"] = res["candidate"].clone();
+            if let Some(line) = checked_line(&cand["candidate"]["checks"]) {
+                out["checked"] = json!(line);
+            }
         }
         // The version is published whatever the tags' fate: a refusal is
         // reported beside it, never as the publish's failure.
@@ -4209,7 +4266,7 @@ impl ClaxTools {
     /// `cancel`, `agent_cancel` (`POST …/cancel`).
     async fn do_agent_run(&self, a: AgentRunArgs, cancel: bool) -> Outcome {
         let id = self.resolve_id(&a.url_or_id).await?;
-        check_thread_id(&a.run_id)?;
+        check_run_id(&a.run_id)?;
         self.client
             .agent_run(&id, &a.run_id, cancel)
             .await

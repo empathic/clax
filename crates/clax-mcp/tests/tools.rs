@@ -438,6 +438,71 @@ async fn publish_names_no_pack_and_a_pack_change_asks_for_nothing() {
     assert_eq!(current[0].version, 2);
 }
 
+/// The board's files, its library with `tail` appended (another hash).
+fn board_with(tail: &str) -> BTreeMap<String, Option<FileArg>> {
+    clax_testkit::packs::BOARD
+        .iter()
+        .map(|(path, text)| {
+            let text = match *path {
+                "packs/board/lib.js" => format!("{text}{tail}"),
+                _ => (*text).to_string(),
+            };
+            let arg = FileArg {
+                content: Some(text),
+                ..Default::default()
+            };
+            ((*path).to_string(), Some(arg))
+        })
+        .collect()
+}
+
+/// A publish whose pack's cases ran as a candidate's checks says so:
+/// `checked: N of N cases passed`, beside its candidate. One asked to
+/// answer at once (`respond_async`, `clax publish --no-wait`) answers with
+/// its candidate, which is published after.
+#[tokio::test]
+async fn a_publish_through_a_candidate_says_what_its_checks_ran() {
+    let ts = TestServer::spawn().await;
+    let t = tools_for(&ts);
+    let first = ok(t
+        .publish(Parameters(PublishArgs {
+            files: Some(board_with("")),
+            ..html("Board", "<p>1")
+        }))
+        .await);
+    assert!(first.get("checked").is_none(), "{first}");
+    let id = first["artifact_id"].as_str().unwrap().to_string();
+    let second = ok(t
+        .publish(Parameters(PublishArgs {
+            id: Some(id.clone()),
+            files: Some(board_with("\n// changed\n")),
+            ..html("Board", "<p>2")
+        }))
+        .await);
+    assert_eq!(second["version"], 2, "{second}");
+    assert_eq!(
+        second["checked"], "checked: 2 of 2 cases passed",
+        "{second}"
+    );
+    assert_eq!(second["candidate"]["state"], "published", "{second}");
+    let third = ok(t
+        .publish(Parameters(PublishArgs {
+            id: Some(id.clone()),
+            files: Some(board_with("\n// changed again\n")),
+            respond_async: true,
+            ..html("Board", "<p>3")
+        }))
+        .await);
+    assert!(third.get("version").is_none(), "{third}");
+    assert_eq!(third["artifact_id"], id.as_str(), "{third}");
+    let cid = third["candidate"]["id"].as_str().unwrap().to_string();
+    let n = clax_testkit::until("the candidate is published", || async {
+        ts.store.candidate(&cid).unwrap().unwrap().version_n
+    })
+    .await;
+    assert_eq!(n, 3);
+}
+
 #[tokio::test]
 async fn stale_if_version_is_an_error_result_naming_current() {
     let ts = TestServer::spawn().await;

@@ -171,7 +171,9 @@ trigger, as `pack_evals_on_delete` does); their events stay.
 
 ## 4. Every way a version is made
 
-The store's entry `Store::propose_version` (and `propose_restore`) runs
+The store's entry `Store::propose_version` (and `propose_restore_async`,
+which builds the restore's publish, every file of the restored version
+put and none carried, and proposes it through the same path) runs
 today's pre-lock checks, takes the content lock, reconciles pushes, runs
 the static check and asks `VersionCheck::due` which packs' cases must run.
 Nothing due: it records the version as `record_version_locked` does today
@@ -186,10 +188,10 @@ check unchanged.
 | Client | What publish returns | How it learns the outcome |
 |---|---|---|
 | `POST /api/artifacts/<id>/versions` | by default, as today: the route waits on the candidate (outside the store and the lock) and answers 201 `{artifact, version, …}`, the version carrying `candidate`, or the refusal; with `Prefer: respond-async`, 202 `{candidate: {id, state, base, url}, url}` at once | waits; or the candidate's routes and `candidate` events |
-| MCP `publish` | waits, as today; its text adds "checked: N of N cases passed" when a candidate passed | the result |
-| `clax publish` | waits and prints the outcome as today; `--no-wait` sends `Prefer: respond-async` and prints the candidate | the result |
+| MCP `publish` | waits, as today; its result adds `candidate` and `checked` ("checked: N of N cases passed", summed from the candidate's case checks on the accepting build) when it came from a candidate | the result |
+| `clax publish` | waits and prints the outcome as today, with the `checked` line; `--no-wait` (an update; a create has no candidate) sends `Prefer: respond-async` and prints the candidate, through the tool's `respond_async`, which is not a tool argument agents see | the result |
 | Pi plugin | the HTTP route's default: unchanged | the result |
-| `versions:restore` | as publish (waits; `Prefer: respond-async` too): a restore whose packs are undecided on this build is a candidate | as publish |
+| `versions:restore` | as publish (waits; `Prefer: respond-async` too): a restore whose packs are undecided on this build is a candidate, accepted labelled and noted as the restore, its `version.publish` naming the candidate in place of `restored_from` | as publish |
 | first version (`POST /api/artifacts`), fork, import, app-draft publish, job step, ClaxBot `artifacts.create` | unchanged: inline, as today (a create has no artifact for a candidate to stand on, §13) | the result |
 | git push to `main` | as before candidates: each pushed commit is adopted in order and made a version with its packs checked inline (`record_version_locked`), refused (`version.push_refused`) when they fail. **Not built:** proposing a pushed commit whose cases are due as a candidate (`commit_id`, adoption stopping above it until it settles); `commit_id`, `Candidate::commit` and the `commit` member of `version.propose` and `version.refuse` are reserved for it and always empty | the version, or `version.push_refused` |
 | git push to another branch | stored by git only: no candidate, nothing checked (§13) | — |
@@ -215,15 +217,18 @@ One function, `checks::settle(app, candidate)`, for both targets:
 
 1. read the candidate; for each due pack, run its cases with
    `Tests::run_within` against the candidate's files (a `TreeRead` over the
-   branch, `read_branch_file`), charge the payer
-   (`Tests::charge`, the same lines), keep the result
-   (`keep_pack_test_result`), and write the check's `check.result` in the
+   branch, `read_branch_file`), charge the payer and keep the result
+   in one transaction (`Tests::charge_and_keep`, through
+   `charge_and_keep_pack_test_result`, as every suite a version check
+   runs is charged), and write the check's `check.result` in the
    same transaction as its row's update;
 2. accept: under the content lock, the version written from the
    candidate's files (read from its branch, each checked against the size
    and hash its row recorded) and the version's
-   transaction (the version check answers from kept results,
-   `kept_only`, so nothing runs again), which decides the proposer's
+   transaction (the version check answers each pack the candidate
+   brings from what the candidate's own checks decided on this build,
+   else from a decided result kept on it, and runs no case: the checks
+   are the evidence, whatever was pruned since), which decides the proposer's
    right to publish again (the landed-write rule, `clax_store::landed`:
    at one point, before the write; a pusher's rule,
    `pushes::standing_in`, or for a ClaxBot run its guard's rule and the
@@ -234,6 +239,16 @@ One function, `checks::settle(app, candidate)`, for both targets:
    refuse:
    one transaction marking it `refused` with reason and detail and
    recording `version.refuse`.
+
+Before accepting, a candidate whose checks were decided on another
+build (a daemon restarted on a new one) is checked again on this build:
+each pack due on it that no check of the candidate decided on it is a
+new check of the candidate, run as step 1 runs one (outside the lock,
+charged once for its hash and build, within what is left of the budget
+from its proposal). A candidate one of whose checks refuses it is not
+checked again. A result a check of a candidate still `checking` names
+is never pruned from `pack_test_results`, which otherwise keeps only the
+results versions reference and the newest of the rest.
 
 Natively it runs on the daemon's runtime (spawned at proposal, and at start
 for every candidate left `checking`); on the Worker it runs from the
@@ -325,6 +340,13 @@ names, counts and outcomes, never file contents or document values):
 | `check.result` | `check, candidate?` or `n?`, `name, pack, hash, build, outcome (passed\|failed\|inconclusive\|skipped), passed, total, failing[{name, code}], compute, credits_milli, charged?, charged_run?` |
 | `version.refuse` | `candidate, base, reason, failed[check names], current?` (a conflict's) |
 | `version.publish` | gains `candidate` when it came from one |
+
+**Attribution.** Each of a candidate's records after its
+`version.propose` is made under the context that one was (its actor,
+channel, git state and tool call: `Store::candidate_ctx`), so a version
+published through a candidate is attributed exactly as the same publish
+with no case to run, and its acceptance's payer is the one its proposal
+recorded.
 
 **Mapping.** In the artifacts shape (and a single artifact's JSONL), a
 candidate's steps branch: `version.propose`'s parent is the step of its
