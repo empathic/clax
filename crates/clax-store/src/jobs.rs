@@ -2771,10 +2771,12 @@ mod tests {
     #[test]
     fn a_publish_step_keeps_the_packs_clax_json_names() {
         let (_d, st) = store();
+        let check = crate::packs::fake::accept(&st);
         let board = r#"{"capabilities": {}, "bot": {"packs": ["board"]}}"#;
         let req = json!({"title": "Budget", "files": {
             "index.html": {"content": "<p>1", "encoding": "utf8"},
-            "clax.json": {"content": board, "encoding": "utf8"}}});
+            "clax.json": {"content": board, "encoding": "utf8"},
+            "packs/board/pack.json": {"content": "{}", "encoding": "utf8"}}});
         let (a, _) = st
             .create_artifact(
                 DAEMON,
@@ -2804,6 +2806,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(versions(&st, &aid), vec![1, 2, 3]);
+        // Each step's version passed the version check (`crate::packs`),
+        // once, and carries the pack.
+        let asked: Vec<u32> = check.seen().iter().map(|s| s.n).collect();
+        assert_eq!(asked, [1, 2, 3]);
+        assert_eq!(st.version_packs(&aid, 3).unwrap().len(), 1);
         let bot = |n: u32| {
             let (bytes, _) = st.read_file(&aid, n, "clax.json").unwrap().unwrap();
             clax_core::manifest::read(&bytes).unwrap()

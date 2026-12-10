@@ -51,6 +51,8 @@ codes! {
     /// A pack's `needs.db` names collections, and `clax.json` declares
     /// no `db` capability.
     MissingCapability = "missing_capability",
+    /// A pack it depends on is refused.
+    DependencyRefused = "dependency_refused",
     UnknownOperation = "unknown_operation",
     NotLibraryOperation = "not_library_operation",
     /// The code of `clax_surface::wire`'s `CODE_INVALID_DEFINITION`.
@@ -95,8 +97,8 @@ pub enum Place {
     Line(usize),
     /// A value of a JSON file, as a JSON Pointer (RFC 6901) from the
     /// document: `/needs/db/read/2`, and the empty pointer for the
-    /// document itself. A key quoted in it is cut short and escaped as
-    /// a message quotes text.
+    /// document itself. It is never cut short; a character of a key that
+    /// would not show is written as `\u{…}`.
     Pointer(String),
 }
 
@@ -151,6 +153,7 @@ pub enum Step {
     C14,
     C15,
     C16,
+    C17,
     D1,
     D2,
     D3,

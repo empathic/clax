@@ -44,13 +44,15 @@ REALTIME = STORE | {"clax-realtime"}
 SAMPLE = CORE | {"clax-sample"}
 # ClaxBot's run loop, its sandbox contract and its surface definitions
 # (clax-surface, which the run loop depends on), which the routes and the
-# daemon wire in. A crate that names a type of clax-surface depends on it
-# directly, not through clax-bot.
-BOT = STORE | SAMPLE | {"clax-bot", "clax-bot-sandbox", "clax-surface"}
+# daemon wire in, and a clax's packs with their library runtime
+# (clax-pack, clax-pack-run), which the run loop and the commands use. A
+# crate that names a type of clax-surface depends on it directly, not
+# through clax-bot.
+BOT = STORE | SAMPLE | {"clax-bot", "clax-bot-sandbox", "clax-surface", "clax-pack", "clax-pack-run"}
 HTTP = REALTIME | SAMPLE | BOT | {"clax-http"}
 MCP = CORE | {"clax-mcp"}
 HOOKS = CORE | {"clax-hooks"}
-SERVER = HTTP | MCP | {"clax-server", "clax-bot-js"}
+SERVER = HTTP | MCP | {"clax-server", "clax-bot-js", "clax-pack"}
 COMMANDS = STORE | MCP | HOOKS | {"clax-commands"}
 
 # What each crate may depend on (outside its tests).
@@ -69,8 +71,9 @@ ALLOWED = {
     "clax-hooks": CORE,
     "clax-realtime": STORE,
     "clax-http": REALTIME | SAMPLE | BOT,
-    # The native sandbox, optional (`native-sandbox`).
-    "clax-server": HTTP | MCP | {"clax-bot-js"},
+    # The native sandbox, optional (`native-sandbox`), and a native
+    # daemon's version check, which checks a clax's packs (src/packs.rs).
+    "clax-server": HTTP | MCP | {"clax-bot-js", "clax-pack"},
     # The commands read surface definitions themselves (`clax bot surface`)
     # and check a clax's packs (`clax pack check`), which need no daemon:
     # clax-surface depends on no workspace crate, clax-pack on the core
@@ -92,17 +95,26 @@ ALLOWED = {
     # daemon's core per instance, on its pages VFS, with the web UI the
     # binary embeds.
     "clax-fleet": SERVER | {"clax-embedded"},
+    # A stack sized from a text, for a recursive parser of untrusted text
+    # (oxc, under the sandbox's body check and a pack's library check):
+    # no dependency, for both targets.
+    "clax-stack": set(),
     # ClaxBot's code-mode sandbox: the contract (pure types, a trait and
     # the conformance suite, for both targets) and its native QuickJS
     # implementation over it.
-    "clax-bot-sandbox": set(),
+    "clax-bot-sandbox": {"clax-stack"},
     # ClaxBot surface definitions: the model, the .d.ts reader, the checks
     # and the printers, pure and for both targets.
     "clax-surface": set(),
     # Packs of a clax (the Pack API): their model, static checks and hash,
     # pure and for both targets, over the core's document paths and the
     # surface definitions.
-    "clax-pack": CORE | {"clax-surface"},
+    "clax-pack": CORE | {"clax-surface", "clax-stack"},
+    # A pack's library runtime (the Pack API's section 8): one call of a
+    # library in a sandbox, its host over the documents and the journal,
+    # and the cases run on a scratch store. Over the store's documents,
+    # the sandbox contract (never an implementation) and the packs.
+    "clax-pack-run": STORE | {"clax-pack", "clax-bot-sandbox", "clax-surface"},
     "clax-bot-js": {"clax-bot-sandbox", "clax-rquickjs-core"},
     # ClaxBot's run loop: the script API, prompts, the step state machine
     # and its driver, over the store, the Messages client and the sandbox

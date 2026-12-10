@@ -5,7 +5,11 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 /// A pack's hash, and the listing it is the SHA-256 of.
+///
+/// [`pack_hash`] makes one from any files: a hash says nothing of whether
+/// they are a valid pack ([`crate::ValidPack`] does).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PackHash {
     /// The listing: a line for each pack this one depends on, then one
     /// for each file, in the format of `shasum -a 256`'s output.

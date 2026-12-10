@@ -66,8 +66,8 @@
 
 use clax_bot_sandbox::{
     CODE_CANCELLED, CODE_INVALID_ARGS, CODE_SCRIPT_FINISHED, CODE_WAITING, CallRecord, CancelToken,
-    ErrorKind, Host, HostError, HostReply, Limits, LogBuffer, PRELUDE, Sandbox, Script,
-    ScriptError, ScriptOutcome, Thrown, check_body, validate_ops, wrap,
+    ErrorKind, Host, HostError, HostReply, Limits, LogBuffer, Sandbox, Script, ScriptError,
+    ScriptOutcome, Thrown, check_body_async, prelude_for, validate_ops, wrap,
 };
 use futures_channel::mpsc;
 use futures_util::StreamExt;
@@ -390,10 +390,27 @@ impl Sandbox for QuickJs {
                 Arc::new(list.iter().cloned().collect::<HashSet<String>>()),
             ),
         };
+        // The host calls only `kept.update` makes: in the set the native
+        // `call` accepts, never in the list `clax` is built from.
+        let op_set = if script.host_ops().is_empty() {
+            op_set
+        } else {
+            let mut set = (*op_set).clone();
+            set.extend(script.host_ops().iter().map(|op| (*op).to_string()));
+            Arc::new(set)
+        };
         if let Err(e) = QuickJs::self_test() {
             return ScriptOutcome::failed(ErrorKind::Unavailable, e);
         }
-        if let Err(e) = check_body(&script.code) {
+        // The check waits, without blocking this thread, while another
+        // large parse runs (clax_stack); a cancel ends the wait.
+        let checked = tokio::select! {
+            checked = check_body_async(script.code.clone()) => checked,
+            () = cancel.cancelled() => {
+                return ScriptOutcome::failed(ErrorKind::Cancelled, "the run was cancelled");
+            }
+        };
+        if let Err(e) = checked {
             return ScriptOutcome {
                 error: Some(e.into_error()),
                 wall_us: micros(started.elapsed()),
@@ -878,12 +895,21 @@ impl Engine {
             let caught = |e| thrown(CaughtError::from_error(&ctx, e), &file);
             let (call, log, done) = self.natives(&ctx, interrupt, shared).map_err(caught)?;
             let prelude: Function = ctx
-                .eval_with_options(PRELUDE, eval_options("clax:prelude"))
+                .eval_with_options(
+                    prelude_for(&self.script).as_bytes(),
+                    eval_options("clax:prelude"),
+                )
                 .map_err(caught)?;
             let options = Object::new(ctx.clone()).map_err(caught)?;
             options
                 .set("maxCallArgsBytes", self.limits.max_call_args_bytes as f64)
                 .map_err(caught)?;
+            options
+                .set("maxCalls", f64::from(self.limits.max_calls))
+                .map_err(caught)?;
+            if let Some(kept) = &self.script.kept {
+                options.set("kept", kept.as_str()).map_err(caught)?;
+            }
             if let Some(d) = self.script.determinism {
                 options.set("nowMs", d.now_ms as f64).map_err(caught)?;
                 options.set("seed", f64::from(d.seed)).map_err(caught)?;

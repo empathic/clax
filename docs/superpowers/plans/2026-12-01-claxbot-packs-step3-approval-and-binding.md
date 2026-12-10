@@ -48,8 +48,9 @@ The store may depend only on `clax-core` (`scripts/check-crate-layers.py`, `"cla
 pub struct VersionTree<'a> {          // the version about to be written
     pub artifact: &'a ArtifactId,
     pub n: u32,
-    pub paths: Vec<&'a str>,          // every path of the new version
-    read: &'a (dyn Fn(&str) -> BoxFuture<'a, Result<Option<Vec<u8>>>> + Send + Sync),
+    pub packs: &'a [String],          // what clax.json lists, never empty
+    pub files: &'a BTreeMap<String, FileMeta>, // every file, with its sha256 when known
+    reader: &'a dyn TreeRead,         // put bytes, else the version below's
 }
 impl VersionTree<'_> { pub async fn read(&self, path: &str) -> Result<Option<Vec<u8>>>; }
 
@@ -61,7 +62,7 @@ pub trait VersionCheck: Send + Sync {
     async fn check(&self, tree: &VersionTree<'_>) -> Result<Vec<VersionPack>>;
 }
 
-pub struct PackRefused { pub code: &'static str, pub message: String, pub detail: serde_json::Value }
+pub struct PackRefused { pub code: &'static str, pub message: String, pub detail: serde_json::Map<String, Value> }
 // CoreError gains `PackRefused(Box<PackRefused>)`, as InvalidIcon carries its problem (error.rs:44-46).
 ```
 
@@ -71,8 +72,8 @@ pub struct PackRefused { pub code: &'static str, pub message: String, pub detail
   - `read` = put bytes, else `content.read_file(id, expected, path)`.
 - It writes the answered packs into `pack_versions` in the version's own transaction, beside `then`.
 - `fork_artifact_async` calls it on the source version's tree before `content.fork`, and records the fork's version 1 the same way.
-- **With no check installed:** a tree whose `clax.json` has a `bot` member is refused `packs_unavailable` (400), and any other tree yields no packs. A store nobody configured, and the Worker, never take an unchecked pack.
-- A tree whose `clax.json` has no `bot` member has no packs and is not looked at (Q2), so today's claxen, a `packs/` directory of their own included, publish as before.
+- **With no check installed:** a tree whose `clax.json` lists a pack (`bot.packs` not empty) is refused `packs_unavailable` (400), and any other tree yields no packs. A store nobody configured, and the Worker, never take an unchecked pack. Every native daemon (hosted or not) installs `PackCheck`.
+- A tree whose `clax.json` lists no pack (no `bot`, or `bot.packs: []`) has no packs and is not looked at (Q2), so today's claxen, a `packs/` directory of their own included, publish as before. A carried `clax.json` is read only when the version below carries packs (`pack_versions`), so such a publish reads no file for the check.
 - **Step 6** adds its tests inside the server's implementation (`PackCheck`, task T3). The trait and the call sites do not change.
 - **Cost.** The check runs inside a store worker's `block_on` (`crates/clax-store/src/exec.rs:953-967`). The pool grows on demand (`exec.rs:660-700`), so a slow check holds one worker and the artifact's content lock, never the write lane: no transaction is open.
 
@@ -81,7 +82,7 @@ pub struct PackRefused { pub code: &'static str, pub message: String, pub detail
 Today, `capability_approvals` (migration 58, `crates/clax-store/src/migrations.rs:1735-1759`; `crates/clax-store/src/capability_approvals.rs:1-18`) is one row an artifact, removed by trigger on the soft delete, and never approves a hidden draft.
 
 ### New migration: the next free number on main (72 today)
-The step 2 plan's compute line and the long-lived-state plan also aim at 72. Whichever lands later renumbers. Add `Mark::Table("pack_approvals")` beside `migrations.rs:2899`.
+The step 2 plan's compute line and the long-lived-state plan also aim at 72. Whichever lands later renumbers. T2 made migration 72 (`PACK_VERSIONS_MIGRATION`) with `pack_versions`, its index and its soft-delete trigger, marked `Mark::Table("pack_versions")`; T4 adds `pack_approvals` and `pack_texts` to it in place while it is unmerged, or takes the next number.
 
 ```sql
 CREATE TABLE pack_versions (              -- which pack, at which hash, each version carries
@@ -298,7 +299,7 @@ For `(artifact, name)`:
   - `crates/clax-http/src/error.rs` (400 with `detail` merged into the error object, as at `:119-158`);
   - `crates/clax-store/src/{migrations.rs, artifacts.rs, forks.rs, pushes.rs}`;
   - new `crates/clax-store/src/packs.rs` (`pack_versions` reads).
-- **Interfaces:** section 1's trait; `Store::set_version_check`; `Store::version_packs(id, n) -> Vec<VersionPack>`. The push refusal list (`pushes.rs:207-214`) gains `invalid_pack`, `packs_unavailable`, `tests_failed` and `tests_inconclusive`, its `detail` kept in the `version.push_refused` record (cut to 16 KiB).
+- **Interfaces:** section 1's trait; `Store::set_version_check`; `Store::version_packs(id, n) -> Vec<VersionPack>`. The push refusal list (`pushes.rs:207-214`) gains `packs_unavailable` and every `PackRefused` code (`invalid_pack` now, `tests_failed` and `tests_inconclusive` in step 6), its `detail` kept in the `version.push_refused` record (cut to 16 KiB).
 - **Tests:** store tests with a fake `VersionCheck` that records the trees it sees:
   - carried files are read from `expected`;
   - publish, journaled publish, restore, draft, push and fork each call it once;
@@ -313,10 +314,10 @@ For `(artifact, name)`:
 ### T3: the server's `PackCheck`, and how each channel reports a refusal
 - **Goal:** a version whose packs step 1's validator refuses is refused on every channel with every refusal named, and a valid one records its packs.
 - **Files:**
-  - new `crates/clax-server/src/packs.rs` (`PackCheck`, installed in `clax_http::pushes::listen`'s caller and in `driver()`);
-  - `crates/clax-server/src/bot.rs:938-965` (draft.publish maps `PackRefused` to `HostError("invalid", <refusals, one a line, cut to 4 KiB>)`, `invalid` being already in `draft.publish`'s `@throws`, `crates/clax-bot/src/clax.d.ts:137`);
+  - new `crates/clax-server/src/packs.rs` (`PackCheck`, installed by the native daemon, `clax_server::core`, and the test daemon, `clax-testkit`; not by `clax_server::start_listeners`, which the Worker calls too);
+  - `crates/clax-bot/src/host.rs` `host_error` (every journaled write, `draft.publish` among them, maps `PackRefused` and `packs_unavailable` to `HostError("invalid", "<code>: <message>" then the refusals, one a line, cut to 4 KiB)`, `invalid` being already in `draft.publish`'s `@throws`, `crates/clax-bot/src/clax.d.ts:137`);
   - `crates/clax-mcp/src/render.rs` (no change: `error_object` passes `detail` through, `:224`; add a test);
-  - `scripts/check-crate-layers.py` (clax-server ⊇ BOT already reaches `clax-pack` once step 2 adds it to BOT).
+  - `scripts/check-crate-layers.py` (`clax-server` may depend on `clax-pack`; a native-only dependency, so the Worker's wasm build does not carry it).
 - **Interfaces:**
   - `PackCheck { settings: clax_pack::Settings, tests: Option<Arc<dyn PackTests>> }`. `tests` is `None` until step 6.
   - Refusal: 400 `invalid_pack`, `{message: "<n> refusals in packs/…", refusals: [{file, place, code, message}]}`.

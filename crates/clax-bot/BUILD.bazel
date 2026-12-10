@@ -26,8 +26,12 @@ cargo_package(
 )
 
 # Clax's own surface file, which crates/clax-cli's tests check and convert
-# with `clax bot surface` (tests/bot_surface.rs).
+# with `clax bot surface` (tests/bot_surface.rs), and whose `db` reads
+# crates/clax-pack-run's tests hold a library's `clax` to.
 exports_files(
     ["src/clax.d.ts"],
-    visibility = ["//crates/clax-cli:__pkg__"],
+    visibility = [
+        "//crates/clax-cli:__pkg__",
+        "//crates/clax-pack-run:__pkg__",
+    ],
 )

@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 clax-core = { path = "../clax-core" }
 clax-surface = { path = "../clax-surface" }
+clax-stack = { path = "../clax-stack" }
 serde_json.workspace = true
 # `lib.js` is parsed as a module, never run (src/library.rs): oxc's parser,
 # the one the sandbox's body check uses, at its version, pure Rust and

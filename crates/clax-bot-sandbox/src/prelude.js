@@ -14,6 +14,7 @@
   const PromiseCtor = Promise;
   const then = Promise.prototype.then;
   const create = Object.create;
+  const freeze = Object.freeze;
   const defineProperty = Object.defineProperty;
   const getPrototypeOf = Object.getPrototypeOf;
   const WeakMapCtor = WeakMap;
@@ -32,6 +33,9 @@
   const imul = Math.imul;
   const RealDate = Date;
   const dateToString = Date.prototype.toString;
+  const hasOwn = Object.prototype.hasOwnProperty;
+  const errorCtors = [Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError];
+  if (typeof AggregateError === "function") errorCtors[errorCtors.length] = AggregateError;
   const maxArgs = options.maxCallArgsBytes;
 
   // The sandbox's own host errors, by identity: what they carry is read from
@@ -150,6 +154,7 @@
     };
   }
   defineProperty(globalThis, "clax", { value: clax, writable: false, configurable: false });
+  // kept.js: spliced in here for a script given a snapshot (clax_bot_sandbox::prelude_for).
   const consoleObject = create(null);
   consoleObject.log = (...args) => {
     let line = "";
@@ -223,6 +228,16 @@
     };
     defineProperty(globalThis, "eval", { value: noEval, writable: true, configurable: true });
     delete globalThis.InternalError;
+    // No stack hands the script a function: Error.prepareStackTrace is fixed
+    // at undefined, so a stack is only ever a string, never CallSite objects
+    // (whose getFunction would give the prelude's own functions, `settle`
+    // among them, on QuickJS). The engine's own setter is dropped with it.
+    for (let i = 0; i < errorCtors.length; i++) {
+      const C = errorCtors[i];
+      if (C === ErrorCtor || apply(hasOwn, C, ["prepareStackTrace"])) {
+        defineProperty(C, "prepareStackTrace", { value: undefined, writable: false, enumerable: false, configurable: false });
+      }
+    }
     // A run made again sees what it saw: a frozen clock, seeded randomness.
     if (typeof options.nowMs === "number") {
       const frozen = options.nowMs;
@@ -236,6 +251,41 @@
       FrozenDate.parse = RealDate.parse;
       FrozenDate.UTC = RealDate.UTC;
       defineProperty(globalThis, "Date", { value: FrozenDate, writable: true, configurable: true });
+      // No other clock: `performance` is the frozen time too (its origin is
+      // the frozen time and `now()` the time since, always 0), with nothing
+      // else (no marks or measures, whose times are the engine's).
+      const frozenPerformance = create(null);
+      frozenPerformance.timeOrigin = frozen;
+      frozenPerformance.now = () => 0;
+      freeze(frozenPerformance);
+      defineProperty(globalThis, "performance", { value: frozenPerformance, writable: true, configurable: true });
+      // Intl formats the engine's time when given no date: give it the
+      // frozen one.
+      if (typeof Intl === "object" && Intl !== null && typeof Intl.DateTimeFormat === "function") {
+        const proto = Intl.DateTimeFormat.prototype;
+        const formatOf = Object.getOwnPropertyDescriptor(proto, "format").get;
+        const toParts = proto.formatToParts;
+        const when = (d) => (d === undefined ? frozen : d);
+        defineProperty(proto, "format", {
+          get() {
+            const f = apply(formatOf, this, []);
+            return (d) => f(when(d));
+          },
+          configurable: true,
+        });
+        defineProperty(proto, "formatToParts", {
+          value: function formatToParts(d) {
+            return apply(toParts, this, [when(d)]);
+          },
+          writable: true,
+          configurable: true,
+        });
+      }
+      // Random bytes the seed does not make (the Worker's `crypto`; QuickJS
+      // has none).
+      if (typeof globalThis.crypto !== "undefined") {
+        defineProperty(globalThis, "crypto", { value: undefined, writable: true, configurable: true });
+      }
     }
     if (typeof options.seed === "number") {
       let state = options.seed >>> 0;

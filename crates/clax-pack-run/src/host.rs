@@ -1,0 +1,623 @@
+//! The library host: what a library's `clax.db` calls reach (the Pack API
+//! reference, sections 8.5, 8.6 and 8.9).
+//!
+//! Each inner call is numbered from 1 in the order it reaches the host.
+//! A call whose number holds a row of the journal is answered from it,
+//! before any check, when it is the call recorded there (its operation
+//! and the SHA-256 of its arguments), and otherwise ends the library call
+//! `replay_diverged`, whatever the library does with the error. Any other
+//! call is checked, in this order, and a call a check refuses never
+//! reaches the store:
+//!
+//! 1. its arguments against the declaration of its operation
+//!    ([`library_definition`]), and a batch entry's `if_version` a whole
+//!    number from 0: `invalid_args`;
+//! 2. for `db.batch`, that the call made no `db.batch` before, whatever
+//!    that one's outcome (a refusal of its arguments included):
+//!    `one_write`;
+//! 3. each collection it names against the pack's `needs` (3.2): a read a
+//!    `read` pattern, each entry of a batch a `write` pattern, and no
+//!    collection private to viewers under the clax's db rules:
+//!    `forbidden`. `db.collections` is not checked; its answer is
+//!    filtered to the collections a pattern covers (3.4);
+//! 4. for a read, the [`Gate`]: whether the hash the run is pinned to is
+//!    in force or serving;
+//! 5. for `db.batch`, the pinning rule of 8.6: `invalid`, naming the
+//!    entry;
+//! 6. the store's own checks, through [`LibraryDocs`], each error mapped
+//!    by `clax_store::docs::script_failure`. A batch goes to
+//!    [`LibraryDocs::batch`], which answers a batch made again under its
+//!    operation ID first, then asks the gate whether the call may write,
+//!    inside the write where the store allows, then writes.
+//!
+//! Its outcome, a refusal included, is kept as the call's row
+//! ([`InnerJournal::keep`]), and a batch is written under the operation
+//! ID of its place, so the same batch made again after a crash between
+//! the write and its row answers what it answered and writes nothing.
+//!
+//! A gate, journal or store that fails (not a refusal) breaks the host:
+//! the call and every later one reject, nothing is kept. Before the
+//! call's batch reached the store, the library call then ends
+//! `unavailable`, retryable: nothing was written. From the moment it
+//! reached the store (whatever it answered, or with no answer), or once
+//! a row answered it, the call's outcome is unknown
+//! ([`LibraryHost::landed`]): it ends interrupted, and is to be run again
+//! over the same journal, never made afresh.
+//!
+//! The pinning rule (8.6): each entry of a batch on a document this call
+//! read pins `if_version` to the version of the call's last read of it,
+//! whatever its op (a read that found no document leaves nothing to pin:
+//! a set of it carries no pin, and an update or a delete of it is
+//! refused); an update or a delete of a document the call did not read
+//! carries a pin, which is kept as given; and a set of a document the
+//! call did not read carries none, and so creates the document, which
+//! the store refuses `conflict` if it exists when the batch lands. Reads
+//! answered from the journal count as reads.
+
+use crate::docs::{InnerWrite, LibraryDocs, WriteError};
+use crate::journal::{InnerJournal, InnerRow, MAX_INNER_CALLS, args_hash};
+use clax_bot_sandbox::{Host, HostError, MaybeSendSync};
+use clax_core::CoreError;
+use clax_pack::collection::private;
+use clax_pack::{ValidPack, covered};
+use clax_store::docs::{
+    Doc, MAX_UNLIMITED_QUERY_BYTES, batch_answer, batch_writes, parse_where, script_failure,
+};
+use clax_surface::{Author, Definition, Limits};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::sync::{LazyLock, Mutex};
+
+/// The operations of a library's `clax`, as the sandbox's script carries
+/// them ([`clax_bot_sandbox::Script::with_ops`]).
+pub const LIBRARY_OPS: [&str; 5] = [
+    "db.collections",
+    "db.list",
+    "db.get",
+    "db.query",
+    "db.batch",
+];
+
+/// The code of a second `db.batch` in one library call (8.6).
+pub const CODE_ONE_WRITE: &str = "one_write";
+/// The code of a call made again that differs from its row (8.8).
+pub const CODE_REPLAY_DIVERGED: &str = "replay_diverged";
+
+/// The declaration of a library's `clax` operations, `src/library.d.ts`.
+const LIBRARY_SURFACE: &str = include_str!("library.d.ts");
+
+static DEFINITION: LazyLock<Definition> = LazyLock::new(|| {
+    clax_surface::parse(LIBRARY_SURFACE, Author::Clax, &Limits::default())
+        .unwrap_or_else(|e| panic!("crates/clax-pack-run/src/library.d.ts: {e}"))
+});
+
+/// The declaration of a library's five `db` operations (section 8.5,
+/// `src/library.d.ts`), read once under the surface crate's default
+/// limits: what an inner call's arguments are checked against.
+#[must_use]
+pub fn library_definition() -> &'static Definition {
+    &DEFINITION
+}
+
+/// Whether the run may call the pack now (section 8.5, check 4): the
+/// hash it is pinned to is in force or serving, the person may still
+/// reach the clax and, for a write, the hash may write (9.4). A run
+/// answers it from its approvals; a pack's test allows all ([`AllowAll`]).
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+pub trait Gate: MaybeSendSync {
+    /// `Ok` when the call may go on; for a `db.batch`, `write` is true.
+    ///
+    /// # Errors
+    /// The refusal the call rejects with: `forbidden`, whose message
+    /// starts `pack_data_changed` for a write the hash may not make. A
+    /// [`HostError::retryable`] error is a failure to decide, not a
+    /// refusal: it ends the library call `unavailable`, and no row is
+    /// kept.
+    async fn check(&self, write: bool) -> Result<(), HostError>;
+}
+
+/// The [`Gate`] of a pack's test: every call may go on.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AllowAll;
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+impl Gate for AllowAll {
+    async fn check(&self, _write: bool) -> Result<(), HostError> {
+        Ok(())
+    }
+}
+
+/// How an inner call that reached no answer of the store ended.
+enum Stop {
+    /// A check or the store refused it: its row keeps the refusal, and
+    /// the batch entry it names (`op`, `path`) for one of a batch.
+    Refused(HostError, Option<(usize, String)>),
+    /// The gate, the journal or the store failed: nothing is kept.
+    Broken(HostError),
+}
+
+impl Stop {
+    fn refused(code: &str, message: impl Into<String>) -> Stop {
+        Stop::Refused(HostError::new(code, message), None)
+    }
+
+    /// The stop for a store error `e`: its script code when it has one
+    /// (a batch's naming its entry), the code of another refusal, and a
+    /// failure for anything else.
+    fn of_store(e: &CoreError) -> Stop {
+        if let Some((code, message)) = script_failure(e) {
+            let entry = match e {
+                CoreError::InBatch { op, path, .. } => Some((*op, path.clone())),
+                _ => None,
+            };
+            return Stop::Refused(HostError::new(code, message), entry);
+        }
+        match e {
+            CoreError::Invalid { code, message } => Stop::refused(code, message.clone()),
+            other => Stop::Broken(
+                HostError::new(
+                    "unavailable",
+                    format!("the documents could not be reached: {other}"),
+                )
+                .retryable(),
+            ),
+        }
+    }
+
+    /// The stop for a gate's error.
+    fn of_gate(e: HostError) -> Stop {
+        if e.retryable {
+            Stop::Broken(e)
+        } else {
+            Stop::Refused(e, None)
+        }
+    }
+}
+
+/// What the host learnt in one library call.
+#[derive(Default)]
+struct State {
+    /// Inner calls that reached the host.
+    calls: u32,
+    /// Each document path this call read, with the version of its last
+    /// read (`None`: read and found absent).
+    reads: BTreeMap<String, Option<u64>>,
+    /// Whether the call made its `db.batch`.
+    wrote: bool,
+    /// Whether the call's batch reached the store, in this attempt or,
+    /// answered from its row, an earlier one: whatever it answered, the
+    /// write may have landed.
+    landed: bool,
+    /// The divergence the call ended on.
+    diverged: Option<HostError>,
+    /// The failure that broke the host.
+    broken: Option<HostError>,
+}
+
+/// The host of one library call: the pack's `needs`, its documents, the
+/// journal of its inner calls and its gate (the module documentation).
+/// Made fresh for each call.
+pub struct LibraryHost<'a> {
+    pack: &'a ValidPack,
+    docs: &'a dyn LibraryDocs,
+    journal: &'a dyn InnerJournal,
+    gate: &'a dyn Gate,
+    state: Mutex<State>,
+}
+
+impl<'a> LibraryHost<'a> {
+    #[must_use]
+    pub fn new(
+        pack: &'a ValidPack,
+        docs: &'a dyn LibraryDocs,
+        journal: &'a dyn InnerJournal,
+        gate: &'a dyn Gate,
+    ) -> LibraryHost<'a> {
+        LibraryHost {
+            pack,
+            docs,
+            journal,
+            gate,
+            state: Mutex::new(State::default()),
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The `replay_diverged` error the call ended on, when an inner call
+    /// differed from its row.
+    #[must_use]
+    pub fn diverged(&self) -> Option<HostError> {
+        self.state().diverged.clone()
+    }
+
+    /// The failure of the gate, the journal or the store that broke the
+    /// host, when one did.
+    #[must_use]
+    pub fn broken(&self) -> Option<HostError> {
+        self.state().broken.clone()
+    }
+
+    /// Whether the call made its one `db.batch`, answered or refused.
+    #[must_use]
+    pub fn wrote(&self) -> bool {
+        self.state().wrote
+    }
+
+    /// Whether the call's batch reached the store, in this attempt or an
+    /// earlier one whose row answered it: from then on, a failure of the
+    /// gate, the journal or the store leaves the call's outcome unknown.
+    #[must_use]
+    pub fn landed(&self) -> bool {
+        self.state().landed
+    }
+
+    /// How many inner calls reached the host.
+    #[must_use]
+    pub fn calls(&self) -> u32 {
+        self.state().calls
+    }
+
+    /// Notes the documents an answer of `op` to `args` read.
+    fn note_reads(&self, op: &str, args: &Value, answer: &Value) {
+        let collection = args.get(0).and_then(Value::as_str).unwrap_or_default();
+        let version = |d: &Value| d.get("version").and_then(Value::as_u64);
+        let id = |d: &Value| {
+            d.get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        let mut st = self.state();
+        match op {
+            "db.get" => {
+                let id = args.get(1).and_then(Value::as_str).unwrap_or_default();
+                st.reads
+                    .insert(format!("{collection}/{id}"), version(answer));
+            }
+            "db.list" | "db.query" => {
+                let docs = if op == "db.list" {
+                    answer.get("docs")
+                } else {
+                    Some(answer)
+                };
+                for d in docs.and_then(Value::as_array).into_iter().flatten() {
+                    st.reads
+                        .insert(format!("{collection}/{}", id(d)), version(d));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Checks and performs inner call `i`, `op` on `args` (whose hash is
+    /// `hash`), which has no row.
+    async fn perform(&self, i: u8, op: &str, args: &Value, hash: &str) -> Result<Value, Stop> {
+        let list = args.as_array().map_or(&[][..], Vec::as_slice);
+        // Every db.batch that reaches the host is the call's one write,
+        // whatever its outcome, a refusal of its arguments included.
+        let earlier_write = op == "db.batch" && std::mem::replace(&mut self.state().wrote, true);
+        // 1. The arguments.
+        let Some(operation) = library_definition().operation(op) else {
+            return Err(Stop::refused(
+                "unknown_op",
+                format!("clax.{op} is no operation of a library's clax"),
+            ));
+        };
+        let checked = operation
+            .check_args(list)
+            .map_err(|e| Stop::refused(clax_bot_sandbox::CODE_INVALID_ARGS, e.message))?;
+        if op == "db.batch" {
+            // An `Int` may be negative; a version may not.
+            let entries = checked.first().and_then(Value::as_array);
+            for (k, w) in entries.into_iter().flatten().enumerate() {
+                if w.get("if_version").is_some_and(|v| v.as_u64().is_none()) {
+                    return Err(Stop::refused(
+                        clax_bot_sandbox::CODE_INVALID_ARGS,
+                        format!(
+                            "clax.db.batch: argument 1 (writes)[{k}].if_version must be a version, a whole number from 0"
+                        ),
+                    ));
+                }
+            }
+        }
+        let rules = self.docs.rules();
+        let collection = checked
+            .first()
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let outside = |c: &str, side: &str| {
+            if private(c, rules) {
+                format!(
+                    "the collection `{c}` is private to each viewer (under `data/users` or a `{{self}}` rule of the clax), and no pack reaches it"
+                )
+            } else {
+                format!(
+                    "the collection `{c}` is outside the pack's needs: no pattern of `{}`'s needs.db.{side} covers it",
+                    self.pack.name
+                )
+            }
+        };
+        if op == "db.batch" {
+            // 2. One write.
+            if earlier_write {
+                return Err(Stop::refused(
+                    CODE_ONE_WRITE,
+                    "a library call makes at most one db.batch, and this call made one: put every write in that one batch",
+                ));
+            }
+            let entries = checked
+                .first()
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice);
+            let path_of = |w: &Value| {
+                let s = |k: &str| w.get(k).and_then(Value::as_str).unwrap_or_default();
+                format!("{}/{}", s("collection"), s("id"))
+            };
+            // 3. Needs: the collection of each entry's document, which an
+            // ID holding `/` would move.
+            for (k, w) in entries.iter().enumerate() {
+                let path = path_of(w);
+                let c = path.rsplit_once('/').map_or("", |(c, _)| c);
+                if !covered(&self.pack.manifest.write, c, rules) {
+                    return Err(Stop::Refused(
+                        HostError::new(
+                            "forbidden",
+                            format!("batch write {k} ({path}): {}", outside(c, "write")),
+                        ),
+                        Some((k, path)),
+                    ));
+                }
+            }
+            // 5. Pins.
+            for (k, w) in entries.iter().enumerate() {
+                let path = path_of(w);
+                if let Some(why) = self.pin_refusal(w, &path) {
+                    return Err(Stop::Refused(
+                        HostError::new("invalid", format!("batch write {k} ({path}): {why}")),
+                        Some((k, path)),
+                    ));
+                }
+            }
+            // 4 and 6. The gate, inside the write, and the store: the
+            // documents answer a batch made again before either.
+            let writes = batch_writes(&checked).map_err(|e| Stop::of_store(&e))?;
+            let call = InnerWrite {
+                index: i,
+                op: op.to_string(),
+                args_hash: hash.to_string(),
+                op_id: self.journal.op_id(i, op, hash),
+            };
+            self.state().landed = true;
+            let written = self
+                .docs
+                .batch(&call, writes.clone(), self.gate)
+                .await
+                .map_err(|e| match e {
+                    WriteError::Gate(e) => Stop::of_gate(e),
+                    WriteError::Store(e) => Stop::of_store(&e),
+                })?;
+            return Ok(batch_answer(&writes, &written));
+        }
+        // 3. Needs, for a read: its collection, or a document's.
+        let read_collection = match op {
+            "db.get" => {
+                let id = checked.get(1).and_then(Value::as_str).unwrap_or_default();
+                let path = format!("{collection}/{id}");
+                path.rsplit_once('/')
+                    .map_or(String::new(), |(c, _)| c.to_string())
+            }
+            _ => collection.clone(),
+        };
+        if op != "db.collections" && !covered(&self.pack.manifest.read, &read_collection, rules) {
+            return Err(Stop::refused(
+                "forbidden",
+                outside(&read_collection, "read"),
+            ));
+        }
+        // 4. The gate.
+        self.gate.check(false).await.map_err(Stop::of_gate)?;
+        // 6. The store.
+        let store = |e: CoreError| Stop::of_store(&e);
+        match op {
+            "db.collections" => {
+                let names = self.docs.collections().await.map_err(store)?;
+                let reach = |c: &str| {
+                    covered(&self.pack.manifest.read, c, rules)
+                        || covered(&self.pack.manifest.write, c, rules)
+                };
+                Ok(json!(
+                    names.into_iter().filter(|c| reach(c)).collect::<Vec<_>>()
+                ))
+            }
+            "db.get" => {
+                let id = checked.get(1).and_then(Value::as_str).unwrap_or_default();
+                let doc = self.docs.get(&collection, id).await.map_err(store)?;
+                Ok(doc.as_ref().map_or(Value::Null, doc_json))
+            }
+            "db.list" => {
+                let opts = checked.get(1).cloned().unwrap_or(Value::Null);
+                let limit = opts
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .map(|n| usize::try_from(n).unwrap_or(usize::MAX));
+                let cursor = opts
+                    .get("cursor")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let page = self
+                    .docs
+                    .list(&collection, limit, cursor)
+                    .await
+                    .map_err(store)?;
+                let docs: Vec<Value> = page.docs.iter().map(doc_json).collect();
+                Ok(json!({"docs": docs, "next_cursor": page.next_cursor}))
+            }
+            _ => {
+                let q = checked.get(1).and_then(Value::as_object);
+                let triples: Vec<Value> = q
+                    .into_iter()
+                    .flatten()
+                    .map(|(k, v)| json!([k, "==", v]))
+                    .collect();
+                let filters = parse_where(&Value::Array(triples)).map_err(store)?;
+                // Every match, page by page, under the store's bound on an
+                // unlimited query.
+                let (mut docs, mut bytes, mut cursor) = (Vec::new(), 0usize, None);
+                loop {
+                    let page = self
+                        .docs
+                        .query(&collection, filters.clone(), cursor)
+                        .await
+                        .map_err(store)?;
+                    for d in &page.docs {
+                        bytes += d.data.to_string().len();
+                        if bytes > MAX_UNLIMITED_QUERY_BYTES {
+                            return Err(Stop::refused(
+                                "too_large",
+                                format!(
+                                    "clax.db.query: the documents matching hold more than the {MAX_UNLIMITED_QUERY_BYTES} bytes a query answers; narrow the query, or read the collection page by page with db.list"
+                                ),
+                            ));
+                        }
+                        docs.push(doc_json(d));
+                    }
+                    match page.next_cursor {
+                        Some(next) => cursor = Some(next),
+                        None => break,
+                    }
+                }
+                Ok(Value::Array(docs))
+            }
+        }
+    }
+
+    /// Why the batch entry `w`, on the document at `path`, breaks the
+    /// pinning rule of 8.6, if it does.
+    fn pin_refusal(&self, w: &Value, path: &str) -> Option<String> {
+        let op = w.get("op").and_then(Value::as_str).unwrap_or_default();
+        let pin = w.get("if_version").and_then(Value::as_u64);
+        let read = self.state().reads.get(path).copied();
+        match (read, op, pin) {
+            (Some(Some(v)), _, Some(p)) if p == v => None,
+            (Some(Some(v)), _, _) => Some(format!(
+                "this call read it at version {v}; pin if_version to {v}"
+            )),
+            (Some(None), "set", None) => None,
+            (Some(None), "set", Some(_)) => Some(
+                "this call read it and found no document: a set of it carries no if_version"
+                    .to_string(),
+            ),
+            (Some(None), _, _) => Some(format!(
+                "this call read it and found no document: there is no version to {op}"
+            )),
+            (None, "set", None) => None,
+            (None, "set", Some(_)) => Some(
+                "this call did not read it: a set of a document the call did not read carries no if_version, and creates it"
+                    .to_string(),
+            ),
+            (None, _, Some(_)) => None,
+            (None, _, None) => Some(format!(
+                "{} pins if_version to the version read; read the document first",
+                if op == "update" { "an update" } else { "a delete" }
+            )),
+        }
+    }
+}
+
+/// A document as a library's `db` answers it: `{id, version, data}`.
+fn doc_json(d: &Doc) -> Value {
+    json!({"id": d.id, "version": d.version, "data": d.data})
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+impl Host for LibraryHost<'_> {
+    async fn call(&self, op: &str, args: Value) -> Result<Value, HostError> {
+        let i = {
+            let mut st = self.state();
+            if let Some(e) = st.diverged.clone().or_else(|| st.broken.clone()) {
+                return Err(e);
+            }
+            st.calls += 1;
+            st.calls
+        };
+        let Some(i) = u8::try_from(i).ok().filter(|_| i <= MAX_INNER_CALLS) else {
+            return Err(HostError::new(
+                "call_limit",
+                format!("a library call makes at most {MAX_INNER_CALLS} inner calls"),
+            ));
+        };
+        let hash = args_hash(&args);
+        let broken = |e: HostError| {
+            let e = HostError::new("unavailable", e.message).retryable();
+            self.state().broken = Some(e.clone());
+            e
+        };
+        match self.journal.row(i).await {
+            Err(e) => return Err(broken(e)),
+            Ok(Some(row)) => {
+                if row.op != op || row.args_hash != hash {
+                    let e = HostError::new(
+                        CODE_REPLAY_DIVERGED,
+                        format!(
+                            "inner call {i} of this library call was clax.{} when it was first made, with other arguments or another operation than clax.{op} now: the library is not deterministic",
+                            row.op
+                        ),
+                    );
+                    self.state().diverged = Some(e.clone());
+                    return Err(e);
+                }
+                if op == "db.batch" {
+                    let mut st = self.state();
+                    st.wrote = true;
+                    st.landed |= row.ok;
+                }
+                let out = row.outcome();
+                if let Ok(v) = &out {
+                    self.note_reads(op, &args, v);
+                }
+                return out;
+            }
+            Ok(None) => {}
+        }
+        let (outcome, row) = match self.perform(i, op, &args, &hash).await {
+            Ok(v) => (
+                Ok(v.clone()),
+                InnerRow {
+                    op: op.to_string(),
+                    args_hash: hash,
+                    ok: true,
+                    result: v,
+                },
+            ),
+            Err(Stop::Broken(e)) => return Err(broken(e)),
+            Err(Stop::Refused(e, entry)) => {
+                let mut result = json!({"code": e.code, "message": e.message});
+                if let Some((k, path)) = entry {
+                    result["op"] = json!(k);
+                    result["path"] = json!(path);
+                }
+                (
+                    Err(e),
+                    InnerRow {
+                        op: op.to_string(),
+                        args_hash: hash,
+                        ok: false,
+                        result,
+                    },
+                )
+            }
+        };
+        self.journal.keep(i, &row).await.map_err(broken)?;
+        if let Ok(v) = &outcome {
+            self.note_reads(op, &args, v);
+        }
+        outcome
+    }
+}

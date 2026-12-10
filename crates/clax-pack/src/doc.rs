@@ -4,12 +4,27 @@
 use crate::refusal::{Code, Fail, Place, Step};
 use crate::version::{Member, Version, known};
 use clax_surface::Pattern;
-use clax_surface::json::{self, Node, pointer_token, quoted};
+use clax_surface::json::{self, Node, quoted};
 use std::collections::BTreeSet;
 
-/// The JSON Pointer of the member `key` of the value at `parent`.
+/// The JSON Pointer of the member `key` of the value at `parent`, whole:
+/// `~` and `/` escaped as RFC 6901 escapes them, and a character that
+/// would not show (a control character, one `clax_surface::hidden`
+/// refuses) written as `\u{…}` so that a refusal stays one line. A
+/// pointer is never cut short; a message cuts the values it quotes.
 pub(crate) fn ptr(parent: &str, key: &str) -> String {
-    format!("{parent}/{}", pointer_token(key))
+    let mut token = String::with_capacity(key.len());
+    for c in key.chars() {
+        match c {
+            '~' => token.push_str("~0"),
+            '/' => token.push_str("~1"),
+            c if c.is_control() || clax_surface::hidden(c) => {
+                token.push_str(&format!("\\u{{{:04x}}}", c as u32));
+            }
+            c => token.push(c),
+        }
+    }
+    format!("{parent}/{token}")
 }
 
 /// The JSON Pointer of the item `i` of the array at `parent`.

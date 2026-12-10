@@ -57,7 +57,11 @@
 //! `invalid_capabilities`), and so does a change of the declaration, or of
 //! the file's `bot`, by a pusher who does not administer the artifact
 //! (`admin_only`): its maker,
-//! and on a local Clax the owner ([`Store::set_hosted`]). The note is the commit's message,
+//! and on a local Clax the owner ([`Store::set_hosted`]). A commit whose
+//! packs the version check refuses ([`crate::packs`]: `invalid_pack`, or
+//! `packs_unavailable` on a store with no check) is refused too, its
+//! `version.push_refused` record keeping the refusal's `message` and
+//! detail (`refusals`) as `detail`, at most [`PUSH_REFUSAL_DETAIL_BYTES`]. The note is the commit's message,
 //! after a line saying so when the commit does not simply follow the
 //! version below it.
 
@@ -193,7 +197,7 @@ impl Store {
                     // Not a version, but on main where a clone reaches it.
                     let by = [Author::of_token(pusher.person.as_deref())];
                     self.revoke_blind_tokens(id, &by).await?;
-                    self.record_push_refused(ctx, id, &c.commit, pusher, reason)?;
+                    self.record_push_refused(ctx, id, &c.commit, pusher, reason, None)?;
                     refused.push(c.commit.clone());
                     continue;
                 }
@@ -211,12 +215,22 @@ impl Store {
                         code @ ("push_too_large"
                         | "invalid_manifest"
                         | "invalid_capabilities"
-                        | "admin_only"),
+                        | "admin_only"
+                        | clax_core::packs::CODE_PACKS_UNAVAILABLE),
                     ..
                 }) => {
                     let by = [Author::of_token(pusher.person.as_deref())];
                     self.revoke_blind_tokens(id, &by).await?;
-                    self.record_push_refused(ctx, id, &c.commit, pusher, code)?;
+                    self.record_push_refused(ctx, id, &c.commit, pusher, code, None)?;
+                    refused.push(c.commit.clone());
+                }
+                // Its packs are refused (`crate::packs`): as above, the
+                // refusal's detail kept in the record.
+                Err(CoreError::PackRefused(r)) => {
+                    let by = [Author::of_token(pusher.person.as_deref())];
+                    self.revoke_blind_tokens(id, &by).await?;
+                    let detail = push_refusal_detail(&r);
+                    self.record_push_refused(ctx, id, &c.commit, pusher, r.code, Some(detail))?;
                     refused.push(c.commit.clone());
                 }
                 Ok((a, v)) => {
@@ -321,6 +335,7 @@ impl Store {
         commit: &str,
         pusher: &Pusher,
         reason: &'static str,
+        detail: Option<serde_json::Value>,
     ) -> Result<()> {
         tracing::warn!(
             artifact = id.as_str(),
@@ -345,6 +360,9 @@ impl Store {
                 .with("person", pusher.person.clone())
                 .with("session", pusher.session_id.clone())
                 .with("reason", reason);
+            if let Some(detail) = detail {
+                rec = rec.with("detail", detail);
+            }
             rec.ids.artifact = Some(id.as_str().to_string());
             self.record_audit(tx, ctx, rec)?;
             Ok(())
@@ -621,6 +639,45 @@ pub(super) fn push_refused(commit: &str) -> CoreError {
             "main ends in commit {short}, pushed by someone who may not publish here, so it is not a version and a publish cannot follow it: someone who may publish here pushes a commit over it"
         ),
     )
+}
+
+/// The most bytes of a pack refusal's detail a `version.push_refused`
+/// record keeps, as JSON.
+pub const PUSH_REFUSAL_DETAIL_BYTES: usize = 16 * 1024;
+
+/// What a `version.push_refused` record keeps of a pack refusal `r`: its
+/// sentence and its detail's members (`refusals`, …); when that is over
+/// [`PUSH_REFUSAL_DETAIL_BYTES`] as JSON, the refusals that fit, in order,
+/// and `cut`, how many were left out.
+fn push_refusal_detail(r: &clax_core::packs::PackRefused) -> serde_json::Value {
+    let mut detail = r.detail.clone();
+    detail.insert("message".into(), serde_json::json!(r.message));
+    let size = |d: &serde_json::Map<String, serde_json::Value>| {
+        serde_json::to_vec(d).map_or(usize::MAX, |b| b.len())
+    };
+    let mut cut = 0usize;
+    while size(&detail) > PUSH_REFUSAL_DETAIL_BYTES {
+        match detail.get_mut("refusals") {
+            Some(serde_json::Value::Array(list)) if !list.is_empty() => {
+                list.pop();
+                cut += 1;
+                detail.insert("cut".into(), serde_json::json!(cut));
+            }
+            _ => {
+                // Nothing left to shorten: the sentence, cut too.
+                let mut message = r.message.clone();
+                let mut end = message.len().min(PUSH_REFUSAL_DETAIL_BYTES / 2);
+                while !message.is_char_boundary(end) {
+                    end -= 1;
+                }
+                message.truncate(end);
+                detail = serde_json::Map::new();
+                detail.insert("message".into(), serde_json::json!(message));
+                break;
+            }
+        }
+    }
+    serde_json::Value::Object(detail)
 }
 
 /// The note of the version made from `c`, pushed past version `prev`:

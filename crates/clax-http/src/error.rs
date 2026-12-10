@@ -276,6 +276,13 @@ impl From<CoreError> for ApiError {
                 err.extra.insert("rule".into(), json!(p.code()));
                 err
             }
+            // A version refused for its packs (`clax_core::packs`): its
+            // detail (`refusals`, …) rides beside the sentence.
+            CoreError::PackRefused(r) => {
+                let mut err = ApiError::bad_request(r.code, r.message);
+                err.extra.extend(r.detail);
+                err
+            }
             CoreError::ThreadTaken { name } => {
                 let message = CoreError::ThreadTaken { name: name.clone() }.to_string();
                 let mut err = ApiError::new(StatusCode::CONFLICT, "thread_taken", message);

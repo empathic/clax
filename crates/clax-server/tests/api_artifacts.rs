@@ -782,13 +782,12 @@ async fn a_clax_json_naming_packs_keeps_them_through_every_rewrite() {
         )
     };
     let sent = r#"{"bot": {"packs": ["board"]}}"#;
-    let (s, v) = publish_body(
-        &ts,
-        None,
-        0,
-        json!({"files": {"index.html": {"content": "<p>"}, "clax.json": {"content": sent}}}),
-    )
-    .await;
+    // The pack it names, which the version check reads.
+    let mut files = json!({"index.html": {"content": "<p>"}, "clax.json": {"content": sent}});
+    for (path, text) in clax_testkit::packs::plain("board") {
+        files[path] = json!({ "content": text });
+    }
+    let (s, v) = publish_body(&ts, None, 0, json!({ "files": files })).await;
     assert_eq!(s, 201, "{v}");
     assert_eq!(v["artifact"]["capabilities"], json!({}), "{v}");
     let aid = v["artifact"]["id"].as_str().unwrap().to_string();
