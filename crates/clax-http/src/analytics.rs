@@ -545,7 +545,7 @@ mod tests {
     fn artifact(st: &Store) -> ArtifactId {
         let p = clax_core::publish::validate(
             serde_json::from_value(serde_json::json!({
-                "title": "Doc",
+                "contract": "clax@1.0", "title": "Doc",
                 "files": {
                     "index.html": {"content": "<p>", "encoding": "utf8"},
                     "b.html": {"content": "<p>", "encoding": "utf8"},
@@ -852,7 +852,7 @@ mod tests {
         let (_d, st) = store(Arc::new(ManualClock::at("2026-11-19T10:00:00Z")));
         let p = clax_core::publish::validate(
             serde_json::from_value(serde_json::json!({
-                "title": "Doc",
+                "contract": "clax@1.0", "title": "Doc",
                 "files": {
                     "index.html": {"content": "<p>", "encoding": "utf8"},
                     "guide/b.html": {"content": "<p>", "encoding": "utf8"},

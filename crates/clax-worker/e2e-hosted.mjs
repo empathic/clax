@@ -621,6 +621,7 @@ async function main() {
     const openSite = (await api(origin, "/api/artifacts", {
       method: "POST",
       body: JSON.stringify({
+        contract: "clax@1.0",
         title: "Unrestricted site",
         files: {
           "index.html": { content: "<title>Unrestricted site</title><h1>Unrestricted site</h1>", encoding: "utf8" },

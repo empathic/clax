@@ -1669,7 +1669,7 @@ describe("comments", () => {
   it("clax_working keeps background threads past agent_end, as the MCP tool does", async () => {
     const { pi, ctx } = load(daemon.home, "pi-working-background");
     await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
-    const pub = JSON.parse((await pi.callTool("clax_publish", { html: "<h2>Goals</h2>", title: "B" }, ctx)).content[0].text!);
+    const pub = JSON.parse((await pi.callTool("clax_publish", { contract: "clax@1.0", html: "<h2>Goals</h2>", title: "B" }, ctx)).content[0].text!);
     const tid = await browserThread(pub.artifact_id, "@agent two columns");
     const quick = await browserThread(pub.artifact_id, "@agent a quick question");
     const fg = await pi.callTool("clax_working", { url_or_id: pub.artifact_id, thread_ids: [quick] }, ctx);
@@ -1691,7 +1691,7 @@ describe("comments", () => {
   it("agent_end reports the subagents a subagent package says are running", async () => {
     const { pi, ctx } = load(daemon.home, "pi-working-subagents");
     await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
-    const pub = JSON.parse((await pi.callTool("clax_publish", { html: "<h2>Goals</h2>", title: "S" }, ctx)).content[0].text!);
+    const pub = JSON.parse((await pi.callTool("clax_publish", { contract: "clax@1.0", html: "<h2>Goals</h2>", title: "S" }, ctx)).content[0].text!);
     const tid = await browserThread(pub.artifact_id, "@agent two columns");
     await pi.callTool("clax_working", { url_or_id: pub.artifact_id, thread_ids: [tid], background: true }, ctx);
     const working = async () => (await (await fetch(`${daemon.base}/api/artifacts/${pub.artifact_id}/working`, { headers: { cookie: await browserCookie() } })).json()).working;

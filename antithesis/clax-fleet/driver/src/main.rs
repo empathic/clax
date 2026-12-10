@@ -1373,7 +1373,7 @@ impl World {
             }
             _ => {
                 let token = token_of(self.next());
-                let r = self.call(pod, inst, Auth::None, "POST", "/api/artifacts", Body::Json(json!({ "title": "x", "files": page(&token) })), None, TIMEOUT);
+                let r = self.call(pod, inst, Auth::None, "POST", "/api/artifacts", Body::Json(json!({ "contract": "clax@1.0", "title": "x", "files": page(&token) })), None, TIMEOUT);
                 if let Ok(r) = r {
                     assert_always!(!r.ok(), "a publish with no credential is refused", &json!({ "status": r.status, "response": r.text.chars().take(200).collect::<String>() }));
                 }
@@ -1397,7 +1397,7 @@ impl World {
     fn create(&self, pod: usize, inst: usize, auth: Auth) -> Result<usize, Result<Resp, String>> {
         let token = token_of(self.next());
         let key = format!("k-{token}");
-        let body = json!({ "title": "workload", "files": page(&token), "capabilities": { "db": {}, "room": { "topics": { "play": "interact", "sync": "interact" } } } });
+        let body = json!({ "contract": "clax@1.0", "title": "workload", "files": page(&token), "capabilities": { "db": {}, "room": { "topics": { "play": "interact", "sync": "interact" } } } });
         let r = self.call(pod, inst, auth, "POST", "/api/artifacts", Body::Json(body), Some(&key), PUBLISH_TIMEOUT);
         let made = r.as_ref().ok().filter(|r| r.ok()).and_then(|r| Some((r.json["artifact"]["id"].as_str()?.to_string(), r.json["version"]["n"].as_u64()? as u32)));
         let Some((id, n)) = made else { return Err(r) };

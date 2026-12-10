@@ -1302,7 +1302,7 @@ async fn an_unrestricted_clax_is_answered_in_the_app_as_on_the_daemon() {
     let (status, v) = call_json(
         &embed,
         head("POST", "/api/artifacts", As::Owner),
-        Some(json!({"title": "Unrestricted", "files": {
+        Some(json!({"contract": "clax@1.0", "title": "Unrestricted", "files": {
             "index.html": {"content": "<title>Unrestricted</title>unrestricted", "encoding": "utf8"},
             "app.js": {"content": "export {}", "encoding": "utf8"},
             "sw.js": {"content": sw, "encoding": "utf8"},
