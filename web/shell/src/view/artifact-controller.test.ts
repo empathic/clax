@@ -1266,6 +1266,36 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     ctl.dispose();
   });
 
+  it("keeps a linked reply's pending state that the stream brings while the thread is read again after the post", async () => {
+    const link = { remote_id: "r_1", remote: "clax.dev", remote_origin: "https://clax.dev", url: "https://clax.dev/a/abc", origin: "local" as const,
+      remote_version: 1, twin: true, unlinked: false, state: null, error: null };
+    const open = thread("t9", { linked: link });
+    const reply = (state: "pending" | null) => ({ ...open.comments[0], id: "c2", body: "yes", linked: { origin: "local" as const, remote: "clax.dev", author_kind: null, author_name: null, state } });
+    const { ctl, frame } = await started({ threads: [open] });
+    const es = await streamOf(frame);
+    es.emit("ready", {});
+    await vi.waitFor(() => expect(ctl.state.get().threads).toHaveLength(1));
+    const base = fetch as unknown as ReturnType<typeof vi.fn>;
+    // The daemon read the thread again before its write was queued; the
+    // answer is held until the event saying it was queued has come.
+    let answer!: (r: Response) => void;
+    const reread = new Promise<Response>(r => { answer = r; });
+    let reads = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/threads/t9/comments")) return new Response(JSON.stringify({ thread: { ...open, comments: [...open.comments, reply(null)] } }));
+      if (url.endsWith("/threads/t9")) { reads++; return reread; }
+      return base(url, init);
+    }));
+    await ctl.reply(open, "yes");
+    await vi.waitFor(() => expect(reads).toBe(1));
+    es.emit("thread", { type: "thread", artifact_id: ID, thread: { ...open, comments: [...open.comments, reply("pending")] } });
+    await vi.waitFor(() => expect(ctl.state.get().threads[0].comments.at(-1)?.linked?.state).toBe("pending"));
+    answer(new Response(JSON.stringify({ thread: { ...open, comments: [...open.comments, reply(null)] } })));
+    await settled();
+    expect(ctl.state.get().threads[0].comments.map(c => [c.id, c.linked?.state ?? null])).toEqual([["t9c", null], ["c2", "pending"]]);
+    ctl.dispose();
+  });
+
   it("asks a viewer with no name and no token for its name before a reopen, and reopens once it has one", async () => {
     const done = thread("t9", { status: "resolved", resolved_by: "viewer:u_1", resolved_at: "2026-09-30T11:00:00.000Z" });
     const reopened: string[] = [];

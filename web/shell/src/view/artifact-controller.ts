@@ -1752,8 +1752,15 @@ export class ArtifactController {
   private saved(t: Thread): void {
     this.changeThreads(ts => upsert(ts, t));
     // A linked thread's write is queued to go up beside this answer; the
-    // event saying so may have come first, so the thread is read again.
-    if (t.linked && !t.linked.unlinked) void fetchThread(this.id, t.id).then(now => this.changeThreads(ts => upsert(ts, now)), () => {});
+    // event saying so may have come first, so the thread is read again. The
+    // read is a load of that thread (`ThreadSync.beginThread`): the event
+    // may also land while it is in flight, after the daemon read the thread
+    // and before its answer arrives, and is then replayed on the answer
+    // rather than undone by it.
+    if (t.linked && !t.linked.unlinked) {
+      const done = this.threadLoad.beginThread(t.id);
+      void fetchThread(this.id, t.id).then(done, () => done(undefined));
+    }
   }
 
   // ---- intents ----
