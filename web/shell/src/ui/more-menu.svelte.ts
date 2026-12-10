@@ -19,7 +19,7 @@ export type LegalLinks = { terms_url: string; privacy_url: string };
 type More = Component<{ rawHref: string | null; canCopy: boolean; onCopy(): void; onVersions?(): void; pageHref?: string | null; getHref?: string | null; onFork?(): void; onClone?: (() => void) | null; onShare?: (() => void) | null; onPublish?: PublishOpener | null; onPermissions?: (() => void) | null; onAnalytics?: (() => void) | null; onPeople?: (() => void) | null; onBot?: PublishOpener | null; usage?: UsageItem | null; legal?: LegalLinks | null }>;
 type CloneT = Component<{ id: string }>;
 type ForkT = Component<{ shown: number; disabled: boolean; onFork(): void }>;
-type ShareT = Component<{ id: string; title: string; onComments?(on: boolean): void }>;
+type ShareT = Component<{ id: string; title: string; onComments?(on: boolean): void; onExternalInfo?(on: boolean): void }>;
 type PermissionsT = Component<{ ctl: ArtifactController }>;
 type PublishT = Component<{ id: string; title: string; latest: number }>;
 

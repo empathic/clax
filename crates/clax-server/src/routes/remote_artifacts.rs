@@ -364,7 +364,7 @@ async fn write(
             Err(f) => return failed(s, &r.remote, f).await.into_response(),
         }
     }
-    let sent: Vec<(&'static str, String)> = WRITE_HEADERS
+    let mut sent: Vec<(&'static str, String)> = WRITE_HEADERS
         .iter()
         .filter_map(|k| {
             headers
@@ -373,6 +373,38 @@ async fn write(
                 .map(|v| (*k, v.to_string()))
         })
         .collect();
+    // Never forward raw `x-clax-git` (contains local `repo_root`); derive a
+    // strictly sanitized `x-clax-turn` header for remote agent writes.
+    if let Asker::Agent(Some(sid)) = &r.asker {
+        let from_git = headers
+            .get(clax_http::audit::GIT_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|raw| clax_core::gitctx::decode_header(raw).context().cloned())
+            .and_then(|ctx| clax_core::turn_meta::TurnMeta::from_git_context(&ctx));
+        let from_turn = headers
+            .get(clax_http::audit::TURN_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(clax_core::turn_meta::decode_turn_header);
+        let turn_meta = match from_git.or(from_turn) {
+            Some(m) => Some(m),
+            None => {
+                let sid_owned = sid.clone();
+                let cwd = s
+                    .store_call(move |st| Ok(st.get_session(&sid_owned)?.map(|x| x.cwd)))
+                    .await
+                    .ok()
+                    .flatten();
+                cwd.filter(|c| !c.is_empty())
+                    .and_then(|c| clax_core::turn_meta::read_git_meta(std::path::Path::new(&c)))
+            }
+        };
+        if let Some(encoded) = turn_meta
+            .as_ref()
+            .and_then(clax_core::turn_meta::encode_turn_header)
+        {
+            sent.push((clax_http::audit::TURN_HEADER, encoded));
+        }
+    }
     let out = clax_rt::time::timeout_at(
         until,
         clax_rt::sendable(async {

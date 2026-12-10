@@ -800,6 +800,7 @@ mod tests {
                 name: name.into(),
             },
             body: "words".into(),
+            turn_meta: None,
         };
         let t = st
             .mirror_thread(

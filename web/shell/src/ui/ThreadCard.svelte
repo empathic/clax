@@ -211,7 +211,7 @@
       <div class={["msg", c.author_kind === "agent" ? "agent" : "you"]}>
         <p class="by"><b class="author">{ra ? ra.name : authorLabel(c, me)}{#if ra}<span class="link-tag sm" title={`On ${ra.remote}`}>{ra.remote}</span>{/if}{#if note}<span class="addressed muted">{` · addressed in v${note}`}</span>{/if}{#if c.via_page}<span class="via-page muted small">{" · via the page"}</span>{/if}</b
           >{#if v !== null}<span class="vt">v{v}</span>{/if}<time class="muted small" datetime={c.created_at} title={new Date(c.created_at).toLocaleString()}>{relativeTime(c.created_at, now)}</time></p>
-        <Markdown text={c.body} class="body" />
+        <Markdown text={c.body} class="body" />{#if c.turn}{#await import("./TurnMeta.svelte") then { default: TurnMeta }}<TurnMeta aid={t.artifact_id} tid={t.id} cid={c.id} turn={c.turn} />{/await}{/if}
         {#if cs}<p class={["link-state small", cs.failed && "failed"]}><span>{cs.text}</span>{#if cs.retry}{@render retryButton()}{/if}</p>{/if}
       </div>
     {/each}
@@ -224,7 +224,7 @@
     {#if lines.thread}
       <p class={["st link", lines.thread.failed && "failed"]}><span>{lines.thread.text}</span>{#if lines.thread.retry}{@render retryButton()}{/if}</p>
     {/if}
-    {#if history.length}
+    {#if t.status === "resolved" && t.resolved_turn}{#await import("./TurnMeta.svelte") then { default: TurnMeta }}<TurnMeta aid={t.artifact_id} tid={t.id} turn={t.resolved_turn} />{/await}{/if}{#if history.length}
       <ul class="hist" aria-label="History">
         {#each history as e, i (i)}{#if i && e.v !== null}<li class="br" aria-hidden="true"></li>{/if}<li class={["ev", e.agent && "agent", i && e.v !== null && "nl"]}>{#if i}{" "}<span class="sep">·</span>{" "}{/if}{#if e.v !== null}<span class="vt">v{e.v}</span>{" "}{/if}<b>{e.who}</b>{" "}{e.verb}</li>{/each}
       </ul>

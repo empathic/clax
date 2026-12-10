@@ -997,6 +997,7 @@ async fn get_sharing(
                 "artifact_id": id,
                 "can_share": true,
                 "comments": st.comments_on(&aid)?,
+                "external_info": crate::routes::external_info::is_visible(st, &aid, true)?,
                 "general": general_of(access, listed),
                 "public_gallery": gallery,
                 "link_access": access,

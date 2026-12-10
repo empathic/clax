@@ -50,7 +50,14 @@ pub fn thread_views(
     codex_push: bool,
     with_path: bool,
 ) -> clax_core::Result<Vec<Value>> {
-    thread_views_as(st, threads, codex_push, with_path, &DeliveryViewer::Owner)
+    thread_views_as(
+        st,
+        threads,
+        codex_push,
+        with_path,
+        &DeliveryViewer::Owner,
+        false,
+    )
 }
 
 /// The views a `thread` event carries, which reach every subscriber of the
@@ -61,8 +68,16 @@ pub fn thread_event_views(
     st: &Store,
     threads: &[Thread],
     codex_push: bool,
+    hosted: bool,
 ) -> clax_core::Result<Vec<Value>> {
-    let mut views = thread_views_as(st, threads, codex_push, false, &DeliveryViewer::Visitor)?;
+    let mut views = thread_views_as(
+        st,
+        threads,
+        codex_push,
+        false,
+        &DeliveryViewer::Visitor,
+        hosted,
+    )?;
     for v in &mut views {
         if let Some(o) = v.as_object_mut() {
             o.remove("feedback_state");
@@ -79,8 +94,56 @@ pub fn thread_views_as(
     codex_push: bool,
     with_path: bool,
     viewer: &DeliveryViewer,
+    hosted: bool,
 ) -> clax_core::Result<Vec<Value>> {
-    Ok(views_and_senders(st, threads, codex_push, with_path, viewer)?.0)
+    Ok(views_and_senders(st, threads, codex_push, with_path, viewer, hosted)?.0)
+}
+
+/// Applies `external_info` visibility and server-derived `has_trace` to a
+/// serialized comment view `view`.
+pub fn apply_comment_turn_visibility(c: &Comment, view: &mut Value, show_external: bool) {
+    if !show_external {
+        if let Some(o) = view.as_object_mut() {
+            o.remove("turn");
+        }
+        return;
+    }
+    if c.author_kind == clax_store::threads::AUTHOR_AGENT && c.audit_seq.is_some() {
+        let mut meta = c.turn.clone().unwrap_or_default();
+        meta.has_trace = true;
+        view["turn"] = json!(meta);
+    } else if c.turn.is_none()
+        && let Some(o) = view.as_object_mut()
+    {
+        o.remove("turn");
+    }
+}
+
+/// Applies `external_info` visibility and server-derived `has_trace` to a
+/// serialized thread view `view` (its comments and `resolved_turn`).
+fn apply_thread_turn_visibility(t: &Thread, view: &mut Value, show_external: bool) {
+    for (i, c) in t.comments.iter().enumerate() {
+        apply_comment_turn_visibility(c, &mut view["comments"][i], show_external);
+    }
+    if !show_external {
+        if let Some(o) = view.as_object_mut() {
+            o.remove("resolved_turn");
+        }
+        return;
+    }
+    if t.resolved_by
+        .as_deref()
+        .is_some_and(|by| by.starts_with("agent:"))
+        && t.resolved_audit_seq.is_some()
+    {
+        let mut meta = t.resolved_turn.clone().unwrap_or_default();
+        meta.has_trace = true;
+        view["resolved_turn"] = json!(meta);
+    } else if t.resolved_turn.is_none()
+        && let Some(o) = view.as_object_mut()
+    {
+        o.remove("resolved_turn");
+    }
 }
 
 /// Each thread view's batch senders, in `sends` order
@@ -97,6 +160,7 @@ fn views_and_senders(
     codex_push: bool,
     with_path: bool,
     viewer: &DeliveryViewer,
+    hosted: bool,
 ) -> clax_core::Result<(Vec<Value>, Senders, Owners)> {
     let extras = st.thread_extras(threads, codex_push)?;
     let senders: Senders = extras
@@ -124,6 +188,8 @@ fn views_and_senders(
         .zip(extras)
         .map(|(t, x)| {
             let mut v = serde_json::to_value(t).expect("threads serialise");
+            let show_external = x.external_info.is_visible(hosted);
+            apply_thread_turn_visibility(t, &mut v, show_external);
             v["clip_url"] = if t.has_clip {
                 json!(format!(
                     "/api/artifacts/{}/threads/{}/clip",
@@ -313,6 +379,8 @@ pub struct VisFor {
     /// For an agent on a hosted daemon: how its thread views name a shown
     /// clip's address (`clip_link`).
     pub clip_links: Option<ClipLinks>,
+    /// Whether this server is in hosted mode (governs `external_info = 'default'`).
+    pub hosted: bool,
 }
 
 /// How a hosted daemon names a thread's clip at its address
@@ -411,6 +479,7 @@ impl VisFor {
             handles: Handles::of(caller),
             viewer: delivery_viewer(caller),
             clip_links: caller.is_agent().then(|| ClipLinks::of(s)).flatten(),
+            hosted: s.hosted.is_some(),
         }
     }
 
@@ -427,6 +496,7 @@ impl VisFor {
             agent: self.agent.clone(),
             handles: self.handles.clone(),
             clip_links: self.clip_links.clone(),
+            hosted: self.hosted,
             viewer: match &self.viewer {
                 // While nothing can be held, every agent reads every
                 // thread's state, as before people existed (§19).
@@ -450,6 +520,7 @@ pub struct Vis {
     handles: Handles,
     viewer: DeliveryViewer,
     clip_links: Option<ClipLinks>,
+    hosted: bool,
 }
 
 impl Vis {
@@ -487,8 +558,14 @@ impl Vis {
         codex_push: bool,
         with_path: bool,
     ) -> clax_core::Result<Vec<Value>> {
-        let (mut views, senders, owners) =
-            views_and_senders(st, threads, codex_push, with_path, &self.viewer)?;
+        let (mut views, senders, owners) = views_and_senders(
+            st,
+            threads,
+            codex_push,
+            with_path,
+            &self.viewer,
+            self.hosted,
+        )?;
         for (view, owner) in views.iter_mut().zip(&owners) {
             if let Some(o) = owner
                 && self.handles.shows(&o.person)
@@ -555,9 +632,10 @@ impl Vis {
     }
 
     /// Comment `c` of a thread of artifact `aid`, its body withheld and
-    /// its author named as in its thread's view.
-    pub fn filter_comment(&self, aid: &str, c: &Comment) -> Value {
+    /// its author named as in its thread's view, respecting `show_external`.
+    pub fn filter_comment(&self, aid: &str, c: &Comment, show_external: bool) -> Value {
         let mut v = json!(c);
+        apply_comment_turn_visibility(c, &mut v, show_external);
         if let Some(vis) = &self.vis {
             mark_comment(vis, c, &mut v);
         }
@@ -567,6 +645,38 @@ impl Vis {
             placeholder::comment(&mut v);
         }
         v
+    }
+
+    /// Whether the caller may see comment `c` on artifact `aid`.
+    pub fn allows_comment(&self, aid: &str, c: &Comment) -> bool {
+        match self.filtering() {
+            Some(vis) => vis.sees(&visibility::authors_of_comment(c), aid, Some(&c.thread_id)),
+            None => true,
+        }
+    }
+
+    /// Filters a [`TurnSnippet`](clax_store::toolpath::snippet::TurnSnippet)
+    /// for the caller, removing any steps authored by someone withheld from
+    /// the reader on `(aid, tid)` and adjusting counts so withheld steps leave
+    /// no trace.
+    pub fn filter_turn_snippet(
+        &self,
+        aid: &str,
+        tid: &str,
+        snippet: &mut clax_store::toolpath::snippet::TurnSnippet,
+    ) {
+        let Some(vis) = self.filtering() else {
+            return;
+        };
+        let before = snippet.steps.len();
+        snippet
+            .steps
+            .retain(|step| vis.sees(&step.authors, aid, Some(tid)));
+        let removed = before - snippet.steps.len();
+        if removed > 0 {
+            snippet.total = snippet.total.saturating_sub(removed);
+            snippet.truncated = snippet.total > snippet.steps.len();
+        }
     }
 
     /// The authors withholding thread `t`'s clip from the reader, `None`

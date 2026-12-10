@@ -271,7 +271,7 @@ async fn who_administers_it_turns_counting_off_and_on_without_approval_and_it_is
         v["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("site_access, content_security_policy and analytics"),
+            .contains("site_access, content_security_policy, analytics and external_info"),
         "{v}"
     );
 }

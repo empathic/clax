@@ -196,6 +196,8 @@ export function onArtifactEvent(c: ArtifactController, e: ArtifactEvent): void {
   }
   // A sharer turned the Comments switch: off, comment mode ends here too.
   if (e.type === "comments") c.noteComments(e.comments);
+  // External context visibility changed: reload threads so turn badges and trace triggers update.
+  if (e.type === "external_info") c.noteExternalInfo(e.external_info);
   // An approval or a withdrawal, here or in another view: what is in force changed.
   if (e.type === "permissions") c.permissionsChanged();
   if (e.type === "working") { c.workingAt = ++c.clock; c.set({ working: e.working }); }

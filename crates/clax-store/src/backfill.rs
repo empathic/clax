@@ -1251,6 +1251,8 @@ fn comment_add(c: &Connection, at: &str, cid: &str) -> Result<Option<AuditRecord
                     agent_person: None,
                     remote_author: None,
                     agent: None,
+                    turn: None,
+                    audit_seq: None,
                 },
                 r.get::<_, Option<String>>(5)?,
             ))

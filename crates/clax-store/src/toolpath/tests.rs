@@ -1899,6 +1899,8 @@ fn every_recorded_kind_is_classified_and_renders_conformant() {
         let b = artifact(&st, None);
         st.grant_read(dctx, &a, &b).unwrap();
         assert!(st.revoke_read(dctx, &a, &b).unwrap());
+        st.set_external_info(dctx, &a, clax_core::turn_meta::ExternalInfo::On)
+            .unwrap();
     }
     let live = st.events_after(0, 100_000).unwrap();
     let restored = live
