@@ -316,6 +316,17 @@ mod l10 {
         ("queue_requests::deny", NoArtifact),
         ("queue_agent::list", NoArtifact),
         ("queue_agent::watch", NoArtifact),
+        // Shared Spaces (`routes::spaces`): listing, CRUD and membership name
+        // no artifact; artifact membership checks through `Agent<…>`.
+        ("spaces::list", NoArtifact),
+        ("spaces::create", NoArtifact),
+        ("spaces::get", NoArtifact),
+        ("spaces::update", NoArtifact),
+        ("spaces::delete", NoArtifact),
+        ("spaces::set_member", NoArtifact),
+        ("spaces::remove_member", NoArtifact),
+        ("spaces::add_artifact", AgentPath),
+        ("spaces::remove_artifact", AgentPath),
         ("queue_agent::unwatch", NoArtifact),
         ("queue_agent::get", NoArtifact),
         ("queue_agent::patch", NoArtifact),
@@ -437,6 +448,7 @@ mod l10 {
             "sites" => include_str!("sites.rs"),
             "site_signin" => include_str!("site_signin.rs"),
             "snapshot" => include_str!("snapshot.rs"),
+            "spaces" => include_str!("spaces.rs"),
             "stream" => include_str!("stream.rs"),
             "surface" => include_str!("surface.rs"),
             "threads" => include_str!("threads.rs"),
@@ -1836,6 +1848,20 @@ mod agents {
                 Own,
                 Some((Comments, "read")),
             ),
+            ("GET", "/api/spaces", Own, None),
+            ("GET", "/api/spaces/{sid}", Own, None),
+            (
+                "POST",
+                "/api/spaces/{sid}/artifacts",
+                Own,
+                Some((Artifacts, "update")),
+            ),
+            (
+                "DELETE",
+                "/api/spaces/{sid}/artifacts/{aid}",
+                Own,
+                Some((Artifacts, "update")),
+            ),
         ]
     };
 
@@ -1936,6 +1962,11 @@ mod agents {
         "shell::artifact_page",
         "people::rename_agent",
         "extension::mint",
+        "spaces::create",
+        "spaces::update",
+        "spaces::delete",
+        "spaces::set_member",
+        "spaces::remove_member",
     ];
 
     /// Routes whose handler is not a module function: each, and the text

@@ -4440,6 +4440,200 @@
     "status": "expired"
    },
    "backfilled": false
+  },
+  {
+   "seq": 132,
+   "at": "2026-10-06T14:09:41.132Z",
+   "kind": "space.create",
+   "actor": {
+    "type": "owner",
+    "public_id": "u_4be1q8"
+   },
+   "ids": {
+    "artifact": null,
+    "artifact2": null,
+    "thread": null,
+    "session": null,
+    "question": null,
+    "call": null,
+    "origin": null
+   },
+   "body": {
+    "v": 1,
+    "clax_version": "0.3.1",
+    "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+    "via": "shell",
+    "space_id": "sp_7q3k9mzx2b",
+    "name": "Design",
+    "description": "Shared mockups"
+   },
+   "backfilled": false
+  },
+  {
+   "seq": 133,
+   "at": "2026-10-06T14:09:42.133Z",
+   "kind": "space.update",
+   "actor": {
+    "type": "owner",
+    "public_id": "u_4be1q8"
+   },
+   "ids": {
+    "artifact": null,
+    "artifact2": null,
+    "thread": null,
+    "session": null,
+    "question": null,
+    "call": null,
+    "origin": null
+   },
+   "body": {
+    "v": 1,
+    "clax_version": "0.3.1",
+    "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+    "via": "shell",
+    "space_id": "sp_7q3k9mzx2b",
+    "fields": {
+     "name": "Product Design"
+    }
+   },
+   "backfilled": false
+  },
+  {
+   "seq": 134,
+   "at": "2026-10-06T14:09:43.134Z",
+   "kind": "space.member_set",
+   "actor": {
+    "type": "owner",
+    "public_id": "u_4be1q8"
+   },
+   "ids": {
+    "artifact": null,
+    "artifact2": null,
+    "thread": null,
+    "session": null,
+    "question": null,
+    "call": null,
+    "origin": null
+   },
+   "body": {
+    "v": 1,
+    "clax_version": "0.3.1",
+    "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+    "via": "shell",
+    "space_id": "sp_7q3k9mzx2b",
+    "person": "u_8cd2r9",
+    "access": "editor"
+   },
+   "backfilled": false
+  },
+  {
+   "seq": 135,
+   "at": "2026-10-06T14:09:44.135Z",
+   "kind": "space.artifact_add",
+   "actor": {
+    "type": "owner",
+    "public_id": "u_4be1q8"
+   },
+   "ids": {
+    "artifact": "k3m9q2w8x1ab",
+    "artifact2": null,
+    "thread": null,
+    "session": null,
+    "question": null,
+    "call": null,
+    "origin": null
+   },
+   "body": {
+    "v": 1,
+    "clax_version": "0.3.1",
+    "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+    "via": "shell",
+    "space_id": "sp_7q3k9mzx2b",
+    "artifact_id": "k3m9q2w8x1ab"
+   },
+   "backfilled": false
+  },
+  {
+   "seq": 136,
+   "at": "2026-10-06T14:09:45.136Z",
+   "kind": "space.artifact_remove",
+   "actor": {
+    "type": "owner",
+    "public_id": "u_4be1q8"
+   },
+   "ids": {
+    "artifact": "k3m9q2w8x1ab",
+    "artifact2": null,
+    "thread": null,
+    "session": null,
+    "question": null,
+    "call": null,
+    "origin": null
+   },
+   "body": {
+    "v": 1,
+    "clax_version": "0.3.1",
+    "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+    "via": "shell",
+    "space_id": "sp_7q3k9mzx2b",
+    "artifact_id": "k3m9q2w8x1ab"
+   },
+   "backfilled": false
+  },
+  {
+   "seq": 137,
+   "at": "2026-10-06T14:09:46.137Z",
+   "kind": "space.member_remove",
+   "actor": {
+    "type": "owner",
+    "public_id": "u_4be1q8"
+   },
+   "ids": {
+    "artifact": null,
+    "artifact2": null,
+    "thread": null,
+    "session": null,
+    "question": null,
+    "call": null,
+    "origin": null
+   },
+   "body": {
+    "v": 1,
+    "clax_version": "0.3.1",
+    "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+    "via": "shell",
+    "space_id": "sp_7q3k9mzx2b",
+    "person": "u_8cd2r9"
+   },
+   "backfilled": false
+  },
+  {
+   "seq": 138,
+   "at": "2026-10-06T14:09:47.138Z",
+   "kind": "space.delete",
+   "actor": {
+    "type": "owner",
+    "public_id": "u_4be1q8"
+   },
+   "ids": {
+    "artifact": null,
+    "artifact2": null,
+    "thread": null,
+    "session": null,
+    "question": null,
+    "call": null,
+    "origin": null
+   },
+   "body": {
+    "v": 1,
+    "clax_version": "0.3.1",
+    "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+    "via": "shell",
+    "space_id": "sp_7q3k9mzx2b",
+    "name": "Product Design",
+    "artifacts": 0
+   },
+   "backfilled": false
   }
  ]
 }

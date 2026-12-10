@@ -98,6 +98,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   static String _access(RemoteApp a) => switch (a.access) {
     'owner' => 'Yours · v${a.bundleVersion}',
+    'admin' => 'Shared with you · full control · v${a.bundleVersion}',
     'editor' => 'Shared with you · can edit · v${a.bundleVersion}',
     'commenter' => 'Shared with you · can comment · v${a.bundleVersion}',
     _ => 'Shared with you · can view · v${a.bundleVersion}',

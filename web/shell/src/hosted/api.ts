@@ -28,7 +28,9 @@ export type LinkAccess = "viewer" | "commenter";
 /** A page shared by link; `listed` when the public gallery lists it. */
 export type SharedLink = { artifact_id: string; title: string; access: LinkAccess; url: string; listed?: boolean };
 /** What one person may do at a shared artifact. */
-export type ShareAccess = "viewer" | "commenter" | "editor";
+export type ShareAccess = "viewer" | "commenter" | "editor" | "admin";
+/** A space containing an artifact, as returned in its sharing payload. */
+export type ArtifactSpace = { id: string; name: string; role: ShareAccess };
 /** Who may open an artifact beyond its people: only them, anyone with its link, or the public gallery too. */
 export type GeneralAccess = "restricted" | "link" | "public";
 /** One person an artifact is shared with; `pending` until their GitHub login first signs in. */
@@ -43,7 +45,7 @@ export type { ContentSecurityPolicy };
  * is its Comments switch: off, nobody comments there, whatever their access. */
 export type Sharing =
   | { artifact_id: string; can_share: false }
-  | { artifact_id: string; can_share: true; comments: boolean; general: GeneralAccess; public_gallery?: boolean; link_access: LinkAccess | null; url: string; people: Share[]; suggestions: ShareCandidate[]; site_access?: SiteAccess; content_security_policy?: ContentSecurityPolicy; site_url?: string };
+  | { artifact_id: string; can_share: true; comments: boolean; general: GeneralAccess; public_gallery?: boolean; link_access: LinkAccess | null; url: string; people: Share[]; spaces?: ArtifactSpace[]; suggestions: ShareCandidate[]; site_access?: SiteAccess; content_security_policy?: ContentSecurityPolicy; site_url?: string };
 /** An artifact in the public gallery. */
 export type PublicArtifact = { artifact_id: string; title: string; url: string };
 

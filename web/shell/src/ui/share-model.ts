@@ -5,7 +5,7 @@
 // Policy setting's words are content-security-policy-model.ts's.
 import type { GeneralAccess, LinkAccess, Share, ShareAccess, ShareCandidate, SiteAccess } from "../hosted/api";
 
-export const ACCESS_LABEL: Record<ShareAccess, string> = { viewer: "Can view", commenter: "Can comment", editor: "Can edit" };
+export const ACCESS_LABEL: Record<ShareAccess, string> = { viewer: "Can view", commenter: "Can comment", editor: "Can edit", admin: "Full control" };
 /** Listed by key: a destructuring `#each` would pull a helper into a shared chunk. */
 export const ACCESSES = Object.keys(ACCESS_LABEL) as ShareAccess[];
 export const LINK_ACCESSES: LinkAccess[] = ["viewer", "commenter"];

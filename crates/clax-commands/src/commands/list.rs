@@ -10,6 +10,9 @@ pub struct Args {
     /// named.
     #[arg(long = "tag")]
     pub tags: Vec<String>,
+    /// Only artifacts in this space (space ID).
+    #[arg(long)]
+    pub space: Option<String>,
 }
 
 pub fn run(cli: &crate::Cli, home: &Home, a: &Args) -> anyhow::Result<()> {
@@ -35,13 +38,14 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &Args) -> anyhow::Result<()> {
         });
         return Ok(());
     }
-    let path = if a.tags.is_empty() {
+    let path = if a.tags.is_empty() && a.space.is_none() {
         "/api/artifacts".to_string()
     } else {
-        let url = reqwest::Url::parse_with_params(
-            "http://clax/api/artifacts",
-            a.tags.iter().map(|t| ("tag", t.as_str())),
-        )?;
+        let mut params: Vec<(&str, &str)> = a.tags.iter().map(|t| ("tag", t.as_str())).collect();
+        if let Some(sid) = &a.space {
+            params.push(("space", sid.as_str()));
+        }
+        let url = reqwest::Url::parse_with_params("http://clax/api/artifacts", params)?;
         format!("/api/artifacts?{}", url.query().unwrap_or_default())
     };
     let res = c.get(&path)?;

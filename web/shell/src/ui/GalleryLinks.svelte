@@ -34,6 +34,12 @@
       <span class="word">Inbox</span>{#if p.unread}<span class="count">{p.unread}</span>{/if}
     </a>
   {/if}
+  {#if p.member}
+    <a class="spaces-link" href="/spaces" aria-label="Spaces" aria-current={p.current === "spaces" ? "page" : undefined}>
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2.5h5v5H2zM9 2.5h5v5H9zM2 9.5h5v4H2zM9 9.5h5v4H9z" /></svg>
+      <span class="word">Spaces</span>
+    </a>
+  {/if}
   {#if p.queues}
     <a class="queues-link" href="/queues" aria-label="Queues" aria-current={p.current === "queues" ? "page" : undefined}>
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h7" /></svg>

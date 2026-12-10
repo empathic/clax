@@ -591,11 +591,18 @@ export class DaemonClient {
     return this.json("/api/artifacts", { method: "GET" });
   }
 
+  /** `GET /api/artifacts?tag=…&space=…`: artifacts matching every tag and optional space. */
+  listFiltered(tags: string[], space?: string): Promise<any> {
+    const params = new URLSearchParams(tags.map(t => ["tag", t]));
+    if (space !== undefined) params.append("space", space);
+    const q = params.toString();
+    return this.json(q ? `/api/artifacts?${q}` : "/api/artifacts", { method: "GET" });
+  }
+
   /** `GET /api/artifacts?tag=…`: the artifacts carrying every tag in `tags`
    * (each an ID or a name), as `list` gives them. */
   listTagged(tags: string[]): Promise<any> {
-    const q = new URLSearchParams(tags.map(t => ["tag", t])).toString();
-    return this.json(`/api/artifacts?${q}`, { method: "GET" });
+    return this.listFiltered(tags);
   }
 
   /** `GET /api/tags`: `{tags: [{id, name, colour, description, count, …}], colours, may_manage}`. */

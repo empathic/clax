@@ -437,40 +437,45 @@ pub fn new_people_only() -> CoreError {
 }
 
 /// The rights of viewer row `viewer_id`: its stored rights
-/// ([`stored_rights_of_row`]), and what its artifact shares hold
+/// ([`stored_rights_of_row`]), and what its artifact shares and spaces hold
 /// ([`super::shares::share_rights`]). The owner's are every right.
 pub(super) fn rights_of_row(c: &rusqlite::Connection, viewer_id: &str) -> Result<Rights> {
-    let (owner, stored) = stored_row(c, viewer_id)?;
+    let (owner, public_id, stored) = stored_row(c, viewer_id)?;
     if owner {
         return Ok(stored);
     }
-    Ok(match super::shares::share_rights(c, viewer_id)? {
-        Some(shared) => stored.union(&shared),
-        None => stored,
-    })
+    Ok(
+        match super::shares::share_rights(c, Some(viewer_id), &public_id)? {
+            Some(shared) => stored.union(&shared),
+            None => stored,
+        },
+    )
 }
 
 /// The rights set on viewer row `viewer_id` (by default the collaborator
 /// preset), without its artifact shares: what People shows and edits.
 fn stored_rights_of_row(c: &rusqlite::Connection, viewer_id: &str) -> Result<Rights> {
-    Ok(stored_row(c, viewer_id)?.1)
+    Ok(stored_row(c, viewer_id)?.2)
 }
 
-/// Whether viewer row `viewer_id` is the owner's, and its stored rights.
-fn stored_row(c: &rusqlite::Connection, viewer_id: &str) -> Result<(bool, Rights)> {
-    let (owner, json): (bool, Option<String>) = c
-        .prepare_cached("SELECT owner, rights_json FROM viewers WHERE id = ?1")?
-        .query_row(params![viewer_id], |r| Ok((r.get(0)?, r.get(1)?)))
+/// Whether viewer row `viewer_id` is the owner's, its public ID, and its
+/// stored rights.
+fn stored_row(c: &rusqlite::Connection, viewer_id: &str) -> Result<(bool, String, Rights)> {
+    let (owner, public_id, json): (bool, String, Option<String>) = c
+        .prepare_cached("SELECT owner, public_id, rights_json FROM viewers WHERE id = ?1")?
+        .query_row(params![viewer_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
         .optional()?
         .ok_or(CoreError::NotFound)?;
     if owner {
-        return Ok((true, Rights::full()));
+        return Ok((true, public_id, Rights::full()));
     }
     let rights = match json {
         Some(j) => read_rights(&j)?,
         None => Rights::preset(clax_core::rights::PRESET_COLLABORATOR).expect("a preset"),
     };
-    Ok((false, rights))
+    Ok((false, public_id, rights))
 }
 
 /// The access a grant of viewer row `viewer_id` holds: the person's rights

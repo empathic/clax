@@ -10413,3 +10413,400 @@ async fn an_ordinary_agent_token_asks_too_and_a_denial_is_read() {
     let (s, _) = site.ask_queue(&token, "Second").await;
     assert_eq!(s, 201);
 }
+
+#[tokio::test]
+async fn a_shared_admin_holds_the_full_admin_rule_except_removing_the_creator() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let mia = site.member(&owner, "Mia").await;
+    let sam = site.member(&owner, "Sam").await;
+    let leo = site.member(&owner, "Leo").await;
+    let (mia_pid, sam_pid, leo_pid) = (
+        site.pid(&mia).await,
+        site.pid(&sam).await,
+        site.pid(&leo).await,
+    );
+
+    // Owner makes a tag so Sam (as shared admin) can apply it later.
+    let (s, tv) = site
+        .post(&owner, "/api/tags", json!({"name": "ship"}))
+        .await;
+    assert_eq!(s, 201, "{tv}");
+    let tag_id = tv["tag"]["id"].as_str().unwrap().to_string();
+
+    // Mia publishes an artifact declaring an admin-only db collection.
+    let mut mia_agent = site.token_agent(&mia, "mia-laptop").await;
+    assert_eq!(mia_agent.initialize("claude-code").await, 200);
+    let (_, r) = mia_agent
+        .call(
+            "publish",
+            json!({
+                "html": "<h1>Mia</h1>",
+                "title": "Mia's Page",
+                "capabilities": {
+                    "db": {
+                        "rules": [{"path": "secret", "read": "admin", "write": "admin"}]
+                    }
+                }
+            }),
+        )
+        .await;
+    assert_eq!(tool_code(&r), "", "{r}");
+    let aid = site
+        .ts
+        .store
+        .list_artifacts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.title == "Mia's Page")
+        .unwrap()
+        .id;
+
+    // Mia shares her artifact with Sam as `admin` (Full control).
+    let (s, v) = site
+        .put(
+            &mia,
+            &format!("/api/hosted/artifacts/{aid}/shares"),
+            json!({"person": sam_pid, "access": "admin"}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["share"]["access"], "admin");
+
+    // Sam's sharing view has `can_share: true`, empty `suggestions` (owner-only).
+    let (s, v) = site
+        .get(&sam, &format!("/api/hosted/artifacts/{aid}/sharing"))
+        .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["can_share"], true);
+    assert_eq!(v["suggestions"], json!([]));
+
+    // Sam cannot create/overwrite a share targeting Mia (the creator).
+    let (s, v) = site
+        .put(
+            &sam,
+            &format!("/api/hosted/artifacts/{aid}/shares"),
+            json!({"person": mia_pid, "access": "viewer"}),
+        )
+        .await;
+    assert_eq!((s, code(&v)), (400, "already_creator"), "{v}");
+
+    // Sam CAN share with a 3rd person (Leo), change link access, and toggle Comments.
+    let (s, v) = site
+        .put(
+            &sam,
+            &format!("/api/hosted/artifacts/{aid}/shares"),
+            json!({"person": leo_pid, "access": "viewer"}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let leo_share_id = v["share"]["id"].as_str().unwrap().to_string();
+    let (s, v) = site
+        .put(
+            &sam,
+            &format!("/api/hosted/artifacts/{aid}/link"),
+            json!({"access": "viewer"}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let (s, v) = site
+        .put(
+            &sam,
+            &format!("/api/hosted/artifacts/{aid}/comments"),
+            json!({"on": false}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["comments"], false);
+    let (s, _) = site
+        .send(
+            &sam,
+            reqwest::Method::DELETE,
+            &format!("/api/hosted/artifacts/{aid}/shares/{leo_share_id}"),
+            json!(null),
+        )
+        .await;
+    assert_eq!(s, 200);
+
+    // Sam can toggle analytics, change site_access, and tag in browser.
+    let (s, v) = site
+        .send(
+            &sam,
+            reqwest::Method::PATCH,
+            &format!("/api/artifacts/{aid}"),
+            json!({"analytics": "off"}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["artifact"]["analytics"], "off");
+    let (s, v) = site
+        .send(
+            &sam,
+            reqwest::Method::PATCH,
+            &format!("/api/artifacts/{aid}"),
+            json!({"site_access": "world"}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let (s, v) = site
+        .put(
+            &sam,
+            &format!("/api/artifacts/{aid}/tags"),
+            json!({"tags": [tag_id]}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let (s, v) = site
+        .get(&sam, &format!("/api/artifacts/{aid}/analytics"))
+        .await;
+    assert_eq!(s, 200, "{v}");
+
+    // In Sam's BROWSER, `db` stays capped at `interact` (cannot write admin-only `secret/s1`;
+    // `db` returns 404 not_found when caller lacks the rule's required level).
+    let (s, v) = site
+        .put(
+            &sam,
+            &format!("/api/artifacts/{aid}/docs/secret/s1"),
+            json!({"data": {"k": 1}}),
+        )
+        .await;
+    assert_eq!(s, 404, "browser must not reach admin db level: {v}");
+
+    // Through Sam's AGENT TOKEN, Sam can pin, reach `Level::Admin` on `db`, AND delete the artifact!
+    let (sam_tok, _) = site.device_token(&sam, None).await;
+    let (s, sv) = site
+        .bearer(
+            &sam_tok,
+            reqwest::Method::POST,
+            "/api/sessions",
+            json!({"harness": "claude", "cwd": "/tmp"}),
+        )
+        .await;
+    assert_eq!(s, 201, "{sv}");
+    let sam_sid = sv["session"]["id"].as_str().unwrap().to_string();
+    let sam_sec = sv["session_secret"].as_str().unwrap().to_string();
+    let (s, v) = json_of(
+        site.ts
+            .client
+            .patch(site.url(&format!("/api/artifacts/{aid}")))
+            .header(HOST, format!("localhost:{}", site.ts.addr.port()))
+            .bearer_auth(&sam_tok)
+            .header("x-clax-session", &sam_sid)
+            .header(clax_core::remote::SESSION_SECRET_HEADER, &sam_sec)
+            .json(&json!({"pinned": true}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, 200, "shared admin agent can pin: {v}");
+    assert_eq!(v["artifact"]["pinned"], true);
+    let (s, v) = site
+        .bearer(
+            &sam_tok,
+            reqwest::Method::PUT,
+            &format!("/api/artifacts/{aid}/docs/secret/s1"),
+            json!({"data": {"k": 1}}),
+        )
+        .await;
+    assert_eq!(s, 200, "shared admin agent token writes admin db: {v}");
+    let (s, v) = site
+        .bearer(
+            &sam_tok,
+            reqwest::Method::GET,
+            &format!("/api/artifacts/{aid}/docs/secret/s1"),
+            json!(null),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["doc"]["data"]["k"], 1);
+    let (s, v) = json_of(
+        site.ts
+            .client
+            .delete(site.url(&format!("/api/artifacts/{aid}")))
+            .header(HOST, format!("localhost:{}", site.ts.addr.port()))
+            .bearer_auth(&sam_tok)
+            .header("x-clax-session", &sam_sid)
+            .header(clax_core::remote::SESSION_SECRET_HEADER, &sam_sec)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, 204, "shared admin agent token can delete artifact: {v}");
+}
+
+#[tokio::test]
+async fn an_editor_with_full_stored_rights_stays_capped_at_interact_db_level_on_hosted() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let mia = site.member(&owner, "Mia").await;
+    // Sam has `clax:full` stored rights (`clax-db` admin at `*`).
+    let sam = site
+        .invited(&owner, json!({"name": "Sam", "rights": "clax:full"}))
+        .await;
+    let sam_pid = site.pid(&sam).await;
+
+    let mut mia_agent = site.token_agent(&mia, "mia-box").await;
+    assert_eq!(mia_agent.initialize("claude-code").await, 200);
+    let (_, r) = mia_agent
+        .call(
+            "publish",
+            json!({
+                "html": "<h1>Mia</h1>",
+                "title": "Capped DB",
+                "capabilities": {
+                    "db": {
+                        "rules": [
+                            {"path": "secret", "read": "admin", "write": "admin"},
+                            {"path": "open", "read": "interact", "write": "interact"}
+                        ]
+                    }
+                }
+            }),
+        )
+        .await;
+    assert_eq!(tool_code(&r), "", "{r}");
+    let aid = site
+        .ts
+        .store
+        .list_artifacts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.title == "Capped DB")
+        .unwrap()
+        .id;
+
+    // Share as `editor`: Sam's agent token writes `open/o1` (interact), NOT `secret/s1` (admin).
+    let (s, v) = site
+        .put(
+            &mia,
+            &format!("/api/hosted/artifacts/{aid}/shares"),
+            json!({"person": sam_pid, "access": "editor"}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let (sam_tok, _) = site.device_token(&sam, None).await;
+    let (s, v) = site
+        .bearer(
+            &sam_tok,
+            reqwest::Method::PUT,
+            &format!("/api/artifacts/{aid}/docs/open/o1"),
+            json!({"data": {"ok": true}}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let (s, v) = site
+        .bearer(
+            &sam_tok,
+            reqwest::Method::PUT,
+            &format!("/api/artifacts/{aid}/docs/secret/s1"),
+            json!({"data": {"nope": true}}),
+        )
+        .await;
+    assert_eq!(
+        s, 404,
+        "clax:full + editor share must stay capped at interact: {v}"
+    );
+
+    // Upgrade Sam to `admin`: now Sam's agent token reaches `secret/s1`!
+    let (s, v) = site
+        .put(
+            &mia,
+            &format!("/api/hosted/artifacts/{aid}/shares"),
+            json!({"person": sam_pid, "access": "admin"}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let (s, v) = site
+        .bearer(
+            &sam_tok,
+            reqwest::Method::PUT,
+            &format!("/api/artifacts/{aid}/docs/secret/s1"),
+            json!({"data": {"yes": true}}),
+        )
+        .await;
+    assert_eq!(s, 200, "upgraded to admin share: {v}");
+}
+
+#[tokio::test]
+async fn owner_shared_as_admin_gets_admin_db_via_token_not_browser_or_owner_bypass() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let owner_pid = site.pid(&owner).await;
+    let mia = site.member(&owner, "Mia").await;
+
+    let mut mia_agent = site.token_agent(&mia, "mia-box").await;
+    assert_eq!(mia_agent.initialize("claude-code").await, 200);
+    let (_, r) = mia_agent
+        .call(
+            "publish",
+            json!({
+                "html": "<h1>Mia</h1>",
+                "title": "Owner Admin Share",
+                "capabilities": {
+                    "db": {
+                        "rules": [{"path": "secret", "read": "admin", "write": "admin"}]
+                    }
+                }
+            }),
+        )
+        .await;
+    assert_eq!(tool_code(&r), "", "{r}");
+    let aid = site
+        .ts
+        .store
+        .list_artifacts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.title == "Owner Admin Share")
+        .unwrap()
+        .id;
+
+    // Mia shares with the instance owner as `admin`.
+    let (s, v) = site
+        .put(
+            &mia,
+            &format!("/api/hosted/artifacts/{aid}/shares"),
+            json!({"person": owner_pid, "access": "admin"}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+
+    // Owner's BROWSER stays capped at interact (cannot write admin-only `secret/s1`).
+    let (s, v) = site
+        .put(
+            &owner,
+            &format!("/api/artifacts/{aid}/docs/secret/s1"),
+            json!({"data": {"browser": false}}),
+        )
+        .await;
+    assert_eq!(
+        s, 404,
+        "owner browser must not reach admin db on share: {v}"
+    );
+
+    // Owner's non-browser DAEMON TOKEN reaches `Level::Admin` when `db` is declared...
+    let (s, v) = site
+        .bearer(
+            &site.ts.token,
+            reqwest::Method::PUT,
+            &format!("/api/artifacts/{aid}/docs/secret/s1"),
+            json!({"data": {"token": true}}),
+        )
+        .await;
+    assert_eq!(
+        s, 200,
+        "owner non-browser daemon token reaches admin db on admin share: {v}"
+    );
+    // ...but NOT `docs:collections` (remains creator-only, no Level::Owner bypass).
+    let (s, v) = site
+        .bearer(
+            &site.ts.token,
+            reqwest::Method::GET,
+            &format!("/api/artifacts/{aid}/docs:collections"),
+            json!(null),
+        )
+        .await;
+    assert_eq!(s, 403, "docs:collections stays creator-only: {v}");
+}

@@ -110,9 +110,10 @@ export type Version = {
   note?: string | null; addresses?: string[];
 };
 
-/** Every live artifact; with `only`, that artifact alone, or none when it is not live. */
-export async function listArtifacts(only?: string, init?: RequestInit): Promise<Artifact[]> {
-  return (await json<{ artifacts: Artifact[] }>(await (init ? fetch(only ? `/api/artifacts?artifact=${only}` : "/api/artifacts", init) : fetch(only ? `/api/artifacts?artifact=${only}` : "/api/artifacts")))).artifacts;
+/** Every live artifact; with `only` or `space`, filtered accordingly. */
+export async function listArtifacts(only?: string, init?: RequestInit, space?: string): Promise<Artifact[]> {
+  const u = space ? `/api/artifacts?space=${encodeURIComponent(space)}` : only ? `/api/artifacts?artifact=${only}` : "/api/artifacts";
+  return (await json<{ artifacts: Artifact[] }>(await (init ? fetch(u, init) : fetch(u)))).artifacts;
 }
 /** With the viewer cookie, the answer also carries the viewer's `attention`. */
 export async function getArtifact(id: string, init?: RequestInit): Promise<{ artifact: Artifact; versions: Version[]; attention?: Attention }> {

@@ -121,9 +121,12 @@
     return nav === "back_forward" ? Number((history.state as Record<string, unknown> | null)?.[KEPT] ?? 0) || 0 : 0;
   }
   const keep = () => { try { history.replaceState({ ...(history.state as object | null), [KEPT]: scrollY }, ""); } catch { /* not kept */ } };
+  // The space filter (`?space=<sid>`): when active, fetches only that space's artifacts.
+  const spaceFromUrl = () => new URLSearchParams(location.search).get("space") || "";
+  let spaceId = $state(spaceFromUrl());
   // The content: shown once everything that lays it out is in.
   // svelte-ignore state_referenced_locally
-  const first: Content | null = listing ? contentFromBlock(boot, hdr) : null;
+  const first: Content | null = listing && !spaceId ? contentFromBlock(boot, hdr) : null;
   let ready = $state(false);
   let artifacts = $state<Artifact[] | null>(null);
   let error = $state<string | null>(null);
@@ -198,15 +201,22 @@
   const tokenP: Promise<TokenAnswer> = getToken().then(t => (t === null && tokenUnsure() ? "failed" : t));
   const io: Io = {
     get, token: () => tokenP, feedback: configOnce, proof: ownerProof() !== null,
-    list: () => retrying(life, signal => listArtifacts(undefined, { signal }), { retry: unreached, wait: loadWait, trouble: on => connTrouble("gallery", on, REQUEST_STUCK) }),
+    list: () => retrying(life, signal => listArtifacts(undefined, { signal }, spaceId || undefined), { retry: unreached, wait: loadWait, trouble: on => connTrouble("gallery", on, REQUEST_STUCK) }),
   };
   /** The token for an owner's action: asked at mount, an action waits for it. */
   const withToken = (f: (t: string) => Promise<unknown>) => tokenP.then(t => (typeof t === "string" ? f(t) : Promise.reject(new Error("only the owner may do this"))));
-  const reload = () => listArtifacts().then(a => { if (!destroyed) artifacts = a; });
-  const act = (id: string, op: () => Promise<unknown>) => op().then(() => (sync ? sync.one(id) : reload()), e => { error = describe(e); });
+  const reload = () => listArtifacts(undefined, undefined, spaceId || undefined).then(a => { if (!destroyed) artifacts = a; });
+  const clearSpace = () => {
+    const sp = new URLSearchParams(location.search);
+    sp.delete("space");
+    history.pushState(history.state, "", `${location.pathname}${sp.size ? `?${sp}` : ""}${location.hash}`);
+    spaceId = "";
+    void reload();
+  };
+  const act = (id: string, op: () => Promise<unknown>) => op().then(() => (sync && !spaceId ? sync.one(id) : reload()), e => { error = describe(e); });
   const shown = $derived(artifacts && orderArtifacts(filterArtifacts(artifacts, query).filter(a => carriesAll(a, sel))));
-  // Grouped without a query or a tag filter; with either, one list.
-  const flat = $derived(!!query.trim() || sel.length > 0);
+  // Grouped without a query, tag filter, or space filter; with any, one list.
+  const flat = $derived(!!query.trim() || sel.length > 0 || !!spaceId);
   const g = $derived(shown && !flat ? groups(shown, att) : null);
 
   // The question module, loaded once for a browser with an inbox, through
@@ -252,8 +262,10 @@
       if (destroyed) return;
       const f = new m.WorkingFeed();
       f.seed(artifacts ?? []);
-      sync = new m.CardSync({ list: () => artifacts, att: () => att, setList: l => { artifacts = l; }, setAtt: t => { att = t; }, tags: loadAll }, f);
-      sync.start();
+      if (!spaceId) {
+        sync = new m.CardSync({ list: () => artifacts, att: () => att, setList: l => { artifacts = l; }, setAtt: t => { att = t; }, tags: loadAll }, f);
+        sync.start();
+      }
       feed = f; lm = m;
     }, () => {});
   }
@@ -269,7 +281,7 @@
 
   /** Keeps the page's shape for the next load's skeleton (view/gallery-shape.ts). */
   const keepNow = () => {
-    if (failed || (listing ? !ready || error || query.trim() || sel.length : !revealed)) return;
+    if (failed || (listing ? !ready || error || query.trim() || sel.length || spaceId : !revealed)) return;
     keepShape(top, measureShape(document, listing && artifacts ? { need: g?.needs.length ?? 0, rest: g?.rest.length ?? 0, tile: hdr?.me?.may_create === true, empty: artifacts.length === 0 } : undefined));
   };
   // Measured once its first render is painted, laid out as the person sees it.
@@ -313,8 +325,12 @@
     const link = (href: string, text: string) => Object.assign(document.createElement("a"), { href, textContent: text, className: "legal" });
     nav.prepend(link(legal.terms_url, "Terms of Service"), " · ", link(legal.privacy_url, "Privacy Policy"), " · ");
   });
-  // Back and forward walk the tag filters.
-  const popped = () => { sel = tagsFromUrl(location.search); };
+  // Back and forward walk the tag and space filters.
+  const popped = () => {
+    sel = tagsFromUrl(location.search);
+    const next = spaceFromUrl();
+    if (next !== spaceId) { spaceId = next; void reload(); }
+  };
 </script>
 
 <svelte:window onpopstate={popped} />
@@ -342,7 +358,8 @@
   {#if Summary}<Summary />{/if}
   {#if error}<p class="empty">Could not load artifacts: {error}</p>{/if}
   {#snippet tile()}<NewTile me={hdr?.me?.viewer ?? null} may={hdr?.me?.may_create === true} bot={!!hdr?.bot?.enabled} />{/snippet}
-  {#if artifacts && artifacts.length === 0}
+  {#if spaceId}<div class="tagbar" role="region" aria-label="Space filter">Space <code>{spaceId}</code><button type="button" class="ghost tb-x" onclick={clearSpace}>Clear</button><a class="tb-m" href={`/spaces/${spaceId}`}>Open</a></div>{/if}
+  {#if artifacts && !artifacts.length && !spaceId}
     <div class="empty-gallery"><Mark size="hero" apart /><p>When an agent publishes a page, it lands here.</p><p class="muted">Or publish one yourself with <code>clax publish index.html</code>.</p><NewTile empty me={hdr?.me?.viewer ?? null} may={hdr?.me?.may_create === true} bot={!!hdr?.bot?.enabled} /></div>
   {/if}
   {#if artifacts?.length && inUse.length}
@@ -352,7 +369,7 @@
       <a class="tb-m" href="/tags">{hdr?.owner ? "Manage tags" : "All tags"}</a>
     </div>
   {/if}
-  {#if artifacts && artifacts.length > 0 && shown && shown.length === 0}<p class="empty">{query.trim() ? "No artifacts match your search." : "No artifacts carry every tag chosen."}</p>{/if}
+  {#if artifacts && shown && !shown.length && (artifacts.length || spaceId)}<p class="empty">{spaceId && !artifacts.length ? "No artifacts in this space." : query.trim() ? "No artifacts match your search." : "No artifacts carry every tag chosen."}</p>{/if}
   {#snippet card(a: Artifact)}
     {@const working = feed?.byId[a.id] ?? a.working ?? []}
     {@const mk = markers(a, att[a.id], chips(working, agentNames(working, a.participants?.agents ?? [])))}

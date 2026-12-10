@@ -406,6 +406,7 @@ fn fold(
     fold_authorship(st, ctx, tx, old, new, into_owner)?;
     fold_hosted(tx, from, into, from_owner)?;
     super::shares::fold_shares(tx, (&from.id, old), (&into.id, new))?;
+    super::spaces::fold_spaces(tx, old, new, into_owner)?;
     tx.execute(
         "UPDATE comments SET author_public_id = ?2 WHERE author_public_id = ?1",
         params![old, new],
@@ -1880,5 +1881,56 @@ mod tests {
             st.search_viewers("zed", 8).unwrap().is_empty(),
             "a name past the scan is not reached"
         );
+    }
+
+    #[test]
+    fn folding_a_viewer_into_owner_merges_space_memberships_and_rewrites_authors() {
+        use crate::shares::ShareAccess;
+        use crate::spaces::SpaceTarget;
+        let (_d, st) = store();
+        let owner = st.owner_viewer(true).unwrap();
+        let (_, code) = st
+            .create_invite(DAEMON, crate::people::InvitePerson::New("Alt".into()), None)
+            .unwrap();
+        let alt = st
+            .redeem_invite_in_browser(DAEMON, code.expose())
+            .unwrap()
+            .who
+            .viewer;
+        let a = crate::test_util::artifact(&st, None);
+        // Space created by Alt (admin), with Owner also a Viewer -> fold keeps Admin for Owner.
+        let sp_both = st
+            .create_space(DAEMON, "Both", "", Some(&alt.public_id))
+            .unwrap();
+        st.set_space_member(
+            DAEMON,
+            &sp_both.id,
+            &SpaceTarget::Owner,
+            ShareAccess::Viewer,
+            Some(&alt.public_id),
+        )
+        .unwrap();
+        st.add_space_artifact(DAEMON, &sp_both.id, &a, Some(&alt.public_id))
+            .unwrap();
+        // Space with only Alt -> fold moves Alt's row to *owner.
+        let sp_only = st
+            .create_space(DAEMON, "Only Alt", "", Some(&alt.public_id))
+            .unwrap();
+        st.with_tx(|tx| super::fold(&st, DAEMON, tx, &alt, &owner))
+            .unwrap();
+        assert_eq!(
+            st.space_role(&sp_both.id, None).unwrap(),
+            Some(ShareAccess::Admin)
+        );
+        assert_eq!(
+            st.space_role(&sp_only.id, None).unwrap(),
+            Some(ShareAccess::Admin)
+        );
+        assert_eq!(st.get_space(&sp_both.id).unwrap().unwrap().created_by, None);
+        assert_eq!(
+            st.space_artifact_added_by(&sp_both.id, a.as_str()).unwrap(),
+            Some(None)
+        );
+        assert_eq!(st.space_members(&sp_both.id).unwrap().len(), 1);
     }
 }

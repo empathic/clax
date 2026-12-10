@@ -163,6 +163,7 @@ pub mod sessions;
 pub mod shares;
 pub mod site;
 pub mod site_sessions;
+pub mod spaces;
 pub mod tags;
 pub mod threads;
 pub mod viewers;

@@ -236,7 +236,7 @@
           "uri": "clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697"
         },
         "graph_ref": "toolpath://clax/6a1f0c3e9b2d4785a0c1e2f3d4b5a697",
-        "head": "e000000000131",
+        "head": "e000000000138",
         "id": "clax-journal-6a1f0c3e-20261006-001"
       },
       "steps": [
@@ -6313,6 +6313,249 @@
               "e000000000130"
             ],
             "timestamp": "2026-10-06T14:09:40.131Z"
+          }
+        },
+        {
+          "change": {
+            "clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697/space/sp_7q3k9mzx2b": {
+              "structural": {
+                "description": "Shared mockups",
+                "name": "Design",
+                "space_id": "sp_7q3k9mzx2b",
+                "type": "clax.space.create"
+              }
+            }
+          },
+          "meta": {
+            "clax": {
+              "backfilled": false,
+              "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+              "clax_version": "0.3.1",
+              "install": "6a1f0c3e9b2d4785a0c1e2f3d4b5a697",
+              "kind": "space.create",
+              "seq": 132,
+              "v": 1,
+              "via": "shell"
+            },
+            "description": "Created space Design (sp_7q3k9mzx2b)"
+          },
+          "step": {
+            "actor": "human:clax-owner",
+            "id": "e000000000132",
+            "parents": [
+              "e000000000131"
+            ],
+            "timestamp": "2026-10-06T14:09:41.132Z"
+          }
+        },
+        {
+          "change": {
+            "clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697/space/sp_7q3k9mzx2b": {
+              "structural": {
+                "fields": {
+                  "name": "Product Design"
+                },
+                "space_id": "sp_7q3k9mzx2b",
+                "type": "clax.space.update"
+              }
+            }
+          },
+          "meta": {
+            "clax": {
+              "backfilled": false,
+              "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+              "clax_version": "0.3.1",
+              "install": "6a1f0c3e9b2d4785a0c1e2f3d4b5a697",
+              "kind": "space.update",
+              "seq": 133,
+              "v": 1,
+              "via": "shell"
+            },
+            "description": "Changed the name of space sp_7q3k9mzx2b"
+          },
+          "step": {
+            "actor": "human:clax-owner",
+            "id": "e000000000133",
+            "parents": [
+              "e000000000132"
+            ],
+            "timestamp": "2026-10-06T14:09:42.133Z"
+          }
+        },
+        {
+          "change": {
+            "clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697/space/sp_7q3k9mzx2b": {
+              "structural": {
+                "access": "editor",
+                "person": "u_8cd2r9",
+                "space_id": "sp_7q3k9mzx2b",
+                "type": "clax.space.member_set"
+              }
+            }
+          },
+          "meta": {
+            "clax": {
+              "backfilled": false,
+              "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+              "clax_version": "0.3.1",
+              "install": "6a1f0c3e9b2d4785a0c1e2f3d4b5a697",
+              "kind": "space.member_set",
+              "seq": 134,
+              "v": 1,
+              "via": "shell"
+            },
+            "description": "Set u_8cd2r9 in space sp_7q3k9mzx2b to editor"
+          },
+          "step": {
+            "actor": "human:clax-owner",
+            "id": "e000000000134",
+            "parents": [
+              "e000000000133"
+            ],
+            "timestamp": "2026-10-06T14:09:43.134Z"
+          }
+        },
+        {
+          "change": {
+            "clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697/space/sp_7q3k9mzx2b": {
+              "structural": {
+                "artifact_id": "k3m9q2w8x1ab",
+                "space_id": "sp_7q3k9mzx2b",
+                "type": "clax.space.artifact_add"
+              }
+            }
+          },
+          "meta": {
+            "clax": {
+              "artifact_id": "k3m9q2w8x1ab",
+              "backfilled": false,
+              "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+              "clax_version": "0.3.1",
+              "install": "6a1f0c3e9b2d4785a0c1e2f3d4b5a697",
+              "kind": "space.artifact_add",
+              "seq": 135,
+              "v": 1,
+              "via": "shell"
+            },
+            "description": "Added artifact k3m9q2w8x1ab to space sp_7q3k9mzx2b",
+            "refs": [
+              {
+                "href": "clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697/a/k3m9q2w8x1ab",
+                "rel": "artifact"
+              }
+            ]
+          },
+          "step": {
+            "actor": "human:clax-owner",
+            "id": "e000000000135",
+            "parents": [
+              "e000000000134"
+            ],
+            "timestamp": "2026-10-06T14:09:44.135Z"
+          }
+        },
+        {
+          "change": {
+            "clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697/space/sp_7q3k9mzx2b": {
+              "structural": {
+                "artifact_id": "k3m9q2w8x1ab",
+                "space_id": "sp_7q3k9mzx2b",
+                "type": "clax.space.artifact_remove"
+              }
+            }
+          },
+          "meta": {
+            "clax": {
+              "artifact_id": "k3m9q2w8x1ab",
+              "backfilled": false,
+              "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+              "clax_version": "0.3.1",
+              "install": "6a1f0c3e9b2d4785a0c1e2f3d4b5a697",
+              "kind": "space.artifact_remove",
+              "seq": 136,
+              "v": 1,
+              "via": "shell"
+            },
+            "description": "Removed artifact k3m9q2w8x1ab from space sp_7q3k9mzx2b",
+            "refs": [
+              {
+                "href": "clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697/a/k3m9q2w8x1ab",
+                "rel": "artifact"
+              }
+            ]
+          },
+          "step": {
+            "actor": "human:clax-owner",
+            "id": "e000000000136",
+            "parents": [
+              "e000000000135"
+            ],
+            "timestamp": "2026-10-06T14:09:45.136Z"
+          }
+        },
+        {
+          "change": {
+            "clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697/space/sp_7q3k9mzx2b": {
+              "structural": {
+                "person": "u_8cd2r9",
+                "space_id": "sp_7q3k9mzx2b",
+                "type": "clax.space.member_remove"
+              }
+            }
+          },
+          "meta": {
+            "clax": {
+              "backfilled": false,
+              "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+              "clax_version": "0.3.1",
+              "install": "6a1f0c3e9b2d4785a0c1e2f3d4b5a697",
+              "kind": "space.member_remove",
+              "seq": 137,
+              "v": 1,
+              "via": "shell"
+            },
+            "description": "Removed u_8cd2r9 from space sp_7q3k9mzx2b"
+          },
+          "step": {
+            "actor": "human:clax-owner",
+            "id": "e000000000137",
+            "parents": [
+              "e000000000136"
+            ],
+            "timestamp": "2026-10-06T14:09:46.137Z"
+          }
+        },
+        {
+          "change": {
+            "clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697/space/sp_7q3k9mzx2b": {
+              "structural": {
+                "artifacts": 0,
+                "name": "Product Design",
+                "space_id": "sp_7q3k9mzx2b",
+                "type": "clax.space.delete"
+              }
+            }
+          },
+          "meta": {
+            "clax": {
+              "backfilled": false,
+              "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+              "clax_version": "0.3.1",
+              "install": "6a1f0c3e9b2d4785a0c1e2f3d4b5a697",
+              "kind": "space.delete",
+              "seq": 138,
+              "v": 1,
+              "via": "shell"
+            },
+            "description": "Deleted space Product Design (sp_7q3k9mzx2b), which held 0 artifacts"
+          },
+          "step": {
+            "actor": "human:clax-owner",
+            "id": "e000000000138",
+            "parents": [
+              "e000000000137"
+            ],
+            "timestamp": "2026-10-06T14:09:47.138Z"
           }
         }
       ]

@@ -507,14 +507,15 @@ class RemoteApp {
   final int version;
   final int bundleVersion;
 
-  /// `owner`, `editor`, `commenter` or `viewer`.
+  /// `owner`, `admin`, `editor`, `commenter` or `viewer`.
   final String access;
 
   /// `restricted`, `link` or `public`.
   final String general;
 
-  /// Whether this account may publish it (owner or editor).
-  bool get mayPublish => access == 'owner' || access == 'editor';
+  /// Whether this account may publish it (owner, admin or editor).
+  bool get mayPublish =>
+      access == 'owner' || access == 'admin' || access == 'editor';
 }
 
 /// One person a public copy is shared with.
@@ -539,7 +540,7 @@ class RemoteShare {
 
   final String id;
 
-  /// `viewer`, `commenter` or `editor`.
+  /// `viewer`, `commenter`, `editor` or `admin`.
   final String access;
   final String? githubLogin;
 

@@ -446,6 +446,17 @@ fn body_class(kind: &str, field: &str) -> Class {
         ("passkey.add", "credential_id" | "alg") => Safe,
         ("passkey.remove", "credential_id" | "reason") => Safe,
         ("passkey.require", "required") => Safe,
+        // Shared spaces (`crate::spaces`): a space's name and description are
+        // the creator's/admin's text; IDs, roles and counts are safe.
+        ("space.create", "name" | "description") => Text,
+        ("space.create", "space_id") => Safe,
+        ("space.update", "space_id") => Safe,
+        ("space.update", "fields") => Fields,
+        ("space.delete", "name") => Text,
+        ("space.delete", "space_id" | "artifacts") => Safe,
+        ("space.member_set", "space_id" | "person" | "access") => Safe,
+        ("space.member_remove", "space_id" | "person") => Safe,
+        ("space.artifact_add" | "space.artifact_remove", "space_id" | "artifact_id") => Safe,
         _ => Class::Unclassified,
     }
 }

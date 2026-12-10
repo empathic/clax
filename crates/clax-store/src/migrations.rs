@@ -2621,6 +2621,37 @@ pub const MIGRATIONS: &[&str] = &[
         SELECT id, COALESCE(person, '*owner'), 'admin', created_at FROM queues WHERE true
         ON CONFLICT (queue_id, person) DO UPDATE SET role = 'admin';
     CREATE INDEX queue_members_in_order ON queue_members(queue_id, created_at, person);",
+    // 72: full-control artifact sharing (`artifact_shares.access` widened
+    // to include `'admin'` in place by [`relax_artifact_shares`]) and
+    // shared spaces (`spaces`, `space_members`, `space_artifacts`).
+    //
+    // `spaces` is the migration's mark (`MARKS_AFTER_APP`).
+    "CREATE TABLE spaces (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        created_by TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE INDEX spaces_by_creator ON spaces(created_by);
+    CREATE TABLE space_members (
+        space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+        person_id TEXT NOT NULL,
+        access TEXT NOT NULL CHECK (access IN ('viewer', 'commenter', 'editor', 'admin')),
+        added_by TEXT,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (space_id, person_id)
+    );
+    CREATE INDEX space_members_by_person ON space_members(person_id);
+    CREATE TABLE space_artifacts (
+        space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+        artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+        added_by TEXT,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (space_id, artifact_id)
+    );
+    CREATE INDEX space_artifacts_by_artifact ON space_artifacts(artifact_id);",
 ];
 
 /// The ClaxBot migration, as a schema version (spec
@@ -2722,8 +2753,14 @@ pub const PREVIEW_FIXES_MIGRATION: u32 = ANALYTICS_MIGRATION + 1;
 pub const QUEUE_REQUESTS_MIGRATION: u32 = PREVIEW_FIXES_MIGRATION + 1;
 
 /// The migration that lists each queue's maker among its members and lets
-/// the owner be one, as a schema version, and this build's last.
+/// the owner be one, as a schema version.
 pub const QUEUE_MAKERS_MIGRATION: u32 = QUEUE_REQUESTS_MIGRATION + 1;
+
+/// The migration that widens `artifact_shares.access` to include `'admin'`
+/// in place ([`relax_artifact_shares`]) and adds shared spaces (`spaces`,
+/// `space_members`, `space_artifacts`), as a schema version, and this
+/// build's last.
+pub const SPACES_AND_ADMIN_SHARE_MIGRATION: u32 = QUEUE_MAKERS_MIGRATION + 1;
 
 /// The audit journal's migration, as a schema version (the
 /// `user_version` it leaves).
@@ -2883,11 +2920,11 @@ const APP_MIGRATION_MARKS: [Mark<'static>; 8] = [
 
 /// What each migration after the app's leaves in the schema, in order:
 /// ClaxBot's ([`CLAXBOT_MIGRATION`]), then [`LEGACY_PATHS_MIGRATION`] to
-/// [`QUEUE_MAKERS_MIGRATION`]. They follow the app's in every
+/// [`SPACES_AND_ADMIN_SHARE_MIGRATION`]. They follow the app's in every
 /// numbering, so a later numbering that takes a main migration below the
 /// app's moves them with the app's, and adoption tells how many of them a
 /// database holds by these marks, as it does the app's.
-const MARKS_AFTER_APP: [Mark<'static>; 22] = [
+const MARKS_AFTER_APP: [Mark<'static>; 23] = [
     Mark::Table("person_roles"),
     Mark::Column("artifacts", "legacy_paths"),
     Mark::Table("app_data_moved"),
@@ -2910,6 +2947,7 @@ const MARKS_AFTER_APP: [Mark<'static>; 22] = [
     Mark::Table("queue_fix_tickets"),
     Mark::Table("queue_requests"),
     Mark::Index("queue_members_in_order"),
+    Mark::Table("spaces"),
 ];
 
 /// Brings a database written by an earlier `flutter-app` build, which
@@ -3235,6 +3273,10 @@ pub(super) fn rust_step_of(
     if version == RUN_BINDINGS_MIGRATION {
         relax_bot_runs(tx)?;
     }
+    if migrations[version as usize - 1] == MIGRATIONS[SPACES_AND_ADMIN_SHARE_MIGRATION as usize - 1]
+    {
+        relax_artifact_shares(tx)?;
+    }
     Ok(())
 }
 
@@ -3316,6 +3358,63 @@ fn relax_bot_runs(tx: &rusqlite::Transaction<'_>) -> clax_core::Result<()> {
     if edited.is_err() {
         // The transaction rolls the edit back; the connection is left
         // with `writable_schema` off and its schema read again.
+        let _ = tx.execute_batch("PRAGMA writable_schema = RESET;");
+    }
+    tx.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, defensive)?;
+    edited
+}
+
+const ARTIFACT_SHARES_CHECK_FROM: &str = "CHECK (access IN ('viewer', 'commenter', 'editor'))";
+const ARTIFACT_SHARES_CHECK_TO: &str =
+    "CHECK (access IN ('viewer', 'commenter', 'editor', 'admin'))";
+
+/// Migration 72's Rust step: widens `artifact_shares.access`'s CHECK
+/// constraint to include `'admin'` in `sqlite_schema` in the migration's
+/// transaction, copying no row (same pattern as [`relax_bot_runs`]).
+///
+/// # Errors
+/// [`clax_core::CoreError::MigrationFailed`], changing nothing, when the
+/// table's text holds neither [`ARTIFACT_SHARES_CHECK_TO`] nor
+/// [`ARTIFACT_SHARES_CHECK_FROM`] once.
+fn relax_artifact_shares(tx: &rusqlite::Transaction<'_>) -> clax_core::Result<()> {
+    use rusqlite::config::DbConfig;
+    let sql: String = tx.query_row(
+        "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'artifact_shares'",
+        [],
+        |r| r.get(0),
+    )?;
+    if sql.contains(ARTIFACT_SHARES_CHECK_TO) {
+        return Ok(());
+    }
+    let found = sql.matches(ARTIFACT_SHARES_CHECK_FROM).count();
+    if found != 1 {
+        return Err(clax_core::CoreError::MigrationFailed {
+            at: SPACES_AND_ADMIN_SHARE_MIGRATION - 1,
+            detail: format!(
+                "artifact_shares is not as migration 32 makes it: its text holds \
+                 {ARTIFACT_SHARES_CHECK_FROM:?} {found} times; it was left unchanged. \
+                 Its text: {sql}"
+            ),
+        });
+    }
+    let relaxed = sql.replacen(ARTIFACT_SHARES_CHECK_FROM, ARTIFACT_SHARES_CHECK_TO, 1);
+    let defensive = tx.db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE)?;
+    tx.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, false)?;
+    let edited = (|| -> clax_core::Result<()> {
+        let schema_version: i64 = tx.query_row("PRAGMA schema_version", [], |r| r.get(0))?;
+        tx.execute_batch("PRAGMA writable_schema = ON;")?;
+        tx.execute(
+            "UPDATE sqlite_schema SET sql = ?1 WHERE type = 'table' AND name = 'artifact_shares'",
+            [&relaxed],
+        )?;
+        tx.execute_batch(&format!(
+            "PRAGMA schema_version = {};
+             PRAGMA writable_schema = RESET;",
+            schema_version + 1
+        ))?;
+        Ok(())
+    })();
+    if edited.is_err() {
         let _ = tx.execute_batch("PRAGMA writable_schema = RESET;");
     }
     tx.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, defensive)?;
@@ -5996,7 +6095,15 @@ mod tests {
             super::QUEUE_REQUESTS_MIGRATION + 1
         );
         assert!(MIGRATIONS[first + 29].contains("CREATE INDEX queue_members_in_order"));
-        assert_eq!(MIGRATIONS.len() as u32, super::QUEUE_MAKERS_MIGRATION);
+        assert_eq!(
+            super::SPACES_AND_ADMIN_SHARE_MIGRATION,
+            super::QUEUE_MAKERS_MIGRATION + 1
+        );
+        assert!(MIGRATIONS[first + 30].contains("CREATE TABLE spaces ("));
+        assert_eq!(
+            MIGRATIONS.len() as u32,
+            super::SPACES_AND_ADMIN_SHARE_MIGRATION
+        );
     }
 
     #[test]
@@ -6166,7 +6273,10 @@ mod tests {
             // The schema as it was at 67 (without 68's analytics and 69's
             // queue requests), with an artifact.
             c.execute_batch(
-                "DROP INDEX queue_members_in_order;
+                "DROP TABLE space_artifacts;
+                 DROP TABLE space_members;
+                 DROP TABLE spaces;
+                 DROP INDEX queue_members_in_order;
                  ALTER TABLE queue_service_grants DROP COLUMN origins_json;
                  ALTER TABLE report_fixes DROP COLUMN verified_origin;
                  DROP TABLE queue_fix_tickets;
@@ -6188,7 +6298,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::QUEUE_MAKERS_MIGRATION);
+        assert_eq!(user_version(&c), super::SPACES_AND_ADMIN_SHARE_MIGRATION);
         let setting: String = c
             .query_row("SELECT analytics FROM artifacts", [], |r| r.get(0))
             .unwrap();
@@ -6235,7 +6345,10 @@ mod tests {
             // The schema as it was at 70: the owner's queue, a person's
             // with a triage member, and a row the person's maker had.
             c.execute_batch(
-                "DROP INDEX queue_members_in_order;
+                "DROP TABLE space_artifacts;
+                 DROP TABLE space_members;
+                 DROP TABLE spaces;
+                 DROP INDEX queue_members_in_order;
                  INSERT INTO queues (id, name, person, origins_json, created_at)
                  VALUES ('q_owner', 'Mine', NULL, '[]', '2026-11-01'),
                         ('q_sam', 'Sam''s', 'u_sam', '[]', '2026-11-02');
@@ -6248,7 +6361,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::QUEUE_MAKERS_MIGRATION);
+        assert_eq!(user_version(&c), super::SPACES_AND_ADMIN_SHARE_MIGRATION);
         let rows: Vec<(String, String, String, String)> = c
             .prepare(
                 "SELECT queue_id, person, role, created_at FROM queue_members
@@ -6270,6 +6383,80 @@ mod tests {
                 row("q_sam", "u_sam", "admin", "2026-11-04"),
             ]
         );
+    }
+
+    #[test]
+    fn migration_72_widens_artifact_shares_and_creates_spaces_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path().join("ax"));
+        std::fs::create_dir_all(home.root()).unwrap();
+        {
+            // Build a database right at migration 71 with an existing share row.
+            let mut c = Connection::open(home.db_path()).unwrap();
+            let before = super::Numbering {
+                migrations: &MIGRATIONS[..super::QUEUE_MAKERS_MIGRATION as usize],
+                main_marks: &MAIN_MARKS_ABOVE_38,
+            };
+            crate::migrate_with(&mut c, &before).unwrap();
+            assert_eq!(user_version(&c), super::QUEUE_MAKERS_MIGRATION);
+            c.execute(
+                "INSERT INTO artifacts (id, title, created_at, updated_at, current_version, contract_version)
+                 VALUES ('abcdefghjkmn', 'Plan', 'x', 'x', 1, '1')",
+                [],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO artifact_shares (id, artifact_id, viewer_id, github_login, access, created_at)
+                 VALUES ('s1', 'abcdefghjkmn', 'v1', NULL, 'editor', 'x')",
+                [],
+            )
+            .unwrap();
+            // At 71, 'admin' is refused.
+            assert!(
+                c.execute(
+                    "INSERT INTO artifact_shares (id, artifact_id, viewer_id, github_login, access, created_at)
+                     VALUES ('s2', 'abcdefghjkmn', 'v2', NULL, 'admin', 'x')",
+                    [],
+                )
+                .is_err()
+            );
+            // Upgrade on the same connection (as Durable Objects do).
+            crate::migrate_with(&mut c, &super::NUMBERING).unwrap();
+            assert_eq!(user_version(&c), super::SPACES_AND_ADMIN_SHARE_MIGRATION);
+            // Existing row stays, 'admin' is now accepted, invalid access still refused.
+            let kept: String = c
+                .query_row(
+                    "SELECT access FROM artifact_shares WHERE id = 's1'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(kept, "editor");
+            c.execute(
+                "INSERT INTO artifact_shares (id, artifact_id, viewer_id, github_login, access, created_at)
+                 VALUES ('s2', 'abcdefghjkmn', 'v2', NULL, 'admin', 'x')",
+                [],
+            )
+            .unwrap();
+            assert!(
+                c.execute(
+                    "INSERT INTO artifact_shares (id, artifact_id, viewer_id, github_login, access, created_at)
+                     VALUES ('s3', 'abcdefghjkmn', 'v3', NULL, 'superadmin', 'x')",
+                    [],
+                )
+                .is_err()
+            );
+            for table in ["spaces", "space_members", "space_artifacts"] {
+                assert_eq!(table_count(&c, table), 1, "{table}");
+            }
+            assert_eq!(
+                c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
+                    .unwrap(),
+                "ok"
+            );
+        }
+        // Re-opening via Store::open succeeds with no further changes.
+        drop(Store::open(&home).unwrap());
     }
 
     #[test]
@@ -6303,7 +6490,8 @@ mod tests {
         assert_eq!(super::PREVIEW_FIXES_MIGRATION, 69);
         assert_eq!(super::QUEUE_REQUESTS_MIGRATION, 70);
         assert_eq!(super::QUEUE_MAKERS_MIGRATION, 71);
-        assert_eq!(user_version(&c), super::QUEUE_MAKERS_MIGRATION);
+        assert_eq!(super::SPACES_AND_ADMIN_SHARE_MIGRATION, 72);
+        assert_eq!(user_version(&c), super::SPACES_AND_ADMIN_SHARE_MIGRATION);
         assert!(super::JOBS_TABLES.contains(&"job_step_marks"));
         for table in super::JOBS_TABLES {
             assert_eq!(table_count(&c, table), 1, "{table}");
@@ -7083,7 +7271,7 @@ mod tests {
 
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::QUEUE_MAKERS_MIGRATION);
+        assert_eq!(user_version(&c), super::SPACES_AND_ADMIN_SHARE_MIGRATION);
         assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         for table in [
             "legal_agreements",
@@ -7588,7 +7776,7 @@ mod tests {
         drop(Store::open(&home).unwrap());
         let (cols, before) = {
             let c = Connection::open(home.db_path()).unwrap();
-            assert_eq!(user_version(&c), super::QUEUE_MAKERS_MIGRATION);
+            assert_eq!(user_version(&c), super::SPACES_AND_ADMIN_SHARE_MIGRATION);
             (columns_of(&c), every_row(&c))
         };
 
@@ -7596,8 +7784,8 @@ mod tests {
         let c = Connection::open(home.db_path()).unwrap();
         assert_eq!(
             user_version(&c),
-            super::QUEUE_MAKERS_MIGRATION + 1,
-            "ClaxBot's 50 and the migrations 51 to 71 after it are one later now"
+            super::SPACES_AND_ADMIN_SHARE_MIGRATION + 1,
+            "ClaxBot's 50 and the migrations 51 to 72 after it are one later now"
         );
         assert_eq!(shape_of(&c), fresh, "the later build's schema");
         assert_eq!(rows_in(&c, &cols), before, "every row kept");
@@ -7616,7 +7804,10 @@ mod tests {
             "ok"
         );
         let copied = Connection::open(&copy).unwrap();
-        assert_eq!(user_version(&copied), super::QUEUE_MAKERS_MIGRATION);
+        assert_eq!(
+            user_version(&copied),
+            super::SPACES_AND_ADMIN_SHARE_MIGRATION
+        );
         assert_eq!(
             every_row(&copied),
             before,
@@ -7630,7 +7821,7 @@ mod tests {
         crate::migrate_with(&mut c, &later).unwrap();
         assert_eq!(
             (user_version(&c), schema_of(&c), every_row(&c)),
-            (super::QUEUE_MAKERS_MIGRATION + 1, schema, rows)
+            (super::SPACES_AND_ADMIN_SHARE_MIGRATION + 1, schema, rows)
         );
     }
 
@@ -7904,7 +8095,7 @@ mod tests {
     fn every_installed_home_opens_at_the_last_migration_keeping_every_table_and_row() {
         let fresh = fresh_shape();
         let last = MIGRATIONS.len() as u32;
-        assert_eq!(last, super::QUEUE_MAKERS_MIGRATION);
+        assert_eq!(last, super::SPACES_AND_ADMIN_SHARE_MIGRATION);
         for (name, fixtures) in installed_homes() {
             let dir = tempfile::tempdir().unwrap();
             let home = Home::at(dir.path().join("ax"));
@@ -8525,7 +8716,7 @@ mod tests {
 
         let st = opened_after_the_runs(&home);
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::QUEUE_MAKERS_MIGRATION);
+        assert_eq!(user_version(&c), super::SPACES_AND_ADMIN_SHARE_MIGRATION);
         assert_eq!(shape_of(&c), fresh_shape(), "a fresh database's schema");
         assert_eq!(
             run_indexes(&c),
@@ -8801,7 +8992,7 @@ mod tests {
         );
         drop(opened_after_the_runs(&home));
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::QUEUE_MAKERS_MIGRATION);
+        assert_eq!(user_version(&c), super::SPACES_AND_ADMIN_SHARE_MIGRATION);
         let before = every_row(&c);
         let set = |sql: &str| {
             c.execute(
@@ -8891,7 +9082,7 @@ mod tests {
             .query_row([], |r| r.get::<_, i64>(0))
             .unwrap();
         crate::migrate_with(&mut c, &super::NUMBERING).unwrap();
-        assert_eq!(user_version(&c), super::QUEUE_MAKERS_MIGRATION);
+        assert_eq!(user_version(&c), super::SPACES_AND_ADMIN_SHARE_MIGRATION);
         let finished: i64 = c
             .prepare_cached("SELECT count(*) FROM bot_runs WHERE status = 'finished'")
             .unwrap()
@@ -9213,7 +9404,7 @@ mod tests {
 
         let st = opened_after_the_runs(&home);
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::QUEUE_MAKERS_MIGRATION);
+        assert_eq!(user_version(&c), super::SPACES_AND_ADMIN_SHARE_MIGRATION);
         assert_eq!(shape_of(&c), fresh_shape(), "a fresh database's schema");
         assert_eq!(
             rows_in(&c, &cols),
@@ -9473,7 +9664,7 @@ mod tests {
         drop(at_64_with_runs(&home));
         drop(opened_after_the_runs(&home));
         let mut c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::QUEUE_MAKERS_MIGRATION);
+        assert_eq!(user_version(&c), super::SPACES_AND_ADMIN_SHARE_MIGRATION);
         let (schema, rows) = (schema_of(&c), every_row(&c));
         let before = super::Numbering {
             migrations: &MIGRATIONS[..super::RUN_BINDINGS_MIGRATION as usize],
@@ -9484,7 +9675,7 @@ mod tests {
             matches!(
                 refused,
                 Err(clax_core::CoreError::SchemaNewer { found, known })
-                    if found == super::QUEUE_MAKERS_MIGRATION
+                    if found == super::SPACES_AND_ADMIN_SHARE_MIGRATION
                         && known == super::RUN_BINDINGS_MIGRATION
             ),
             "{refused:?}"

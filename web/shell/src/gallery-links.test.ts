@@ -14,7 +14,7 @@ describe("the gallery header's links", () => {
   it("are in a fixed order, each as its answers decide, asking nothing", () => {
     const calls = stubFetch({});
     const m = mount(GalleryLinks, links({ inbox: true, unread: 3, queues: true, feedback: true, member: true }));
-    expect([...m.root.querySelector(".glinks")!.children].map(e => e.className)).toEqual(["inbox-link", "queues-link", "fb-slot", "settings-link"]);
+    expect([...m.root.querySelector(".glinks")!.children].map(e => e.className)).toEqual(["inbox-link", "spaces-link", "queues-link", "fb-slot", "settings-link"]);
     expect(m.root.querySelector(".inbox-link")!.getAttribute("aria-label")).toBe("Inbox, 3 unread");
     expect(m.root.querySelector(".inbox-link .count")!.textContent).toBe("3");
     expect(calls).toEqual([]);
@@ -50,7 +50,7 @@ describe("ClaxBot's meter in the header's links", () => {
   it("leads the links from the header's answer, in words and as a share, its name the whole sentence", () => {
     const calls = stubFetch({});
     const m = mount(GalleryLinks, links({ member: true, bot: meBot({ week: week({ spent_milli: 2_000_000 }) }) }));
-    expect([...m.root.querySelector(".glinks")!.children].map(e => e.className)).toEqual(["bot-meter out", "settings-link"]);
+    expect([...m.root.querySelector(".glinks")!.children].map(e => e.className)).toEqual(["bot-meter out", "spaces-link", "settings-link"]);
     const meter = m.root.querySelector<HTMLAnchorElement>(".bot-meter")!;
     expect(meter.getAttribute("href")).toBe("/settings/claxbot");
     expect(meter.getAttribute("aria-label")).toBe("ClaxBot: 2,000 of 2,000 credits used this week");

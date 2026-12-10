@@ -155,6 +155,13 @@ kinds! {
     PasskeyAdd = "passkey.add",
     PasskeyRemove = "passkey.remove",
     PasskeyRequire = "passkey.require",
+    SpaceCreate = "space.create",
+    SpaceUpdate = "space.update",
+    SpaceDelete = "space.delete",
+    SpaceMemberSet = "space.member_set",
+    SpaceMemberRemove = "space.member_remove",
+    SpaceArtifactAdd = "space.artifact_add",
+    SpaceArtifactRemove = "space.artifact_remove",
 }
 
 impl std::fmt::Display for AuditKind {
@@ -887,6 +894,13 @@ mod tests {
             "passkey.add",
             "passkey.remove",
             "passkey.require",
+            "space.create",
+            "space.update",
+            "space.delete",
+            "space.member_set",
+            "space.member_remove",
+            "space.artifact_add",
+            "space.artifact_remove",
         ];
         let names: Vec<&str> = AuditKind::ALL.iter().map(|k| k.as_str()).collect();
         assert_eq!(names, spec);

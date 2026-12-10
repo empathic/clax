@@ -58,6 +58,9 @@ pub struct Args {
     /// `clax tags`). An unknown tag fails before anything is published.
     #[arg(long, value_delimiter = ',')]
     pub tags: Vec<String>,
+    /// Space ID to place the new artifact in (creation only).
+    #[arg(long)]
+    pub space: Option<String>,
 }
 
 /// Printed after the URL when no agent session owns the published artifact.
@@ -187,6 +190,7 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &Args) -> anyhow::Result<()> {
         note: a.note.clone(),
         addresses: (!a.addresses.is_empty()).then(|| a.addresses.clone()),
         tags: (!a.tags.is_empty()).then(|| a.tags.clone()),
+        space_id: a.space.clone(),
         ..Default::default()
     };
     let res = super::tools::call_on(&c, home, move |t: clax_mcp::ClaxTools| async move {

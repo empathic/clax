@@ -57,6 +57,7 @@ pub mod scrub;
 pub mod seats;
 pub mod secret;
 pub mod sig;
+pub mod spaces;
 pub mod surface;
 pub mod tags;
 pub mod text;

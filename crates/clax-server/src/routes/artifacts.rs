@@ -269,6 +269,7 @@ pub(crate) fn session_header(headers: &HeaderMap) -> Result<Option<String>, ApiE
 #[derive(Deserialize)]
 pub struct ListQuery {
     artifact: Option<String>,
+    space: Option<String>,
 }
 
 /// Each live artifact, with the owner fields of [`with_owner`]. Without the
@@ -294,38 +295,80 @@ pub async fn list(
     let local = clax_http::live_access::sees_live_pages(&headers, &extensions, &s.token);
     let reads = a.read_rights();
     let vf = VisFor::of(&a.caller, &s);
+    let space_filter: Option<std::collections::HashSet<String>> = match q.space.as_deref() {
+        None => None,
+        Some(sid) => {
+            let space_person: Option<Option<String>> = match &a.caller {
+                clax_http::auth::Caller::Owner { .. }
+                | clax_http::auth::Caller::OwnerAgent { .. }
+                | clax_http::auth::Caller::PersonAgent { person: None, .. } => Some(None),
+                clax_http::auth::Caller::Person { viewer } => Some(Some(viewer.public_id.clone())),
+                clax_http::auth::Caller::PersonAgent {
+                    person: Some(p), ..
+                } => Some(Some(p.clone())),
+                clax_http::auth::Caller::Viewer { .. } | clax_http::auth::Caller::Anonymous => None,
+            };
+            let Some(person) = space_person else {
+                return Ok(Json(json!({"artifacts": []})));
+            };
+            let sid = sid.to_string();
+            let ids = s
+                .store_call(move |st| {
+                    if st.space_role(&sid, person.as_deref())?.is_none() {
+                        return Ok(None);
+                    }
+                    Ok(Some(
+                        st.space_artifact_ids(&sid)?
+                            .into_iter()
+                            .collect::<std::collections::HashSet<String>>(),
+                    ))
+                })
+                .await?;
+            match ids {
+                Some(set) => Some(set),
+                None => return Ok(Json(json!({"artifacts": []}))),
+            }
+        }
+    };
     let artifacts = match q.artifact.as_deref().map(parse_id).transpose()? {
         Some(id) => {
-            let working = s.working.for_artifact(id.as_str());
-            let wakes = super::sessions::Wakes::for_caller(&s, &a.caller);
-            s.store_call(move |st| {
-                let Some(a) = st.get_artifact(&id)? else {
-                    return Ok(vec![]);
-                };
-                if st.is_hidden(&a.id) {
-                    return Ok(vec![]);
-                }
-                if (!local && a.kind == KIND_LIVE) || !reads.allows(&a) {
-                    return Ok(vec![]);
-                }
-                let owner = match &a.owner_session_id {
-                    Some(sid) => st.get_session(sid)?,
-                    None => None,
-                };
-                let mut participants = st.participants(&id)?;
-                super::sessions::Wakes::mark_with(wakes.as_ref(), &mut participants);
-                let mut view = with_owner(
-                    &a,
-                    owner.as_ref(),
-                    &working,
-                    &participants,
-                    live_part(st, &a)?.as_ref(),
-                );
-                let vis = vf.build(st)?;
-                vis.filter_artifact(st, &a, &working, &mut view)?;
-                Ok(vec![view])
-            })
-            .await?
+            if space_filter
+                .as_ref()
+                .is_some_and(|set| !set.contains(id.as_str()))
+            {
+                vec![]
+            } else {
+                let working = s.working.for_artifact(id.as_str());
+                let wakes = super::sessions::Wakes::for_caller(&s, &a.caller);
+                s.store_call(move |st| {
+                    let Some(a) = st.get_artifact(&id)? else {
+                        return Ok(vec![]);
+                    };
+                    if st.is_hidden(&a.id) {
+                        return Ok(vec![]);
+                    }
+                    if (!local && a.kind == KIND_LIVE) || !reads.allows(&a) {
+                        return Ok(vec![]);
+                    }
+                    let owner = match &a.owner_session_id {
+                        Some(sid) => st.get_session(sid)?,
+                        None => None,
+                    };
+                    let mut participants = st.participants(&id)?;
+                    super::sessions::Wakes::mark_with(wakes.as_ref(), &mut participants);
+                    let mut view = with_owner(
+                        &a,
+                        owner.as_ref(),
+                        &working,
+                        &participants,
+                        live_part(st, &a)?.as_ref(),
+                    );
+                    let vis = vf.build(st)?;
+                    vis.filter_artifact(st, &a, &working, &mut view)?;
+                    Ok(vec![view])
+                })
+                .await?
+            }
         }
         None => {
             let all = s.working.all();
@@ -400,6 +443,7 @@ pub async fn list(
                     .iter()
                     .filter(|a| local || a.kind != KIND_LIVE)
                     .filter(|a| !merged.contains(&a.id))
+                    .filter(|a| space_filter.as_ref().is_none_or(|set| set.contains(&a.id)))
                     .filter(|a| reads.allows(a))
                     .map(|a| {
                         let owner = a.owner_session_id.as_ref().and_then(|sid| owners.get(sid));
@@ -449,10 +493,11 @@ pub async fn create(
     req: Result<JsonBytes, JsonRejection>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     person_agent_session(&a.caller)?;
-    let (mut p, comments, forked_from) =
+    let (mut p, comments, forked_from, space_id) =
         parse_body(req, "the publish limit", |r: PublishRequest| {
-            let (comments, forked_from) = (r.comments, r.forked_from.clone());
-            Ok((validate(r)?, comments, forked_from))
+            let (comments, forked_from, space_id) =
+                (r.comments, r.forked_from.clone(), r.space_id.clone());
+            Ok((validate(r)?, comments, forked_from, space_id))
         })
         .await?;
     if comments.is_some() && s.hosted.is_none() {
@@ -466,6 +511,34 @@ pub async fn create(
             "invalid_args",
             "forked_from is a hosted Clax's lineage: a local Clax forks with POST /api/artifacts/<id>/fork",
         ));
+    }
+    if let Some(sid) = &space_id {
+        if !clax_core::spaces::is_id(sid) {
+            return Err(ApiError::bad_request(
+                "invalid_space",
+                "space_id is not a valid space ID",
+            ));
+        }
+        let sid_check = sid.clone();
+        let person_check = publisher(&a.caller);
+        s.store_call(
+            move |st| match st.space_role(&sid_check, person_check.as_deref())? {
+                Some(
+                    clax_store::shares::ShareAccess::Editor
+                    | clax_store::shares::ShareAccess::Admin,
+                ) => Ok(()),
+                Some(_) => Err(CoreError::invalid(
+                    "forbidden",
+                    "only space editors and admins can create artifacts in a space",
+                )),
+                None => Err(CoreError::NotFound),
+            },
+        )
+        .await
+        .map_err(|e| match e.code {
+            "forbidden" => ApiError::forbidden("forbidden", e.message),
+            _ => e,
+        })?;
     }
     let forked_from = forked_from.as_deref().map(parse_id).transpose()?;
     if let Some(from) = &forked_from {
@@ -486,6 +559,8 @@ pub async fn create(
     let ctx = s.feedback_ctx();
     let vf = VisFor::of(&a.caller, &s);
     let drafts = s.drafts.clone();
+    let space_for_create = space_id.clone();
+    let space_by = p.person.clone();
     let (artifact, version) = s
         .store_call_async(move |st| async move {
             let st = &*st;
@@ -497,13 +572,17 @@ pub async fn create(
                 return Ok(done);
             }
             p.publish_key = publish_key_of(&grant, &key);
+            let space_opt = space_for_create
+                .as_deref()
+                .map(|sid| (sid, space_by.as_deref()));
             let (artifact, version) = st
-                .create_artifact_forked_from_async(
+                .create_artifact_with_options_async(
                     &audit,
                     p,
                     session.as_deref(),
                     comments,
                     forked_from.as_ref(),
+                    space_opt,
                 )
                 .await?;
             if let Some(sid) = &session {
@@ -532,6 +611,11 @@ pub async fn create(
         })
         .await?;
     let mut artifact = artifact;
+    if space_id.is_some()
+        && let Some(aid_str) = artifact["id"].as_str()
+    {
+        crate::hosted::access_changed(&s, Some(aid_str));
+    }
     if let Some(id) = artifact["id"]
         .as_str()
         .and_then(|i| ArtifactId::parse(i).ok())
@@ -1510,6 +1594,12 @@ pub async fn publish(
             return Err(ApiError::bad_request(
                 "invalid_args",
                 "forked_from is set when an artifact is made",
+            ));
+        }
+        if r.space_id.is_some() {
+            return Err(ApiError::bad_request(
+                "invalid_args",
+                "space_id is set when creating an artifact; use POST /api/spaces/<sid>/artifacts instead",
             ));
         }
         Ok(validate(r)?)

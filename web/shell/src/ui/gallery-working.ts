@@ -52,9 +52,10 @@ export const inboxPage = () => import("../q/InboxPage.svelte");
 export const summary = () => import("../q/GallerySummary.svelte");
 
 /** The gallery shell's pages besides the gallery and the inbox, each its own chunk. */
-export type Page = "tags" | "queues" | "settings" | "people" | "admin" | "me" | "audit";
+export type Page = "tags" | "spaces" | "queues" | "settings" | "people" | "admin" | "me" | "audit";
 const PAGES: Partial<Record<Page, () => Promise<{ default: unknown }>>> = {
   tags: () => import("./TagsPage.svelte"),
+  spaces: () => import("./SpacesPage.svelte"),
   queues: () => import("../queues/Queues.svelte"),
   settings: () => import("../settings/Settings.svelte"),
 };

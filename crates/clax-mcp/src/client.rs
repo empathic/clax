@@ -1146,14 +1146,29 @@ impl DaemonClient {
         .await
     }
 
+    /// `GET /api/artifacts?tag=…&space=…`: the artifacts matching every tag in
+    /// `tags` and, when given, space `space`, as [`Client::list`] gives them.
+    pub async fn list_filtered(&self, tags: &[String], space: Option<&str>) -> Result<Value> {
+        let query = {
+            let mut ser = url::form_urlencoded::Serializer::new(String::new());
+            ser.extend_pairs(tags.iter().map(|t| ("tag", t.as_str())));
+            if let Some(sid) = space {
+                ser.append_pair("space", sid);
+            }
+            ser.finish()
+        };
+        let path = if query.is_empty() {
+            "/api/artifacts".to_string()
+        } else {
+            format!("/api/artifacts?{query}")
+        };
+        self.json(|c| c.request(reqwest::Method::GET, &path)).await
+    }
+
     /// `GET /api/artifacts?tag=…`: the artifacts carrying every tag in
     /// `tags` (each an ID or a name), as [`Client::list`] gives them.
     pub async fn list_tagged(&self, tags: &[String]) -> Result<Value> {
-        let query: String = url::form_urlencoded::Serializer::new(String::new())
-            .extend_pairs(tags.iter().map(|t| ("tag", t.as_str())))
-            .finish();
-        let path = format!("/api/artifacts?{query}");
-        self.json(|c| c.request(reqwest::Method::GET, &path)).await
+        self.list_filtered(tags, None).await
     }
 
     /// `GET /api/tags`: `{tags: [{id, name, colour, description, count, …}],
