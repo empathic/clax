@@ -62,7 +62,7 @@ test("an invited person's hosted gallery shows the quickstart, pinned", async ({
     const aid = new URL(mia.url()).pathname.split("/")[2];
     const content = await contentFrame(mia, aid, 1);
     expect(await content.evaluate(() => document.referrer)).toBe("");
-    expect(await addressIn(content)).toEqual({ origin, url: `${origin}/a/${aid}` });
+    expect(await addressIn(content)).toEqual({ origin, url: `${origin}/a/${aid}`, hosted: true, public: false });
     await expect(await watchPrompt(content)).toHaveText(`Watch ${origin}/a/${aid} for my comments.`);
   } finally {
     await d.stop();
@@ -92,7 +92,7 @@ test("the quickstart's watch prompt names the shell it is framed in", async ({ p
     const shell = `http://127.0.0.1:${own.port}`;
     await page.goto(`${shell}/a/${aid}`);
     const frame = await contentFrame(page, aid, 1);
-    expect(await addressIn(frame)).toEqual({ origin: shell, url: `${shell}/a/${aid}` });
+    expect(await addressIn(frame)).toEqual({ origin: shell, url: `${shell}/a/${aid}`, hosted: false, public: false });
     await expect(await watchPrompt(frame)).toHaveText(`Watch ${shell}/a/${aid} for my comments.`);
     // Not on clax.dev: step 1 stays as it was.
     await expect(frame.locator("#toast")).toBeHidden();
