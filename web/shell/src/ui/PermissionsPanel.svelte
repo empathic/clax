@@ -10,7 +10,9 @@
   // (ApprovalDialog). Withdrawing an approval changes what the page is
   // served, so the view reloads (ArtifactController.permissionsChanged); the
   // panel then opens again on the new document (the flag `reopenKey`). Loaded after the
-  // first paint (`more-menu.svelte.ts`), which keeps its opener; opened at
+  // first paint (`more-menu.svelte.ts`), which keeps its opener. It opens
+  // on the press, its rows' places held by a skeleton (busy, hidden from
+  // assistive technology) until they are read; opened at
   // `"policy"` (the blocked notice's Permissions…) it focuses the Content
   // Security Policy setting. Under the rows, the artifact's Content Security
   // Policy, where the daemon says it: for whoever administers it
@@ -57,8 +59,11 @@
     try {
       token = await getToken();
       const res = await fetch(`/api/artifacts/${ctl.id}/permissions`, { headers: auth() });
-      answer = { ...(await readJson<object>(res)), id: ctl.id } as PermissionsView;
-      rows = permissionRows(answer, (await ctl.host?.grantState("comments")) ?? null);
+      // The answer and its rows are drawn together: never the answer
+      // without its rows ("asks for nothing") while the grants are read.
+      const a = { ...(await readJson<object>(res)), id: ctl.id } as PermissionsView;
+      rows = permissionRows(a, (await ctl.host?.grantState("comments")) ?? null);
+      answer = a;
       error = null;
     } catch (e) {
       error = failureText("Could not load the permissions.", e);
@@ -70,6 +75,7 @@
   const approvalKey = $derived(JSON.stringify([s.data?.artifact.capabilities_in_force ?? null, s.data?.artifact.pending_capabilities ?? null, s.data?.artifact.may_approve ?? null]));
   $effect(() => { void approvalKey; if (untrack(() => open)) void untrack(load); });
   async function show(at?: "policy") {
+    if (open) return;
     back.el = document.activeElement as HTMLElement | null;
     open = true;
     void load();
@@ -154,10 +160,10 @@
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="perm-backdrop" {@attach modal} onclick={e => { if (e.target === e.currentTarget) close(); }}>
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <div class="perm-panel" role="dialog" aria-modal="true" aria-labelledby="perm-title" tabindex="-1" bind:this={panel} onkeydown={keydown}>
+    <div class="perm-panel" role="dialog" aria-modal="true" aria-labelledby="perm-title" aria-busy={!answer && !error ? "true" : undefined} tabindex="-1" bind:this={panel} onkeydown={keydown}>
       <h2 id="perm-title">Permissions for “{s.data?.artifact.title ?? ""}”</h2>
       {#if error}<p class="err" role="alert">{error}</p>{/if}
-      {#if !answer && !error}<p class="muted">Loading…</p>{/if}
+      {#if !answer && !error}<ul class="perm-sk" aria-hidden="true"><li><i></i></li><li><i></i></li></ul>{/if}
       {#if answer && !rows.length}<p class="muted">This page asks for nothing that needs your permission.</p>{/if}
       <ul>
         {#each rows as r (r.key)}
@@ -202,4 +208,7 @@
   .perm-panel .policy { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); }
   .perm-panel h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
   .perm-panel .policy .muted { margin: 0; font-size: 13px; }
+  /* A row's place while the rows are read: its label and state lines. */
+  .perm-panel .perm-sk li { height: 34px; }
+  .perm-panel .perm-sk i { display: block; width: 60%; height: 30px; border-radius: var(--radius-xs); background: var(--border); opacity: .5; }
 </style>

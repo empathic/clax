@@ -1,13 +1,15 @@
 //! Serves the web UI (the daemon's [`FileTree`], `AppState::web`): the
 //! shell's two entries (the gallery and the artifact view) and static
 //! assets. `boot` is the first-load data of `/a/…`, `gallery` the gallery
-//! pages', `route` how a shell path parses, and `get_page` the Get in Clax
-//! page of an app and its app links.
+//! pages', `signin` a hosted daemon's sign-in and landing pages', `route`
+//! how a shell path parses, and `get_page` the Get in Clax page of an app
+//! and its app links.
 
 pub mod boot;
 pub mod gallery;
 pub mod get_page;
 pub mod route;
+pub mod signin;
 
 use crate::routes::artifacts::path;
 use axum::extract::rejection::PathRejection;
@@ -15,6 +17,7 @@ use axum::extract::{Path, RawQuery};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use clax_core::embedded::FileTree;
+use clax_core::quickstart::with_reel_mark;
 use clax_http::error::ApiError;
 use clax_http::http_cache::{self, IMMUTABLE, REVALIDATE};
 
@@ -156,13 +159,20 @@ pub fn landing_file(
     release: &clax_core::quickstart::Release,
     req: &HeaderMap,
     file: &str,
+    reel: bool,
 ) -> Result<Response, ApiError> {
     let hidden = file.split('/').any(|c| c.starts_with('.') || c.is_empty());
     let Some(data) = (!hidden).then(|| release.files.get(file)).flatten() else {
         return Err(ApiError::not_found());
     };
     if file.ends_with(".html") {
-        let mut res = http_cache::html(req, &String::from_utf8_lossy(data));
+        let text = String::from_utf8_lossy(data);
+        let text = if reel && file == "index.html" {
+            with_reel_mark(&text)
+        } else {
+            text.into_owned()
+        };
+        let mut res = http_cache::html(req, &text);
         let h = res.headers_mut();
         h.insert(
             header::CONTENT_SECURITY_POLICY,
@@ -189,9 +199,13 @@ pub fn landing_file(
     }))
 }
 
+/// The meta that tells the landing page its reel is served beside it
+/// (`web/quickstart/index.html` lays the reel out from its first paint).
+pub use clax_core::quickstart::REEL_MARK;
+
 /// The gallery shell's pages (`/`, `/inbox`, `/tags`, `/queues…`,
-/// `/settings` and `/settings/<screen>`, and the pages that moved into
-/// Settings: `/people`, `/admin`, `/me`, `/audit`): the gallery's entry,
+/// `/settings` and `/settings/<screen>`; the pages that moved into
+/// Settings are sent there, [`moved_page`]): the gallery's entry,
 /// which shows the page its path names, with the first-load data of that
 /// page ([`gallery`]: what its routes answer this browser, asked of them
 /// in process through `instance`'s router, at once and each within the
@@ -230,10 +244,92 @@ pub async fn gallery_page(
     Ok(res)
 }
 
-/// The gallery's entry with no first-load data: the hosted sign-in pages
-/// and the landing page, which show their own views of it.
+/// Where a page that moved into Settings is now, as
+/// `web/shell/src/settings/moved.ts` reads it: `/people`, `/me` and
+/// `/audit` to their screens, `/admin` to the screen its `tab` names (the
+/// roles screen by default), each keeping the rest of its query. `None`
+/// for any other path.
+pub fn moved_to(path: &str, query: Option<&str>) -> Option<String> {
+    let pairs: Vec<(String, String)> = query
+        .map(|q| {
+            url::form_urlencoded::parse(q.as_bytes())
+                .into_owned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let (screen, keep): (&str, Vec<&(String, String)>) = match path {
+        "/people" => ("people", pairs.iter().collect()),
+        "/me" => ("claxbot", pairs.iter().collect()),
+        "/audit" => ("audit", pairs.iter().collect()),
+        "/admin" => {
+            let tab = pairs
+                .iter()
+                .find(|(k, _)| k == "tab")
+                .map_or("people", |(_, v)| v.as_str());
+            let screen = match tab {
+                "provider" => "provider",
+                "web" => "web",
+                "pricing" => "pricing",
+                "usage" => "usage",
+                _ => "roles",
+            };
+            (screen, pairs.iter().filter(|(k, _)| k != "tab").collect())
+        }
+        _ => return None,
+    };
+    let mut q = url::form_urlencoded::Serializer::new(String::new());
+    for (k, v) in keep {
+        q.append_pair(k, v);
+    }
+    let q = q.finish();
+    Some(if q.is_empty() {
+        format!("/settings/{screen}")
+    } else {
+        format!("/settings/{screen}?{q}")
+    })
+}
+
+/// A page that moved into Settings ([`moved_to`]): a `308` to its screen,
+/// so the browser loads that page alone, never the shell twice. Refused to
+/// agents and grants, as the shell's pages are.
+pub async fn moved_page(_d: clax_http::agent::DeniedToGrants, uri: axum::http::Uri) -> Response {
+    match moved_to(uri.path(), uri.query()) {
+        Some(to) => (StatusCode::PERMANENT_REDIRECT, [(header::LOCATION, to)]).into_response(),
+        None => ApiError::not_found().into_response(),
+    }
+}
+
+/// The gallery's entry with no first-load data.
 pub fn bare_gallery(s: &clax_http::state::AppState, req: &HeaderMap) -> Result<Response, ApiError> {
     entry(s, req, "index.html")
+}
+
+/// A hosted daemon's sign-in page or landing page: the gallery's entry,
+/// which shows the page its path names, with that page's first-load data
+/// ([`signin`]) where the daemon's instance is at hand. It differs by
+/// viewer: `no-store` (history loads it again rather than show another
+/// session's), with `Vary: Cookie`. A cookie a route sets in its answer
+/// is set by the page.
+pub async fn auth_page(
+    s: &clax_http::state::AppState,
+    instance: Option<&crate::integrations::instance::Instance>,
+    uri: &axum::http::Uri,
+    extensions: &axum::http::Extensions,
+    req: &HeaderMap,
+) -> Result<Response, ApiError> {
+    let assembled = match instance {
+        Some(i) => signin::assemble(s, i, uri, req, extensions).await,
+        None => None,
+    };
+    let (block, cookies) = assembled.unzip();
+    let mut res = entry_with(s, req, "index.html", block.as_deref())?;
+    let h = res.headers_mut();
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(header::VARY, HeaderValue::from_static("Cookie"));
+    for c in cookies.into_iter().flatten() {
+        h.append(header::SET_COOKIE, c);
+    }
+    Ok(res)
 }
 
 /// `/a/…`: `artifact.html` with the first-load data ([`boot`]), or the
@@ -251,12 +347,18 @@ pub fn bare_gallery(s: &clax_http::state::AppState, req: &HeaderMap) -> Result<R
 /// or a store slower than the API's timeout also gives the bare entry, and
 /// the shell loads the data itself.
 ///
+/// Where the daemon's instance is at hand, the block also carries what
+/// decides the top bar's optional controls ([`boot::deciders`]), asked
+/// beside the store's data; a cookie one of their routes sets in its
+/// answer is set by the page, also where the block is left out.
+///
 /// The page differs by viewer and frame mode, both read from cookies: it is
 /// `private, no-cache` with `Vary: Cookie`, and its `ETag` is over the exact
 /// bytes sent, so a revalidation answers `304` only for the same bytes.
 pub async fn artifact_page(
     axum::extract::State(s): axum::extract::State<clax_http::state::AppState>,
     d: clax_http::agent::DeniedToGrants,
+    instance: Option<axum::Extension<std::sync::Arc<crate::integrations::instance::Instance>>>,
     uri: axum::http::Uri,
     extensions: axum::http::Extensions,
     req: HeaderMap,
@@ -287,15 +389,38 @@ pub async fn artifact_page(
         && extensions
             .get::<clax_http::local_trust::OwnerSession>()
             .is_none();
-    let injected = if host_ok && !unproven {
-        within(
-            s.request_timeout,
-            boot::assemble(&s, route, uri.query(), &req, &extensions),
-        )
-        .await
-    } else {
-        None
+    let id = match &route {
+        route::ShellRoute::Artifact { id, .. } => id.as_str().to_string(),
+        _ => String::new(),
     };
+    let (mut injected, decided) = if host_ok && !unproven {
+        let deciders = async {
+            match &instance {
+                Some(axum::Extension(i)) => {
+                    boot::deciders(&s, i, &id, &uri, &req, &extensions).await
+                }
+                None => None,
+            }
+        };
+        futures::join!(
+            within(
+                s.request_timeout,
+                boot::assemble(&s, route, uri.query(), &req, &extensions),
+            ),
+            deciders
+        )
+    } else {
+        (None, None)
+    };
+    // A cookie the deciders' routes set is the page's even where the block
+    // is left out (the route made what the cookie names: a viewer).
+    let mut cookies = Vec::new();
+    if let Some((d, c)) = decided {
+        if let Some(i) = injected.as_mut() {
+            i.boot = boot::with_field(&i.boot, "deciders", &d);
+        }
+        cookies = c;
+    }
     let page = boot::with_embed_meta(
         &boot::inject(&template, injected.as_ref()),
         s.embed.as_ref(),
@@ -308,6 +433,9 @@ pub async fn artifact_page(
         HeaderValue::from_static(PRIVATE_REVALIDATE),
     );
     h.insert(header::VARY, HeaderValue::from_static("Cookie"));
+    for c in cookies {
+        h.append(header::SET_COOKIE, c);
+    }
     Ok(unframeable(res))
 }
 
@@ -637,6 +765,35 @@ fn hashed_name(path: &str) -> bool {
 #[warn(clippy::disallowed_methods)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pages_that_moved_into_settings_go_to_their_screens() {
+        let at = |p, q| moved_to(p, q);
+        assert_eq!(at("/people", None).as_deref(), Some("/settings/people"));
+        assert_eq!(
+            at("/people", Some("invite")).as_deref(),
+            Some("/settings/people?invite=")
+        );
+        assert_eq!(at("/me", None).as_deref(), Some("/settings/claxbot"));
+        assert_eq!(
+            at("/audit", Some("kind=run")).as_deref(),
+            Some("/settings/audit?kind=run")
+        );
+        assert_eq!(at("/admin", None).as_deref(), Some("/settings/roles"));
+        assert_eq!(
+            at("/admin", Some("tab=people")).as_deref(),
+            Some("/settings/roles")
+        );
+        assert_eq!(
+            at("/admin", Some("tab=web&x=1")).as_deref(),
+            Some("/settings/web?x=1")
+        );
+        assert_eq!(
+            at("/admin", Some("tab=nope")).as_deref(),
+            Some("/settings/roles")
+        );
+        assert_eq!(at("/settings", None), None);
+    }
 
     #[tokio::test]
     async fn a_failed_or_slow_bootstrap_is_left_out() {
