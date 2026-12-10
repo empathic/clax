@@ -5418,8 +5418,11 @@ refuses, a file over its size limits, anything but a regular file, or an
 `icon.svg` that breaks the icon rules of the "Page contract") is left out
 of that version, still in git, and the version's note names it; an
 `icon.svg` the commit does not change is kept as the version below holds
-it. The native daemon keeps versions as files and answers
-`not_available`.
+it. The native daemon keeps versions in git too (each artifact a
+repository in the home's `repos.db`, the same layout: one commit per
+version on `main`, tagged `v<n>`, with the note and the `Clax-Version`,
+`Clax-Publisher` and `Clax-Agent` trailers), but serves no remote yet:
+`git_remote` answers `not_available` there.
 
 A `read` token needs the right to read the artifact (`clax-artifacts`
 `read`), a `write` token the right to publish it (`clax-artifacts`
@@ -9685,6 +9688,16 @@ and a variable whose name or value is not UTF-8 is never read. A value from a va
 table refuses is an error naming the variable instead of the file. Each
 table is read on its own: one that does not check turns off, or leaves at
 its defaults, only what it configures.
+
+A home's `config.toml` may say where the native store keeps the versions
+of a new artifact: `[content] store = "git"` (the default: one repository
+per artifact in `<home>/repos.db`) or `"files"` (`<home>/artifacts/<id>/
+versions/<n>/`, as homes did before). Under `"git"` the daemon moves each
+artifact still kept in files into git when it starts, verifying every
+version first, and leaves the old files until `clax content cleanup`
+removes them; under `"files"` it moves none. An artifact stays where its
+versions are whatever the setting says. Any other value is logged and
+leaves the default.
 
 A home's `config.toml` may set the port a daemon started for that home
 listens on:

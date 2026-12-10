@@ -301,10 +301,11 @@ fn corrupt_rows(store: &Store) -> serde_json::Value {
     }
 }
 
-/// Every file recorded for each listed artifact's current version exists on
-/// disk with the recorded size. Artifacts with corrupt rows are left out of the
-/// listing and reported by the `corrupt_rows` check instead.
-fn version_files(home: &Home, store: &Store) -> serde_json::Value {
+/// Every file recorded for each listed artifact's current version is in
+/// its content store (the home's files or its git repositories) with the
+/// recorded size. Artifacts with corrupt rows are left out of the listing
+/// and reported by the `corrupt_rows` check instead.
+fn version_files(store: &Store) -> serde_json::Value {
     let artifacts = match store.list_artifacts() {
         Ok(a) => a,
         Err(e) => return check("version_files", false, e.to_string()),
@@ -329,19 +330,14 @@ fn version_files(home: &Home, store: &Store) -> serde_json::Value {
                 continue;
             }
         };
-        let dir = home.version_dir(&id, a.current_version);
         for (path, meta) in &version.files {
-            let on_disk = if path == "index.html" {
-                dir.join("index.html")
-            } else {
-                dir.join("files").join(path)
-            };
-            match std::fs::metadata(&on_disk) {
-                Err(_) => problems.push(format!("missing {}:{path}", a.id)),
-                Ok(m) if m.len() != meta.size => {
+            match store.read_file(&id, a.current_version, path) {
+                Ok(None) => problems.push(format!("missing {}:{path}", a.id)),
+                Ok(Some((bytes, _))) if bytes.len() as u64 != meta.size => {
                     problems.push(format!("size mismatch {}:{path}", a.id))
                 }
-                Ok(_) => {}
+                Ok(Some(_)) => {}
+                Err(e) => problems.push(format!("{}:{path}: {e}", a.id)),
             }
         }
     }
@@ -354,6 +350,52 @@ fn version_files(home: &Home, store: &Store) -> serde_json::Value {
             problems.join(", ")
         },
     )
+}
+
+/// Where the home keeps each artifact's versions
+/// (`clax_store::native_content`): how many artifacts are in git and how
+/// many still in files, and every artifact whose move into git failed, with
+/// why (it stays in files and works as before; the daemon tries again at
+/// its next start). Fails only for such a failure.
+fn content_store(store: &Store) -> serde_json::Value {
+    let Some(native) = store.native_content() else {
+        return check(
+            "content_store",
+            true,
+            "content kept by the host".to_string(),
+        );
+    };
+    let (artifacts, moves) = match (store.list_artifacts(), store.content_moves()) {
+        (Ok(a), Ok(m)) => (a, m),
+        (Err(e), _) | (_, Err(e)) => return check("content_store", false, e.to_string()),
+    };
+    let (mut in_git, mut in_files) = (0usize, 0usize);
+    for a in &artifacts {
+        let Ok(id) = ArtifactId::parse(&a.id) else {
+            continue;
+        };
+        match native.place(&id) {
+            Ok(clax_store::native_content::Place::Git) => in_git += 1,
+            Ok(clax_store::native_content::Place::Files) => in_files += 1,
+            Err(e) => return check("content_store", false, e.to_string()),
+        }
+    }
+    let failed: Vec<String> = moves
+        .iter()
+        .filter_map(|m| {
+            let why = m.failure.as_deref()?;
+            Some(format!("{} stays in files: {why}", m.artifact_id))
+        })
+        .collect();
+    let mut detail = format!(
+        "{in_git} in git, {in_files} in files; new artifacts in {}",
+        if native.new_in_git() { "git" } else { "files" }
+    );
+    if !failed.is_empty() {
+        detail.push_str("; ");
+        detail.push_str(&failed.join(", "));
+    }
+    check("content_store", failed.is_empty(), detail)
 }
 
 /// `<artifact>:<path under the artifact directory>` for a path inside `artifacts/`.
@@ -820,7 +862,8 @@ pub fn run(cli: &crate::Cli, home: &Home, args: &Args) -> anyhow::Result<()> {
                 integrity.unwrap_or_else(|e| e.to_string()),
             ));
             checks.push(corrupt_rows(&store));
-            checks.push(version_files(home, &store));
+            checks.push(version_files(&store));
+            checks.push(content_store(&store));
             checks.push(stale_files(home, &store));
             checks.push(assets(home, &store));
         }
@@ -828,6 +871,7 @@ pub fn run(cli: &crate::Cli, home: &Home, args: &Args) -> anyhow::Result<()> {
             checks.push(check("db_integrity", false, e.to_string()));
             checks.push(check("corrupt_rows", false, "store unavailable"));
             checks.push(check("version_files", false, "store unavailable"));
+            checks.push(check("content_store", false, "store unavailable"));
             checks.push(check("stale_files", false, "store unavailable"));
             checks.push(check("assets", false, "store unavailable"));
         }

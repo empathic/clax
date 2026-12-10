@@ -265,6 +265,35 @@ impl Core {
                 clax_http::app_data_host::move_pending(&store, &*host).await;
             }));
         }
+        // Artifacts whose versions a build before git kept in files move
+        // into git, one at a time, each under its content lock
+        // (`clax_store::content_move`), off the runtime's workers.
+        {
+            let store = state.store.clone();
+            tasks.push(tokio::spawn(async move {
+                let moved = tokio::task::spawn_blocking(move || store.move_all_content()).await;
+                match moved {
+                    Ok(Ok(done)) if !done.is_empty() => {
+                        let ok = done
+                            .iter()
+                            .filter(|(_, m)| matches!(m, clax_store::content_move::Moved::Moved(_)))
+                            .count();
+                        tracing::info!(
+                            moved = ok,
+                            tried = done.len(),
+                            "moved artifacts' versions into git"
+                        );
+                    }
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => {
+                        tracing::warn!(error = %e, "artifacts' versions were not moved into git")
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "moving artifacts' versions into git failed")
+                    }
+                }
+            }));
+        }
         // A local home is not seeded with the quickstart (only a hosted
         // site's galleries are, at sign-in and invite accept); a quickstart
         // a local home already holds still follows each release until

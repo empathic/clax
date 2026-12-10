@@ -657,6 +657,13 @@ impl Store {
             let Ok(id) = ArtifactId::parse(&id) else {
                 continue;
             };
+            // A moved artifact's `versions/` is the old copy, which only
+            // `clax content cleanup` removes.
+            if let Some(native) = self.native_content()
+                && native.in_git(&id)?
+            {
+                continue;
+            }
             let versions = self.home.artifact_dir(&id).join("versions");
             for path in super::assets::read_dir_or_empty(&versions)? {
                 if !path.is_dir() {
@@ -3920,6 +3927,8 @@ mod tests {
     fn concurrent_publishes_with_same_if_version_yield_one_winner() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at(dir.path().join("ax"));
+        // The home's files: it reads the winner's directory.
+        crate::test_util::keep_versions_in_files(&home);
         let store = std::sync::Arc::new(Store::open(&home).unwrap());
         let (a, _) = store
             .create_artifact(DAEMON, publish(&[("index.html", Some("v1"))], None), None)
@@ -4037,7 +4046,7 @@ mod tests {
     #[test]
     fn a_stray_version_directory_refuses_the_publish_and_records_nothing() {
         // The home's files: a stray directory is theirs.
-        let (_d, store) = crate::test_util::pool_store();
+        let (_d, store) = crate::test_util::files_store();
         let (a, _) = store
             .create_artifact(DAEMON, publish(&[("index.html", Some("v1"))], None), None)
             .unwrap();
@@ -4344,7 +4353,7 @@ mod tests {
 
     #[test]
     fn stray_version_dirs_finds_staging_and_future_versions_only() {
-        let (_d, store) = store();
+        let (_d, store) = crate::test_util::files_store();
         let id = one_version(&store);
         assert!(store.stray_version_dirs().unwrap().is_empty());
         let versions = store.home().artifact_dir(&id).join("versions");

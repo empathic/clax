@@ -167,6 +167,8 @@ clax status                          # show whether the daemon is running, wheth
 clax doctor                          # check the home directory, daemon, database, and stored files
 clax doctor --fix                    # also remove stray temp files and stale rows (never live artifacts' rows)
 clax doctor --agent codex            # also check each layer of a harness's plugin: claude, codex, pi, grok or antigravity
+clax content                         # where this home keeps its artifacts' versions: in git, or still in files
+clax content cleanup --dry-run       # list the old version files of artifacts moved into git (without --dry-run, remove them)
 clax passkeys reset                  # with the daemon stopped: remove every confirmation passkey and stop requiring one
 clax stop                            # stop the daemon
 clax serve --bind 0.0.0.0            # serve connected people on the LAN (stop a running daemon first)
@@ -591,6 +593,57 @@ the other CLI commands, so after an upgrade that came from `install.sh`, a
 machine that uses only Pi or the CLI keeps the older daemon until `clax
 stop`. `just install` stops it itself.
 
+### Where a home keeps its artifacts' versions
+
+A home keeps every artifact's versions in git, as the hosted Clax does:
+one repository per artifact, version `n` one commit on `main` tagged
+`v<n>`, all of them in one SQLite database, `<home>/repos.db` (`~/.clax/repos.db`).
+Each file is stored once however many versions carry it, and a fork
+shares its source's files. Assets, clip images, ClaxBot run content and
+each artifact's app data stay files under `<home>/artifacts/<id>/` and
+`<home>/blobs/`. The files of a version are no longer plain files on
+disk: `clax read`, the artifact's site and the API read them;
+`repos.db`'s `git_objects` table holds each git object whole for anyone
+who reads it with SQLite. When a local agent is handed a file of a
+version to open (a live page's snapshot), Clax writes that file once
+under `<home>/checkouts/`, which can be removed at any time.
+
+Back up a home by copying the directory while the daemon is stopped
+(`clax stop`); while it runs, copy `clax.db` and `repos.db` with SQLite's
+backup (`sqlite3 ~/.clax/repos.db ".backup /elsewhere/repos.db"`), as a
+copy of a database being written may be torn.
+
+**After upgrading from a build that kept versions in files**
+(`<home>/artifacts/<id>/versions/<n>/`), the daemon moves each artifact's
+versions into git when it starts, one artifact at a time, in the
+background: every version's files are checked against the sizes and
+SHA-256 hashes the database recorded, written into a repository under a
+staging name with their numbers, notes, publishers and publish times,
+read back and compared byte for byte, and only then does one transaction
+make the repository the artifact's. An artifact whose files do not match
+its records stays in files and keeps working as before; `clax doctor`
+(its `content_store` line) and `clax content` name it and why, and the
+daemon tries again at each start. A move cut short by a crash leaves the
+artifact wholly in files and starts over at the next start.
+
+The move never deletes anything. A moved artifact's old
+`versions/` directory stays, with a `MOVED` note in it, until you run
+`clax content cleanup` (`--dry-run` first lists what it would remove),
+which checks each old file against git once more and keeps any that
+differ. Until then the home needs room for both: `repos.db` is at most
+the size of the old `versions/` directories, usually much less, since a
+file carried through many versions is stored once.
+
+`config.toml`'s `[content] store = "files"` (or
+`CLAX_CONTENT__STORE=files`) keeps new artifacts' versions in files, as
+before, and moves none; an artifact already moved stays in git.
+
+**Going back to an older build:** a build before this change refuses the
+home (its database is "newer than this clax knows; upgrade clax") rather
+than look for versions that moved. To go back, restore the home from a
+backup taken before the upgrade. A build also refuses a `repos.db` a
+later build wrote.
+
 ## Developing Clax
 
 Checks and builds run with Bazel when Bazelisk is installed and with Cargo
@@ -608,7 +661,8 @@ test daemon, for integration tests only) and `clax-fake-exe`. Beside
 `clax-core` sit `clax-rt` (the async runtime seam: tokio natively, a
 Worker's event loop on wasm32) and `clax-git` (git objects, packs and smart
 HTTP, without I/O), with `clax-content-git` (artifact content kept in git)
-over both; `clax-bot-sandbox` (the contract of ClaxBot's code-mode
+over both, and `clax-store` over the two git crates (it keeps a home's
+versions in git); `clax-bot-sandbox` (the contract of ClaxBot's code-mode
 sandbox and the conformance suite every sandbox passes, for both targets) and `clax-surface` (ClaxBot surface definitions: their model, the readers of the `.d.ts` and manifest notations, checks and printers, for both targets)
 depend on no workspace crate (`clax-commands` reads surface definitions through `clax-surface`, for `clax bot surface`), and `clax-bot-js` (the native sandbox, over
 embedded QuickJS) on `clax-bot-sandbox` alone; `clax-bot` (ClaxBot's run loop: the

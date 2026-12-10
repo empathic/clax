@@ -267,8 +267,10 @@ async fn thread_views_carry_the_page_url_and_snapshot_path_of_a_live_page() {
         t["thread"]["page_url"],
         "http://localhost:5173/settings?tab=b"
     );
+    // A file the agent opens: version 1's index.html, checked out of git.
     let snap = t["thread"]["snapshot_path"].as_str().unwrap();
-    assert!(snap.ends_with("/versions/1/index.html"), "{snap}");
+    assert!(snap.ends_with(&format!("/{aid}/1/index.html")), "{snap}");
+    assert!(std::fs::metadata(snap).unwrap().is_file(), "{snap}");
     let anon: Value = ts
         .client
         .get(format!("{}/api/artifacts/{aid}/threads/{tid}", ts.base))
@@ -308,7 +310,15 @@ async fn a_scope_keeps_its_trailing_slash_and_its_origin() {
 #[tokio::test]
 async fn a_scope_watch_whose_page_cannot_be_made_is_not_kept() {
     use std::os::unix::fs::PermissionsExt;
-    let ts = TestServer::spawn().await;
+    // A home that keeps versions in its files, whose unwritable
+    // `artifacts/` refuses the page's first version.
+    let first = TestServer::spawn().await;
+    std::fs::write(
+        first.home.root().join("config.toml"),
+        "[content]\nstore = \"files\"\n",
+    )
+    .unwrap();
+    let ts = first.reopened().await;
     let s = ts.register_session("claude", "w-9").await;
     let sid = s["id"].as_str().unwrap();
     let artifacts = ts.home.root().join("artifacts");
