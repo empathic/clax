@@ -3,7 +3,8 @@
   A pull request's walkthrough page (docs/pr-walkthrough.md). Copy it, fill
   the parts marked FILL, delete the blocks you do not use, and delete these
   comments. Keep it to about one screen: a reviewer should see what changed
-  before deciding to read the diff.
+  before deciding to read the diff. The colours, type and mark are Clax's
+  own (web/shell/src/theme.css, design/mark.json).
 -->
 <html lang="en">
 <head>
@@ -11,36 +12,47 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FILL: #123 Short name</title>
 <style>
-:root{color-scheme:light;--bg:#f4f2ec;--surface:#fffefa;--fg:#242922;--muted:#687065;--line:#dcded3;--accent:#a54120;--code:#f0f1ea;--good:#246347;--goodbg:#e6efe6;--bad:#963d37;--badbg:#f9e8e3}
-@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#1b201d;--surface:#272d27;--fg:#dddfd6;--muted:#bac2b6;--line:#424c43;--accent:#f2af88;--code:#1f2520;--good:#9fd0af;--goodbg:#2c4033;--bad:#efaea5;--badbg:#47302e}}
-:root[data-theme="dark"]{color-scheme:dark;--bg:#1b201d;--surface:#272d27;--fg:#dddfd6;--muted:#bac2b6;--line:#424c43;--accent:#f2af88;--code:#1f2520;--good:#9fd0af;--goodbg:#2c4033;--bad:#efaea5;--badbg:#47302e}
+:root{--bg:#f7f7f5;--card:#fff;--hover:#f2f2ef;--fg:#1c1b19;--muted:#5f5d58;--border:#e6e5e1;--you:#e0532f;--you-ink:#b5401f;--agent:#2f6f2a;--accent-tint:#e8f1e6;--danger:#b3261e;--danger-tint:#fbeceb;--font:ui-sans-serif,-apple-system,"Segoe UI",system-ui,sans-serif;--mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;--radius:10px;--radius-sm:8px;--radius-xs:4px;--elev:0 1px 2px rgba(20,20,15,.06),0 4px 16px rgba(20,20,15,.05);color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#141413;--card:#1c1c1a;--hover:#2a2a27;--fg:#ecebe7;--muted:#a9a69f;--border:#2c2c29;--you:#ff7a57;--you-ink:#ff7a57;--agent:#7cc36f;--accent-tint:#1f2a1d;--danger:#ff8a80;--danger-tint:#3a1f1c;--elev:0 1px 2px rgba(0,0,0,.4)}}
+:root[data-theme="dark"]{--bg:#141413;--card:#1c1c1a;--hover:#2a2a27;--fg:#ecebe7;--muted:#a9a69f;--border:#2c2c29;--you:#ff7a57;--you-ink:#ff7a57;--agent:#7cc36f;--accent-tint:#1f2a1d;--danger:#ff8a80;--danger-tint:#3a1f1c;--elev:0 1px 2px rgba(0,0,0,.4);color-scheme:dark}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
-main{max-width:1040px;margin:0 auto;padding:28px 16px 64px}
-a{color:var(--accent);text-underline-offset:3px}
-code{font:.85em ui-monospace,SFMono-Regular,Consolas,monospace;background:var(--code);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
-.eyebrow{font:11px/1.4 ui-monospace,monospace;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
-h1{font-size:clamp(24px,3.2vw,32px);line-height:1.2;letter-spacing:-.03em;margin:6px 0 10px}
-.why{font-size:18px;max-width:64ch;margin:0 0 28px}
-h2{font-size:17px;margin:32px 0 8px}
-figure{margin:0 0 24px}
-figcaption{font-size:14px;color:var(--muted);margin-top:8px;max-width:72ch}
-figcaption b{color:var(--fg)}
-.shot{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.55 var(--font);-webkit-font-smoothing:antialiased}
+header.bar{display:flex;align-items:center;gap:10px;padding:14px 20px;border-bottom:1px solid var(--border)}
+header.bar .name{font-weight:600;font-size:17px}
+header.bar .sub{color:var(--muted);font-size:13px}
+header.bar a{margin-left:auto;color:var(--muted);font-size:13px}
+.clax-mark{width:26px;height:auto;aspect-ratio:22/16;overflow:visible}
+.clax-mark-you,.clax-mark-agent{fill:none;stroke-width:2.6;stroke-linecap:round}
+.clax-mark-you{stroke:var(--you)}.clax-mark-agent{stroke:var(--agent)}.clax-mark-dot{fill:var(--fg)}
+main{max-width:1040px;margin:0 auto;padding:28px 20px 64px}
+a{color:var(--agent);text-underline-offset:3px}
+code{font:.86em var(--mono);background:var(--hover);border:1px solid var(--border);padding:0 5px;border-radius:var(--radius-xs);overflow-wrap:anywhere}
+h1{font-size:clamp(22px,3vw,28px);line-height:1.25;letter-spacing:-.01em;margin:0 0 8px}
+.why{font-size:17px;color:var(--fg);max-width:66ch;margin:0 0 28px}
+h2{font-size:15px;margin:0 0 8px}
+figure{margin:0 0 28px}
+figcaption{font-size:13.5px;color:var(--muted);margin-top:8px;max-width:72ch}
+figcaption b{color:var(--fg);font-weight:600}
+.shot{display:block;width:100%;height:auto;border:1px solid var(--border);border-radius:var(--radius);background:var(--card);box-shadow:var(--elev)}
 .pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .pair>div{min-width:0}
 .pair.stack{grid-template-columns:1fr}
-.tag{display:inline-block;font:11px ui-monospace,monospace;letter-spacing:.08em;text-transform:uppercase;border-radius:30px;padding:2px 9px;margin-bottom:6px}
-.tag.before{background:var(--badbg);color:var(--bad)}.tag.after{background:var(--goodbg);color:var(--good)}
-ul{margin:0;padding-left:20px}li{margin-bottom:4px}
-.cols{display:grid;grid-template-columns:1fr 1fr;gap:0 32px}
-footer{margin-top:36px;padding-top:12px;border-top:1px solid var(--line);font-size:13px;color:var(--muted)}
+.tag{display:inline-block;font:600 11px var(--font);letter-spacing:.04em;border-radius:999px;padding:2px 9px;margin-bottom:6px}
+.tag.before{background:var(--danger-tint);color:var(--danger)}.tag.after{background:var(--accent-tint);color:var(--agent)}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px}
+ul{margin:0;padding-left:18px}li{margin-bottom:4px;font-size:14px}
+footer{margin-top:32px;padding-top:12px;border-top:1px solid var(--border);font-size:12.5px;color:var(--muted)}
 @media(max-width:720px){.pair,.cols{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
+<header class="bar">
+  <svg class="clax-mark" viewBox="0 0 22 16" role="img" aria-label="Clax"><path class="clax-mark-you" d="M1.5 2.5a5.5 5.5 0 0 1 0 11"/><circle class="clax-mark-dot" cx="11" cy="8" r="1.7"/><path class="clax-mark-agent" d="M20.5 2.5a5.5 5.5 0 0 0 0 11"/></svg>
+  <span class="name">Clax</span><span class="sub">FILL: #123 · branch → main</span>
+  <a href="FILL: the pull request's URL">The pull request</a>
+</header>
 <main>
-<div class="eyebrow">Pull request <a href="FILL: the pull request's URL">#FILL</a> · FILL: branch → base</div>
 <h1>FILL: the change in a few words, not the commit title's prefix</h1>
 <p class="why">FILL: one or two sentences. What was wrong or missing, and what a person now sees or can do.</p>
 
@@ -56,22 +68,22 @@ footer{margin-top:36px;padding-top:12px;border-top:1px solid var(--line);font-si
 
 <!-- A single still, for something new that has no before. -->
 <figure>
-  <img class="shot" src="shots/after-NAME.png" alt="FILL">
+  <img class="shot" src="shots/NAME.png" alt="FILL">
   <figcaption><b>FILL.</b> FILL</figcaption>
 </figure>
 
-<!-- For a change with nothing to see in the app (a route, a store rule, a CLI command), put a
+<!-- For a change with nothing to see in a browser (a route, a store rule, a CLI command), put a
      diagram (inline SVG) or a command and its output in a <pre> here, and say what it shows.
      Never a drawing of a screen. -->
 
 <div class="cols">
-  <div>
+  <div class="card">
     <h2>Where to look</h2>
     <ul>
       <li>FILL: <code>path/to/file</code>: why a reviewer should read it.</li>
     </ul>
   </div>
-  <div>
+  <div class="card">
     <h2>Not in this change</h2>
     <ul>
       <li>FILL: what a reader might expect and will not find, or "Nothing held back."</li>
@@ -79,7 +91,7 @@ footer{margin-top:36px;padding-top:12px;border-top:1px solid var(--line);font-si
   </div>
 </div>
 
-<footer>FILL: Captured from <code>web/e2e/FILL.spec.ts</code> at <code>abc1234</code> (after) and <code>def5678</code> (before) on DATE, on a scratch daemon with a scripted model. The data is the test's, not anyone's.</footer>
+<footer>FILL: Captured from <code>web/e2e/FILL.spec.ts</code> at <code>abc1234</code> on DATE, on a scratch daemon with a scripted model. The data is the test's, not anyone's.</footer>
 </main>
 </body>
 </html>
