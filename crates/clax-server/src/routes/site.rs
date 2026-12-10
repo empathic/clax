@@ -100,9 +100,12 @@ pub fn site_routes(state: &AppState) -> Router<AppState> {
 /// a path on this host ([`clax_http::site_access::safe_next`]). A top-level
 /// redemption clears the state; a frame's keeps it, as another tab's frame
 /// may be signing in with it ([`clax_http::site_access::state_for`]). A
-/// code that does not redeem sets no session and sends the browser to
-/// `/site-signin` for `next` ([`clax_http::site_access::signin`]: a frame
-/// that sent none of the site's cookies gets the no-cookie page instead).
+/// code that does not redeem sets no session: a cookieless frame on a site
+/// that serves cookieless frames (open to the world, or on a hosted daemon
+/// shared by link, never a live page) redirects straight to `next` without
+/// setting a cookie; anything else goes to `/site-signin` for `next`
+/// ([`clax_http::site_access::signin`]: a frame that sent none of the
+/// site's cookies gets the no-cookie page instead).
 async fn session(
     State(s): State<AppState>,
     site: Extension<SiteRequest>,
@@ -116,10 +119,23 @@ async fn session(
     let secure = sa::secure(&s);
     let state = sa::state_in(&headers, secure);
     let aid = site.artifact.clone();
-    let redeemed = s
-        .store_call(move |st| st.site_code_redeem(&code, &aid, state.as_deref()))
+    let cookieless = sa::cookieless_frame(&s, &headers) && !s.live_ids.contains(aid.as_str());
+    let hosted = s.hosted.is_some();
+    let (redeemed, fallback) = s
+        .store_call(move |st| {
+            let redeemed = st.site_code_redeem(&code, &aid, state.as_deref())?;
+            let fallback =
+                redeemed.is_none() && cookieless && sa::cookieless_frame_reads(st, hosted, &aid)?;
+            Ok((redeemed, fallback))
+        })
         .await?;
     let Some((id, _, partitioned)) = redeemed else {
+        if fallback {
+            let mut res = (StatusCode::FOUND, [(header::LOCATION, next)]).into_response();
+            res.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            return Ok(res);
+        }
         return Ok(sa::signin(&s, &headers, &next));
     };
     let mut res = (StatusCode::FOUND, [(header::LOCATION, next)]).into_response();
