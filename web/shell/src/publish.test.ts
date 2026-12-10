@@ -226,4 +226,40 @@ describe("the Publish button", () => {
     expect(pushes).toEqual([{ remote: "r_1", mode: "update", auto: false }, { remote: "r_1", mode: "fork", auto: false }]);
     m.unmount();
   });
+
+  it("shows unified sync state on the Linked button and version/thread counts plus read_error in the popover", async () => {
+    for (const [state, label, link] of [
+      ["in_sync", "Linked · In sync", { state: "in_sync", versions_ahead: 0, versions_behind: 0, threads_ahead: 0, threads_behind: 0 }],
+      ["ahead", "Linked · Ahead", { state: "ahead", versions_ahead: 0, versions_behind: 0, threads_ahead: 2, threads_behind: 0, pending: 2 }],
+      ["behind", "Linked · Behind", { state: "behind", versions_ahead: 0, versions_behind: 1, threads_ahead: 0, threads_behind: 1 }],
+      ["diverged", "Linked · Diverged", { state: "diverged", versions_ahead: 0, versions_behind: 1, threads_ahead: 1, threads_behind: 2, read_error: "a thread is past 4 MiB" }],
+    ] as const) {
+      daemon({
+        links: [{
+          remote_id: "r_1", remote_name: "clax.example", origin: "https://clax.example",
+          url: "https://clax.example/a/b1", pushed_n: 3, remote_n: 3, auto: false, behind: 0,
+          ...link,
+        }],
+        remotes: [remote],
+      });
+      const m = mount(Publish, { id: "a1", title: "Plan", latest: 3 });
+      await settle();
+      const b = m.root.querySelector<HTMLButtonElement>("button.linked")!;
+      expect(b.getAttribute("data-link-state")).toBe(state);
+      expect(b.textContent).toBe(label);
+      if (state === "diverged") {
+        expect(b.hasAttribute("data-warn")).toBe(true);
+      }
+      flush(() => b.click());
+      const pop = m.root.querySelector("[role=dialog]")!;
+      expect(pop.querySelector(".pub-sync")!.getAttribute("data-link-state")).toBe(state);
+      if (state === "ahead") {
+        expect(pop.textContent).toContain("Versions: in sync (v3) · Threads: 2 ahead");
+      }
+      if (state === "diverged") {
+        expect(pop.textContent).toContain("a thread is past 4 MiB");
+      }
+      m.unmount();
+    }
+  });
 });

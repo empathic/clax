@@ -27,10 +27,10 @@
   import { reasonText } from "../trouble";
   import { setUrl } from "../view/url";
   import { DEFAULT_ORIGIN, dropUnsent, hostOf, listRemotes, pollSignIn, push, remotesOf, retryLink, setDownloadOnly, startSignIn, unlink, type Link, type Mode, type Remote, type Remotes } from "./publish-api";
-  import { notSentLabel, sinceLabel } from "./link-model";
+  import { linkButtonLabel, linkCountsText, linkStateLabel, linkStateOf, notSentLabel, sinceLabel } from "./link-model";
   import { setPublishOpener } from "./more-menu.svelte";
 
-  let { id, title, latest }: { id: string; title: string; latest: number } = $props();
+  let { id, title, latest, threadRev }: { id: string; title: string; latest: number; threadRev?: unknown } = $props();
   let info = $state<Remotes | null>(null);
   let open = $state(false);
   let busy = $state(false);
@@ -66,7 +66,8 @@
   const failed = $derived(link?.failed ?? 0);
   const failedQuestions = $derived(link?.failed_questions ?? 0);
   const since = $derived(link?.sync?.unreachable_since ?? null);
-  const warn = $derived(signedOut || !!since || failed > 0 || failedQuestions > 0);
+  const linkState = $derived(link ? linkStateOf(link, latest) : null);
+  const warn = $derived(signedOut || !!since || failed > 0 || failedQuestions > 0 || !!link?.read_error || linkState === "diverged");
 
   async function refresh() {
     const t = await getToken();
@@ -189,8 +190,9 @@
 
   $effect(() => () => { run++; });
   $effect(() => {
-    // A newer version refreshes what is behind.
+    // A newer version or thread sync change refreshes link state.
     void latest;
+    void threadRev;
     void refresh();
   });
   $effect(() => {
@@ -208,7 +210,7 @@
       <button type="button" class="publish hide-sm" data-shell-control="publish" aria-haspopup="dialog" aria-expanded={open} onclick={() => (open ? close() : show())}>{action}</button>
     {/if}
     {#if link && behind === 0}
-      <button type="button" class="linked hide-sm" data-shell-control="publish" data-warn={warn ? "" : undefined} aria-haspopup="dialog" aria-expanded={open} title={`Its link to ${host}: versions and comments`} onclick={() => (open ? close() : show())}>Linked{#if warn}<span class="warn-dot" aria-label={signedOut ? `Signed out of ${host}` : since ? `${host} unreachable` : `${notSentLabel(failed, failedQuestions)} not sent`}></span>{/if}</button>
+      <button type="button" class="linked hide-sm" data-shell-control="publish" data-link-state={linkState ?? undefined} data-warn={warn ? "" : undefined} aria-haspopup="dialog" aria-expanded={open} title={`Its link to ${host}: versions and comments`} onclick={() => (open ? close() : show())}>{linkState ? linkButtonLabel(linkState) : "Linked"}{#if warn}<span class="warn-dot" aria-label={signedOut ? `Signed out of ${host}` : since ? `${host} unreachable` : failed > 0 || failedQuestions > 0 ? `${notSentLabel(failed, failedQuestions)} not sent` : link.read_error ? link.read_error : "Diverged"}></span>{/if}</button>
     {/if}
     {#if link}
       <a class="public hide-sm" href={link.url} target="_blank" rel="noopener noreferrer" title={`Its public copy on ${host}`}>Public ↗</a>
@@ -258,6 +260,10 @@
           {/if}
           {#if link}
             <section class="pub-link" aria-label="Comments">
+              {#if linkState}
+                <p class="pub-sync small" data-link-state={linkState}><span class="pub-state">{linkStateLabel(linkState)}</span><span class="muted"> · {linkCountsText(link, latest)}</span></p>
+              {/if}
+              {#if link.read_error}<p class="err small" role="status">{link.read_error}</p>{/if}
               <p class="pub-sec">Comments with {host}</p>
               <div class="seg" role="group" aria-label="Comments with {host}">
                 <button type="button" aria-pressed={!link.download_only} disabled={linkBusy} onclick={() => link.download_only && change(() => setDownloadOnly(id, link.remote_id, false))}>Two-way</button>
@@ -325,6 +331,8 @@
   .pub-link { display: flex; flex-direction: column; gap: 8px; padding-top: 10px; border-top: 1px solid var(--border); }
   .pub-link:first-child { padding-top: 0; border-top: 0; }
   .pub-sec { font-weight: 600; }
+  .pub-state { font-weight: 600; }
+  .pub-sync[data-link-state="diverged"] .pub-state { color: var(--danger); }
   .pub-pop .small { font-size: 13px; }
   .pub-pop .muted { color: var(--muted); }
   .pub-pop .row { display: flex; align-items: center; gap: 8px; justify-content: space-between; }

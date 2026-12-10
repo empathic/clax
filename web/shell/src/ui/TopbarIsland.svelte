@@ -93,7 +93,7 @@
   {/if}
   {#if Share && !s.deleted}<Share id={ctl.id} title={s.data.artifact.title} onComments={on => ctl.noteComments(on)} />{/if}
   {#if Clone && !live && !s.deleted}<Clone id={ctl.id} />{/if}
-  {#if Publish && ownerShell && !live && !s.deleted}<Publish id={ctl.id} title={s.data.artifact.title} {latest} />{/if}
+  {#if Publish && ownerShell && !live && !s.deleted}<Publish id={ctl.id} title={s.data.artifact.title} {latest} threadRev={s.threads} />{/if}
   {@const mayApprove = s.data.artifact.may_approve === true && !s.deleted}
   {#if Permissions && mayApprove}<Permissions {ctl} />{/if}
   {#if s.data.artifact.analytics && !s.deleted}{#await import("./AnalyticsPanel.svelte") then { default: AnalyticsPanel }}<AnalyticsPanel {ctl} />{/await}{/if}

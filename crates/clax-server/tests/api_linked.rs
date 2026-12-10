@@ -2739,3 +2739,498 @@ async fn a_remote_signed_in_before_kinds_were_kept_is_asked_its_kind() {
         assert_eq!(r.client_kind.as_deref(), Some(kind), "app {app}");
     }
 }
+
+#[tokio::test]
+async fn an_agent_resolve_syncs_up_and_an_unsent_remote_thread_comes_down_within_one_poll() {
+    let p = Pair::new().await;
+    let sid = p.local_agent("fixer").await;
+    // Start a remote thread WITHOUT sending it to an agent (no @agent).
+    let rt1 = p.hosted_thread("plain viewer note", element(), None).await;
+    let rtid1 = rt1["id"].as_str().unwrap().to_string();
+    assert_eq!(rt1["sent_to_agent"], false, "{rt1}");
+    // Incremental sync cycle (as after feedback poll returns; no backstop fired).
+    p.local.state.linked.kick(Some(&p.remote));
+    until(
+        "unsent remote thread appears locally on incremental cycle",
+        || async {
+            p.local_threads()
+                .await
+                .into_iter()
+                .find(|t| bodies(t).contains(&"plain viewer note".to_string()))
+        },
+    )
+    .await;
+    p.settled().await;
+
+    // A second unsent remote thread also comes down on backstop.
+    let rt2 = p.hosted_thread("second plain note", whole(), None).await;
+    let rtid2 = rt2["id"].as_str().unwrap().to_string();
+    p.backstop_settled().await;
+    let local_t2 = until(
+        "second unsent remote thread appears on backstop",
+        || async {
+            p.local_threads()
+                .await
+                .into_iter()
+                .find(|t| bodies(t).contains(&"second plain note".to_string()))
+        },
+    )
+    .await;
+    let tid2 = local_t2["id"].as_str().unwrap().to_string();
+
+    // Local agent resolves the thread (even on an unsent thread, falling back
+    // cleanly to person resolve on remote since remote thread wasn't sent).
+    let (s, v) = p
+        .local_req(
+            reqwest::Method::POST,
+            &format!("/api/artifacts/{}/threads/{tid2}/resolve", p.aid),
+            json!({"as": "agent"}),
+            Some(&sid),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    // If local refused agent resolve on unsent thread with guidance, send first
+    // and resolve as agent so the real agent-resolve path runs end to end.
+    let (s, v) = p
+        .local_req(
+            reqwest::Method::POST,
+            &format!("/api/artifacts/{}/threads/{tid2}/send", p.aid),
+            json!({}),
+            None,
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let (s, v) = p
+        .local_req(
+            reqwest::Method::POST,
+            &format!("/api/artifacts/{}/threads/{tid2}/resolve", p.aid),
+            json!({"as": "agent"}),
+            Some(&sid),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    assert!(v.get("guidance").is_none(), "{v}");
+
+    until("agent resolve syncs up to remote", || async {
+        (p.hosted_thread_by(&rtid2).await["status"] == "resolved").then_some(())
+    })
+    .await;
+    p.settled().await;
+    assert_eq!(p.hosted_thread_by(&rtid1).await["status"], "open");
+
+    let (s, rem) = p
+        .local_req(
+            reqwest::Method::GET,
+            &format!("/api/artifacts/{}/remotes", p.aid),
+            json!(null),
+            None,
+        )
+        .await;
+    assert_eq!(s, 200, "{rem}");
+    let link = &rem["links"][0];
+    assert_eq!(link["state"], "in_sync", "{link}");
+    assert_eq!(link["versions_ahead"], 0, "{link}");
+    assert_eq!(link["versions_behind"], 0, "{link}");
+    assert_eq!(link["threads_ahead"], 0, "{link}");
+    assert_eq!(link["threads_behind"], 0, "{link}");
+}
+
+#[tokio::test]
+async fn resolve_locally_and_reply_remotely_reopens_and_keeps_both_events() {
+    let p = Pair::new().await;
+    let sid = p.local_agent("fixer").await;
+    let rt = p
+        .hosted_thread("@agent check the header", element(), None)
+        .await;
+    let rtid = rt["id"].as_str().unwrap().to_string();
+    let tid = until("thread arrives locally", || async {
+        p.local_threads()
+            .await
+            .into_iter()
+            .next()
+            .and_then(|t| t["id"].as_str().map(str::to_string))
+    })
+    .await;
+    p.settled().await;
+
+    // Go offline, resolve locally as agent, and reply remotely as viewer.
+    p.local.state.linked.set_offline(true);
+    let (s, v) = p
+        .local_req(
+            reqwest::Method::POST,
+            &format!("/api/artifacts/{}/threads/{tid}/resolve", p.aid),
+            json!({"as": "agent"}),
+            Some(&sid),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["thread"]["status"], "resolved", "{v}");
+    p.sleeper.wait_for(BACKOFF_FIRST, 1).await;
+
+    let (s, v) = p
+        .public
+        .browser(
+            reqwest::Method::POST,
+            &format!("/api/artifacts/{}/threads/{rtid}/comments", p.raid),
+            json!({"body": "wait, also fix the padding"}),
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+
+    // Reconnect: conflict is detected, remote reply is mirrored, both sides end up open.
+    p.local.state.linked.set_offline(false);
+    p.sleeper.fire(BACKOFF_FIRST);
+    until("local thread reopens with remote reply", || async {
+        let ts = p.local_threads().await;
+        let t = ts.iter().find(|t| t["id"] == tid.as_str())?;
+        (t["status"] == "open" && bodies(t).contains(&"wait, also fix the padding".to_string()))
+            .then_some(())
+    })
+    .await;
+    p.settled().await;
+    assert_eq!(p.hosted_thread_by(&rtid).await["status"], "open");
+    assert!(p.local.store.outbox_of(&p.remote).unwrap().is_empty());
+
+    // Audit history keeps both the resolve and the conflict reopen.
+    let audit = p.local.store.events_after(0, 500).unwrap();
+    let kinds: Vec<&str> = audit
+        .iter()
+        .filter(|e| e.ids.artifact.as_deref() == Some(p.aid.as_str()))
+        .map(|e| e.kind.as_str())
+        .collect();
+    assert!(kinds.contains(&"thread.resolve"), "{kinds:?}");
+    assert!(kinds.contains(&"thread.reopen"), "{kinds:?}");
+
+    let (_, rem) = p
+        .local_req(
+            reqwest::Method::GET,
+            &format!("/api/artifacts/{}/remotes", p.aid),
+            json!(null),
+            None,
+        )
+        .await;
+    assert_eq!(rem["links"][0]["state"], "in_sync", "{rem}");
+}
+
+#[tokio::test]
+async fn resolve_remotely_and_agent_reply_locally_reopens_and_keeps_both_events() {
+    let p = Pair::new().await;
+    let sid = p.local_agent("fixer").await;
+    let rt = p
+        .hosted_thread("@agent adjust spacing", element(), None)
+        .await;
+    let rtid = rt["id"].as_str().unwrap().to_string();
+    let tid = until("thread arrives locally", || async {
+        p.local_threads()
+            .await
+            .into_iter()
+            .next()
+            .and_then(|t| t["id"].as_str().map(str::to_string))
+    })
+    .await;
+    p.settled().await;
+
+    // Go offline: remote viewer resolves, local agent replies concurrently.
+    p.local.state.linked.set_offline(true);
+    let (s, v) = p
+        .public
+        .browser(
+            reqwest::Method::POST,
+            &format!("/api/artifacts/{}/threads/{rtid}/resolve", p.raid),
+            json!({}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(p.hosted_thread_by(&rtid).await["status"], "resolved");
+
+    let (s, v) = p
+        .local_req(
+            reqwest::Method::POST,
+            &format!("/api/artifacts/{}/threads/{tid}/comments", p.aid),
+            json!({"body": "I adjusted the spacing to 16px", "author_kind": "agent"}),
+            Some(&sid),
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    p.sleeper.wait_for(BACKOFF_FIRST, 1).await;
+
+    // Reconnect: local agent reply goes up AND remote reopens so both sides are open.
+    p.local.state.linked.set_offline(false);
+    p.sleeper.fire(BACKOFF_FIRST);
+    until("remote has agent reply and is reopened", || async {
+        let ht = p.hosted_thread_by(&rtid).await;
+        (ht["status"] == "open"
+            && bodies(&ht).contains(&"I adjusted the spacing to 16px".to_string()))
+        .then_some(())
+    })
+    .await;
+    p.settled().await;
+    let lt = p
+        .local_threads()
+        .await
+        .into_iter()
+        .find(|t| t["id"] == tid.as_str())
+        .unwrap();
+    assert_eq!(lt["status"], "open", "{lt}");
+    let (_, rem) = p
+        .local_req(
+            reqwest::Method::GET,
+            &format!("/api/artifacts/{}/remotes", p.aid),
+            json!(null),
+            None,
+        )
+        .await;
+    assert_eq!(rem["links"][0]["state"], "in_sync", "{rem}");
+}
+
+#[tokio::test]
+async fn remotes_endpoint_reports_in_sync_ahead_behind_and_diverged_with_counts() {
+    let p = Pair::new().await;
+    async fn get_link(p: &Pair, refresh: bool) -> Value {
+        let path = if refresh {
+            format!("/api/artifacts/{}/remotes?refresh=true", p.aid)
+        } else {
+            format!("/api/artifacts/{}/remotes", p.aid)
+        };
+        let (s, v) = p
+            .local_req(reqwest::Method::GET, &path, json!(null), None)
+            .await;
+        assert_eq!(s, 200, "{v}");
+        v["links"][0].clone()
+    }
+
+    // 1. In sync
+    let l = get_link(&p, false).await;
+    assert_eq!(l["state"], "in_sync", "{l}");
+    assert_eq!(
+        (
+            &l["versions_ahead"],
+            &l["versions_behind"],
+            &l["threads_ahead"],
+            &l["threads_behind"]
+        ),
+        (&json!(0), &json!(0), &json!(0), &json!(0)),
+        "{l}"
+    );
+
+    // 2. Ahead on versions
+    let (s, v) = p
+        .local_req(
+            reqwest::Method::POST,
+            &format!("/api/artifacts/{}/versions", p.aid),
+            json!({"if_version": 1, "files": {"index.html": {"content": "<h1>v2</h1>", "encoding": "utf8"}}}),
+            None,
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    let l = get_link(&p, false).await;
+    assert_eq!(l["state"], "ahead", "{l}");
+    assert_eq!(
+        (&l["versions_ahead"], &l["behind"]),
+        (&json!(1), &json!(1)),
+        "{l}"
+    );
+
+    let (s, v) = post(
+        &p.local,
+        &format!("/api/artifacts/{}/push", p.aid),
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["link_state"]["state"], "in_sync", "{v}");
+    p.settled().await;
+
+    // 3. Ahead on threads (while offline)
+    p.local.state.linked.set_offline(true);
+    p.owner_thread(2, "local pending thread", whole()).await;
+    p.sleeper.wait_for(BACKOFF_FIRST, 1).await;
+    let l = get_link(&p, false).await;
+    assert_eq!(l["state"], "ahead", "{l}");
+    assert_eq!(
+        (&l["versions_ahead"], &l["threads_ahead"]),
+        (&json!(0), &json!(1)),
+        "{l}"
+    );
+
+    p.local.state.linked.set_offline(false);
+    p.sleeper.fire(BACKOFF_FIRST);
+    until("local thread synced", || async {
+        p.local
+            .store
+            .outbox_of(&p.remote)
+            .unwrap()
+            .is_empty()
+            .then_some(())
+    })
+    .await;
+    p.settled().await;
+    assert_eq!(get_link(&p, false).await["state"], "in_sync");
+
+    // 4. Behind on remote version AND remote thread via ?refresh=true
+    let (s, v) = p
+        .public
+        .cli(
+            reqwest::Method::POST,
+            &format!("/api/artifacts/{}/versions", p.raid),
+            Some(json!({"if_version": 2, "files": {"index.html": {"content": "<h1>remote v3</h1>", "encoding": "utf8"}}})),
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    p.hosted_thread("remote unsent behind", whole(), None).await;
+    let l = get_link(&p, true).await;
+    assert_eq!(l["state"], "behind", "{l}");
+    assert_eq!(l["versions_behind"], 1, "{l}");
+    assert_eq!(l["threads_behind"], 1, "{l}");
+
+    // 5. Diverged: local also publishes v3 (while remote has v3 and remote thread)
+    let (s, v) = p
+        .local_req(
+            reqwest::Method::POST,
+            &format!("/api/artifacts/{}/versions", p.aid),
+            json!({"if_version": 2, "files": {"index.html": {"content": "<h1>local v3</h1>", "encoding": "utf8"}}}),
+            None,
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    let l = get_link(&p, true).await;
+    assert_eq!(l["state"], "diverged", "{l}");
+    assert_eq!(l["versions_ahead"], 1, "{l}");
+    assert_eq!(l["versions_behind"], 1, "{l}");
+    assert_eq!(l["threads_behind"], 1, "{l}");
+}
+
+#[tokio::test]
+async fn a_remote_refusing_an_agent_session_falls_back_to_person_resolve_without_stalling() {
+    let p = Pair::new().await;
+    let rt = p
+        .hosted_thread("@agent please close", element(), None)
+        .await;
+    let rtid = rt["id"].as_str().unwrap().to_string();
+    let tid = until("thread arrives locally", || async {
+        p.local_threads()
+            .await
+            .into_iter()
+            .next()
+            .and_then(|t| t["id"].as_str().map(str::to_string))
+    })
+    .await;
+    p.settled().await;
+
+    // Resolve locally with a harness name the remote refuses on POST /api/sessions (400 invalid_args).
+    p.local
+        .store
+        .resolve_thread(
+            &clax_core::audit::AuditCtx::DAEMON,
+            &tid,
+            "agent:unknown_harness",
+        )
+        .unwrap();
+    p.local.state.linked.kick(Some(&p.remote));
+    until("remote thread resolves via person fallback", || async {
+        (p.hosted_thread_by(&rtid).await["status"] == "resolved").then_some(())
+    })
+    .await;
+    p.settled().await;
+    assert!(p.local.store.outbox_of(&p.remote).unwrap().is_empty());
+    assert!(
+        p.local
+            .state
+            .linked
+            .status(&p.remote)
+            .unreachable_since
+            .is_none(),
+        "4xx session refusal must not stall the remote as unreachable"
+    );
+}
+
+#[tokio::test]
+async fn retry_resets_backoff_and_reconciles_full() {
+    let p = Pair::new().await;
+    let t = p.owner_thread(1, "before outage", whole()).await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    until("thread goes up", || async {
+        (!p.hosted_threads().await.is_empty()).then_some(())
+    })
+    .await;
+    p.settled().await;
+
+    p.local.state.linked.set_offline(true);
+    let (s, v) = p
+        .local_req(
+            reqwest::Method::POST,
+            &format!("/api/artifacts/{}/threads/{tid}/comments", p.aid),
+            json!({"body": "during outage"}),
+            None,
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    // Transactional queueing: immediately pending in the comment response!
+    assert_eq!(
+        v["thread"]["comments"][1]["linked"]["state"], "pending",
+        "{v}"
+    );
+
+    let reply_state =
+        || async { p.local_threads().await[0]["comments"][1]["linked"]["state"].clone() };
+    // Back off to the cap so the row is marked failed.
+    let mut d = BACKOFF_FIRST;
+    while d < BACKOFF_CAP {
+        p.sleeper.wait_for(d, 1).await;
+        assert_eq!(reply_state().await, "pending", "at {d:?}");
+        p.sleeper.fire(d);
+        d = (d * 2).min(BACKOFF_CAP);
+    }
+    p.sleeper.wait_for(BACKOFF_CAP, 1).await;
+    assert_eq!(reply_state().await, "failed");
+
+    // Retry while still offline resets backoff to BACKOFF_FIRST (reads pending again).
+    let (s, v) = p
+        .local_req(
+            reqwest::Method::POST,
+            &format!("/api/artifacts/{}/remotes/{}/retry", p.aid, p.remote),
+            json!({}),
+            None,
+        )
+        .await;
+    assert_eq!((s, &v["retried"]), (200, &json!(1)), "{v}");
+    p.sleeper.wait_for(BACKOFF_FIRST, 1).await;
+    assert_eq!(reply_state().await, "pending");
+
+    // Publish a remote version while still offline, then bring remote online and fire Retry.
+    let (s, v) = p
+        .public
+        .cli(
+            reqwest::Method::POST,
+            &format!("/api/artifacts/{}/versions", p.raid),
+            Some(json!({"if_version": 1, "files": {"index.html": {"content": "<h1>remote v2</h1>", "encoding": "utf8"}}})),
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    p.local.state.linked.set_offline(false);
+    let (s, _) = p
+        .local_req(
+            reqwest::Method::POST,
+            &format!("/api/artifacts/{}/remotes/{}/retry", p.aid, p.remote),
+            json!({}),
+            None,
+        )
+        .await;
+    assert_eq!(s, 200);
+    until(
+        "reply synced and remote version refreshed via full reconciliation",
+        || async {
+            let (_, rem) = p
+                .local_req(
+                    reqwest::Method::GET,
+                    &format!("/api/artifacts/{}/remotes", p.aid),
+                    json!(null),
+                    None,
+                )
+                .await;
+            (rem["links"][0]["versions_behind"] == 1 && rem["links"][0]["threads_ahead"] == 0)
+                .then_some(())
+        },
+    )
+    .await;
+}

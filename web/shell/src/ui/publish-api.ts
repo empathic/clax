@@ -15,6 +15,9 @@ export type Remote = {
 /** How a link's threads' sync stands. */
 export type Sync = { unreachable_since: string | null; last_error: string | null; synced_at: string | null };
 
+/** Unified sync state of a linked artifact across versions and comment threads. */
+export type LinkState = "in_sync" | "ahead" | "behind" | "diverged";
+
 /** An artifact's public twin on one remote; its threads follow it (linked threads). */
 export type Link = {
   remote_id: string; remote_name: string | null; origin: string | null; url: string;
@@ -22,6 +25,12 @@ export type Link = {
    * token; its pushes and comments wait for a new sign-in, which keeps the link. */
   remote_status?: string | null;
   pushed_n: number; remote_n: number; auto: boolean; behind: number;
+  /** Unified link sync state across versions and threads. */
+  state?: LinkState;
+  versions_ahead?: number;
+  versions_behind?: number;
+  threads_ahead?: number;
+  threads_behind?: number;
   /** Local threads stay local; replies and resolves on linked threads still go up. */
   download_only?: boolean;
   sync?: Sync;

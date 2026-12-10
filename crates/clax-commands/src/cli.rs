@@ -30,7 +30,7 @@ pub enum Cmd {
     Serve(commands::serve::Args),
     /// Stop the running daemon.
     Stop,
-    /// Show whether a daemon is running, and which agents are working on what.
+    /// Show daemon status and working agents, or an artifact's version and thread link sync status (`clax status [artifact]`).
     Status(commands::status::Args),
     /// Publish a page (and files) as a new artifact or a new version.
     Publish(Box<commands::publish::Args>),
@@ -582,6 +582,19 @@ mod tests {
                 "{bad}: {e}"
             );
         }
+    }
+
+    #[test]
+    fn status_takes_optional_artifact_target() {
+        let Cmd::Status(a) = cli(&["clax", "status"]).cmd else {
+            panic!("status");
+        };
+        assert_eq!(a.target, None);
+        assert!(!a.start);
+        let Cmd::Status(a) = cli(&["clax", "status", "7q3k9mzx2b4t"]).cmd else {
+            panic!("status");
+        };
+        assert_eq!(a.target.as_deref(), Some("7q3k9mzx2b4t"));
     }
 
     #[test]

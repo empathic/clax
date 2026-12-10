@@ -81,11 +81,11 @@ use clax_store::SendTarget;
 use clax_store::approvals::Route;
 use clax_store::linked::{LinkedQuestion, MirrorComment, MirrorThread, OutboxRow, RemoteAuthor};
 use clax_store::questions::Close;
-use clax_store::remotes::RemoteLink;
+use clax_store::remotes::{Remote, RemoteLink};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::Notify;
 
@@ -312,13 +312,24 @@ async fn supervise(s: &AppState) {
         if tasks.contains_key(&rid) {
             continue;
         }
-        let (kick, retry) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-        let handle = clax_rt::spawn(run(s.clone(), rid.clone(), kick.clone(), retry.clone()));
+        let (kick, retry, full_sync) = (
+            Arc::new(Notify::new()),
+            Arc::new(Notify::new()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let handle = clax_rt::spawn(run(
+            s.clone(),
+            rid.clone(),
+            kick.clone(),
+            retry.clone(),
+            full_sync.clone(),
+        ));
         tasks.insert(
             rid,
             Task {
                 kick,
                 retry,
+                full_sync,
                 handle,
             },
         );
@@ -418,7 +429,13 @@ fn heartbeat(answer: &Result<Value, RemoteFail>) -> Heartbeat {
 }
 
 /// One remote's task.
-async fn run(s: AppState, rid: String, kick: Arc<Notify>, retry: Arc<Notify>) {
+async fn run(
+    s: AppState,
+    rid: String,
+    kick: Arc<Notify>,
+    retry: Arc<Notify>,
+    full_sync: Arc<AtomicBool>,
+) {
     let mut sync = Sync {
         s: s.clone(),
         rid: rid.clone(),
@@ -492,13 +509,19 @@ async fn run(s: AppState, rid: String, kick: Arc<Notify>, retry: Arc<Notify>) {
                     publish_outbox(&s, &rid).await;
                 }
                 // A local write meanwhile is queued (and shown pending)
-                // without trying the remote before the backoff ends.
+                // without trying the remote before the backoff ends. The
+                // owner's Retry tries at once and starts the backoff over,
+                // so what it retried reads as sending until the backoff
+                // reaches its cap again.
                 let wait = s.linked.sleeper.sleep(backoff);
                 tokio::pin!(wait);
                 loop {
                     tokio::select! {
                         _ = &mut wait => break,
-                        _ = retry.notified() => break,
+                        _ = retry.notified() => {
+                            backoff = Duration::ZERO;
+                            break;
+                        }
                         _ = kick.notified() => {
                             if scan(&s, &rid).await {
                                 publish_outbox(&s, &rid).await;
@@ -506,6 +529,7 @@ async fn run(s: AppState, rid: String, kick: Arc<Notify>, retry: Arc<Notify>) {
                         }
                     }
                 }
+                full_sync.store(false, Ordering::SeqCst);
                 full = true;
                 continue;
             }
@@ -522,19 +546,30 @@ async fn run(s: AppState, rid: String, kick: Arc<Notify>, retry: Arc<Notify>) {
         let poll = sync.poll();
         tokio::select! {
             r = poll => {
-                full = false;
+                full = full_sync.swap(false, Ordering::SeqCst);
                 if let Err(why) = r {
-                    // The next cycle meets the outage itself.
+                    // The next cycle meets the outage itself and reconciles fully.
                     tracing::debug!(remote = rid.as_str(), error = why.as_str(), "feedback poll failed");
                     sync.stale = true;
+                    full = true;
                     tokio::select! {
-                        _ = retry.notified() => {}
+                        _ = retry.notified() => { backoff = Duration::ZERO; }
                         _ = s.linked.sleeper.sleep(BACKOFF_FIRST) => {}
                     }
                 }
             }
-            _ = kick.notified() => { full = false; }
-            _ = s.linked.sleeper.sleep(BACKSTOP) => { full = true; }
+            _ = retry.notified() => {
+                backoff = Duration::ZERO;
+                full_sync.store(false, Ordering::SeqCst);
+                full = true;
+            }
+            _ = kick.notified() => {
+                full = full_sync.swap(false, Ordering::SeqCst);
+            }
+            _ = s.linked.sleeper.sleep(BACKSTOP) => {
+                full_sync.store(false, Ordering::SeqCst);
+                full = true;
+            }
         }
     }
 }
@@ -771,6 +806,25 @@ enum Sent {
     /// Waits (its version not pushed, or its thread not acknowledged yet).
     Waiting,
     /// The remote refused it: shown not sent, with the reason.
+    Refused(String),
+}
+
+/// Why opening a remote agent session failed.
+enum AgentClientErr {
+    /// Outage, token revoked, store error, or remote gone: stops the cycle.
+    Stop(Stop),
+    /// The remote refused the agent session itself (4xx, e.g., unknown harness
+    /// or session limit): fall back to acting in the sync's session instead of
+    /// stalling the sync loop.
+    Refused,
+}
+
+/// Outcome of attempting an up-send in an agent's session on the remote.
+enum AgentWrite {
+    Done(Value),
+    /// Fall back to sending as the person in the sync's session.
+    Fallback,
+    /// The remote refused the write itself (4xx).
     Refused(String),
 }
 
@@ -1439,24 +1493,31 @@ impl Sync {
         agents: &'a mut HashMap<String, (Client, String)>,
         name: &str,
         harness: &str,
-    ) -> Result<&'a (Client, String), Stop> {
+    ) -> Result<&'a (Client, String), AgentClientErr> {
         if !agents.contains_key(name) {
             let rid = self.rid.clone();
             let (remote, token) = self
                 .s
                 .store_call(move |st| Ok((st.find_remote(&rid)?, st.remote_token(&rid)?)))
-                .await?;
+                .await
+                .map_err(|e| AgentClientErr::Stop(Stop::from(e)))?;
             let (Some(remote), Some(token)) = (remote, token) else {
-                return Err(Stop::Gone);
+                return Err(AgentClientErr::Stop(Stop::Gone));
             };
             let mut c = Client::new(&remote.origin, Some(token));
             clax_rt::sendable(c.session_for(harness, name))
                 .await
-                .map_err(|f| stop_of(&f))?;
+                .map_err(|f| match classify(&f) {
+                    Some(stop) => AgentClientErr::Stop(stop),
+                    None => AgentClientErr::Refused,
+                })?;
             let sid = c.session().map(|s| s.0.clone()).unwrap_or_default();
             let v = clax_rt::sendable(c.get(&format!("/api/sessions/{sid}")))
                 .await
-                .map_err(|f| stop_of(&f))?;
+                .map_err(|f| match classify(&f) {
+                    Some(stop) => AgentClientErr::Stop(stop),
+                    None => AgentClientErr::Refused,
+                })?;
             let handle = v["session"]["agent_handle"]
                 .as_str()
                 .unwrap_or_default()
@@ -1469,9 +1530,9 @@ impl Sync {
     /// Writes `body` to `path` as local agent `name` there: refused as
     /// another agent's thread (the sync's own session holds it, from the
     /// feedback it was handed), the sync hands public thread `rtid` to the
-    /// agent's session and tries once more. `None` when the thread takes
-    /// no agent write there (not sent to an agent): it goes up as the
-    /// person.
+    /// agent's session and tries once more. Falls back to the person when the
+    /// thread takes no agent write there or the remote refuses opening an
+    /// agent session (4xx).
     #[allow(clippy::too_many_arguments)]
     async fn as_agent(
         &self,
@@ -1481,18 +1542,12 @@ impl Sync {
         path: &str,
         body: &Value,
         key: Option<&str>,
-    ) -> Result<Option<Value>, RemoteFail> {
-        let fail = |message: String| RemoteFail {
-            origin: String::new(),
-            status: None,
-            code: "unreachable".into(),
-            message,
-            body: Value::Null,
+    ) -> Result<AgentWrite, Stop> {
+        let (ac, handle) = match self.agent_client(agents, name, harness).await {
+            Ok(pair) => pair,
+            Err(AgentClientErr::Refused) => return Ok(AgentWrite::Fallback),
+            Err(AgentClientErr::Stop(stop)) => return Err(stop),
         };
-        let (ac, handle) = self
-            .agent_client(agents, name, harness)
-            .await
-            .map_err(|stop| fail(stop.reason().to_string()))?;
         let mut handed = false;
         loop {
             let wrote = match key {
@@ -1500,8 +1555,8 @@ impl Sync {
                 None => clax_rt::sendable(ac.post(path, body)).await,
             };
             match wrote {
-                Ok(v) if v.get("guidance").is_none() => return Ok(Some(v)),
-                Ok(_) => return Ok(None),
+                Ok(v) if v.get("guidance").is_none() => return Ok(AgentWrite::Done(v)),
+                Ok(_) => return Ok(AgentWrite::Fallback),
                 Err(f) if f.status == Some(409) && !handed => {
                     handed = true;
                     let c = self.client.as_ref().expect("connected");
@@ -1513,11 +1568,16 @@ impl Sync {
                     .await
                     .is_err()
                     {
-                        return Ok(None);
+                        return Ok(AgentWrite::Fallback);
                     }
                 }
-                Err(f) if f.status == Some(409) => return Ok(None),
-                Err(f) => return Err(f),
+                Err(f) if f.status == Some(409) => return Ok(AgentWrite::Fallback),
+                Err(f) => {
+                    return match classify(&f) {
+                        Some(stop) => Err(stop),
+                        None => Ok(AgentWrite::Refused(format!("{}: {}", f.code, f.message))),
+                    };
+                }
             }
         }
     }
@@ -1674,10 +1734,11 @@ impl Sync {
                             &json!({"body": body, "author_kind": "agent"}),
                             Some(&row.idem_key),
                         )
-                        .await
+                        .await?
                     {
-                        Ok(v) => answer = v,
-                        Err(f) => return fail(f),
+                        AgentWrite::Done(v) => answer = Some(v),
+                        AgentWrite::Fallback => {}
+                        AgentWrite::Refused(why) => return Ok(Sent::Refused(why)),
                     }
                 }
                 let v = match answer {
@@ -1696,6 +1757,17 @@ impl Sync {
                 if self.lose_answer() {
                     return Err(Stop::Unreachable("the answer was lost".into()));
                 }
+                // Concurrent remote resolve vs. local reply: an agent reply
+                // does not auto-reopen on the remote, so if both sides last
+                // agreed the thread was open and the remote is now resolved,
+                // reopen the remote thread explicitly so both events are kept.
+                if lt.synced_status == "open" && v["thread"]["status"].as_str() == Some("resolved")
+                {
+                    let reopen_path = format!("/api/artifacts/{raid}/threads/{rtid}/reopen");
+                    if let Err(f) = clax_rt::sendable(c.post(&reopen_path, &json!({}))).await {
+                        return fail(f);
+                    }
+                }
                 let rcid = v["comment"]["id"].as_str().map(str::to_string);
                 let seq = row.seq;
                 self.s
@@ -1707,6 +1779,65 @@ impl Sync {
                 let Some(rtid) = lt.remote_thread_id.clone() else {
                     return Ok(Sent::Waiting);
                 };
+                if kind == "resolve" {
+                    // Concurrent local resolve vs. remote reply: inspect the
+                    // remote thread first so a resolve never silently buries
+                    // unseen remote comments.
+                    let get_path = format!("/api/artifacts/{raid}/threads/{rtid}");
+                    match clax_rt::sendable(c.get(&get_path)).await {
+                        Ok(v) => {
+                            let rt = &v["thread"];
+                            let rcids: Vec<String> = rt["comments"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter(|cm| cm["withheld"] != true)
+                                .filter_map(|cm| cm["id"].as_str().map(str::to_string))
+                                .collect();
+                            let rid = self.rid.clone();
+                            let unseen = self
+                                .s
+                                .store_call(move |st| st.has_unseen_remote_comments(&rid, &rcids))
+                                .await?;
+                            if unseen {
+                                if rt["status"].as_str() == Some("resolved") {
+                                    let reopen_path =
+                                        format!("/api/artifacts/{raid}/threads/{rtid}/reopen");
+                                    if let Err(f) =
+                                        clax_rt::sendable(c.post(&reopen_path, &json!({}))).await
+                                    {
+                                        return fail(f);
+                                    }
+                                }
+                                self.mirror(link, rt).await?;
+                                let (tid, rid, seq, ctx) = (
+                                    row.thread_id.clone(),
+                                    self.rid.clone(),
+                                    row.seq,
+                                    self.s.feedback_ctx(),
+                                );
+                                self.s
+                                    .store_call(move |st| {
+                                        let t = st.reconcile_resolve_conflict(
+                                            &AuditCtx::DAEMON,
+                                            &tid,
+                                            &rid,
+                                            Some(seq),
+                                        )?;
+                                        crate::routes::threads::publish_thread(&ctx, st, &t);
+                                        Ok(())
+                                    })
+                                    .await?;
+                                return Ok(Sent::Acked);
+                            }
+                        }
+                        Err(f) => {
+                            if let Some(stop) = classify(&f) {
+                                return Err(stop);
+                            }
+                        }
+                    }
+                }
                 let path = format!("/api/artifacts/{raid}/threads/{rtid}/{kind}");
                 let mut done = false;
                 if kind == "resolve"
@@ -1721,10 +1852,11 @@ impl Sync {
                             &json!({"as": "agent"}),
                             None,
                         )
-                        .await
+                        .await?
                     {
-                        Ok(v) => done = v.is_some(),
-                        Err(f) => return fail(f),
+                        AgentWrite::Done(_) => done = true,
+                        AgentWrite::Fallback => {}
+                        AgentWrite::Refused(why) => return Ok(Sent::Refused(why)),
                     }
                 }
                 if !done && let Err(f) = clax_rt::sendable(c.post(&path, &json!({}))).await {
@@ -2003,12 +2135,16 @@ impl Sync {
         let Some(q) = q else {
             return Ok(Err("the question is gone".into()));
         };
-        let c = match &asker {
-            Some((name, harness)) => &self.agent_client(agents, name, harness).await?.0,
-            None => self.client.as_ref().expect("connected"),
+        let (c, used_agent) = match &asker {
+            Some((name, harness)) => match self.agent_client(agents, name, harness).await {
+                Ok((ac, _)) => (ac, true),
+                Err(AgentClientErr::Refused) => (self.client.as_ref().expect("connected"), false),
+                Err(AgentClientErr::Stop(stop)) => return Err(stop),
+            },
+            None => (self.client.as_ref().expect("connected"), false),
         };
         let sid = c.session().map(|s| s.0.clone()).unwrap_or_default();
-        if let Some((name, _)) = &asker {
+        if used_agent && let Some((name, _)) = &asker {
             // Before the try: one whose answer is lost may have made it.
             self.asked_in.insert(row.question_id.clone(), name.clone());
         }
@@ -2088,6 +2224,24 @@ impl Sync {
     /// other links go on. A read to the end clears it.
     async fn read(&mut self, l: &RemoteLink, full: bool) -> Result<(), Stop> {
         let c = self.client.as_ref().expect("connected");
+        if !l.followed && full {
+            match clax_rt::sendable(c.get(&format!("/api/artifacts/{}", l.remote_artifact_id)))
+                .await
+            {
+                Ok(v) => {
+                    if let Some(rv) = v["artifact"]["current_version"].as_u64() {
+                        self.s
+                            .linked
+                            .set_remote_version(&l.artifact_id, &self.rid, rv as u32);
+                    }
+                }
+                Err(f) => {
+                    if let Some(stop) = classify(&f) {
+                        return Err(stop);
+                    }
+                }
+            }
+        }
         let key = (l.artifact_id.clone(), l.remote_artifact_id.clone());
         let (page, max_pages) = (
             self.s.linked.read_limit(0, PAGE),
@@ -2183,9 +2337,15 @@ impl Sync {
             .linked
             .set_read_error(&l.artifact_id, &self.rid, cut_off);
         if stopped {
+            self.s
+                .linked
+                .set_threads_behind(&l.artifact_id, &self.rid, 1);
             return Ok(());
         }
         if !done {
+            self.s
+                .linked
+                .set_threads_behind(&l.artifact_id, &self.rid, 1);
             self.reading.insert(
                 key,
                 Resume {
@@ -2197,6 +2357,9 @@ impl Sync {
             self.more = true;
             return Ok(());
         }
+        self.s
+            .linked
+            .set_threads_behind(&l.artifact_id, &self.rid, 0);
         self.reading.remove(&key);
         if !newest.is_empty() && Some(&newest) != l.sync_cursor.as_ref() {
             let (aid, rid) = (l.artifact_id.clone(), self.rid.clone());
@@ -2209,7 +2372,7 @@ impl Sync {
 
     /// Writes public thread `rt` of link `l` here: the thread when new, its
     /// comments not here yet, its status and its send.
-    async fn mirror(&mut self, l: &RemoteLink, rt: &Value) -> Result<(), Stop> {
+    async fn mirror(&self, l: &RemoteLink, rt: &Value) -> Result<(), Stop> {
         let Some(rtid) = rt["id"].as_str().filter(|x| safe_id(x)).map(str::to_string) else {
             return Ok(());
         };
@@ -2278,7 +2441,7 @@ impl Sync {
             .store_call(move |st| {
                 let audit = AuditCtx::DAEMON;
                 let mut fresh_thread = false;
-                let lt = match st.linked_thread_by_remote(&rid, &rtid)? {
+                let mut lt = match st.linked_thread_by_remote(&rid, &rtid)? {
                     // Another public artifact's thread, listed under this
                     // link's: not written into that artifact's twin here.
                     Some(lt) if lt.remote_artifact_id != link.remote_artifact_id => {
@@ -2361,8 +2524,22 @@ impl Sync {
                 let mut touched = clax_core::feedback::Touched::default();
                 let mut changed = fresh_thread || !added.is_empty();
                 let mut t = st.get_thread(&tid)?.ok_or(clax_core::CoreError::NotFound)?;
-                // Its status there, unless a change here waits to go up.
-                if status != lt.synced_status && !st.status_pending(&tid)? {
+                // Concurrent local resolve vs. remote reply: new remote
+                // comment(s) arrived on a thread resolved locally while open on
+                // the remote. Reopen locally and drop any pending/failed resolve
+                // outbox row so the reply is never buried.
+                if !fresh_thread && !added.is_empty() && t.status == "resolved" && status == "open"
+                {
+                    t = st.reconcile_resolve_conflict(&audit, &tid, &rid, None)?;
+                    lt.synced_status = "open".to_string();
+                    changed = true;
+                }
+                // Its status there, unless a local status change waits to go up
+                // or a local reply is pending against a remote resolve.
+                if status != lt.synced_status
+                    && !st.status_pending(&tid)?
+                    && !(status == "resolved" && st.comment_pending(&tid)?)
+                {
                     // With its synced status in one write, so a scan
                     // between them does not queue it back up.
                     let (t2, w, flipped) = st.mirror_status(&audit, &tid, &status)?;
@@ -2459,6 +2636,114 @@ impl Sync {
             Err(f) => tracing::debug!(thread = tid, error = f.message.as_str(), "no remote clip"),
         }
     }
+}
+
+/// Best-effort bounded live probe of link `l` on connected remote `r` (used by
+/// `GET /api/artifacts/{aid}/remotes?refresh=true`). Reads the remote's
+/// `current_version` and counts remote threads differing from local
+/// `linked_threads`/`linked_comments`/`synced_status`, updating `s.linked`'s
+/// cached state. Returns `None` when offline, not connected, or unreachable.
+pub(crate) async fn probe_link(s: &AppState, l: &RemoteLink, r: &Remote) -> Option<(u32, usize)> {
+    if s.linked.offline.load(Ordering::SeqCst) || r.status != "connected" {
+        return None;
+    }
+    let rid = r.id.clone();
+    let token = s
+        .store_call(move |st| st.remote_token(&rid))
+        .await
+        .ok()
+        .flatten()?;
+    let c = Client::for_agent(s, &r.origin, Some(token));
+    let mut remote_version = None;
+    if !l.followed
+        && let Ok(v) =
+            clax_rt::sendable(c.get(&format!("/api/artifacts/{}", l.remote_artifact_id))).await
+        && let Some(rv) = v["artifact"]["current_version"].as_u64()
+    {
+        let rv = rv as u32;
+        s.linked
+            .set_remote_version(&l.artifact_id, &l.remote_id, rv);
+        remote_version = Some(rv);
+    }
+    let mut remote_threads: Vec<Value> = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut read_ok = true;
+    for _ in 0..MAX_PAGES {
+        let mut q = format!(
+            "/api/artifacts/{}/threads?include_resolved=true&limit={PAGE}",
+            l.remote_artifact_id
+        );
+        if let Some(cu) = &cursor {
+            q.push_str(&format!("&cursor={}", urlencode(cu)));
+        }
+        let Ok(v) = clax_rt::sendable(c.get(&q)).await else {
+            read_ok = false;
+            break;
+        };
+        remote_threads.extend(v["threads"].as_array().cloned().unwrap_or_default());
+        match v["next_cursor"].as_str() {
+            Some(n) if Some(n) != cursor.as_deref() => cursor = Some(n.to_string()),
+            _ => break,
+        }
+    }
+    if !read_ok {
+        return remote_version.map(|rv| {
+            (
+                rv,
+                s.linked
+                    .remote_state(&l.artifact_id, &l.remote_id)
+                    .threads_behind,
+            )
+        });
+    }
+    let (aid, rid) = (l.artifact_id.clone(), l.remote_id.clone());
+    let behind = s
+        .store_call(move |st| {
+            let linked: HashMap<String, clax_store::linked::LinkedThread> = st
+                .linked_threads_of(&aid, &rid)?
+                .into_iter()
+                .filter_map(|lt| lt.remote_thread_id.clone().map(|rtid| (rtid, lt)))
+                .collect();
+            let mut count = 0usize;
+            for rt in &remote_threads {
+                if rt["anchor_withheld"] == true {
+                    continue;
+                }
+                let Some(rtid) = rt["id"].as_str().filter(|x| safe_id(x)) else {
+                    continue;
+                };
+                let rcids: Vec<String> = rt["comments"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|cm| cm["withheld"] != true)
+                    .filter_map(|cm| cm["id"].as_str().map(str::to_string))
+                    .collect();
+                if let Some(lt) = linked.get(rtid) {
+                    let r_status = rt["status"].as_str().unwrap_or("open");
+                    if st.has_unseen_remote_comments(&rid, &rcids)? || r_status != lt.synced_status
+                    {
+                        count += 1;
+                    }
+                } else {
+                    // Check whether a deleted/unlinked pairing exists for this remote thread.
+                    if st.linked_thread_by_remote(&rid, rtid)?.is_some() {
+                        continue;
+                    }
+                    let first_seen = rt["comments"][0]["withheld"] != true
+                        && rt["comments"][0]["body"].is_string();
+                    if first_seen {
+                        count += 1;
+                    }
+                }
+            }
+            Ok(count)
+        })
+        .await
+        .ok()?;
+    s.linked
+        .set_threads_behind(&l.artifact_id, &l.remote_id, behind);
+    Some((remote_version.unwrap_or(l.remote_n), behind))
 }
 
 /// Whether a try of outbox row `row` may have made its thread or comment

@@ -21,7 +21,7 @@ type CloneT = Component<{ id: string }>;
 type ForkT = Component<{ shown: number; disabled: boolean; onFork(): void }>;
 type ShareT = Component<{ id: string; title: string; onComments?(on: boolean): void }>;
 type PermissionsT = Component<{ ctl: ArtifactController }>;
-type PublishT = Component<{ id: string; title: string; latest: number }>;
+type PublishT = Component<{ id: string; title: string; latest: number; threadRev?: unknown }>;
 
 let loaded: More | null = $state(null);
 let whoLoaded: typeof WhoT | null = $state(null);

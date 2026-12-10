@@ -10,6 +10,43 @@ use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
+/// Unified sync state of an artifact's link with a remote across versions and
+/// comment threads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkState {
+    InSync,
+    Ahead,
+    Behind,
+    Diverged,
+}
+
+/// Derives the unified [`LinkState`] from local-ahead and remote-ahead version
+/// and thread counts.
+pub fn link_state(
+    versions_ahead: u32,
+    versions_behind: u32,
+    threads_ahead: usize,
+    threads_behind: usize,
+) -> LinkState {
+    let ahead = versions_ahead > 0 || threads_ahead > 0;
+    let behind = versions_behind > 0 || threads_behind > 0;
+    match (ahead, behind) {
+        (false, false) => LinkState::InSync,
+        (true, false) => LinkState::Ahead,
+        (false, true) => LinkState::Behind,
+        (true, true) => LinkState::Diverged,
+    }
+}
+
+/// Cached remote-side observations for one artifact link: the remote copy's
+/// latest version number and how many remote threads differ from local.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LinkRemoteState {
+    pub remote_current_version: Option<u32>,
+    pub threads_behind: usize,
+}
+
 /// How one remote's sync stands.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct SyncStatus {
@@ -23,6 +60,7 @@ pub struct SyncStatus {
 pub struct Task {
     pub kick: Arc<Notify>,
     pub retry: Arc<Notify>,
+    pub full_sync: Arc<AtomicBool>,
     pub handle: clax_rt::JoinHandle<()>,
 }
 
@@ -38,6 +76,8 @@ pub struct Linked {
     /// What the last cycle could not read of each link, by its artifact
     /// and remote: a link only, while its remote's other links sync.
     pub read_errors: Mutex<HashMap<(String, String), String>>,
+    /// Cached remote-side version and thread diff counts per `(artifact_id, remote_id)`.
+    pub remote_state: Mutex<HashMap<(String, String), LinkRemoteState>>,
     /// Tests: requests to remotes fail as unreachable while set.
     pub offline: AtomicBool,
     /// Tests: while set, the threads followers' sessions were handed there
@@ -81,6 +121,7 @@ impl Linked {
             artifacts: Mutex::default(),
             status: Mutex::default(),
             read_errors: Mutex::default(),
+            remote_state: Mutex::default(),
             offline: AtomicBool::new(false),
             refuse_follows: AtomicBool::new(false),
             hold_routes: AtomicBool::new(false),
@@ -136,11 +177,25 @@ impl Linked {
         }
     }
 
-    /// Ends remote `rid`'s backoff now: its task tries again at once (the
-    /// owner's Retry). A local write during an outage only queues.
+    /// Wakes remote `rid`'s task (or every task for `None`) and requests a
+    /// full reconciliation cycle (`full = true`).
+    pub fn kick_full(&self, rid: Option<&str>) {
+        let tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        for (id, t) in tasks.iter() {
+            if rid.is_none_or(|r| r == id) {
+                t.full_sync.store(true, std::sync::atomic::Ordering::SeqCst);
+                t.kick.notify_one();
+            }
+        }
+    }
+
+    /// Ends remote `rid`'s backoff now: its task tries again at once, its
+    /// backoff started over (the owner's Retry). A local write during an
+    /// outage only queues.
     pub fn retry(&self, rid: &str) {
         let tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(t) = tasks.get(rid) {
+            t.full_sync.store(true, std::sync::atomic::Ordering::SeqCst);
             t.retry.notify_one();
             t.kick.notify_one();
         }
@@ -267,9 +322,94 @@ impl Linked {
         }
     }
 
+    /// Cached remote-side observations for artifact `aid`'s link to remote `rid`.
+    pub fn remote_state(&self, aid: &str, rid: &str) -> LinkRemoteState {
+        self.remote_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(aid.to_string(), rid.to_string()))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Records the latest observed remote version for artifact `aid`'s link to remote `rid`.
+    pub fn set_remote_version(&self, aid: &str, rid: &str, version: u32) {
+        let mut m = self.remote_state.lock().unwrap_or_else(|e| e.into_inner());
+        m.entry((aid.to_string(), rid.to_string()))
+            .or_default()
+            .remote_current_version = Some(version);
+    }
+
+    /// Records how many remote threads differ from local for artifact `aid`'s link to remote `rid`.
+    pub fn set_threads_behind(&self, aid: &str, rid: &str, n: usize) {
+        let mut m = self.remote_state.lock().unwrap_or_else(|e| e.into_inner());
+        m.entry((aid.to_string(), rid.to_string()))
+            .or_default()
+            .threads_behind = n;
+    }
+
+    /// Clears cached remote state and read errors for artifact `aid`'s link to remote `rid`.
+    pub fn clear_link_state(&self, aid: &str, rid: &str) {
+        let k = (aid.to_string(), rid.to_string());
+        self.remote_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&k);
+        self.read_errors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&k);
+    }
+
+    /// Clears cached remote state and read errors for all links of remote `rid`.
+    pub fn clear_remote_state(&self, rid: &str) {
+        self.remote_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(_, r), _| r != rid);
+        self.read_errors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(_, r), _| r != rid);
+        self.status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(rid);
+    }
+
     /// Changes how remote `rid` stands.
     pub fn set_status(&self, rid: &str, f: impl FnOnce(&mut SyncStatus)) {
         let mut m = self.status.lock().unwrap_or_else(|e| e.into_inner());
         f(m.entry(rid.to_string()).or_default());
+    }
+}
+
+#[cfg(test)]
+#[warn(clippy::disallowed_methods)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn link_state_reports_in_sync_ahead_behind_and_diverged() {
+        assert_eq!(link_state(0, 0, 0, 0), LinkState::InSync);
+        assert_eq!(link_state(1, 0, 0, 0), LinkState::Ahead);
+        assert_eq!(link_state(0, 0, 2, 0), LinkState::Ahead);
+        assert_eq!(link_state(1, 0, 2, 0), LinkState::Ahead);
+        assert_eq!(link_state(0, 1, 0, 0), LinkState::Behind);
+        assert_eq!(link_state(0, 0, 0, 3), LinkState::Behind);
+        assert_eq!(link_state(0, 1, 0, 3), LinkState::Behind);
+        assert_eq!(link_state(1, 1, 0, 0), LinkState::Diverged);
+        assert_eq!(link_state(1, 0, 0, 1), LinkState::Diverged);
+        assert_eq!(link_state(0, 1, 1, 0), LinkState::Diverged);
+        assert_eq!(link_state(0, 0, 1, 1), LinkState::Diverged);
+        assert_eq!(link_state(2, 3, 4, 5), LinkState::Diverged);
+        assert_eq!(
+            serde_json::to_string(&LinkState::InSync).unwrap(),
+            "\"in_sync\""
+        );
+        assert_eq!(
+            serde_json::to_string(&LinkState::Diverged).unwrap(),
+            "\"diverged\""
+        );
     }
 }

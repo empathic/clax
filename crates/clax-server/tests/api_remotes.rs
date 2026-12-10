@@ -1205,3 +1205,437 @@ async fn a_clax_app_sign_in_names_its_kind_to_the_remote() {
         .unwrap();
     assert!(!public.ts.store.is_person_device_grant(&gid).unwrap());
 }
+
+/// Spawns a local loopback server that answers `POST /api/sessions` with a
+/// valid session and every other request with HTTP `status` and `body`.
+async fn failing_remote(status: u16, content_type: &'static str, body: &'static str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://localhost:{}", listener.local_addr().unwrap().port());
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 65536];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let (st, ct, resp_body) = if first_line.starts_with("POST /api/sessions ") {
+                    (
+                        201u16,
+                        "application/json",
+                        r#"{"session":{"id":"s_stub","agent_handle":"stub"},"session_secret":"sec_stub"}"#,
+                    )
+                } else if first_line.starts_with("PATCH /api/sessions/") {
+                    (200u16, "application/json", r#"{"session":{"id":"s_stub"}}"#)
+                } else {
+                    (status, content_type, body)
+                };
+                let head = format!(
+                    "HTTP/1.1 {st} Status\r\ncontent-type: {ct}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    resp_body.len()
+                );
+                let _ = sock.write_all(head.as_bytes()).await;
+                let _ = sock.write_all(resp_body.as_bytes()).await;
+            });
+        }
+    });
+    origin
+}
+
+#[tokio::test]
+async fn a_failed_push_keeps_its_approval_reusable_and_persists_follow() {
+    let public = Public::new().await;
+    let local = TestServer::spawn().await;
+    let rid = connect(&local, &public).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let set_origin = |origin: &str| {
+        rusqlite::Connection::open(local.state.home.db_path())
+            .unwrap()
+            .execute(
+                "UPDATE remotes SET origin = ?2 WHERE id = ?1",
+                [rid.as_str(), origin],
+            )
+            .unwrap();
+    };
+    let sid = local.register_session("claude", "h-durable").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Part 1: Initial push with PUBLISH_ONCE fails with 413; retry WITHOUT
+    // question_id reuses the approval without opening a second question, and
+    // once succeeded, replaying question_id returns 409 approval_used.
+    let aid1 = local
+        .publish("First", &[("index.html", "<h1>v1</h1>")])
+        .await["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let push_path1 = format!("/api/artifacts/{aid1}/push");
+    let (s, v) = local_req(
+        &local,
+        reqwest::Method::POST,
+        &push_path1,
+        json!({}),
+        Some(&sid),
+    )
+    .await;
+    assert_eq!(s, 202, "{v}");
+    let qid1 = v["question_id"].as_str().unwrap().to_string();
+    local
+        .answer_question(&qid1, json!({"answers": [{"selected": ["Publish"]}]}))
+        .await;
+
+    let stub413 = failing_remote(
+        413,
+        "application/json",
+        r#"{"error":{"code":"body_too_large","message":"the request body is too large (limit: 16 MiB)"}}"#,
+    )
+    .await;
+    set_origin(&stub413);
+    let (s, v) = local_req(
+        &local,
+        reqwest::Method::POST,
+        &push_path1,
+        json!({"question_id": qid1}),
+        Some(&sid),
+    )
+    .await;
+    assert_eq!((s, code(&v)), (502, "remote_refused"), "{v}");
+    assert_eq!(v["error"]["remote_code"], "body_too_large", "{v}");
+    assert_eq!(v["error"]["remote_status"], 413, "{v}");
+    assert!(
+        v["error"]["message"].as_str().unwrap().contains("16 MiB"),
+        "{v}"
+    );
+    assert!(
+        local
+            .store
+            .push_approval(&qid1)
+            .unwrap()
+            .unwrap()
+            .used_at
+            .is_none(),
+        "failed push must not consume approval"
+    );
+
+    // Restore real remote and retry WITHOUT question_id: reuses existing approval.
+    set_origin(&public.origin);
+    let (s, v) = local_req(
+        &local,
+        reqwest::Method::POST,
+        &push_path1,
+        json!({}),
+        Some(&sid),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["status"], "pushed", "{v}");
+    assert!(
+        local
+            .store
+            .push_approval(&qid1)
+            .unwrap()
+            .unwrap()
+            .used_at
+            .is_some(),
+        "succeeded push spends approval"
+    );
+    // Replaying the spent question_id is still strictly single-use.
+    let (s, v) = local_req(
+        &local,
+        reqwest::Method::POST,
+        &push_path1,
+        json!({"question_id": qid1}),
+        Some(&sid),
+    )
+    .await;
+    assert_eq!((s, code(&v)), (409, "approval_used"), "{v}");
+
+    // Part 2: Retry WITH question_id after a non-JSON 502 failure succeeds.
+    let aid2 = local
+        .publish("Second", &[("index.html", "<h1>v1</h1>")])
+        .await["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let push_path2 = format!("/api/artifacts/{aid2}/push");
+    let (s, v) = local_req(
+        &local,
+        reqwest::Method::POST,
+        &push_path2,
+        json!({}),
+        Some(&sid),
+    )
+    .await;
+    assert_eq!(s, 202, "{v}");
+    let qid2 = v["question_id"].as_str().unwrap().to_string();
+    local
+        .answer_question(&qid2, json!({"answers": [{"selected": ["Publish"]}]}))
+        .await;
+    let stub502 = failing_remote(502, "text/html", "<html>Bad Gateway</html>").await;
+    set_origin(&stub502);
+    let (s, v) = local_req(
+        &local,
+        reqwest::Method::POST,
+        &push_path2,
+        json!({"question_id": qid2}),
+        Some(&sid),
+    )
+    .await;
+    assert_eq!(s, 502, "{v}");
+    set_origin(&public.origin);
+    let (s, v) = local_req(
+        &local,
+        reqwest::Method::POST,
+        &push_path2,
+        json!({"question_id": qid2}),
+        Some(&sid),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    let (s, v) = local_req(
+        &local,
+        reqwest::Method::POST,
+        &push_path2,
+        json!({"question_id": qid2}),
+        Some(&sid),
+    )
+    .await;
+    assert_eq!((s, code(&v)), (409, "approval_used"), "{v}");
+
+    // Part 3: Existing linked artifact (`auto = false`): owner chooses
+    // "Publish and push new versions", first push fails with 413 -> `auto` is
+    // persisted immediately so retries and newer versions succeed without asking.
+    assert!(
+        !local.store.remote_link(&aid1, &rid).unwrap().unwrap().auto,
+        "linked with auto=false"
+    );
+    version(
+        &local,
+        &aid1,
+        1,
+        json!({"files": files(&[("index.html", "<h1>v2</h1>")])}),
+        Some(&sid),
+    )
+    .await;
+    let (s, v) = local_req(
+        &local,
+        reqwest::Method::POST,
+        &push_path1,
+        json!({}),
+        Some(&sid),
+    )
+    .await;
+    assert_eq!(s, 202, "{v}");
+    let qid3 = v["question_id"].as_str().unwrap().to_string();
+    local
+        .answer_question(
+            &qid3,
+            json!({"answers": [{"selected": ["Publish and push new versions"]}]}),
+        )
+        .await;
+    set_origin(&stub413);
+    let (s, v) = local_req(
+        &local,
+        reqwest::Method::POST,
+        &push_path1,
+        json!({"question_id": qid3}),
+        Some(&sid),
+    )
+    .await;
+    assert_eq!((s, code(&v)), (502, "remote_refused"), "{v}");
+    assert!(
+        local.store.remote_link(&aid1, &rid).unwrap().unwrap().auto,
+        "PUBLISH_FOLLOW persists auto=true immediately even when push fails"
+    );
+    set_origin(&public.origin);
+    version(
+        &local,
+        &aid1,
+        2,
+        json!({"files": files(&[("index.html", "<h1>v3</h1>")])}),
+        Some(&sid),
+    )
+    .await;
+    let (s, v) = local_req(
+        &local,
+        reqwest::Method::POST,
+        &push_path1,
+        json!({}),
+        Some(&sid),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["link"]["pushed_n"], 3, "{v}");
+}
+
+#[tokio::test]
+async fn updating_a_linked_artifact_sends_only_changed_files_and_deletions() {
+    use axum::body::Body;
+    use axum::extract::Request;
+    use axum::routing::any;
+    use std::sync::{Arc, Mutex};
+
+    let public = Public::new().await;
+    let recorded: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+    let rec_clone = recorded.clone();
+    let target_base = public.ts.base.clone();
+    let target_host = format!("localhost:{}", public.ts.addr.port());
+    let http = reqwest::Client::new();
+
+    // Transparent loopback proxy in front of `public` that records JSON bodies
+    // of `POST /api/artifacts/.../versions` requests.
+    let app = axum::Router::new().fallback(any(move |req: Request| {
+        let rec = rec_clone.clone();
+        let target_base = target_base.clone();
+        let target_host = target_host.clone();
+        let http = http.clone();
+        async move {
+            let method = req.method().clone();
+            let path_q = req
+                .uri()
+                .path_and_query()
+                .map(|p| p.as_str().to_string())
+                .unwrap_or_else(|| "/".to_string());
+            let headers = req.headers().clone();
+            let bytes = axum::body::to_bytes(req.into_body(), 32 << 20)
+                .await
+                .unwrap();
+            if method == axum::http::Method::POST
+                && path_q.ends_with("/versions")
+                && let Ok(v) = serde_json::from_slice::<Value>(&bytes)
+            {
+                rec.lock().unwrap().push((path_q.clone(), v));
+            }
+            let mut out = http.request(method, format!("{target_base}{path_q}"));
+            for (k, v) in &headers {
+                if k == HOST {
+                    out = out.header(HOST, &target_host);
+                } else if k != axum::http::header::CONTENT_LENGTH {
+                    out = out.header(k, v);
+                }
+            }
+            out = out.body(bytes.to_vec());
+            let res = out.send().await.unwrap();
+            let status = res.status();
+            let resp_headers = res.headers().clone();
+            let resp_bytes = res.bytes().await.unwrap();
+            let mut builder = axum::http::Response::builder().status(status);
+            for (k, v) in &resp_headers {
+                if k != axum::http::header::CONTENT_LENGTH
+                    && k != axum::http::header::TRANSFER_ENCODING
+                {
+                    builder = builder.header(k, v);
+                }
+            }
+            builder.body(Body::from(resp_bytes)).unwrap()
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_origin = format!("http://localhost:{}", listener.local_addr().unwrap().port());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let local = TestServer::spawn().await;
+    let rid = connect(&local, &public).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    rusqlite::Connection::open(local.state.home.db_path())
+        .unwrap()
+        .execute(
+            "UPDATE remotes SET origin = ?2 WHERE id = ?1",
+            [rid.as_str(), proxy_origin.as_str()],
+        )
+        .unwrap();
+
+    // v1: index.html + media1.bin + keep.txt
+    let aid = local
+        .publish(
+            "Media",
+            &[
+                ("index.html", "<h1>v1</h1>"),
+                ("media1.bin", "payload-one"),
+                ("keep.txt", "unchanged-text"),
+            ],
+        )
+        .await["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (s, v) = owner_post(&local, &format!("/api/artifacts/{aid}/push"), json!({})).await;
+    assert_eq!(s, 200, "{v}");
+    let remote_aid = v["link"]["remote_artifact_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // v2: adds media2.bin, carries media1.bin & keep.txt forward unchanged.
+    version(
+        &local,
+        &aid,
+        1,
+        json!({"files": files(&[("index.html", "<h1>v2</h1>"), ("media2.bin", "payload-two")])}),
+        None,
+    )
+    .await;
+    let (s, v) = owner_post(&local, &format!("/api/artifacts/{aid}/push"), json!({})).await;
+    assert_eq!(s, 200, "{v}");
+
+    // v3: deletes media1.bin, keeps keep.txt and media2.bin.
+    version(
+        &local,
+        &aid,
+        2,
+        json!({"files": {"index.html": {"content": "<h1>v3</h1>", "encoding": "utf8"}, "media1.bin": null}}),
+        None,
+    )
+    .await;
+    let (s, v) = owner_post(&local, &format!("/api/artifacts/{aid}/push"), json!({})).await;
+    assert_eq!(s, 200, "{v}");
+
+    // Inspect recorded POST .../versions payloads.
+    let recs = recorded.lock().unwrap().clone();
+    assert_eq!(recs.len(), 2, "{recs:?}");
+    let v2_files = recs[0].1["files"].as_object().unwrap();
+    assert!(v2_files.contains_key("index.html"), "{v2_files:?}");
+    assert!(v2_files.contains_key("media2.bin"), "{v2_files:?}");
+    assert!(
+        !v2_files.contains_key("media1.bin"),
+        "v2 delta must not re-send unchanged media1.bin: {v2_files:?}"
+    );
+    assert!(
+        !v2_files.contains_key("keep.txt"),
+        "v2 delta must not re-send unchanged keep.txt: {v2_files:?}"
+    );
+
+    let v3_files = recs[1].1["files"].as_object().unwrap();
+    assert!(v3_files.contains_key("index.html"), "{v3_files:?}");
+    assert_eq!(
+        v3_files.get("media1.bin"),
+        Some(&Value::Null),
+        "v3 delta must send null for deleted media1.bin: {v3_files:?}"
+    );
+    assert!(
+        !v3_files.contains_key("media2.bin") && !v3_files.contains_key("keep.txt"),
+        "v3 delta must omit unchanged files: {v3_files:?}"
+    );
+
+    // Verify remote v2 and v3 stored manifests retained carried files and dropped media1.bin.
+    let raid_id = ArtifactId::parse(&remote_aid).unwrap();
+    let remote_versions = public.ts.store.list_versions(&raid_id).unwrap();
+    assert_eq!(remote_versions.len(), 3);
+    assert!(remote_versions[1].files.contains_key("media1.bin"));
+    assert!(remote_versions[1].files.contains_key("media2.bin"));
+    assert!(remote_versions[1].files.contains_key("keep.txt"));
+    assert!(!remote_versions[2].files.contains_key("media1.bin"));
+    assert!(remote_versions[2].files.contains_key("media2.bin"));
+    assert!(remote_versions[2].files.contains_key("keep.txt"));
+}

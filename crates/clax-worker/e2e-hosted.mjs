@@ -125,24 +125,42 @@ async function tool(base, token, name, args) {
   return { error: r.result?.isError === true, text, json };
 }
 
-/** The status of a POST to `path` whose body is `mib` MiB: declared so by
+/** The answer to a POST to `path` whose body is `mib` MiB: declared so by
  * its `Content-Length`, or chunked with no length, written 1 MiB at a time
- * until the answer comes; `extra` headers beside. */
+ * until the answer comes; `extra` headers beside. Its `status`, whether
+ * every byte of the body had been written when it came (`whole`), and any
+ * JSON response `body`. */
 function oversized(base, path, chunked, mib = 97, extra = {}) {
   const total = mib * 1024 * 1024;
   const chunk = Buffer.alloc(1024 * 1024, 0x20);
   return new Promise((resolve, reject) => {
     const u = new URL(path, base);
     const headers = { "content-type": "application/json", origin: base, ...extra, ...(chunked ? {} : { "content-length": String(total) }) };
+    let answered = false;
+    let settled = false;
+    let sent = 0;
     const req = request({ host: u.hostname, port: u.port, path: u.pathname, method: "POST", headers }, (res) => {
-      res.resume();
-      req.destroy();
-      resolve(res.statusCode);
+      answered = true;
+      const whole = sent >= total;
+      let text = "";
+      res.setEncoding("utf8");
+      res.on("data", (d) => (text += d));
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        let body = null;
+        try {
+          body = JSON.parse(text);
+        } catch {
+          // non-JSON refusal
+        }
+        req.destroy();
+        resolve({ status: res.statusCode, whole, body });
+      };
+      res.on("end", done);
+      res.on("aborted", done);
     });
     req.on("error", (e) => (answered ? undefined : reject(e)));
-    let answered = false;
-    req.on("response", () => (answered = true));
-    let sent = 0;
     const more = () => {
       while (!answered && sent < total) {
         sent += chunk.length;
@@ -344,23 +362,51 @@ async function main() {
 
     // A body over the largest any route takes, or than the isolate could
     // hold beside what it is made into (past 16 MiB with a credential, past
-    // 256 KiB without one), is refused before it is read whole, and the
+    // 256 KiB without one), is refused without being kept, and the
     // instance keeps answering. The Worker refuses a declared length; the
-    // object, a chunked body once it is past the limit. Under `wrangler
-    // dev` the request after an answer to a body still being sent can fail
-    // (its proxy loses the connection), so one that may fail follows each.
-    // The same proxy can lose the answer itself while bytes are arriving,
-    // so the body with no credential stops one byte past its limit and
-    // stays open: the 413 answers that byte, before the body's end.
+    // object, a chunked body once it is past the limit. A body with a
+    // credential that ends within 32 MiB is read to its end first, so the
+    // client that is still sending it hears the answer; one past that, or
+    // with no credential, is answered while it is still being sent. Under
+    // `wrangler dev` the request after such an answer can fail (its proxy
+    // loses the connection), so one that may fail follows each.
     const settle = () => fetch(`${origin}/healthz`).catch(() => undefined);
     const bearer = { authorization: `Bearer ${TOKEN}` };
     const anonymous = await oversized(origin, "/api/hosted/setup", false, 1);
-    check(anonymous === 413, "a body declared over 256 KiB with no credential is refused 413", anonymous);
-    check((await oversized(origin, "/api/artifacts", false, 17, bearer)) === 413, "a body declared over 16 MiB is refused 413");
-    check((await oversized(origin, "/api/hosted/setup", false)) === 413, "a body declared over 96 MiB is refused 413");
-    const chunked16 = await oversized(origin, "/api/artifacts", true, 17, bearer);
-    check(chunked16 === 413, "a chunked body past 16 MiB is refused 413", chunked16);
+    check(
+      anonymous.status === 413 &&
+        anonymous.body?.error?.code === "body_too_large" &&
+        String(anonymous.body?.error?.message ?? "").includes("256 KiB"),
+      "a body declared over 256 KiB with no credential is refused 413 naming 256 KiB",
+      anonymous,
+    );
     await settle();
+    const declared16 = await oversized(origin, "/api/artifacts", false, 17, bearer);
+    check(
+      declared16.status === 413 &&
+        declared16.whole &&
+        declared16.body?.error?.code === "body_too_large" &&
+        String(declared16.body?.error?.message ?? "").includes("16 MiB"),
+      "a body declared over 16 MiB is refused 413 naming 16 MiB once it was read to its end",
+      declared16,
+    );
+    const declared32 = await oversized(origin, "/api/artifacts", false, 33, bearer);
+    check(declared32.status === 413, "a body declared past 32 MiB is refused 413 unread", declared32);
+    await settle();
+    check((await oversized(origin, "/api/hosted/setup", false)).status === 413, "a body declared over 96 MiB is refused 413");
+    await settle();
+    // Well past the limit, so the answer would come mid-body unless the
+    // rest is read first (`wrangler dev` reads a declared body whole
+    // itself, and a little past the limit may already be sent).
+    const chunked16 = await oversized(origin, "/api/artifacts", true, 30, bearer);
+    check(
+      chunked16.status === 413 &&
+        chunked16.whole &&
+        chunked16.body?.error?.code === "body_too_large" &&
+        String(chunked16.body?.error?.message ?? "").includes("16 MiB"),
+      "a chunked body past 16 MiB is refused 413 naming 16 MiB once it was read to its end",
+      chunked16,
+    );
     const chunkedAnonymous = await unended(origin, "/api/hosted/setup", 256 * 1024 + 1);
     check(chunkedAnonymous === 413, "a chunked body with no credential is refused 413 one byte past 256 KiB, before its end", chunkedAnonymous);
     await settle();
