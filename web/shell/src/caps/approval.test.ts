@@ -11,11 +11,17 @@ describe("the approval bar's copy", () => {
     // New hosts on an approved net, and a first declaration.
     expect(barText({ version: 2, capabilities: [], hosts: ["b.example.com"], declaration_sha256: SHA })).toBe("v2 asks for: the internet (b.example.com)");
     expect(barText({ version: 1, capabilities: ["shell", "account"], hosts: [], declaration_sha256: SHA })).toBe("v1 asks for: Clax's controls, sign-in");
+    expect(barText({ version: 3, capabilities: ["bot"], hosts: [], declaration_sha256: SHA })).toBe("v3 asks for: ClaxBot agents");
   });
 
   it("each item says what approving lets the page do", () => {
     expect(pendingItems({ version: 1, capabilities: ["sample"], hosts: [], declaration_sha256: SHA })[0].detail)
       .toBe("Ask Claude, paid for by this machine's Anthropic API key, within a daily spending cap.");
+    // Approving `bot` says who pays before any run spends, and that it grants nothing on a pack.
+    const bot = pendingItems({ version: 1, capabilities: ["bot"], hosts: [], declaration_sha256: SHA })[0];
+    expect(bot.label).toBe("ClaxBot agents");
+    expect(bot.detail).toContain("spend your ClaxBot credits");
+    expect(bot.detail).toContain("Each pack is approved on its own");
   });
 });
 

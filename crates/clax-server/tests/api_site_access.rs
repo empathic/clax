@@ -1154,6 +1154,57 @@ impl Site {
     }
 }
 
+/// A page's own `db` writes through the site API are held to the packs'
+/// rule on `clax:agents` (Pack API reference 6.4), as every other writer
+/// is: an invalid variant is 400 `invalid_argument` whose message starts
+/// with the refusal's code, and nothing is stored.
+#[tokio::test]
+async fn a_page_s_write_of_a_variant_is_checked() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let r = site
+        .ts
+        .post_json(
+            "/api/artifacts",
+            json!({
+                "title": "Agents",
+                "capabilities": {"db": {"rules": [
+                    {"path": "clax:agents", "read": "public", "write": "public"}
+                ]}},
+                "files": {"index.html": {"content": "<h1>Agents</h1>", "encoding": "utf8"}}
+            }),
+        )
+        .await;
+    assert_eq!(r.status(), 201);
+    let aid = r.json::<Value>().await.unwrap()["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (s, v) = site.site_access(&owner, &aid, "world").await;
+    assert_eq!(s, 200, "{v}");
+    let put = |data: Value| {
+        site.visitor_api(
+            &aid,
+            reqwest::Method::PUT,
+            "docs/clax:agents/mine",
+            Some(json!({"data": data})),
+        )
+    };
+    let r = put(json!({"base": "board/groomer", "allow": "board.*"})).await;
+    assert_eq!(r.status(), 400);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["error"]["code"], "invalid_argument", "{v}");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("invalid_field: /allow: "),
+        "{v}"
+    );
+    let r = put(json!({"base": "board/groomer", "allow": ["board.cards"]})).await;
+    assert_eq!(r.status(), 200, "a variant is stored");
+}
+
 #[tokio::test]
 async fn a_world_site_is_served_to_anyone_and_its_page_is_not() {
     let site = Site::new().await;

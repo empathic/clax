@@ -2014,9 +2014,14 @@ impl Store {
             None => p,
         };
         // The packs it carries, checked before anything of it is written
-        // (`crate::packs`).
+        // (`crate::packs`); a pushed commit refused before for its packs'
+        // tests is answered from what was kept of them.
+        let kept_only = match step {
+            VersionStep::Adopt(commit) => self.push_refused_for_tests(id, commit)?,
+            _ => false,
+        };
         let packs = self
-            .version_packs_to_record(id, expected, p, &carried, prev)
+            .version_packs_to_record(id, expected, p, &carried, prev, kept_only)
             .await?;
         self.clear_stray_locked(id, n, p.step.as_deref()).await?;
         // The step's mark as the store holds it now: a new one once its
@@ -2188,6 +2193,7 @@ impl Store {
                 &self.now(),
             )?;
             super::packs::record_in(tx, id, n, &packs)?;
+            super::pack_tests::carry_in(self, tx, ctx, id, &packs, None)?;
             // Last, so it sees the artifact as the version leaves it (its
             // capabilities among them).
             let extra = then(tx, n)?;

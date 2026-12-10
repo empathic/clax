@@ -21,25 +21,39 @@
 //!   (section 10), which only a valid pack has;
 //! - [`read_library`] reads `lib.js` as a module without running it
 //!   (section 8.3); [`Library::stripped`] is its text with the export
-//!   syntax blanked (S′ of section 8.4), and [`library_body`] the body
-//!   the sandbox runs for one call;
+//!   syntax blanked (S′ of section 8.4), [`library_body`] the body
+//!   the sandbox runs for one call, and [`page_module`] the module the
+//!   clax's own page runs it as (section 8.11);
 //! - [`manifest::read`], [`read_skill`], [`read_agent`] and [`read_case`]
 //!   check one file each, and [`variant::check_write`] a write of a
-//!   variant (section 6.4);
+//!   variant (section 6.4), which [`variant::WriteCheck`] makes of every
+//!   document write an artifact's store makes;
+//! - [`approved::approved_agent`] reads an agent from the files an
+//!   approval kept of its pack's hash, and [`approved::resolve`] what a
+//!   run of it, or of a variant of it, holds, or why its start is refused
+//!   (sections 5.5, 6.5 and 11.2);
 //! - [`CollectionPattern`] and [`covered`] are `needs.db`'s patterns and
 //!   whether they reach a collection (section 3);
 //! - [`pack_hash`] is the pack hash;
 //! - [`judge_case`] judges a case by what its call was [`Observed`] to
 //!   do, with section 7.4's [`json_equal`] and [`documents_diff`],
-//!   into a [`Verdict`] (running the call is `clax-pack-run`'s).
+//!   into a [`Verdict`] (running the call is `clax-pack-run`'s); an
+//!   eval ([`EvalCase`], Pack API 1.1, section 7.7) is a [`Case`] too,
+//!   read with the rest; [`judge_eval`] judges one trial of it by what
+//!   its run was [`EvalObserved`] to do, into a [`TrialVerdict`],
+//!   [`case_status`] a tier's trials, and [`cheapest`] the tiers (running
+//!   the trials is the server's).
 //!
 //! It holds no file, clock or thread of its own, and builds for wasm32:
 //! reading a directory from disk is its caller's.
 
+pub mod approved;
 mod check;
 pub mod collection;
 mod doc;
 mod entries;
+mod eval;
+mod eval_case;
 mod hash;
 mod library;
 pub mod manifest;
@@ -60,12 +74,20 @@ pub use check::{
 };
 pub use collection::{CollectionPattern, PatternError, covered};
 pub use entries::{
-    Agent, Case, Documents, Files, Limits, Outcome, Skill, Store, Text, read_agent, read_case,
-    read_skill,
+    Agent, Case, Documents, Files, LibraryTest, Limits, Outcome, Skill, Store, Text, read_agent,
+    read_case, read_skill,
+};
+pub use eval::{
+    End, EvalObserved, Failure, TrialVerdict, case_status, cheapest, judge_eval, matches,
+};
+pub use eval_case::{
+    AgentKinds, AgentOf, DocumentCount, EvalCase, EvalExpect, FIXTURES_DIR, Matcher, PageAnswer,
+    PageReply, fixture_path,
 };
 pub use hash::{PackHash, pack_hash};
 pub use library::{
-    BODY_PREFIX, Export, Library, SHADOWED, library_body, read_library, strip_exports,
+    BODY_PREFIX, Export, Library, MODULE_PREFIX, SHADOWED, library_body, page_module, read_library,
+    strip_exports,
 };
 pub use manifest::Manifest;
 pub use refusal::{Code, Fail, Place, Refusal, Step};

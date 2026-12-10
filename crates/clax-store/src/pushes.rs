@@ -328,6 +328,28 @@ impl Store {
 
     /// Records `version.push_refused` for `commit` of `id`, pushed by
     /// `pusher`, unless an earlier one names it.
+    /// Whether pushed commit `commit` of `id` was refused before for its
+    /// packs' tests (`version.push_refused` with `tests_failed` or
+    /// `tests_inconclusive`): a reconcile then answers its packs from what
+    /// was kept of their tests and runs none again.
+    pub(super) fn push_refused_for_tests(&self, id: &ArtifactId, commit: &str) -> Result<bool> {
+        self.with_read(|c| {
+            Ok(c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM audit_events
+                 WHERE artifact_id = ?1 AND kind = ?2 AND json_extract(body, '$.commit') = ?3
+                   AND json_extract(body, '$.reason') IN (?4, ?5))",
+                params![
+                    id.as_str(),
+                    AuditKind::VersionPushRefused.as_str(),
+                    commit,
+                    clax_core::packs::CODE_TESTS_FAILED,
+                    clax_core::packs::CODE_TESTS_INCONCLUSIVE
+                ],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
     fn record_push_refused(
         &self,
         ctx: &AuditCtx,
@@ -646,24 +668,36 @@ pub(super) fn push_refused(commit: &str) -> CoreError {
 pub const PUSH_REFUSAL_DETAIL_BYTES: usize = 16 * 1024;
 
 /// What a `version.push_refused` record keeps of a pack refusal `r`: its
-/// sentence and its detail's members (`refusals`, …); when that is over
-/// [`PUSH_REFUSAL_DETAIL_BYTES`] as JSON, the refusals that fit, in order,
-/// and `cut`, how many were left out.
+/// sentence and its detail's members (`refusals`, or the tests' `packs`,
+/// …); when that is over [`PUSH_REFUSAL_DETAIL_BYTES`] as JSON, the
+/// refusals, or the packs' cases, that fit, in order, and `cut`, how many
+/// were left out.
 fn push_refusal_detail(r: &clax_core::packs::PackRefused) -> serde_json::Value {
     let mut detail = r.detail.clone();
     detail.insert("message".into(), serde_json::json!(r.message));
     let size = |d: &serde_json::Map<String, serde_json::Value>| {
         serde_json::to_vec(d).map_or(usize::MAX, |b| b.len())
     };
+    // The last case listed of the last pack that lists one.
+    let pop_case = |detail: &mut serde_json::Map<String, serde_json::Value>| {
+        let packs = detail.get_mut("packs")?.as_array_mut()?;
+        packs
+            .iter_mut()
+            .rev()
+            .find_map(|p| p.get_mut("cases")?.as_array_mut()?.pop())
+    };
     let mut cut = 0usize;
     while size(&detail) > PUSH_REFUSAL_DETAIL_BYTES {
-        match detail.get_mut("refusals") {
-            Some(serde_json::Value::Array(list)) if !list.is_empty() => {
-                list.pop();
+        let popped = match detail.get_mut("refusals") {
+            Some(serde_json::Value::Array(list)) if !list.is_empty() => list.pop(),
+            _ => pop_case(&mut detail),
+        };
+        match popped {
+            Some(_) => {
                 cut += 1;
                 detail.insert("cut".into(), serde_json::json!(cut));
             }
-            _ => {
+            None => {
                 // Nothing left to shorten: the sentence, cut too.
                 let mut message = r.message.clone();
                 let mut end = message.len().min(PUSH_REFUSAL_DETAIL_BYTES / 2);
@@ -746,6 +780,38 @@ fn push_note(
 #[warn(clippy::disallowed_methods)]
 mod tests {
     use super::*;
+
+    /// A pushed commit refused for its packs' tests keeps the failing
+    /// cases, by name, within the record's bound: the cases past it are
+    /// left out, last first, and counted.
+    #[test]
+    fn a_test_refusal_keeps_the_cases_that_fit_and_counts_the_rest() {
+        let case = |n: usize| {
+            serde_json::json!({"name": format!("case-{n}"), "status": "failed",
+                "expected": {"result": "x".repeat(4000)}, "got": {"result": 1}})
+        };
+        let mut detail = serde_json::Map::new();
+        detail.insert(
+            "packs".into(),
+            serde_json::json!([{"pack": "board", "cases": (0..6).map(case).collect::<Vec<_>>()}]),
+        );
+        let r = clax_core::packs::PackRefused {
+            code: clax_core::packs::CODE_TESTS_FAILED,
+            message: "packs/board: 6 of 6 tests failed".into(),
+            detail,
+        };
+        let kept = push_refusal_detail(&r);
+        assert!(serde_json::to_vec(&kept).unwrap().len() <= PUSH_REFUSAL_DETAIL_BYTES);
+        let names: Vec<&str> = kept["packs"][0]["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["case-0", "case-1", "case-2"]);
+        assert_eq!(kept["cut"], 3);
+        assert_eq!(kept["message"], "packs/board: 6 of 6 tests failed");
+    }
 
     fn commit(follows: bool, collapsed: bool) -> PushedCommit {
         PushedCommit {

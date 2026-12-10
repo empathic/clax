@@ -246,6 +246,26 @@ pub fn transcript(steps: &[Step]) -> Transcript {
     t
 }
 
+/// The system blocks the last committed turn that stored a `system`
+/// stored with it as `system_blocks` (a run of a pack's agent, whose
+/// system prompt is two blocks: `crate::prompt::System`); `None` when it
+/// stored none, so the run's one block is [`Transcript::system`]. A
+/// resumed run sends these blocks as they were first sent.
+#[must_use]
+pub fn system_blocks(steps: &[Step]) -> Option<Vec<String>> {
+    committed(steps)
+        .filter(|s| s.kind == StepKind::Turn)
+        .filter(|s| payload(s)["system"].is_string())
+        .last()
+        .and_then(|s| {
+            payload(s)["system_blocks"]
+                .as_array()?
+                .iter()
+                .map(|b| b.as_str().map(str::to_string))
+                .collect()
+        })
+}
+
 /// The ID a block of kind `kind` (`tool_use`, `tool_result`) keeps
 /// under `key`, when the JSON `block` is one.
 fn id_of<'a>(block: &'a Value, kind: &str, key: &str) -> Option<&'a Value> {

@@ -378,3 +378,152 @@ async fn a_failed_sweep_does_not_stop_a_driver_resuming_its_runs() {
         .unwrap();
     assert_eq!(queued, 1, "{run}");
 }
+
+/// Marks `run` as a run of a pack's eval, as the eval's start writes it
+/// (`started_by = 'eval:<eval ID>'`), straight to the test home's
+/// database.
+fn as_eval(env: &Env, run: &str) {
+    let db = clax_core::Home::at(env._dir.path().join("ax")).db_path();
+    let c = rusqlite::Connection::open(&db).unwrap();
+    c.busy_timeout(HANG).unwrap();
+    let n = c
+        .execute(
+            "UPDATE bot_runs SET started_by = 'eval:e1' WHERE id = ?1",
+            rusqlite::params![run],
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn a_run_started_by_an_eval_is_in_the_eval_lane() {
+    use clax_bot::Lane;
+    assert_eq!(Lane::of(Some("eval:01J")), Lane::Eval);
+    assert_eq!(Lane::of(Some("reg_eval:01J")), Lane::Main);
+    assert_eq!(Lane::of(None), Lane::Main);
+}
+
+/// Under the default `per_person_concurrency` of 1, a person's eval run
+/// held open on its model call does not keep that person's thread run
+/// waiting: the thread run starts while the eval streams.
+#[tokio::test]
+async fn an_eval_run_does_not_keep_its_persons_real_run_waiting() {
+    let env = Arc::new(Env::new().await);
+    env.api.push(Reply::StartThenHang((10, 0, 0, 0)));
+    let e = env.run();
+    as_eval(&env, &e);
+    let driver = Arc::new(Driver::new(
+        DriverId::mint(),
+        Arc::new(env.deps()),
+        env.hub.clone(),
+    ));
+    driver.wake(&e);
+    let task = {
+        let driver = driver.clone();
+        tokio::spawn(async move { driver.run_until_idle(Duration::from_secs(600)).await })
+    };
+    within("the eval run streams", env.api.arrived.notified()).await;
+    env.api.push(text_turn("hello"));
+    env.api.push(text_turn("still"));
+    let b = env.run();
+    driver.wake(&b);
+    within(
+        "the thread run starts while the eval streams",
+        env.api.arrived.notified(),
+    )
+    .await;
+    assert_eq!(env.run_row(&e).status, RunStatus::Running);
+    env.store
+        .cancel_run(&clax_bot::run::bot_ctx("*owner"), &e)
+        .unwrap();
+    driver.cancel(&e);
+    let report = within("the driver goes idle", task).await.unwrap();
+    assert_eq!(report.next_wake, None);
+    assert_eq!(env.run_row(&e).status, RunStatus::Stopped);
+    assert_eq!(env.run_row(&b).status, RunStatus::GaveUp);
+}
+
+/// With `concurrency` at 1 and a thread run held open on its model call,
+/// an eval run still starts: real runs never keep an eval from its
+/// share.
+#[tokio::test]
+async fn real_runs_do_not_keep_an_eval_from_its_share() {
+    let env = Arc::new(Env::new().await);
+    env.set(|s| s.concurrency = 1);
+    env.api.push(Reply::StartThenHang((10, 0, 0, 0)));
+    let a = env.run();
+    let driver = Arc::new(Driver::new(
+        DriverId::mint(),
+        Arc::new(env.deps()),
+        env.hub.clone(),
+    ));
+    driver.wake(&a);
+    let task = {
+        let driver = driver.clone();
+        tokio::spawn(async move { driver.run_until_idle(Duration::from_secs(600)).await })
+    };
+    within("the thread run streams", env.api.arrived.notified()).await;
+    env.api.push(text_turn("hello"));
+    env.api.push(text_turn("still"));
+    let e = env.run();
+    as_eval(&env, &e);
+    driver.wake(&e);
+    within(
+        "the eval run starts while the thread run streams",
+        env.api.arrived.notified(),
+    )
+    .await;
+    env.store
+        .cancel_run(&clax_bot::run::bot_ctx("*owner"), &a)
+        .unwrap();
+    driver.cancel(&a);
+    let report = within("the driver goes idle", task).await.unwrap();
+    assert_eq!(report.next_wake, None);
+    assert_eq!(env.run_row(&a).status, RunStatus::Stopped);
+    assert_eq!(env.run_row(&e).status, RunStatus::GaveUp);
+}
+
+/// Two eval runs queued together under the default `eval_concurrency` of
+/// 1: the second does not start while the first is held open on its
+/// model call, and starts once the first is released.
+#[tokio::test]
+async fn eval_runs_past_eval_concurrency_wait() {
+    let env = Env::new().await;
+    env.set(|s| s.per_person_concurrency = 4);
+    env.api.push(Reply::StartThenHang((10, 0, 0, 0)));
+    env.api.push(text_turn("hello"));
+    env.api.push(text_turn("still"));
+    let (e1, e2) = (env.run(), env.run());
+    as_eval(&env, &e1);
+    as_eval(&env, &e2);
+    let driver = Arc::new(Driver::new(
+        DriverId::mint(),
+        Arc::new(env.deps()),
+        env.hub.clone(),
+    ));
+    // Both are queued before the driver looks, so a driver that allowed
+    // two would take the second in the same pass as the first.
+    driver.wake(&e1);
+    driver.wake(&e2);
+    let task = {
+        let driver = driver.clone();
+        tokio::spawn(async move { driver.run_until_idle(Duration::from_secs(600)).await })
+    };
+    within("the first eval run streams", env.api.arrived.notified()).await;
+    assert_eq!(env.api.requests().len(), 1);
+    let held = env.run_row(&e2);
+    assert_eq!(
+        (held.status, held.claimed_by.is_none()),
+        (RunStatus::Queued, true),
+        "the second eval run waits while the first is held"
+    );
+    env.store
+        .cancel_run(&clax_bot::run::bot_ctx("*owner"), &e1)
+        .unwrap();
+    driver.cancel(&e1);
+    let report = within("the driver goes idle", task).await.unwrap();
+    assert_eq!(report.next_wake, None);
+    assert_eq!(env.run_row(&e1).status, RunStatus::Stopped);
+    assert_eq!(env.run_row(&e2).status, RunStatus::GaveUp);
+    assert_eq!(env.api.requests().len(), 3, "its two turns came after");
+}

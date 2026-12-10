@@ -9,8 +9,8 @@ use clax_bot_sandbox::{
     CancelToken, ErrorKind, Host, HostError, Limits, Sandbox, Script, ScriptOutcome, seeded_random,
 };
 use clax_pack_run::{
-    AllowAll, LibraryCall, LibraryDocs, LibraryEnd, LibraryLimits, MemoryJournal, ScratchDocs,
-    call_library,
+    AllowAll, Deps, Flat, LibraryCall, LibraryDocs, LibraryEnd, LibraryLimits, MemoryJournal, Nest,
+    ScratchDocs, Tree, call_library, call_library_at,
 };
 use clax_store::docs::{BatchOp, BatchWrite};
 use serde_json::{Value, json};
@@ -529,4 +529,44 @@ async fn logs_and_usage_come_back() {
     .await;
     assert_eq!(out.logs, vec!["read 1".to_string()]);
     assert_eq!(out.usage.memory_bytes, Limits::default().memory_bytes);
+}
+
+/// A call made again (an earlier attempt began it) that runs out before
+/// it reaches the write the earlier attempt may have landed ends
+/// interrupted, never `provider_error`: its outcome is unknown.
+#[tokio::test]
+async fn a_call_made_again_that_runs_out_is_interrupted() {
+    let pack = any("while (true) {}");
+    let docs = ScratchDocs::new(&Default::default()).unwrap();
+    let limits = LibraryLimits(Limits {
+        cpu_ms: 1,
+        ..Limits::default()
+    });
+    let call = LibraryCall {
+        pack: &pack,
+        op: "any",
+        args: vec![Value::Null],
+        now_ms: 0,
+        seed: 0,
+        limits,
+    };
+    let journal = MemoryJournal::new();
+    let level = Flat {
+        journal: &journal,
+        docs: &docs,
+        gate: &AllowAll,
+    };
+    let sandbox = sandbox().with_clock(Arc::new(Tick));
+    let cancel = CancelToken::new();
+    let packs = [];
+    let tree = Tree::new(limits);
+    tree.began();
+    let deps = Deps {
+        packs: &packs,
+        sandbox: &sandbox,
+        cancel: &cancel,
+    };
+    let out = call_library_at(&call, Nest::new(deps, &level, 0, 0, &tree)).await;
+    assert_eq!(out.end, LibraryEnd::Interrupted, "{out:?}");
+    assert_eq!(failed(&out.settled).0, "unknown_outcome");
 }

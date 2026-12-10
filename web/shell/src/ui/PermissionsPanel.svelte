@@ -19,18 +19,27 @@
   // made with the browser's cookie through the shell's confirmation flow
   // (`hosted/api.ts` `setContentSecurityPolicy`, `held.ts`); for anyone else
   // who opens the panel, a line when the clax is served unrestricted.
+  // When the current version carries `packs/`, a row for each ClaxBot pack
+  // it carries (permissions-model.ts `packRows`): Review opens the pack
+  // approval dialog (PackApprovalDialog, through a PackReview of its own),
+  // and Withdraw… first says what withdrawing does to runs in flight and
+  // withdraws only once confirmed.
   import { onMount, tick, untrack } from "svelte";
   import { fromStore } from "svelte/store";
   import { getToken } from "../api";
+  import { withdrawWords } from "../caps/pack-approval";
+  import { carriesPacks } from "../caps/pack-files";
   import type { ArtifactController } from "../view/artifact-controller";
   import { failureText, readError, readJson } from "../trouble";
   import { type ContentSecurityPolicy, setContentSecurityPolicy } from "../hosted/api";
   import { policyOf } from "../view/artifact-controller";
   import ApprovalDialog from "./ApprovalDialog.svelte";
+  import PackReviewDialog from "./PackReviewDialog.svelte";
+  import { PackReview } from "./pack-review.svelte";
   import { CSP_HEADING, CSP_NOTE, SELF_NOTE } from "./content-security-policy-model";
   import ContentSecurityPolicySetting from "./ContentSecurityPolicySetting.svelte";
   import { setPermissionsOpener } from "./more-menu.svelte";
-  import { type PermissionRow, type PermissionsView, permissionRows } from "./permissions-model";
+  import { type PermissionRow, type PermissionsView, packRows, permissionRows } from "./permissions-model";
   import { inertOutside, trapTab } from "./modal";
 
   let { ctl }: { ctl: ArtifactController } = $props();
@@ -47,6 +56,10 @@
   let working = $state<string | null>(null);
   let error = $state<string | null>(null);
   let reviewing = $state(false);
+  // The packs, while the current version carries `packs/`; the pack whose Withdraw… asks for confirmation.
+  let packs = $state<PackReview | null>(null);
+  let confirming = $state<string | null>(null);
+  const packList = $derived(packRows(packs?.view ?? null));
   let panel: HTMLElement | undefined = $state();
   const back = { el: null as HTMLElement | null };
 
@@ -60,6 +73,12 @@
       answer = { ...(await readJson<object>(res)), id: ctl.id } as PermissionsView;
       rows = permissionRows(answer, (await ctl.host?.grantState("comments")) ?? null);
       error = null;
+      const a = s.data?.artifact;
+      if (a && carriesPacks(s.data?.versions.find(v => v.n === a.current_version)?.files)) {
+        packs ??= new PackReview(ctl.id);
+        await packs.load();
+        if (packs.error) error = packs.error;
+      } else packs = null;
     } catch (e) {
       error = failureText("Could not load the permissions.", e);
     }
@@ -67,7 +86,7 @@
   // What the controller's refetch (a permissions event, an approval from
   // another view or from this panel's Review) changed about approval: read
   // the answer again, so no row lingers as it was.
-  const approvalKey = $derived(JSON.stringify([s.data?.artifact.capabilities_in_force ?? null, s.data?.artifact.pending_capabilities ?? null, s.data?.artifact.may_approve ?? null]));
+  const approvalKey = $derived(JSON.stringify([s.data?.artifact.capabilities_in_force ?? null, s.data?.artifact.pending_capabilities ?? null, s.data?.artifact.may_approve ?? null, s.data?.artifact.current_version ?? null, s.permissionsSeen ?? 0]));
   $effect(() => { void approvalKey; if (untrack(() => open)) void untrack(load); });
   async function show(at?: "policy") {
     back.el = document.activeElement as HTMLElement | null;
@@ -98,6 +117,8 @@
   function close() {
     open = false;
     reviewing = false;
+    confirming = null;
+    packs?.close();
     remember(false);
     if (back.el?.isConnected) back.el.focus?.();
   }
@@ -135,6 +156,19 @@
     await load();
   }
 
+  async function withdraw(name: string): Promise<void> {
+    if (!packs) return;
+    try {
+      await packs.withdraw(name);
+      error = null;
+    } catch (e) {
+      error = failureText("Could not withdraw the pack", e);
+    }
+    confirming = null;
+    await tick();
+    [...(panel?.querySelectorAll("[data-permission]") ?? [])].find(e => e.getAttribute("data-permission") === `pack:${name}`)?.querySelector("button")?.focus();
+  }
+
   function review() {
     ctl.showApproval();
     reviewing = true;
@@ -145,7 +179,7 @@
   };
   const focus = (el: HTMLElement) => { el.focus(); };
   function keydown(e: KeyboardEvent) {
-    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); return; }
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); if (confirming) confirming = null; else close(); return; }
     if (panel) trapTab(e, panel);
   }
 </script>
@@ -158,7 +192,7 @@
       <h2 id="perm-title">Permissions for “{s.data?.artifact.title ?? ""}”</h2>
       {#if error}<p class="err" role="alert">{error}</p>{/if}
       {#if !answer && !error}<p class="muted">Loading…</p>{/if}
-      {#if answer && !rows.length}<p class="muted">This page asks for nothing that needs your permission.</p>{/if}
+      {#if answer && !rows.length && !packList.length}<p class="muted">This page asks for nothing that needs your permission.</p>{/if}
       <ul>
         {#each rows as r (r.key)}
           <li data-permission={r.key}>
@@ -167,6 +201,26 @@
               <button type="button" onclick={review}>Review</button>
             {:else if canRevoke(r)}
               <button type="button" disabled={working !== null} onclick={() => { void revoke(r); }}>Revoke</button>
+            {/if}
+          </li>
+        {/each}
+        {#each packList as r (r.key)}
+          <li data-permission={r.key} class="pack">
+            <div class="row">
+              <div class="what"><strong>{r.label}</strong><span>{r.state}</span>{#each r.serving as line, i (i)}<span>{line}</span>{/each}</div>
+              <div class="acts">
+                {#if r.review}<button type="button" disabled={packs?.busy} onclick={() => packs?.review(r.name)}>Review</button>{/if}
+                {#if r.withdraw && confirming !== r.name}<button type="button" disabled={packs?.busy || confirming !== null} onclick={() => { confirming = r.name; }}>Withdraw…</button>{/if}
+              </div>
+            </div>
+            {#if confirming === r.name}
+              <div class="confirm" role="group" aria-labelledby="pack-withdraw-words" data-testid="pack-withdraw-confirm">
+                <p id="pack-withdraw-words">{withdrawWords(r.name)}</p>
+                <div class="acts">
+                  <button type="button" {@attach focus} onclick={() => { confirming = null; }}>Cancel</button>
+                  <button type="button" class="danger" disabled={packs?.busy} onclick={() => { void withdraw(r.name); }}>Withdraw</button>
+                </div>
+              </div>
             {/if}
           </li>
         {/each}
@@ -187,6 +241,7 @@
   {#if reviewing && answer?.pending}
     <ApprovalDialog pending={answer.pending} title={s.data?.artifact.title ?? ""} busy={s.approving} owner={token !== null} onNotNow={() => ctl.notNow()} onApprove={() => { void ctl.approve().then(load); }} onClose={() => { reviewing = false; }} />
   {/if}
+  {#if packs}<PackReviewDialog review={packs} title={s.data?.artifact.title ?? ""} />{/if}
 {/if}
 
 <style>
@@ -202,4 +257,10 @@
   .perm-panel .policy { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); }
   .perm-panel h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
   .perm-panel .policy .muted { margin: 0; font-size: 13px; }
+  .perm-panel li.pack { display: grid; gap: 8px; }
+  .perm-panel .row { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+  .perm-panel .acts { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+  .perm-panel .confirm { border: 1px solid var(--danger); background: var(--danger-tint); border-radius: var(--radius-sm); padding: 10px 12px; display: grid; gap: 8px; }
+  .perm-panel .confirm p { margin: 0; overflow-wrap: anywhere; }
+  .perm-panel .confirm .danger { color: var(--danger); border-color: var(--danger); }
 </style>

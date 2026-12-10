@@ -128,6 +128,17 @@ pub struct KeptState {
     pub updated_at: String,
 }
 
+/// One part of a state as a listing shows it: its name, version, the
+/// bytes of its JSON text and its latest commit's time, never its value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptPartInfo {
+    pub name: String,
+    pub part: String,
+    pub version: u64,
+    pub bytes: u64,
+    pub updated_at: String,
+}
+
 /// `invalid_argument` unless `name` is a state's name.
 pub fn check_state_name(name: &str) -> Result<()> {
     segments(name).map(|_| ())
@@ -420,6 +431,28 @@ impl AppData {
                         parts: r.get::<_, i64>(1)? as u64,
                         bytes: r.get::<_, i64>(2)? as u64,
                         updated_at: r.get(3)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// Every part of every state, by state name then part name, without
+    /// its value ([`KeptPartInfo`]).
+    pub fn kept_index(&self) -> Result<Vec<KeptPartInfo>> {
+        self.with_read(|c| {
+            let mut stmt = c.prepare_cached(
+                "SELECT name, part, version, length(CAST(json AS BLOB)), updated_at
+                 FROM kept_parts ORDER BY name, part",
+            )?;
+            Ok(stmt
+                .query_map([], |r| {
+                    Ok(KeptPartInfo {
+                        name: r.get(0)?,
+                        part: r.get(1)?,
+                        version: r.get::<_, i64>(2)? as u64,
+                        bytes: r.get::<_, i64>(3)? as u64,
+                        updated_at: r.get(4)?,
                     })
                 })?
                 .collect::<rusqlite::Result<_>>()?)

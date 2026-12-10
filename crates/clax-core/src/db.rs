@@ -121,6 +121,38 @@ pub fn invalid_argument(message: impl Into<String>) -> CoreError {
     CoreError::invalid("invalid_argument", message)
 }
 
+/// A check an artifact's store asks of a document write, after the body
+/// the write would leave is known and before anything of it is written:
+/// a reserved collection's rule on what it may hold (the packs'
+/// variants, `clax:agents`, Pack API reference 6.4). Every write of every
+/// writer passes it: `set`, `update` (its merged body), `str_replace`
+/// (its replaced text), each entry of a batch, an `acquire` that merges,
+/// and `delete` (with no body).
+///
+/// It costs nothing for a collection it does not cover: the store asks
+/// [`DocCheck::covers`] first, which compares strings and nothing more,
+/// and offers [`DocCheck::check`] only a write it covers. A check reads
+/// nothing: it is a pure function of the write.
+pub trait DocCheck: Send + Sync {
+    /// Whether writes to `collection` are this check's.
+    fn covers(&self, collection: &str) -> bool;
+
+    /// The write of document `id` of `collection` (one [`covers`](DocCheck::covers)
+    /// answered true for), whose body after the write is `body` (`None`:
+    /// a delete).
+    ///
+    /// # Errors
+    /// The refusal's message: the store refuses the write with
+    /// [`invalid_argument`] and this message, and writes nothing; in a
+    /// batch, the whole batch.
+    fn check(
+        &self,
+        collection: &str,
+        id: &str,
+        body: Option<&serde_json::Value>,
+    ) -> std::result::Result<(), String>;
+}
+
 fn bad_decl(message: impl Into<String>) -> CoreError {
     CoreError::invalid("invalid_capabilities", message)
 }

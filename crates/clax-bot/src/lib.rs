@@ -33,6 +33,8 @@
 //!   hub;
 //! - [`outside`]: the provider of a surface a host registered
 //!   ([`outside::OutsideProvider`]), over a broker;
+//! - [`skills`]: the core surface `skills`, the know-how a clax's packs
+//!   carry about their operations, which a run told of it reads by name;
 //! - [`history`]: what the run loop reads of a run's committed steps, its
 //!   control state and what a model is shown;
 //! - [`driver`]: the scheduler over ticks, for the daemon and the Worker;
@@ -76,6 +78,11 @@ pub mod host;
 pub mod host_conformance;
 pub mod images;
 pub mod joins;
+pub mod kept;
+/// A pack's library as a run's surface: native only, the hosted Worker
+/// binds no pack (its build has no library runtime).
+#[cfg(not(target_arch = "wasm32"))]
+pub mod library;
 pub mod outside;
 pub mod policy;
 pub mod prompt;
@@ -86,6 +93,9 @@ pub mod script;
 #[warn(clippy::disallowed_methods)]
 #[cfg(test)]
 mod script_scenarios;
+/// The core surface `skills`: a clax's packs' skills, which a run reads
+/// by name. Its provider is native only, as a pack's library is.
+pub mod skills;
 pub mod surface;
 pub mod web;
 
@@ -94,7 +104,7 @@ pub use clax_store::Journaled;
 /// API is written in (the hub's, `bot_surfaces`), for the crates above
 /// it, which name them through here.
 pub use clax_surface;
-pub use driver::{Driver, IdleReport};
+pub use driver::{Driver, IdleReport, Lane};
 pub use events::{Event, EventHub, EventId, EventSink, RunEvent, Subscription};
 pub use host::{BotHost, FakeBotHost, OpCtx, RequestContext, WritePlan};
 pub use policy::{DefaultPolicy, Delivery, RunLimits, RunPolicy};

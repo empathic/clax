@@ -79,6 +79,19 @@ impl Store {
         })
     }
 
+    /// Whether `pack`, in force on `id` as version `n` carries it, binds
+    /// into a new run on this build: the installed check's answer
+    /// ([`VersionCheck::bindable`]); with none, it binds.
+    ///
+    /// # Errors
+    /// The check's.
+    pub fn pack_bindable(&self, id: &ArtifactId, n: u32, pack: &VersionPack) -> Result<bool> {
+        match self.version_check() {
+            Some(check) => check.bindable(id, n, pack),
+            None => Ok(true),
+        }
+    }
+
     /// The check installed, when one is.
     fn version_check(&self) -> Option<Arc<dyn VersionCheck>> {
         self.version_check.read().unwrap().clone()
@@ -121,6 +134,7 @@ impl Store {
         p: &ValidatedPublish,
         carried: &[&String],
         prev: &BTreeMap<String, FileMeta>,
+        kept_only: bool,
     ) -> Result<Vec<VersionPack>> {
         let any_pack_path = carried.iter().any(|c| is_pack_path(c))
             || p.files
@@ -167,7 +181,7 @@ impl Store {
         };
         let n = expected + 1;
         let answered = check
-            .check(&VersionTree::new(id, n, &packs, &files, &reader))
+            .check(&VersionTree::new(id, n, &packs, &files, &reader).kept_only(kept_only))
             .await?;
         checked(&packs, answered)
     }
@@ -196,7 +210,7 @@ impl Store {
             n,
         };
         let answered = check
-            .check(&VersionTree::new(to, 1, &packs, files, &reader))
+            .check(&VersionTree::new(to, 1, &packs, files, &reader).with_source(from))
             .await?;
         checked(&packs, answered)
     }

@@ -713,8 +713,9 @@ const [, claims] = await kept.update(['queue', 'claims'], ([queue, claims]) => {
   different parts never meet. Runs that touch the same part take turns, and so
   can coordinate: the queue above hands each card to exactly one run.
 - **It has no limits of its own.** A part is as large as run state may be (64
-  KiB), a transaction takes as many parts as one batch of the store, and each
-  part counts as a document against the clax's quota.
+  KiB), a transaction takes as many parts as one batch of the store, each
+  part counts as a document against the clax's quota, and a state's parts
+  together hold no more than one whole read of the store returns (32 MiB).
 - **It needs no new storage.** A part with a version is a row, and a
   transaction over several is the store's pinned batch, which is already
   all-or-nothing and safe to repeat under one operation ID.

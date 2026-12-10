@@ -1,0 +1,524 @@
+{
+  "about": "needs.db (the Pack API reference, 3.2 to 3.4, 8.5): what a library reads and writes, a viewer's private documents never, collections() filtered. Run by crates/clax-pack-run/tests/conformance.rs and web/bridge/test/pack-conformance.test.ts.",
+  "packs": {
+    "n": {
+      "needs": {
+        "read": [
+          "cards",
+          "boards/*/columns",
+          "notes"
+        ],
+        "write": [
+          "cards"
+        ]
+      },
+      "surface": "/** A pack for the page's conformance cases. */\ndeclare const n: {\n  /** Runs each step, one inner call each, and answers what each answered. @write */\n  run(steps: unknown[]): Promise<unknown[]>;\n  /** Runs each step, and does not catch the last one's error. @write @throws mine */\n  raw(steps: unknown[]): Promise<unknown>;\n};\n",
+      "lib": "// A library for the page's conformance cases: each step is one inner call.\n\nasync function attempt(f) {\n  try {\n    return { ok: await f() };\n  } catch (e) {\n    return { code: e.code ?? null, name: e.name };\n  }\n}\n\nfunction call(s) {\n  const [what, a, b] = s;\n  switch (what) {\n    case \"get\":\n      return clax.db.get(a, b);\n    case \"list\":\n      return clax.db.list(a, b);\n    case \"query\":\n      return clax.db.query(a, b);\n    case \"collections\":\n      return clax.db.collections();\n    case \"batch\":\n      return clax.db.batch(a);\n    case \"query_count\":\n      return clax.db.query(a, b).then((d) => d.length);\n    default:\n      return Promise.resolve({ unknown: what });\n  }\n}\n\nexport async function run(steps) {\n  const out = [];\n  for (const s of steps) out.push(await attempt(() => call(s)));\n  return out;\n}\n\nexport async function raw(steps) {\n  for (const s of steps.slice(0, -1)) await attempt(() => call(s));\n  return call(steps[steps.length - 1]);\n}\n",
+      "manifest": {
+        "clax_surface": 1,
+        "name": "n",
+        "operations": [
+          {
+            "access": "write",
+            "description": "Runs each step, one inner call each, and answers what each answered.",
+            "name": "run",
+            "params": [
+              {
+                "name": "steps",
+                "schema": {
+                  "items": {},
+                  "type": "array"
+                }
+              }
+            ],
+            "result": {
+              "items": {},
+              "type": "array"
+            }
+          },
+          {
+            "access": "write",
+            "description": "Runs each step, and does not catch the last one's error.",
+            "name": "raw",
+            "params": [
+              {
+                "name": "steps",
+                "schema": {
+                  "items": {},
+                  "type": "array"
+                }
+              }
+            ],
+            "result": {},
+            "throws": [
+              "mine"
+            ]
+          }
+        ],
+        "rules": "A pack for the page's conformance cases."
+      },
+      "module": "export default async function (clax) { // A library for the page's conformance cases: each step is one inner call.\n\nasync function attempt(f) {\n  try {\n    return { ok: await f() };\n  } catch (e) {\n    return { code: e.code ?? null, name: e.name };\n  }\n}\n\nfunction call(s) {\n  const [what, a, b] = s;\n  switch (what) {\n    case \"get\":\n      return clax.db.get(a, b);\n    case \"list\":\n      return clax.db.list(a, b);\n    case \"query\":\n      return clax.db.query(a, b);\n    case \"collections\":\n      return clax.db.collections();\n    case \"batch\":\n      return clax.db.batch(a);\n    case \"query_count\":\n      return clax.db.query(a, b).then((d) => d.length);\n    default:\n      return Promise.resolve({ unknown: what });\n  }\n}\n\n       async function run(steps) {\n  const out = [];\n  for (const s of steps) out.push(await attempt(() => call(s)));\n  return out;\n}\n\n       async function raw(steps) {\n  for (const s of steps.slice(0, -1)) await attempt(() => call(s));\n  return call(steps[steps.length - 1]);\n}\n\nswitch (arguments[1]) { case \"raw\": return await raw(...arguments[2]); case \"run\": return await run(...arguments[2]); }\nthrow new TypeError(\"no library operation \" + arguments[1]);\n}\n"
+    }
+  },
+  "cases": [
+    {
+      "name": "reads a read pattern covers",
+      "pack": "n",
+      "rules": [
+        {
+          "path": "notes/{self}",
+          "read": "interact",
+          "write": "interact"
+        }
+      ],
+      "self_prefixes": [
+        "data/users",
+        "notes"
+      ],
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        },
+        "columns": {
+          "Doing": {
+            "position": 1
+          }
+        },
+        "boards/b1/columns": {
+          "k1": {
+            "n": 1
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "get",
+              "cards",
+              "c1"
+            ],
+            [
+              "get",
+              "boards/b1/columns",
+              "k1"
+            ],
+            [
+              "get",
+              "boards/b1/columns",
+              "zz"
+            ],
+            [
+              "list",
+              "cards",
+              {
+                "limit": 1
+              }
+            ],
+            [
+              "query",
+              "cards",
+              {
+                "column": "Doing"
+              }
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "ok": {
+              "id": "c1",
+              "version": 1,
+              "data": {
+                "title": "Spec",
+                "column": "Backlog"
+              }
+            }
+          },
+          {
+            "ok": {
+              "id": "k1",
+              "version": 1,
+              "data": {
+                "n": 1
+              }
+            }
+          },
+          {
+            "ok": null
+          },
+          {
+            "ok": {
+              "docs": [
+                {
+                  "id": "c1",
+                  "version": 1,
+                  "data": {
+                    "title": "Spec",
+                    "column": "Backlog"
+                  }
+                }
+              ],
+              "next_cursor": "c1"
+            }
+          },
+          {
+            "ok": [
+              {
+                "id": "c2",
+                "version": 1,
+                "data": {
+                  "title": "Review",
+                  "column": "Doing"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.list"
+        },
+        {
+          "op": "db.query"
+        }
+      ]
+    },
+    {
+      "name": "a read no pattern covers, or of a viewer's private documents, is forbidden",
+      "pack": "n",
+      "rules": [
+        {
+          "path": "notes/{self}",
+          "read": "interact",
+          "write": "interact"
+        }
+      ],
+      "self_prefixes": [
+        "data/users",
+        "notes"
+      ],
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        },
+        "columns": {
+          "Doing": {
+            "position": 1
+          }
+        },
+        "boards/b1/columns": {
+          "k1": {
+            "n": 1
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "get",
+              "columns",
+              "Doing"
+            ],
+            [
+              "list",
+              "boards/b1/cards"
+            ],
+            [
+              "get",
+              "cards",
+              "c1/notes/n1"
+            ],
+            [
+              "query",
+              "data/users/v1/x",
+              {}
+            ],
+            [
+              "get",
+              "notes",
+              "u1"
+            ],
+            [
+              "list",
+              "notes/u1/items"
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "code": "forbidden",
+            "name": "HostError"
+          },
+          {
+            "code": "forbidden",
+            "name": "HostError"
+          },
+          {
+            "code": "forbidden",
+            "name": "HostError"
+          },
+          {
+            "code": "forbidden",
+            "name": "HostError"
+          },
+          {
+            "code": "forbidden",
+            "name": "HostError"
+          },
+          {
+            "code": "forbidden",
+            "name": "HostError"
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.get",
+          "code": "forbidden"
+        },
+        {
+          "op": "db.list",
+          "code": "forbidden"
+        },
+        {
+          "op": "db.get",
+          "code": "forbidden"
+        },
+        {
+          "op": "db.query",
+          "code": "forbidden"
+        },
+        {
+          "op": "db.get",
+          "code": "forbidden"
+        },
+        {
+          "op": "db.list",
+          "code": "forbidden"
+        }
+      ]
+    },
+    {
+      "name": "collections answers what a pattern covers",
+      "pack": "n",
+      "rules": [
+        {
+          "path": "notes/{self}",
+          "read": "interact",
+          "write": "interact"
+        }
+      ],
+      "self_prefixes": [
+        "data/users",
+        "notes"
+      ],
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        },
+        "columns": {
+          "Doing": {
+            "position": 1
+          }
+        },
+        "boards/b1/columns": {
+          "k1": {
+            "n": 1
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "collections"
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "ok": [
+              "boards/b1/columns",
+              "cards"
+            ]
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.collections"
+        }
+      ]
+    },
+    {
+      "name": "an entry no write pattern covers refuses the batch, naming it",
+      "pack": "n",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        },
+        "columns": {
+          "Doing": {
+            "position": 1
+          }
+        },
+        "boards/b1/columns": {
+          "k1": {
+            "n": 1
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "batch",
+              [
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "c9",
+                  "data": {
+                    "t": 1
+                  }
+                },
+                {
+                  "op": "set",
+                  "collection": "columns",
+                  "id": "k",
+                  "data": {}
+                }
+              ]
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "code": "forbidden",
+            "name": "HostError"
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.batch",
+          "code": "forbidden",
+          "index": 1,
+          "path": "columns/k"
+        }
+      ]
+    },
+    {
+      "name": "an ID holding a slash names a collection below",
+      "pack": "n",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        },
+        "columns": {
+          "Doing": {
+            "position": 1
+          }
+        },
+        "boards/b1/columns": {
+          "k1": {
+            "n": 1
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "batch",
+              [
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "c1/notes/n1",
+                  "data": {}
+                }
+              ]
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "code": "forbidden",
+            "name": "HostError"
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.batch",
+          "code": "forbidden",
+          "index": 0,
+          "path": "cards/c1/notes/n1"
+        }
+      ]
+    }
+  ]
+}

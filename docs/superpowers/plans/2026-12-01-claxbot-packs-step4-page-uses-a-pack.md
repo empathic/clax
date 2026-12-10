@@ -78,13 +78,13 @@ The site API's document routes are in `crates/clax-server/src/routes/site_api.rs
 | `collections()` | **None exists.** `docs:collections` takes the token only and ignores read rules (`docs.rs:628-662`); the site API does not mount it. Add `GET /_clax/api/docs:collections`, run as the viewer: `AppDataOp::Collections` with a caller, as runs do (`crates/clax-server/src/bot.rs:325-332`) | Paths, filtered by `needs` (3.4) in the page |
 | `list(c, {limit, cursor})` | `GET docs?collection=c[&limit][&cursor]` (`docs.rs:354-410`). With no limit the store answers 100 (`crates/clax-store/src/app_data/mod.rs:656-661`; `crates/clax-store/src/docs.rs:28-30`), the same as a run (`bot.rs:361-370`) | `{docs: [{id, version, data}], next_cursor}` |
 | `get(c, id)` | `GET docs/<c>/<id>`; 404 means `null`. A document the viewer may not read is also a 404 (`docs.rs:6-8`) | `{id, version, data}` or `null` |
-| `query(c, {k: v})` | `GET docs?collection=c&where=[[k,"==",v],…]`: the same triples a run builds (`bot.rs:343-353`) | `[{id, version, data}]`. A run sends no limit, so it **stops at 100 without saying so**; the page must match it until both page through every match (question 4) |
-| `batch(writes)` | `POST docs:batch` `{writes: [{op, path: c+"/"+id, data?, if_version?}], lww: true}` (`docs.rs:414-505`). `lww: true` is right: a pinned entry is checked whatever `lww` says (`app_data/mod.rs:1256-1272`), and an unpinned set is meant to replace (pack-api §14.1 item 8) | `results[i] → {id, version}`. The site answers `version: null` for a delete (`crates/clax-http/src/views/thread.rs:979`); the page fills in the pinned version, as 8.6 says |
+| `query(c, {k: v})` | `GET docs?collection=c&where=[[k,"==",v],…]`: the same triples a run builds (`bot.rs:343-353`) | `[{id, version, data}]`, every match: as a run's library host does since `18bf89ab6`, the page pages through with `limit=1000` (`MAX_LIMIT`) and a cursor, counting the documents' JSON, and refuses `too_large` past `MAX_UNLIMITED_QUERY_BYTES` (`origin-client.ts` `db.lib_query`) |
+| `batch(writes)` | `POST docs:batch` `{writes: [{op, path: c+"/"+id, data?, if_version?}]}` (`docs.rs:414-505`), **without `lww`**. A run's library writes with `lww` off (`clax_pack_run::LibraryDocs::batch`; reference 8.6 as merged): an unpinned `set` creates its document, and one that exists when the batch lands is `conflict`, naming the entry. With `lww` off the site refuses that entry 400 `if_version_required` with its `op` and `path`, which the page reads as `conflict` (as `clax_store::docs::script_failure` maps `DocPinRequired`). A pinned entry is checked either way (`app_data/mod.rs` `check_pin`) | `results[i] → {id, version}`. The site answers `version: null` for a delete (`crates/clax-http/src/views/thread.rs:979`); the page fills in the pinned version, as 8.6 says |
 
 A batch failure comes back as `{error: {code, message, op: <entry index>, path, current?}}` (`crates/clax-http/src/error.rs:151-157, 412-416`). The codes that matter:
 - `conflict` (409, `error.rs:119-133`);
 - `not_found` (404, `:98-102`), which is also how the site answers a write the rules refuse;
-- `if_version_required` (400, `:139-149`), which cannot happen with `lww: true`;
+- `if_version_required` (400, `:139-149`): an unpinned `set` of a document that exists, read as `conflict`;
 - `invalid_argument`, `withheld`, `spectator`, `not_declared`, 413 and 429.
 
 A new `libraryError` maps these to the library's codes: `conflict`, `not_found`, `forbidden` (from `not_declared` and `withheld`), `invalid`, `too_large`, and `unavailable` (no answer, 429, `spectator`). The existing `dbError` cannot be reused: it maps to `db.d.ts` codes.
@@ -98,7 +98,7 @@ The page-side `clax.db` must itself apply:
 These are small, pure rules. No WebAssembly is in the bridge (`grep wasm web/bridge` finds nothing). `clax-surface` already builds for wasm32 through `clax-worker` (`crates/clax-worker/Cargo.toml:21-23`), but shipping it to browsers needs a wasm-bindgen pipeline and roughly 100 KB gzip, against parts budgeted at about 10 KB. **Recommendation:**
 - the pure rules live in `clax-pack` as functions step 2 calls;
 - TypeScript reimplements them;
-- one JSON conformance fixture, `crates/clax-pack/conformance/page/*.json`, is run by a Rust test and by vitest through a Bazel filegroup added to `web/BUILD.bazel`'s `UNIT_DATA`;
+- one JSON conformance fixture, `crates/clax-pack-run/conformance/page/*.json` (beside the runtime that runs it: `clax-pack` cannot depend on `clax-pack-run`), is held against the library runtime itself by a Rust test (`crates/clax-pack-run/tests/conformance.rs`: whole library calls in the native sandbox) and run by vitest through a Bazel filegroup added to `web/BUILD.bazel`'s `UNIT_DATA`;
 - the two must agree on code, entry index and path; message text may differ.
 
 ## 4. Checking arguments and results in the page
@@ -186,7 +186,7 @@ A nested call needs:
 
 **Files:**
 - `crates/clax-pack`: `page_module(text, bindings) -> String`, beside the 8.4 transform and sharing S′.
-- New `crates/clax-server/src/routes/packs.rs`; `crates/clax-server/src/routes/site_api.rs` (mount it and add the `docs:collections` route for the caller); `crates/clax-server/src/routes/docs.rs`; `crates/clax-server/src/router.rs` (the public `/api/artifacts/{aid}/packs/{name}` twin).
+- New `crates/clax-server/src/routes/packs.rs`; `crates/clax-server/src/routes/site_api.rs` (mount it and add the `docs:collections` route for the caller); `crates/clax-server/src/routes/docs.rs`. Built without a public twin in `router.rs`: the three routes are the site's alone (the page is their only reader; the public host's per-route agent rules would need a need of their own), and under `site_access_layer` a link viewer gets what the page gets.
 
 **Interfaces:**
 - `GET /_clax/api/packs/<name>?version=<n>` answers `{name, clax_pack, data, current_data, needs, surface: <canonical manifest>, library: [op], self_prefixes: [..], module}`, or 404 when the name is not in that version's `bot.packs` or the pack is invalid.
@@ -203,7 +203,7 @@ A nested call needs:
 
 **Goal:** one fixture defines `needs` matching, one-write, pinning, settlement and value checks, and the Rust rules pass it.
 
-**Files:** `crates/clax-pack/conformance/page/{needs,one_write,pins,settle,values}.json`; a pure `crates/clax-pack/src/rules.rs` (or step 2's equivalent, made public); `crates/clax-pack/tests/conformance.rs`; a `BUILD.bazel` filegroup visible to `//web`.
+**Files:** `crates/clax-pack-run/conformance/page/{constants,needs,one_write,pins,settle,values}.json`; `crates/clax-pack-run/tests/conformance.rs`, which runs each case as a whole library call through the runtime (`call_library` over a `ScratchDocs`) and checks each pack's canonical manifest and page module and `constants.json` against Clax's; a `BUILD.bazel` filegroup visible to `//web`. Built without a `rules.rs`: checking the runtime itself, not a copy of its rules, is what keeps the two from drifting.
 
 **Interfaces:** each case is `{given, calls: [...], expect: [{code?, index?, path?, value?}]}`.
 

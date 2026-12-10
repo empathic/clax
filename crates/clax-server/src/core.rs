@@ -213,8 +213,9 @@ impl Core {
         // The core's `net` keeps a shared disk cache in the home.
         state.net = Arc::new(clax_http::net_cache::daemon_net(cfg.home.root()));
         state.bot = Arc::new(local_bot(&state, cfg.catalog_url));
-        // A version that lists packs is checked before it is recorded.
-        crate::packs::install(&state.store);
+        // A version that lists packs is checked before it is recorded, its
+        // packs' tests run on a local daemon.
+        crate::packs::install(&state);
         // ClaxBot's driver: the runs a previous process left, then every new one.
         let bot_driver = crate::bot::driver(&mut state);
         state.audit_wake.install(&state.store);
@@ -257,6 +258,10 @@ impl Core {
         // The registered surfaces' deadlines (`clax_http::bot_surfaces`).
         tasks.push(tokio::spawn(clax_http::bot_surfaces::run_timer(
             state.clone(),
+        )));
+        tasks.push(tokio::spawn(clax_http::bot_surfaces::run_timer_on(
+            state.clone(),
+            clax_http::bot_surfaces::Which::Pages,
         )));
         // The artifacts whose documents the instance still holds move to
         // their own stores now, one at a time, rather than each at its

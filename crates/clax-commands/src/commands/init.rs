@@ -1526,7 +1526,7 @@ mod tests {
         let (_d, path, pending) = settings_dir();
         std::fs::write(&path, REGISTERED).unwrap();
         let v = codex_settings(&path, &pending, &marker(&pending), Ok(Saved::default()), true, |asking, lines| {
-            assert_eq!(asking.len(), 6);
+            assert_eq!(asking.len(), 7);
             assert!(lines.contains("tools.delete]"));
             // Codex's "Always allow" on db_set, and another key, meanwhile.
             let now = std::fs::read_to_string(&path).unwrap();

@@ -1,0 +1,808 @@
+{
+  "about": "How a library call ends (8.7, 8.8). Run by crates/clax-pack-run/tests/conformance.rs and web/bridge/test/pack-conformance.test.ts.",
+  "packs": {
+    "s": {
+      "needs": {
+        "read": [
+          "cards"
+        ],
+        "write": [
+          "cards"
+        ]
+      },
+      "surface": "/** A pack whose operations end every way a library call can. */\ndeclare const s: {\n  /** Ends as `how` says. @write @throws mine */\n  end(how: string, x?: unknown): Promise<unknown>;\n  /** Answers `x`, which must be a whole number. @read */\n  count(x?: unknown): Promise<Int>;\n};\n",
+      "lib": "// Every way a library call ends (the Pack API reference, 8.8).\nexport async function end(how, x) {\n  switch (how) {\n    case \"value\":\n      return x;\n    case \"undefined\":\n      return undefined;\n    case \"function\":\n      return () => 1;\n    case \"bigint\":\n      return 10n;\n    case \"cycle\": {\n      const o = {};\n      o.o = o;\n      return o;\n    }\n    case \"big\":\n      return \"x\".repeat(70000);\n    case \"declared\":\n      throw clax.error(\"mine\", \"a declared code\");\n    case \"undeclared\":\n      throw clax.error(\"nope\", \"an undeclared code\");\n    case \"conflict\":\n      throw clax.error(\"conflict\");\n    case \"forbidden\":\n      throw clax.error(\"forbidden\", \"the library says no\");\n    case \"core\":\n      throw clax.error(\"provider_error\", \"a core code\");\n    case \"unavailable\":\n      throw clax.error(\"unavailable\");\n    case \"bad_code\":\n      throw clax.error(\"Bad Code\");\n    case \"type_error\":\n      throw new TypeError(\"a type error\");\n    case \"look_alike\":\n      throw { name: \"HostError\", code: \"mine\", message: \"made to look like one\" };\n    case \"string\":\n      throw \"a string\";\n    case \"set\":\n      return clax.db.set(\"cards\", \"c1\", {});\n    case \"inner_conflict\":\n      return clax.db.batch([{ op: \"set\", collection: \"cards\", id: \"c1\", data: {} }]);\n    case \"inner_forbidden\":\n      return clax.db.get(\"secrets\", \"s1\");\n    case \"inner_invalid\":\n      return clax.db.batch([{ op: \"update\", collection: \"cards\", id: \"c1\", data: {} }]);\n    case \"recoded\":\n      try {\n        await clax.db.get(\"secrets\", \"s1\");\n      } catch (e) {\n        e.code = \"mine\";\n        throw e;\n      }\n      return null;\n    case \"error_shape\": {\n      const e = clax.error(\"mine\");\n      return [e.name, e.code, e.message, e.retryable, e instanceof Error];\n    }\n  }\n  return null;\n}\n\nexport async function count(x) {\n  return x;\n}\n",
+      "manifest": {
+        "clax_surface": 1,
+        "name": "s",
+        "operations": [
+          {
+            "access": "write",
+            "description": "Ends as `how` says.",
+            "name": "end",
+            "params": [
+              {
+                "name": "how",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              {
+                "name": "x",
+                "optional": true,
+                "schema": {}
+              }
+            ],
+            "result": {},
+            "throws": [
+              "mine"
+            ]
+          },
+          {
+            "access": "read",
+            "description": "Answers `x`, which must be a whole number.",
+            "name": "count",
+            "params": [
+              {
+                "name": "x",
+                "optional": true,
+                "schema": {}
+              }
+            ],
+            "result": {
+              "type": "integer"
+            }
+          }
+        ],
+        "rules": "A pack whose operations end every way a library call can."
+      },
+      "module": "export default async function (clax) { // Every way a library call ends (the Pack API reference, 8.8).\n       async function end(how, x) {\n  switch (how) {\n    case \"value\":\n      return x;\n    case \"undefined\":\n      return undefined;\n    case \"function\":\n      return () => 1;\n    case \"bigint\":\n      return 10n;\n    case \"cycle\": {\n      const o = {};\n      o.o = o;\n      return o;\n    }\n    case \"big\":\n      return \"x\".repeat(70000);\n    case \"declared\":\n      throw clax.error(\"mine\", \"a declared code\");\n    case \"undeclared\":\n      throw clax.error(\"nope\", \"an undeclared code\");\n    case \"conflict\":\n      throw clax.error(\"conflict\");\n    case \"forbidden\":\n      throw clax.error(\"forbidden\", \"the library says no\");\n    case \"core\":\n      throw clax.error(\"provider_error\", \"a core code\");\n    case \"unavailable\":\n      throw clax.error(\"unavailable\");\n    case \"bad_code\":\n      throw clax.error(\"Bad Code\");\n    case \"type_error\":\n      throw new TypeError(\"a type error\");\n    case \"look_alike\":\n      throw { name: \"HostError\", code: \"mine\", message: \"made to look like one\" };\n    case \"string\":\n      throw \"a string\";\n    case \"set\":\n      return clax.db.set(\"cards\", \"c1\", {});\n    case \"inner_conflict\":\n      return clax.db.batch([{ op: \"set\", collection: \"cards\", id: \"c1\", data: {} }]);\n    case \"inner_forbidden\":\n      return clax.db.get(\"secrets\", \"s1\");\n    case \"inner_invalid\":\n      return clax.db.batch([{ op: \"update\", collection: \"cards\", id: \"c1\", data: {} }]);\n    case \"recoded\":\n      try {\n        await clax.db.get(\"secrets\", \"s1\");\n      } catch (e) {\n        e.code = \"mine\";\n        throw e;\n      }\n      return null;\n    case \"error_shape\": {\n      const e = clax.error(\"mine\");\n      return [e.name, e.code, e.message, e.retryable, e instanceof Error];\n    }\n  }\n  return null;\n}\n\n       async function count(x) {\n  return x;\n}\n\nswitch (arguments[1]) { case \"count\": return await count(...arguments[2]); case \"end\": return await end(...arguments[2]); }\nthrow new TypeError(\"no library operation \" + arguments[1]);\n}\n"
+    }
+  },
+  "cases": [
+    {
+      "name": "a value the result type takes",
+      "pack": "s",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "end",
+        "args": [
+          "value",
+          {
+            "a": [
+              1,
+              "b",
+              null
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "value": {
+          "a": [
+            1,
+            "b",
+            null
+          ]
+        }
+      },
+      "inner": []
+    },
+    {
+      "name": "undefined is null",
+      "pack": "s",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "end",
+        "args": [
+          "undefined"
+        ]
+      },
+      "expect": {
+        "value": null
+      },
+      "inner": []
+    },
+    {
+      "name": "a function is null",
+      "pack": "s",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "end",
+        "args": [
+          "function"
+        ]
+      },
+      "expect": {
+        "value": null
+      },
+      "inner": []
+    },
+    {
+      "name": "a BigInt has no JSON",
+      "pack": "s",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "end",
+        "args": [
+          "bigint"
+        ]
+      },
+      "expect": {
+        "code": "provider_error"
+      },
+      "inner": []
+    },
+    {
+      "name": "a cycle has no JSON",
+      "pack": "s",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "end",
+        "args": [
+          "cycle"
+        ]
+      },
+      "expect": {
+        "code": "provider_error"
+      },
+      "inner": []
+    },
+    {
+      "name": "a result over the result limit",
+      "pack": "s",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "end",
+        "args": [
+          "big"
+        ]
+      },
+      "expect": {
+        "code": "invalid_result"
+      },
+      "inner": []
+    },
+    {
+      "name": "a declared code",
+      "pack": "s",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "end",
+        "args": [
+          "declared"
+        ]
+      },
+      "expect": {
+        "code": "mine"
+      },
+      "inner": []
+    },
+    {
+      "name": "an undeclared code",
+      "pack": "s",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "end",
+        "args": [
+          "undeclared"
+        ]
+      },
+      "expect": {
+        "code": "invalid_result"
+      },
+      "inner": []
+    },
+    {
+      "name": "conflict is passed on whatever is declared",
+      "pack": "s",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "end",
+        "args": [
+          "conflict"
+        ]
+      },
+      "expect": {
+        "code": "conflict"
+      },
+      "inner": []
+    },
+    {
+      "name": "forbidden is passed on whatever is declared",
+      "pack": "s",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "end",
+        "args": [
+          "forbidden"
+        ]
+      },
+      "expect": {
+        "code": "forbidden"
+      },
+      "inner": []
+    },
+    {
+      "name": "a code only Clax's core gives",
+      "pack": "s",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "end",
+        "args": [
+          "core"
+        ]
+      },
+      "expect": {
+        "code": "invalid_result"
+      },
+      "inner": []
+    },
+    {
+      "name": "a library is never unavailable",
+      "pack": "s",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "end",
+        "args": [
+          "unavailable"
+        ]
+      },
+      "expect": {
+        "code": "invalid_result"
+      },
+      "inner": []
+    },
+    {
+      "name": "clax.error refuses a code outside the grammar",
+      "pack": "s",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "end",
+        "args": [
+          "bad_code"
+        ]
+      },
+      "expect": {
+        "code": "provider_error"
+      },
+      "inner": []
+    },
+    {
+      "name": "a TypeError",
+      "pack": "s",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "end",
+        "args": [
+          "type_error"
+        ]
+      },
+      "expect": {
+        "code": "provider_error"
+      },
+      "inner": []
+    },
+    {
+      "name": "an object made to look like a host error",
+      "pack": "s",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "end",
+        "args": [
+          "look_alike"
+        ]
+      },
+      "expect": {
+        "code": "provider_error"
+      },
+      "inner": []
+    },
+    {
+      "name": "a string thrown",
+      "pack": "s",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "end",
+        "args": [
+          "string"
+        ]
+      },
+      "expect": {
+        "code": "provider_error"
+      },
+      "inner": []
+    },
+    {
+      "name": "db.set is no operation of a library",
+      "pack": "s",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "end",
+        "args": [
+          "set"
+        ]
+      },
+      "expect": {
+        "code": "provider_error"
+      },
+      "inner": []
+    },
+    {
+      "name": "an inner conflict uncaught",
+      "pack": "s",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "end",
+        "args": [
+          "inner_conflict"
+        ]
+      },
+      "expect": {
+        "code": "conflict"
+      },
+      "inner": [
+        {
+          "op": "db.batch",
+          "code": "conflict",
+          "index": 0,
+          "path": "cards/c1"
+        }
+      ]
+    },
+    {
+      "name": "an inner forbidden uncaught",
+      "pack": "s",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "end",
+        "args": [
+          "inner_forbidden"
+        ]
+      },
+      "expect": {
+        "code": "forbidden"
+      },
+      "inner": [
+        {
+          "op": "db.get",
+          "code": "forbidden"
+        }
+      ]
+    },
+    {
+      "name": "an inner invalid uncaught is undeclared",
+      "pack": "s",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "end",
+        "args": [
+          "inner_invalid"
+        ]
+      },
+      "expect": {
+        "code": "invalid_result"
+      },
+      "inner": [
+        {
+          "op": "db.batch",
+          "code": "invalid",
+          "index": 0,
+          "path": "cards/c1"
+        }
+      ]
+    },
+    {
+      "name": "a host error is known by identity, not by its code",
+      "pack": "s",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "end",
+        "args": [
+          "recoded"
+        ]
+      },
+      "expect": {
+        "code": "forbidden"
+      },
+      "inner": [
+        {
+          "op": "db.get",
+          "code": "forbidden"
+        }
+      ]
+    },
+    {
+      "name": "clax.error's error",
+      "pack": "s",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "end",
+        "args": [
+          "error_shape"
+        ]
+      },
+      "expect": {
+        "value": [
+          "HostError",
+          "mine",
+          "mine",
+          false,
+          true
+        ]
+      },
+      "inner": []
+    },
+    {
+      "name": "a whole number",
+      "pack": "s",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "count",
+        "args": [
+          3
+        ]
+      },
+      "expect": {
+        "value": 3
+      },
+      "inner": []
+    },
+    {
+      "name": "not a whole number",
+      "pack": "s",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "count",
+        "args": [
+          1.5
+        ]
+      },
+      "expect": {
+        "code": "invalid_result"
+      },
+      "inner": []
+    },
+    {
+      "name": "arguments the surface refuses",
+      "pack": "s",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "end",
+        "args": [
+          1
+        ]
+      },
+      "expect": {
+        "code": "invalid_args"
+      },
+      "inner": []
+    },
+    {
+      "name": "a required argument left out",
+      "pack": "s",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "end",
+        "args": []
+      },
+      "expect": {
+        "code": "invalid_args"
+      },
+      "inner": []
+    },
+    {
+      "name": "too many arguments",
+      "pack": "s",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "count",
+        "args": [
+          1,
+          2
+        ]
+      },
+      "expect": {
+        "code": "invalid_args"
+      },
+      "inner": []
+    }
+  ]
+}

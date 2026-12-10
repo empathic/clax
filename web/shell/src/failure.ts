@@ -18,7 +18,7 @@ export const APPROVE_FAILED = "Could not approve";
 export const SHEET_FAILED = "Could not open the keyboard shortcuts";
 export const COPY_FAILED = "Could not copy the link";
 /** What the shell says when a lazy part of the bridge could not load in the page. */
-export const PART_FAILED: Record<"comment" | "clip" | "caps" | "origin" | "room" | "sample" | "test", string> = {
+export const PART_FAILED: Record<"comment" | "clip" | "caps" | "origin" | "room" | "sample" | "test" | "pack", string> = {
   comment: "Comment mode could not load in this page",
   clip: "Screenshots could not load in this page",
   caps: "This page's capabilities could not load",
@@ -26,6 +26,7 @@ export const PART_FAILED: Record<"comment" | "clip" | "caps" | "origin" | "room"
   room: "This page's live room could not load",
   sample: "This page's Claude calls could not load",
   test: "This page's tests could not load",
+  pack: "This page's packs could not load",
 };
 
 /** Awaits `p`. On success clears the notice and returns the value; on failure

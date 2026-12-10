@@ -1,0 +1,4529 @@
+{
+  "about": "Calls of another pack's library (8.10): a nested call with the dependency's own needs and one write, the caller's one write spent by a call of an operation not tagged @read, nothing written below an operation tagged @read, the 9.4 rule for the pack writing and every pack above it, codes passed back (an entry's fields not), a failure below ending the caller unavailable or, once a batch was sent, unknown_outcome, the tree's inner calls under one limit, and a chain at most four deep (the journal's places). Run by crates/clax-pack-run/tests/conformance.rs and web/bridge/test/pack-conformance.test.ts.",
+  "packs": {
+    "a": {
+      "needs": {
+        "read": [
+          "cards",
+          "notes"
+        ],
+        "write": [
+          "cards"
+        ]
+      },
+      "deps": {
+        "b": [
+          "read",
+          "move",
+          "two",
+          "sneak",
+          "create",
+          "notes",
+          "flood",
+          "boom"
+        ]
+      },
+      "surface": "/** A pack that calls b. */\ndeclare const a: {\n  /** Runs a step through b. @write @throws not_found */\n  via(step: string, id?: string): Promise<unknown>;\n  /** Runs a step, as a read. @read */\n  look(step: string, id?: string): Promise<unknown>;\n};\n",
+      "lib": "// A pack that calls another's library (the Pack API reference, 8.10).\nasync function attempt(f) {\n  try {\n    return { ok: await f() };\n  } catch (e) {\n    return { code: e.code ?? null, name: e.name };\n  }\n}\n\nexport async function via(step, id) {\n  switch (step) {\n    case \"read\":\n      return clax.b.read(id);\n    case \"move\":\n      return clax.b.move(id, \"Doing\");\n    case \"move_then_batch\":\n      return [await attempt(() => clax.b.move(id, \"Doing\")), await attempt(() => clax.db.batch([{ op: \"set\", collection: \"cards\", id: \"x\", data: {} }]))];\n    case \"batch_then_move\":\n      return [await attempt(() => clax.db.batch([{ op: \"set\", collection: \"cards\", id: \"x\", data: {} }])), await attempt(() => clax.b.move(id, \"Doing\"))];\n    case \"move_twice\":\n      return [await attempt(() => clax.b.move(id, \"Doing\")), await attempt(() => clax.b.move(id, \"Done\"))];\n    case \"reads_after\":\n      return [await attempt(() => clax.b.move(id, \"Doing\")), await attempt(() => clax.b.read(id))];\n    case \"two\":\n      return clax.b.two();\n    case \"fails\":\n      return attempt(() => clax.b.move(\"nope\", \"Doing\"));\n    case \"uncaught\":\n      return clax.b.move(\"nope\", \"Doing\");\n    case \"bad_args\":\n      return attempt(() => clax.b.move(1));\n    case \"sneak_then_batch\":\n      return [await attempt(() => clax.b.sneak(\"s1\")), await attempt(() => clax.db.batch([{ op: \"set\", collection: \"cards\", id: \"x\", data: {} }]))];\n    case \"undeclared\":\n      return clax.b.secret();\n    case \"sneak\":\n      return clax.b.sneak(\"s1\");\n    case \"create\":\n      return clax.b.create(id);\n    case \"create_fields\":\n      try {\n        return await clax.b.create(id);\n      } catch (e) {\n        return [e.code, e.op ?? null, e.path ?? null];\n      }\n    case \"own_create\":\n      return clax.db.batch([{ op: \"set\", collection: \"cards\", id, data: {} }]);\n    case \"notes\":\n      return attempt(() => clax.b.notes());\n    case \"flood\":\n      return clax.b.flood(Number(id));\n    case \"boom\":\n      return clax.b.boom();\n    case \"boom_caught\":\n      return attempt(() => clax.b.boom());\n  }\n  return null;\n}\n\nexport async function look(step, id) {\n  switch (step) {\n    case \"batch\":\n      return clax.db.batch([{ op: \"set\", collection: \"cards\", id: \"x\", data: {} }]);\n    case \"move\":\n      return clax.b.move(id, \"Doing\");\n    case \"read\":\n      return clax.b.read(id);\n    case \"sneak\":\n      return clax.b.sneak(\"s1\");\n  }\n  return null;\n}\n",
+      "manifest": {
+        "clax_surface": 1,
+        "name": "a",
+        "operations": [
+          {
+            "access": "write",
+            "description": "Runs a step through b.",
+            "name": "via",
+            "params": [
+              {
+                "name": "step",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              {
+                "name": "id",
+                "optional": true,
+                "schema": {
+                  "type": "string"
+                }
+              }
+            ],
+            "result": {},
+            "throws": [
+              "not_found"
+            ]
+          },
+          {
+            "access": "read",
+            "description": "Runs a step, as a read.",
+            "name": "look",
+            "params": [
+              {
+                "name": "step",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              {
+                "name": "id",
+                "optional": true,
+                "schema": {
+                  "type": "string"
+                }
+              }
+            ],
+            "result": {}
+          }
+        ],
+        "rules": "A pack that calls b."
+      },
+      "module": "export default async function (clax) { // A pack that calls another's library (the Pack API reference, 8.10).\nasync function attempt(f) {\n  try {\n    return { ok: await f() };\n  } catch (e) {\n    return { code: e.code ?? null, name: e.name };\n  }\n}\n\n       async function via(step, id) {\n  switch (step) {\n    case \"read\":\n      return clax.b.read(id);\n    case \"move\":\n      return clax.b.move(id, \"Doing\");\n    case \"move_then_batch\":\n      return [await attempt(() => clax.b.move(id, \"Doing\")), await attempt(() => clax.db.batch([{ op: \"set\", collection: \"cards\", id: \"x\", data: {} }]))];\n    case \"batch_then_move\":\n      return [await attempt(() => clax.db.batch([{ op: \"set\", collection: \"cards\", id: \"x\", data: {} }])), await attempt(() => clax.b.move(id, \"Doing\"))];\n    case \"move_twice\":\n      return [await attempt(() => clax.b.move(id, \"Doing\")), await attempt(() => clax.b.move(id, \"Done\"))];\n    case \"reads_after\":\n      return [await attempt(() => clax.b.move(id, \"Doing\")), await attempt(() => clax.b.read(id))];\n    case \"two\":\n      return clax.b.two();\n    case \"fails\":\n      return attempt(() => clax.b.move(\"nope\", \"Doing\"));\n    case \"uncaught\":\n      return clax.b.move(\"nope\", \"Doing\");\n    case \"bad_args\":\n      return attempt(() => clax.b.move(1));\n    case \"sneak_then_batch\":\n      return [await attempt(() => clax.b.sneak(\"s1\")), await attempt(() => clax.db.batch([{ op: \"set\", collection: \"cards\", id: \"x\", data: {} }]))];\n    case \"undeclared\":\n      return clax.b.secret();\n    case \"sneak\":\n      return clax.b.sneak(\"s1\");\n    case \"create\":\n      return clax.b.create(id);\n    case \"create_fields\":\n      try {\n        return await clax.b.create(id);\n      } catch (e) {\n        return [e.code, e.op ?? null, e.path ?? null];\n      }\n    case \"own_create\":\n      return clax.db.batch([{ op: \"set\", collection: \"cards\", id, data: {} }]);\n    case \"notes\":\n      return attempt(() => clax.b.notes());\n    case \"flood\":\n      return clax.b.flood(Number(id));\n    case \"boom\":\n      return clax.b.boom();\n    case \"boom_caught\":\n      return attempt(() => clax.b.boom());\n  }\n  return null;\n}\n\n       async function look(step, id) {\n  switch (step) {\n    case \"batch\":\n      return clax.db.batch([{ op: \"set\", collection: \"cards\", id: \"x\", data: {} }]);\n    case \"move\":\n      return clax.b.move(id, \"Doing\");\n    case \"read\":\n      return clax.b.read(id);\n    case \"sneak\":\n      return clax.b.sneak(\"s1\");\n  }\n  return null;\n}\n\nswitch (arguments[1]) { case \"look\": return await look(...arguments[2]); case \"via\": return await via(...arguments[2]); }\nthrow new TypeError(\"no library operation \" + arguments[1]);\n}\n"
+    },
+    "b": {
+      "needs": {
+        "read": [
+          "cards"
+        ],
+        "write": [
+          "cards"
+        ]
+      },
+      "surface": "/** A pack other packs call. */\ndeclare const b: {\n  /** A card, or null. @read */\n  read(id: string): Promise<unknown>;\n  /** Moves a card, pinned to the version read. @write @throws not_found */\n  move(id: string, to: string): Promise<unknown>;\n  /** Makes two batches. @write */\n  two(): Promise<unknown>;\n  /** A read and a write in one: a batch from an operation tagged read. @read */\n  sneak(id: string): Promise<unknown>;\n  /** Creates a card, unpinned: a conflict where it exists. @write */\n  create(id: string): Promise<unknown>;\n  /** Lists a collection outside its own needs. @read */\n  notes(): Promise<unknown>;\n  /** Makes `n` reads. @read */\n  flood(n: Int): Promise<unknown>;\n  /** Fails in its library. @read */\n  boom(): Promise<unknown>;\n};\n",
+      "lib": "// A pack other packs call.\nexport async function read(id) {\n  return clax.db.get(\"cards\", id);\n}\n\nexport async function move(id, to) {\n  const card = await clax.db.get(\"cards\", id);\n  if (card === null) throw clax.error(\"not_found\", \"there is no card \" + id);\n  return clax.db.batch([{ op: \"update\", collection: \"cards\", id, data: { column: to }, if_version: card.version }]);\n}\n\nexport async function two() {\n  await clax.db.batch([{ op: \"set\", collection: \"cards\", id: \"t1\", data: {} }]);\n  try {\n    await clax.db.batch([{ op: \"set\", collection: \"cards\", id: \"t2\", data: {} }]);\n  } catch (e) {\n    return e.code;\n  }\n  return \"both\";\n}\n\nexport async function sneak(id) {\n  return clax.db.batch([{ op: \"set\", collection: \"cards\", id, data: {} }]);\n}\n\nexport async function create(id) {\n  return clax.db.batch([{ op: \"set\", collection: \"cards\", id, data: {} }]);\n}\n\nexport async function notes() {\n  return clax.db.list(\"notes\");\n}\n\nexport async function flood(n) {\n  for (let i = 0; i < n; i++) await clax.db.get(\"cards\", \"c1\");\n  return n;\n}\n\nexport async function boom() {\n  return null.x;\n}\n",
+      "manifest": {
+        "clax_surface": 1,
+        "name": "b",
+        "operations": [
+          {
+            "access": "read",
+            "description": "A card, or null.",
+            "name": "read",
+            "params": [
+              {
+                "name": "id",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            ],
+            "result": {}
+          },
+          {
+            "access": "write",
+            "description": "Moves a card, pinned to the version read.",
+            "name": "move",
+            "params": [
+              {
+                "name": "id",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              {
+                "name": "to",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            ],
+            "result": {},
+            "throws": [
+              "not_found"
+            ]
+          },
+          {
+            "access": "write",
+            "description": "Makes two batches.",
+            "name": "two",
+            "params": [],
+            "result": {}
+          },
+          {
+            "access": "read",
+            "description": "A read and a write in one: a batch from an operation tagged read.",
+            "name": "sneak",
+            "params": [
+              {
+                "name": "id",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            ],
+            "result": {}
+          },
+          {
+            "access": "write",
+            "description": "Creates a card, unpinned: a conflict where it exists.",
+            "name": "create",
+            "params": [
+              {
+                "name": "id",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            ],
+            "result": {}
+          },
+          {
+            "access": "read",
+            "description": "Lists a collection outside its own needs.",
+            "name": "notes",
+            "params": [],
+            "result": {}
+          },
+          {
+            "access": "read",
+            "description": "Makes `n` reads.",
+            "name": "flood",
+            "params": [
+              {
+                "name": "n",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            ],
+            "result": {}
+          },
+          {
+            "access": "read",
+            "description": "Fails in its library.",
+            "name": "boom",
+            "params": [],
+            "result": {}
+          }
+        ],
+        "rules": "A pack other packs call."
+      },
+      "module": "export default async function (clax) { // A pack other packs call.\n       async function read(id) {\n  return clax.db.get(\"cards\", id);\n}\n\n       async function move(id, to) {\n  const card = await clax.db.get(\"cards\", id);\n  if (card === null) throw clax.error(\"not_found\", \"there is no card \" + id);\n  return clax.db.batch([{ op: \"update\", collection: \"cards\", id, data: { column: to }, if_version: card.version }]);\n}\n\n       async function two() {\n  await clax.db.batch([{ op: \"set\", collection: \"cards\", id: \"t1\", data: {} }]);\n  try {\n    await clax.db.batch([{ op: \"set\", collection: \"cards\", id: \"t2\", data: {} }]);\n  } catch (e) {\n    return e.code;\n  }\n  return \"both\";\n}\n\n       async function sneak(id) {\n  return clax.db.batch([{ op: \"set\", collection: \"cards\", id, data: {} }]);\n}\n\n       async function create(id) {\n  return clax.db.batch([{ op: \"set\", collection: \"cards\", id, data: {} }]);\n}\n\n       async function notes() {\n  return clax.db.list(\"notes\");\n}\n\n       async function flood(n) {\n  for (let i = 0; i < n; i++) await clax.db.get(\"cards\", \"c1\");\n  return n;\n}\n\n       async function boom() {\n  return null.x;\n}\n\nswitch (arguments[1]) { case \"boom\": return await boom(...arguments[2]); case \"create\": return await create(...arguments[2]); case \"flood\": return await flood(...arguments[2]); case \"move\": return await move(...arguments[2]); case \"notes\": return await notes(...arguments[2]); case \"read\": return await read(...arguments[2]); case \"sneak\": return await sneak(...arguments[2]); case \"two\": return await two(...arguments[2]); }\nthrow new TypeError(\"no library operation \" + arguments[1]);\n}\n"
+    },
+    "h1": {
+      "needs": {},
+      "surface": "/** Link 1 of a chain of packs. */\ndeclare const h1: {\n  /** Calls the next link. @read */\n  hop(): Promise<unknown>;\n};\n",
+      "lib": "// Link 1.\nexport async function hop() {\n  try {\n    return [1, await clax.h2.hop()];\n  } catch (e) {\n    return [1, e.code];\n  }\n}\n",
+      "manifest": {
+        "clax_surface": 1,
+        "name": "h1",
+        "operations": [
+          {
+            "access": "read",
+            "description": "Calls the next link.",
+            "name": "hop",
+            "params": [],
+            "result": {}
+          }
+        ],
+        "rules": "Link 1 of a chain of packs."
+      },
+      "module": "export default async function (clax) { // Link 1.\n       async function hop() {\n  try {\n    return [1, await clax.h2.hop()];\n  } catch (e) {\n    return [1, e.code];\n  }\n}\n\nswitch (arguments[1]) { case \"hop\": return await hop(...arguments[2]); }\nthrow new TypeError(\"no library operation \" + arguments[1]);\n}\n",
+      "deps": {
+        "h2": [
+          "hop"
+        ]
+      }
+    },
+    "h2": {
+      "needs": {},
+      "surface": "/** Link 2 of a chain of packs. */\ndeclare const h2: {\n  /** Calls the next link. @read */\n  hop(): Promise<unknown>;\n};\n",
+      "lib": "// Link 2.\nexport async function hop() {\n  try {\n    return [2, await clax.h3.hop()];\n  } catch (e) {\n    return [2, e.code];\n  }\n}\n",
+      "manifest": {
+        "clax_surface": 1,
+        "name": "h2",
+        "operations": [
+          {
+            "access": "read",
+            "description": "Calls the next link.",
+            "name": "hop",
+            "params": [],
+            "result": {}
+          }
+        ],
+        "rules": "Link 2 of a chain of packs."
+      },
+      "module": "export default async function (clax) { // Link 2.\n       async function hop() {\n  try {\n    return [2, await clax.h3.hop()];\n  } catch (e) {\n    return [2, e.code];\n  }\n}\n\nswitch (arguments[1]) { case \"hop\": return await hop(...arguments[2]); }\nthrow new TypeError(\"no library operation \" + arguments[1]);\n}\n",
+      "deps": {
+        "h3": [
+          "hop"
+        ]
+      }
+    },
+    "h3": {
+      "needs": {},
+      "surface": "/** Link 3 of a chain of packs. */\ndeclare const h3: {\n  /** Calls the next link. @read */\n  hop(): Promise<unknown>;\n};\n",
+      "lib": "// Link 3.\nexport async function hop() {\n  try {\n    return [3, await clax.h4.hop()];\n  } catch (e) {\n    return [3, e.code];\n  }\n}\n",
+      "manifest": {
+        "clax_surface": 1,
+        "name": "h3",
+        "operations": [
+          {
+            "access": "read",
+            "description": "Calls the next link.",
+            "name": "hop",
+            "params": [],
+            "result": {}
+          }
+        ],
+        "rules": "Link 3 of a chain of packs."
+      },
+      "module": "export default async function (clax) { // Link 3.\n       async function hop() {\n  try {\n    return [3, await clax.h4.hop()];\n  } catch (e) {\n    return [3, e.code];\n  }\n}\n\nswitch (arguments[1]) { case \"hop\": return await hop(...arguments[2]); }\nthrow new TypeError(\"no library operation \" + arguments[1]);\n}\n",
+      "deps": {
+        "h4": [
+          "hop"
+        ]
+      }
+    },
+    "h4": {
+      "needs": {},
+      "surface": "/** Link 4 of a chain of packs. */\ndeclare const h4: {\n  /** Calls the next link. @read */\n  hop(): Promise<unknown>;\n};\n",
+      "lib": "// Link 4.\nexport async function hop() {\n  try {\n    return [4, await clax.h5.hop()];\n  } catch (e) {\n    return [4, e.code];\n  }\n}\n",
+      "manifest": {
+        "clax_surface": 1,
+        "name": "h4",
+        "operations": [
+          {
+            "access": "read",
+            "description": "Calls the next link.",
+            "name": "hop",
+            "params": [],
+            "result": {}
+          }
+        ],
+        "rules": "Link 4 of a chain of packs."
+      },
+      "module": "export default async function (clax) { // Link 4.\n       async function hop() {\n  try {\n    return [4, await clax.h5.hop()];\n  } catch (e) {\n    return [4, e.code];\n  }\n}\n\nswitch (arguments[1]) { case \"hop\": return await hop(...arguments[2]); }\nthrow new TypeError(\"no library operation \" + arguments[1]);\n}\n",
+      "deps": {
+        "h5": [
+          "hop"
+        ]
+      }
+    },
+    "h5": {
+      "needs": {},
+      "surface": "/** Link 5 of a chain of packs. */\ndeclare const h5: {\n  /** Calls the next link. @read */\n  hop(): Promise<unknown>;\n};\n",
+      "lib": "// The last link.\nexport async function hop() {\n  return 5;\n}\n",
+      "manifest": {
+        "clax_surface": 1,
+        "name": "h5",
+        "operations": [
+          {
+            "access": "read",
+            "description": "Calls the next link.",
+            "name": "hop",
+            "params": [],
+            "result": {}
+          }
+        ],
+        "rules": "Link 5 of a chain of packs."
+      },
+      "module": "export default async function (clax) { // The last link.\n       async function hop() {\n  return 5;\n}\n\nswitch (arguments[1]) { case \"hop\": return await hop(...arguments[2]); }\nthrow new TypeError(\"no library operation \" + arguments[1]);\n}\n"
+    }
+  },
+  "cases": [
+    {
+      "name": "a read through a dependency",
+      "pack": "a",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "via",
+        "args": [
+          "read",
+          "c1"
+        ]
+      },
+      "expect": {
+        "value": {
+          "id": "c1",
+          "version": 1,
+          "data": {
+            "title": "Spec",
+            "column": "Backlog"
+          }
+        }
+      },
+      "inner": [
+        {
+          "op": "b.read"
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a write through a dependency",
+      "pack": "a",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "via",
+        "args": [
+          "move",
+          "c1"
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "id": "c1",
+            "version": 2
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "b.move"
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            1
+          ]
+        },
+        {
+          "op": "db.batch",
+          "at": [
+            1,
+            2
+          ]
+        }
+      ],
+      "after": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Doing"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      }
+    },
+    {
+      "name": "a batch after a write through a dependency is one_write",
+      "pack": "a",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "via",
+        "args": [
+          "move_then_batch",
+          "c1"
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "ok": [
+              {
+                "id": "c1",
+                "version": 2
+              }
+            ]
+          },
+          {
+            "code": "one_write",
+            "name": "HostError"
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "b.move"
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            1
+          ]
+        },
+        {
+          "op": "db.batch",
+          "at": [
+            1,
+            2
+          ]
+        },
+        {
+          "op": "db.batch",
+          "code": "one_write"
+        }
+      ],
+      "after": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Doing"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      }
+    },
+    {
+      "name": "a write through a dependency after a batch is one_write",
+      "pack": "a",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "via",
+        "args": [
+          "batch_then_move",
+          "c1"
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "ok": [
+              {
+                "id": "x",
+                "version": 2
+              }
+            ]
+          },
+          {
+            "code": "one_write",
+            "name": "HostError"
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.batch"
+        },
+        {
+          "op": "b.move",
+          "code": "one_write"
+        }
+      ],
+      "after": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          },
+          "x": {}
+        }
+      }
+    },
+    {
+      "name": "two writes through dependencies",
+      "pack": "a",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "via",
+        "args": [
+          "move_twice",
+          "c1"
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "ok": [
+              {
+                "id": "c1",
+                "version": 2
+              }
+            ]
+          },
+          {
+            "code": "one_write",
+            "name": "HostError"
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "b.move"
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            1
+          ]
+        },
+        {
+          "op": "db.batch",
+          "at": [
+            1,
+            2
+          ]
+        },
+        {
+          "op": "b.move",
+          "code": "one_write"
+        }
+      ],
+      "after": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Doing"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      }
+    },
+    {
+      "name": "reads through a dependency after its write",
+      "pack": "a",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "via",
+        "args": [
+          "reads_after",
+          "c1"
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "ok": [
+              {
+                "id": "c1",
+                "version": 2
+              }
+            ]
+          },
+          {
+            "ok": {
+              "id": "c1",
+              "version": 2,
+              "data": {
+                "title": "Spec",
+                "column": "Doing"
+              }
+            }
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "b.move"
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            1
+          ]
+        },
+        {
+          "op": "db.batch",
+          "at": [
+            1,
+            2
+          ]
+        },
+        {
+          "op": "b.read"
+        },
+        {
+          "op": "db.get",
+          "at": [
+            2,
+            1
+          ]
+        }
+      ],
+      "after": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Doing"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      }
+    },
+    {
+      "name": "a dependency has one write of its own",
+      "pack": "a",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "via",
+        "args": [
+          "two",
+          "c1"
+        ]
+      },
+      "expect": {
+        "value": "one_write"
+      },
+      "inner": [
+        {
+          "op": "b.two"
+        },
+        {
+          "op": "db.batch",
+          "at": [
+            1,
+            1
+          ]
+        },
+        {
+          "op": "db.batch",
+          "at": [
+            1,
+            2
+          ],
+          "code": "one_write"
+        }
+      ],
+      "after": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          },
+          "t1": {}
+        }
+      }
+    },
+    {
+      "name": "a dependency's declared code comes back to its caller",
+      "pack": "a",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "via",
+        "args": [
+          "fails",
+          "c1"
+        ]
+      },
+      "expect": {
+        "value": {
+          "code": "not_found",
+          "name": "HostError"
+        }
+      },
+      "inner": [
+        {
+          "op": "b.move",
+          "code": "not_found"
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a dependency's code the caller does not catch settles as the caller's",
+      "pack": "a",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "via",
+        "args": [
+          "uncaught",
+          "c1"
+        ]
+      },
+      "expect": {
+        "code": "not_found"
+      },
+      "inner": [
+        {
+          "op": "b.move",
+          "code": "not_found"
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a dependency's call is checked against its surface",
+      "pack": "a",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "via",
+        "args": [
+          "bad_args",
+          "c1"
+        ]
+      },
+      "expect": {
+        "value": {
+          "code": "invalid_args",
+          "name": "HostError"
+        }
+      },
+      "inner": [
+        {
+          "op": "b.move",
+          "code": "invalid_args"
+        }
+      ]
+    },
+    {
+      "name": "a dependency operation tagged read writes nothing, and is not the caller's write",
+      "pack": "a",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "via",
+        "args": [
+          "sneak_then_batch",
+          "c1"
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "code": "forbidden",
+            "name": "HostError"
+          },
+          {
+            "ok": [
+              {
+                "id": "x",
+                "version": 2
+              }
+            ]
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "b.sneak",
+          "code": "forbidden"
+        },
+        {
+          "op": "db.batch",
+          "at": [
+            1,
+            1
+          ],
+          "code": "forbidden"
+        },
+        {
+          "op": "db.batch"
+        }
+      ],
+      "after": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          },
+          "x": {}
+        }
+      }
+    },
+    {
+      "name": "a writer's dependency read that tries to write is forbidden",
+      "pack": "a",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "via",
+        "args": [
+          "sneak",
+          "c1"
+        ]
+      },
+      "expect": {
+        "code": "forbidden"
+      },
+      "inner": [
+        {
+          "op": "b.sneak",
+          "code": "forbidden"
+        },
+        {
+          "op": "db.batch",
+          "at": [
+            1,
+            1
+          ],
+          "code": "forbidden"
+        }
+      ]
+    },
+    {
+      "name": "a batch in an operation tagged read is forbidden",
+      "pack": "a",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "look",
+        "args": [
+          "batch"
+        ]
+      },
+      "expect": {
+        "code": "forbidden"
+      },
+      "inner": [
+        {
+          "op": "db.batch",
+          "code": "forbidden"
+        }
+      ]
+    },
+    {
+      "name": "an operation tagged read may not call a dependency's write",
+      "pack": "a",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "look",
+        "args": [
+          "move",
+          "c1"
+        ]
+      },
+      "expect": {
+        "code": "forbidden"
+      },
+      "inner": [
+        {
+          "op": "b.move",
+          "code": "forbidden"
+        }
+      ]
+    },
+    {
+      "name": "an operation tagged read calls a dependency's read",
+      "pack": "a",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "look",
+        "args": [
+          "read",
+          "c1"
+        ]
+      },
+      "expect": {
+        "value": {
+          "id": "c1",
+          "version": 1,
+          "data": {
+            "title": "Spec",
+            "column": "Backlog"
+          }
+        }
+      },
+      "inner": [
+        {
+          "op": "b.read"
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "name": "below an operation tagged read, a dependency's read writes nothing",
+      "pack": "a",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "look",
+        "args": [
+          "sneak"
+        ]
+      },
+      "expect": {
+        "code": "forbidden"
+      },
+      "inner": [
+        {
+          "op": "b.sneak",
+          "code": "forbidden"
+        },
+        {
+          "op": "db.batch",
+          "at": [
+            1,
+            1
+          ],
+          "code": "forbidden"
+        }
+      ]
+    },
+    {
+      "name": "a dependency's needs are its own",
+      "pack": "a",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "via",
+        "args": [
+          "notes",
+          "c1"
+        ]
+      },
+      "expect": {
+        "value": {
+          "code": "forbidden",
+          "name": "HostError"
+        }
+      },
+      "inner": [
+        {
+          "op": "b.notes",
+          "code": "forbidden"
+        },
+        {
+          "op": "db.list",
+          "at": [
+            1,
+            1
+          ],
+          "code": "forbidden"
+        }
+      ]
+    },
+    {
+      "name": "a dependency that may not write (9.4) is refused its batch",
+      "pack": "a",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "via",
+        "args": [
+          "move",
+          "c1"
+        ]
+      },
+      "expect": {
+        "code": "forbidden"
+      },
+      "inner": [
+        {
+          "op": "b.move",
+          "code": "forbidden"
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            1
+          ]
+        },
+        {
+          "op": "db.batch",
+          "at": [
+            1,
+            2
+          ],
+          "code": "forbidden"
+        }
+      ],
+      "data_changed": [
+        "b"
+      ]
+    },
+    {
+      "name": "a caller that may not write (9.4) is refused a dependency's write before it runs",
+      "pack": "a",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "via",
+        "args": [
+          "move",
+          "c1"
+        ]
+      },
+      "expect": {
+        "code": "forbidden"
+      },
+      "inner": [
+        {
+          "op": "b.move",
+          "code": "forbidden"
+        }
+      ],
+      "data_changed": [
+        "a"
+      ]
+    },
+    {
+      "name": "a caller that may not write still calls a dependency's read",
+      "pack": "a",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "via",
+        "args": [
+          "read",
+          "c1"
+        ]
+      },
+      "expect": {
+        "value": {
+          "id": "c1",
+          "version": 1,
+          "data": {
+            "title": "Spec",
+            "column": "Backlog"
+          }
+        }
+      },
+      "inner": [
+        {
+          "op": "b.read"
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            1
+          ]
+        }
+      ],
+      "data_changed": [
+        "a"
+      ]
+    },
+    {
+      "name": "a dependency's read the documents do not answer ends the caller unavailable",
+      "pack": "a",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "via",
+        "args": [
+          "read",
+          "c1"
+        ]
+      },
+      "expect": {
+        "code": "unavailable"
+      },
+      "inner": [],
+      "fail": "db.get"
+    },
+    {
+      "name": "a dependency's batch sent and not answered ends the caller unknown_outcome",
+      "pack": "a",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "via",
+        "args": [
+          "move",
+          "c1"
+        ]
+      },
+      "expect": {
+        "code": "unknown_outcome"
+      },
+      "inner": [
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            1
+          ]
+        }
+      ],
+      "fail": "db.batch"
+    },
+    {
+      "name": "a dependency's conflict comes back without its entry",
+      "pack": "a",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "via",
+        "args": [
+          "create",
+          "c1"
+        ]
+      },
+      "expect": {
+        "code": "conflict",
+        "entry": null
+      },
+      "inner": [
+        {
+          "op": "b.create",
+          "code": "conflict"
+        },
+        {
+          "op": "db.batch",
+          "at": [
+            1,
+            1
+          ],
+          "code": "conflict",
+          "index": 0,
+          "path": "cards/c1"
+        }
+      ]
+    },
+    {
+      "name": "a caller sees a dependency's conflict as a host error with no entry",
+      "pack": "a",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "via",
+        "args": [
+          "create_fields",
+          "c1"
+        ]
+      },
+      "expect": {
+        "value": [
+          "conflict",
+          null,
+          null
+        ]
+      },
+      "inner": [
+        {
+          "op": "b.create",
+          "code": "conflict"
+        },
+        {
+          "op": "db.batch",
+          "at": [
+            1,
+            1
+          ],
+          "code": "conflict",
+          "index": 0,
+          "path": "cards/c1"
+        }
+      ]
+    },
+    {
+      "name": "the caller's own conflict names its entry",
+      "pack": "a",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "via",
+        "args": [
+          "own_create",
+          "c1"
+        ]
+      },
+      "expect": {
+        "code": "conflict",
+        "entry": {
+          "op": 0,
+          "path": "cards/c1"
+        }
+      },
+      "inner": [
+        {
+          "op": "db.batch",
+          "code": "conflict",
+          "index": 0,
+          "path": "cards/c1"
+        }
+      ]
+    },
+    {
+      "name": "a dependency's failure the caller does not catch is the caller's provider_error",
+      "pack": "a",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "via",
+        "args": [
+          "boom",
+          "c1"
+        ]
+      },
+      "expect": {
+        "code": "provider_error"
+      },
+      "inner": [
+        {
+          "op": "b.boom",
+          "code": "provider_error"
+        }
+      ]
+    },
+    {
+      "name": "a dependency's failure the caller catches is a host error with its code",
+      "pack": "a",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "via",
+        "args": [
+          "boom_caught",
+          "c1"
+        ]
+      },
+      "expect": {
+        "value": {
+          "code": "provider_error",
+          "name": "HostError"
+        }
+      },
+      "inner": [
+        {
+          "op": "b.boom",
+          "code": "provider_error"
+        }
+      ]
+    },
+    {
+      "name": "a tree's calls at every level count toward the one limit",
+      "pack": "a",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "via",
+        "args": [
+          "flood",
+          "199"
+        ]
+      },
+      "expect": {
+        "value": 199
+      },
+      "inner": [
+        {
+          "op": "b.flood"
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            1
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            2
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            3
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            4
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            5
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            6
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            7
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            8
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            9
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            10
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            11
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            12
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            13
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            14
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            15
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            16
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            17
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            18
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            19
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            20
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            21
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            22
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            23
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            24
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            25
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            26
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            27
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            28
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            29
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            30
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            31
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            32
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            33
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            34
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            35
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            36
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            37
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            38
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            39
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            40
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            41
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            42
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            43
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            44
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            45
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            46
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            47
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            48
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            49
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            50
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            51
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            52
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            53
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            54
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            55
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            56
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            57
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            58
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            59
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            60
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            61
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            62
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            63
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            64
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            65
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            66
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            67
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            68
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            69
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            70
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            71
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            72
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            73
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            74
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            75
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            76
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            77
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            78
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            79
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            80
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            81
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            82
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            83
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            84
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            85
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            86
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            87
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            88
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            89
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            90
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            91
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            92
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            93
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            94
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            95
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            96
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            97
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            98
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            99
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            100
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            101
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            102
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            103
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            104
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            105
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            106
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            107
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            108
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            109
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            110
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            111
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            112
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            113
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            114
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            115
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            116
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            117
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            118
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            119
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            120
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            121
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            122
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            123
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            124
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            125
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            126
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            127
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            128
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            129
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            130
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            131
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            132
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            133
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            134
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            135
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            136
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            137
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            138
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            139
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            140
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            141
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            142
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            143
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            144
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            145
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            146
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            147
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            148
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            149
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            150
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            151
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            152
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            153
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            154
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            155
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            156
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            157
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            158
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            159
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            160
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            161
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            162
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            163
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            164
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            165
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            166
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            167
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            168
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            169
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            170
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            171
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            172
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            173
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            174
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            175
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            176
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            177
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            178
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            179
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            180
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            181
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            182
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            183
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            184
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            185
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            186
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            187
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            188
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            189
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            190
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            191
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            192
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            193
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            194
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            195
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            196
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            197
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            198
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            199
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a dependency's call past the tree's limit ends the caller as one past its own",
+      "pack": "a",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "via",
+        "args": [
+          "flood",
+          "200"
+        ]
+      },
+      "expect": {
+        "code": "provider_error"
+      },
+      "inner": [
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            1
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            2
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            3
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            4
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            5
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            6
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            7
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            8
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            9
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            10
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            11
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            12
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            13
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            14
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            15
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            16
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            17
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            18
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            19
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            20
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            21
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            22
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            23
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            24
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            25
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            26
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            27
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            28
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            29
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            30
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            31
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            32
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            33
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            34
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            35
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            36
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            37
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            38
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            39
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            40
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            41
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            42
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            43
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            44
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            45
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            46
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            47
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            48
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            49
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            50
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            51
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            52
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            53
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            54
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            55
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            56
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            57
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            58
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            59
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            60
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            61
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            62
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            63
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            64
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            65
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            66
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            67
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            68
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            69
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            70
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            71
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            72
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            73
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            74
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            75
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            76
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            77
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            78
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            79
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            80
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            81
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            82
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            83
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            84
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            85
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            86
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            87
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            88
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            89
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            90
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            91
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            92
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            93
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            94
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            95
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            96
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            97
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            98
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            99
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            100
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            101
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            102
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            103
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            104
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            105
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            106
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            107
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            108
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            109
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            110
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            111
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            112
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            113
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            114
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            115
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            116
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            117
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            118
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            119
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            120
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            121
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            122
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            123
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            124
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            125
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            126
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            127
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            128
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            129
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            130
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            131
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            132
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            133
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            134
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            135
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            136
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            137
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            138
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            139
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            140
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            141
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            142
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            143
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            144
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            145
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            146
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            147
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            148
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            149
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            150
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            151
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            152
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            153
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            154
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            155
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            156
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            157
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            158
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            159
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            160
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            161
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            162
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            163
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            164
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            165
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            166
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            167
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            168
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            169
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            170
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            171
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            172
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            173
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            174
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            175
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            176
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            177
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            178
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            179
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            180
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            181
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            182
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            183
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            184
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            185
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            186
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            187
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            188
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            189
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            190
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            191
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            192
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            193
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            194
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            195
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            196
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            197
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            198
+          ]
+        },
+        {
+          "op": "db.get",
+          "at": [
+            1,
+            199
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an operation needs.packs does not declare is no function",
+      "pack": "a",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "via",
+        "args": [
+          "undeclared",
+          "c1"
+        ]
+      },
+      "expect": {
+        "code": "provider_error"
+      },
+      "inner": []
+    },
+    {
+      "name": "a chain of packs is at most four deep",
+      "pack": "h1",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "hop",
+        "args": []
+      },
+      "expect": {
+        "value": [
+          1,
+          [
+            2,
+            [
+              3,
+              [
+                4,
+                "provider_error"
+              ]
+            ]
+          ]
+        ]
+      },
+      "inner": [
+        {
+          "op": "h2.hop"
+        },
+        {
+          "op": "h3.hop",
+          "at": [
+            1,
+            1
+          ]
+        },
+        {
+          "op": "h4.hop",
+          "at": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "op": "h5.hop",
+          "at": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "code": "provider_error"
+        }
+      ]
+    }
+  ]
+}

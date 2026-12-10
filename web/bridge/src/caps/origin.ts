@@ -31,7 +31,7 @@ export type Site = { client: OriginClient; declared(): Promise<Declared | null>;
  * (`unauthenticated`, its 401) while the browser has not granted this
  * document storage access (`document.hasStorageAccess()`): the browser
  * keeps the site's cookie from it. */
-export function siteOf(client: OriginClient, noCookie?: () => void): Site {
+export function siteOf(client: OriginClient, noCookie?: (() => void) | false): Site {
   let declared: Promise<Declared | null> | null = null;
   let who: Promise<Whoami | null> | null = null;
   return {
@@ -46,6 +46,13 @@ export function siteOf(client: OriginClient, noCookie?: () => void): Site {
 
 let page: Site | null = null;
 
+/** The page's site, made once: `site` (its writes relayed by the framing
+ * shell, in the Clax app) when given, else a client of its own origin;
+ * `noCookie` as `siteOf` takes it. `originUse` and `claude.pack` share it. */
+export function pageSite(site?: Site, noCookie?: (() => void) | false): Site {
+  return site ?? (page ??= siteOf(originClient(new URL(location.origin)), noCookie));
+}
+
 /** `use(name)` for a capability of the origin's: its frozen namespace, or
  * null when this view does not get it; `undefined` for any other name.
  * `shell` is the framing shell's connection (false top-level); `noCookie`
@@ -54,7 +61,7 @@ let page: Site | null = null;
  * use(). */
 export async function originUse(name: string, shell: Shell | false, room: () => Promise<RoomPart>, site?: Site, noCookie?: () => void): Promise<unknown> {
   if (!ORIGIN_CAPABILITIES.includes(name)) return undefined;
-  const s = site ?? (page ??= siteOf(originClient(new URL(location.origin)), shell ? noCookie : undefined));
+  const s = pageSite(site, shell && noCookie);
   void s.whoami();
   const declared = await s.declared();
   const has = (n: string) => !!declared && Object.hasOwn(declared, n);

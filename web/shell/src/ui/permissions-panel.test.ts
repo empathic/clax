@@ -3,6 +3,8 @@ import { flushSync, mount, unmount } from "svelte";
 import { writable } from "svelte/store";
 import PermissionsPanel from "./PermissionsPanel.svelte";
 import { permissionsOpen } from "./more-menu.svelte";
+import type { PackApprovalsView } from "../caps/pack-approval";
+import { HASH1, HASH2, approval, packView, packsAnswer } from "../test/packs";
 
 let token: string | null = "tok";
 vi.mock("../api", async orig => ({ ...(await orig<typeof import("../api")>()), getToken: () => Promise.resolve(token) }));
@@ -19,16 +21,20 @@ const answer = (over: Record<string, unknown> = {}) => ({
 });
 
 const mounted: object[] = [];
-type Policy = { content_security_policy?: "self" | "unrestricted"; may_tag?: boolean; patch?: (body: unknown) => Response };
+type Policy = { content_security_policy?: "self" | "unrestricted"; may_tag?: boolean; patch?: (body: unknown) => Response; packs?: PackApprovalsView[] };
 function setup(a: Record<string, unknown>, policy: Policy = {}) {
+  let packReads = 0;
   const calls: { method: string; url: string; body?: unknown }[] = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit = {}) => {
     const body = typeof init.body === "string" ? JSON.parse(init.body) : undefined;
     calls.push({ method: init.method ?? "GET", url, body });
+    if (url.endsWith("/pack-approvals") && policy.packs) return new Response(JSON.stringify(policy.packs[Math.min(packReads++, policy.packs.length - 1)]));
+    if (url.includes("/pack-approvals/")) return new Response(JSON.stringify(init.method === "DELETE" ? { withdrawn: [HASH1] } : { state: "in_force" }));
     if (init.method === "PATCH") return policy.patch?.(body) ?? new Response(JSON.stringify({ artifact: { content_security_policy: (body as { content_security_policy: string }).content_security_policy } }), { status: 200 });
     return new Response(JSON.stringify(init.method === "DELETE" ? { withdrawn: true } : a), { status: 200 });
   }));
-  const state = writable({ data: { artifact: { title: "Forecast", may_approve: true, pending_capabilities: a.pending ?? null, content_security_policy: policy.content_security_policy, may_tag: policy.may_tag } }, approving: false, policy: null as string | null });
+  const files = policy.packs ? { "index.html": {}, "packs/board/pack.json": {} } : { "index.html": {} };
+  const state = writable({ data: { artifact: { title: "Forecast", current_version: 4, may_approve: true, pending_capabilities: a.pending ?? null, content_security_policy: policy.content_security_policy, may_tag: policy.may_tag }, versions: [{ n: 4, files }] }, approving: false, policy: null as string | null, permissionsSeen: 0 });
   const ctl = {
     id: ID,
     state,
@@ -136,5 +142,68 @@ describe("PermissionsPanel", () => {
     permissionsOpen.current!();
     await vi.waitFor(() => expect(document.querySelector("[data-permission=net]")).not.toBeNull());
     expect(document.querySelector(".policy")).toBeNull();
+  });
+
+  it("lists each pack the current version carries with its state in plain words, and the earlier hashes that still serve runs", async () => {
+    const packs = packsAnswer([
+      packView({ hash: HASH2, state: "in_force", in_force: HASH2, approvals: [approval({ hash: HASH1 }), approval({ hash: HASH2, version: 4 })] }),
+      packView({ name: "notes", state: "withdrawn", approvals: [approval({ name: "notes", withdrawn_at: "2026-11-21T00:00:00Z" })] }),
+      packView({ name: "tasks" }),
+    ]);
+    setup(answer(), { packs: [packs] });
+    permissionsOpen.current!();
+    const board = await vi.waitFor(() => { const r = document.querySelector("[data-permission='pack:board']"); expect(r).not.toBeNull(); return r!; });
+    expect(board.textContent).toContain("ClaxBot pack “board”");
+    expect(board.textContent).toContain("In force");
+    expect(board.textContent).toContain(`An earlier hash (sha256:${"1".repeat(12)}, approved for v3) still serves runs that started on it, until they end; no new run uses it.`);
+    expect([...board.querySelectorAll("button")].map(b => b.textContent)).toEqual(["Withdraw…"]);
+    const notes = document.querySelector("[data-permission='pack:notes']")!;
+    expect(notes.textContent).toContain("Withdrawn: its calls are refused");
+    expect([...notes.querySelectorAll("button")].map(b => b.textContent)).toEqual(["Review"]);
+    const tasks = document.querySelector("[data-permission='pack:tasks']")!;
+    expect(tasks.textContent).toContain("Waiting for approval");
+    expect([...tasks.querySelectorAll("button")].map(b => b.textContent)).toEqual(["Review"]);
+  });
+
+  it("withdraw asks first, says what it does to runs in flight, and withdraws only once confirmed", async () => {
+    const inForce = packsAnswer([packView({ state: "in_force", in_force: HASH1, approvals: [approval()] })]);
+    const after = packsAnswer([packView({ state: "withdrawn", approvals: [approval({ withdrawn_at: "2026-11-22T00:00:00Z" })] })]);
+    const { calls } = setup(answer(), { packs: [inForce, after] });
+    permissionsOpen.current!();
+    const withdraw = await vi.waitFor(() => { const b = button("Withdraw…"); expect(b).toBeDefined(); return b!; });
+    flushSync(() => withdraw.click());
+    const ask = document.querySelector("[data-testid=pack-withdraw-confirm]")!;
+    expect(ask.textContent).toContain("runs already started on it are refused at their next call to it");
+    expect(document.activeElement).toBe(button("Cancel"));
+    // Cancel withdraws nothing; Escape inside the question cancels it, not the panel.
+    flushSync(() => button("Cancel")!.click());
+    expect(document.querySelector("[data-testid=pack-withdraw-confirm]")).toBeNull();
+    flushSync(() => button("Withdraw…")!.click());
+    flushSync(() => document.querySelector("[role=dialog]")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+    expect(document.querySelector("[data-testid=pack-withdraw-confirm]")).toBeNull();
+    expect(document.querySelector("[role=dialog]")).not.toBeNull();
+    expect(calls.some(c => c.method === "DELETE")).toBe(false);
+    flushSync(() => button("Withdraw…")!.click());
+    flushSync(() => button("Withdraw")!.click());
+    await vi.waitFor(() => expect(document.querySelector("[data-permission='pack:board']")!.textContent).toContain("Withdrawn: its calls are refused"));
+    expect(calls.filter(c => c.method === "DELETE").map(c => c.url)).toEqual([`/api/artifacts/${ID}/pack-approvals/board`]);
+  });
+
+  it("Review opens the pack's dialog, whose Approve sends the version and hash shown", async () => {
+    const { calls } = setup(answer(), { packs: [packsAnswer(), packsAnswer([packView({ state: "in_force", in_force: HASH1 })])] });
+    permissionsOpen.current!();
+    const review = await vi.waitFor(() => { const b = document.querySelector<HTMLButtonElement>("[data-permission='pack:board'] button"); expect(b?.textContent).toBe("Review"); return b!; });
+    flushSync(() => review.click());
+    const dialog = await vi.waitFor(() => { const d = document.querySelector("[data-pack=board]"); expect(d).not.toBeNull(); return d!; });
+    flushSync(() => [...dialog.querySelectorAll("button")].find(b => b.textContent === "Approve")!.click());
+    await vi.waitFor(() => expect(document.querySelector("[data-pack=board]")).toBeNull());
+    expect(calls.filter(c => c.method === "PUT")).toEqual([{ method: "PUT", url: `/api/artifacts/${ID}/pack-approvals/board`, body: { version: 4, hash: HASH1, thread_ops: ["board.cards"] } }]);
+  });
+
+  it("reads no packs for a version that carries none", async () => {
+    const { calls } = setup(answer());
+    permissionsOpen.current!();
+    await vi.waitFor(() => expect(document.querySelector("[data-permission=net]")).not.toBeNull());
+    expect(calls.some(c => c.url.includes("pack-approvals"))).toBe(false);
   });
 });

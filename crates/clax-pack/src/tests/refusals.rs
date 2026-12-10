@@ -365,7 +365,7 @@ fn pack_json() {
         ),
         mrow(
             "C5: a newer minor",
-            r#"{"clax_pack": "1.1"}"#,
+            r#"{"clax_pack": "1.2"}"#,
             "unsupported_version",
             pointer("/clax_pack"),
         ),

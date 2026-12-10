@@ -1,0 +1,436 @@
+{
+  "about": "One write a call (8.6, 8.10): every db.batch that reaches the host is the call's one write, whatever its outcome. Run by crates/clax-pack-run/tests/conformance.rs and web/bridge/test/pack-conformance.test.ts.",
+  "packs": {
+    "t": {
+      "needs": {
+        "read": [
+          "cards"
+        ],
+        "write": [
+          "cards"
+        ]
+      },
+      "surface": "/** A pack for the page's conformance cases. */\ndeclare const t: {\n  /** Runs each step, one inner call each, and answers what each answered. @write */\n  run(steps: unknown[]): Promise<unknown[]>;\n  /** Runs each step, and does not catch the last one's error. @write @throws mine */\n  raw(steps: unknown[]): Promise<unknown>;\n};\n",
+      "lib": "// A library for the page's conformance cases: each step is one inner call.\n\nasync function attempt(f) {\n  try {\n    return { ok: await f() };\n  } catch (e) {\n    return { code: e.code ?? null, name: e.name };\n  }\n}\n\nfunction call(s) {\n  const [what, a, b] = s;\n  switch (what) {\n    case \"get\":\n      return clax.db.get(a, b);\n    case \"list\":\n      return clax.db.list(a, b);\n    case \"query\":\n      return clax.db.query(a, b);\n    case \"collections\":\n      return clax.db.collections();\n    case \"batch\":\n      return clax.db.batch(a);\n    case \"query_count\":\n      return clax.db.query(a, b).then((d) => d.length);\n    default:\n      return Promise.resolve({ unknown: what });\n  }\n}\n\nexport async function run(steps) {\n  const out = [];\n  for (const s of steps) out.push(await attempt(() => call(s)));\n  return out;\n}\n\nexport async function raw(steps) {\n  for (const s of steps.slice(0, -1)) await attempt(() => call(s));\n  return call(steps[steps.length - 1]);\n}\n",
+      "manifest": {
+        "clax_surface": 1,
+        "name": "t",
+        "operations": [
+          {
+            "access": "write",
+            "description": "Runs each step, one inner call each, and answers what each answered.",
+            "name": "run",
+            "params": [
+              {
+                "name": "steps",
+                "schema": {
+                  "items": {},
+                  "type": "array"
+                }
+              }
+            ],
+            "result": {
+              "items": {},
+              "type": "array"
+            }
+          },
+          {
+            "access": "write",
+            "description": "Runs each step, and does not catch the last one's error.",
+            "name": "raw",
+            "params": [
+              {
+                "name": "steps",
+                "schema": {
+                  "items": {},
+                  "type": "array"
+                }
+              }
+            ],
+            "result": {},
+            "throws": [
+              "mine"
+            ]
+          }
+        ],
+        "rules": "A pack for the page's conformance cases."
+      },
+      "module": "export default async function (clax) { // A library for the page's conformance cases: each step is one inner call.\n\nasync function attempt(f) {\n  try {\n    return { ok: await f() };\n  } catch (e) {\n    return { code: e.code ?? null, name: e.name };\n  }\n}\n\nfunction call(s) {\n  const [what, a, b] = s;\n  switch (what) {\n    case \"get\":\n      return clax.db.get(a, b);\n    case \"list\":\n      return clax.db.list(a, b);\n    case \"query\":\n      return clax.db.query(a, b);\n    case \"collections\":\n      return clax.db.collections();\n    case \"batch\":\n      return clax.db.batch(a);\n    case \"query_count\":\n      return clax.db.query(a, b).then((d) => d.length);\n    default:\n      return Promise.resolve({ unknown: what });\n  }\n}\n\n       async function run(steps) {\n  const out = [];\n  for (const s of steps) out.push(await attempt(() => call(s)));\n  return out;\n}\n\n       async function raw(steps) {\n  for (const s of steps.slice(0, -1)) await attempt(() => call(s));\n  return call(steps[steps.length - 1]);\n}\n\nswitch (arguments[1]) { case \"raw\": return await raw(...arguments[2]); case \"run\": return await run(...arguments[2]); }\nthrow new TypeError(\"no library operation \" + arguments[1]);\n}\n"
+    }
+  },
+  "cases": [
+    {
+      "name": "a second batch is one_write",
+      "pack": "t",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "batch",
+              [
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "c9",
+                  "data": {}
+                }
+              ]
+            ],
+            [
+              "batch",
+              [
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "c8",
+                  "data": {}
+                }
+              ]
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "ok": [
+              {
+                "id": "c9",
+                "version": 2
+              }
+            ]
+          },
+          {
+            "code": "one_write",
+            "name": "HostError"
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.batch"
+        },
+        {
+          "op": "db.batch",
+          "code": "one_write"
+        }
+      ],
+      "after": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          },
+          "c9": {}
+        }
+      }
+    },
+    {
+      "name": "a batch refused for its arguments is the call's one write",
+      "pack": "t",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "batch",
+              [
+                {
+                  "op": "bad",
+                  "collection": "cards",
+                  "id": "x"
+                }
+              ]
+            ],
+            [
+              "batch",
+              [
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "c9",
+                  "data": {}
+                }
+              ]
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "code": "invalid_args",
+            "name": "HostError"
+          },
+          {
+            "code": "one_write",
+            "name": "HostError"
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.batch",
+          "code": "invalid_args"
+        },
+        {
+          "op": "db.batch",
+          "code": "one_write"
+        }
+      ]
+    },
+    {
+      "name": "a batch refused for needs is the call's one write",
+      "pack": "t",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "batch",
+              [
+                {
+                  "op": "set",
+                  "collection": "columns",
+                  "id": "x",
+                  "data": {}
+                }
+              ]
+            ],
+            [
+              "batch",
+              [
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "c9",
+                  "data": {}
+                }
+              ]
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "code": "forbidden",
+            "name": "HostError"
+          },
+          {
+            "code": "one_write",
+            "name": "HostError"
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.batch",
+          "code": "forbidden",
+          "index": 0,
+          "path": "columns/x"
+        },
+        {
+          "op": "db.batch",
+          "code": "one_write"
+        }
+      ]
+    },
+    {
+      "name": "reads after the write are answered",
+      "pack": "t",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "batch",
+              [
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "c9",
+                  "data": {
+                    "a": 1
+                  }
+                }
+              ]
+            ],
+            [
+              "get",
+              "cards",
+              "c9"
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "ok": [
+              {
+                "id": "c9",
+                "version": 2
+              }
+            ]
+          },
+          {
+            "ok": {
+              "id": "c9",
+              "version": 2,
+              "data": {
+                "a": 1
+              }
+            }
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.batch"
+        },
+        {
+          "op": "db.get"
+        }
+      ],
+      "after": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          },
+          "c9": {
+            "a": 1
+          }
+        }
+      }
+    },
+    {
+      "name": "an uncaught one_write ends the call invalid_result",
+      "pack": "t",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "raw",
+        "args": [
+          [
+            [
+              "batch",
+              [
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "c9",
+                  "data": {}
+                }
+              ]
+            ],
+            [
+              "batch",
+              [
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "c8",
+                  "data": {}
+                }
+              ]
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "code": "invalid_result"
+      },
+      "inner": [
+        {
+          "op": "db.batch"
+        },
+        {
+          "op": "db.batch",
+          "code": "one_write"
+        }
+      ],
+      "after": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          },
+          "c9": {}
+        }
+      }
+    }
+  ]
+}

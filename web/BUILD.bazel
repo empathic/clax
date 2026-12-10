@@ -279,7 +279,7 @@ filegroup(
 )
 
 # What the unit tests and the typecheck read outside web/: the toolpath
-# vectors, the browser tests of the hosted demo (they import demo/lib), the
+# vectors, a pack library's page-side conformance fixture, the browser tests of the hosted demo (they import demo/lib), the
 # home app's modules, its unit tests and the kit (apps/clax_app/home_unit),
 # the host relay's scripts for one long answer (relay_fixture), and the
 # reel's recorder (web/reel, a package of its own, so no input of :dist).
@@ -292,6 +292,9 @@ UNIT_DATA = [
     "//apps/clax_app:kit",
     "//apps/clax_app:relay_fixture",
     "//crates/clax-core:toolpath_vectors_bin",
+    # The page-side conformance fixture of a pack's library
+    # (bridge/test/pack-conformance.test.ts).
+    "//crates/clax-pack-run:page_conformance_bin",
     "//demo:files",
 ]
 

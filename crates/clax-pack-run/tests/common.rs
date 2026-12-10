@@ -58,13 +58,13 @@ pub fn board() -> ValidPack {
 }
 
 /// The surface of the test pack `t`: `any` takes and answers any value
-/// and declares `mine`; `count` answers a whole number and declares
-/// nothing; `maybe` answers a whole number or null.
+/// and declares `mine`; `count` answers a whole number, declares nothing
+/// and may write; `maybe` answers a whole number or null.
 const SURFACE: &str = r#"/** A pack for tests of the library runtime. */
 declare const t: {
   /** Any value. @write @throws mine */
   any(x?: unknown): Promise<unknown>;
-  /** A whole number. @read */
+  /** A whole number. @write */
   count(): Promise<Int>;
   /** A whole number, or null. @read */
   maybe(): Promise<Int | null>;

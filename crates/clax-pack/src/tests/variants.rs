@@ -156,6 +156,13 @@ fn each_refusal_of_a_variant_write() {
         (
             "clax:agents",
             "a",
+            json!({"base": "board/groomer",
+                   "allow": (0..129).map(|i| format!("board.op{i}")).collect::<Vec<_>>()}),
+            (Step::V8, Code::TooLarge, at("/allow")),
+        ),
+        (
+            "clax:agents",
+            "a",
             json!({"base": "board/groomer", "words": "Look \u{202e} here"}),
             (Step::V9, Code::HiddenCharacter, at("/words")),
         ),
@@ -189,4 +196,46 @@ fn a_write_elsewhere_is_not_a_variant_s() {
     .unwrap();
     assert_eq!(v.allow, Some(Vec::new()));
     assert_eq!(v.words, None);
+}
+
+#[test]
+fn the_store_s_check_covers_variants_alone_and_never_refuses_a_delete() {
+    use crate::variant::WriteCheck;
+    use clax_core::db::DocCheck;
+    let c = WriteCheck::default();
+    for (collection, covered) in [
+        ("clax:agents", true),
+        ("clax:agents/x/notes", true),
+        ("clax:agentsx", false),
+        ("clax:agent", false),
+        ("cards", false),
+        ("cards/c1/clax:agents", false),
+    ] {
+        assert_eq!(c.covers(collection), covered, "{collection}");
+    }
+    assert_eq!(
+        c.check(
+            "clax:agents",
+            "triage-mine",
+            Some(&json!({"base": "board/groomer"}))
+        ),
+        Ok(())
+    );
+    let refused = c
+        .check(
+            "clax:agents",
+            "x",
+            Some(&json!({"base": "board/groomer", "nope": 1})),
+        )
+        .unwrap_err();
+    assert!(refused.starts_with("unknown_field: /nope: "), "{refused}");
+    // A delete is never refused: not for content, not for an ID a write
+    // would refuse, not below the collection.
+    assert_eq!(c.check("clax:agents", "x", None), Ok(()));
+    assert_eq!(c.check("clax:agents", "Not-A-Name", None), Ok(()));
+    assert_eq!(c.check("clax:agents/x/notes", "n", None), Ok(()));
+    let below = c
+        .check("clax:agents/x/notes", "n", Some(&json!({"t": 1})))
+        .unwrap_err();
+    assert!(below.starts_with("invalid_path: "), "{below}");
 }

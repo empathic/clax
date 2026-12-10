@@ -33,6 +33,16 @@
 //! merges data) and the SHA-256 of the stored JSON, never the content. A
 //! write that changes nothing (deleting a missing document) records nothing.
 //!
+//! A store may be given a [`DocCheck`] ([`AppData::with_check`]): every
+//! write of a collection it covers is offered to it once the body the
+//! write would leave is known (an update's merge, a `str_replace`'s text,
+//! an `acquire`'s merge; a delete's none) and before anything of the write
+//! happens, and a refusal is the write's `invalid_argument`, a batch's
+//! whole. A write of a collection it does not cover costs one comparison
+//! of strings ([`DocCheck::covers`]). Documents taken in whole, already
+//! checked where they were written ([`AppData::import`], [`AppData::seed`],
+//! [`AppData::fold`]'s moves), are not offered to it.
+//!
 //! The artifact's kept state lives beside its documents, apart from them
 //! ([`kept`]): no document operation reads it, and its parts count against
 //! the document quota with the documents.
@@ -42,6 +52,9 @@
 //! instance made since (a claimed viewer's authorship and private
 //! documents) through [`AppData::fold`], each applied once, by its `seq`.
 
+#[cfg(test)]
+#[warn(clippy::disallowed_methods)]
+mod check_tests;
 mod instance;
 pub mod kept;
 mod migrations;
@@ -53,7 +66,7 @@ pub mod wire;
 
 pub use instance::AppDataState;
 pub(crate) use instance::log_fold;
-pub use kept::{KeptPart, KeptPin, KeptState, KeptWrite, KeptWritten};
+pub use kept::{KeptPart, KeptPartInfo, KeptPin, KeptState, KeptWrite, KeptWritten};
 pub use wire::{AppDataOp, AppDataReply, WireCaller, WireError};
 
 use crate::audit::AuditRow;
@@ -63,7 +76,7 @@ use crate::docs::{
     MAX_UNLIMITED_QUERY_BYTES, MIN_LEASE_MS, Pin, StrReplace, Written, check_body, compare, merged,
 };
 use clax_core::audit::{AuditCtx, AuditIds, AuditKind, AuditRecord, sha256_hex};
-use clax_core::db::{Caller, Op, Rules, collection_path, doc_path, invalid_argument};
+use clax_core::db::{Caller, DocCheck, Op, Rules, collection_path, doc_path, invalid_argument};
 use clax_core::time::stamp;
 use clax_core::visibility::{Author, OWNER, UNCONNECTED, authors_of_doc, normalise};
 use clax_core::working::Clock;
@@ -310,6 +323,8 @@ pub fn check_batch(writes: &[BatchWrite], sets: bool) -> Result<()> {
 pub struct AppData {
     conn: Connection,
     clock: Arc<dyn Clock>,
+    /// The check every write of a collection it covers passes.
+    check: Option<Arc<dyn DocCheck>>,
 }
 
 impl AppData {
@@ -347,7 +362,35 @@ impl AppData {
     /// host's.
     pub fn open_on(conn: Connection, clock: Arc<dyn Clock>) -> Result<AppData> {
         migrate(&conn)?;
-        Ok(AppData { conn, clock })
+        Ok(AppData {
+            conn,
+            clock,
+            check: None,
+        })
+    }
+
+    /// This store, its writes of the collections `check` covers offered to
+    /// `check` (see the [module docs](self)).
+    #[must_use]
+    pub fn with_check(mut self, check: Arc<dyn DocCheck>) -> AppData {
+        self.check = Some(check);
+        self
+    }
+
+    /// Where a write of op `op` in `tx`, made under `w`, is recorded and
+    /// checked.
+    fn recorder<'a>(
+        &'a self,
+        tx: &'a Transaction<'a>,
+        w: &'a WriteCtx,
+        op: &'static str,
+    ) -> Recorder<'a> {
+        Recorder {
+            tx,
+            w,
+            op,
+            check: self.check.as_deref(),
+        }
     }
 
     /// A store of no artifact in memory, migrated and empty, gone when it
@@ -453,6 +496,19 @@ impl AppData {
         self.with_read(|c| AppData::applied_in(c, op))
     }
 
+    /// What the kept commit made under `op` answered, when this store
+    /// holds it ([`AppData::kept_commit`]): a ClaxBot run whose commit's
+    /// journal row was lost asks this before any check of its own could
+    /// refuse a commit that landed. `None` when no write was made under
+    /// `op`'s ID.
+    ///
+    /// # Errors
+    /// `key_reused` when `op`'s ID was used with another digest; the
+    /// store's.
+    pub fn applied_kept(&self, op: &OpId) -> Result<Option<Vec<kept::KeptWritten>>> {
+        self.with_read(|c| AppData::applied_in(c, op))
+    }
+
     /// The artifact this store is, once an import named it.
     fn artifact_in(c: &Connection) -> Result<Option<String>> {
         Ok(c.query_row("SELECT artifact_id FROM doc_seq", [], |r| r.get(0))?)
@@ -501,7 +557,7 @@ impl AppData {
     ) -> Result<Written> {
         let body = Body::new(data);
         self.with_write_tx(w, |tx| {
-            let rc = Recorder { tx, w, op: "set" };
+            let rc = self.recorder(tx, w, "set");
             write_in(&rc, rules, caller, path, pin, &self.now(), |_| {
                 body.map(Some)
             })
@@ -548,11 +604,7 @@ impl AppData {
         check_body(&patch, true)?;
         self.with_write_tx(w, |tx| {
             refuse_withheld(tx, rules, caller, &dp.path, view)?;
-            let rc = Recorder {
-                tx,
-                w,
-                op: "update",
-            };
+            let rc = self.recorder(tx, w, "update");
             write_in(&rc, rules, caller, path, pin, &self.now(), |cur| {
                 Body::of(update_body(path, cur, patch))
             })
@@ -570,11 +622,7 @@ impl AppData {
         caller: &Caller,
     ) -> Result<Written> {
         self.with_write_tx(w, |tx| {
-            let rc = Recorder {
-                tx,
-                w,
-                op: "delete",
-            };
+            let rc = self.recorder(tx, w, "delete");
             write_in(&rc, rules, caller, path, pin, &self.now(), |_| Ok(None))
         })
     }
@@ -623,7 +671,7 @@ impl AppData {
         }
         self.with_write_tx(w, |tx| {
             refuse_withheld(tx, rules, caller, &dp.path, view)?;
-            let rc = Recorder { tx, w, op: "str_replace" };
+            let rc = self.recorder(tx, w, "str_replace");
             write_in(&rc, rules, caller, path, pin, &self.now(), |cur| Body::of((|| {
                 let cur = cur.ok_or_else(|| CoreError::DocNotFound { path: path.to_string() })?;
                 let mut data = cur.data.clone();
@@ -838,7 +886,7 @@ impl AppData {
                 .map(|(i, (path, if_version, op))| {
                     let pin = Pin { if_version, lww };
                     let path = path.as_str();
-                    let rc = |op| Recorder { tx, w, op };
+                    let rc = |op| self.recorder(tx, w, op);
                     match op {
                         Prepared::Set(body) => {
                             write_in(&rc("set"), rules, caller, path, pin, &self.now(), |_| {
@@ -957,7 +1005,7 @@ impl AppData {
             let empty = Value::Object(Map::new());
             let (version, change) = match a.data {
                 Some(patch) => {
-                    let rc = Recorder { tx, w, op: "acquire" };
+                    let rc = self.recorder(tx, w, "acquire");
                     let w = write_in(&rc, rules, caller, &dp.path, Pin { if_version: None, lww: true }, &self.now(), |cur| {
                         Body::new(merged(cur.map_or(&empty, |d| &d.data), patch)).map(Some)
                     })?;
@@ -1222,6 +1270,22 @@ impl AppData {
     }
 }
 
+impl crate::Store {
+    /// Installs `check`, which a host gives every artifact store it opens
+    /// for this instance ([`AppData::with_check`]): natively the daemon's
+    /// host of artifact stores and [`shim::Docs`] read it at each call.
+    /// Replaces any earlier one.
+    pub fn set_doc_check(&self, check: Arc<dyn DocCheck>) {
+        *self.doc_check.write().unwrap() = Some(check);
+    }
+
+    /// The check installed ([`crate::Store::set_doc_check`]), when one is.
+    #[must_use]
+    pub fn doc_check(&self) -> Option<Arc<dyn DocCheck>> {
+        self.doc_check.read().unwrap().clone()
+    }
+}
+
 /// Applies every migration of [`migrations::MIGRATIONS`] past the
 /// database's `user_version`, each in its own `IMMEDIATE` transaction that
 /// re-reads the version, so two openers apply each once. Refuses a store
@@ -1378,6 +1442,8 @@ struct Recorder<'a> {
     tx: &'a Transaction<'a>,
     w: &'a WriteCtx,
     op: &'static str,
+    /// The store's [`DocCheck`], when it has one.
+    check: Option<&'a dyn DocCheck>,
 }
 
 impl Recorder<'_> {
@@ -1429,7 +1495,15 @@ fn write_in(
         let level = rules.read_level(&dp.path, Some(&owner));
         (owner, level)
     });
-    match next(current.as_ref())? {
+    let next = next(current.as_ref())?;
+    if let Some(check) = rc.check
+        && check.covers(&dp.collection)
+    {
+        check
+            .check(&dp.collection, &dp.id, next.as_ref().map(|b| &b.data))
+            .map_err(invalid_argument)?;
+    }
+    match next {
         Some(body) => {
             if current.is_none() {
                 // The quota counts the kept state's parts with the documents.

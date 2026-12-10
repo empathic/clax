@@ -7,14 +7,16 @@ use crate::integrations::feedback as feedback_integration;
 use crate::routes::{
     admin, analytics, app_bundles, app_drafts, approvals, artifacts, assets, audit_trail, bot,
     client_imports, confirmations, connect, content, discovery, docs, drafts, extension, feedback,
-    git_token, grants, health, inbox, jobs, live, live_layers, login, mcp_http, passkeys, people,
-    perf, permissions, questions, queue_agent, queue_reporter, queue_requests, queues, remote_apps,
-    remote_artifacts, remote_requests, remotes, resolve, room, sample, sessions, settings,
-    site_signin, sites, snapshot, stream, surface, tags, threads, token, toolpath, viewers,
-    watches, working,
+    git_token, grants, health, inbox, jobs, live, live_layers, login, mcp_http, pack_approvals,
+    pack_tests, passkeys, people, perf, permissions, questions, queue_agent, queue_reporter,
+    queue_requests, queues, remote_apps, remote_artifacts, remote_requests, remotes, resolve, room,
+    sample, sessions, settings, site_signin, sites, snapshot, stream, surface, tags, threads,
+    token, toolpath, viewers, watches, working,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use crate::routes::{bot_content, bot_joins, bot_messages, bot_surfaces, events, mcp, net};
+use crate::routes::{
+    agent_runs, bot_content, bot_joins, bot_messages, bot_surfaces, events, mcp, net,
+};
 use crate::shell;
 use crate::shell::get_page;
 use axum::{
@@ -440,6 +442,18 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
             "/api/artifacts/{aid}/capability-approval/{name}",
             delete(permissions::withdraw),
         )
+        .route(
+            "/api/artifacts/{aid}/pack-approvals",
+            get(pack_approvals::list),
+        )
+        .route(
+            "/api/artifacts/{aid}/pack-approvals/{name}",
+            put(pack_approvals::approve).delete(pack_approvals::withdraw),
+        )
+        .route(
+            "/api/artifacts/{aid}/pack-tests/{hash}",
+            put(pack_tests::accept),
+        )
         .route("/api/artifacts/{aid}/working", get(working::for_artifact))
         .route("/api/artifacts/{aid}/presence", get(artifacts::presence))
         .route("/api/artifacts/{aid}/snapshot", get(snapshot::snapshot))
@@ -613,6 +627,12 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
         .route("/api/bot/runs/{id}/cancel", post(bot::cancel))
         .route("/api/bot/runs/{id}/draft/", get(bot::draft_index))
         .route("/api/bot/runs/{id}/draft/{*path}", get(bot::draft_file))
+        // A clax's long-lived states (`bot::kept_list`, `bot::kept_delete`).
+        .route("/api/artifacts/{aid}/kept", get(bot::kept_list))
+        .route(
+            "/api/artifacts/{aid}/kept/{*name}",
+            delete(bot::kept_delete),
+        )
         .route("/api/admin/people", get(admin::people))
         .route("/api/admin/people/{person}/flags", put(admin::set_flags))
         .route("/api/admin/people/{person}/role", put(admin::set_role))
@@ -965,6 +985,18 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
             .route(
                 "/api/bot/surfaces/{name}/joins",
                 put(bot_joins::put.layer(body)),
+            );
+        // Runs of a clax's own agents (`agent_runs`): a local daemon's,
+        // as packs' runs are.
+        let host = host
+            .route("/api/artifacts/{aid}/agent-runs", post(agent_runs::start))
+            .route(
+                "/api/artifacts/{aid}/agent-runs/{run}",
+                get(agent_runs::get),
+            )
+            .route(
+                "/api/artifacts/{aid}/agent-runs/{run}/cancel",
+                post(agent_runs::cancel),
             );
         let held = Router::new().route(
             "/api/bot/surfaces/{name}/serve",

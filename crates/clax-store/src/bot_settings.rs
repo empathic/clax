@@ -82,6 +82,7 @@ settings! {
     MaxRunMinutes = "max_run_minutes", Positive, 30;
     Concurrency = "concurrency", Positive, 4;
     PerPersonConcurrency = "per_person_concurrency", Positive, 1;
+    EvalConcurrency = "eval_concurrency", Positive, 1;
     ScriptCpuMs = "script.cpu_ms", Positive, 2_000;
     ScriptMemoryMib = "script.memory_mib", Positive, 64;
     ScriptMaxCalls = "script.max_calls", Positive, 200;
@@ -820,6 +821,7 @@ mod tests {
             st.bot_setting(Setting::PerPersonConcurrency).unwrap(),
             json!(1)
         );
+        assert_eq!(st.bot_setting(Setting::EvalConcurrency).unwrap(), json!(1));
         assert!(st.stored_bot_settings().unwrap().is_empty());
     }
 

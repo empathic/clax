@@ -124,7 +124,10 @@ impl ScratchDocs {
     /// The store could not be made or seeded.
     pub fn new(seed: &Store) -> Result<ScratchDocs> {
         let clock = Arc::new(ManualClock::at("1970-01-01T00:00:00Z"));
-        let data = AppData::open_in_memory(clock)?;
+        // A library's write of a variant is checked as a clax's store
+        // checks it (Pack API reference 6.4).
+        let data = AppData::open_in_memory(clock)?
+            .with_check(Arc::new(clax_pack::variant::WriteCheck::default()));
         let docs: Vec<ExportedDoc> = seed
             .iter()
             .flat_map(|(collection, docs)| {
@@ -143,6 +146,34 @@ impl ScratchDocs {
             rules: Rules::default(),
             caller: Caller::new(Level::Owner, None),
         })
+    }
+
+    /// The same store under the clax's own db rules `rules`, whose private
+    /// paths no pattern of `needs` covers (section 3.2). Its owner still
+    /// reaches every document.
+    #[must_use]
+    pub fn with_rules(mut self, rules: Rules) -> ScratchDocs {
+        self.rules = rules;
+        self
+    }
+
+    /// Whether a batch was written under the operation ID `id`, with any
+    /// digest: what a run's `LibraryEnv::began` asks of its store.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn began(&self, id: &str) -> Result<bool> {
+        let op = OpId {
+            id: id.to_string(),
+            digest: String::new(),
+        };
+        match self.data().applied_batch(&op) {
+            Ok(found) => Ok(found.is_some()),
+            Err(CoreError::Invalid {
+                code: "key_reused", ..
+            }) => Ok(true),
+            Err(e) => Err(e),
+        }
     }
 
     fn data(&self) -> std::sync::MutexGuard<'_, AppData> {

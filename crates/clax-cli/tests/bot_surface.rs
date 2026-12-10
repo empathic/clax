@@ -102,7 +102,7 @@ fn check_prints_what_a_model_would_read() {
     refused(
         &["check", "clax.d.ts"],
         dir.path(),
-        "`clax` is a reserved name: a host's surface may not be named `clax` or as one of Clax's own namespaces (artifact, artifacts, clax, content, db, draft, files, runs, threads, web)",
+        "`clax` is a reserved name: a host's surface may not be named `clax` or as one of Clax's own namespaces (artifact, artifacts, clax, content, db, draft, files, kept, runs, skills, threads, web)",
     );
     let own = printed(&["check", "--own", "clax.d.ts"], dir.path());
     assert!(
