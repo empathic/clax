@@ -390,3 +390,79 @@ fn a_first_version_is_removed_and_written_again_on_a_remote_that_keeps_main() {
         assert_eq!(now[MAIN], now["refs/tags/v1"], "{atomic} {back}");
     }
 }
+
+/// A candidate's branch is kept beside the store's assets, never in the
+/// artifact's repository: a git client that may fetch the repository finds
+/// no ref of it in the advertisement and no object of its files, even when
+/// it asks by the object's ID, while it is kept and once it is dropped.
+#[test]
+fn a_branch_is_never_in_the_repository_a_git_client_reads() {
+    let host = HttpHost::new(true, false);
+    let store = store(&host);
+    let id = ArtifactId::generate();
+    wait(store.write_version(
+        &id,
+        1,
+        &write(&[], &[("index.html", b"one"), ("a.js", b"a")]),
+    ))
+    .unwrap();
+    let before = refs(&host, &id);
+    let secret: &[u8] = b"<p>a candidate's own page";
+    wait(store.write_branch(&id, "c1", 1, &write(&["a.js"], &[("index.html", secret)]))).unwrap();
+    assert_eq!(
+        wait(store.read_branch_file(&id, "c1", "index.html"))
+            .unwrap()
+            .unwrap(),
+        secret
+    );
+    assert_eq!(
+        wait(store.read_branch_file(&id, "c1", "a.js"))
+            .unwrap()
+            .unwrap(),
+        b"a"
+    );
+    let repo = host.inner.repo(&repo_name(id.as_str())).unwrap();
+    let blob = Object::blob(secret.to_vec()).id();
+    let fetch = |rest: &'static str, query: Option<&'static str>, body: Vec<u8>| {
+        let repo = repo.clone();
+        wait(async move {
+            let git = GitRequest {
+                method: if body.is_empty() { "GET" } else { "POST" },
+                rest,
+                query,
+                content_encoding: None,
+                body: &body,
+            };
+            serve(&repo, Access::Read, &git, &ServeOptions::default())
+                .await
+                .response
+                .body
+        })
+    };
+    let mut want = Vec::new();
+    pktline::write(&mut want, format!("want {}\n", blob.to_hex()).as_bytes());
+    want.extend_from_slice(pktline::FLUSH);
+    pktline::write(&mut want, b"done\n");
+    for when in ["kept", "dropped"] {
+        assert_eq!(refs(&host, &id), before, "no ref while {when}");
+        assert!(
+            wait(repo.read_object(&blob)).unwrap().is_none(),
+            "no object while {when}"
+        );
+        let advertised = fetch("info/refs", Some("service=git-upload-pack"), Vec::new());
+        assert!(
+            !String::from_utf8_lossy(&advertised).contains("candidates"),
+            "advertised while {when}"
+        );
+        let answer = fetch("git-upload-pack", None, want.clone());
+        assert!(
+            !answer.windows(4).any(|w| w == b"PACK"),
+            "fetched by ID while {when}"
+        );
+        wait(store.drop_branch(&id, "c1")).unwrap();
+    }
+    assert_eq!(
+        wait(store.read_branch_file(&id, "c1", "index.html")).unwrap(),
+        None
+    );
+}

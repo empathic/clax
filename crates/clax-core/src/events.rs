@@ -252,6 +252,19 @@ pub enum Event {
     Permissions {
         artifact_id: String,
     },
+    /// A candidate of the artifact (a proposed version,
+    /// `clax_store::candidates`) was proposed, had a check decided, or
+    /// settled: `state` is its state after (`checking`, `published`,
+    /// `refused`), with how many of its checks are decided of how many.
+    /// It carries IDs, the state and counts alone: views refetch the
+    /// candidate. The artifact's stream topic and `/api/events` carry it.
+    Candidate {
+        artifact_id: String,
+        candidate_id: String,
+        state: String,
+        checks_done: u32,
+        checks_total: u32,
+    },
     /// Report `report_id` of queue `queue_id` changed: filed, claimed,
     /// released, given a fix or a verdict, reopened, resolved or commented
     /// on; `state` is its state after (`crate::queue::State`). It carries
@@ -301,6 +314,7 @@ impl Event {
             | Event::Presence { artifact_id, .. }
             | Event::Comments { artifact_id, .. }
             | Event::Permissions { artifact_id }
+            | Event::Candidate { artifact_id, .. }
             | Event::Doc { artifact_id, .. } => artifact_id,
             Event::Site { .. } => "",
             // Owner-only; it belongs to no artifact's routing.
@@ -353,6 +367,7 @@ impl Event {
             Event::Report { .. } => "report",
             Event::Comments { .. } => "comments",
             Event::Permissions { .. } => "permissions",
+            Event::Candidate { .. } => "candidate",
             Event::Tags { .. } => "tags",
         }
     }
@@ -643,6 +658,13 @@ mod tests {
             },
             Event::Permissions {
                 artifact_id: "a".into(),
+            },
+            Event::Candidate {
+                artifact_id: "a".into(),
+                candidate_id: "c".into(),
+                state: "checking".into(),
+                checks_done: 0,
+                checks_total: 1,
             },
         ] {
             assert_eq!(serde_json::to_value(&ev).unwrap()["type"], ev.name());

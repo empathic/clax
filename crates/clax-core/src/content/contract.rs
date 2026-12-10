@@ -23,6 +23,8 @@ pub async fn run(c: &dyn ContentStore) {
     assets_are_stored_read_and_deleted(c).await;
     clips_are_stored_replaced_read_and_deleted(c).await;
     blobs_are_kept_by_their_hash(c).await;
+    a_branch_is_kept_beside_the_versions_and_never_becomes_one(c).await;
+    a_branch_goes_with_its_artifact(c).await;
 }
 
 fn file<'a>(path: &'a str, bytes: &'a [u8]) -> NewFile<'a> {
@@ -511,4 +513,98 @@ pub async fn blobs_are_kept_by_their_hash(c: &dyn ContentStore) {
     c.delete_blob(&name).await.unwrap();
     assert_eq!(c.read_blob(&other).await.unwrap().unwrap(), b"another blob");
     c.delete_blob(&other).await.unwrap();
+}
+
+pub async fn a_branch_is_kept_beside_the_versions_and_never_becomes_one(c: &dyn ContentStore) {
+    let id = ArtifactId::generate();
+    c.write_version(
+        &id,
+        1,
+        &puts(&[("index.html", b"<p>1"), ("app.js", b"one")]),
+    )
+    .await
+    .unwrap();
+    let w = VersionWrite {
+        carry: vec!["app.js"],
+        put: vec![
+            file("index.html", b"<p>2"),
+            file("data/a.json", b"{}"),
+        ],
+        ..Default::default()
+    };
+    c.write_branch(&id, "c1", 1, &w).await.unwrap();
+    assert_eq!(
+        c.read_branch_file(&id, "c1", "index.html")
+            .await
+            .unwrap()
+            .unwrap(),
+        b"<p>2"
+    );
+    assert_eq!(
+        c.read_branch_file(&id, "c1", "app.js")
+            .await
+            .unwrap()
+            .unwrap(),
+        b"one",
+        "carried from its base"
+    );
+    assert_eq!(
+        c.read_branch_file(&id, "c1", "data/a.json")
+            .await
+            .unwrap()
+            .unwrap(),
+        b"{}"
+    );
+    assert_eq!(
+        c.read_branch_file(&id, "c1", "missing").await.unwrap(),
+        None
+    );
+    // Version 1 is untouched, and no version 2 exists: a branch is never
+    // one, and the next version is written whatever branches there are.
+    assert_eq!(read(c, &id, 1, "index.html").await.unwrap(), b"<p>1");
+    assert_eq!(read(c, &id, 2, "index.html").await, None);
+    // Create-only, and a name outside [A-Za-z0-9_-] is refused.
+    assert!(c.write_branch(&id, "c1", 1, &w).await.is_err());
+    assert!(c.write_branch(&id, "../x", 1, &w).await.is_err());
+    assert_eq!(
+        c.read_branch_file(&id, "c1", "index.html")
+            .await
+            .unwrap()
+            .unwrap(),
+        b"<p>2"
+    );
+    c.write_version(&id, 2, &puts(&[("index.html", b"<p>other")]))
+        .await
+        .unwrap();
+    assert_eq!(
+        c.read_branch_file(&id, "c1", "app.js")
+            .await
+            .unwrap()
+            .unwrap(),
+        b"one",
+        "still read from its base"
+    );
+    // Dropping it leaves the versions; dropping it again succeeds.
+    c.drop_branch(&id, "c1").await.unwrap();
+    c.drop_branch(&id, "c1").await.unwrap();
+    assert_eq!(
+        c.read_branch_file(&id, "c1", "index.html").await.unwrap(),
+        None
+    );
+    assert_eq!(read(c, &id, 2, "index.html").await.unwrap(), b"<p>other");
+}
+
+pub async fn a_branch_goes_with_its_artifact(c: &dyn ContentStore) {
+    let id = ArtifactId::generate();
+    c.write_version(&id, 1, &puts(&[("index.html", b"<p>1")]))
+        .await
+        .unwrap();
+    c.write_branch(&id, "kept", 1, &puts(&[("index.html", b"kept")]))
+        .await
+        .unwrap();
+    c.delete_artifact(&id).await.unwrap();
+    assert_eq!(
+        c.read_branch_file(&id, "kept", "index.html").await.unwrap(),
+        None
+    );
 }

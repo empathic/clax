@@ -887,7 +887,9 @@ fn routes_loud(ev: &Event) -> Vec<(Chan, Gate)> {
         Event::Confirmation { .. } => vec![(Chan::Inbox(String::new()), Gate::Any)],
         // The switch, and what of the declaration is in force, are shown
         // to everyone who may open the artifact.
-        Event::Comments { .. } | Event::Permissions { .. } => {
+        // A candidate's state is shown to whoever may see the
+        // artifact's versions.
+        Event::Comments { .. } | Event::Permissions { .. } | Event::Candidate { .. } => {
             vec![(Chan::Artifact(a), Gate::Any)]
         }
         Event::Job { .. } | Event::JobsOwner { .. } => vec![(Chan::Jobs, Gate::Any)],
