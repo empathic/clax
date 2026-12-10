@@ -23,9 +23,10 @@ export const SIGN_IN_PATH = /^\/(setup$|device$|join\/|signin(\/|$))/;
 /** Its landing page. */
 export const LANDING_PATH = "/start/";
 
-/** `path` with a queue's and a report's view read as the Queues page and a
- * Settings screen as Settings: the only sub-paths a page has. */
-export const topOf = (path: string): string => path.replace(/^\/(queues|settings)\/.+/, "/$1");
+/** `path` with a queue's and a report's view read as the Queues page, a
+ * Settings screen as Settings and a clax's Inspect page (`/inspect/<id>`)
+ * as Inspect: the only sub-paths a page has. */
+export const topOf = (path: string): string => path.replace(/^\/(queues|settings|inspect)\/.+/, "/$1");
 
 export function pageKind(path: string): PageKind {
   if (SIGN_IN_PATH.test(path) || path === LANDING_PATH) return "auth";
