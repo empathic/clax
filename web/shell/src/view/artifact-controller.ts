@@ -2,6 +2,7 @@
 // `state` and call the intent methods; the frame is a FrameHost the mount
 // gives it.
 import { type Anchor, type AnchorResult, INDEX_FILE, type ShellToBridge } from "../../../bridge/src/protocol";
+import type { CandidateBrief } from "./candidates-model";
 import { approveCapabilities } from "../caps/approval";
 import { ApiError, type Artifact, type Attention, type ContentSecurityPolicy, type PendingCapabilities, type SampleStatus, type ListedAgent, type TagRef, type Version, getArtifact, getToken } from "../api";
 import { getDrafts, getSampleStatus, putLooked, putSeen, reachableAgents } from "./view-api";
@@ -81,6 +82,10 @@ export type ViewState = {
    * here. */
   elsewhere: boolean;
   newer: number | null;
+  /** The artifact's candidates (proposed versions), as its stream last
+   * had them read (`artifact-stream.ts`): what the version menu shows
+   * above the current version. */
+  candidates: CandidateBrief[];
   deleted: boolean;
   commenting: boolean;
   panel: boolean;
@@ -488,7 +493,7 @@ export class ArtifactController {
     this.frameHash = this.startHash;
     this.state = new Store<ViewState>({
       pinnedVersion, startFile,
-      data: null, error: null, approvalHidden: null, approving: false, declarationStale: false, origin: undefined, openInTab: null, elsewhere: false, newer: null, deleted: false, commenting: false,
+      data: null, error: null, approvalHidden: null, approving: false, declarationStale: false, origin: undefined, openInTab: null, elsewhere: false, newer: null, candidates: [], deleted: false, commenting: false,
       // The threads open docked 900 px wide and wider; the Clax app's view (`?app=1`) shows none.
       panel: media("(min-width: 900px)") && !appQuery(location.search), narrow: media("(max-width: 480px)"),
       pins: pinsShown(id),

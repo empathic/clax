@@ -769,6 +769,10 @@ impl TestServer {
         // their own with `spawn_with`.
         state.gallery_boot_budget = crate::HANG;
         f(&mut state);
+        // The checker of proposed versions, as `clax serve` installs it;
+        // no check is registered unless a test registers one
+        // (`Store::register_check`, `crate::checks`).
+        let _ = clax_server::candidates::install(&state);
         state.audit_wake.install(&state.store);
         state.stream.listen(&state.events);
         clax_http::seats::install(&state);

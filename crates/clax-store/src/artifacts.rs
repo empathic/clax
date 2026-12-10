@@ -1013,7 +1013,7 @@ pub(super) fn stored_contract(declared: Option<clax_core::contract::Version>) ->
 
 /// Rejects path sets where one path is a `/`-prefix of another (a file and a
 /// directory of the same name) or two paths are equal under ASCII case folding.
-fn check_collisions<'a>(paths: impl Iterator<Item = &'a String>) -> Result<()> {
+pub(super) fn check_collisions<'a>(paths: impl Iterator<Item = &'a String>) -> Result<()> {
     let folded: Vec<String> = paths.map(|p| p.to_ascii_lowercase()).collect();
     let set: std::collections::HashSet<&str> = folded.iter().map(String::as_str).collect();
     if set.len() != folded.len() {
@@ -1062,6 +1062,26 @@ pub(super) enum VersionStep<'a> {
         unchanged: &'a [String],
         root: Option<clax_core::contract::Version>,
     },
+    /// Candidate `id` accepted (`crate::candidates`): written as
+    /// [`VersionStep::Write`] is, from its branch's files; the version's
+    /// transaction marks the candidate published, and its `version.publish`
+    /// record names it (`candidate`). Its files were given their root
+    /// contract when it was proposed ([`Store::contract_of_step`]), so it
+    /// writes none: a candidate that `restored` a version is served, and
+    /// stored, under the root its restored `clax.json` names (legacy when
+    /// none) as [`VersionStep::Restore`] is; any other under the root its
+    /// files were given, as [`VersionStep::Write`]'s are.
+    Candidate { id: &'a str, restored: bool },
+}
+
+/// What [`Store::contract_of_step`] makes of a version's publish.
+pub(super) struct Contracted {
+    /// The publish with its root contract written into its `clax.json`
+    /// ([`Store::with_root`]); `None` when that changes nothing.
+    pub(super) publish: Option<ValidatedPublish>,
+    /// The root the artifact stores after the version (its wire form);
+    /// `None` keeps the stored one.
+    pub(super) stored_root: Option<String>,
 }
 
 /// The paths of `prev` a new version made from `p` carries: every one `p`
@@ -1080,7 +1100,7 @@ pub(super) fn carried_of<'a>(
 }
 
 /// Paths that `p` writes (its `Put` entries).
-fn put_paths(p: &ValidatedPublish) -> impl Iterator<Item = &String> {
+pub(super) fn put_paths(p: &ValidatedPublish) -> impl Iterator<Item = &String> {
     p.files
         .iter()
         .filter(|(_, c)| matches!(c, FileChange::Put(_)))
@@ -1575,7 +1595,7 @@ impl Store {
 
     /// Records `p`'s idempotency key, when it names one, as having made
     /// version `n` of `id`, in `tx`: the version's transaction.
-    fn record_key_in(
+    pub(super) fn record_key_in(
         &self,
         tx: &rusqlite::Transaction<'_>,
         p: &ValidatedPublish,
@@ -1752,6 +1772,50 @@ impl Store {
         session_id: Option<&str>,
         declaration: RestoreDeclaration,
     ) -> Result<(Artifact, Version)> {
+        let (p, unchanged, root) = self
+            .restore_publish(id, n, if_version, declaration)
+            .await?;
+        self.write_version_step_async(
+            ctx,
+            id,
+            if_version,
+            &p,
+            &BTreeMap::new(),
+            session_id,
+            VersionStep::Restore {
+                from: n,
+                unchanged: &unchanged,
+                root,
+            },
+            |_, _| Ok(()),
+        )
+        .await
+        .map(|(a, v, ())| (a, v))
+    }
+
+    /// The publish that restores version `n` of `id` over `if_version`
+    /// with `declaration` ([`Store::restore_version_declaring_async`]): it
+    /// puts every file of the new version, read from version `n`; and the
+    /// paths, other than `index.html` and a rewritten `clax.json`, whose
+    /// bytes equal version `if_version`'s (the restore's `carried`); and
+    /// version `n`'s root contract, the one the restore is served under
+    /// ([`VersionStep::Restore`]'s `root`).
+    ///
+    /// # Errors
+    /// `Conflict` when `if_version` is not the current version;
+    /// `NotFound` for an unknown artifact or version `n`; the content
+    /// store's.
+    pub(super) async fn restore_publish(
+        &self,
+        id: &ArtifactId,
+        n: u32,
+        if_version: u32,
+        declaration: RestoreDeclaration,
+    ) -> Result<(
+        ValidatedPublish,
+        Vec<String>,
+        Option<clax_core::contract::Version>,
+    )> {
         let current = self.get_artifact(id)?.ok_or(CoreError::NotFound)?;
         if if_version != current.current_version {
             return Err(CoreError::Conflict {
@@ -1845,22 +1909,7 @@ impl Store {
             })
             .map(|(path, _)| path.clone())
             .collect();
-        self.write_version_step_async(
-            ctx,
-            id,
-            if_version,
-            &p,
-            &BTreeMap::new(),
-            session_id,
-            VersionStep::Restore {
-                from: n,
-                unchanged: &unchanged,
-                root,
-            },
-            |_, _| Ok(()),
-        )
-        .await
-        .map(|(a, v, ())| (a, v))
+        Ok((p, unchanged, root))
     }
 
     /// [`Store::publish_version_async`] journaled as `entry` in the
@@ -1984,7 +2033,7 @@ impl Store {
     /// version is written and recorded ([`VersionStep::Write`] or
     /// [`VersionStep::Restore`]).
     #[allow(clippy::too_many_arguments)]
-    async fn write_version_step_async<T>(
+    pub(super) async fn write_version_step_async<T>(
         &self,
         ctx: &AuditCtx,
         id: &ArtifactId,
@@ -2045,7 +2094,12 @@ impl Store {
     /// write as `version_present`. The store, not the content, says whose it
     /// is (the content module's Ordering). Under `id`'s content lock, with
     /// the artifact at `n - 1`.
-    async fn clear_stray_locked(&self, id: &ArtifactId, n: u32, own: Option<&str>) -> Result<()> {
+    pub(super) async fn clear_stray_locked(
+        &self,
+        id: &ArtifactId,
+        n: u32,
+        own: Option<&str>,
+    ) -> Result<()> {
         let Some(mark) = self.content.unrecorded_step(id, n).await? else {
             return Ok(());
         };
@@ -2126,87 +2180,14 @@ impl Store {
             // read or share with its own artifact.
             clax_core::db::ReadDecl::from_capabilities(caps, id.as_str())?;
         }
-        // The previous version's `clax.json`, which a version that sends
-        // none carries forward with its root.
-        let manifest = clax_core::manifest::MANIFEST_PATH;
-        let prev_manifest = match prev.get(manifest) {
-            Some(_) if expected > 0 => self
-                .content
-                .read_file(id, expected, manifest)
-                .await?
-                .and_then(|bytes| clax_core::manifest::parse(&bytes).ok()),
-            _ => None,
-        };
-        // A live page's versions, snapshots of a page elsewhere, are
-        // written against no contract.
-        let exempt = self.contract_exempt(id)?;
-        // The root in force: a restored version's own, else the declared
-        // one, else the previous version's. A write with none of them is
-        // given one: the legacy root after a version that names none (one
-        // from before root contracts), and for an artifact's first version
-        // the one its page text calls for
-        // ([`clax_core::contract::infer`]). A pushed commit is adopted as
-        // it is, so its tree's `clax.json` alone names its root.
-        let carried_root = prev_manifest.as_ref().and_then(|m| m.contract);
-        let root = match step {
-            VersionStep::Restore { root, .. } => root,
-            VersionStep::Adopt(_) => p.contract.or(carried_root),
-            VersionStep::Write => p.contract.or(carried_root).or_else(|| {
-                if exempt {
-                    None
-                } else if expected > 0 {
-                    Some(clax_core::contract::Version::LEGACY)
-                } else {
-                    Some(clax_core::contract::infer(&p.files))
-                }
-            }),
-        };
-        if root.is_some() || p.capabilities.is_some() {
-            let caps = p.capabilities.clone().unwrap_or(serde_json::Value::Null);
-            clax_core::contract::check(root, &caps, clax_core::contract::Served::get())?;
-        }
-        // A `clax.json` of the page's own, published before the file
-        // meant anything and no manifest, is carried as any file is by a
-        // write that names nothing: the version then names no root.
-        let own_file = expected > 0 && prev.contains_key(manifest) && prev_manifest.is_none();
-        let keeps_own = own_file && p.contract.is_none() && !p.files.contains_key(manifest);
-        let rooted;
-        let p = match step {
-            VersionStep::Write if keeps_own => p,
-            VersionStep::Write => match self.with_root(id, p, prev_manifest.as_ref(), root)? {
-                Some(q) => {
-                    rooted = q;
-                    &rooted
-                }
-                None => p,
-            },
-            _ => p,
-        };
+        let contracted = self
+            .contract_of_step(id, expected, p, prev, step)
+            .await?;
+        let p = contracted.publish.as_ref().unwrap_or(p);
+        let stored_root = contracted.stored_root;
         let n = expected + 1;
         let adopt = matches!(step, VersionStep::Adopt(_));
         let carried = carried_of(prev, p, adopt);
-        // The root the new version is served under: its `clax.json`'s,
-        // written or carried. A written version's names the root in force
-        // ([`Store::with_root`]); a restore re-serves version `from`'s
-        // files and declaration as they were, a pushed commit's tree is
-        // the version, and a live page declares none: each may name none,
-        // and is then served as the legacy root is.
-        let version_root = match p.files.get(manifest) {
-            Some(FileChange::Put(f)) => clax_core::manifest::root_of(&f.bytes),
-            Some(FileChange::Remove) => None,
-            None if carried.iter().any(|path| *path == manifest) => {
-                prev_manifest.as_ref().and_then(|m| m.contract)
-            }
-            None => None,
-        };
-        // What the artifact stores as its root after the version, a record
-        // of the latest: the version's own, the legacy one for a version
-        // that names none. A version an exempt artifact writes with none
-        // keeps the stored one.
-        let stored_root = match (version_root, step) {
-            (None, VersionStep::Write | VersionStep::Adopt(_)) if exempt => None,
-            (root, _) => Some(clax_core::contract::stamp(root)),
-        };
         let carried_paths: Vec<String> = match step {
             VersionStep::Restore { unchanged, .. } => unchanged.to_vec(),
             _ => carried.iter().map(|p| (*p).clone()).collect(),
@@ -2253,7 +2234,12 @@ impl Store {
                 );
             }
         }
-        if expected > 0 && matches!(step, VersionStep::Write | VersionStep::Restore { .. }) {
+        if expected > 0
+            && matches!(
+                step,
+                VersionStep::Write | VersionStep::Restore { .. } | VersionStep::Candidate { .. }
+            )
+        {
             // Every agent's repository token blind to the publisher goes
             // before the commit exists (an adopted commit's were revoked
             // before it was recorded; a new artifact has none): refused
@@ -2278,7 +2264,7 @@ impl Store {
         }
         // Whether this call made `n` (an adopted commit may already be it).
         let written = match step {
-            VersionStep::Write | VersionStep::Restore { .. } => {
+            VersionStep::Write | VersionStep::Restore { .. } | VersionStep::Candidate { .. } => {
                 let write = VersionWrite {
                     carry: carried.iter().map(|p| p.as_str()).collect(),
                     put,
@@ -2397,6 +2383,9 @@ impl Store {
                 p.note.as_deref(),
                 &self.now(),
             )?;
+            if let VersionStep::Candidate { id: c, .. } = step {
+                super::candidates::publish_candidate_in(tx, id, c, n, &self.now())?;
+            }
             // Last, so it sees the artifact as the version leaves it (its
             // capabilities among them).
             let extra = then(tx, n)?;
@@ -2420,8 +2409,10 @@ impl Store {
                 self.record_audit(tx, ctx, create_record(&a, &v.created_at))?;
             }
             let mut rec = version_record(&a, &v, &carried_paths, Some(p.by_page), page.as_ref());
-            if let VersionStep::Restore { from, .. } = step {
-                rec = rec.with("restored_from", from);
+            match step {
+                VersionStep::Restore { from, .. } => rec = rec.with("restored_from", from),
+                VersionStep::Candidate { id: c, .. } => rec = rec.with("candidate", c),
+                VersionStep::Write | VersionStep::Adopt(_) => {}
             }
             self.record_audit(tx, ctx, rec)?;
             Ok((a, v, extra))
@@ -2432,7 +2423,7 @@ impl Store {
         if result.is_err()
             && made
             && let Err(e) = match step {
-                VersionStep::Write | VersionStep::Restore { .. } => {
+                VersionStep::Write | VersionStep::Restore { .. } | VersionStep::Candidate { .. } => {
                     self.content.remove_version(id, n).await
                 }
                 VersionStep::Adopt(commit) => self.content.untag_pushed(id, n, commit).await,
@@ -2447,6 +2438,125 @@ impl Store {
             );
         }
         result
+    }
+
+    /// The root contract a version made over version `expected` of `id`
+    /// from `p` by `step` (`prev`: version `expected`'s files) is served
+    /// and stored under, and what the contract asks of it: the root that
+    /// applies (a restored version's own, a candidate's own, else the
+    /// declared one, else the previous version's; a write with none of
+    /// them is given one) satisfies every capability's `version`; a write
+    /// is given that root in its `clax.json` ([`Store::with_root`]); and
+    /// the artifact stores the version's root, the legacy one for a
+    /// version that names none, but an exempt artifact's
+    /// ([`Store::contract_exempt`]) written with none, which keeps the
+    /// stored one. Called by [`Store::record_version_locked`] and, for a
+    /// proposal, before its files are kept as a candidate
+    /// (`crate::candidates`), so a candidate keeps, is checked on, and
+    /// publishes the `clax.json` the version would have been written with.
+    /// Under `id`'s content lock.
+    ///
+    /// # Errors
+    /// [`clax_core::contract::check`]'s; the content store's.
+    pub(super) async fn contract_of_step(
+        &self,
+        id: &ArtifactId,
+        expected: u32,
+        p: &ValidatedPublish,
+        prev: &BTreeMap<String, FileMeta>,
+        step: VersionStep<'_>,
+    ) -> Result<Contracted> {
+        // The previous version's `clax.json`, which a version that sends
+        // none carries forward with its root.
+        let manifest = clax_core::manifest::MANIFEST_PATH;
+        let prev_manifest = match prev.get(manifest) {
+            Some(_) if expected > 0 => self
+                .content
+                .read_file(id, expected, manifest)
+                .await?
+                .and_then(|bytes| clax_core::manifest::parse(&bytes).ok()),
+            _ => None,
+        };
+        // A live page's versions, snapshots of a page elsewhere, are
+        // written against no contract.
+        let exempt = self.contract_exempt(id)?;
+        // The root that applies: a restored version's own, a candidate's
+        // own (its files were given their root when it was proposed),
+        // else the declared one, else the previous version's. A write
+        // with none of them is given one: the legacy root after a version
+        // that names none (one from before root contracts), and for an
+        // artifact's first version the one its page text calls for
+        // ([`clax_core::contract::infer`]). A pushed commit is adopted as
+        // it is, so its tree's `clax.json` alone names its root.
+        let carried_root = prev_manifest.as_ref().and_then(|m| m.contract);
+        let root = match step {
+            VersionStep::Restore { root, .. } => root,
+            VersionStep::Candidate { restored: true, .. } => match p.files.get(manifest) {
+                Some(FileChange::Put(f)) => clax_core::manifest::root_of(&f.bytes),
+                _ => None,
+            },
+            VersionStep::Adopt(_)
+            | VersionStep::Candidate {
+                restored: false, ..
+            } => p.contract.or(carried_root),
+            VersionStep::Write => p.contract.or(carried_root).or_else(|| {
+                if exempt {
+                    None
+                } else if expected > 0 {
+                    Some(clax_core::contract::Version::LEGACY)
+                } else {
+                    Some(clax_core::contract::infer(&p.files))
+                }
+            }),
+        };
+        if root.is_some() || p.capabilities.is_some() {
+            let caps = p.capabilities.clone().unwrap_or(serde_json::Value::Null);
+            clax_core::contract::check(root, &caps, clax_core::contract::Served::get())?;
+        }
+        // A `clax.json` of the page's own, published before the file
+        // meant anything and no manifest, is carried as any file is by a
+        // write that names nothing: the version then names no root.
+        let own_file = expected > 0 && prev.contains_key(manifest) && prev_manifest.is_none();
+        let keeps_own = own_file && p.contract.is_none() && !p.files.contains_key(manifest);
+        let rooted = match step {
+            VersionStep::Write if !keeps_own => {
+                self.with_root(id, p, prev_manifest.as_ref(), root)?
+            }
+            _ => None,
+        };
+        let p = rooted.as_ref().unwrap_or(p);
+        let carried = carried_of(prev, p, matches!(step, VersionStep::Adopt(_)));
+        // The root the new version is served under: its `clax.json`'s,
+        // written or carried. A written version's names the root that
+        // applies ([`Store::with_root`]); a restore re-serves version
+        // `from`'s files and declaration as they were, a pushed commit's
+        // tree is the version, and a live page declares none: each may
+        // name none, and is then served as the legacy root is.
+        let version_root = match p.files.get(manifest) {
+            Some(FileChange::Put(f)) => clax_core::manifest::root_of(&f.bytes),
+            Some(FileChange::Remove) => None,
+            None if carried.iter().any(|path| *path == manifest) => carried_root,
+            None => None,
+        };
+        // What the artifact stores as its root after the version, a record
+        // of the latest: the version's own, the legacy one for a version
+        // that names none. A version an exempt artifact writes with none
+        // keeps the stored one.
+        let stored_root = match (version_root, step) {
+            (
+                None,
+                VersionStep::Write
+                | VersionStep::Adopt(_)
+                | VersionStep::Candidate {
+                    restored: false, ..
+                },
+            ) if exempt => None,
+            (root, _) => Some(clax_core::contract::stamp(root)),
+        };
+        Ok(Contracted {
+            publish: rooted,
+            stored_root,
+        })
     }
 
     /// `p`, the next version of `id` written from a publish, with root
@@ -2541,7 +2651,11 @@ impl Store {
     /// else the owner's public ID) with their display name, the session's
     /// agent name (its name, else its harness), the note, and the step mark
     /// `p.step`.
-    fn version_meta(&self, p: &ValidatedPublish, session_id: Option<&str>) -> Result<VersionMeta> {
+    pub(super) fn version_meta(
+        &self,
+        p: &ValidatedPublish,
+        session_id: Option<&str>,
+    ) -> Result<VersionMeta> {
         let meta = self.publisher_meta(p.person.as_deref(), session_id, p.note.as_deref())?;
         Ok(VersionMeta {
             step: p.step.clone(),
@@ -2651,6 +2765,28 @@ impl Store {
             };
             fill_addresses(c, id, std::slice::from_mut(&mut v))?;
             Ok(Some(v))
+        })
+    }
+
+    /// The versions `ns` of `id` that exist, in one query, by number.
+    ///
+    /// # Errors
+    /// The store's; `Corrupt` for a malformed row.
+    pub fn versions_at(&self, id: &ArtifactId, ns: &[u32]) -> Result<BTreeMap<u32, Version>> {
+        self.with_read(|c| {
+            let mut stmt = c.prepare_cached(&format!(
+                "{SELECT_VERSION} WHERE artifact_id = ?1 AND n IN (SELECT value FROM json_each(?2))"
+            ))?;
+            let mut versions = stmt
+                .query_map(
+                    params![id.as_str(), serde_json::to_string(ns).expect("numbers")],
+                    row_to_version,
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .into_iter()
+                .collect::<Result<Vec<_>>>()?;
+            fill_addresses(c, id, &mut versions)?;
+            Ok(versions.into_iter().map(|v| (v.n, v)).collect())
         })
     }
 

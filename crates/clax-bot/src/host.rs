@@ -23,7 +23,7 @@
 //! the store's journaled write paths, which record the entry in the
 //! write's transaction: [`Store::add_comment_journaled`],
 //! [`Store::resolve_thread_journaled`],
-//! [`Store::publish_version_journaled`], [`Store::create_artifact_journaled`],
+//! [`Store::propose_version_journaled`], [`Store::create_artifact_journaled`],
 //! and [`Store::with_bot_journal`]
 //! for a write over [`clax_store::Tx`]. A key the journal holds is answered
 //! from it without writing; one reused for another call is `key_reused`.
@@ -167,6 +167,56 @@ pub async fn run_plan(plan: WritePlan<'_>, entry: CallEntry) -> Result<Value, Ho
         .map_err(|e| host_error(&e))
 }
 
+/// What a [`PublishPlan`] came to: the version published and its journal
+/// entry; or a proposed version (a candidate, `clax_store::candidates`)
+/// still checking, which the call waits on until `until` (`None`: until
+/// the candidate settles and answers it).
+#[derive(Debug)]
+pub enum Publishing {
+    Journaled(Journaled),
+    Waiting {
+        until: Option<chrono::DateTime<chrono::Utc>>,
+    },
+}
+
+/// What a [`PublishPlan`] returns.
+#[cfg(not(target_arch = "wasm32"))]
+pub type PublishFuture<'a> =
+    Pin<Box<dyn Future<Output = clax_core::Result<Publishing>> + Send + 'a>>;
+/// What a [`PublishPlan`] returns.
+#[cfg(target_arch = "wasm32")]
+pub type PublishFuture<'a> = Pin<Box<dyn Future<Output = clax_core::Result<Publishing>> + 'a>>;
+
+/// A checked publish ([`BotHost::plan_publish`]), to run with its journal
+/// entry: a [`WritePlan`] that may answer that the call waits.
+#[cfg(not(target_arch = "wasm32"))]
+pub type PublishPlan<'a> = Box<dyn FnOnce(CallEntry) -> PublishFuture<'a> + Send + 'a>;
+/// A checked publish ([`BotHost::plan_publish`]), to run with its journal
+/// entry: a [`WritePlan`] that may answer that the call waits.
+#[cfg(target_arch = "wasm32")]
+pub type PublishPlan<'a> = Box<dyn FnOnce(CallEntry) -> PublishFuture<'a> + 'a>;
+
+/// What running a [`PublishPlan`] came to ([`run_publish`]).
+#[derive(Debug)]
+pub enum PublishRun {
+    /// The version, journaled: the call's value.
+    Published(Value),
+    /// A proposed version still checking: the call waits until `.0`.
+    Waiting(Option<chrono::DateTime<chrono::Utc>>),
+}
+
+/// Runs `plan` with `entry`: the version and its journal entry, or a
+/// candidate the call waits on, or neither.
+///
+/// # Errors
+/// The write's, as a host error.
+pub async fn run_publish(plan: PublishPlan<'_>, entry: CallEntry) -> Result<PublishRun, HostError> {
+    match plan(entry).await.map_err(|e| host_error(&e))? {
+        Publishing::Journaled(j) => Ok(PublishRun::Published(j.into_value())),
+        Publishing::Waiting { until } => Ok(PublishRun::Waiting(until)),
+    }
+}
+
 /// A file of a draft to publish.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PublishFile {
@@ -280,12 +330,14 @@ pub trait BotHost: MaybeSendSync {
     ) -> Result<WritePlan<'s>, HostError>;
 
     /// Checks publishing `draft` as the next version of the run's
-    /// artifact and answers how; the plan's value is a [`Published`].
+    /// artifact and answers how; the plan's value is a [`Published`],
+    /// journaled, or that the call waits on the version it proposed
+    /// ([`Publishing::Waiting`]; `Store::propose_version_journaled`).
     async fn plan_publish<'s>(
         &'s self,
         cx: &OpCtx<'_>,
         draft: PublishDraft,
-    ) -> Result<WritePlan<'s>, HostError>;
+    ) -> Result<PublishPlan<'s>, HostError>;
 
     /// Checks posting `markdown` as ClaxBot's reply on thread `thread_id`
     /// (one of the run's) and answers how.
@@ -731,7 +783,7 @@ impl BotHost for FakeBotHost {
         &'s self,
         cx: &OpCtx<'_>,
         draft: PublishDraft,
-    ) -> Result<WritePlan<'s>, HostError> {
+    ) -> Result<PublishPlan<'s>, HostError> {
         self.check_write(cx, "draft.publish")?;
         let aid = self.artifact(cx.run)?;
         let current = self.current_version(cx.run)?;
@@ -766,10 +818,16 @@ impl BotHost for FakeBotHost {
         Ok(Box::new(move |entry: CallEntry| {
             Box::pin(async move {
                 let guard = |_: &clax_store::Tx<'_>| self.may_write(&person);
-                let j = self
+                let j = match self
                     .store
-                    .publish_version_journaled(&ctx, &aid, p, None, &entry, &guard)
-                    .await?;
+                    .propose_version_journaled(&ctx, &aid, p, None, &entry, &guard)
+                    .await?
+                {
+                    clax_store::candidates::BotProposed::Journaled(j) => j,
+                    clax_store::candidates::BotProposed::Checking(_) => {
+                        return Ok(Publishing::Waiting { until: None });
+                    }
+                };
                 let mut st = self.lock();
                 st.writes.push(FakeWrite {
                     key,
@@ -777,8 +835,8 @@ impl BotHost for FakeBotHost {
                     args: vec![json!(draft.note), json!(draft.addresses)],
                 });
                 st.versions.push(draft);
-                Ok(j)
-            }) as PlanFuture<'s>
+                Ok(Publishing::Journaled(j))
+            }) as PublishFuture<'s>
         }))
     }
 

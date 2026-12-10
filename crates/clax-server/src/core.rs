@@ -216,6 +216,10 @@ impl Core {
         // ClaxBot's driver: the runs a previous process left, then every new one.
         let bot_driver = crate::bot::driver(&mut state);
         state.audit_wake.install(&state.store);
+        // Proposed versions whose checks are due are settled on the
+        // runtime (after the driver, whose wakes a settled candidate's run
+        // needs), and those a previous process left checking now.
+        let _ = crate::candidates::install(&state);
         // The appender recovers the journal and catches it up on its own
         // thread, so the core serves at once.
         let journal = clax_http::audit::start_journal(
@@ -746,6 +750,22 @@ fn background_tasks(state: &AppState, reap_interval: Duration) -> Vec<tokio::tas
                 .call(|st| Ok(prune_wake(st)))
                 .await
                 .unwrap_or(DRAFT_SWEEP_INTERVAL);
+            // Refused candidates' branches past their keep.
+            if let Err(e) = prune_store
+                .call_async(|st| async move { st.prune_refused_candidates_async().await })
+                .await
+            {
+                tracing::warn!(error = %e, "refused candidates' prune failed");
+            }
+            // Candidates still checking that nothing settles now (a
+            // settling that failed) are handed to the checker again, as
+            // the Worker's alarm settles them.
+            if let Err(e) = prune_store
+                .call(clax_store::Store::resume_checking_candidates)
+                .await
+            {
+                tracing::warn!(error = %e, "candidates left checking were not resumed");
+            }
             tokio::time::sleep(next).await;
         }
     });

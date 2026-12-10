@@ -967,7 +967,9 @@ impl Store {
                 .await;
         }
         let store = Arc::clone(self);
-        let job = AssertUnwindSafe(async move { f(store).await });
+        // On the heap: a job's future (a publish's) is too large to hold in
+        // this one and its callers' on a thread's stack.
+        let job = AssertUnwindSafe(Box::pin(f(store)));
         match futures_util::FutureExt::catch_unwind(job).await {
             Ok(out) => out,
             Err(panic) => {

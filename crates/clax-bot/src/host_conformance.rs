@@ -94,12 +94,24 @@ impl Cases<'_> {
         let cx = OpCtx::new(run, &audit, STEP, 1, seq);
         let list = args.as_array().cloned().unwrap_or_default();
         if op == "draft.publish" {
-            return self
+            // The suite registers no check, so none of its drafts waits.
+            let plan = self
                 .f
                 .host
                 .plan_publish(&cx, publish_draft(&list))
                 .await
-                .map_err(|e| e.code);
+                .map_err(|e| e.code)?;
+            return Ok(Box::new(move |entry: CallEntry| {
+                Box::pin(async move {
+                    match plan(entry).await? {
+                        crate::host::Publishing::Journaled(j) => Ok(j),
+                        crate::host::Publishing::Waiting { .. } => Err(clax_core::CoreError::invalid(
+                            "waiting",
+                            "the publish proposed a version that is still checking",
+                        )),
+                    }
+                }) as crate::host::PlanFuture<'s>
+            }));
         }
         self.f
             .host
