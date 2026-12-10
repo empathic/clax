@@ -72,6 +72,9 @@ export type ViewState = {
   /** The page's own address on its site, when the frame could not open it
    * (its handshake refused): the stage offers it in a tab. */
   openInTab: string | null;
+  /** The browser blocked the frame's cookies. The tab offer names that
+   * cause. */
+  cookiesBlocked: boolean;
   /** The shell is reached at another machine's address (a connected
    * person's browser on the LAN) while the sites are a local daemon's,
    * `<id>.localhost`, which resolve on its machine alone: no page opens
@@ -436,7 +439,7 @@ export class ArtifactController {
     this.frameHash = this.startHash;
     this.state = new Store<ViewState>({
       pinnedVersion, startFile,
-      data: null, error: null, approvalHidden: null, approving: false, declarationStale: false, origin: undefined, openInTab: null, elsewhere: false, newer: null, deleted: false, commenting: false,
+      data: null, error: null, approvalHidden: null, approving: false, declarationStale: false, origin: undefined, openInTab: null, cookiesBlocked: false, elsewhere: false, newer: null, deleted: false, commenting: false,
       panel: media("(min-width: 900px)"), narrow: media("(max-width: 480px)"),
       threads: [], resolved: {}, draft: null, selected: null, hovered: null, busy: 0,
       notice: null, hint: null, me: null, ask: null, file: startFile, sheet: null, working: [], attention: null,
@@ -754,7 +757,7 @@ export class ArtifactController {
       this.gate.reset();
       this.failedParts.clear();
       this.forgetBlocked();
-      if (s.openInTab) this.set({ openInTab: null });
+      if (s.openInTab) this.set({ openInTab: null, cookiesBlocked: false });
     }
     // Made before the frame it serves is inserted: a hello and a capability
     // request can arrive as soon as it is.
@@ -878,15 +881,17 @@ export class ArtifactController {
     const hs = this.hs;
     if (!hs || hs.el !== this.frame?.el || !hs.storage) return;
     hs.storage = false;
-    if (++hs.tries >= 2) { this.offerInTab(); return; }
+    if (++hs.tries >= 2) { this.offerInTab(true); return; }
     hs.phase = "start";
     this.frame.again();
   }
 
-  /** The frame's handshake did not land: the stage offers the page in a tab. */
-  private offerInTab(): void {
+  /** The frame's handshake did not land: the stage offers the page in a
+   * tab. `cookiesBlocked` is true when the browser blocked the frame's
+   * cookies. */
+  private offerInTab(cookiesBlocked = false): void {
     this.hs = null;
-    this.set({ openInTab: this.rawHref() });
+    this.set({ openInTab: this.rawHref(), cookiesBlocked });
     this.frame?.remove();
   }
 
