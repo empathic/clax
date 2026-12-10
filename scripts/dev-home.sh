@@ -133,9 +133,10 @@ is_agents_home() {
 # fresh_home_ok <home>: true when `just onboarding` may delete
 # <home>: it is this checkout's own dev home as dev_defaults names it
 # (~/.clax-dev, or ~/.clax-dev-<name> for a linked worktree), and not a
-# symbolic link. Never ~/.clax, a $CLAX_HOME elsewhere, or another
-# checkout's home.
+# symbolic link. Never ~/.clax, a $CLAX_HOME elsewhere, another
+# checkout's home, or any home for a checkout git cannot name.
 fresh_home_ok() {
+    git -C "${CLAX_DEV_CHECKOUT:-.}" rev-parse --absolute-git-dir >/dev/null 2>&1 || return 1
     dev_defaults
     [ "$1" = "$DEV_DEFAULT_HOME" ] || return 1
     case "$1" in

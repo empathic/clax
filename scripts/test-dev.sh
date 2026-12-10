@@ -81,11 +81,13 @@ for h in "$HOME/.clax" "$HOME/.clax-dev-wt-feature" "$T/elsewhere" "$HOME/.clax-
     if fresh_home_ok "$h"; then refused="$refused $h"; fi
 done
 if CLAX_DEV_CHECKOUT="$T/wt-feature" fresh_home_ok "$HOME/.clax-dev"; then refused="$refused $HOME/.clax-dev(from wt-feature)"; fi
+mkdir -p "$T/not-a-checkout"
+if CLAX_DEV_CHECKOUT="$T/not-a-checkout" fresh_home_ok "$HOME/.clax-dev"; then refused="$refused $HOME/.clax-dev(from a directory git cannot name)"; fi
 ln -s "$HOME/.clax" "$HOME/.clax-dev"
 if fresh_home_ok "$HOME/.clax-dev"; then refused="$refused $HOME/.clax-dev(symlink)"; fi
 rm "$HOME/.clax-dev"
 if [ -z "$refused" ]; then
-    pass "fresh_home_ok refuses ~/.clax, another checkout's home, a home elsewhere and a symbolic link"
+    pass "fresh_home_ok refuses ~/.clax, another checkout's home, a home elsewhere, a symbolic link and a checkout git cannot name"
 else fail "fresh_home_ok allowed:$refused"; fi
 
 ensure_dev_home "$T/dh" 7481
