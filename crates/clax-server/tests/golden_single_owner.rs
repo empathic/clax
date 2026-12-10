@@ -1579,6 +1579,10 @@ impl Actors<'_> {
         self.clock.advance(secs);
     }
 
+    /// Registers a session with `pid` and the parent `pid - 1`: numbers
+    /// past every PID a system hands out (Linux's limit is 2^22, macOS's
+    /// 99999), so the golden's normaliser, which turns a real process's
+    /// PID into `"<pid>"`, never takes one of them for a process of the run.
     async fn register(&self, harness: &str, hsid: &str, cwd: &str, pid: u32) -> String {
         let v = self
             .send(
@@ -1769,7 +1773,7 @@ async fn write_fixture() {
     // An earlier Codex session and its artifact, with comments from before
     // participants were recorded.
     let codex = a
-        .register("codex", "codex-thread-1", "/work/site", 51000)
+        .register("codex", "codex-thread-1", "/work/site", 9_051_000)
         .await;
     let launch = a
         .publish(
@@ -1831,7 +1835,9 @@ async fn write_fixture() {
     a.tick(10);
 
     // The live Claude Code session and its artifacts.
-    let live = a.register("claude", "golden-live", "/work/web", 4242).await;
+    let live = a
+        .register("claude", "golden-live", "/work/web", 9_004_242)
+        .await;
     let review = a
         .publish(
             &live,
