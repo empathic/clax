@@ -431,13 +431,14 @@ A sign-in you deny, or
 leave unanswered, is not offered again for a day; `clax remote add` still
 works. For any other address the agent asks with `connect_instance`:
 
-1. Your browser opens on the request: "Connect <agent> to <name>?", with
+1. Your browser opens on the request: "Let <agent> work on <name>?", with
    the agent's reason and the page. It also waits in your inbox.
-2. You press **Connect**. While any agent of yours is live, the daemon
+2. You press **Continue to <name>**. While any agent of yours is live, the daemon
    token alone cannot answer it: it is your browser's decision (and, with
    passkeys turned on in Settings, your passkey's).
 3. The same tab goes to the other instance's device sign-in. Signed in
-   there as the person to work as, check the code and press **Approve**.
+   there as the person to work as, press **Approve**: your own Clax sent
+   you, so there is no code to compare.
 4. Approving opens the page there. For a request without a page on that
    instance, the tab comes back instead, and once connected goes on.
    `connect_instance` answers `connected` and watches the page, so the
