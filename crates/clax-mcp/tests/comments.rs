@@ -847,6 +847,7 @@ async fn working_in_the_background_keeps_threads_past_the_turn_end() {
     let (pub_, _) = blocks(
         &tools
             .publish(Parameters(PublishArgs {
+                contract: Some("clax@1.0".into()),
                 html: Some("<h2>Goals</h2>".into()),
                 title: Some("T".into()),
                 ..Default::default()

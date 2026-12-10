@@ -859,7 +859,7 @@ async fn a_subagent_acts_in_the_root_session_and_is_handed_nothing() {
         .call_with_meta(
             from_conversation("r1", "r1"),
             "publish",
-            json!({"html": "<main><h2>Goals</h2></main>", "title": "Loop"}),
+            json!({"contract": "clax@1.0", "html": "<main><h2>Goals</h2></main>", "title": "Loop"}),
         )
         .await);
     let aid = p["artifact_id"].as_str().unwrap();
@@ -1019,7 +1019,7 @@ async fn an_unbounded_wait_returns_the_comment() {
         .call_with_meta(
             from_conversation("r1", "r1"),
             "publish",
-            json!({"html": "<main><h2>Goals</h2></main>", "title": "Loop"}),
+            json!({"contract": "clax@1.0", "html": "<main><h2>Goals</h2></main>", "title": "Loop"}),
         )
         .await);
     let sid = session_of(&shim, "r1").await;

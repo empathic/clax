@@ -1519,7 +1519,7 @@
           "tool_use_id": "tu_1"
         },
         "stop_reason": "tool_use",
-        "system": "<16186 bytes, sha256 a99a4a967cf7184ae1f3e3929302a2d75a84a8dd4f563245279fcdc1e6c39e59, from \"You are ClaxBot, the agent built into Clax, a place where pe\">",
+        "system": "<16466 bytes, sha256 e990faaa90ea7c7bdbff0a1804873c27c648a0bfe95e5ffef0818e390857f684, from \"You are ClaxBot, the agent built into Clax, a place where pe\">",
         "usage": {
           "cache_creation_input_tokens": 500,
           "cache_read_input_tokens": 2000,
