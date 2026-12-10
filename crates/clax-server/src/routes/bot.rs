@@ -930,17 +930,25 @@ pub async fn operations(
     let caller = run_caller(&s, &d).await?;
     let rid = path(p)?;
     let (hosted, live_ids, bot) = (s.hosted.is_some(), s.live_ids.clone(), s.bot.clone());
+    #[cfg(not(target_arch = "wasm32"))]
     let surfaces = s.bot_surfaces.clone();
     let v = s
         .store_call(move |st| {
             let (run, made) = st.run_as_made(&rid)?.ok_or(CoreError::NotFound)?;
             let live = live_ids.contains(&run.artifact_id);
             let access = run_access(st, hosted, live, &caller, &run)?;
+            #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
             let mut ops: Vec<Value> = clax_bot::api::definition()
                 .operations()
                 .map(|o| operation_doc(&o))
                 .collect();
+            // No host binds a surface on a hosted Worker
+            // (`router.rs`, the surfaces host protocol).
+            #[cfg(target_arch = "wasm32")]
+            let _ = (access, &bot, hosted, &made);
+            #[cfg(not(target_arch = "wasm32"))]
             let whole = matches!(access, RunAccess::Acting | RunAccess::Admin);
+            #[cfg(not(target_arch = "wasm32"))]
             if whole
                 && super::bot_joins::hosts_bind(&bot, hosted)
                 && let Ok(bindings) = made.bindings()
