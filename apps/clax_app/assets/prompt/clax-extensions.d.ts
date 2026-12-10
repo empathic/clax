@@ -62,13 +62,44 @@ declare namespace ClaxExtensions {
   }
 
   /**
-   * Members Clax adds to the `comments` namespace (`comments.d.ts`
-   * `interface Comments`). Granted under either declaration form, including
-   * `composer_only` (which otherwise grants only openComposer and
-   * anchorFor), with no consent prompt and no gesture. They never name a
-   * session or a thread's store ID.
+   * Optional placement hint for `comments.openComposer` and
+   * `customAnchors().compose`.
+   *
+   * - `"near"` (default) — places the shell's composer beside the target
+   *   (`right`, flipping to `left`, `below`, `above`, or clamped inside the
+   *   stage), falling back to the corner/bottom sheet on narrow viewports
+   *   (`<= 480 px`) or when the target sits off-stage.
+   * - `"side"` — anchors along the stage's right edge, aligned vertically with
+   *   the target (staying clear of a floating drawer).
+   * - `"corner"` — pins the composer to the shell's bottom-right corner.
+   *
+   * Any other value rejects `invalid`. The shell always owns the composer's
+   * bounds, focus, gesture gate, and stacking order.
+   */
+  type ComposerPlacement = "near" | "side" | "corner";
+
+  /** Extra placement option accepted by `comments.openComposer` (on the target
+   * object or as a second options argument) and by `customAnchors().compose`
+   * (on its third `ComposeOptions` argument). */
+  interface ComposerPlacementOptions {
+    placement?: ComposerPlacement;
+  }
+
+  /**
+   * Members Clax adds or extends on the `comments` namespace (`comments.d.ts`
+   * `interface Comments`). `working` and `onWorking` are granted under either
+   * declaration form, including `composer_only` (which otherwise grants only
+   * `openComposer` and `anchorFor`), with no consent prompt and no gesture;
+   * they never name a session or a thread's store ID.
    */
   interface Comments {
+    /** Opens the shell's composer anchored near the target by default;
+     * accepts optional `placement` on `target` or `options` (`"near"` |
+     * `"side"` | `"corner"`). */
+    openComposer(
+      target: ({ element: Element } | { range: Range }) & ComposerPlacementOptions,
+      options?: ComposerPlacementOptions,
+    ): Promise<{ opened: boolean }>;
     /** Which agents are working on this artifact now. Read-only. */
     working(): Promise<WorkingState>;
     /** Calls `fn` with the current state, then on every change. Resolves a function that stops the calls. */

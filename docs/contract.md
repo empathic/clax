@@ -3628,6 +3628,18 @@ so `resolve(id, false)` and `delete(id)` follow the level rule above.
   `compose` result never carries; a clip over 5 MiB is refused with "the
   screenshot was too large". Otherwise `opts.area` is ignored. `openComposer` takes no area
   form in 0.2.61. Pins cannot be dragged, so `move` is never called.
+- **Composer placement.** When a page opens the composer with `openComposer`
+  or `customAnchors().compose`, the shell anchors the composer beside the
+  target inside the stage bounds rather than docking it in the bottom corner:
+  preferring `right`, then `left`, `below`, `above`, and finally clamping
+  inside the stage while staying clear of a floating drawer. On narrow
+  viewports (`<= 480 px`), or when the target sits off-stage, it falls back to
+  the bottom corner/sheet. A page may pass an optional `placement` hint
+  (`"near"` default, `"side"`, or `"corner"`, declared in
+  `ClaxExtensions.ComposerPlacement`) on `openComposer`'s target or second
+  argument, or on `compose`'s options; any other value rejects `invalid`. The
+  shell always owns the composer's bounds, focus, gesture gate, and z-index
+  layering.
 
 Clax extension (not in claude.ai's contract; declared in
 `clax-extensions.d.ts`, `ClaxExtensions.Comments`, served at
@@ -7890,7 +7902,8 @@ A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `sh
   person is one user in all their browsers on this machine: `id()` is the
   same in Chrome and Safari (and is who the CLI acts as), and `isOwner()` is
   true in each.
-- `comments`: `openComposer({element})` opens the viewer's composer; with
+- `comments`: `openComposer({element})` opens the viewer's composer anchored
+  beside the target (optional `placement?: "near" | "side" | "corner"`); with
   `{}` (not `{"composer_only": true}`) the page may also `create`, `reply`,
   `resolve`, `delete`, and `sendToClaude` as the viewer after one consent;
   `{"customAnchors": true}` lets a canvas-like page place pins itself.

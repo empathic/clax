@@ -714,6 +714,50 @@ describe("Sidebar: threads on other pages", () => {
       vi.useRealTimers();
     }
   });
+
+  it("preserves an unsent reply when reopening a resolved thread and across reload, retains it on failed reply, and clears on send or empty", async () => {
+    let fail = true;
+    const onReply = vi.fn(async () => {
+      if (fail) throw new ApiError(500, "internal", "offline");
+    });
+    const resolvedThread: Thread = { ...base, id: "t-reopen", anchor, status: "resolved", sent_to_agent: false, resolved_at: base.created_at, comments: [comment("c1", "viewer", "Alex", "old")] };
+    const baseProps = {
+      versions: [], shown: 1, agent: "claude", threads: [resolvedThread], resolved: {}, now: new Date(base.created_at), selected: null,
+      onSelect: vi.fn(), onSend: vi.fn(), onResolve: vi.fn(), onReply,
+    };
+    // Works even without `view` (extension side panel mode) as well as in the shell.
+    const view = mount(Sidebar, baseProps);
+    (view.root.querySelector<HTMLDetailsElement>(".section-resolved")!).open = true;
+    const replyInput = () => view.root.querySelector<HTMLInputElement>('[data-thread="t-reopen"] input[aria-label="Reply"]')!;
+    flush(() => { replyInput().value = "Still broken on Safari"; replyInput().dispatchEvent(new Event("input", { bubbles: true })); });
+    // Reopen moves the thread from .section-resolved to .section-open (remounting ThreadCard).
+    view.update({ ...baseProps, threads: [{ ...resolvedThread, status: "open", resolved_at: null }] });
+    flush();
+    expect(view.root.querySelector('.section-open [data-thread="t-reopen"]')).not.toBeNull();
+    expect(replyInput().value).toBe("Still broken on Safari");
+    // Unmount + remount simulates a page reload.
+    view.unmount();
+    const reloaded = mount(Sidebar, { ...baseProps, threads: [{ ...resolvedThread, status: "open", resolved_at: null }] });
+    const reloadedInput = reloaded.root.querySelector<HTMLInputElement>('[data-thread="t-reopen"] input[aria-label="Reply"]')!;
+    expect(reloadedInput.value).toBe("Still broken on Safari");
+    // Failed reply keeps the draft in the input and in storage.
+    flush(() => dispatchTrusted(reloaded.root.querySelector<HTMLButtonElement>('[data-thread="t-reopen"] form.reply button')!, new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 })));
+    await settled();
+    expect(onReply).toHaveBeenCalledTimes(1);
+    expect(reloadedInput.value).toBe("Still broken on Safari");
+    reloaded.unmount();
+    const afterFail = mount(Sidebar, { ...baseProps, threads: [{ ...resolvedThread, status: "open", resolved_at: null }] });
+    expect(afterFail.root.querySelector<HTMLInputElement>('[data-thread="t-reopen"] input[aria-label="Reply"]')!.value).toBe("Still broken on Safari");
+    // Successful reply clears the input and storage.
+    fail = false;
+    flush(() => dispatchTrusted(afterFail.root.querySelector<HTMLButtonElement>('[data-thread="t-reopen"] form.reply button')!, new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 })));
+    await settled();
+    expect(afterFail.root.querySelector<HTMLInputElement>('[data-thread="t-reopen"] input[aria-label="Reply"]')!.value).toBe("");
+    afterFail.unmount();
+    const afterSend = mount(Sidebar, { ...baseProps, threads: [{ ...resolvedThread, status: "open", resolved_at: null }] });
+    expect(afterSend.root.querySelector<HTMLInputElement>('[data-thread="t-reopen"] input[aria-label="Reply"]')!.value).toBe("");
+    afterSend.unmount();
+  });
 });
 
 // The extension's side panel (web/extension/src/panel/Panel.svelte) mounts

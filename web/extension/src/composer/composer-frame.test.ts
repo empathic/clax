@@ -185,6 +185,47 @@ describe("the composer page", () => {
     port.drop();
     expect(notes).toEqual([]);
   });
+
+  it("persists a draft across port disconnect and remount for the same pageUrl and anchor, retains on failed post, and clears on Cancel or posted", async () => {
+    port.tell(draft({ pageUrl: "https://app.example/form#top" }));
+    await settle();
+    type("Keep this across reload");
+    post();
+    port.tell({ t: "failed", message: "Offline" });
+    await settle();
+    port.drop();
+
+    // Remount with a new port on the same URL (different hash) and anchor: draft restores.
+    view.unmount();
+    view.root.remove();
+    const port2 = fakePort();
+    view = mount(ComposerFrame as never, { port: port2, pickId: PICK, notify: (m: unknown) => { notes.push(m); }, shortcut: Promise.resolve("⌥⇧C") });
+    port2.tell(draft({ pageUrl: "https://app.example/form#bottom" }));
+    await settle();
+    expect(textarea().value).toBe("Keep this across reload");
+    // Posted clears storage.
+    post();
+    port2.tell({ t: "posted", threadId: T1 });
+    await settle();
+
+    view.unmount();
+    view.root.remove();
+    const port3 = fakePort();
+    view = mount(ComposerFrame as never, { port: port3, pickId: PICK, notify: (m: unknown) => { notes.push(m); }, shortcut: Promise.resolve("⌥⇧C") });
+    port3.tell(draft({ pageUrl: "https://app.example/form" }));
+    await settle();
+    expect(textarea().value).toBe("");
+    // Cancel clears storage.
+    type("Discard me");
+    (view.root.querySelector("button:not(.primary)") as HTMLButtonElement).click();
+    view.unmount();
+    view.root.remove();
+    const port4 = fakePort();
+    view = mount(ComposerFrame as never, { port: port4, pickId: PICK, notify: (m: unknown) => { notes.push(m); }, shortcut: Promise.resolve("⌥⇧C") });
+    port4.tell(draft({ pageUrl: "https://app.example/form" }));
+    await settle();
+    expect(textarea().value).toBe("");
+  });
 });
 
 describe("clipMessage", () => {

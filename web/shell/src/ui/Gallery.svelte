@@ -372,6 +372,6 @@
       <div class="cards">{#if !g?.needs.length}{@render tile()}{/if}{#each g?.rest ?? shown as a (a.id)}{@render card(a)}{/each}</div>
     </section>
   {/if}
-  {#if artifacts && lm}<lm.HaikuLine footer />{/if}
+  {#if artifacts}<div class="gfoot-slot">{#if lm}<lm.HaikuLine footer />{/if}</div>{/if}
   {/if}
 </main>

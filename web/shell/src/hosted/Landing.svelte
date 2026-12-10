@@ -31,9 +31,9 @@
 
 <style>
   :global {
-    .landing { display: flex; flex-direction: column; height: 100dvh; }
+    .landing { display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow: hidden; }
     .landing .gbar { flex: none; }
     .landing .gbar .gsp { flex: 1; }
-    .landing .lframe { flex: 1; width: 100%; border: 0; display: block; background: var(--bg); }
+    .landing .lframe { flex: 1; min-height: 0; width: 100%; border: 0; display: block; background: var(--bg); }
   }
 </style>

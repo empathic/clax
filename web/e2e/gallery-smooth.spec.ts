@@ -322,3 +322,55 @@ for (const [form, use] of FORMS) {
     });
   });
 }
+
+test.describe("short shell views fit without spurious overflow", () => {
+  for (const vp of [{ width: 1280, height: 900 }, { width: 899, height: 728 }]) {
+    test(`empty gallery, single-card gallery, /tags, and artifact view have no spurious overflow at ${vp.width}x${vp.height}`, async ({ page, freshDaemon: d }) => {
+      await page.setViewportSize(vp);
+      await seedEmpty(page, d, "owner");
+
+      const checkNoRootOverflow = async (label: string) => {
+        const m = await page.evaluate(() => ({
+          sh: document.documentElement.scrollHeight,
+          ch: document.documentElement.clientHeight,
+          sw: document.documentElement.scrollWidth,
+          cw: document.documentElement.clientWidth,
+        }));
+        expect(m.sh, `${label}: vertical overflow (${m.sh} > ${m.ch})`).toBeLessThanOrEqual(m.ch);
+        expect(m.sw, `${label}: horizontal overflow (${m.sw} > ${m.cw})`).toBeLessThanOrEqual(m.cw);
+      };
+
+      // 1. Empty gallery.
+      await page.goto(`${d.base}/`);
+      await expect(page.locator("main.gal > .empty-gallery")).toBeVisible();
+      await checkNoRootOverflow("empty gallery");
+
+      // 2. Single-card gallery (publish one artifact).
+      const s = await registerSession(d.base, d.token, "claude", `fit-${vp.width}`);
+      const { artifact } = await publishAs(d.base, d.token, s.id, "Single card", { "index.html": "<main><h2>Solo</h2><p>Short artifact.</p></main>" });
+      await page.goto(`${d.base}/`);
+      await expect(page.locator(`a.card[href="/a/${artifact.id}"]`)).toBeVisible();
+      await expect(page.locator(".gfoot-slot .gfoot")).toBeVisible();
+      await checkNoRootOverflow("1-card gallery");
+
+      // 3. Short /tags page.
+      await page.goto(`${d.base}/tags`);
+      await expect(page.locator("main.gal")).not.toHaveAttribute("aria-busy", "true");
+      await expect(page.locator("main.gal .gskel")).toHaveCount(0);
+      await checkNoRootOverflow("/tags");
+
+      // 4. Artifact view root and open sidebar have no spurious overflow.
+      await page.goto(`${d.base}/a/${artifact.id}`);
+      await expect(page.locator("iframe.frame")).toBeVisible();
+      await checkNoRootOverflow("artifact view");
+      const threadsBtn = page.locator("button.threads");
+      if ((await threadsBtn.isVisible()) && (await threadsBtn.getAttribute("aria-pressed")) !== "true") {
+        await threadsBtn.click();
+      }
+      const sb = page.locator(".sidebar");
+      await expect(sb).toBeVisible();
+      const sbOverflow = await sb.evaluate(el => ({ sw: el.scrollWidth, cw: el.clientWidth }));
+      expect(sbOverflow.sw, `sidebar horizontal overflow (${sbOverflow.sw} > ${sbOverflow.cw})`).toBeLessThanOrEqual(sbOverflow.cw);
+    });
+  }
+});

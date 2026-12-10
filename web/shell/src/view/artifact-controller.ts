@@ -28,6 +28,7 @@ import type { Decided } from "./changelog-model";
 import { rallyOnce } from "./rally";
 import type { Boot } from "./boot";
 import { CAPTURE_LATE, type Draft, MAX_CLIP_BYTES, captureWait, nextDraft, respaced, withClip } from "./composer-model";
+import { clearCommentDraft, composerDraftKey, loadCommentDraft, moveCommentDraft, saveCommentDraft } from "./comment-drafts";
 import type { ArtifactStream } from "./artifact-stream";
 import { FrameGate } from "./frame-gate";
 import type { PresenceView } from "./presence-model";
@@ -457,9 +458,19 @@ export class ArtifactController {
     // controller's current state, so the host always sees the latest.
     this.commentsUi = {
       openComposer: (d, opts) => {
-        const next = nextDraft(this.s.draft, this.composerText, d, opts);
+        const prev = this.s.draft;
+        const next = nextDraft(prev, this.composerText, d, opts);
         if (!next) return false;
-        this.set({ draft: { ...next, byPage: true } });
+        if (prev && next.pickId === prev.pickId) {
+          if (this.composerText.trim()) moveCommentDraft(composerDraftKey(this.id, prev.anchor), composerDraftKey(this.id, next.anchor));
+          this.set({ draft: { ...next, byPage: true }, menu: null });
+          return true;
+        }
+        const saved = loadCommentDraft(composerDraftKey(this.id, next.anchor));
+        if (this.composerText) this.liveView?.text(null, "");
+        this.composerText = saved;
+        connKept("composer", !!saved.trim());
+        this.set({ draft: { ...next, byPage: true, ...(saved ? { initialBody: saved } : {}) }, menu: null });
         return true;
       },
       attachClip: (token, clip, clipError) => this.set(s => ({ draft: withClip(s.draft, token, clip, clipError) })),
@@ -1491,7 +1502,11 @@ export class ArtifactController {
         this.set({ commenting: false });
         this.resumeAfter = pickId;
         const shown = respaced(anchor.quote, m.desc?.text) ?? undefined;
-        this.set({ draft: { pickId, anchor, version: this.shown(), clip: null, capturing: true, clipToken: pickId, ...(shown ? { shown } : {}) } });
+        const saved = loadCommentDraft(composerDraftKey(this.id, anchor));
+        if (this.composerText) this.liveView?.text(null, "");
+        this.composerText = saved;
+        connKept("composer", !!saved.trim());
+        this.set({ draft: { pickId, anchor, version: this.shown(), clip: null, capturing: true, clipToken: pickId, placement: "corner", ...(shown ? { shown } : {}), ...(saved ? { initialBody: saved } : {}) }, menu: null });
         break;
       }
       case "clax:pick": {
@@ -2045,12 +2060,21 @@ export class ArtifactController {
       return this.refused(e);
     })));
   }
-  /** The open composer's text: told to the live layers, and while it holds
-   * any, the connection notice says what was written is kept. */
-  composerInput(text: string): void { this.composerText = text; this.liveView?.text(null, text); connKept("composer", !!text.trim()); }
+  /** The open composer's text: told to the live layers, persisted on user
+   * edits, and while it holds any, the connection notice says what was written is kept. */
+  composerInput(text: string, reason: "input" | "close" = "input", pickId?: string): void {
+    if (reason === "close" && pickId !== undefined && this.s.draft && this.s.draft.pickId !== pickId) return;
+    this.composerText = text;
+    this.liveView?.text(null, text);
+    connKept("composer", !!text.trim());
+    if (reason === "input" && this.s.draft) saveCommentDraft(composerDraftKey(this.id, this.s.draft.anchor), text);
+  }
   /** The composer for `pickId` has focus: the bridge may render its clip now. */
   composerFocused(pickId: string): void { if (this.pendingPick?.pickId === pickId) this.send({ type: "clax:composer-ready", pickId }); }
-  cancelDraft(): void { this.set({ draft: null }); }
+  cancelDraft(): void {
+    if (this.s.draft) clearCommentDraft(composerDraftKey(this.id, this.s.draft.anchor));
+    this.set({ draft: null });
+  }
 
   /** Posts `draft`'s comment (the open composer's), and in app mode hands
    * the thread to `app.posted` to send; a failure to post shows in the notice
@@ -2059,6 +2083,7 @@ export class ArtifactController {
     if (!draft) return;
     try {
       const { thread, clip_error: clipError } = await this.whileBusy(createThread(this.id, { anchor: draft.anchor, body, version: draft.version, clip: draft.clip }));
+      clearCommentDraft(composerDraftKey(this.id, draft.anchor));
       this.noticeFor(POST_FAILED)(null);
       this.noticeFor(CLIP_DROPPED)(clipError ? `${CLIP_DROPPED}: ${clipError}` : null);
       this.changeThreads(ts => upsert(ts, thread));

@@ -17,7 +17,7 @@
 // snapshot has not come SNAPSHOT_WAIT_MS after the person pressed Post.
 import type { Anchor } from "../../../bridge/src/protocol";
 import { bytesDataUrl } from "../data-url";
-import { type ComposerNote, type OverlayToWorker, type PageView, type Rect, type SnapshotError, URL_TOO_LONG, type WorkerToComposer, type WorkerToOverlay, isFromComposer } from "../messages";
+import { type ComposerNote, MAX_URL, type OverlayToWorker, type PageView, type Rect, type SnapshotError, URL_TOO_LONG, type WorkerToComposer, type WorkerToOverlay, isFromComposer } from "../messages";
 import type { Api } from "./api";
 
 /** How long a captured pick waits for its composer page to connect. */
@@ -43,7 +43,7 @@ type PickState = {
   opened: number; anchor: Anchor; clip: Blob | null; clipError: string | null;
   /** The tab's pending threads when the overlay was told to serialize the page. */
   pending: string[];
-  url: string | null; title: string; snapshot: string | null;
+  url: string | null; pageUrl: string | null; title: string; snapshot: string | null;
   /** The page's address is over MAX_URL: the daemon would refuse the post. */
   tooLong: boolean;
   /** Counts the person's presses of Post, so a wait times out only the press it began with. */
@@ -82,6 +82,13 @@ const WORDS: Record<string, string> = {
 export function postFailure(e: unknown): string {
   const code = (e as { code?: unknown } | null)?.code;
   return (typeof code === "string" && Object.hasOwn(WORDS, code) ? WORDS[code] : undefined) ?? message(e);
+}
+
+function cleanPageUrl(u?: string | null): string | null {
+  if (typeof u !== "string" || !/^https?:\/\//.test(u)) return null;
+  const i = u.indexOf("#");
+  const s = i < 0 ? u : u.slice(0, i);
+  return s.length <= MAX_URL ? s : null;
 }
 
 /** Tells the composer `m`; a port Chrome already closed (its frame went) hears nothing. */
@@ -132,13 +139,13 @@ export class Picks {
    * tab both before and after the capture, which is of whatever tab is
    * active when Chrome takes it); then tells the overlay to open its composer. Answers
    * `captured`, or null for a pick ID the tab already has. */
-  async capture(tabId: number, windowId: number, m: Capture): Promise<Captured | null> {
+  async capture(tabId: number, windowId: number, m: Capture, senderUrl?: string): Promise<Captured | null> {
     const prev = this.byTab.get(tabId);
     if (prev?.pickId === m.pickId) return null;
     cut(prev?.port ?? null);
     const p: PickState = {
       pickId: m.pickId, tabId, opened: Number.POSITIVE_INFINITY, anchor: m.anchor, clip: null, clipError: null, pending: [],
-      url: null, title: "", snapshot: null, tooLong: false, posts: 0, body: null, port: null, connected: false, posting: false,
+      url: null, pageUrl: cleanPageUrl(senderUrl), title: "", snapshot: null, tooLong: false, posts: 0, body: null, port: null, connected: false, posting: false,
     };
     this.byTab.set(tabId, p);
     const active = () => this.d.tabActive ? this.d.tabActive(tabId, windowId).catch(() => false) : Promise.resolve(true);
@@ -256,8 +263,9 @@ export class Picks {
   private async sendDraft(p: PickState): Promise<void> {
     if (!p.port) return;
     const clipUrl = p.clip ? await dataUrl(p.clip) : null;
+    const pageUrl = p.pageUrl ?? cleanPageUrl(p.url);
     // Read after the await: a composer that posted or went meanwhile hears no draft.
-    tell(p.port, { t: "draft", anchor: p.anchor, clipUrl, clipError: p.clipError, capturing: false });
+    tell(p.port, { t: "draft", anchor: p.anchor, clipUrl, clipError: p.clipError, capturing: false, ...(pageUrl ? { pageUrl } : {}) });
   }
 
   private async maybePost(p: PickState): Promise<void> {

@@ -25,6 +25,12 @@ export const MAX_LABEL = 1024;
 const invalid = (message: string) => new CapabilityError("invalid", message);
 
 type DocPoint = { x: number; y: number };
+type ComposerPlacement = "near" | "side" | "corner";
+const checkPlacement = (v: unknown): ComposerPlacement | undefined => {
+  if (v === undefined) return undefined;
+  if (v === "near" || v === "side" || v === "corner") return v;
+  throw invalid('placement is "near", "side" or "corner"');
+};
 const isPoint = (p: unknown): p is DocPoint =>
   !!p && typeof p === "object" && Number.isFinite((p as DocPoint).x) && Number.isFinite((p as DocPoint).y);
 const uncommentable = (n: Node | null) => {
@@ -49,8 +55,13 @@ export function commentsLocals(rpc: Pick<Rpc, "call" | "on">, config: unknown, e
   const cfg = (config ?? {}) as { composer_only?: unknown; customAnchors?: unknown };
   const text = (t: unknown) => { const p = textProblem(t); if (p) throw invalid(p); return t as string; };
 
-  const openComposer = async (target: unknown) => {
-    const t = target as { element?: unknown; range?: unknown } | null;
+  const openComposer = async (target: unknown, opts?: unknown) => {
+    if (opts !== undefined && (!opts || typeof opts !== "object")) throw invalid("openComposer options must be an object");
+    const t = target as { element?: unknown; range?: unknown; placement?: unknown } | null;
+    const o = (opts ?? {}) as { placement?: unknown };
+    const tp = checkPlacement(t?.placement);
+    const op = checkPlacement(o.placement);
+    const placement = op ?? tp;
     let anchor: Anchor;
     let of: Element | Range;
     if (t && t.element instanceof Element && t.element.isConnected) {
@@ -67,7 +78,7 @@ export function commentsLocals(rpc: Pick<Rpc, "call" | "on">, config: unknown, e
     let clipPng: ArrayBuffer | undefined;
     let clipError: string | undefined;
     try { clipPng = await (await env.clip()).renderTargetClip(of); } catch (e) { clipError = e instanceof Error ? e.message : String(e); }
-    return rpc.call("comments", "openComposer", [{ anchor, version: env.ctx.version, clipPng, clipError }]);
+    return rpc.call("comments", "openComposer", [{ anchor, version: env.ctx.version, clipPng, clipError, ...(placement ? { placement } : {}) }]);
   };
 
   const anchorFor = async (el: unknown) => {
@@ -154,17 +165,24 @@ export function commentsLocals(rpc: Pick<Rpc, "call" | "on">, config: unknown, e
           if (p) return Promise.reject(invalid(p));
         }
         if (cfg.composer_only === true && !dom) return Promise.reject(invalid("the composer-only declaration keeps only domAnchor paths"));
+        let atRect: { x: number; y: number; w: number; h: number };
         if (at instanceof Element) {
           if (!at.isConnected) return Promise.reject(invalid("at is an element attached to the document or a point"));
           if (uncommentable(at)) return Promise.resolve({ opened: false });
-        } else if (!isPoint(at)) {
+          const r = at.getBoundingClientRect();
+          atRect = { x: r.left, y: r.top, w: r.width, h: r.height };
+        } else if (isPoint(at)) {
+          atRect = { x: at.x - scrollX, y: at.y - scrollY, w: 0, h: 0 };
+        } else {
           return Promise.reject(invalid("at is an element or a {x, y} point"));
         }
-        const o = (opts ?? {}) as { label?: unknown; detail?: unknown; area?: unknown };
+        const o = (opts ?? {}) as { label?: unknown; detail?: unknown; area?: unknown; placement?: unknown };
         for (const k of ["label", "detail"] as const) {
           if (o[k] !== undefined && (typeof o[k] !== "string" || (o[k] as string).length > MAX_LABEL)) return Promise.reject(invalid(`${k} is text of at most ${MAX_LABEL} characters`));
         }
-        const base = { anchor, dom, label: o.label as string | undefined, detail: o.detail as string | undefined, version: env.ctx.version };
+        let placement: ComposerPlacement | undefined;
+        try { placement = checkPlacement(o.placement); } catch (e) { return Promise.reject(e); }
+        const base = { anchor, dom, label: o.label as string | undefined, detail: o.detail as string | undefined, version: env.ctx.version, atRect, ...(placement ? { placement } : {}) };
         // `area` is honoured only while it could be (comments.d.ts: `areas`).
         if (o.area !== true || !canArea) return rpc.call("comments", "compose", [base]);
         // An area on a domAnchor path: the shell checks the viewer's gesture

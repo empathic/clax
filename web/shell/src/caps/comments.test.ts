@@ -513,4 +513,27 @@ describe("comments in the shell", () => {
     expect(cleanLabel("---")).toBeNull();
     expect(new TextEncoder().encode(cleanLabel("é".repeat(100))!).length).toBeLessThanOrEqual(128);
   });
+
+  it("openComposer and compose default placement to near, forward side/corner and targetRect, and reject invalid placement or atRect", async () => {
+    const { h, ui } = setup({ comments: { customAnchors: true } });
+    const withRect = { ...T("x").anchor, rect: { x: 50, y: 80, w: 200, h: 40, scrollX: 0, scrollY: 0, viewportW: 1000 } };
+    expect(await h.call("openComposer", [{ anchor: withRect, version: 1 }])).toEqual({ opened: true });
+    expect((ui.openComposer as Fetch).mock.calls.at(-1)![0]).toMatchObject({ placement: "near", targetRect: { x: 50, y: 80, w: 200, h: 40 } });
+
+    expect(await h.call("openComposer", [{ anchor: withRect, version: 1, placement: "side" }])).toEqual({ opened: true });
+    expect((ui.openComposer as Fetch).mock.calls.at(-1)![0]).toMatchObject({ placement: "side" });
+
+    expect(await h.call("openComposer", [{ anchor: withRect, version: 1, placement: "corner" }])).toEqual({ opened: true });
+    expect((ui.openComposer as Fetch).mock.calls.at(-1)![0]).toMatchObject({ placement: "corner" });
+
+    await expect(h.call("openComposer", [{ anchor: withRect, version: 1, placement: "left" }])).rejects.toMatchObject({ code: "invalid" });
+
+    await h.call("register", []);
+    expect(await h.call("compose", [{ anchor: "shape-1", dom: false, version: 1, atRect: { x: 10, y: 20, w: 0, h: 0 }, placement: "side" }])).toEqual({ opened: true });
+    expect((ui.openComposer as Fetch).mock.calls.at(-1)![0]).toMatchObject({ placement: "side", targetRect: { x: 10, y: 20, w: 0, h: 0 } });
+
+    await expect(h.call("compose", [{ anchor: "shape-1", dom: false, version: 1, placement: "top" }])).rejects.toMatchObject({ code: "invalid" });
+    await expect(h.call("compose", [{ anchor: "shape-1", dom: false, version: 1, atRect: { x: 10, y: 20, w: -5, h: 10 } }])).rejects.toMatchObject({ code: "invalid" });
+    await expect(h.call("compose", [{ anchor: "shape-1", dom: false, version: 1, atRect: { x: Number.NaN, y: 0, w: 0, h: 0 } }])).rejects.toMatchObject({ code: "invalid" });
+  });
 });

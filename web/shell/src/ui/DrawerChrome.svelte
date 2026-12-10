@@ -221,7 +221,7 @@
         position: absolute; z-index: 6; width: var(--fw); height: var(--fh); overflow: hidden;
         left: clamp(0px, var(--drawer-x, 100% - var(--fw) - 48px), 100% - var(--fw)); top: clamp(0px, var(--drawer-y, 16px), 100% - var(--fh));
         border: 1px solid var(--border-hover); border-radius: var(--radius); box-shadow: var(--elev-lg); }
-      [data-drawer="float"] .composer { right: clamp(16px, var(--float-clear-right, 0px) + 16px, 100% - min(360px, 100% - 32px) - 16px); }
+      [data-drawer="float"] .composer:not(.anchored) { right: clamp(16px, var(--float-clear-right, 0px) + 16px, 100% - min(360px, 100% - 32px) - 16px); }
       [data-drawer="float"] .stage-foot { left: calc(var(--float-clear-left, 0px) + 16px); right: calc(var(--float-clear-right, 0px) + 16px); }
       .drawer-bar { display: flex; align-items: center; gap: 2px; flex: none; height: 40px; padding: 0 6px 0 14px; border-bottom: 1px solid var(--border); background: var(--bg); }
       [data-drawer="float"] .drawer .drawer-bar { cursor: move; background: var(--card); touch-action: none; }

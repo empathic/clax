@@ -6,7 +6,7 @@
 // also photographed at 1280 and 390 px wide, light and dark.
 import { mkdirSync } from "node:fs";
 import { type Page } from "@playwright/test";
-import { test, expect, type Daemon, api, contentFrame, publishAs, publishNext, registerSession, setName } from "./fixtures";
+import { test, expect, type Daemon, api, contentFrame, publishAs, publishNext, reach, registerSession, setName } from "./fixtures";
 import { settle } from "./time";
 
 let d: Daemon;
@@ -102,4 +102,81 @@ test("a whole-artifact comment from the threads panel goes through the comment l
   const done = page.locator(".section-resolved .thread-card");
   await expect(done).toHaveCount(1);
   await expect(done.locator(".hist")).toContainText("claude resolved");
+});
+
+test("unsent drafts survive Reopen and reload across whole comments, anchored picks, and replies, and clear on Cancel or submit", async ({ page }) => {
+  const s = await registerSession(d.base, d.token, "claude", `drafts-e2e-${Math.random().toString(36).slice(2)}`);
+  const { artifact } = await publishAs(d.base, d.token, s.id, "Drafts", { "index.html": "<main><h2>Palette</h2><p>Cool blues and greys.</p></main>" });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(`${d.base}/a/${artifact.id}`);
+  await setName(page, "Alex");
+  let f = await contentFrame(page, artifact.id, 1);
+  await threads(page);
+
+  // 1. Whole-artifact comment draft persists across reload with "Draft saved" indicator and clears on Cancel.
+  await page.locator(".new-comment-open").click();
+  await page.locator(".new-comment .composer textarea").fill("Keep whole-page draft");
+  await page.reload();
+  f = await contentFrame(page, artifact.id, 1);
+  await threads(page);
+  await expect(page.locator(".new-comment .composer")).toHaveCount(0);
+  await expect(page.locator(".new-comment-open")).toContainText("Draft saved");
+  await page.locator(".new-comment-open").click();
+  await expect(page.locator(".new-comment .composer textarea")).toHaveValue("Keep whole-page draft");
+  await page.locator(".new-comment .composer").getByRole("button", { name: "Cancel" }).click();
+  await page.reload();
+  f = await contentFrame(page, artifact.id, 1);
+  await threads(page);
+  await expect(page.locator(".new-comment-open")).not.toContainText("Draft saved");
+
+  // 2. Anchored composer draft persists across reload when re-picking the element, and clears after posting.
+  const commentBtn = page.getByRole("button", { name: "Comment", exact: true });
+  await commentBtn.click();
+  await expect(commentBtn).toHaveAttribute("aria-pressed", "true");
+  await f.locator("h2").click();
+  const stageComposer = page.locator(".stage .composer");
+  await expect(stageComposer.locator("textarea")).toBeVisible();
+  await stageComposer.locator("textarea").fill("Make heading bolder");
+  await page.reload();
+  f = await contentFrame(page, artifact.id, 1);
+  await commentBtn.click();
+  await expect(commentBtn).toHaveAttribute("aria-pressed", "true");
+  await f.locator("h2").click();
+  await expect(stageComposer.locator("textarea")).toHaveValue("Make heading bolder");
+  await stageComposer.getByRole("button", { name: "Post comment" }).click();
+  await expect(stageComposer).toHaveCount(0);
+  await reach(page, f.locator("h2"));
+  await f.locator("h2").click();
+  await expect(stageComposer.locator("textarea")).toHaveValue("");
+  await stageComposer.getByRole("button", { name: "Cancel" }).click();
+  await commentBtn.click();
+
+  // 3. Reopening a resolved thread preserves an unsent reply draft (#101) and survives reload until submitted.
+  await threads(page);
+  const openCard = page.locator(".section-open .thread-card").first();
+  const tid = (await openCard.getAttribute("data-thread"))!;
+  await openCard.getByRole("button", { name: "Resolve" }).click();
+  const resolvedDetails = page.locator(".section-resolved");
+  await expect(resolvedDetails.locator(`[data-thread="${tid}"]`)).toHaveCount(1);
+  if (!(await resolvedDetails.evaluate(e => (e as HTMLDetailsElement).open))) {
+    await resolvedDetails.locator("summary").click();
+  }
+  const resolvedCard = resolvedDetails.locator(`[data-thread="${tid}"]`);
+  const resolvedReply = resolvedCard.locator('input[aria-label="Reply"]');
+  await resolvedReply.fill("Still needs more contrast");
+  await resolvedCard.getByRole("button", { name: "Reopen" }).click();
+  const reopenedCard = page.locator(`.section-open [data-thread="${tid}"]`);
+  await expect(reopenedCard).toBeVisible();
+  await expect(reopenedCard.locator('input[aria-label="Reply"]')).toHaveValue("Still needs more contrast");
+  await page.reload();
+  await contentFrame(page, artifact.id, 1);
+  await threads(page);
+  await expect(page.locator(`.section-open [data-thread="${tid}"] input[aria-label="Reply"]`)).toHaveValue("Still needs more contrast");
+  await page.locator(`.section-open [data-thread="${tid}"]`).getByRole("button", { name: "Reply", exact: true }).click();
+  await expect(page.locator(`.section-open [data-thread="${tid}"]`)).toContainText("Still needs more contrast");
+  await expect(page.locator(`.section-open [data-thread="${tid}"] input[aria-label="Reply"]`)).toHaveValue("");
+  await page.reload();
+  await contentFrame(page, artifact.id, 1);
+  await threads(page);
+  await expect(page.locator(`.section-open [data-thread="${tid}"] input[aria-label="Reply"]`)).toHaveValue("");
 });
