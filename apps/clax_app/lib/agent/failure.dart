@@ -301,6 +301,17 @@ bool offersKeepGoing(String text) => _keepGoingAny.hasMatch(text);
 bool isKeepGoingReply(ThreadComment c) =>
     c.byAgent && c.viaHarness == appHarness && offersKeepGoing(c.body ?? '');
 
+const _plannedStopMarker = 'planned and being built in steps';
+
+/// Whether [text] is a planned-stop reply ([plannedStopReason]), telling
+/// the person the remaining work is in the app's build plan.
+bool offersPlan(String text) => text.contains(_plannedStopMarker);
+
+/// Whether [c] is a planned-stop reply of this app's agent
+/// ([plannedStopReply]).
+bool isPlannedStopReply(ThreadComment c) =>
+    c.byAgent && c.viaHarness == appHarness && offersPlan(c.body ?? '');
+
 /// An app agent's reply read back for the thread page: one [line] to
 /// show, and what goes under Details.
 final class FailureReply {

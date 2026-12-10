@@ -504,12 +504,30 @@ export function installHost(win: Window, ctl: ArtifactController): () => void {
     toldBack = back;
     post({ type: "history", back });
   };
+  const normHash = (h: string) => (h === "#" ? "" : h);
+  const hashBase = (h: string) => {
+    const q = h.indexOf("?");
+    return q < 0 ? h : h.slice(0, q);
+  };
   /** The page shows `file` at fragment `hash`: a new entry unless it is the
-   * newest one (a version swap, or the move `back()` made). */
-  const visit = (file: string, hash: string) => {
+   * newest one (a version swap, or the move `back()` made), or a query-only
+   * update on the same base fragment (replaces the top entry in place). */
+  const visit = (file: string, rawHash: string) => {
     if (inspecting) return;
+    const hash = normHash(rawHash);
     const top = trail.at(-1);
     if (top && top.file === file && top.hash === hash && top.route === depth) return;
+    if (
+      top &&
+      top.file === file &&
+      top.route === depth &&
+      top.hash.includes("?") &&
+      hash.includes("?") &&
+      hashBase(top.hash) === hashBase(hash)
+    ) {
+      trail = [...trail.slice(0, -1), { file, hash, route: depth }];
+      return;
+    }
     trail = [...trail, { file, hash, route: depth }].slice(-TRAIL_MAX);
     postHistory();
   };
@@ -771,15 +789,16 @@ export function installHost(win: Window, ctl: ArtifactController): () => void {
     if ((m?.type === "clax:hash" || m?.type === "clax:route") && typeof m.hash === "string" && validHash(m.hash)) {
       const file = s().file;
       if (file === null) return;
+      const hash = normHash(m.hash);
       if (m.type === "clax:hash") {
         // Messages come in order: one that is not the next echo is the page
         // moving itself, and the echoes it overtook are not coming.
-        if (echoes[0] === m.hash) echoes.shift();
+        if (echoes[0] === hash) echoes.shift();
         else {
           echoes = [];
-          visit(file, m.hash);
+          visit(file, hash);
         }
-      } else if (Number.isInteger(m.depth) && m.depth >= 0) route(file, m.depth, m.hash);
+      } else if (Number.isInteger(m.depth) && m.depth >= 0) route(file, m.depth, hash);
       return;
     }
     if (m?.type === "clax:chrome") {

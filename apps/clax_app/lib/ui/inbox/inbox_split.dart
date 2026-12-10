@@ -7,6 +7,7 @@ import '../../clax/api.dart';
 import '../../platform/voice.dart';
 import '../../remote/checker.dart' show LinkedStatus;
 import '../app_icon.dart';
+import '../build_plan.dart' show BuildLink;
 import '../inbox_screen.dart';
 import '../kit/kit.dart';
 import '../layout.dart';
@@ -55,6 +56,7 @@ class InboxSplit extends StatefulWidget {
     this.onClosed,
     this.linked,
     this.linkedApps,
+    this.build,
   });
 
   final ClaxApi api;
@@ -84,6 +86,9 @@ class InboxSplit extends StatefulWidget {
   /// page whose reply waits for its version shows the held card, why that
   /// version is not public yet, and Publish vN and reply.
   final LinkedAppHooks? linkedApps;
+
+  /// Live build plans and controls, forwarded to [ThreadDetail].
+  final BuildLink? build;
 
   /// The chips the Mac's segmented control offers.
   static const macFilters = [
@@ -266,6 +271,7 @@ class _InboxSplitState extends State<InboxSplit> {
         onRetry: null,
         onOpenApp: () => _openApp(item),
         leading: leading,
+        build: widget.build,
         heldReply: switch (widget.linkedApps?.heldReply) {
           final held? => () => held(aid, thread.id),
           null => null,

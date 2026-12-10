@@ -1238,12 +1238,14 @@ same signature and do not ask.
   API counts toward the run's turn and cost limits.
 - **Commenting.** Nothing of Clax's is drawn over an open app. On Android,
   a silent notification named after the app stays up while it is open,
-  with **Comment** and **Threads**; on macOS, View › Comment (⇧⌘K) and View ›
-  Show Threads (⌘K). A two-finger swipe left opens the threads too, and when
-  notifications are off, or you swiped the notice away, a thin handle on
-  the right edge does. Comment mode frames the page and puts a bar under it: "Tap anything to comment
-  on it", **Comment on the whole app** (a comment on no element), Threads
-  (with the open count), Voice (whether a pick starts dictation) and ✕.
+  with **Comment**, **Threads** and **Home**; on macOS, View › Comment (⇧⌘K),
+  View › Show Threads (⌘K) and App › Home (⇧⌘H). A two-finger swipe left
+  opens the threads too, and when notifications are off, or you swiped the
+  notice away, a thin tab on the right edge opens a menu with Comment,
+  Threads and Home. Comment mode frames the page and puts a bar under it:
+  Home, "Tap anything to comment on it", **Comment on the whole app** (a
+  comment on no element), Threads (with the open count), Voice (whether a
+  pick starts dictation) and ✕.
   Tap what you want changed to comment there; hold, then drag, to select
   text or draw an area. Clax's composer docks at the bottom (over the
   page, which keeps its size, and above the keyboard) and shows what the
@@ -1254,7 +1256,8 @@ same signature and do not ask.
   usable while the change runs: the Working chip narrates it and folds
   into a small pill at the top right, just under the status bar and any
   camera cutout, and a tap opens the change in progress (its
-  comments, steps and latest render, Stop, and Open thread).
+  comments, steps and latest render, Stop, View plan when a plan exists,
+  and Open thread).
 - **New versions.** A new version of the open app (a change, a build's
   next feature, an update) never replaces it by itself: a toast "New
   version ready" offers **Reload**, which swaps it in place on the page
@@ -1267,7 +1270,11 @@ same signature and do not ask.
 - **Big changes.** A change has one run of 10 steps, 3 checks and 2
   minutes. A request too big for that (a new screen, several features)
   becomes a short build plan instead: the reply says so and the Working
-  chip shows the build, as for a new app. A change that still runs out
+  chip shows the build, as for a new app. Whenever an app has a plan, you
+  can jump straight to it from the **Plan** tab in the threads panel (with
+  Stop, Resume and live editing), the **Plan** action and inline banner on
+  a thread's page, **View plan** in the change sheet, or **Plan** in the
+  wide pane's More menu. A change that still runs out
   says which limit it hit ("too big for one go — it needed more than 10
   steps"), how often it stopped and what it cost, the files its draft
   changed so far and the agent's latest notes, and offers **Keep going**:
@@ -1361,9 +1368,16 @@ same signature and do not ask.
   on macOS) first closes what is over the page (the questions sheet, the
   composer, the threads panel, the comment bar), then goes back through
   the app's own pages and routes, and only from where the app started
-  returns to your apps. Elsewhere it goes back a screen. On macOS Esc in a
-  text field only leaves the field, and while an app's page has the
-  keyboard only ⌘[ goes back.
+  returns to your apps. To jump straight back to Home in one step without
+  unwinding an app's internal history, use **Home** in the Android open-app
+  notification, the Comment tab menu, the comment bar, the threads panel
+  header, the wide pane's top bar (or long-press its Back button), or
+  App › Home (`⇧⌘H` on macOS/iPad, `⇧Ctrl+H` on Chromebook/Material,
+  including from split view). Consecutive query-only hash updates on the
+  same route collapse in place so normal Back stepping is not padded by
+  filter or search changes. Elsewhere Back goes back a screen. On macOS
+  Esc in a text field only leaves the field, and while an app's page has
+  the keyboard only ⌘[ goes back.
 
 The app keeps its own records in its application support directory
 (inside `~/Library/Containers/dev.empathic.clax` for the sandboxed macOS

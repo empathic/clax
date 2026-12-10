@@ -15,6 +15,9 @@ class FakeAppNotice implements AppNotice {
   /// The notice the platform would show now: `aid title`, or null.
   String? shown;
 
+  /// The `home` flag passed to the most recent [show], or null before one.
+  bool? lastHome;
+
   final _dismissed = StreamController<String>.broadcast(sync: true);
 
   /// The person swiped the notice away.
@@ -31,9 +34,10 @@ class FakeAppNotice implements AppNotice {
       _taps.add(AppNoticeTap(aid, action));
 
   @override
-  Future<void> show(String artifactId, String title) async {
+  Future<void> show(String artifactId, String title, {bool home = true}) async {
     calls.add('show($artifactId, $title)');
     shown = '$artifactId $title';
+    lastHome = home;
   }
 
   @override

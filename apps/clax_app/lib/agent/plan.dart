@@ -277,10 +277,11 @@ class PlanStore {
   /// Sets the whole feature list of [appId] (the agent's `plan_set`),
   /// keeping the request, cost and stop of a plan it already has. With
   /// [freshBuild] (a change in answer to the person's comment planned a big
-  /// request), a plan with nothing left to build that gains features to
-  /// build starts a new build: its cost and stop are cleared, so the new
-  /// build has its own [buildCapUsd]. Without it (a build's own runs) the
-  /// cost is kept, so a build never renews its own budget.
+  /// request), an inactive plan (nothing left to build, stopped, or already
+  /// at [buildCapUsd]) that gains features to build starts a new build: its
+  /// cost and stop are cleared, so the new build has its own [buildCapUsd].
+  /// Without it (a build's own runs) the cost and stop are kept, so a build
+  /// never renews its own budget.
   Future<Plan> set(
     String appId,
     List<PlanFeature> features, {
@@ -290,13 +291,12 @@ class PlanStore {
     if (old == null) {
       return Plan(request: request, features: features, updatedAt: clock.now());
     }
-    final fresh =
-        freshBuild &&
-        old.todo.isEmpty &&
-        features.any(
-          (f) =>
-              f.status == FeatureStatus.todo || f.status == FeatureStatus.doing,
-        );
+    final hasPending = features.any(
+      (f) => f.status == FeatureStatus.todo || f.status == FeatureStatus.doing,
+    );
+    final inactive =
+        old.todo.isEmpty || old.stopped || old.spentUsd >= buildCapUsd;
+    final fresh = freshBuild && hasPending && inactive;
     return old.copyWith(
       features: features,
       spentUsd: fresh ? 0 : null,

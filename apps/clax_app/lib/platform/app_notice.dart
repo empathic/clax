@@ -13,6 +13,9 @@ enum AppAction {
 
   /// "Threads": that app's threads panel.
   threads,
+
+  /// "Home": return straight to Clax's Home screen.
+  home,
 }
 
 /// A tap on the notice of app [artifact].
@@ -37,14 +40,14 @@ final class AppNoticeTap {
 }
 
 /// The platform's notice for the app on screen: on Android an ongoing,
-/// silent notification naming the app, with "Comment" and "Threads"
-/// actions, which is how the person reaches Clax's comment tools without
-/// any Clax control drawn over the app. Every method is best effort: none
-/// throws.
+/// silent notification naming the app, with "Comment", "Threads" and
+/// (unless [home] is false) "Home" actions, which is how the person reaches
+/// Clax's controls without any Clax control drawn over the app. Every
+/// method is best effort: none throws.
 abstract interface class AppNotice {
   /// Shows the notice for app [artifactId], called [title], replacing any
-  /// other.
-  Future<void> show(String artifactId, String title);
+  /// other. When [home] is true, includes a Home action.
+  Future<void> show(String artifactId, String title, {bool home = true});
 
   /// Removes the notice.
   Future<void> clear();
@@ -66,10 +69,10 @@ abstract interface class AppNotice {
 /// [AppNotice] over the `dev.empathic.clax/app_notice` channel, which
 /// `MainActivity` serves on Android.
 ///
-/// Dart to platform: `show` {artifact, title}, `clear`, `allowed` → bool,
+/// Dart to platform: `show` {artifact, title, home}, `clear`, `allowed` → bool,
 /// `launchTap` → {artifact, action}?. Platform to Dart: `tapped`
-/// {artifact, action}, the action `open`, `comment` or `threads`, and
-/// `dismissed` {artifact} when the notice is swiped away.
+/// {artifact, action}, the action `open`, `comment`, `threads` or `home`,
+/// and `dismissed` {artifact} when the notice is swiped away.
 class ChannelAppNotice implements AppNotice {
   ChannelAppNotice({this._channel = const MethodChannel(channelName)}) {
     _channel.setMethodCallHandler(_onCall);
@@ -117,8 +120,12 @@ class ChannelAppNotice implements AppNotice {
   }
 
   @override
-  Future<void> show(String artifactId, String title) =>
-      _call<void>('show', {'artifact': artifactId, 'title': title});
+  Future<void> show(String artifactId, String title, {bool home = true}) =>
+      _call<void>('show', {
+        'artifact': artifactId,
+        'title': title,
+        'home': home,
+      });
 
   @override
   Future<void> clear() => _call<void>('clear');
@@ -161,9 +168,14 @@ class AppNoticeSlot {
   }
 
   /// Shows [owner]'s notice for app [artifactId], called [title].
-  void show(Object owner, String artifactId, String title) {
+  void show(
+    Object owner,
+    String artifactId,
+    String title, {
+    bool home = true,
+  }) {
     _owner = owner;
-    unawaited(notice.show(artifactId, title));
+    unawaited(notice.show(artifactId, title, home: home));
   }
 
   /// Removes the notice when [owner] showed it last.
