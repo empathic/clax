@@ -693,7 +693,8 @@ fn clax_tool(bare: &str) -> bool {
 /// Clax tool call, and `tool.call_id` is recorded as the session's agent
 /// (spec §6.7). It names the one call that qualifies ([`CallIdScan`]): a
 /// `tool.call` of the session with the same bare tool name and argument
-/// hash, that ended within 5 s of the report's arrival, and that no harness
+/// hash, that ended within 5 s of the report's arrival (on the store's
+/// clock, which stamps the events), and that no harness
 /// call ID names yet. With none, the report waits up to
 /// [`CallIdWait::grace`] for one, woken by its session's `tool.call`
 /// records, then records `call_id: null`; with more than one, it records
@@ -719,7 +720,9 @@ pub async fn tool_call_ids(
 ) -> Result<axum::response::Response, ApiError> {
     use axum::response::IntoResponse;
     use clax_store::audit::{CallIdMatch, CallIdScan};
-    let arrival = chrono::Utc::now();
+    // On the store's clock, which stamps the events it is matched against
+    // (the system clock in the daemon).
+    let arrival = s.store.clock().now();
     let sid = path(id)?;
     if !clax_core::ids::is_ulid(&sid) {
         return Err(ApiError::bad_request(

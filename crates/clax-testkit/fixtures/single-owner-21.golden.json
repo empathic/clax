@@ -2598,8 +2598,8 @@
             "harness_session_id": "golden-live",
             "id": "01M4ER09P52ATB4HTRYZ2CM0CF",
             "last_seen_at": "<minted>",
-            "parent_pid": 4241,
-            "pid": 4242,
+            "parent_pid": 9004241,
+            "pid": 9004242,
             "started_at": "<minted>"
           },
           {
@@ -2610,8 +2610,8 @@
             "harness_session_id": "codex-thread-1",
             "id": "01M4ER09NFCF39DKTE1PBC3Y2A",
             "last_seen_at": "<minted>",
-            "parent_pid": 50999,
-            "pid": 51000,
+            "parent_pid": 9050999,
+            "pid": 9051000,
             "started_at": "<minted>"
           }
         ]
@@ -2727,8 +2727,8 @@
             "harness_session_id": "golden-live",
             "id": "01M4ER09P52ATB4HTRYZ2CM0CF",
             "last_seen_at": "<minted>",
-            "parent_pid": 4241,
-            "pid": 4242,
+            "parent_pid": 9004241,
+            "pid": 9004242,
             "started_at": "<minted>"
           },
           "version": "test",
@@ -6729,8 +6729,8 @@
             "harness_session_id": "golden-live",
             "id": "01M4ER09P52ATB4HTRYZ2CM0CF",
             "last_seen_at": "<minted>",
-            "parent_pid": 4241,
-            "pid": 4242,
+            "parent_pid": 9004241,
+            "pid": 9004242,
             "started_at": "<minted>"
           },
           {
@@ -6741,8 +6741,8 @@
             "harness_session_id": "codex-thread-1",
             "id": "01M4ER09NFCF39DKTE1PBC3Y2A",
             "last_seen_at": "<minted>",
-            "parent_pid": 50999,
-            "pid": 51000,
+            "parent_pid": 9050999,
+            "pid": 9051000,
             "started_at": "<minted>"
           }
         ]
@@ -6773,8 +6773,8 @@
             "harness_session_id": "golden-live",
             "id": "01M4ER09P52ATB4HTRYZ2CM0CF",
             "last_seen_at": "<minted>",
-            "parent_pid": 4241,
-            "pid": 4242,
+            "parent_pid": 9004241,
+            "pid": 9004242,
             "started_at": "<minted>"
           },
           "version": "test",
@@ -10400,8 +10400,8 @@
             "harness_session_id": "golden-live",
             "id": "01M4ER09P52ATB4HTRYZ2CM0CF",
             "last_seen_at": "<minted>",
-            "parent_pid": 4241,
-            "pid": 4242,
+            "parent_pid": 9004241,
+            "pid": 9004242,
             "started_at": "<minted>"
           },
           {
@@ -10412,8 +10412,8 @@
             "harness_session_id": "codex-thread-1",
             "id": "01M4ER09NFCF39DKTE1PBC3Y2A",
             "last_seen_at": "<minted>",
-            "parent_pid": 50999,
-            "pid": 51000,
+            "parent_pid": 9050999,
+            "pid": 9051000,
             "started_at": "<minted>"
           }
         ]
@@ -10501,8 +10501,8 @@
             "harness_session_id": "golden-live",
             "id": "01M4ER09P52ATB4HTRYZ2CM0CF",
             "last_seen_at": "<minted>",
-            "parent_pid": 4241,
-            "pid": 4242,
+            "parent_pid": 9004241,
+            "pid": 9004242,
             "started_at": "<minted>"
           },
           "version": "test",
@@ -14277,8 +14277,8 @@
             "harness_session_id": "golden-live",
             "id": "01M4ER09P52ATB4HTRYZ2CM0CF",
             "last_seen_at": "<minted>",
-            "parent_pid": 4241,
-            "pid": 4242,
+            "parent_pid": 9004241,
+            "pid": 9004242,
             "started_at": "<minted>"
           },
           {
@@ -14289,8 +14289,8 @@
             "harness_session_id": "codex-thread-1",
             "id": "01M4ER09NFCF39DKTE1PBC3Y2A",
             "last_seen_at": "<minted>",
-            "parent_pid": 50999,
-            "pid": 51000,
+            "parent_pid": 9050999,
+            "pid": 9051000,
             "started_at": "<minted>"
           }
         ]
@@ -14487,8 +14487,8 @@
             "harness_session_id": "golden-live",
             "id": "01M4ER09P52ATB4HTRYZ2CM0CF",
             "last_seen_at": "<minted>",
-            "parent_pid": 4241,
-            "pid": 4242,
+            "parent_pid": 9004241,
+            "pid": 9004242,
             "started_at": "<minted>"
           },
           "version": "test",
@@ -18095,8 +18095,8 @@
             "harness_session_id": "golden-live",
             "id": "01M4ER09P52ATB4HTRYZ2CM0CF",
             "last_seen_at": "<minted>",
-            "parent_pid": 4241,
-            "pid": 4242,
+            "parent_pid": 9004241,
+            "pid": 9004242,
             "started_at": "<minted>"
           },
           {
@@ -18107,8 +18107,8 @@
             "harness_session_id": "codex-thread-1",
             "id": "01M4ER09NFCF39DKTE1PBC3Y2A",
             "last_seen_at": "<minted>",
-            "parent_pid": 50999,
-            "pid": 51000,
+            "parent_pid": 9050999,
+            "pid": 9051000,
             "started_at": "<minted>"
           }
         ]
@@ -18168,8 +18168,8 @@
             "harness_session_id": "golden-live",
             "id": "01M4ER09P52ATB4HTRYZ2CM0CF",
             "last_seen_at": "<minted>",
-            "parent_pid": 4241,
-            "pid": 4242,
+            "parent_pid": 9004241,
+            "pid": 9004242,
             "started_at": "<minted>"
           },
           "version": "test",
@@ -22087,8 +22087,8 @@
             "harness_session_id": "golden-live",
             "id": "01M4ER09P52ATB4HTRYZ2CM0CF",
             "last_seen_at": "<minted>",
-            "parent_pid": 4241,
-            "pid": 4242,
+            "parent_pid": 9004241,
+            "pid": 9004242,
             "started_at": "<minted>"
           },
           {
@@ -22099,8 +22099,8 @@
             "harness_session_id": "codex-thread-1",
             "id": "01M4ER09NFCF39DKTE1PBC3Y2A",
             "last_seen_at": "<minted>",
-            "parent_pid": 50999,
-            "pid": 51000,
+            "parent_pid": 9050999,
+            "pid": 9051000,
             "started_at": "<minted>"
           }
         ]
@@ -22188,8 +22188,8 @@
             "harness_session_id": "golden-live",
             "id": "01M4ER09P52ATB4HTRYZ2CM0CF",
             "last_seen_at": "<minted>",
-            "parent_pid": 4241,
-            "pid": 4242,
+            "parent_pid": 9004241,
+            "pid": 9004242,
             "started_at": "<minted>"
           },
           "version": "test",
