@@ -1,7 +1,8 @@
-// The clock the shell's timing rules read: the shell-input window, the
-// shield's double-click hole, consent arming, the publish budget, the hint,
-// look marks, presence reports, a hidden tab's release, the wait for an
-// opened thread's page and for a screenshot, and the bridge's part retries.
+// The clock the shell's timing rules read: the shell-input window, the Tab
+// window, the shield's double-click hole, consent arming, the publish
+// budget, the hint, look marks, presence reports, a hidden tab's release,
+// the wait for an opened thread's page and for a screenshot, and the
+// bridge's part retries.
 // In a production build it is the platform's clock and timers. A build made
 // with the test clock (`CLAX_TEST_CLOCK=1`, the browser tests' build) adds a
 // skew a test can advance through `globalThis.claxTestClock.advance(ms)`:
@@ -14,7 +15,7 @@
 declare const __CLAX_TEST_CLOCK__: boolean;
 
 const SKEW_KEY = "clax.test-clock.skew";
-type Pending = { due: number; seq: number; fn: () => void; label?: string; real: ReturnType<typeof setTimeout> };
+type Pending = { due: number; seq: number; fn: () => void; label?: string; real: ReturnType<typeof setTimeout> | undefined };
 
 let skew = 0;
 let seq = 0;
@@ -69,4 +70,17 @@ export function after(ms: number, fn: () => void, label?: string): () => void {
   const p: Pending = { due: now() + ms, seq: ++seq, fn, label, real: setTimeout(() => { if (pending.delete(p)) fn(); }, ms) };
   pending.add(p);
   return () => { clearTimeout(p.real); pending.delete(p); };
+}
+
+/** Closes a window the viewer's own input opened: runs `fn` once `ms` of
+ * this clock have passed, as `after` does in production. A test-clock build
+ * runs it only when a test advances the clock past it, never on real time:
+ * the window's running out refuses what the viewer did inside it, and on a
+ * loaded machine the browser can take longer than `ms` to deliver an event
+ * that lands inside it. Returns its cancel. */
+export function closeAfter(ms: number, fn: () => void, label?: string): () => void {
+  if (!__CLAX_TEST_CLOCK__) return after(ms, fn, label);
+  const p: Pending = { due: now() + ms, seq: ++seq, fn, label, real: undefined };
+  pending.add(p);
+  return () => { pending.delete(p); };
 }
