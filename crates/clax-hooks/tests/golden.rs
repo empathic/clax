@@ -1172,6 +1172,25 @@ fn opencode_stop_hands_over_feedback_once_and_says_nothing_of_waking() {
 }
 
 #[test]
+fn opencode_stop_joins_a_session_that_has_no_live_row() {
+    let d = Daemon::start();
+    let stop = fixture("opencode-stop.json");
+    let r = hook(&d.home(), "opencode", "stop", &stop);
+    assert_eq!((r.code, r.stdout.as_str()), (Some(0), ""));
+    let live = d.sessions(true);
+    assert_eq!(live.len(), 1, "{live:?}");
+    assert_eq!(live[0]["harness"], "opencode");
+    assert_eq!(live[0]["harness_session_id"], OPENCODE_SESSION);
+    assert_eq!(live[0]["cwd"], "/tmp/project");
+
+    let r = hook(&d.home(), "opencode", "stop", &stop);
+    assert_eq!((r.code, r.stdout.as_str()), (Some(0), ""));
+    let again = d.sessions(true);
+    assert_eq!(again.len(), 1, "joined, not inserted: {again:?}");
+    assert_eq!(again[0]["id"], live[0]["id"]);
+}
+
+#[test]
 fn opencode_session_end_ends_the_row() {
     let d = Daemon::start();
     let (sid, _aid) = d.session_with_artifact("opencode", OPENCODE_SESSION);

@@ -47,6 +47,8 @@ server's first start downloads into `~/.clax/bin/<version>/`.
   reaches the session as a message, which wakes it when idle.
 - When a session goes idle, the comments still waiting for it, in one
   message (`clax hook --agent opencode stop`).
+- A session whose Clax session has ended gets one again, with its watches,
+  when its next turn ends.
 - When a session is deleted or archived, its follower stops and its Clax
   session ends (`clax hook --agent opencode session-end`).
 

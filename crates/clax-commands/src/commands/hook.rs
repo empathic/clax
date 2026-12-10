@@ -1219,6 +1219,19 @@ fn handle(
             out
         }
         Event::Stop => {
+            // opencode has no session-start hook: the end of a turn joins
+            // the session, so one whose Clax session ended is live again,
+            // with the watches an idle end saved.
+            if matches!(agent, Agent::Opencode) {
+                events::join(
+                    agent.harness(),
+                    parent_pid,
+                    &ancestors(parent_pid),
+                    &input,
+                    None,
+                    &client,
+                )?;
+            }
             let ledger = wake_ledger(home, agent, &input).map(events::FileLedger);
             let wake = ledger.as_ref().map(|l| events::StopWake {
                 bin: follow_bin(),

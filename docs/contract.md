@@ -2262,9 +2262,10 @@ The plugin, in opencode's server:
   --agent opencode --harness-session <ID>` for it, and admits each line it
   prints to the session as a synthetic message (`delivery: "queue"`), which
   starts the session when idle. It keeps the session IDs it follows in its
-  storage and starts their followers again when it loads; a follower that
-  exits 0 (its session has had no live Clax session for 60 s) is
-  forgotten. Unloading the plugin stops every follower.
+  storage and starts their followers again when it loads. A follower
+  exits 0 once its session has had no live Clax session for 60 s; the
+  plugin starts none for that session when it loads, until the session is
+  joined again. Unloading the plugin stops every follower.
 - When such a session finishes its work (opencode's `experimental.idle`
   hook) it runs `clax hook --agent opencode stop` with `{"session_id",
   "cwd", "background", "stop_hook_active"}`, and admits a block's `reason`
@@ -2273,8 +2274,12 @@ The plugin, in opencode's server:
 - When such a session is deleted or archived it stops the follower and runs
   `clax hook --agent opencode session-end` with `{"session_id"}`.
 
-`stop` and `session-end` act as for Claude Code, except that `stop` never
-blocks to say that nothing wakes the session: the plugin's follower does.
+`stop` and `session-end` act as for Claude Code, except that `stop` first
+joins the session (as a `session-start` hook does elsewhere: a session
+whose Clax session ended idle is live again, with its watches, at the end
+of its next turn; the plugin then starts its follower if none runs), and
+never blocks to say that nothing wakes the session: the plugin's follower
+does.
 The other hook events exit 0 at once. `push` for an `opencode` session is
 `{"tier": "plugin", "available": <a follower of the session is connected>,
 "reason": …}`, and the `watch` result's `wake.do` says to start nothing
