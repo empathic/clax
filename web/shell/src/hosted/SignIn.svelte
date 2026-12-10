@@ -14,10 +14,11 @@
   // code it showed), naming the machine and the address it asked from, or
   // denies it (signed out, it offers GitHub sign-in where the instance has
   // it, returning to `/device?code=<code>`, with its `next`); a plain
-  // sign-in asked from this browser's own address is asked without the
-  // code, and Approve opens `?next=` when that is a path on this origin;
-  // with a way back to the person's own Clax, Deny, or Approve without
-  // `next`, goes back there with `clax_signin=approved|denied`; when the sign-in names itself the Clax app (`client_kind`
+  // sign-in asked from this browser's own address is asked in fewer
+  // words, and Approve opens `?next=` when that is a path on this origin;
+  // sent from the person's own Clax, with a way back to it, it shows no
+  // code, and Deny, or Approve without `next`, goes back there with
+  // `clax_signin=approved|denied`; when the sign-in names itself the Clax app (`client_kind`
   // `clax-app`), it says the app may also manage the sharing of their apps; when it asks only to
   // request a report queue (scope `queue.request`), it says that instead of
   // signing in or publishing as them, and that the queue itself is
@@ -85,9 +86,9 @@
   // The person's own Clax sent this browser here from its page: they were
   // shown no code to check.
   const own = $derived(!!(back && device && device.same_address));
-  // A sign-in asked from this browser's own address, by the person's own
-  // Clax or by their agent, which opens this page itself: neither shows a
-  // code, and the page asks plainly.
+  // A sign-in asked from this browser's own address (the person's own
+  // Clax, their agent, or `clax remote add` here): asked in fewer words.
+  // All but the first gave the person the code to compare.
   const nearby = $derived(!!(device && device.same_address) && !isApp && !queueOnly);
   // The page Approve opens: `?next=`, held only for such a sign-in.
   const onward = $derived(nearby ? next : null);
@@ -241,7 +242,7 @@
         <div class="acts"><button class="primary" type="button" disabled={busy} onclick={() => decide(true)}>Approve</button><button type="button" disabled={busy} onclick={() => decide(false)}>Deny</button></div>
         {#if back}<p class="hint" data-testid="device-return">Approving or denying takes you back to {new URL(back).host}.</p>{/if}
       {:else if device && nearby}
-        <p><strong>{device.client_name}</strong> wants to work on your pages here as you, <strong>{me.person.display_name ?? "you"}</strong>.</p>
+        <p><strong>{device.client_name}</strong> wants to work on your pages here as you, <strong>{me.person.display_name ?? "you"}</strong>.{#if !own}{" "}Check that the code it gave you is <code>{deviceCode.trim().toUpperCase()}</code>.{/if}</p>
         <p class="hint" data-testid="device-own">It can then publish pages and reply to comments for you. What it publishes stays private until you share it. You can disconnect it in Settings, under Agents &amp; machines.{#if legal}{" "}<span class="legal">What it does here is yours under the <a href={legal.terms_url} target="_blank" rel="noopener">Terms of Service</a>.</span>{/if}</p>
         <div class="acts"><button class="primary" type="button" disabled={busy} onclick={() => decide(true)}>Approve</button><button type="button" disabled={busy} onclick={() => decide(false)}>Deny</button></div>
         {#if onward || back}<p class="hint" data-testid="device-return">{onward ? "Approving opens the page." : ""}{onward && back ? " Denying takes" : back ? "Approving or denying takes" : ""}{back ? ` you back to ${new URL(back).host}.` : ""}</p>{/if}

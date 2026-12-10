@@ -216,7 +216,7 @@ describe("the attach step names the page's address", () => {
     await settle();
     const text = document.getElementById("p-body")!.textContent!;
     expect(text).toContain("Watch http://localhost:8788/a/abcd1234efgh for my comments.");
-    expect(text).toContain("clax.dev opens in your browser and asks if your agent can work on your pages. Press Approve. Approving brings you back to this page.");
+    expect(text).toContain("clax.dev opens in your browser and asks if your agent can work on your pages. Check that its code matches the one your agent gives you, then press Approve. Approving brings you back to this page.");
     expect(text).not.toContain("Press Continue");
     expect(document.querySelector('[data-id="signin"] .t')!.textContent).toBe("Sign in to clax.dev");
     expect(document.querySelector<HTMLAnchorElement>('[data-id="signin"] a.gh')!.href).toBe("http://localhost:8788/auth/github");
@@ -283,7 +283,7 @@ describe("bringing your own agent", () => {
     nextStep().click();
     expect(document.getElementById("p-title")!.textContent).toBe("Attach your agent");
     expect(offered()).toEqual(['Watch the page "Start here: Clax in five minutes" (this page) for my comments.']);
-    expect(panel()).toContain("The first time, clax.dev opens in your browser and asks if your agent can work on your pages. Press Approve. Approving brings you back to this page.");
+    expect(panel()).toContain("The first time, clax.dev opens in your browser and asks if your agent can work on your pages. Check that its code matches the one your agent gives you, then press Approve. Approving brings you back to this page.");
     expect(panel()).toContain("it publishes a new version of this page and replies");
     // Moving on with a harness chosen checks its install.
     expect(document.getElementById("progress-text")!.textContent).toBe("1 of 6 steps");
@@ -430,7 +430,7 @@ describe("bringing your own agent", () => {
       loadBare();
       (document.querySelector('[data-id="attach"]') as HTMLElement).click();
       await settle();
-      expect(panel()).toContain("clax.dev opens in your browser and asks if your agent can work on your pages. Press Approve. Approving brings you back to this page.");
+      expect(panel()).toContain("clax.dev opens in your browser and asks if your agent can work on your pages. Check that its code matches the one your agent gives you, then press Approve. Approving brings you back to this page.");
       expect(document.querySelector('[data-id="signin"] .t')!.textContent).toBe("Sign in to clax.dev");
       // Signing in agrees to the documents the Clax shows, so the sign-in step names them.
       (document.querySelector('[data-id="signin"]') as HTMLElement).click();

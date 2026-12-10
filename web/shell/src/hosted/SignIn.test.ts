@@ -102,12 +102,12 @@ describe("returning to the Clax that asked", () => {
     expect(assign).toHaveBeenCalledWith("http://localhost:7480/a/x?publish=1&clax_signin=denied");
   });
 
-  it("asks_an_agents_own_sign_in_plainly_and_keeps_close_this_tab", async () => {
+  it("asks_an_agents_own_sign_in_in_fewer_words_with_its_code", async () => {
     const assign = vi.spyOn(nav, "assign").mockImplementation(() => {});
-    // The agent opened this page itself, from this browser's address: no code was shown anywhere, and there is no way back.
+    // The agent, or `clax remote add`, opened this page from this browser's address and gave the person the code.
     const m = await approvalPage(null, false, null);
-    expect(m.root.textContent).toContain("Clax on Pixel wants to work on your pages here as you, Sam.");
-    expect(m.root.textContent).not.toContain("WXYZ-4821");
+    expect(m.root.textContent).toContain("Clax on Pixel wants to work on your pages here as you, Sam. Check that the code it gave you is WXYZ-4821.");
+    expect(m.root.textContent).not.toContain("203.0.113.9");
     expect(m.root.querySelector('[data-testid="device-return"]')).toBeNull();
     await press(m, "Approve");
     expect(m.root.textContent).toContain("You can close this tab.");

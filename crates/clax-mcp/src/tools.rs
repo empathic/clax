@@ -679,6 +679,13 @@ fn approval_url(verification: &str, page: Option<&str>) -> String {
     v.into()
 }
 
+/// The line an agent writes in chat while a sign-in waits: where the person
+/// approves, and the code that page shows, for them to compare.
+fn approve_line(origin: &str, code: &str) -> String {
+    let host = origin.split_once("://").map_or(origin, |(_, host)| host);
+    format!("Approve on {host}: its page shows the code {code}.")
+}
+
 /// What `ask`'s `approval` asks to see (spec §9.2).
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1518,8 +1525,10 @@ enum SignedIn {
     Done(Box<clax_core::hosted::SignIn>),
     /// The person has not decided yet. `opened`: whether this call opened
     /// the approval page in their browser; `None` when an earlier one did.
+    /// `code`: the code that page shows, for the agent to say.
     Waiting {
         opened: Option<bool>,
+        code: Option<String>,
     },
     Denied,
     Expired,
@@ -1536,24 +1545,26 @@ impl SignedIn {
         let by_hand = format!("The person can sign in themselves with `clax remote add {origin}`.");
         let (code, message, more) = match self {
             SignedIn::Done(_) | SignedIn::Waiting { .. } => {
-                let opened = matches!(
-                    self,
-                    SignedIn::Waiting {
-                        opened: Some(false)
-                    }
-                );
+                let (unopened, code) = match self {
+                    SignedIn::Waiting { opened, code } => (*opened == Some(false), code.clone()),
+                    _ => (false, None),
+                };
+                let mut more = json!({"call_again": true});
+                if let (false, Some(code)) = (unopened, &code) {
+                    more["tell_terminal"] = json!(approve_line(origin, code));
+                }
                 (
                     "sign_in_pending",
-                    if opened {
+                    if unopened {
                         format!(
                             "{origin} needs the person's sign-in, and its approval page could not be opened here. {by_hand} Then call this tool again."
                         )
                     } else {
                         format!(
-                            "Waiting for the person to approve this machine on {origin}: its approval page is open in their browser. Tell them, then call this tool again."
+                            "Waiting for the person to approve this machine on {origin}: its approval page is open in their browser. Write the `tell_terminal` line in chat, then call this tool again."
                         )
                     },
-                    json!({"call_again": true}),
+                    more,
                 )
             }
             SignedIn::Denied => (
@@ -1884,7 +1895,9 @@ impl ClaxTools {
     /// browser, once, and no other is started for
     /// [`clax_core::hosted::HOLD_OFF_S`] unless the person approves it.
     /// Approving opens `page` when it is a page there ([`approval_url`]).
-    /// No result names the approval page, its code or the token.
+    /// A new sign-in answers at once, still waiting, with the page's code
+    /// for the agent to say; no result names the page's address or the
+    /// token.
     async fn sign_in(
         &self,
         hosted: &crate::hosted::Hosted,
@@ -1895,7 +1908,6 @@ impl ClaxTools {
         use clax_core::hosted::{self as signin, PendingSignIn, Polled};
         let home = hosted.home();
         let now = self.clock.now();
-        let mut opened = None;
         let pending = match PendingSignIn::load(home, origin).filter(|p| p.live_at(now)) {
             Some(p) => p,
             None => {
@@ -1920,8 +1932,12 @@ impl ClaxTools {
                     return SignedIn::Failed(format!("the sign-in could not be kept: {e}"));
                 }
                 let url = approval_url(&p.verification_url, page);
-                opened = Some(self.open_url(&url, None).await);
-                p
+                // Back at once, so the agent says the page's code while
+                // the person looks at it; the next call waits.
+                return SignedIn::Waiting {
+                    opened: Some(self.open_url(&url, None).await),
+                    code: p.user_code(),
+                };
             }
         };
         let until = clax_rt::time::Instant::now() + std::time::Duration::from_secs(wait_s);
@@ -1946,7 +1962,10 @@ impl ClaxTools {
             }
             let pause = std::time::Duration::from_secs(pending.interval_s);
             if clax_rt::time::Instant::now() + pause > until {
-                return SignedIn::Waiting { opened };
+                return SignedIn::Waiting {
+                    opened: None,
+                    code: pending.user_code(),
+                };
             }
             clax_rt::time::sleep(pause).await;
         }
@@ -4494,11 +4513,14 @@ impl ClaxTools {
                 out["status"] = json!("connected");
                 self.watch_connected(page, &mut out).await;
             }
-            SignedIn::Waiting { opened } => {
+            SignedIn::Waiting { opened, code } => {
                 out["status"] = json!("open");
                 out["call_again"] = json!(true);
                 if let Some(opened) = opened {
                     out["opened"] = json!(opened);
+                }
+                if let (true, Some(code)) = (opened != Some(false), &code) {
+                    out["tell_terminal"] = json!(approve_line(origin, code));
                 }
                 out["note"] = json!(if opened == Some(false) {
                     format!(
@@ -4506,7 +4528,7 @@ impl ClaxTools {
                     )
                 } else {
                     format!(
-                        "The person approves on {origin}, whose approval page is open in their browser. Tell them, then call again with the same arguments."
+                        "The person approves on {origin}, whose approval page is open in their browser. Write the `tell_terminal` line in chat, then call again with the same arguments."
                     )
                 });
             }
@@ -5734,7 +5756,7 @@ impl ClaxTools {
     }
 
     #[tool(
-        description = "Ask the person to connect this Clax to another Clax instance, so you can work on a page there (a `url_or_id` another tool refused with `remote_sign_in_required`). Pass `url_or_origin` (the page's URL, or the instance's origin) and a short `reason`; the request opens in the person's browser (and shows in their inbox and in your thread), and they approve on the other instance, or answer Not now or Never. Waits for the answer (up to `timeout_s`): `status` is `connected` (with `remote`, and for an artifact's URL `watch`: you are watching it, so you show there and what is sent to you there reaches you; call the refused tool again), `dismissed`, `muted`, `not_now` (with `until`), `expired`, or `open` with `call_again` (call again with `request_id`; write the `tell_terminal` line in chat). For clax.dev the person answers on its approval page and no card is shown here: `open` then has no `request_id`, so call again with the same arguments. You never see a code or a token.",
+        description = "Ask the person to connect this Clax to another Clax instance, so you can work on a page there (a `url_or_id` another tool refused with `remote_sign_in_required`). Pass `url_or_origin` (the page's URL, or the instance's origin) and a short `reason`; the request opens in the person's browser (and shows in their inbox and in your thread), and they approve on the other instance, or answer Not now or Never. Waits for the answer (up to `timeout_s`): `status` is `connected` (with `remote`, and for an artifact's URL `watch`: you are watching it, so you show there and what is sent to you there reaches you; call the refused tool again), `dismissed`, `muted`, `not_now` (with `until`), `expired`, or `open` with `call_again` (call again with `request_id`; write the `tell_terminal` line in chat). For clax.dev the person answers on its approval page and no card is shown here: `open` then has no `request_id`, and its `tell_terminal` line names the code that page shows, for the person to compare; write it in chat, then call again with the same arguments. You never see a token.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,

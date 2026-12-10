@@ -394,6 +394,14 @@ struct StoredPending {
 }
 
 impl PendingSignIn {
+    /// The code the approval page shows (`code` in its address), for the
+    /// person to compare with what the machine tells them.
+    pub fn user_code(&self) -> Option<String> {
+        let u = url::Url::parse(&self.verification_url).ok()?;
+        let code = u.query_pairs().find(|(k, _)| k == "code")?.1.into_owned();
+        (!code.is_empty()).then_some(code)
+    }
+
     /// The body of `POST` [`DEVICE_CODE_PATH`] for a machine named
     /// `client_name`.
     pub fn request(client_name: &str) -> Value {
