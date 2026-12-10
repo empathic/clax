@@ -133,6 +133,11 @@ describe("a pick", () => {
     expect(p?.snapshot).toContain("Save");
   });
 
+  it("frames the composer credentialless, so a cross-origin-isolated page (COEP require-corp) loads it", async () => {
+    const f = await opened();
+    expect(f.hasAttribute("credentialless")).toBe(true);
+  });
+
   it("closes a frame whose page never connects, and tells the worker", async () => {
     const f = await opened();
     f.dispatchEvent(new Event("load"));

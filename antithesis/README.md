@@ -1,0 +1,104 @@
+# Antithesis workloads
+
+Workloads that run Clax in [Antithesis](https://antithesis.com), which
+injects faults (killed, stopped and partitioned containers, clock jumps,
+paused threads) while a driver uses the system and checks what it answers.
+Each needs `snouty`, Docker with Compose and `jq`; `snouty doctor` checks
+them.
+
+## clax-fleet
+
+**What it tests.** `clax-fleet` as `deploy/k8s` runs it: two shards
+(`clax-0`, `clax-1`), one hosted instance on each (`alpha`, `beta`), every
+request sent to either pod, so half are forwarded to the owning shard.
+
+**The deployment** (`clax-fleet/config`). The two pods run the release
+binary built with Antithesis coverage instrumentation
+(`clax-fleet/sut/Dockerfile`) and with `clax-fleet`'s `antithesis` Cargo
+feature, which no other build turns on: the instrumentation's runtime and
+three assertions in `crates/clax-fleet/src/fleet.rs`. The web UI is left
+out of the image.
+
+**The driver** (`clax-fleet/driver`) is one Rust program, a
+[hegel](https://hegel.dev) concurrent state machine. At start it sets up
+each instance's owner with the setup secret, mints two agent tokens for
+each and publishes through both pods. Then its rules, on several threads:
+
+| rule | what it sends |
+|---|---|
+| `publish`, `replay_publish` | a new version pinned by `if_version` (sometimes stale); a publish with an unknown outcome again, by its `Idempotency-Key` |
+| `read_version`, `get_artifact`, `list_versions` | reads of versions and of the artifact |
+| `write_doc`, `read_doc` | document writes pinned by `if_version` (sometimes stale or unpinned) and reads |
+| `open_thread`, `comment`, `list_threads` | comment threads as the owner's browser |
+| `room` | a round of a room: two to four tabs of the owner's browser open sockets on a new named room through either pod, each sets presence and sends messages at once, then one closes |
+| `create_artifact`, `delete_artifact` | up to four live artifacts for each instance; a rare delete |
+| `health`, `isolation` | an instance's health through a pod; requests no tenant should have answered |
+| `eventually_rule` | rarely: stops faults, waits for the fleet, checks recovery, ends the timeline |
+
+Every page and document carries a token only one request wrote, so a read
+names the write it returns. A request that timed out, lost its connection
+or got a 5xx is kept as unknown: it may have taken effect.
+
+**The properties it checks.**
+
+- Versions: a publish pinned to version N is acknowledged as N+1; a
+  version number is acknowledged to one publish only; a version holds the
+  content of a publish pinned to the version before it, and keeps the
+  content it was acknowledged with; a refused publish makes no version; a
+  replay refused as a conflict is never acknowledged later; the version
+  list has no gap and holds every acknowledged version; the current
+  version never goes back.
+- Documents: a version is acknowledged to one write only; no two writes
+  pinned to one version both succeed; a read's version is at or past the
+  newest acknowledged write and holds the write acknowledged with it.
+- Threads: the list holds every acknowledged thread and comment.
+- Rooms, for a round whose last messages reached every tab: every tab got
+  every acknowledged message once, in one order; every tab holds the same
+  peers, each with the presence it set last; a tab that closed leaves the
+  room for the others. In any round: no message twice, none from another
+  room, each sender's in the order sent, only frames the protocol allows.
+- Tenants: a host no instance names gets 404; an instance does not serve
+  another tenant's artifact; a browser write from another origin and a
+  publish with no credential are refused.
+- Errors: no request is answered 500; no publish is refused with
+  `version_present`; no instance fails to start on its own shard; a host
+  is answered by the instance whose origin it is.
+- Once faults stop: every pod is ready and serves every instance; every
+  acknowledged version is served with its content; every artifact takes a
+  publish pinned to its current version; a deleted artifact stays deleted;
+  a room round opens, reaches every tab and reports the tab that closed.
+
+Not covered yet: catalog changes (pause, move, reload), event streams
+(what a page's `onSnapshot` reads), rooms with more than one viewer or on
+a site's host, report queues, sharing and invites, drafts, assets, ClaxBot.
+
+**Build, run locally, launch** (from the repository root):
+
+```sh
+antithesis/clax-fleet/scripts/build.sh              # both images, for linux/amd64
+antithesis/clax-fleet/scripts/local.sh 180          # no faults, 180 s of workload, coverage builds
+antithesis/clax-fleet/scripts/local.sh 180 60       # the same, with the eventually after 60 s
+antithesis/clax-fleet/scripts/launch.sh 12          # build, validate, launch with 12 compute hours
+```
+
+`local.sh` leaves each run's logs, assertions and coverage counters in
+`target/antithesis/local-<time>` and prints the assertions that would fail
+in a run; without faults, only those that need faults should be listed.
+`launch.sh` launches `basic_test` with
+`--fault-tolerance high_availability --fault-exclusions '^driver$'`.
+
+The fleet image's build compiles each crate as one codegen unit, which
+needs several GB: `--build-arg JOBS=<n>` (3 by default) bounds how many
+compile at once.
+
+**Findings** are qualifier records on the code they concern
+(`qualifier threads --tag antithesis`). Each known one has an assertion of
+its own in the driver, which fails in every run until the code is fixed,
+so that a new kind of failure is not lost among them:
+
+| assertion | finding |
+|---|---|
+| `no publish that races its artifact's delete is answered 500` | a publish re-checks the version, not the deletion, under the content lock (`crates/clax-store/src/artifacts.rs`); also fails in `local.sh` |
+| `no request to an instance that is stopping is answered 500` | a request in flight when the store shuts gets `storage task failed` (`crates/clax-store/src/exec.rs`) |
+| `no request is answered 500` | one more kind is known: a document call that races its artifact's delete gets `database error` (`crates/clax-store/src/app_data/mod.rs`) |
+| `a publish is refused because a version's directory holds content no version records` | a process killed between a publish's content write and its row leaves the artifact refusing every publish (`crates/clax-store/src/artifacts.rs`) |

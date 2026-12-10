@@ -107,8 +107,11 @@ change, and it lands in place with their data kept.
   did not ask about.
 - `capabilities_json` is null unless the declaration changes; when it does,
   give the full declaration.
-- Set `resolve` to true when the comments are fully addressed; false when you
-  need the person to say more, and say what in `reply`.
+- Set `resolve` to true only if all three are true: the comments asked you
+  to change something, you made the whole change, and your `reply` asks the
+  person nothing. If any is false or you are unsure, set it false; that
+  covers a question, a discussion, and a change you declined or only partly
+  made. When you need the person to say more, say what in `reply`.
 
 ## Whose words are whose
 

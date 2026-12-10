@@ -1,0 +1,25 @@
+# The local loop's overrides (scripts/local.sh): coverage builds, their
+# counters on a shared volume, and the SDK's assertions written to files.
+services:
+  clax-0:
+    image: clax-fleet:coverage
+    environment:
+      LLVM_PROFILE_FILE: /coverage/clax-0/%c%m.profraw
+      ANTITHESIS_SDK_LOCAL_OUTPUT: /coverage/clax-0/sdk.jsonl
+    volumes:
+      - coverage:/coverage
+  clax-1:
+    image: clax-fleet:coverage
+    environment:
+      LLVM_PROFILE_FILE: /coverage/clax-1/%c%m.profraw
+      ANTITHESIS_SDK_LOCAL_OUTPUT: /coverage/clax-1/sdk.jsonl
+    volumes:
+      - coverage:/coverage
+  driver:
+    image: clax-fleet-driver:coverage
+    environment:
+      ANTITHESIS_SDK_LOCAL_OUTPUT: /tmp/sdk.jsonl
+      DRIVER_EVENTUALLY: ${DRIVER_EVENTUALLY:-off}
+      DRIVER_EVENTUALLY_AFTER_SECS: ${DRIVER_EVENTUALLY_AFTER_SECS:-}
+volumes:
+  coverage:

@@ -807,8 +807,11 @@ class PromptBuilder {
       b.writeln(
         'Change the least text that does it, with `edits` where you can. '
         'Keep every existing document readable; migrate with db operations '
-        'when a shape changes. Set resolve to true when the comments are '
-        'fully addressed.',
+        'when a shape changes. Set resolve to true only if all three are '
+        'true: the comments asked you to change something, you made the whole '
+        'change, and your reply asks the person nothing. If any is false or '
+        'you are unsure, set it false; that covers a question, a discussion, '
+        'and a change you declined or only partly made.',
       );
     }
     return b.toString();

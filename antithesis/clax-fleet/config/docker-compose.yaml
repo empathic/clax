@@ -1,0 +1,65 @@
+# clax-fleet under Antithesis: two shards, as the StatefulSet of
+# deploy/k8s runs them, and the workload driver. The keys and secrets here
+# protect nothing: the fleet exists only inside a test run.
+#
+# No service has a restart policy: Antithesis restarts the containers it
+# kills, and a policy would cancel the fault.
+
+x-fleet: &fleet
+  image: clax-fleet:antithesis
+  platform: linux/amd64
+  build:
+    context: ../../..
+    dockerfile: antithesis/clax-fleet/sut/Dockerfile
+  stop_grace_period: 45s
+
+x-fleet-env: &fleet-env
+  CLAX_FLEET_CATALOG: /etc/clax/fleet.toml
+  CLAX_FLEET_DATA_DIR: /var/lib/clax
+  CLAX_FLEET_PEER: "clax-{shard}:7480"
+  CLAX_FLEET_ADMIN_PEER: "clax-{shard}:7481"
+  CLAX_FLEET_PEER_KEY: 5d1f0c2a9b7e4f63a8c0d2e4f6a8b0c1d3e5f7a9b1c3d5e7f9a1b3c5d7e9f0a2
+  CLAX_SETUP_SECRET_ALPHA: 7a1c3e5f9b2d4f6a8c0e1b3d5f7a9c2e
+  CLAX_SETUP_SECRET_BETA: 2e4f6a8c0e1b3d5f7a9c1e3f5b7d9f0a
+  CLAX_FLEET_DRAIN_DELAY: "1"
+
+services:
+  clax-0:
+    <<: *fleet
+    container_name: clax-0
+    hostname: clax-0
+    environment:
+      <<: *fleet-env
+      POD_NAME: clax-0
+    volumes:
+      - data-0:/var/lib/clax
+      - ./catalog:/etc/clax:ro
+
+  clax-1:
+    <<: *fleet
+    container_name: clax-1
+    hostname: clax-1
+    environment:
+      <<: *fleet-env
+      POD_NAME: clax-1
+    volumes:
+      - data-1:/var/lib/clax
+      - ./catalog:/etc/clax:ro
+
+  driver:
+    container_name: driver
+    hostname: driver
+    platform: linux/amd64
+    build:
+      context: ..
+      dockerfile: driver/Dockerfile
+    image: clax-fleet-driver:antithesis
+    environment:
+      CLAX_PODS: http://clax-0:7480,http://clax-1:7480
+      CLAX_ADMIN: http://clax-0:7481,http://clax-1:7481
+      # name|public origin|setup secret|shard
+      CLAX_INSTANCES: alpha|https://alpha.test|7a1c3e5f9b2d4f6a8c0e1b3d5f7a9c2e|0,beta|https://beta.test|2e4f6a8c0e1b3d5f7a9c1e3f5b7d9f0a|1
+
+volumes:
+  data-0:
+  data-1:

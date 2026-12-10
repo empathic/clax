@@ -101,7 +101,12 @@ const editSchema = <String, Object?>{
     },
     "resolve": {
       "type": "boolean",
-      "description": "True when the comments are fully addressed.",
+      "description":
+          "True only if all three are true: the comments asked you to change "
+          "something, you made the whole change, and your reply asks the "
+          "person nothing. If any is false or you are unsure, set it false; "
+          "that covers a question, a discussion, and a change you declined or "
+          "only partly made.",
     },
   },
 };

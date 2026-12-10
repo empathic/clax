@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Writes a new Clax version into every place scripts/check-version.sh reads
-# (the Kubernetes overlays' image tag included), regenerates the skills'
-# tool blocks (which name the plugin version), then runs check-version.sh.
+# (the Kubernetes overlays' image tag included), regenerates the plugins'
+# files (scripts/sync-plugins.py: the skills' tool blocks name the plugin
+# version, and each plugin carries a copy of the wrapper), then runs
+# check-version.sh.
 # Usage: bump-version.sh X.Y.Z
 #
 # Cargo.lock names the workspace crates' versions. It is rewritten here,
@@ -45,11 +47,10 @@ sub("Cargo.toml", r'(\[workspace\.package\]\s*\nversion\s*=\s*")([^"]+)(")')
 crates = workspace_versioned()
 for crate in crates:
     sub("Cargo.lock", r'(^name = "%s"\nversion = ")([^"]+)(")' % re.escape(crate))
-for f in ("plugins/claude-code/.claude-plugin/plugin.json", "plugins/clax/.codex-plugin/plugin.json", "plugins/clax-grok/.grok-plugin/plugin.json", "plugins/pi/package.json"):
+for f in ("plugins/claude-code/.claude-plugin/plugin.json", "plugins/clax/.codex-plugin/plugin.json", "plugins/clax-grok/.grok-plugin/plugin.json", "plugins/clax-antigravity/.antigravity-plugin/plugin.json", "plugins/pi/package.json"):
     sub(f, r'(^  "version": ")([^"]+)(")')
 sub(".claude-plugin/marketplace.json", r'("version": ")([^"]+)(")', count=2)
-for f in ("scripts/ensure-clax.sh", "plugins/claude-code/scripts/ensure-clax.sh", "plugins/clax/scripts/ensure-clax.sh", "plugins/clax-grok/scripts/ensure-clax.sh", "plugins/pi/scripts/ensure-clax.sh"):
-    sub(f, r'(^CLAX_VERSION=")([^"]+)(")')
+sub("scripts/ensure-clax.sh", r'(^CLAX_VERSION=")([^"]+)(")')
 # The clax-fleet image the Kubernetes overlay runs, which the release tag's
 # fleet-image workflow publishes, and the docs' examples of it.
 sub("deploy/k8s/sqlite/kustomization.yaml", r'(^    newTag: ")([^"]+)(")')
@@ -58,6 +59,6 @@ sub("docs/kubernetes.md", r'(ghcr\.io/empathic/clax-fleet:)([0-9][0-9A-Za-z.-]*)
 for path, text in pending.items():
     pathlib.Path(path).write_text(text)
 PY
-python3 scripts/sync-skill-tools.py
+python3 scripts/sync-plugins.py
 scripts/check-version.sh "v$1"
 echo "bumped to $1"
