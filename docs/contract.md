@@ -254,6 +254,7 @@ Arguments:
 | `addresses` | array of thread IDs | no | Threads of this artifact this version addresses (at most 50). Linking does not resolve them. |
 | `capabilities` | object | no | The page's runtime capabilities declaration, as a full set (below). Clax writes it as the version's `clax.json`; with a `clax.json` in `files`, it must equal that file's. |
 | `tags` | array of strings | no | Existing tags (names or IDs, see "Tags") to add to the artifact once published. |
+| `version_tags` | array of strings | no | Freeform tags (1–64 chars, max 20) to attach to this version on publish (see "Version tags"). |
 
 On an update, an omitted `title`, `description`, `icon` or `capabilities`
 keeps the artifact's current value, and so does `capabilities: null`. A
@@ -310,6 +311,10 @@ are, and nothing is published. Once the version is published, it adds them
 artifact's tag names after. A refusal then (403 `admin_only`: the
 publisher does not administer the artifact) does not undo the publish: the
 result carries it as `tags_error` (`{code, message}`), beside the version.
+With `version_tags`, the tags are validated up front (400 `invalid_tag` or
+`too_many_tags` before anything is written) and attached atomically in the
+same transaction as the version; when non-empty, the publish tool result
+carries `version_tags`.
 
 Over HTTP, `POST /api/artifacts` and `POST /api/artifacts/<id>/versions`
 answer `{artifact, version, url, note_truncated}`: `note_truncated` is `true`
@@ -498,6 +503,7 @@ Result:
 {
   "artifact_id": "7q3k9mzx2b4t",
   "version": 2,
+  "tags": ["v1.0"],
   "path": "index.html",
   "content_type": "text/html",
   "truncated": false,
@@ -602,22 +608,27 @@ Errors: `invalid_id`, `not_found`.
 
 ### tag and tags
 
-`tag` adds and removes an artifact's tags (`PATCH /api/artifacts/<id>/tags`,
-see "Tags"):
+`tag` adds, removes, or replaces tags on an artifact (`PATCH /api/artifacts/<id>/tags`,
+see "Tags"), or — when `version` is passed — on that version of the artifact
+(`PATCH` / `PUT /api/artifacts/<id>/versions/<n>/tags`, see "Version tags"):
 
 | Name | Type | Required | Meaning |
 |---|---|---|---|
 | `url_or_id` | string | yes | The artifact. |
-| `add` | array of strings | one of `add`, `remove` | Existing tags (names or IDs) to add; one it carries already stays. |
-| `remove` | array of strings | one of `add`, `remove` | Tags to remove, after the adds; one it does not carry is no change. |
+| `version` | integer ≥ 1 | no | Tag this version of the artifact instead of the artifact itself (freeform 1–64 char labels, max 20 per version). |
+| `add` | array of strings | one of `add`, `remove`, `tags` | Tags to add (existing artifact tags by name/ID, or any freeform label when `version` is set); one already carried stays. |
+| `remove` | array of strings | one of `add`, `remove`, `tags` | Tags to remove, after the adds; one not carried is no change. |
+| `tags` | array of strings | one of `add`, `remove`, `tags` | Replace all tags on the artifact or version (`[]` clears them). Cannot combine with `add` or `remove`. |
 
 ```json
 { "artifact_id": "7q3k9mzx2b4t", "tags": ["design", "final"], "changed": true, "feedback": [] }
 ```
 
-`tags` are the names it carries after, sorted by name; `changed` whether
-they differ from before. Agents apply tags; they never make one: a name no
-tag has is `unknown_tag`, its message listing the tags there are.
+With `version` set, the result also carries `"version": <n>` and `tags` are
+the version's visible tags after, sorted case-insensitively. For artifact
+tags, agents apply tags and never make one: a name no tag has is
+`unknown_tag`, its message listing the tags there are. For version tags,
+any valid freeform label is accepted.
 
 `tags` (no arguments) lists the tags there are, for an agent to know what it
 may apply:
@@ -636,9 +647,10 @@ renaming, recolouring and deleting tags are the owner's, by hand (`clax tags
 create|edit|delete`) or in the browser, and no tool's: the tool set is the
 same for every agent, and the owner's management is rare enough for the CLI.
 
-Errors: `invalid_id`, `not_found`, `unknown_tag`, `admin_only` (the caller
-does not administer the artifact), `too_many_tags`, `no_session` (a person's
-agent writes from a session).
+Errors: `invalid_id`, `not_found`, `unknown_tag`, `invalid_tag`,
+`admin_only` (the caller does not administer the artifact for artifact tags),
+`not_permitted` (cannot edit the artifact for version tags), `too_many_tags`,
+`no_session` (a person's agent writes from a session).
 
 ### fork
 
@@ -1947,6 +1959,60 @@ c] [--description d]` and `clax tags delete <tag>` are the owner's; `clax tag
 <artifact> --add <tag> --remove <tag>` (each repeatable) changes an
 artifact's; `clax publish --tags a,b` adds tags to what it publishes; and
 `clax list --tag <tag>` (repeatable) filters.
+
+### Version tags
+
+Each version of an artifact can also carry lightweight, freeform tags
+(such as `v1.0`, `client-demo`, or `before-redesign`), independent of the
+owner's artifact tag list:
+
+- **Format and bounds:** trimmed, 1 to 64 Unicode scalar values, with no
+  control or hidden format character (bidi controls, zero-width characters;
+  400 `invalid_tag`), and at most 20 tags per version (400 `too_many_tags`).
+  Uniqueness on a version is case-insensitive (`fold`: lowercased); adding a
+  tag already present in another case is a no-op (`changed: false`), and
+  removing matches case-insensitively. Tags are returned sorted by lowercase
+  key.
+- **Who may edit:** whoever may edit the artifact — the owner, a hosted
+  editor member, or an agent with `clax-artifacts` `update` on the artifact
+  from a live session (`no_session` without one). Anonymous callers are 401;
+  read-only viewers, commenters, and read-only agents are 403
+  `not_permitted`. Browser writes enforce the same-origin rule (403
+  `forbidden_origin`).
+- **Visibility:** version tags are user-supplied text, so each row records
+  the person who added it. `Vis::filter_version` hides tags authored by
+  people an agent has not approved from every version view, from
+  `GET /api/artifacts/<aid>/versions?tag=…`, and from mutation responses
+  (`changed` reflects only the caller's visible tag set).
+- **Lifecycle:** version tags belong strictly to `(artifact_id, version_n)`.
+  A restore (`versions:restore`) or fork (`fork`) creates a fresh version
+  without copying source version tags; deleting an artifact deletes its
+  version tags.
+- **Shape and routes:** every `Version` object carries `tags: [string, …]`
+  (`[]` for none).
+  - **`POST /api/artifacts/<aid>/versions/<n>/tags {tag}`** →
+    `{artifact_id, version, tags, changed}`: adds one tag (idempotent).
+  - **`PUT /api/artifacts/<aid>/versions/<n>/tags {tags: […]}`** →
+    replaces all tags on version `n` (`[]` clears them).
+  - **`PATCH /api/artifacts/<aid>/versions/<n>/tags {add?: […], remove?: […]}`** →
+    adds then removes tags in one transaction.
+  - **`DELETE /api/artifacts/<aid>/versions/<n>/tags/<tag>`** →
+    removes one tag case-insensitively (percent-encoded in the path;
+    idempotent, `changed: false` when absent).
+  - **`POST /api/artifacts`** and **`POST /api/artifacts/<aid>/versions`**
+    accept optional `version_tags: […]` and attach them atomically in the
+    publish transaction.
+  - **`GET /api/artifacts/<aid>/versions?tag=<t>&tag=<t2>`** filters
+    versions to those carrying every named tag (case-insensitive, applied
+    after visibility filtering).
+- **Events and audit:** mutations that change the stored set publish
+  `version_tags` on `artifact:<aid>` (`{topic, type: "version_tags",
+  artifact_id, version}` — never tag text, never on `gallery` or
+  `/api/events`) and record `version.tags` in the audit log.
+- **Command line:** `clax publish --version-tag <tag>` (repeatable),
+  `clax tag <artifact> --version <n> --add|--remove|--set|--clear`,
+  `clax versions tag <artifact> <n> --add|--remove|--set|--clear`, and
+  `clax versions <artifact> --tag <tag>` (repeatable).
 
 ## Sessions
 
@@ -6710,6 +6776,10 @@ router), and a test fails when it differs:
 | `DELETE /api/tags/{tag_id}` | Own | `clax-artifacts` `update` | 2 MiB | yes |
 | `PUT /api/artifacts/{aid}/tags` | Own | `clax-artifacts` `update` | 2 MiB | yes |
 | `PATCH /api/artifacts/{aid}/tags` | Own | `clax-artifacts` `update` | 2 MiB | yes |
+| `POST /api/artifacts/{aid}/versions/{n}/tags` | Filtered | `clax-artifacts` `update` | 2 MiB | yes |
+| `PUT /api/artifacts/{aid}/versions/{n}/tags` | Filtered | `clax-artifacts` `update` | 2 MiB | yes |
+| `PATCH /api/artifacts/{aid}/versions/{n}/tags` | Filtered | `clax-artifacts` `update` | 2 MiB | yes |
+| `DELETE /api/artifacts/{aid}/versions/{n}/tags/{tag}` | Filtered | `clax-artifacts` `update` | 2 MiB | yes |
 | `GET /api/artifacts/{aid}/versions/{n}/files/{*path}` | Filtered | `clax-artifacts` `read` | 2 MiB | yes |
 | `GET /api/artifacts/{aid}/assets` | Filtered | `clax-artifacts` `read` | 2 MiB | yes |
 | `POST /api/artifacts/{aid}/assets` | Filtered | `clax-artifacts` `update` | 21 MiB | yes |
@@ -8788,6 +8858,10 @@ event's data names its `topic`. Events carry what changed:
   stream holds no gallery hears it too. It names no tag: refetch `GET
   /api/tags`, and the artifact (`GET /api/artifacts?artifact=<aid>`) or the
   gallery. `/api/events` does not carry it.
+- `version_tags` on `artifact:<aid>`: `{type, topic, artifact_id, version}`:
+  the version tags of version `version` changed. Never carries tag text and
+  never appears on `gallery` or `/api/events`: refetch
+  `GET /api/artifacts/<aid>/versions/<n>`.
 - `comments` on `artifact:<aid>`: `{type, topic, artifact_id, comments}`:
   the artifact's Comments switch changed, `comments` what it is now (see
   "The Comments switch"). `/api/events` does not carry it.
@@ -9686,11 +9760,15 @@ ID>`. An artifact URL whose `#` fragment is neither is the artifact.
   sent_to_agent}`; resolve `{thread_id, ref, resolved, status}`; reopen
   `{thread_id, ref, reopened, status}`; send `{thread_id, ref, sent, to,
   harness, feedback_state}`; name `{display_name, public_id}`.
-- `clax versions <artifact>` lists each version newest first: number,
-  label, publisher (an agent's harness and handle, or the command line),
-  age, change note, and the threads it addressed by number. `--json`:
-  `{artifact_id, url, title, current_version, versions: [{n, label, note,
-  created_at, publisher: {agent, harness} | null, files, addressed:
+- `clax versions <artifact> [--tag <tag>]` lists each version newest first:
+  number, label, version tags, publisher (an agent's harness and handle, or
+  the command line), age, change note, and the threads it addressed by
+  number. `--tag` is repeatable and filters to versions carrying every named
+  tag (case-insensitive). `clax versions tag <artifact> <n> [--add <t>]
+  [--remove <t>] [--set <t>] [--clear]` edits a version's tags (alias for
+  `clax tag <artifact> --version <n>`). `--json`:
+  `{artifact_id, url, title, current_version, versions: [{n, label, tags,
+  note, created_at, publisher: {agent, harness} | null, files, addressed:
   [{thread_id, ref}]}]}` (`ref` null for a thread since deleted).
 - `clax db get|list|query|set|update|delete|str-replace|batch` run the
   `db_*` tools with the token and no viewer, so at caller level `owner`;
@@ -9982,7 +10060,8 @@ the body below.
 | Kind | Body | Recorded at |
 |---|---|---|
 | `artifact.create` | `title, kind (html\|live), icon, capabilities, contract_version`; `forked_from{artifact_id, n}` on a fork | first publish, a fork, or a live page's creation |
-| `version.publish` | `n, label, note, title, files{path:{sha256,size,content_type}}, content_sha256, carried[paths], addresses[thread IDs], by_page`; `source{artifact_id, n}` on a fork's version 1; `restored_from` (the version restored) for a restore | every version write, a restore (`versions:restore`) included; for a restore, `carried` names only the files (other than `index.html`) whose bytes equal the previous version's |
+| `version.publish` | `n, label, note, title, files{path:{sha256,size,content_type}}, content_sha256, carried[paths], addresses[thread IDs], by_page`; `version_tags[]` when non-empty; `source{artifact_id, n}` on a fork's version 1; `restored_from` (the version restored) for a restore | every version write, a restore (`versions:restore`) included; for a restore, `carried` names only the files (other than `index.html`) whose bytes equal the previous version's |
+| `version.tags` | `n, tags[], added[], removed[]` | a change to a version's tags (`POST`/`PUT`/`PATCH`/`DELETE /api/artifacts/<aid>/versions/<n>/tags`) |
 | `version.push_refused` | `commit, person, session, reason (unknown_person\|person_revoked\|not_a_person\|no_right\|session_ended\|foreign_session\|grant_ended\|push_too_large\|invalid_manifest\|invalid_capabilities\|admin_only)` (`system:daemon`) | a commit pushed to an artifact's repository left unrecorded because its pusher may not publish the artifact, its trees are too large, or its `clax.json` is not a valid manifest or changes the declaration its pusher does not administer; once per commit |
 | `artifact.update` | `fields{title?, description?, icon?, pinned?, capabilities?, db_read_grants?, tags?, share?{op (set\|remove), id, person, github_login, access?, reason? (owner)}}`; `db_read_grants` is `{"grant": <source ID>}` or `{"revoke": <source ID>}`, with the source as `artifact2_id` | pin, unpin, metadata edits, the owner's cross-app read grants (see "Reading another app's documents"); a change to its tags (`tags`: the names it carries after); a share set or removed (`reason: owner` when a share is dropped because it reached the owner, at the owner's GitHub sign-in or a viewer folded into the owner) |
 | `artifact.delete` | `title, current_version` | delete |

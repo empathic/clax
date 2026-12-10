@@ -887,7 +887,7 @@ fn routes_loud(ev: &Event) -> Vec<(Chan, Gate)> {
         Event::Confirmation { .. } => vec![(Chan::Inbox(String::new()), Gate::Any)],
         // The switch, and what of the declaration is in force, are shown
         // to everyone who may open the artifact.
-        Event::Comments { .. } | Event::Permissions { .. } => {
+        Event::Comments { .. } | Event::Permissions { .. } | Event::VersionTags { .. } => {
             vec![(Chan::Artifact(a), Gate::Any)]
         }
         Event::Job { .. } | Event::JobsOwner { .. } => vec![(Chan::Jobs, Gate::Any)],
@@ -1056,6 +1056,9 @@ fn project(
         // On an artifact's topic, a list change names that artifact.
         (Event::Tags { .. }, Chan::Artifact(a) | Chan::ArtifactQuiet(a)) => {
             json!({"topic": topic, "type": "tags", "artifact_id": a})
+        }
+        (Event::VersionTags { artifact_id, n }, _) => {
+            json!({"topic": topic, "type": "version_tags", "artifact_id": artifact_id, "version": n})
         }
         _ => with_topic(topic, serde_json::to_value(ev).ok()?),
     };
@@ -3790,5 +3793,52 @@ mod tests {
         assert_eq!(parse_last_event_id("x:1"), None);
         assert_eq!(parse_last_event_id(&format!("{id}:x")), None);
         assert_eq!(parse_last_event_id("42"), None);
+    }
+
+    #[test]
+    fn version_tags_event_routes_only_to_artifact_and_carries_no_tag_text() {
+        let hub = Hub::new(Default::default());
+        let owner = viewer(Level::Owner, Some("u_o"));
+        let mut art = hub.open(owner.clone(), true, None, None);
+        let mut quiet = hub.open(owner.clone(), true, None, None);
+        let mut gal = hub.open(owner.clone(), true, None, None);
+        hub.update(&art.id, &owner, &[Topic::Artifact(A.into())], &[])
+            .unwrap();
+        hub.update(&quiet.id, &owner, &[Topic::ArtifactQuiet(A.into())], &[])
+            .unwrap();
+        hub.update(&gal.id, &owner, &[Topic::Gallery], &[]).unwrap();
+
+        hub.dispatch(&Event::VersionTags {
+            artifact_id: A.into(),
+            n: 3,
+        });
+
+        for conn in [&mut art, &mut quiet] {
+            let frames = drain(conn);
+            assert_eq!(frames.len(), 1);
+            let frame = &frames[0].1;
+            assert!(
+                frame.contains("event: version_tags\n"),
+                "expected version_tags frame, got: {frame}"
+            );
+            let data_line = frame
+                .lines()
+                .find_map(|l| l.strip_prefix("data: "))
+                .expect("data line");
+            let data: Value = serde_json::from_str(data_line).unwrap();
+            assert_eq!(
+                data,
+                json!({
+                    "topic": format!("artifact:{A}"),
+                    "type": "version_tags",
+                    "artifact_id": A,
+                    "version": 3,
+                })
+            );
+        }
+        assert!(
+            drain(&mut gal).is_empty(),
+            "version_tags never wakes gallery"
+        );
     }
 }

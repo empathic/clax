@@ -1454,21 +1454,40 @@ pub async fn delete(
 }
 
 /// Every version of the artifact, filtered for an agent channel's reader;
-/// without the token, no session ID.
+/// without the token, no session ID. With repeatable `?tag=<t>`, returns only
+/// versions carrying every requested visible tag (case-insensitive).
 pub async fn list_versions(
     State(s): State<AppState>,
     a: Agent<clax_http::agent::VersionsList>,
+    axum::extract::RawQuery(raw): axum::extract::RawQuery,
     aid: Result<Path<String>, PathRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let id = parse_id(&path(aid)?)?;
+    let wanted: Vec<String> = super::tags::tag_params(raw.as_deref())
+        .into_iter()
+        .map(|t| clax_core::version_tags::fold(&t))
+        .collect();
     let vf = VisFor::of(&a.caller, &s);
-    let versions = s
+    let mut versions = s
         .store_call(move |st| {
             st.get_artifact(&id)?.ok_or(CoreError::NotFound)?;
             let vis = vf.build(st)?;
             Ok(vis.filter_versions(&st.list_versions(&id)?))
         })
         .await?;
+    if !wanted.is_empty() {
+        versions.retain(|v| {
+            let carried: Vec<String> = v["tags"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(Value::as_str)
+                .map(clax_core::version_tags::fold)
+                .collect();
+            wanted.iter().all(|w| carried.iter().any(|c| c == w))
+        });
+    }
     let mut v = json!({"versions": versions});
     if !a.holds_token() {
         strip_sessions(&mut v);

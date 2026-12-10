@@ -155,6 +155,7 @@ kinds! {
     PasskeyAdd = "passkey.add",
     PasskeyRemove = "passkey.remove",
     PasskeyRequire = "passkey.require",
+    VersionTags = "version.tags",
 }
 
 impl std::fmt::Display for AuditKind {
@@ -887,6 +888,7 @@ mod tests {
             "passkey.add",
             "passkey.remove",
             "passkey.require",
+            "version.tags",
         ];
         let names: Vec<&str> = AuditKind::ALL.iter().map(|k| k.as_str()).collect();
         assert_eq!(names, spec);

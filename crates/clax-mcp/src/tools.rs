@@ -116,6 +116,9 @@ pub struct PublishArgs {
     /// published. Only the owner makes tags: an unknown one fails before
     /// anything is published, listing the tags there are.
     pub tags: Option<Vec<String>>,
+    /// Lightweight freeform tags (1–64 characters, max 20) to attach to this
+    /// version atomically at publish time.
+    pub version_tags: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
@@ -160,7 +163,14 @@ pub enum ListScope {
 pub struct TagArgs {
     /// Artifact URL or ID.
     pub url_or_id: String,
-    /// Existing tags (names, from `tags`) to add.
+    /// Optional version number to tag instead of the artifact itself. Version
+    /// tags are freeform per-artifact labels (1–64 chars, max 20 per version).
+    pub version: Option<u32>,
+    /// Replace all tags with this list (`[]` clears). Cannot be combined with
+    /// `add` or `remove`.
+    pub tags: Option<Vec<String>>,
+    /// Tags to add (existing names from `tags` for an artifact, or freeform
+    /// labels when `version` is given).
     pub add: Option<Vec<String>>,
     /// Tags to remove.
     pub remove: Option<Vec<String>>,
@@ -2120,6 +2130,11 @@ impl ClaxTools {
             }
             body["addresses"] = json!(t);
         }
+        if let Some(vt) = a.version_tags
+            && !vt.is_empty()
+        {
+            body["version_tags"] = json!(vt);
+        }
         let tags = a.tags.unwrap_or_default();
         if !tags.is_empty() {
             self.check_tags(&tags).await?;
@@ -2183,6 +2198,9 @@ impl ClaxTools {
             "addressed": res["version"]["addresses"],
             "tags": tag_names(&res["artifact"]["tags"]),
         });
+        if let Some(vt) = res["version"]["tags"].as_array().filter(|t| !t.is_empty()) {
+            out["version_tags"] = json!(vt);
+        }
         if let Some(waiting) = waiting_line(&res["pending_capabilities"]) {
             out["waiting"] = json!(waiting);
         }
@@ -2326,6 +2344,7 @@ impl ClaxTools {
         let size = bytes.len();
         let max =
             usize::try_from(a.max_bytes.unwrap_or(DEFAULT_READ_MAX_BYTES)).unwrap_or(usize::MAX);
+        let vtags = version["tags"].as_array().cloned().unwrap_or_default();
         let mut out = json!({
             "artifact_id": id,
             "version": n,
@@ -2333,6 +2352,7 @@ impl ClaxTools {
             "content_type": content_type,
             "truncated": size > max,
             "size": size,
+            "tags": vtags,
         });
         if is_text(&content_type) {
             out["content"] = json!(text_prefix(&bytes, max));
@@ -2390,15 +2410,47 @@ impl ClaxTools {
 
     async fn do_tag(&self, a: TagArgs) -> Outcome {
         let id = self.resolve_id(&a.url_or_id).await?;
-        let (add, remove) = (a.add.unwrap_or_default(), a.remove.unwrap_or_default());
-        if add.is_empty() && remove.is_empty() {
-            return Err(invalid("pass `add` or `remove` (tag names)"));
+        if a.tags.is_some() && (a.add.is_some() || a.remove.is_some()) {
+            return Err(invalid("pass either `tags` or `add`/`remove`, not both"));
         }
-        let res = self
-            .client
-            .edit_tags(&id, &json!({"add": add, "remove": remove}))
-            .await
+        if let Some(n) = a.version {
+            if n == 0 {
+                return Err(invalid("version must be at least 1"));
+            }
+            let res = if let Some(list) = a.tags {
+                self.client
+                    .put_version_tags(&id, n, &json!({"tags": list}))
+                    .await
+            } else {
+                let (add, remove) = (a.add.unwrap_or_default(), a.remove.unwrap_or_default());
+                if add.is_empty() && remove.is_empty() {
+                    return Err(invalid("pass `tags`, `add`, or `remove`"));
+                }
+                self.client
+                    .patch_version_tags(&id, n, &json!({"add": add, "remove": remove}))
+                    .await
+            }
             .map_err(|e| self.fail(e))?;
+            return Ok(json!({
+                "artifact_id": id,
+                "version": n,
+                "tags": res["tags"],
+                "changed": res["changed"],
+                "url": format!("{}/v/{n}", self.artifact_url(&id)),
+            }));
+        }
+        let res = if let Some(list) = a.tags {
+            self.client.put_tags(&id, &json!({"tags": list})).await
+        } else {
+            let (add, remove) = (a.add.unwrap_or_default(), a.remove.unwrap_or_default());
+            if add.is_empty() && remove.is_empty() {
+                return Err(invalid("pass `add` or `remove` (tag names)"));
+            }
+            self.client
+                .edit_tags(&id, &json!({"add": add, "remove": remove}))
+                .await
+        }
+        .map_err(|e| self.fail(e))?;
         Ok(json!({
             "artifact_id": id,
             "tags": tag_names(&res["tags"]),
@@ -4608,7 +4660,7 @@ direct_tools!(
 #[tool_router]
 impl ClaxTools {
     #[tool(
-        description = "Publish an HTML page as a new artifact, or as a new version of an existing one (pass `id` or `url`, with `if_version`). Give the page as `html` or `file_path`, plus optional supporting `files`. Returns the artifact ID, its URL for the person, the new version number, and `waiting` when a declared capability awaits approval in Clax. Add a short `note` (at most 280 characters) saying what changed, and list the comment threads this version addresses in `addresses`; threads you were marked working on, background threads aside, are added for you. The person sees both as the version's changelog; nothing is resolved by it. Pass `tags` to add existing tags (see `tags`).",
+        description = "Publish an HTML page as a new artifact, or as a new version of an existing one (pass `id` or `url`, with `if_version`). Give the page as `html` or `file_path`, plus optional supporting `files`. Returns the artifact ID, its URL for the person, the new version number, and `waiting` when a declared capability awaits approval in Clax. Add a short `note` (at most 280 characters) saying what changed, and list the comment threads this version addresses in `addresses`; threads you were marked working on, background threads aside, are added for you. The person sees both as the version's changelog; nothing is resolved by it. Pass `tags` to add existing artifact tags (see `tags`) and `version_tags` to attach freeform labels to this version.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -4742,7 +4794,7 @@ impl ClaxTools {
     }
 
     #[tool(
-        description = "Add or remove tags on an artifact. Tags are the owner's list (see `tags`); only existing tags apply, and an unknown one fails, listing the tags there are. Needs the right to administer the artifact: its owner, its maker, and their agents. Returns the artifact's tags after.",
+        description = "Add, remove, or replace tags on an artifact or on one of its versions (pass `version`). Without `version`, tags are the owner's instance list (see `tags`, admin rights required). With `version`, version tags are freeform per-artifact labels (1–64 chars, max 20, update rights required). Pass `tags` to replace (`[]` clears), or `add`/`remove` to change incrementally.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,

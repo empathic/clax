@@ -95,6 +95,9 @@ pub(super) fn version_record(
         .with("carried", carried.to_vec())
         .with("addresses", v.addresses.clone())
         .with("by_page", by_page);
+    if !v.tags.is_empty() {
+        r = r.with("version_tags", v.tags.clone());
+    }
     if let Some(p) = page {
         r = r
             .with("origin", p.origin.as_str())
@@ -523,6 +526,10 @@ impl Store {
                 params![id.as_str()],
             )?;
             tx.execute(
+                "DELETE FROM version_tags WHERE artifact_id = ?1",
+                params![id.as_str()],
+            )?;
+            tx.execute(
                 "DELETE FROM leases WHERE artifact_id = ?1",
                 params![id.as_str()],
             )?;
@@ -775,6 +782,7 @@ impl Store {
                     "DELETE FROM page_authors WHERE kind = 'asset' AND id IN
                         (SELECT artifact_id || '/' || id FROM assets WHERE artifact_id = ?1)",
                     "DELETE FROM assets WHERE artifact_id = ?1",
+                    "DELETE FROM version_tags WHERE artifact_id = ?1",
                     "DELETE FROM versions WHERE artifact_id = ?1",
                     "DELETE FROM docs WHERE artifact_id = ?1",
                     "DELETE FROM doc_authors WHERE artifact_id = ?1",
@@ -871,6 +879,7 @@ impl Store {
                             "DELETE FROM doc_authors WHERE artifact_id = ?1",
                             "DELETE FROM leases WHERE artifact_id = ?1",
                             "DELETE FROM artifact_tags WHERE artifact_id = ?1",
+                            "DELETE FROM version_tags WHERE artifact_id = ?1",
                         ] {
                             tx.execute(sql, params![row.artifact_id])?;
                         }
@@ -1021,10 +1030,12 @@ pub(super) fn row_to_version(r: &Row<'_>) -> rusqlite::Result<Result<Version>> {
         agent: r.get("agent")?,
         agent_harness: r.get("agent_harness")?,
         content_sha256: r.get("content_sha256")?,
+        tags: Vec::new(),
         authors: VersionAuthors {
             person: r.get("person")?,
             by_page: r.get::<_, i64>("by_page")? != 0,
             files: file_authors,
+            tags: BTreeMap::new(),
         },
     }))
 }
@@ -1144,6 +1155,7 @@ fn version_authors(
             person,
             by_page: p.by_page,
             files: (!alone).then_some(map),
+            tags: BTreeMap::new(),
         },
         written,
     ))
@@ -1697,6 +1709,7 @@ impl Store {
             hidden: Vec::new(),
             step: None,
             publish_key: None,
+            version_tags: Vec::new(),
         };
         let previous = self
             .get_version(id, if_version)?
@@ -2092,6 +2105,14 @@ impl Store {
                 ],
             )?;
             link_version(tx, id.as_str(), n, p, &self.now())?;
+            super::version_tags::insert_version_tags_in(
+                tx,
+                id.as_str(),
+                n,
+                &p.version_tags,
+                authors.person.as_deref(),
+                &now,
+            )?;
             // Each text field it sets is its writers' now; the rest keep
             // their authors (spec §8.2).
             let before = tx.query_row(
@@ -2147,6 +2168,7 @@ impl Store {
                 row_to_version,
             )??;
             fill_addresses(tx, id, std::slice::from_mut(&mut v))?;
+            super::version_tags::fill_version_tags(tx, id.as_str(), std::slice::from_mut(&mut v))?;
             let page = if a.kind == KIND_LIVE {
                 live_page_of_conn(tx, id.as_str())?
             } else {
@@ -2281,6 +2303,7 @@ impl Store {
                 return Ok(None);
             };
             fill_addresses(c, id, std::slice::from_mut(&mut v))?;
+            super::version_tags::fill_version_tags(c, id.as_str(), std::slice::from_mut(&mut v))?;
             Ok(Some(v))
         })
     }
@@ -2297,6 +2320,7 @@ impl Store {
                     .collect::<rusqlite::Result<Vec<_>>>()?,
             )?;
             fill_addresses(c, id, &mut versions)?;
+            super::version_tags::fill_version_tags(c, id.as_str(), &mut versions)?;
             Ok(versions)
         })
     }
@@ -3077,6 +3101,7 @@ mod tests {
             hidden: Vec::new(),
             step: None,
             publish_key: None,
+            version_tags: Vec::new(),
         };
         let seq = store.events_after(0, 100).unwrap().last().unwrap().seq;
         let e = store

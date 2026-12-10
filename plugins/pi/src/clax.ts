@@ -70,6 +70,7 @@ const PublishArgs = Type.Object({
   note: opt(str("A short change note for the person, at most 280 characters.")),
   addresses: opt(Type.Array(Type.String(), { description: "IDs of the comment threads this version addresses." })),
   tags: opt(Type.Array(Type.String(), { description: "Existing tags (names, from `tags`) to add to the artifact once published. Only the owner makes tags: an unknown one fails before anything is published, listing the tags there are." })),
+  version_tags: opt(Type.Array(Type.String(), { description: "Lightweight freeform tags (1–64 characters, max 20) to attach to this version atomically at publish time." })),
 }, strict);
 
 const ReadArgs = Type.Object({
@@ -89,7 +90,9 @@ const TargetArgs = Type.Object({ url_or_id: urlOrId }, strict);
 
 const TagArgs = Type.Object({
   url_or_id: urlOrId,
-  add: opt(Type.Array(Type.String(), { description: "Existing tags (names, from `tags`) to add." })),
+  version: opt(version("Optional version number to tag instead of the artifact itself. Version tags are freeform per-artifact labels (1–64 chars, max 20 per version).")),
+  tags: opt(Type.Array(Type.String(), { description: "Replace all tags with this list (`[]` clears). Cannot be combined with `add` or `remove`." })),
+  add: opt(Type.Array(Type.String(), { description: "Tags to add (existing names from `tags` for an artifact, or freeform labels when `version` is given)." })),
   remove: opt(Type.Array(Type.String(), { description: "Tags to remove." })),
 }, strict);
 
@@ -1493,6 +1496,7 @@ class Tools {
       for (const t of a.addresses) checkThreadId(t);
       body.addresses = a.addresses;
     }
+    if (a.version_tags && a.version_tags.length > 0) body.version_tags = a.version_tags;
     const tags = a.tags ?? [];
     if (tags.length > 0) await this.checkTags(c, tags);
     const res = await this.call(async () => {
@@ -1535,6 +1539,7 @@ class Tools {
       addressed: res.version?.addresses ?? [],
       tags: tagNames(res.artifact?.tags),
     };
+    if (Array.isArray(res.version?.tags) && res.version.tags.length > 0) out.version_tags = res.version.tags;
     const waiting = waitingLine(res.pending_capabilities);
     if (waiting !== null) out.waiting = waiting;
     // The version is published whatever the tags' fate: a refusal is
@@ -1619,7 +1624,15 @@ class Tools {
     const contentType: string = meta.content_type ?? "";
     const bytes = await bytesOf(n, path);
     const max = a.max_bytes ?? DEFAULT_READ_MAX_BYTES;
-    const out: Json = { artifact_id: id, version: n, path, content_type: contentType, truncated: bytes.length > max, size: bytes.length };
+    const out: Json = {
+      artifact_id: id,
+      version: n,
+      path,
+      content_type: contentType,
+      truncated: bytes.length > max,
+      size: bytes.length,
+      tags: Array.isArray(version.tags) ? version.tags : [],
+    };
     if (isText(contentType)) out.content = textPrefix(bytes, max);
     else if (bytes.length <= max) out.content_base64 = bytes.toString("base64");
     return out;
@@ -1647,10 +1660,38 @@ class Tools {
   async tag(ctx: ExtensionContext, a: Static<typeof TagArgs>): Promise<Json> {
     const c = this.clientFor(ctx);
     const { id } = await this.resolveRef(c, a.url_or_id);
-    const add = a.add ?? [];
-    const remove = a.remove ?? [];
-    if (add.length === 0 && remove.length === 0) throw invalid("pass `add` or `remove` (tag names)");
-    const res = await this.call(() => c.editTags(id, { add, remove }));
+    if (a.tags !== undefined && (a.add !== undefined || a.remove !== undefined)) {
+      throw invalid("pass either `tags` or `add`/`remove`, not both");
+    }
+    if (a.version !== undefined) {
+      if (a.version < 1) throw invalid("version must be at least 1");
+      const n = a.version;
+      let res: Json;
+      if (a.tags !== undefined) {
+        res = await this.call(() => c.putVersionTags(id, n, { tags: a.tags }));
+      } else {
+        const add = a.add ?? [];
+        const remove = a.remove ?? [];
+        if (add.length === 0 && remove.length === 0) throw invalid("pass `tags`, `add`, or `remove`");
+        res = await this.call(() => c.patchVersionTags(id, n, { add, remove }));
+      }
+      return {
+        artifact_id: id,
+        version: n,
+        tags: Array.isArray(res.tags) ? res.tags : [],
+        changed: res.changed ?? null,
+        url: `${this.artifactUrl(c, id)}/v/${n}`,
+      };
+    }
+    let res: Json;
+    if (a.tags !== undefined) {
+      res = await this.call(() => c.putTags(id, { tags: a.tags }));
+    } else {
+      const add = a.add ?? [];
+      const remove = a.remove ?? [];
+      if (add.length === 0 && remove.length === 0) throw invalid("pass `add` or `remove` (tag names)");
+      res = await this.call(() => c.editTags(id, { add, remove }));
+    }
     return { artifact_id: id, tags: tagNames(res.tags), changed: res.changed ?? null };
   }
 
@@ -2924,7 +2965,7 @@ export function claxExtension(opts: ClaxOptions = {}): (pi: ExtensionAPI) => voi
     };
 
     define("publish", "Clax publish",
-      "Publish an HTML page as a new artifact, or as a new version of an existing one (pass `id` or `url`, with `if_version`). Give the page as `html` or `file_path`, plus optional supporting `files`. Returns the artifact ID, its URL for the person, the new version number, and `waiting` when a declared capability awaits approval in Clax. Add a short `note` (at most 280 characters) saying what changed, and list the comment threads this version addresses in `addresses`; threads you were marked working on, background threads aside, are added for you. The person sees both as the version's changelog; nothing is resolved by it. Pass `tags` to add existing tags (see `tags`).",
+      "Publish an HTML page as a new artifact, or as a new version of an existing one (pass `id` or `url`, with `if_version`). Give the page as `html` or `file_path`, plus optional supporting `files`. Returns the artifact ID, its URL for the person, the new version number, and `waiting` when a declared capability awaits approval in Clax. Add a short `note` (at most 280 characters) saying what changed, and list the comment threads this version addresses in `addresses`; threads you were marked working on, background threads aside, are added for you. The person sees both as the version's changelog; nothing is resolved by it. Pass `tags` to add existing artifact tags (see `tags`) and `version_tags` to attach freeform labels to this version.",
       "Publish an HTML page (artifact) to the local Clax server, or a new version of one",
       PublishArgs, (ctx, a) => tools.publish(ctx, a));
     define("read", "Clax read",
@@ -2956,7 +2997,7 @@ export function claxExtension(opts: ClaxOptions = {}): (pi: ExtensionAPI) => voi
       "Unpin a Clax artifact",
       TargetArgs, (ctx, a) => tools.setPinned(ctx, a, false));
     define("tag", "Clax tag",
-      "Add or remove tags on an artifact. Tags are the owner's list (see `tags`); only existing tags apply, and an unknown one fails, listing the tags there are. Needs the right to administer the artifact: its owner, its maker, and their agents. Returns the artifact's tags after.",
+      "Add, remove, or replace tags on an artifact or on one of its versions (pass `version`). Without `version`, tags are the owner's instance list (see `tags`, admin rights required). With `version`, version tags are freeform per-artifact labels (1–64 chars, max 20, update rights required). Pass `tags` to replace (`[]` clears), or `add`/`remove` to change incrementally.",
       "Add or remove a Clax artifact's tags",
       TagArgs, (ctx, a) => tools.tag(ctx, a));
     define("tags", "Clax tags",

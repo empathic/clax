@@ -1128,6 +1128,7 @@ fn version(
         agent: None,
         agent_harness: None,
         content_sha256: content,
+        tags: Vec::new(),
         authors: Default::default(),
     };
     let page = if live { page_of(tx, aid)? } else { None };

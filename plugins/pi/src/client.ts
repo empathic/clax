@@ -645,9 +645,34 @@ export class DaemonClient {
     return this.json(`/api/queues/${encodeURIComponent(qid)}/reports/${encodeURIComponent(tid)}/${action}`, this.jsonBody("POST", body));
   }
 
+  /** `PUT /api/artifacts/<id>/tags` (`{tags}`): replaces the tags it carries; `{artifact_id, tags, changed}`. */
+  putTags(id: string, body: unknown): Promise<any> {
+    return this.json(`/api/artifacts/${id}/tags`, this.jsonBody("PUT", body));
+  }
+
   /** `PATCH /api/artifacts/<id>/tags` (`{add, remove}`): changes the tags it carries; `{artifact_id, tags, changed}`. */
   editTags(id: string, body: unknown): Promise<any> {
     return this.json(`/api/artifacts/${id}/tags`, this.jsonBody("PATCH", body));
+  }
+
+  /** `POST /api/artifacts/<id>/versions/<n>/tags` (`{tag}`): idempotently adds one version tag; `{artifact_id, version, tags, changed}`. */
+  postVersionTag(id: string, n: number, body: unknown): Promise<any> {
+    return this.json(`/api/artifacts/${id}/versions/${n}/tags`, this.jsonBody("POST", body));
+  }
+
+  /** `PUT /api/artifacts/<id>/versions/<n>/tags` (`{tags}`): replaces the version's tags; `{artifact_id, version, tags, changed}`. */
+  putVersionTags(id: string, n: number, body: unknown): Promise<any> {
+    return this.json(`/api/artifacts/${id}/versions/${n}/tags`, this.jsonBody("PUT", body));
+  }
+
+  /** `PATCH /api/artifacts/<id>/versions/<n>/tags` (`{add?, remove?}`): atomically adds then removes version tags; `{artifact_id, version, tags, changed}`. */
+  patchVersionTags(id: string, n: number, body: unknown): Promise<any> {
+    return this.json(`/api/artifacts/${id}/versions/${n}/tags`, this.jsonBody("PATCH", body));
+  }
+
+  /** `DELETE /api/artifacts/<id>/versions/<n>/tags/<tag>`: idempotently removes one version tag; `{artifact_id, version, tags, changed}`. */
+  deleteVersionTag(id: string, n: number, tag: string): Promise<any> {
+    return this.json(`/api/artifacts/${id}/versions/${n}/tags/${encodeURIComponent(tag)}`, { method: "DELETE" });
   }
 
   /** `GET <api>` (`artifactPath` or `remoteArtifactPath`): `{artifact,

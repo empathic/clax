@@ -707,7 +707,7 @@ impl Event<'_> {
         let t = self.thread();
         let s = self.row.ids.session.as_deref();
         let specific = match self.kind {
-            Some(K::VersionPublish | K::LiveSnapshot) => {
+            Some(K::VersionPublish | K::LiveSnapshot | K::VersionTags) => {
                 a.zip(self.u64("n")).map(|(a, n)| Obj::Version(a, n))
             }
             Some(K::AssetUpload | K::AssetDelete) => {
@@ -838,7 +838,9 @@ impl Event<'_> {
             _ => self.artifact(),
         }?;
         let n = match self.kind {
-            Some(AuditKind::VersionPublish | AuditKind::LiveSnapshot) => self.u64("n"),
+            Some(AuditKind::VersionPublish | AuditKind::LiveSnapshot | AuditKind::VersionTags) => {
+                self.u64("n")
+            }
             _ => None,
         };
         Some(match n {
@@ -1047,6 +1049,11 @@ impl Event<'_> {
                 "Published version {} of {}",
                 self.show("n"),
                 self.artifact_name()
+            ),
+            Some(K::VersionTags) => format!(
+                "Changed the tags of version {} of {}",
+                self.show("n"),
+                art()
             ),
             Some(K::LiveSnapshot) => {
                 let mut s = format!(

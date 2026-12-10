@@ -67,6 +67,10 @@ pub struct PublishRequest {
     /// carried into [`ValidatedPublish`].
     #[serde(default)]
     pub forked_from: Option<String>,
+    /// Lightweight version tags to attach to this newly published version
+    /// ([`crate::version_tags`]).
+    #[serde(default)]
+    pub version_tags: Vec<String>,
 }
 
 /// A file's decoded bytes and resolved content type.
@@ -123,6 +127,9 @@ pub struct ValidatedPublish {
     /// caller fills it): recorded in the transaction that records the
     /// version, so the version and its key are written together.
     pub publish_key: Option<PublishKey>,
+    /// Validated, deduplicated and sorted version tags to attach atomically
+    /// when this version is recorded ([`crate::version_tags`]).
+    pub version_tags: Vec<String>,
 }
 
 /// An agent token's idempotency key for a publish.
@@ -696,6 +703,7 @@ pub fn validate(req: PublishRequest) -> Result<ValidatedPublish> {
         req.description.as_deref(),
         req.icon.as_deref(),
     )?;
+    let version_tags = crate::version_tags::check_tag_list(&req.version_tags)?;
     match req.files.get(INDEX) {
         Some(Some(_)) => {}
         _ => {
@@ -794,6 +802,7 @@ pub fn validate(req: PublishRequest) -> Result<ValidatedPublish> {
         hidden: Vec::new(),
         step: None,
         publish_key: None,
+        version_tags,
     })
 }
 
@@ -1247,6 +1256,36 @@ mod tests {
             validate(r).unwrap_err(),
             CoreError::Invalid {
                 code: "invalid_capabilities",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn version_tags_are_validated_and_normalised_on_publish() {
+        let mut r = req(&[("index.html", utf8("<p>"))]);
+        r.version_tags = vec![" Demo ".into(), "v1.0".into(), "demo".into()];
+        let v = validate(r).unwrap();
+        assert_eq!(v.version_tags, ["Demo", "v1.0"]);
+
+        let mut bad = req(&[("index.html", utf8("<p>"))]);
+        bad.version_tags = vec!["bad/slash".into()];
+        assert!(matches!(
+            validate(bad).unwrap_err(),
+            CoreError::Invalid {
+                code: "invalid_tag",
+                ..
+            }
+        ));
+
+        let mut too_many = req(&[("index.html", utf8("<p>"))]);
+        too_many.version_tags = (0..=crate::version_tags::MAX_VERSION_TAGS)
+            .map(|i| format!("t{i}"))
+            .collect();
+        assert!(matches!(
+            validate(too_many).unwrap_err(),
+            CoreError::Invalid {
+                code: "too_many_tags",
                 ..
             }
         ));

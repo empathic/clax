@@ -291,7 +291,6 @@ fn remote_ok(cmd: &Cmd) -> bool {
         Cmd::List(_)
         | Cmd::Read(_)
         | Cmd::Open(_)
-        | Cmd::Versions(_)
         | Cmd::Db(_)
         | Cmd::Queue(_)
         | Cmd::Comments(_)
@@ -299,6 +298,7 @@ fn remote_ok(cmd: &Cmd) -> bool {
         | Cmd::Approvals { .. }
         | Cmd::Status(_)
         | Cmd::Connect(_) => true,
+        Cmd::Versions(a) => a.cmd.is_none(),
         Cmd::Mcp(_) | Cmd::Hook(_) | Cmd::Feedback(_) => true,
         Cmd::Serve(_)
         | Cmd::Stop

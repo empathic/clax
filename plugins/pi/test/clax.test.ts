@@ -255,7 +255,7 @@ describe("clax Pi extension", () => {
     const read = json(await pi.callTool("clax_read", { url_or_id: p.url }, ctx));
     expect(read).toEqual({
       artifact_id: p.artifact_id, version: 1, path: "index.html", content_type: expect.stringMatching(/^text\/html/),
-      truncated: false, size: Buffer.byteLength(html), content: html, feedback: [],
+      truncated: false, size: Buffer.byteLength(html), tags: [], content: html, feedback: [],
     });
   });
 
@@ -368,6 +368,25 @@ describe("clax Pi extension", () => {
     expect(only.artifacts[0].tags).toEqual(["pi-final"]);
     const none = json(await pi.callTool("clax_list", { tags: ["pi-final", "pi-draft"] }, ctx));
     expect(none.artifacts).toEqual([]);
+  });
+
+  it("publishes, reads, and edits per-version tags", async () => {
+    const { pi, ctx } = load(daemon.home, "pi-version-tags");
+    await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
+    const bad = await pi.callTool("clax_publish", { html: "<title>v</title>", version_tags: ["bad/slash"] }, ctx);
+    expect(bad.isError).toBe(true);
+    expect(json(bad).error).toMatchObject({ code: "invalid_tag" });
+    const p = json(await pi.callTool("clax_publish", { html: "<title>v1</title>", version_tags: ["v1.0", "Demo"] }, ctx));
+    expect(p.version_tags).toEqual(["Demo", "v1.0"]);
+    const read1 = json(await pi.callTool("clax_read", { url_or_id: p.artifact_id, version: 1 }, ctx));
+    expect(read1.tags).toEqual(["Demo", "v1.0"]);
+    const patched = json(await pi.callTool("clax_tag", { url_or_id: p.artifact_id, version: 1, add: ["shipped"], remove: ["demo"] }, ctx));
+    expect(patched).toMatchObject({ artifact_id: p.artifact_id, version: 1, tags: ["shipped", "v1.0"], changed: true });
+    const cleared = json(await pi.callTool("clax_tag", { url_or_id: p.artifact_id, version: 1, tags: [] }, ctx));
+    expect(cleared).toMatchObject({ artifact_id: p.artifact_id, version: 1, tags: [], changed: true });
+    const conflict = await pi.callTool("clax_tag", { url_or_id: p.artifact_id, version: 1, add: ["a"], tags: ["b"] }, ctx);
+    expect(conflict.isError).toBe(true);
+    expect(json(conflict).error).toMatchObject({ code: "invalid_args" });
   });
 
   it("reports daemon_unreachable naming the daemon log when no daemon answers", async () => {
@@ -633,6 +652,7 @@ describe("clax Pi extension", () => {
           files: { "a.css": { content: "body{}" }, "b.png": { content: "iVBORw0K", encoding: "base64", content_type: "image/png" }, "c.js": { path: "c.js" }, "old.txt": null } },
         { html: "<p>", url: `http://localhost:7480/a/${id}` },
         { html: "<p>", tags: ["draft"] },
+        { html: "<p>", version_tags: ["v1.0", "demo"] },
       ],
       clax_read: [{ url_or_id: id }, { url_or_id: id, path: "a.css", version: 1, max_bytes: 10 }],
       clax_list: [{}, { limit: 5, scope: "mine" }, { scope: "all" }, { tags: ["draft", "final"] }],
@@ -642,7 +662,14 @@ describe("clax Pi extension", () => {
       clax_open: [{ url_or_id: id }],
       clax_pin: [{ url_or_id: id }],
       clax_unpin: [{ url_or_id: id }],
-      clax_tag: [{ url_or_id: id, add: ["draft"] }, { url_or_id: id, add: ["a"], remove: ["b"] }, { url_or_id: id, remove: [] }],
+      clax_tag: [
+        { url_or_id: id, add: ["draft"] },
+        { url_or_id: id, add: ["a"], remove: ["b"] },
+        { url_or_id: id, remove: [] },
+        { url_or_id: id, version: 1, add: ["v1.0"], remove: ["draft"] },
+        { url_or_id: id, version: 1, tags: ["shipped"] },
+        { url_or_id: id, tags: [] },
+      ],
       clax_tags: [{}],
       clax_asset_upload: [{ url_or_id: id, file_path: "a.png" }, { url_or_id: id, file_paths: ["a.png", "b.mp4"] }],
       clax_status: [{}, { name: "fix-chart-axis" }],
