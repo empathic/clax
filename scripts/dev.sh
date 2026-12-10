@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# `just dev [claude|codex|grok|antigravity|pi] [harness arguments...]`: builds
+# `just dev [claude|codex|grok|antigravity|opencode|pi] [harness arguments...]`: builds
 # clax (with Bazel when it is installed: scripts/run.sh bin), copies it to a
 # temporary directory (removed on exit) that it names in CLAX_BIN, which the
 # plugins run ahead of anything else, and puts first on PATH; it starts
@@ -29,6 +29,11 @@
 #           are missing on the first turn). The plugin's MCP server and hooks
 #           inherit agy's environment, CLAX_BIN and CLAX_HOME among it; to try
 #           plugin changes in Antigravity, run `just install`.
+#   opencode  runs `opencode --standalone` with the installed Clax plugin and
+#           the fresh build, like grok: --standalone starts opencode's server
+#           for this run, so it, the plugin and its MCP server inherit
+#           CLAX_BIN and CLAX_HOME rather than a background server's
+#           environment; to try plugin changes, run `just install`.
 # Without a harness, or when the first argument is an option (`just dev`,
 # `just dev --shared`), it runs `just watch` with those arguments instead.
 # CLAX_DEV_BIN=<binary> uses that binary instead of building (tests).
@@ -38,7 +43,7 @@ ROOT="$(pwd -P)"
 
 case "${1:-}" in
     "" | -*)
-        echo "clax dev: no harness given, so running \`just watch\` (\`just dev claude|codex|grok|antigravity|pi\` starts a harness)" >&2
+        echo "clax dev: no harness given, so running \`just watch\` (\`just dev claude|codex|grok|antigravity|opencode|pi\` starts a harness)" >&2
         exec scripts/watch.sh "$@"
         ;;
 esac
@@ -47,9 +52,9 @@ esac
 harness="$1"
 shift
 case "$harness" in
-    claude | codex | grok | pi) cli="$harness" ;;
+    claude | codex | grok | opencode | pi) cli="$harness" ;;
     antigravity) cli=agy ;;
-    *) echo "usage: just dev [claude|codex|grok|antigravity|pi] [harness arguments...]" >&2; exit 2 ;;
+    *) echo "usage: just dev [claude|codex|grok|antigravity|opencode|pi] [harness arguments...]" >&2; exit 2 ;;
 esac
 command -v "$cli" >/dev/null 2>&1 || { echo "clax dev: $cli is not on PATH" >&2; exit 1; }
 
@@ -136,5 +141,9 @@ case "$harness" in
     antigravity)
         echo "clax dev: Antigravity runs its installed Clax plugin (clax-antigravity); run \`just install\` to try plugin changes"
         agy "$@"
+        ;;
+    opencode)
+        echo "clax dev: opencode runs its installed Clax plugin; run \`just install\` to try plugin changes"
+        opencode --standalone "$@"
         ;;
 esac

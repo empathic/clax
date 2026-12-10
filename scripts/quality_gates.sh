@@ -4,7 +4,7 @@
 #
 # The web UI is built and its unit tests run first, alone. The other
 # independent gates then run concurrently in lanes (browser e2e, Rust,
-# web, the release build, Pi, scripts, the Worker, wasm32, the Flutter
+# web, the release build, Pi, opencode, scripts, the Worker, wasm32, the Flutter
 # app), each printing a line per gate as it finishes; the lanes that take
 # longest start first. At the end a table gives each gate's time and the
 # total; times are reported, never judged. Performance is measured on
@@ -62,6 +62,10 @@ lane_pi() {
     run "pi pnpm install"         scripts/pnpm-install-stamped.sh plugins/pi --silent &&
     await clax-built rust &&
     run "pi extension"          bash -c 'cd plugins/pi && pnpm run typecheck && pnpm run test --reporter=dot'
+}
+lane_opencode() {
+    run "opencode pnpm install"   scripts/pnpm-install-stamped.sh plugins/opencode --silent &&
+    run "opencode plugin"       bash -c 'cd plugins/opencode && pnpm run typecheck && pnpm run test'
 }
 lane_scripts() {
     run "justfile"              scripts/test-justfile.sh &&
@@ -183,7 +187,7 @@ run "web unit"              bash -c 'cd web && pnpm run test --reporter=dot' || 
 
 # Web e2e runs beside the other lanes: they wait mostly on processes and
 # sockets, not the CPU, while the browser tests need the CPU.
-echo "quality gates: concurrent lanes (browser e2e, Rust, web, Pi, scripts, the Worker, wasm32, release build, app)"
+echo "quality gates: concurrent lanes (browser e2e, Rust, web, Pi, opencode, scripts, the Worker, wasm32, release build, app)"
 lane e2e lane_e2e
 lane rust lane_rust
 lane installer lane_installer
@@ -191,6 +195,7 @@ lane binary lane_binary
 lane dev lane_dev
 lane scripts lane_scripts
 lane pi lane_pi
+lane opencode lane_opencode
 lane web lane_web
 lane plugins lane_plugins
 lane worker lane_worker

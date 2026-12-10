@@ -15,6 +15,7 @@ pub enum Agent {
     Codex,
     Grok,
     Antigravity,
+    Opencode,
 }
 
 #[derive(clap::Args)]
@@ -75,6 +76,7 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &Args) -> anyhow::Result<()> {
         Agent::Codex => Harness::Codex,
         Agent::Grok => Harness::Grok,
         Agent::Antigravity => Harness::Antigravity,
+        Agent::Opencode => Harness::Opencode,
     };
     let (refresh_home, port) = (home.clone(), cli.port_for(home)?);
     let refresh: shim::Refresh = Arc::new(move || {

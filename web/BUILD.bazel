@@ -296,11 +296,13 @@ UNIT_DATA = [
 ]
 
 # pnpm run lint, typecheck and test. The lint's test-timing rules
-# (lint/timing.json) also read Pi's tests and the Worker's test scripts.
+# (lint/timing.json) also read Pi's and the opencode plugin's tests and the
+# Worker's test scripts.
 npm_script_test(
     name = "lint",
     data = UNIT_DATA + [
         "//crates/clax-worker:js_sources",
+        "//plugins/opencode:files",
         "//plugins/pi:files",
     ],
     script = "lint",

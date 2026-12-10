@@ -20,7 +20,15 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 /// The harness names a session may carry.
-pub const HARNESSES: [&str; 6] = ["claude", "codex", "grok", "antigravity", "pi", "app"];
+pub const HARNESSES: [&str; 7] = [
+    "claude",
+    "codex",
+    "grok",
+    "antigravity",
+    "opencode",
+    "pi",
+    "app",
+];
 
 /// The harness of a session another machine's Clax registers to publish
 /// its person's own versions there, made by hand (the CLI or the browser)
@@ -412,6 +420,9 @@ impl Live {
 /// Why the Pi extension does not wake this session.
 const PI_NO_LOOP: &str = "the Clax Pi extension's injection loop is not polling for this session (Pi has not started it, it has shut down, or the client is not the Pi extension); comments arrive on the next clax tool call or during wait_for_feedback";
 
+/// Why nothing wakes this opencode session yet.
+const OPENCODE_NO_FOLLOWER: &str = "the Clax plugin for opencode has no clax feedback follow running for this session; it starts one after the session's first clax tool call. Meanwhile comments arrive when the session goes idle or on the next clax tool call";
+
 /// Why nothing wakes this Antigravity conversation.
 const ANTIGRAVITY_NO_WAIT: &str = "no wait_for_feedback call is open for this conversation; the clax skill opens one after a publish. Meanwhile comments arrive at the end of a turn (Stop hook), at the start of the next turn, or on the next clax tool call";
 
@@ -423,7 +434,9 @@ const ANTIGRAVITY_NO_WAIT: &str = "no wait_for_feedback call is open for this co
 /// polls. For Grok, push is the monitor: available while a `clax feedback
 /// follow` of the session is connected. For Antigravity, push is its open
 /// `wait_for_feedback` call: tier `wait`, available while a `tier=wait`
-/// poll of the session waits. For Claude Code, the daemon
+/// poll of the session waits. For opencode, push is the follower the Clax
+/// plugin runs: tier `plugin`, available while a `clax feedback follow` of
+/// the session is connected. For Claude Code, the daemon
 /// reports a notice follower as tier `notice`, and the shim's channel
 /// alone as tier `channel` with `sure: false` (Claude Code never says
 /// whether it registered the channel); the shim refines it. The Clax app's
@@ -461,6 +474,8 @@ fn push_info(
         "app" => json!({"tier": "wait", "available": true, "reason": null}),
         "antigravity" => json!({"tier": "wait", "available": live.waiting,
             "reason": (!live.waiting).then_some(ANTIGRAVITY_NO_WAIT)}),
+        "opencode" => json!({"tier": "plugin", "available": live.follower,
+            "reason": (!live.follower).then_some(OPENCODE_NO_FOLLOWER)}),
         "grok" => {
             let reason = (!live.follower).then_some(
                 "no clax feedback follow is running for this session; the clax-grok skill starts one with Grok's monitor tool after a publish. Meanwhile comments arrive at the end of a turn (Stop hook), on the next clax tool call, or during wait_for_feedback",
@@ -505,7 +520,7 @@ impl Wake {
 /// known, and the session on this daemon's machine, not `elsewhere`), Pi
 /// through its extension's injection loop, Grok Build while a notice
 /// follower is connected, Antigravity while its `wait_for_feedback` call
-/// is open, and Claude Code while a notice follower is connected, or
+/// is open, opencode while its plugin's follower is connected, and Claude Code while a notice follower is connected, or
 /// unsure while only its channel polls.
 pub fn wakes_when_idle(
     harness: &str,
@@ -520,6 +535,7 @@ pub fn wakes_when_idle(
         "pi" => yes(live.inject),
         "grok" => yes(live.follower),
         "antigravity" => yes(live.waiting),
+        "opencode" => yes(live.follower),
         "claude" if live.follower => Wake::Yes,
         "claude" if live.channel => Wake::Unsure,
         _ => Wake::No,
@@ -834,7 +850,15 @@ mod tests {
                 waiting: true,
             },
         ];
-        for harness in ["claude", "codex", "grok", "pi", "antigravity", "by-hand"] {
+        for harness in [
+            "claude",
+            "codex",
+            "grok",
+            "pi",
+            "antigravity",
+            "opencode",
+            "by-hand",
+        ] {
             for codex in [&off, &on] {
                 for live in lives {
                     for hs in [None, Some("h".to_string())] {
@@ -981,9 +1005,43 @@ mod tests {
         }
     }
 
+    /// An opencode session is woken while its plugin's follower is
+    /// connected, and only then.
+    #[test]
+    fn opencode_is_woken_while_its_plugins_follower_is_connected() {
+        let off = CodexPush::from_env(Some("".into()), None);
+        let session: Session = serde_json::from_value(json!({
+            "id": "s", "harness": "opencode", "pid": null, "parent_pid": 1, "cwd": "/", "ended_at": null, "agent_handle": "a",
+            "started_at": "2026-01-01T00:00:00Z", "last_seen_at": "2026-01-01T00:00:00Z",
+            "harness_session_id": "ses_1",
+        }))
+        .unwrap();
+        let following = Live {
+            follower: true,
+            ..Live::default()
+        };
+        assert_eq!(
+            push_info(&session, &off, None, None, following, false),
+            json!({"tier": "plugin", "available": true, "reason": null})
+        );
+        let other = Live {
+            channel: true,
+            inject: true,
+            waiting: true,
+            ..Live::default()
+        };
+        for live in [Live::default(), other] {
+            assert_eq!(
+                push_info(&session, &off, None, None, live, false),
+                json!({"tier": "plugin", "available": false, "reason": OPENCODE_NO_FOLLOWER})
+            );
+        }
+    }
+
     #[test]
     fn antigravity_is_a_harness_a_session_may_carry() {
         assert!(check_harness("antigravity", false).is_ok());
+        assert!(check_harness("opencode", false).is_ok());
         assert!(check_harness("agy", false).is_err());
     }
 

@@ -223,12 +223,17 @@ npm.npm_translate_lock(
     name = "npm_pi",
     pnpm_lock = "//plugins/pi:pnpm-lock.yaml",
 )
+# The opencode plugin's type-check: opencode's plugin types and TypeScript.
+npm.npm_translate_lock(
+    name = "npm_opencode",
+    pnpm_lock = "//plugins/opencode:pnpm-lock.yaml",
+)
 # wrangler, which runs the hosted Worker's checks (crates/clax-worker).
 npm.npm_translate_lock(
     name = "npm_worker",
     pnpm_lock = "//crates/clax-worker:pnpm-lock.yaml",
 )
-use_repo(npm, "npm_pi", "npm_web", "npm_worker")
+use_repo(npm, "npm_opencode", "npm_pi", "npm_web", "npm_worker")
 # Svelte's license is its LICENSE.md, which the default "basic" exclusions
 # (every `*.md`) would leave out: the SDK package, which bundles Svelte,
 # carries it (web/scripts/build-sdk.mjs).

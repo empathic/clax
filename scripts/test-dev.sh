@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests scripts/dev-home.sh, scripts/dev.sh and the hand-off from a bare
 # `just dev` to scripts/watch.sh, and the install and uninstall recipes, with a
-# scratch HOME and CARGO_HOME, fake `claude`, `codex`, `grok`, `agy`, `pi` and `cargo`
+# scratch HOME and CARGO_HOME, fake `claude`, `codex`, `grok`, `agy`, `opencode`, `pi` and `cargo`
 # commands, a fake clax, and `sleep` processes standing in for daemons. No
 # cargo build, no real harness, no real daemon, nothing on 7480 or 7481.
 set -uo pipefail
@@ -172,7 +172,7 @@ rm -rf "$HOME/.clax"
 # check, before it builds anything or probes a port.
 FAKE="$T/fake"
 mkdir -p "$FAKE"
-for h in claude codex grok agy pi; do
+for h in claude codex grok agy opencode pi; do
     fake_exe "$FAKE/$h" <<'SH'
 #!/bin/sh
 c="$(command -v clax)"
@@ -249,6 +249,16 @@ if [ "$(wc -l < "$T/calls" | tr -d ' ')" = 1 ] \
     && [ -n "$tmpdir" ] && [ ! -e "$tmpdir" ] && grep -q 'clax-antigravity' "$T/out" && grep -q 'just install' "$T/out"; then
     pass "just dev antigravity runs agy once, with the build on PATH and in CLAX_BIN, ~/.clax-dev and the installed plugin"
 else fail "just dev antigravity ($line; $(cat "$T/err"))"; fi
+
+devrun opencode --continue
+line="$(cat "$T/calls")"
+tmpdir="$(printf '%s' "$line" | sed -n 's#.*clax=\(.*\)/clax (.*#\1#p')"
+if [ "$(wc -l < "$T/calls" | tr -d ' ')" = 1 ] \
+    && echo "$line" | grep -F "opencode --standalone --continue | clax=$tmpdir/clax (clax 9.9.9-dev) home=$HOME/.clax-dev" >/dev/null \
+    && echo "$line" | grep -F "clax_bin=$tmpdir/clax " >/dev/null \
+    && [ -n "$tmpdir" ] && [ ! -e "$tmpdir" ] && grep -q 'just install' "$T/out"; then
+    pass "just dev opencode runs opencode once, standalone, with the build on PATH and in CLAX_BIN, ~/.clax-dev and the installed plugin"
+else fail "just dev opencode ($line; $(cat "$T/err"))"; fi
 
 : > "$T/calls"
 if CLAX_DEV_BIN="$T/clax-build" PATH="$FAKE:$PATH" CLAX_HOME="$T/mine" "$HERE/dev.sh" pi >/dev/null 2>&1 \

@@ -37,6 +37,7 @@ jobs:
           cache-dependency-path: |
             web/pnpm-lock.yaml
             plugins/pi/pnpm-lock.yaml
+            plugins/opencode/pnpm-lock.yaml
       - run: scripts/quality_gates.sh
       # A failed browser test's error context, screenshot and trace.
       - if: failure()

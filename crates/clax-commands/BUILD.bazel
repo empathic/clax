@@ -5,6 +5,7 @@ cargo_package(
     # (src/commands/doctor_agent.rs).
     compile_data = [
         "//plugins:embedded",
+        "//plugins/opencode:embedded",
         "//plugins/pi:embedded",
     ],
     # The launcher the unit tests' bundle carries (src/lib.rs) and the shell

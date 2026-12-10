@@ -15,6 +15,7 @@ cargo_package(
     test_data = [
         "//:marketplaces",
         "//plugins:embedded",
+        "//plugins/opencode:embedded",
         "//plugins/pi:embedded",
         "//plugins/pi:test_fixtures",
         "//scripts:all",

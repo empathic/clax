@@ -270,6 +270,9 @@ than copied. `scripts/pnpm-lock-check.py` fails when a `package.json` and
 its lockfile disagree. Node is the toolchain `MODULE.bazel` pins (22, as
 CI's native job uses); the real-Pi Rust tests get it as `CLAX_TEST_NODE`.
 
+`plugins/opencode/` has a lockfile too (`@npm_opencode`), for its type-check
+alone: the plugin imports no package at run time.
+
 ## Browser tests
 
 The browser tests and time to usable run on a Chromium pinned by checksum
@@ -635,7 +638,7 @@ Performance gates nothing in either (`just perf` measures on demand).
 
 | `quality_gates.sh` gate | Under Bazel (`--ci`) |
 |---|---|
-| web pnpm install, pi pnpm install | `scripts/pnpm-lock-check.py web plugins/pi`; rules_js installs from each lockfile |
+| web pnpm install, pi pnpm install, opencode pnpm install | `scripts/pnpm-lock-check.py web plugins/pi plugins/opencode`; rules_js installs from each lockfile |
 | web build | `//web:dist`, `//web:dist_extension` (inputs of the tests and the binaries that embed them) |
 | web sdk build | `//web:dist_sdk` (its own action, an input of `//web:sdk_package` and `//web:bundle_size`) |
 | web unit | `//web:unit` |
@@ -644,6 +647,7 @@ Performance gates nothing in either (`just perf` measures on demand).
 | web lint | `//web:lint` |
 | web typecheck | `//web:typecheck` |
 | pi extension | `//plugins/pi:typecheck`, `//plugins/pi:test` |
+| opencode plugin | `//plugins/opencode:typecheck`, `//plugins/opencode:test` |
 | playwright browser, web e2e | `//web:e2e_gesture`, `//web:e2e_chrome_overlay`, `//web:e2e_rest` (Chromium from `@chromium//:browsers`) |
 | build clax, build tests | the build of `//crates/...` in the one `bazel test` |
 | cargo nextest (or cargo test) | every Rust test target, `tests(//crates/...)`, the integration tests in a few targets per crate |
