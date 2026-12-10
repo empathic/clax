@@ -20,7 +20,7 @@ export const BOARD_FILES: Record<string, string> = {
 export function currentPack(over: Partial<PackEntry> = {}): PackEntry {
   return {
     name: "board", hash: HASH2, version: 4, current: true, runs: 0, clax_pack: "1.0", data: 1,
-    tests: { build: "b", status: "passed", passed: 2, total: 2, accepted: null, binds: true, why: null },
+    tests: { build: "b", status: "passed", passed: 2, total: 2, binds: true, why: null },
     needs: { db: { read: ["cards", "columns"], write: ["cards", "columns"] } },
     operations: [
       { name: "board.cards", access: "read", waits: false, answered_by: "library" },

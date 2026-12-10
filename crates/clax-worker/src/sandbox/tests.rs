@@ -259,6 +259,11 @@ fn the_documented_cases_are_conformance_cases() {
     for (name, _, _) in PLATFORM_DIFFERENCES {
         assert!(names.contains(name), "{name}");
     }
+    let services: Vec<&str> = clax_bot_sandbox::service_conformance::cases()
+        .iter()
+        .map(|c| c.name)
+        .collect();
+    let names: HashSet<&str> = names.into_iter().chain(services).collect();
     for (name, _) in PLATFORM_ONLY {
         assert!(names.contains(name), "{name}");
     }
@@ -445,8 +450,11 @@ fn a_call_the_host_has_no_answer_to_parks_the_run_with_what_it_did() {
 
 /// What a library observes on the Worker beside the shared service
 /// JavaScript (pinned with [`clax_pack_run::LIBRARY_RUNTIME`] in
-/// `crates/clax-pack-run/src/tests/build.rs`): the service's driver and
-/// the job it takes for each call. A change to either fails here until
+/// `crates/clax-pack-run/src/tests/build.rs`): the service's driver, the
+/// job it takes for each call, and the whole `WorkerCode` the service is
+/// loaded with ([`service_code_json`]: the compatibility date, which turns
+/// workerd's and V8's behaviours on or off, the CPU limit, no outbound
+/// network, each module's kind and text). A change to any fails here until
 /// `LIBRARY_RUNTIME` is raised (or the change is judged not to alter what
 /// a library observes) and these digests are pinned again, so the
 /// `workers-v8` build key never reads results of the old behaviour.
@@ -474,12 +482,14 @@ fn the_service_driver_and_its_job_pin_the_library_runtime() {
             digest(SERVICE_DRIVER_JS).as_str(),
             digest(&invocation_json(&call, &["board.move".into()], &limits)).as_str(),
             digest(&service_driver_module(&spec, &["token".into()])).as_str(),
+            digest(&service_code_json(&spec, &["token".into()]).to_string()).as_str(),
         ),
         (
-            6,
+            7,
             "425dbec99162cbcfefbfeb247a2b114f23a126eec357523f4652d3d7762ab7dd",
             "c0ed9d1f881b68ae6e8a296c0d90526f401ecef8b2d99c3f8c18383bef6f3802",
             "bf4f4235ba96724139f9526dbd4c2fc65a0601ad9efd4abd2bdea564f2f7b41b",
+            "284b96f86a63f6aca351466f37257faac28a8f4ffb9fec8eb740d18055a6d461",
         ),
         "what a library observes on the Worker changed: raise LIBRARY_RUNTIME \
          (crates/clax-pack-run/src/build.rs) and pin the new digests here and in \

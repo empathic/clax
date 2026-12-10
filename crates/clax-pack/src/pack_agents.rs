@@ -11,6 +11,10 @@
 //! nothing (5.1). For a variant, the run holds the operations of *B* that
 //! its `allow` matches, and each of its patterns must match one of *B*
 //! (6.5 rule 2). The starter's narrows further where the run is started.
+//!
+//! Who may start it is its `start` level (the base's, or a variant's at or
+//! above it): the caller's level on the clax is compared with it where
+//! the run is started.
 
 use crate::Text;
 use crate::entries::LibraryTest;
@@ -22,6 +26,7 @@ use crate::surface::{PackSurface, read_surface};
 use crate::variant::Variant;
 use crate::version::Version;
 use clax_core::config::ModelTier;
+use clax_core::db::Level;
 use clax_surface::json::quoted;
 use clax_surface::{Definition, Pattern, Reserved, RunScope};
 use std::collections::BTreeMap;
@@ -33,7 +38,8 @@ pub enum StartCode {
     UnknownAgent,
     /// S2: a variant's pattern matches nothing its base allows.
     AgentStale,
-    /// S3: a variant's tier or a limit is above its base's.
+    /// S3: a variant's tier or a limit is above its base's, or its start
+    /// level below its base's.
     AgentWidens,
     /// S4: a tier this Clax does not have, or a limit beyond its own.
     InvalidSettings,
@@ -204,6 +210,9 @@ pub struct Resolved {
     /// The run's own limits: the variant's where it gives one, else the
     /// base's.
     pub limits: Limits,
+    /// The lowest db level whose caller may start it: the variant's where
+    /// it gives one (never below its base's), else the base's.
+    pub start: Level,
 }
 
 /// The tier named `name` (`default` when `None`), when it is one this
@@ -285,6 +294,7 @@ pub fn resolve(
     let mut held = base_ops.clone();
     let mut tier_name = a.model.as_deref();
     let mut limits = a.limits;
+    let mut start = a.start;
     if let Some((path, v)) = variant {
         if let Some(allow) = &v.allow {
             let stale: Vec<String> = allow
@@ -317,6 +327,19 @@ pub fn resolve(
                 ));
             }
             tier_name = Some(m);
+        }
+        if let Some(mine) = v.start {
+            if mine < a.start {
+                return Err(refused(
+                    StartCode::AgentWidens,
+                    format!(
+                        "{path}: /start: `{}` is below its base's level, `{}`; a variant may raise who starts it, never lower it",
+                        mine.as_str(),
+                        a.start.as_str()
+                    ),
+                ));
+            }
+            start = mine;
         }
         let given = limits_of(&v.limits, env);
         let own = limits_of(&a.limits, env);
@@ -363,6 +386,7 @@ pub fn resolve(
         ops: held,
         tier: tier_of(tier_name, name, env)?,
         limits,
+        start,
     })
 }
 

@@ -84,7 +84,9 @@ pub use call::{
     LibraryCall, LibraryEnd, LibraryLimits, LibraryOutcome, LibraryUsage, call_library,
     call_library_at,
 };
-pub use case::{ATTEMPTS, run_case, run_cases};
+pub use case::{
+    ATTEMPTS, run_case, run_case_for, run_case_metered, run_cases, run_cases_for, run_cases_metered,
+};
 pub use deps::{Deps, Flat, Level, MemoryLevel, Tree, service_spec};
 pub use docs::{InnerWrite, LibraryDocs, ScratchDocs, gate_error};
 pub use host::{

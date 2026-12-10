@@ -457,7 +457,6 @@ mod l10 {
             "agent" => include_str!("../../../clax-http/src/agent.rs"),
             "mcp" => include_str!("mcp.rs"),
             "people" => include_str!("people.rs"),
-            "pack_tests" => include_str!("pack_tests.rs"),
             "permissions" => include_str!("permissions.rs"),
             "feedback_integration" => include_str!("../integrations/feedback.rs"),
             _ => return None,
@@ -1552,24 +1551,24 @@ mod agents {
                 Some((Comments, "send")),
             ),
             // Runs of a clax's own agents (step 7 of the packs design):
-            // sent work as a thread is to ClaxBot.
+            // reading the clax; who starts is the agent's start level.
             (
                 "POST",
                 "/api/artifacts/{aid}/agent-runs",
                 Own,
-                Some((Comments, "send")),
+                Some((Artifacts, "read")),
             ),
             (
                 "GET",
                 "/api/artifacts/{aid}/agent-runs/{run}",
                 Own,
-                Some((Comments, "read")),
+                Some((Artifacts, "read")),
             ),
             (
                 "POST",
                 "/api/artifacts/{aid}/agent-runs/{run}/cancel",
                 Own,
-                Some((Comments, "send")),
+                Some((Artifacts, "read")),
             ),
             // A pack's evals: who answers for the clax and their agents,
             // which the handler checks.

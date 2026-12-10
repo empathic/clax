@@ -436,16 +436,19 @@ pub fn line_labels(st: &Store) -> clax_core::Result<BTreeMap<String, (String, Un
 
 /// The label and unit of usage line `line` by `labels` (from
 /// [`line_labels`]): its cost line's; for a pack's library compute line
-/// without one, `Library compute (<pack>)` in the unit of the line it is
-/// priced as ([`clax_store::credits::fallback_line`]); else the line's ID
-/// and no unit.
+/// without one, `Library compute (<pack>)`, and for its tests line `Tests
+/// compute (<pack>)`, in the unit of the line it is priced as
+/// ([`clax_store::credits::fallback_line`]); else the line's ID and no
+/// unit.
 fn line_label(labels: &BTreeMap<String, (String, Unit)>, line: &str) -> (String, Option<Unit>) {
-    use clax_store::credits::{fallback_line, library_pack};
+    use clax_store::credits::{fallback_line, library_pack, tests_pack};
     if let Some((l, u)) = labels.get(line) {
         return (l.clone(), Some(*u));
     }
-    let Some(pack) = library_pack(line) else {
-        return (line.to_string(), None);
+    let label = match (library_pack(line), tests_pack(line)) {
+        (Some(pack), _) => format!("Library compute ({pack})"),
+        (None, Some(pack)) => format!("Tests compute ({pack})"),
+        (None, None) => return (line.to_string(), None),
     };
     let mut at = line;
     let unit = loop {
@@ -457,7 +460,7 @@ fn line_label(labels: &BTreeMap<String, (String, Unit)>, line: &str) -> (String,
             None => break None,
         }
     };
-    (format!("Library compute ({pack})"), unit)
+    (label, unit)
 }
 
 /// A line total `{line, label, unit, qty, credits_milli}` (with `extra`'s
@@ -1060,7 +1063,8 @@ pub fn run_active(id: &str) -> CoreError {
 /// today), then that ClaxBot may start a run for `person` on it
 /// now ([`Bot::refusal_on`], the model's price included); else the
 /// refusal's error (403 class), recorded as `bot.refused {person, reason,
-/// artifact}` under `ctx`, with `artifact` for a run on one. Answers the
+/// artifact}` under `ctx`, with `artifact` for a run on one (and recorded
+/// nowhere with no `ctx`: a question, which starts nothing). Answers the
 /// key the run will run on and the model it takes.
 ///
 /// # Errors
@@ -1068,7 +1072,7 @@ pub fn run_active(id: &str) -> CoreError {
 pub fn admit_run(
     st: &Store,
     bot: &Bot,
-    ctx: &AuditCtx,
+    ctx: Option<&AuditCtx>,
     person: &str,
     artifact: Option<&str>,
     tier: ModelTier,
@@ -1076,7 +1080,9 @@ pub fn admit_run(
     let settings = clax_bot::RunSettings::from_store(st)?;
     let model = model_for(&settings, tier)?;
     if let Some(code) = bot.refusal_on(st, person, settings, &model)? {
-        st.record_refused(ctx, person, code, artifact)?;
+        if let Some(ctx) = ctx {
+            st.record_refused(ctx, person, code, artifact)?;
+        }
         return Err(refused_error(st, person, code)?);
     }
     let key_source = key_source(st, bot, person)?.unwrap_or(KeySource::Instance);
@@ -1128,8 +1134,14 @@ pub fn start_run(
             other => other,
         })?;
     }
-    let (key_source, model) =
-        admit_run(st, bot, ctx, person, Some(aid.as_str()), ModelTier::Default)?;
+    let (key_source, model) = admit_run(
+        st,
+        bot,
+        Some(ctx),
+        person,
+        Some(aid.as_str()),
+        ModelTier::Default,
+    )?;
     if kept.is_some() {
         crate::bot::kept_allowed(
             st,

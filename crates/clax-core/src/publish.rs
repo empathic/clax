@@ -128,6 +128,10 @@ pub struct ValidatedPublish {
     /// version's `clax.json` instead ([`crate::manifest::render_over`]),
     /// keeping that file's `bot`.
     pub manifest_rendered: bool,
+    /// The ClaxBot run and its step whose `draft.publish` makes this
+    /// version (the caller fills it): its packs' test cases are charged
+    /// there ([`crate::packs::Payer::Run`]).
+    pub run: Option<(String, i64)>,
 }
 
 impl ValidatedPublish {
@@ -824,6 +828,7 @@ pub fn validate(req: PublishRequest) -> Result<ValidatedPublish> {
         step: None,
         publish_key: None,
         manifest_rendered,
+        run: None,
     })
 }
 

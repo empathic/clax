@@ -573,7 +573,12 @@ struct Metered {
     library_cpu_us: u64,
     seen: Arc<std::sync::Mutex<Vec<(String, u8, u64)>>>,
     services: Arc<std::sync::atomic::AtomicU32>,
+    scripts: Arc<std::sync::Mutex<Vec<Reserved>>>,
 }
+
+/// What a [`Metered`] sandbox keeps of a script: whether it may publish,
+/// whether its `clax` has `draft.publish`, and the person it runs for.
+type Reserved = (bool, bool, Option<String>);
 
 impl Metered {
     fn new(inner: Arc<dyn Sandbox>, library_cpu_us: u64) -> Metered {
@@ -582,6 +587,7 @@ impl Metered {
             library_cpu_us,
             seen: Arc::default(),
             services: Arc::default(),
+            scripts: Arc::default(),
         }
     }
 }
@@ -599,6 +605,14 @@ impl Sandbox for Metered {
             script.title.clone(),
             u8::from(script.serves),
             limits.cpu_ms,
+        ));
+        self.scripts.lock().unwrap().push((
+            script.publishes,
+            script
+                .ops
+                .as_ref()
+                .is_some_and(|ops| ops.iter().any(|op| op == "draft.publish")),
+            script.person.clone(),
         ));
         let roomy = clax_bot_sandbox::Limits {
             cpu_ms: 60_000,
@@ -829,4 +843,25 @@ async fn a_step_script_reserves_its_one_library_service() {
         .await;
     let seen = sandbox.seen.lock().unwrap().clone();
     assert_eq!((seen[0].0.as_str(), seen[0].1), ("Plain", 0), "{seen:?}");
+}
+
+/// A step's script is run for its run's person, and is given room for a
+/// publish's case exactly when its `clax` has `draft.publish`, inside
+/// which a version's pack suite runs.
+#[tokio::test]
+async fn a_step_script_is_its_runs_persons_and_reserves_a_case_when_it_may_publish() {
+    let env = Env::new().await;
+    let sandbox = Arc::new(Metered::new(env.sandbox.clone(), 1));
+    let (_, deps) = bound_run(&env, sandbox.clone());
+    let plain = env.run();
+    env.api.push(env.script_turn("tu_1", "Plain", "return 1;"));
+    env.api.push(finish_turn("done"));
+    env.drive(&deps, &plain, &clax_store::bot_runs::DriverId::mint())
+        .await;
+    let scripts = sandbox.scripts.lock().unwrap().clone();
+    assert_eq!(
+        scripts,
+        [(true, true, Some(clax_store::roles::OWNER.to_string()))],
+        "(publishes, has draft.publish, person)"
+    );
 }

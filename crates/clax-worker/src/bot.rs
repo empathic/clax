@@ -125,13 +125,19 @@ pub fn kek_of(secret: &str) -> Result<Option<Kek>, &'static str> {
 }
 
 /// ClaxBot's sandbox on this Worker: [`crate::sandbox::LoaderSandbox`]
-/// over the `LOADER` binding, whose `clax` has the API's operations.
+/// over the `LOADER` binding, whose `clax` has the API's operations, a
+/// person's share of its isolates made of `per_person`
+/// ([`crate::sandbox::LoaderSandbox::with_per_person`]).
 ///
 /// # Errors
 /// Why the sandbox refused the operations.
 #[cfg(target_arch = "wasm32")]
-pub fn sandbox(env: &worker::Env) -> Result<Arc<dyn Sandbox>, String> {
-    let s = crate::sandbox::LoaderSandbox::from_env(env, clax_bot::api::op_names())?;
+pub fn sandbox(
+    env: &worker::Env,
+    per_person: Arc<std::sync::atomic::AtomicU32>,
+) -> Result<Arc<dyn Sandbox>, String> {
+    let s = crate::sandbox::LoaderSandbox::from_env(env, clax_bot::api::op_names())?
+        .with_per_person(per_person);
     Ok(Arc::new(s))
 }
 
@@ -140,7 +146,10 @@ pub fn sandbox(env: &worker::Env) -> Result<Arc<dyn Sandbox>, String> {
 /// # Errors
 /// Always, natively.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn sandbox(_env: &worker::Env) -> Result<Arc<dyn Sandbox>, String> {
+pub fn sandbox(
+    _env: &worker::Env,
+    _per_person: Arc<std::sync::atomic::AtomicU32>,
+) -> Result<Arc<dyn Sandbox>, String> {
     Err("the Worker Loader sandbox is a Worker's (wasm32)".into())
 }
 
@@ -152,15 +161,20 @@ pub fn sandbox(_env: &worker::Env) -> Result<Arc<dyn Sandbox>, String> {
 /// runs under (`clax_pack_run::LibraryLimits`'s default is
 /// [`clax_bot_sandbox::Limits`]'s), so the suite's budget
 /// (`clax_server::pack_tests::Tests::budget`) leaves room for two attempts
-/// of the case under way.
+/// of the case under way. A person's share of its isolates is made of
+/// `per_person`, as [`sandbox`]'s.
 ///
 /// # Errors
 /// Why the sandbox refused the operations.
 #[cfg(target_arch = "wasm32")]
-pub fn pack_tests(env: &worker::Env) -> Result<clax_server::pack_tests::SandboxTests, String> {
+pub fn pack_tests(
+    env: &worker::Env,
+    per_person: Arc<std::sync::atomic::AtomicU32>,
+) -> Result<clax_server::pack_tests::SandboxTests, String> {
     let watchdog = crate::sandbox::Watchdog::default();
     let sandbox = crate::sandbox::LoaderSandbox::from_env(env, clax_bot::api::op_names())?
-        .with_watchdog(watchdog);
+        .with_watchdog(watchdog)
+        .with_per_person(per_person);
     let wall = watchdog.deadline_ms(clax_bot_sandbox::Limits::default().cpu_ms);
     Ok(clax_server::pack_tests::SandboxTests::new(
         Arc::new(sandbox),
@@ -174,7 +188,10 @@ pub fn pack_tests(env: &worker::Env) -> Result<clax_server::pack_tests::SandboxT
 /// # Errors
 /// Always, natively.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn pack_tests(_env: &worker::Env) -> Result<clax_server::pack_tests::SandboxTests, String> {
+pub fn pack_tests(
+    _env: &worker::Env,
+    _per_person: Arc<std::sync::atomic::AtomicU32>,
+) -> Result<clax_server::pack_tests::SandboxTests, String> {
     Err("the Worker Loader sandbox is a Worker's (wasm32)".into())
 }
 
@@ -331,14 +348,23 @@ impl clax_http::bot::Runs for Kicks {
 
 /// The run settings on the Worker: the instance settings in the database
 /// (the admin pages', [`clax_http::bot::Settings`] with no configured
-/// overrides), with the hosted infrastructure lines charged.
+/// overrides), with the hosted infrastructure lines charged. Each read
+/// stores `per_person_concurrency` in `per_person`, which the object's
+/// sandboxes make a person's share of the isolates in flight of
+/// ([`crate::sandbox::LoaderSandbox::with_per_person`]).
 pub struct StoredSettings {
     pub inner: clax_http::bot::Settings,
+    pub per_person: Arc<std::sync::atomic::AtomicU32>,
 }
 
 impl SettingsSource for StoredSettings {
     fn settings(&self) -> clax_core::Result<RunSettings> {
-        Ok(hosted_settings(self.inner.settings()?))
+        let s = hosted_settings(self.inner.settings()?);
+        self.per_person.store(
+            s.per_person_concurrency,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        Ok(s)
     }
 }
 
@@ -470,6 +496,11 @@ pub struct Parts {
     /// `clax_server::bot::page_calls`); none: a pack binding is served by
     /// no provider.
     pub packs: Option<clax_http::state::AppState>,
+    /// Where each read of the instance settings stores
+    /// `per_person_concurrency` ([`StoredSettings::per_person`]): the
+    /// value `sandbox` and the pack check's sandbox were made with
+    /// ([`sandbox`], [`pack_tests`]).
+    pub per_person: Arc<std::sync::atomic::AtomicU32>,
 }
 
 impl WorkerBot {
@@ -484,7 +515,12 @@ impl WorkerBot {
                 // A hosted run is shown no image.
                 model_takes_images: false,
             },
+            per_person: parts.per_person,
         });
+        // The shares start from the stored setting, not its default.
+        if let Err(e) = settings.settings() {
+            tracing::warn!("clax-worker: reading the run settings: {e}");
+        }
         let deps = Deps::new(
             parts.store.clone(),
             MessagesClient::new(),
@@ -513,6 +549,13 @@ impl WorkerBot {
             started: Cell::new(false),
         };
         (bot, kicks)
+    }
+
+    /// Where each read of the instance settings stores
+    /// `per_person_concurrency` ([`Parts::per_person`]).
+    #[must_use]
+    pub fn per_person(&self) -> Arc<std::sync::atomic::AtomicU32> {
+        self.settings.per_person.clone()
     }
 
     /// The driver's ID (this incarnation's).

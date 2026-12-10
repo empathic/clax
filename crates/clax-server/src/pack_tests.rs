@@ -19,26 +19,52 @@
 //!   `pack_test_results` (`clax_store::pack_tests`). A `passed` hash runs
 //!   nothing again, nor does a `failed` one, which is refused from its kept
 //!   report; an `inconclusive` one runs again at the next version that
-//!   carries it, unless the person who answers for the clax accepted it on
-//!   this build (`PUT /api/artifacts/<id>/pack-tests/<hash>`), and then it
-//!   passes. A pack the clax's current version (for a fork, its
-//!   source's) carries at the same hash is not judged again at a publish:
+//!   carries it, and so at each later publish of the clax until its
+//!   cases can be decided: nothing accepts undecided tests, and such a
+//!   version is refused. A pack the clax's current version (for a fork, its
+//!   source's) carries at the same hash is never refused at a publish:
 //!   failed on this build, no new run binds it ([`Tests::bindable`]),
-//!   and the clax still takes versions.
+//!   and the clax still takes versions. One the clax's current version
+//!   carries with no decided result on this build (inconclusive, or none
+//!   kept) has its cases run again at each publish, a
+//!   republish of the same files included, within the publish's budget,
+//!   when whoever answers for the clax can be charged for it;
+//!   a fork runs nothing for its source's packs.
 //! - **Only a passed hash runs.** A hash binds into a new run or a page's
 //!   registration only once its tests passed on this build
-//!   ([`Tests::bindable`]): one accepted undecided ("publish anyway") is
-//!   published and binds nothing, and no request runs its tests again on
-//!   this build; after a new build, the current version's hash binds
-//!   nothing until its suite, started once in the background by the first
-//!   request that finds no result there, passes there. Only library tests run at a publish: a pack with none (no
+//!   ([`Tests::bindable`]): no request runs an undecided hash's tests
+//!   again on this build, only the clax's next publish; after a new build, the
+//!   current version's hash binds nothing until its suite, started once in
+//!   the background by the first request that finds no result there (or
+//!   run by the clax's next publish), passes there. Only library tests run at a publish: a pack with none (no
 //!   case, or evals alone) runs nothing and is kept `passed` with `total`
 //!   0, and an eval is never listed in a report.
+//! - **Charged.** Test compute is metered like any other: each pack's
+//!   cases' compute (`clax_pack_run::LibraryUsage::compute`, CPU at the
+//!   service's memory) is charged on its tests line
+//!   (`clax_store::credits::tests_line`, `tests.compute.<pack>`) to who
+//!   pays for the suite ([`Payer`]). A pack a version brings (new, or
+//!   changed by it) is paid for by the person the publish acts for (an
+//!   agent's person), or the ClaxBot run whose `draft.publish` made the
+//!   version (on its step), or, for a version Clax made itself, whoever
+//!   answers for the clax (on a hosted Clax its maker, on a person's own
+//!   the owner): a payer whose week's credits are used up (and not
+//!   unenforced) is refused `credits_exhausted` before any case runs, as a
+//!   run is. A carried pack's run again, and the background suite of a new
+//!   build, are the clax's own: whoever answers for it pays (on their own
+//!   run's step when that run published), never a collaborator who
+//!   published; when they cannot be charged, that suite is not run (the
+//!   publish goes on, the pack stays undecided and binds nothing) and the
+//!   next publish, or request, that finds it undecided tries again. The key source is the payer's
+//!   (`Store::key_source_of`), as a library call's is: on a person's own
+//!   key a line that applies to the instance's key alone is recorded and
+//!   not billed. A kept result runs nothing, and charges nothing.
 //! - **Refused.** A version with a failed case is refused `tests_failed`
 //!   (400); one with no failed case and an undecided one, `tests_inconclusive`
-//!   (409), each undecided pack with `accept`, the route that accepts it.
+//!   (409): the person fixes the case or the library, or publishes again
+//!   when the suite can be decided.
 //!   The error object's `packs` lists each pack with a case that did not
-//!   pass: `{pack, hash, build, passed, total, cases, more?, accept?}`, and
+//!   pass: `{pack, hash, build, passed, total, cases, more?}`, and
 //!   each such case `{name, test, status, why?, expected, got, documents:
 //!   {missing, unexpected, differ: [{path, expected, got}]}, logs, cut?}`.
 //! - **Bounds.** Each value, message and log line is cut to
@@ -52,7 +78,8 @@ use chrono::{DateTime, Utc};
 use clax_bot_sandbox::Sandbox;
 use clax_core::ArtifactId;
 use clax_core::packs::{
-    Bindable, CODE_TESTS_FAILED, CODE_TESTS_INCONCLUSIVE, PackRefused, VersionPack, VersionTree,
+    Bindable, CODE_TESTS_FAILED, CODE_TESTS_INCONCLUSIVE, PackRefused, Payer, VersionPack,
+    VersionTree,
 };
 use clax_core::working::Clock;
 use clax_core::{CoreError, Result};
@@ -65,10 +92,6 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-/// What a refusal of undecided tests adds for a clax that does not exist
-/// yet, which has nothing to accept them on.
-pub const NEW_CLAX: &str = ". A new clax cannot accept its packs' undecided tests: publish it without the pack in clax.json's bot.packs, then list the pack in a later version and accept its tests there";
-
 /// The most bytes of JSON a pack's report, and a refusal's `packs`, take:
 /// 64 KiB. A pack's cases are not counted by any bound (each value, message
 /// and log line is cut to [`MESSAGE_BYTES`], but a pack may hold any number
@@ -80,7 +103,7 @@ pub const DETAIL_BYTES: usize = 64 * 1024;
 /// How many test results no version carries on this build are kept
 /// (`clax_store::Store::keep_pack_test_result`'s `keep_others`): a refused
 /// version's failed result, answered from at its next publish, and an
-/// undecided one a person may accept ("publish anyway"). No existing bound
+/// undecided one. No existing bound
 /// governs how many such rows are kept; this one keeps the table from
 /// growing with every refused pack.
 pub const KEPT_UNCARRIED: usize = 32;
@@ -90,6 +113,15 @@ pub const KEPT_UNCARRIED: usize = 32;
 #[must_use]
 pub fn daemon_build() -> String {
     build_key(crate::bot::sandbox_engine())
+}
+
+/// The build `st`'s installed check keeps and reads its packs' test
+/// results under (`Store::pack_tests_build`, its runner's), or
+/// [`daemon_build`] when the check runs no tests: what a start and the
+/// packs read read.
+#[must_use]
+pub fn kept_build(st: &Store) -> String {
+    st.pack_tests_build().unwrap_or_else(daemon_build)
 }
 
 /// A pack's cases, run and judged: by case name, in name order.
@@ -113,6 +145,22 @@ pub trait PackTests: Send + Sync {
     /// `packs` are the version's valid packs, those `pack` depends on
     /// among them (reference 8.10).
     async fn run(&self, pack: &ValidPack, packs: &[ValidPack], names: &[String]) -> CaseResults;
+
+    /// [`PackTests::run`], with the compute its cases used, in script
+    /// compute's base (MiB·ms, `clax_pack_run::LibraryUsage::compute`):
+    /// what the suite is charged, its cases' services run for `payer`, the
+    /// person key whose share of a bounded sandbox they draw on
+    /// (`clax_pack_run::run_cases_for`). A runner that measures nothing
+    /// answers 0.
+    async fn run_metered(
+        &self,
+        pack: &ValidPack,
+        packs: &[ValidPack],
+        names: &[String],
+        _payer: Option<&str>,
+    ) -> (CaseResults, i64) {
+        (self.run(pack, packs, names).await, 0)
+    }
 }
 
 /// The sandbox [`SandboxTests`] runs the cases in, `Send + Sync` as
@@ -209,10 +257,27 @@ impl PackTests for SandboxTests {
     }
 
     async fn run(&self, pack: &ValidPack, packs: &[ValidPack], names: &[String]) -> CaseResults {
+        self.run_metered(pack, packs, names, None).await.0
+    }
+
+    async fn run_metered(
+        &self,
+        pack: &ValidPack,
+        packs: &[ValidPack],
+        names: &[String],
+        payer: Option<&str>,
+    ) -> (CaseResults, i64) {
         let (sandbox, owned, picked) = (Arc::clone(&self.sandbox), pack.clone(), names.to_vec());
-        let deps = packs.to_vec();
+        let (deps, person) = (packs.to_vec(), payer.map(str::to_string));
         let job = move || async move {
-            clax_pack_run::run_cases(sandbox.as_ref(), &owned, &deps, &picked).await
+            clax_pack_run::run_cases_metered(
+                sandbox.as_ref(),
+                &owned,
+                &deps,
+                &picked,
+                person.as_deref(),
+            )
+            .await
         };
         // A Worker has one event loop and no blocking pool: the cases run
         // in the check's own future.
@@ -229,12 +294,15 @@ impl PackTests for SandboxTests {
                 return job().await;
             }
             let Some(rt) = self.runtime.clone() else {
-                return undecided(pack, names, "no runtime runs the cases here");
+                return (undecided(pack, names, "no runtime runs the cases here"), 0);
             };
             let on = rt.clone();
             match rt.spawn_blocking(move || on.block_on(job())).await {
-                Ok(results) => results,
-                Err(e) => undecided(pack, names, &format!("the cases' run ended early ({e})")),
+                Ok(ran) => ran,
+                Err(e) => (
+                    undecided(pack, names, &format!("the cases' run ended early ({e})")),
+                    0,
+                ),
             }
         }
     }
@@ -256,8 +324,11 @@ pub struct Tests {
     /// check was made on.
     runtime: Option<clax_rt::Handle>,
     /// The `(hash, build)` whose suite is being decided in the background:
-    /// one suite at a time for each.
+    /// one suite at a time for each; one that could not be decided stays.
     deciding: Arc<Mutex<HashSet<(String, String)>>>,
+    /// Whether the daemon is hosted: who answers for a clax, and so pays
+    /// for a suite no person made, is then its maker ([`Tests::answerer`]).
+    hosted: bool,
 }
 
 impl Tests {
@@ -278,7 +349,71 @@ impl Tests {
             publish_timeout,
             runtime: clax_rt::Handle::try_current().ok(),
             deciding: Arc::new(Mutex::new(HashSet::new())),
+            hosted: false,
         }
+    }
+
+    /// These tests, on a hosted daemon when `hosted` ([`Tests::answerer`]).
+    #[must_use]
+    pub fn hosted(self, hosted: bool) -> Tests {
+        Tests { hosted, ..self }
+    }
+
+    /// Who answers for clax `id`, and so pays for a suite no person or run
+    /// made: on a hosted daemon its maker (`artifacts.person`, the owner
+    /// when none), on a person's own Clax the owner.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn answerer(&self, st: &Store, id: &ArtifactId) -> Result<String> {
+        let owner = clax_store::roles::OWNER.to_string();
+        if !self.hosted {
+            return Ok(owner);
+        }
+        Ok(st.artifact_maker(id)?.unwrap_or(owner))
+    }
+
+    /// That `payer` can pay for a suite: refused `credits_exhausted`, the
+    /// refusal a run's start gives (`routes::bot::refused_error`), when
+    /// their week's credits are used up and their usage is enforced.
+    ///
+    /// # Errors
+    /// As above; the store's.
+    fn admit(st: &Store, payer: &Payer) -> Result<()> {
+        let person = payer.person();
+        if !Tests::can_pay(st, person)? {
+            return Err(crate::routes::bot::refused_error(
+                st,
+                person,
+                "credits_exhausted",
+            )?);
+        }
+        Ok(())
+    }
+
+    /// Whether `person` can be charged for a suite now: their week's
+    /// credits are not used up, or their usage is unenforced.
+    ///
+    /// # Errors
+    /// The store's.
+    fn can_pay(st: &Store, person: &str) -> Result<bool> {
+        Ok(st.flags_of(person)?.claxbot_unenforced || !st.week_usage_now(person)?.exhausted)
+    }
+
+    /// Charges `payer` `compute` (MiB·ms) of `pack`'s cases on its tests
+    /// line, at their key source.
+    ///
+    /// # Errors
+    /// The store's.
+    fn charge(st: &Store, payer: &Payer, pack: &str, compute: i64) -> Result<()> {
+        if compute <= 0 {
+            return Ok(());
+        }
+        let ks = st.key_source_of(payer.person())?;
+        let usage =
+            clax_store::credits::Metered::new(clax_store::credits::tests_line(pack), compute, ks);
+        st.charge_pack_tests(payer, &[usage])?;
+        Ok(())
     }
 
     /// A daemon's: [`SandboxTests::for_daemon`] over `state`'s store, its
@@ -292,6 +427,7 @@ impl Tests {
             state.question_clock.clone(),
             state.publish_timeout,
         )
+        .hosted(state.hosted.is_some())
     }
 
     /// How long a version's suite may take: the publish's deadline less the
@@ -310,12 +446,14 @@ impl Tests {
 
     /// The library tests of `pack`, one at a time while the suite's budget
     /// lasts from `started`; those not started after it are undecided.
+    /// With the compute they used ([`PackTests::run_metered`]).
     async fn run_within(
         &self,
         pack: &ValidPack,
         packs: &[ValidPack],
         started: DateTime<Utc>,
-    ) -> CaseResults {
+        payer: &Payer,
+    ) -> (CaseResults, i64) {
         let budget = self.budget();
         let names: Vec<String> = pack
             .cases
@@ -323,7 +461,7 @@ impl Tests {
             .filter(|(_, c)| c.test().is_some())
             .map(|(n, _)| n.clone())
             .collect();
-        let mut out = Vec::new();
+        let (mut out, mut compute) = (Vec::new(), 0i64);
         for (i, name) in names.iter().enumerate() {
             let spent = (self.clock.now() - started).to_std().unwrap_or_default();
             if spent >= budget {
@@ -335,13 +473,19 @@ impl Tests {
                 out.extend(undecided(pack, &names[i..], &why));
                 break;
             }
-            out.extend(
-                self.runner
-                    .run(pack, packs, std::slice::from_ref(name))
-                    .await,
-            );
+            let (ran, used) = self
+                .runner
+                .run_metered(
+                    pack,
+                    packs,
+                    std::slice::from_ref(name),
+                    Some(payer.person()),
+                )
+                .await;
+            out.extend(ran);
+            compute = compute.saturating_add(used);
         }
-        out
+        (out, compute)
     }
 
     /// The build these tests keep their results under.
@@ -353,14 +497,20 @@ impl Tests {
     /// Whether `pack`, at version `n` of `id`, may bind into a new run on
     /// this build
     /// (`VersionCheck::bindable`): only when its result here is `passed`.
-    /// `failed` is [`Bindable::Failed`], and `inconclusive` (accepted or
-    /// not) [`Bindable::Inconclusive`]: neither is run again by a request,
-    /// only by a publish that runs the hash's tests. With no result on
-    /// this build (a new build, or one pruned) it is
+    /// `failed` is [`Bindable::Failed`], and `inconclusive`
+    /// [`Bindable::Inconclusive`]: neither is run again by a request;
+    /// an inconclusive one is run again by the clax's next publish. With no
+    /// result on this build (a new build, or one pruned) it is
     /// [`Bindable::Undecided`], and its suite is decided in the
     /// background, once for each hash and build however many requests ask,
     /// so a later request finds it: its files read from version `n`, run
-    /// under the same budget as a publish's, kept as a publish keeps it.
+    /// under the same budget as a publish's, kept as a publish keeps it; a
+    /// pack this build's static checks no longer let in from those files is
+    /// kept `failed`, its report the refusals. A suite whose answerer
+    /// cannot be charged is not started and leaves nothing behind: the
+    /// next request that finds no result tries again. A suite that could
+    /// not be decided (the store's error) is not started again until the
+    /// process is.
     ///
     /// # Errors
     /// The store's.
@@ -380,9 +530,20 @@ impl Tests {
         }
     }
 
+    /// Whether the suite of the pack at `hash` is being decided on `build`
+    /// in the background, or was left so by a store error.
+    #[must_use]
+    pub fn deciding(&self, hash: &str, build: &str) -> bool {
+        self.deciding
+            .lock()
+            .unwrap()
+            .contains(&(hash.to_string(), build.to_string()))
+    }
+
     /// Starts deciding `pack`'s suite on `build` in the background, unless
     /// it is being decided already, a result is kept for it on `build`
-    /// (one kept since the caller read none), or no runtime is at hand.
+    /// (one kept since the caller read none), whoever answers for clax
+    /// `id` cannot be charged for it now, or no runtime is at hand.
     fn decide_later(
         &self,
         st: &Store,
@@ -406,34 +567,71 @@ impl Tests {
             self.deciding.lock().unwrap().remove(&key);
             return kept.map(|_| ());
         }
+        // An answerer who cannot be charged starts nothing and leaves no
+        // mark, so a later request asks again.
+        let payable = self
+            .answerer(st, id)
+            .and_then(|who| Tests::can_pay(st, &who));
+        if !matches!(payable, Ok(true)) {
+            self.deciding.lock().unwrap().remove(&key);
+            return payable.map(|_| ());
+        }
         let (me, id, pack) = (self.clone(), id.clone(), pack.clone());
         rt.spawn(async move {
-            if let Err(e) = me.decide(&id, n, &pack, &build).await {
-                tracing::warn!(
-                    "the tests of the pack {} at {} on {build} were not decided: {e}",
+            match me.decide(&id, n, &pack, &build).await {
+                // Decided, or not charged after all (the answerer's credits
+                // ran out since): either way no longer being decided.
+                Ok(_) => {
+                    me.deciding.lock().unwrap().remove(&key);
+                }
+                // Left in `deciding`: not tried again by every request, only
+                // once this process is started again.
+                Err(e) => tracing::warn!(
+                    "the tests of the pack {} at {} on {build} were not decided, and are not tried again until Clax restarts: {e}",
                     pack.name,
                     pack.hash
-                );
+                ),
             }
-            me.deciding.lock().unwrap().remove(&key);
         });
         Ok(())
     }
 
     /// Runs and keeps `pack`'s suite on `build`, its files read from
-    /// version `n` of `id`.
-    async fn decide(&self, id: &ArtifactId, n: u32, pack: &VersionPack, build: &str) -> Result<()> {
+    /// version `n` of `id`: whether it was decided, `false` when whoever
+    /// answers for the clax could not be charged, nothing run or kept.
+    async fn decide(
+        &self,
+        id: &ArtifactId,
+        n: u32,
+        pack: &VersionPack,
+        build: &str,
+    ) -> Result<bool> {
         let st = self.store.upgrade().ok_or(CoreError::TaskFailed)?;
-        let (report, _) = crate::packs::check_version(&st, id, n).await?;
-        let Some(v) = report
+        let checked = crate::packs::check_version(&st, id, n).await?;
+        let report = &checked.0;
+        let (status, report) = match report
             .valid
             .iter()
             .find(|v| v.name == pack.name && v.hash.to_string() == pack.hash)
-        else {
-            return Ok(());
+        {
+            Some(v) => {
+                // No publish made it: whoever answers for the clax pays,
+                // and a suite they cannot pay for is not started.
+                let payer = Payer::Person(self.answerer(&st, id)?);
+                if !Tests::can_pay(&st, payer.person())? {
+                    return Ok(false);
+                }
+                let (results, compute) = self
+                    .run_within(v, &report.valid, self.clock.now(), &payer)
+                    .await;
+                Tests::charge(&st, &payer, &pack.name, compute)?;
+                report_of(v, build, &results)
+            }
+            // This build's static checks no longer let the pack in: decided
+            // failed, from those checks, so it binds nothing until it is
+            // fixed and published again.
+            None => (TestStatus::Failed, statically_refused(pack, build, report)),
         };
-        let results = self.run_within(v, &report.valid, self.clock.now()).await;
-        let (status, report) = report_of(v, build, &results);
         st.keep_pack_test_result(
             &pack.hash,
             &pack.clax_pack,
@@ -442,12 +640,11 @@ impl Tests {
             &report,
             KEPT_UNCARRIED,
         )?;
-        Ok(())
+        Ok(true)
     }
 
     /// Passes `packs`, those `tree` carries, when each passed its cases on
-    /// this build (or its undecided result was accepted for the artifact);
-    /// else the version's refusal. `valid` gives the packs as the static
+    /// this build; else the version's refusal. `valid` gives the packs as the static
     /// checks read them, asked only when a pack's cases must run.
     ///
     /// # Errors
@@ -463,11 +660,16 @@ impl Tests {
         let build = self.runner.build();
         let started = self.clock.now();
         let mut refused: Vec<(TestStatus, Value)> = Vec::new();
-        let mut to_run: Vec<&VersionPack> = Vec::new();
+        // Each pack whose cases run, and whether the clax carries it now.
+        let mut to_run: Vec<(&VersionPack, bool)> = Vec::new();
         // A pack the clax carries now (for a fork, its source does), at
-        // the same hash, was let in by an earlier publish: it is not
-        // judged again here. Failed on this build, it is out of force
-        // alone (`Tests::bindable`), and the clax still takes versions.
+        // the same hash, was let in by an earlier publish: it is never
+        // refused here. Failed on this build, it is out of force alone
+        // (`Tests::bindable`), and the clax still takes versions. One the
+        // clax itself carries with no decided result on this build
+        // (inconclusive, or none kept) has its cases run
+        // again, the result kept for `Tests::bindable`; a fork's, carried
+        // from its source, runs nothing.
         let exists = st.get_artifact(tree.artifact)?.is_some();
         let now = if exists {
             Some(tree.artifact)
@@ -484,28 +686,79 @@ impl Tests {
                     .map(|p| p.hash),
             );
         }
-        for p in packs.iter().filter(|p| !carried.contains(&p.hash)) {
-            let accepted =
-                || st.pack_tests_accepted_for(tree.artifact, tree.source, &p.hash, &build);
-            match st.pack_test_result(&p.hash, &p.clax_pack, &build)? {
+        for p in packs {
+            let kept = st.pack_test_result(&p.hash, &p.clax_pack, &build)?;
+            if carried.contains(&p.hash) {
+                // A pushed commit checked again runs nothing.
+                let decided = kept
+                    .as_ref()
+                    .is_some_and(|r| r.status != TestStatus::Inconclusive);
+                if exists && !tree.kept_only && !decided {
+                    to_run.push((p, true));
+                }
+                continue;
+            }
+            match kept {
                 Some(r) if r.status == TestStatus::Passed => {}
                 Some(r) if r.status == TestStatus::Failed => refused.push((r.status, r.report)),
-                _ if accepted()? => {}
                 // A pushed commit checked again answers from what was kept.
                 Some(r) if tree.kept_only => refused.push((r.status, r.report)),
-                _ => to_run.push(p),
+                _ => to_run.push((p, false)),
             }
         }
-        if !to_run.is_empty() {
+        // Who pays for each pack's cases. A pack this version brings (new
+        // or changed) is judged for it: its publisher pays, refused before
+        // any case runs when they cannot. A carried pack's run is optional
+        // work on the clax's own pack: whoever answers for the clax pays
+        // (a person who publishes, say, only the page is never charged for
+        // it), and when they cannot be charged it is not run at this
+        // publish, its result left as it is.
+        let mut payers: Vec<(&VersionPack, bool, Payer)> = Vec::new();
+        if to_run.iter().any(|(_, carries)| !carries) {
+            let payer = match &tree.payer {
+                Some(p) => p.clone(),
+                None if exists => Payer::Person(self.answerer(&st, tree.artifact)?),
+                None => Payer::Person(clax_store::roles::OWNER.to_string()),
+            };
+            Tests::admit(&st, &payer)?;
+            payers.extend(
+                to_run
+                    .iter()
+                    .filter(|(_, carries)| !carries)
+                    .map(|(p, _)| (*p, false, payer.clone())),
+            );
+        }
+        if to_run.iter().any(|(_, carries)| *carries) {
+            let answerer = self.answerer(&st, tree.artifact)?;
+            // On the answerer's own run's publish, charged on its step.
+            let payer = match &tree.payer {
+                Some(p) if p.person() == answerer => p.clone(),
+                _ => Payer::Person(answerer),
+            };
+            if Tests::can_pay(&st, payer.person())? {
+                payers.extend(
+                    to_run
+                        .iter()
+                        .filter(|(_, carries)| *carries)
+                        .map(|(p, _)| (*p, true, payer.clone())),
+                );
+            }
+        }
+        if !payers.is_empty() {
             let valid = valid().await?;
-            for p in to_run {
+            for (p, carries, payer) in payers {
                 let v = valid.iter().find(|v| v.name == p.name).ok_or_else(|| {
                     CoreError::invalid(
                         "internal",
                         format!("the pack {} passed and could not be read again", p.name),
                     )
                 })?;
-                let results = self.run_within(v, &valid, started).await;
+                // Under the clax's content lock: a case's isolate is taken
+                // at once or the case ends undecided, never waited for, so
+                // a run waiting on this lock is never waited on here.
+                let (results, compute) =
+                    clax_bot_sandbox::at_once(self.run_within(v, &valid, started, &payer)).await;
+                Tests::charge(&st, &payer, &p.name, compute)?;
                 let (status, report) = report_of(v, &build, &results);
                 let kept = st.keep_pack_test_result(
                     &p.hash,
@@ -515,7 +768,7 @@ impl Tests {
                     &report,
                     KEPT_UNCARRIED,
                 )?;
-                if kept.status != TestStatus::Passed {
+                if kept.status != TestStatus::Passed && !carries {
                     refused.push((kept.status, kept.report));
                 }
             }
@@ -524,10 +777,7 @@ impl Tests {
             return Ok(());
         }
         refused.sort_by(|a, b| a.1["pack"].as_str().cmp(&b.1["pack"].as_str()));
-        // Where an undecided result is accepted: the artifact, or for a
-        // fork the source it carries acceptances from (`now`); a new clax
-        // has none.
-        Err(refusal(now, refused))
+        Err(refusal(refused))
     }
 }
 
@@ -685,9 +935,45 @@ fn report_of(
     (status, report)
 }
 
+/// The failed report of `pack`, carried by a version whose files this
+/// build's static checks (`report`) no longer let it in from: no case run,
+/// and `refused`, the refusals of its files and of `clax.json` (each cut
+/// to [`MESSAGE_BYTES`]), or why none names it.
+fn statically_refused(pack: &VersionPack, build: &str, report: &clax_pack::Report) -> Value {
+    let dir = format!("packs/{}", pack.name);
+    let mut refused: Vec<String> = report
+        .refusals
+        .iter()
+        .filter(|r| {
+            r.file == "clax.json"
+                || r.file
+                    .strip_prefix(&dir)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
+        .map(|r| cut(&r.to_string()))
+        .collect();
+    if refused.is_empty() {
+        refused.push(format!(
+            "this build of Clax does not read the pack at {} from its files",
+            pack.hash
+        ));
+    }
+    json!({
+        "pack": pack.name, "hash": pack.hash, "build": build,
+        "passed": 0, "total": 0, "cases": [], "refused": refused,
+    })
+}
+
 /// One pack's report as a sentence: `packs/board: 1 of 2 tests failed
-/// (move-to-doing)`.
+/// (move-to-doing)`, or for one this build's static checks refused,
+/// `packs/board: refused by this build's checks (<the first refusal>)`.
 fn sentence(report: &Value) -> String {
+    if let Some(first) = report["refused"].get(0).and_then(Value::as_str) {
+        return format!(
+            "packs/{}: refused by this build's checks ({first})",
+            report["pack"].as_str().unwrap_or("")
+        );
+    }
     let names = |status: &str| -> Vec<&str> {
         report["cases"]
             .as_array()
@@ -725,32 +1011,21 @@ fn sentence(report: &Value) -> String {
     s
 }
 
-/// The refusal of a version whose packs' reports are `refused`: the
-/// accept route added to each undecided pack's, the reports fitted to
-/// [`DETAIL_BYTES`] (a report past it given as its header and `more`).
-fn refusal(accept_on: Option<&ArtifactId>, refused: Vec<(TestStatus, Value)>) -> CoreError {
+/// The refusal of a version whose packs' reports are `refused`, the
+/// reports fitted to [`DETAIL_BYTES`] (a report past it given as its
+/// header and `more`).
+fn refusal(refused: Vec<(TestStatus, Value)>) -> CoreError {
     let failed = refused.iter().any(|(s, _)| *s == TestStatus::Failed);
-    let undecided = refused.iter().any(|(s, _)| *s == TestStatus::Inconclusive);
-    let mut message = refused
+    let message = refused
         .iter()
         .map(|(_, r)| sentence(r))
         .collect::<Vec<_>>()
         .join("; ");
-    if undecided && accept_on.is_none() {
-        message.push_str(NEW_CLAX);
-    }
     let message = cut(&message);
     let mut room = Room(DETAIL_BYTES);
     let packs: Vec<Value> = refused
         .into_iter()
-        .map(|(status, mut r)| {
-            if let (TestStatus::Inconclusive, Some(on)) = (status, accept_on) {
-                let hash = r["hash"].as_str().unwrap_or("").to_string();
-                r["accept"] = json!({
-                    "method": "PUT",
-                    "path": format!("/api/artifacts/{on}/pack-tests/{hash}"),
-                });
-            }
+        .map(|(_, mut r)| {
             if room.take(&r) {
                 return r;
             }

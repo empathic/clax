@@ -46,7 +46,8 @@
 //! the call and every later one reject, nothing is kept. Before the
 //! call's batch reached the store, the library call then ends
 //! `unavailable`, retryable: nothing was written. From the moment it
-//! reached the store (whatever it answered, or with no answer), or once
+//! reached the store (unless it was refused, which wrote nothing: the
+//! gate is then still asked), or once
 //! a row answered it, the call's outcome is unknown
 //! ([`LibraryHost::landed`]): it ends interrupted, and is to be run again
 //! over the same journal, never made afresh.
@@ -214,7 +215,8 @@ struct State {
 
 /// What a library call's dependency calls run with (section 8.10): the
 /// tree's packs and sandbox, the library's level in the tree, the call's
-/// clock and seed, which a nested call shares, and what the whole tree
+/// clock, which a nested call shares, its seed, from which a nested
+/// call's own is derived (`dependency_seed`), and what the whole tree
 /// shares ([`Tree`]: whether a write landed, the outer call's limits).
 #[derive(Clone, Copy)]
 pub struct Nest<'a> {
@@ -253,6 +255,15 @@ impl<'a> Nest<'a> {
             depth: 0,
         }
     }
+}
+
+/// The seed of the dependency's call a library call seeded with `caller`
+/// makes as its inner call `i` (sections 8.9, 8.10): [`crate::seed_of`]
+/// the text `<caller>.<i>`, both in decimal. A call's seed is so a
+/// function of its place in the journal alone, the same for every
+/// attempt, and two invocations of one tree draw different sequences.
+fn dependency_seed(caller: u32, i: u8) -> u32 {
+    crate::seed_of(&format!("{caller}.{i}"))
 }
 
 /// The tree of a host made alone ([`LibraryHost::new`]), or the one its
@@ -442,17 +453,19 @@ impl<'a> LibraryHost<'a> {
         };
         let mut limits = tree.limits();
         limits.0.cpu_ms = cpu_ms;
+        let seed = dependency_seed(nest.seed, i);
         let call = LibraryCall {
             pack,
             op: name,
             args: checked,
             now_ms: nest.now_ms,
-            seed: nest.seed,
+            seed,
             limits,
         };
         let inner = Nest {
             level: &*below,
             depth: nest.depth + 1,
+            seed,
             ..nest
         };
         let out = Box::pin(call_library_at(&call, inner)).await;
@@ -519,8 +532,9 @@ impl<'a> LibraryHost<'a> {
         self.state().wrote
     }
 
-    /// Whether a batch of the call's tree reached the store, in this
-    /// attempt or an earlier one whose row answered it (or a row says a
+    /// Whether a batch of the call's tree reached the store and was not
+    /// refused, in this attempt or an earlier one whose row answered it
+    /// (or a row says a
     /// write may have): from then on, a failure of the gate, the journal
     /// or the store leaves the call's outcome unknown.
     #[must_use]
@@ -699,15 +713,26 @@ impl<'a> LibraryHost<'a> {
                 args_hash: hash.to_string(),
                 op_id: self.journal.op_id(i, op, hash),
             };
-            // Once a write of the tree landed, no gate is asked.
+            // Once a write of the tree landed, no gate is asked. The tree
+            // lands as the batch is sent, an answer lost included; a
+            // refusal (the gate's, a conflict, the store's) wrote nothing,
+            // and puts back what was. A failure breaks the host, and the
+            // tree stays landed.
             let gate: &dyn Gate = if self.gated() { self.gate } else { &AllowAll };
+            let was = self.tree().landed();
             self.tree().land();
             let written =
                 self.docs
                     .batch(&call, writes.clone(), gate)
                     .await
                     .map_err(|e| match e {
-                        WriteFailed::Refused(e) => Stop::of_store(&e),
+                        WriteFailed::Refused(e) => {
+                            let stop = Stop::of_store(&e);
+                            if matches!(stop, Stop::Refused(..)) {
+                                self.tree().unland_to(was);
+                            }
+                            stop
+                        }
                         WriteFailed::Unknown(e) => Stop::Broken(HostError::new(
                             "unavailable",
                             format!("the batch may have been written and its outcome was not recorded: {e}"),

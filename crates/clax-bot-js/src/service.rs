@@ -289,6 +289,11 @@ impl Service for QuickJsService {
         if let Err(e) = limits.validate() {
             return ScriptOutcome::failed(ErrorKind::InvalidLimits, e);
         }
+        // No invocation is given more CPU than its service's.
+        let limits = &Limits {
+            cpu_ms: limits.cpu_ms.min(self.spec.limits.cpu_ms),
+            ..*limits
+        };
         if let Err(e) = &self.valid {
             return ScriptOutcome::failed(
                 ErrorKind::InvalidOps,
@@ -643,7 +648,7 @@ impl EngineThread {
                                     "",
                                 )
                             });
-                            let error = self.failure(&ctx, &interrupt, t);
+                            let error = self.failure(&ctx, &interrupt, t, &stack, &invs);
                             if takes_down(error.kind) {
                                 charge(&stack, &invs);
                                 self.kill(&stack, &invs, &error, peak, to_host);
@@ -1140,19 +1145,18 @@ impl EngineThread {
     }
 
     /// The error an exception that escaped a job ends with: a stop the
-    /// engine made, else running out of memory, else what was thrown.
-    fn failure(&self, ctx: &Context, interrupt: &Interrupt, t: Thrown) -> ScriptError {
+    /// engine made (as [`Self::limit_error`] says it), else running out of
+    /// memory, else what was thrown.
+    fn failure(
+        &self,
+        ctx: &Context,
+        interrupt: &Interrupt,
+        t: Thrown,
+        stack: &[u32],
+        invs: &RefCell<Invs>,
+    ) -> ScriptError {
         if let Some(stop) = interrupt.stop.get() {
-            return match stop {
-                Stop::Cpu => {
-                    ScriptError::new(ErrorKind::CpuLimit, "the library call ran out of CPU")
-                }
-                Stop::Calls => ScriptError::new(
-                    ErrorKind::CallLimit,
-                    "the library call made too many host calls",
-                ),
-                Stop::Cancelled => ScriptError::new(ErrorKind::Cancelled, "the run was cancelled"),
-            };
+            return self.limit_error(stop, stack, invs);
         }
         if out_of_memory(ctx, interrupt) {
             return self.memory_error();

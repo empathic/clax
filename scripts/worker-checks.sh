@@ -7,7 +7,7 @@
 # sandbox conformance suite on that build, test-bot.mjs, a ClaxBot run
 # driven by the instance's alarm against a scripted Messages API, across a
 # restart, test-feedback.mjs, clax.dev's own feedback path over HTTP, and
-# test-packs.mjs, a clax's packs published, tested, approved and loaded.
+# test-packs.mjs, a clax's packs published, tested, read and loaded.
 #
 set -euo pipefail
 cd "$(dirname "$0")/.."
