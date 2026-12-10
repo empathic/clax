@@ -17,15 +17,15 @@
 //!   named: in the listing, the prompt and the read's answer. Two packs'
 //!   skills never share a name. A bare name is no skill's: its read is
 //!   `not_found`, naming the qualified name it would be.
-//! - **Its text is read on demand**, from the files the pack's approval
-//!   kept under the hash the listing names (`pack_texts`), never from the
+//! - **Its text is read on demand**, from the files recorded under the
+//!   hash the listing names (`pack_texts`), never from the
 //!   clax's current version: a version published while the run goes on
 //!   changes nothing it reads. The read is a journaled call like any
 //!   other, counted against the script's calls; a step run again is
 //!   answered from the journal.
 //! - **The gate** is the library's (`crate::library::RunGate`, reference
-//!   9.1): the run's person still reaches the clax and the hash the run
-//!   is pinned to is still approved, asked before each read; a refusal is
+//!   9.1): the run's person still reaches the clax and a version of the
+//!   clax carries the hash the run is pinned to, asked before each read; a refusal is
 //!   journaled as the call's outcome.
 //! - **The text is data**: it comes back as the answer of a call, as a
 //!   document's `data` does, and `src/skills.d.ts`'s doc comment, the
@@ -176,7 +176,7 @@ mod provider {
     }
 
     /// The description and text of skill `skill` of the pack `name` whose
-    /// kept files are `files`, read as the pack they were
+    /// recorded files are `files`, read as the pack they were
     /// (`crate::library::pack_of`).
     ///
     /// # Errors
@@ -191,10 +191,10 @@ mod provider {
         let s = pack
             .skills
             .get(skill)
-            .ok_or_else(|| format!("its kept files have no skill {skill}"))?;
+            .ok_or_else(|| format!("its recorded files have no skill {skill}"))?;
         let text = pack
             .text(&s.text)
-            .ok_or_else(|| format!("its kept files have no text of skill {skill}"))?;
+            .ok_or_else(|| format!("its recorded files have no text of skill {skill}"))?;
         Ok((s.description.clone(), text.to_string()))
     }
 
@@ -205,8 +205,8 @@ mod provider {
     #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
     pub trait SkillSource: MaybeSendSync {
         /// The name of the pack and its files, by path from its
-        /// directory, as an approval kept them under `hash`; `None` when
-        /// nothing is kept under it.
+        /// directory, as recorded under `hash`; `None` when nothing is
+        /// recorded under it.
         ///
         /// # Errors
         /// A retryable `unavailable` when they cannot be read now.
@@ -277,7 +277,7 @@ mod provider {
                 .map_err(|e| {
                     HostError::new(
                         "unavailable",
-                        format!("the pack's kept files could not be read: {e}"),
+                        format!("the pack's recorded files could not be read: {e}"),
                     )
                     .retryable()
                 })

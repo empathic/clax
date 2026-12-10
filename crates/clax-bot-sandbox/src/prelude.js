@@ -141,18 +141,6 @@
       }
     }
   }
-  // clax.error, for a script given it (Script::clax_error): it returns one of
-  // the sandbox's own host errors, known by identity.
-  if (options.claxError === true) {
-    if (clax.error !== undefined) throw new TypeErrorCtor("operation takes the place of clax.error");
-    const errorCode = /^[a-z][a-z0-9_]{0,63}$/;
-    clax.error = (code, message) => {
-      if (typeof code !== "string" || !apply(regexpTest, errorCode, [code])) {
-        throw new TypeErrorCtor("clax.error: a code is lowercase letters, digits and _, starting with a letter, at most 64 bytes");
-      }
-      return hostError(code, typeof message === "string" ? message : code, false);
-    };
-  }
   defineProperty(globalThis, "clax", { value: clax, writable: false, configurable: false });
   // kept.js: spliced in here for a script given a snapshot (clax_bot_sandbox::prelude_for).
   const consoleObject = create(null);

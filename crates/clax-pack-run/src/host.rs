@@ -368,8 +368,8 @@ impl<'a> LibraryHost<'a> {
 
     /// Checks and performs inner call `i`, `op` of a dependency on `args`
     /// (section 8.10): its arguments against the dependency's surface,
-    /// one write, the depth, then the dependency's library in a fresh
-    /// sandbox one level below.
+    /// one write, the depth, then the dependency's library invoked on the
+    /// same service, one level below.
     async fn call_dependency(&self, i: u8, op: &str, list: &[Value]) -> Result<Value, Stop> {
         let writes = self.dependency_writes(op);
         let earlier_write = writes && std::mem::replace(&mut self.state().wrote, true);
@@ -879,6 +879,7 @@ impl Host for LibraryHost<'_> {
             ));
         };
         let hash = args_hash(&args);
+        self.journal.saw(i, op, &args);
         let broken = |e: HostError| {
             let e = HostError::new("unavailable", e.message).retryable();
             self.state().broken = Some(e.clone());

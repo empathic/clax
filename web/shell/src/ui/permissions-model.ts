@@ -3,7 +3,6 @@
 import { capabilityTitle, pendingItems } from "../caps/approval";
 import type { PermissionState } from "../caps/grants";
 import type { PendingCapabilities } from "../api";
-import { type PackApprovalsView, servingApprovals, shortHash, stateLabel } from "../caps/pack-approval";
 
 /** The daemon's answer to `GET /api/artifacts/<id>/permissions`. */
 export type PermissionsView = {
@@ -52,23 +51,4 @@ export function permissionRows(p: PermissionsView, comments: PermissionState | n
   if (comments === "granted") rows.push({ key: "comments", label: "Comments by the page", state: "Allowed on this device", revoke: "local" });
   else if (comments === "prompt") rows.push({ key: "comments", label: "Comments by the page", state: "Asks on first use", revoke: null });
   return rows;
-}
-
-/** One pack's row: its state, the earlier hashes that still serve runs
- * started on them, and what the viewer may do: Review (a hash that waits,
- * or one withdrawn, to approve it) and Withdraw (while any hash of it is
- * approved and not withdrawn). */
-export type PackRow = { key: string; name: string; label: string; state: string; serving: string[]; review: boolean; withdraw: boolean };
-
-/** Rows for the packs the current version carries, in the daemon's order (by name). */
-export function packRows(v: PackApprovalsView | null): PackRow[] {
-  return (v?.packs ?? []).map(p => ({
-    key: `pack:${p.name}`,
-    name: p.name,
-    label: `ClaxBot pack “${p.name}”`,
-    state: stateLabel(p),
-    serving: servingApprovals(p).map(a => `An earlier hash (${shortHash(a.hash)}, approved for v${a.version}) still serves runs that started on it, until they end; no new run uses it.`),
-    review: p.state === "waiting" || p.state === "withdrawn",
-    withdraw: p.approvals.some(a => a.withdrawn_at === null),
-  }));
 }

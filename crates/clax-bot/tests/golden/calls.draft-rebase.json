@@ -6,6 +6,7 @@
         "ms": "<measured>",
         "ok": true,
         "op": "files.replace",
+        "seq": 0,
         "target": "index.html"
       },
       {
@@ -13,6 +14,7 @@
         "ms": "<measured>",
         "ok": true,
         "op": "files.write",
+        "seq": 1,
         "target": "extra.css"
       }
     ],
@@ -43,6 +45,7 @@
         "ms": "<measured>",
         "ok": true,
         "op": "draft.theirs",
+        "seq": 0,
         "target": "<artifact>"
       },
       {
@@ -50,6 +53,7 @@
         "ms": "<measured>",
         "ok": false,
         "op": "draft.theirs",
+        "seq": 1,
         "target": null
       },
       {
@@ -57,6 +61,7 @@
         "ms": "<measured>",
         "ok": false,
         "op": "draft.rebase",
+        "seq": 2,
         "target": null
       },
       {
@@ -64,6 +69,7 @@
         "ms": "<measured>",
         "ok": false,
         "op": "draft.publish",
+        "seq": 3,
         "target": "<artifact>"
       },
       {
@@ -71,6 +77,7 @@
         "ms": "<measured>",
         "ok": true,
         "op": "draft.rebase",
+        "seq": 4,
         "target": "<artifact>"
       },
       {
@@ -78,6 +85,7 @@
         "ms": "<measured>",
         "ok": true,
         "op": "draft.theirs",
+        "seq": 5,
         "target": "<artifact>"
       },
       {
@@ -85,6 +93,7 @@
         "ms": "<measured>",
         "ok": true,
         "op": "draft.theirs",
+        "seq": 6,
         "target": "<artifact>"
       },
       {
@@ -92,6 +101,7 @@
         "ms": "<measured>",
         "ok": true,
         "op": "draft.theirs",
+        "seq": 7,
         "target": "<artifact>"
       },
       {
@@ -99,6 +109,7 @@
         "ms": "<measured>",
         "ok": true,
         "op": "files.read",
+        "seq": 8,
         "target": "index.html"
       },
       {
@@ -106,6 +117,7 @@
         "ms": "<measured>",
         "ok": true,
         "op": "files.list",
+        "seq": 9,
         "target": null
       },
       {
@@ -113,6 +125,7 @@
         "ms": "<measured>",
         "ok": true,
         "op": "draft.rebase",
+        "seq": 10,
         "target": "<artifact>"
       },
       {
@@ -120,6 +133,7 @@
         "ms": "<measured>",
         "ok": true,
         "op": "draft.publish",
+        "seq": 11,
         "target": "<artifact>"
       }
     ],

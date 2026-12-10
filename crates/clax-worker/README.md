@@ -97,12 +97,13 @@ prelude and conformance suite as the daemon's QuickJS sandbox
 how a run goes and what bounds it.
 
 Cloudflare lets one Durable Object have ten dynamic Workers in flight, and
-a run's host call may load another run's isolate inside it (a pack's
-library call, and the libraries below it). `src/sandbox/budget.rs` admits
-each load so that no chain of runs can wait on a load that cannot start:
-a run reserves room for itself and the runs below it
-(`Script::nests`) before it loads, waiting its turn first come first
-served; a run started inside a host call takes a slot of that room. Its
+a script's host call may load the clax's library service inside it (its
+first pack library call; every later call, a dependency's among them, is
+a request to that one isolate). `src/sandbox/budget.rs` admits each load
+so that no script can wait on a load that cannot start: a script reserves
+room for itself and, when it may start one (`Script::serves`), its
+service before it loads, waiting its turn first come first served; the
+service, started inside the script's host call, takes the other slot. Its
 module docs state the invariant and why nothing deadlocks.
 
 `test-sandbox.mjs` runs the conformance suite under `wrangler dev

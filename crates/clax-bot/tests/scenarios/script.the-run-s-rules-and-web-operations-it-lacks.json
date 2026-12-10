@@ -1001,6 +1001,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "threads.reply",
+            "seq": 0,
             "target": "<thread-2>"
           },
           {
@@ -1008,6 +1009,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "threads.read",
+            "seq": 1,
             "target": "<thread-2>"
           },
           {
@@ -1015,6 +1017,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "artifacts.create",
+            "seq": 2,
             "target": null
           },
           {
@@ -1023,6 +1026,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "web.search",
+            "seq": 3,
             "target": null,
             "web": {
               "query": "clax"
@@ -1034,6 +1038,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "web.fetch",
+            "seq": 4,
             "target": null,
             "web": {
               "url": "https://example.com/a"
@@ -1044,6 +1049,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "web.fetch",
+            "seq": 5,
             "target": null
           },
           {
@@ -1051,6 +1057,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "files.read",
+            "seq": 6,
             "target": "missing.css"
           },
           {
@@ -1058,6 +1065,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "files.read",
+            "seq": 7,
             "target": null
           }
         ],

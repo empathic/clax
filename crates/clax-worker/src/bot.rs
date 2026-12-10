@@ -16,11 +16,11 @@
 //! config file, and it charges the Durable Object request and Toolpath
 //! storage lines, `infra_lines`), and the keys: the key-encryption key
 //! from the `CLAX_KEK` secret ([`kek_of`]) and no environment key. Runs
-//! bind the packs in force on their clax as the daemon's do
-//! (`clax_server::bot::pack_libraries`, [`Parts::packs`]): each library
-//! call runs in the same sandbox, as a load nested in the step script's
-//! (its room reserved by `Script::nests`), and a step's library calls
-//! share its script's CPU limit, which keeps a step's library compute far
+//! bind the packs of their clax's current version as the daemon's do
+//! (`clax_server::bot::pack_libraries`, [`Parts::packs`]): a step's
+//! library calls are served by the clax's one library service for that
+//! execution of its script (`Script::serves`), and they share its
+//! script's CPU limit, which keeps a step's library compute far
 //! under [`alarm_budget`] (the Pack API reference, 8.9).
 //!
 //! At the incarnation's first event the driver starts ([`Driver::start`]

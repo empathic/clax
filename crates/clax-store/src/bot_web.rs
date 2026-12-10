@@ -57,6 +57,9 @@ pub struct Spend {
     pub usage: Option<Metered>,
     /// The page a fetch received, kept at the entry's journal place.
     pub page: Option<WebPageRow>,
+    /// A second row journaled with the entry, at its own place of the
+    /// entry's step: a library call's trace (`clax_pack_run::trace_seq`).
+    pub trace: Option<CallEntry>,
     /// The call's `bot.web` record: the store sets its artifact, `run`,
     /// `step` and `credits_milli`.
     pub audit: AuditRecord,
@@ -193,7 +196,7 @@ impl Store {
     /// - Else charges `s.usage` to the run's person on the entry's step, as
     ///   a step's commit charges its rows (rates, free allowance, snapshot),
     ///   adds the charge to the run's `credits_milli`, keeps `s.page` at
-    ///   the entry's place, journals the entry, and records `s.audit` with
+    ///   the entry's place, journals the entry and `s.trace`, and records `s.audit` with
     ///   the run's artifact, `run`, `step` and `credits_milli` (the charge
     ///   just computed, over any the caller set) set, as ClaxBot for the
     ///   run's person.
@@ -201,7 +204,8 @@ impl Store {
     /// # Errors
     /// `NotFound`; `run_not_claimed` when `driver` does not hold the run;
     /// `run_invalid` when the run has ended; `run_mismatch` for an entry of
-    /// another run; `key_reused` when the place holds another call;
+    /// another run (or a trace of another run or step); `key_reused` when
+    /// the place holds another call;
     /// `step_mismatch` when the entry's step is not the run's open step;
     /// `page_exists` when the run already keeps a page of `s.page`'s URL;
     /// the charge's (`unknown_cost_line`, `invalid_usage`); the store's.
@@ -213,6 +217,7 @@ impl Store {
             entry,
             usage,
             page,
+            trace,
             audit,
         } = s;
         self.with_tx(|tx| {
@@ -284,6 +289,20 @@ impl Store {
                 ));
             }
             insert_call(tx, &entry, &now)?;
+            if let Some(t) = &trace {
+                if t.run_id() != run.id || t.step_n() != n {
+                    return Err(CoreError::invalid(
+                        "run_mismatch",
+                        format!(
+                            "a trace of step {} of run {} is not of call {}",
+                            t.step_n(),
+                            t.run_id(),
+                            entry.seq()
+                        ),
+                    ));
+                }
+                insert_call(tx, t, &now)?;
+            }
             let mut rec = audit;
             rec.ids.artifact = Some(run.artifact_id.clone());
             rec.body.insert("run".into(), run.id.as_str().into());
@@ -444,6 +463,7 @@ mod tests {
             entry,
             usage: Some(Metered::new(LINE_WEB_FETCH, 1, KeySource::Instance)),
             page: Some(WebPageRow { seq, ..page(url) }),
+            trace: None,
             audit: AuditRecord::new(AuditKind::BotWeb, st.now())
                 .with("op", "web.fetch")
                 .with("url", url)
@@ -653,6 +673,7 @@ mod tests {
             entry,
             usage: None,
             page: None,
+            trace: None,
             audit: AuditRecord::new(AuditKind::BotWeb, st.now())
                 .with("op", "web.search")
                 .with("query", "rust"),

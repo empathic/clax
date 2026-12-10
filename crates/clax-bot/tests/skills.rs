@@ -1,9 +1,9 @@
 //! A pack's skills through a run (`clax_bot::skills`): a run told of a
-//! skill reads its text with `clax.skills.read`, from the files kept
+//! skill reads its text with `clax.skills.read`, from the files recorded
 //! under the hash its listing names, as a journaled call answered from
 //! the journal when its step runs again; a skill is named
 //! `<pack>/<skill>`, and a name it was not told of, a bare one among them,
-//! is `not_found`; a withdrawn approval is `forbidden`; and every run of
+//! is `not_found`; a read the gate refuses is `forbidden`; and every run of
 //! Clax's own kind, told of a pack's skill or not, reads Clax's own
 //! guides (`clax/packs`, `clax_bot::skills::builtin`).
 
@@ -50,12 +50,12 @@ fn files(text: &str) -> BTreeMap<String, String> {
     ])
 }
 
-/// What the tests' runs read skills from: kept files by hash, and
-/// whether the pack's approval was withdrawn.
+/// What the tests' runs read skills from: recorded files by hash, and
+/// whether the gate refuses.
 #[derive(Default)]
 struct Source {
     kept: Mutex<BTreeMap<String, BTreeMap<String, String>>>,
-    withdrawn: AtomicBool,
+    refused: AtomicBool,
 }
 
 impl Source {
@@ -83,8 +83,8 @@ impl SkillSource for Source {
         _row: &clax_store::bot_runs::Run,
         _pin: &PackPin,
     ) -> Result<(), HostError> {
-        if self.withdrawn.load(Ordering::SeqCst) {
-            return Err(HostError::new("forbidden", "the approval was withdrawn"));
+        if self.refused.load(Ordering::SeqCst) {
+            return Err(HostError::new("forbidden", "the gate refuses"));
         }
         Ok(())
     }
@@ -212,8 +212,8 @@ async fn a_listed_skill_is_read_and_one_not_listed_is_not_found() {
     );
 }
 
-/// The text read is the one kept under the hash the run is bound to,
-/// whatever a later approval of the pack keeps.
+/// The text read is the one recorded under the hash the run is bound
+/// to, whatever a later version of the pack records.
 #[tokio::test]
 async fn the_text_read_is_the_pinned_hashs() {
     let env = Env::new().await;
@@ -258,14 +258,14 @@ async fn a_read_made_again_is_answered_from_the_journal() {
     assert_eq!(value(&env, &run), json!("Before the crash."));
 }
 
-/// A read after the pack's approval was withdrawn is `forbidden`,
-/// journaled as the call's outcome.
+/// A read the gate refuses is `forbidden`, journaled as the call's
+/// outcome.
 #[tokio::test]
-async fn a_read_after_a_withdrawal_is_forbidden() {
+async fn a_read_the_gate_refuses_is_forbidden() {
     let env = Env::new().await;
     let source = Arc::new(Source::default());
     source.keep(H1, files("Call a."));
-    source.withdrawn.store(true, Ordering::SeqCst);
+    source.refused.store(true, Ordering::SeqCst);
     let run = pack_run(&env, H1, &["t.a"]);
     one_script(
         &env,

@@ -77,6 +77,22 @@ pub fn inner_seq(outer_seq: i64, path: &[u8]) -> Option<i64> {
     Some(INNER_SEQ + (outer_seq << 32) + below)
 }
 
+/// The place in a run's call journal of the trace of the library call the
+/// script made at place `outer_seq`: `2^52 + outer_seq * 2^32`, below the
+/// places of the call's inner calls ([`inner_seq`]), which no inner call
+/// takes (an inner call's path has no index 0). The trace is what the run
+/// keeps beside the inner calls' rows for the run's view: the call's
+/// logs, its compute, and the short form of each inner call's arguments
+/// ([`InnerJournal::saw`]).
+///
+/// `None` for an `outer_seq` outside `0..=`[`MAX_OUTER_SEQ`].
+#[must_use]
+pub fn trace_seq(outer_seq: i64) -> Option<i64> {
+    (0..=MAX_OUTER_SEQ)
+        .contains(&outer_seq)
+        .then(|| INNER_SEQ + (outer_seq << 32))
+}
+
 /// A library call's seed for `Math.random` (section 8.9): the first four
 /// bytes, read big-endian, of the SHA-256 of `op_id`, the UTF-8 text of
 /// the outer call's operation ID (`bot:<run>:<step>:<seq>`). A pack's
@@ -140,6 +156,13 @@ pub trait InnerJournal: MaybeSendSync {
     /// The journal could not be written; the library call ends
     /// `unavailable`.
     async fn keep(&self, i: u8, row: &InnerRow) -> Result<(), HostError>;
+
+    /// Sees inner call `i`, of `op` on `args` as the library passed them,
+    /// before a row answers it or it is performed: a run's journal keeps
+    /// the short form of the arguments for the call's trace
+    /// ([`trace_seq`]). It answers nothing and changes nothing the library
+    /// observes; by default it does nothing.
+    fn saw(&self, _i: u8, _op: &str, _args: &Value) {}
 
     /// The operation ID the batch at `i`, of the operation `op` with
     /// arguments of hash `args_hash`, is written under: the same for

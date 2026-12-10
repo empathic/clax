@@ -731,6 +731,7 @@ pub struct Claim<'a> {
     run_id: &'a str,
     unjournaled: Option<&'a Unjournaled>,
     compute: Option<&'a StepCompute>,
+    services: Option<&'a crate::library::StepServices>,
 }
 
 /// The CPU the sandboxes that one attempt of a script step's providers
@@ -839,7 +840,26 @@ impl<'a> Claim<'a> {
             run_id,
             unjournaled: None,
             compute: None,
+            services: None,
         }
+    }
+
+    /// This claim, holding the library services its providers start in
+    /// one attempt of a script step in `services`, which the step closes
+    /// when its script execution ends.
+    #[must_use]
+    pub fn serving(self, services: &'a crate::library::StepServices) -> Claim<'a> {
+        Claim {
+            services: Some(services),
+            ..self
+        }
+    }
+
+    /// The library services of the attempt, for a claim made for one
+    /// ([`Claim::serving`]).
+    #[must_use]
+    pub fn services(&self) -> Option<&'a crate::library::StepServices> {
+        self.services
     }
 
     /// This claim, holding the sandboxes its providers start in one
@@ -1219,8 +1239,9 @@ pub enum Journal {
 pub const CODE_PROVIDER_ERROR: &str = "provider_error";
 
 /// The names the core gives a call in the run's events and the step's
-/// `calls`, which no field of [`CallNote::extra`] takes.
-pub const CALL_KEYS: [&str; 6] = ["code", "cost_milli", "ms", "ok", "op", "target"];
+/// `calls` (where `seq` is the call's journal place), which no field of
+/// [`CallNote::extra`] takes.
+pub const CALL_KEYS: [&str; 7] = ["code", "cost_milli", "ms", "ok", "op", "seq", "target"];
 
 /// What a provider says of a call beside its answer, for the run's
 /// events, the step's `calls` and the call's audit record. Built with
@@ -2563,15 +2584,14 @@ pub trait SurfaceProvider: MaybeSendSync {
         SurfaceLimits::default()
     }
 
-    /// How many runs a call of this surface may start in the sandbox one
-    /// inside another below the step's script (a pack's library, whose
-    /// library calls another pack's, and so on): 0, unless the provider
-    /// says otherwise. The step's script is given the largest of its
-    /// bindings' (`clax_bot_sandbox::Script::nests`), so a sandbox that
-    /// bounds the runs it has in flight reserves room for them before the
-    /// script starts.
-    fn nests(&self) -> u8 {
-        0
+    /// Whether a call of this surface may start the step's library
+    /// service (a pack's library): false, unless the provider says
+    /// otherwise. A step's script any of whose bindings serves is marked
+    /// so (`clax_bot_sandbox::Script::serves`), so a sandbox that bounds
+    /// the isolates it has in flight reserves room for the service before
+    /// the script starts.
+    fn serves(&self) -> bool {
+        false
     }
 
     /// The provider a tick of the run whose row is `row` holds in this

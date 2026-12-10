@@ -765,9 +765,9 @@ fn worker_bot(
                 as Arc<dyn clax_http::bot::AdminWebCheck>
         }),
         joins: None,
-        // Runs bind the clax's packs in force, their libraries run in the
-        // Worker Loader sandbox (`crate::bot::Parts::packs`). Publishing,
-        // testing and approving packs do not read this flag
+        // Runs bind the packs of the clax's current version, their libraries
+        // run in the Worker Loader sandbox (`crate::bot::Parts::packs`).
+        // Publishing and testing packs do not read this flag
         // ([`install_pack_check`]).
         packs: true,
     });

@@ -2,7 +2,7 @@
 //! reference, sections 7.4 and 9.2).
 
 use crate::call::{LibraryCall, LibraryEnd, LibraryLimits, call_library_at};
-use crate::deps::{Deps, MemoryLevel, Tree};
+use crate::deps::{Deps, MemoryLevel, Tree, service_spec};
 use crate::docs::ScratchDocs;
 use crate::host::Nest;
 use crate::journal::MemoryJournal;
@@ -18,7 +18,9 @@ pub const ATTEMPTS: u32 = 2;
 
 /// Runs `case` of `pack` as section 7.4 says: one call of its operation
 /// on a fresh scratch store seeded from it ([`ScratchDocs`]), as its
-/// owner with no db rules, through [`call_library`] with its arguments as
+/// owner with no db rules, in a fresh library service of `pack` and
+/// `packs` (a case shares no library's memory with another, section
+/// 9.2), through [`call_library_at`] with its arguments as
 /// `Operation::check_args` gives them back, the clock at `0`, the seed
 /// `0`, a fresh [`MemoryJournal`] and every call allowed, under
 /// `limits`; and reads the whole store back. A dependency (section
@@ -83,9 +85,13 @@ pub async fn run_case(
             docs: &docs,
         };
         let tree = Tree::new(limits);
+        let held: Vec<clax_pack::ValidPack> = std::iter::once(pack.clone())
+            .chain(packs.iter().filter(|p| p.name != pack.name).cloned())
+            .collect();
+        let service = sandbox.serve(service_spec(&held, limits));
         let deps = Deps {
             packs,
-            sandbox,
+            service: &*service,
             cancel: &cancel,
         };
         let nest = Nest::new(deps, &level, 0, 0, &tree);

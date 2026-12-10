@@ -107,13 +107,14 @@ impl Host for Stepper<'_> {
         let Some(place) = self.cx.place(seq) else {
             // The core's refusal, told as any call's answer is.
             let refusal = no_place(seq);
-            let call = json!({"op": name, "target": null, "ok": false, "code": refusal.code});
+            let call =
+                json!({"seq": seq, "op": name, "target": null, "ok": false, "code": refusal.code});
             self.log.lock().unwrap().1.push(call);
             return Err(refusal);
         };
         let answer = dispatch(&bound, &self.cx.claim, &place, name, &raw, replay).await;
         let code = answer.result().as_ref().err().map(|e| e.code.clone());
-        let mut call = json!({"op": name, "target": answer.note().target(),
+        let mut call = json!({"seq": seq, "op": name, "target": answer.note().target(),
                               "ok": answer.result().is_ok(), "code": code});
         answer.note().add_to(&mut call);
         self.log.lock().unwrap().1.push(call);
@@ -765,7 +766,7 @@ async fn a_replayed_publish_behind_a_session_leaves_what_the_run_loop_leaves() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|c| json!({"op": c["op"], "target": c["target"], "ok": c["ok"], "code": c["code"]}))
+        .map(|c| json!({"seq": c["seq"], "op": c["op"], "target": c["target"], "ok": c["ok"], "code": c["code"]}))
         .collect();
     assert_eq!(seam.calls, json!(pinned_calls), "the step's calls");
 }
@@ -981,7 +982,7 @@ return out;"#,
     assert_eq!(seam.value[3][0], "invalid_args");
     assert_eq!(
         seam.calls[1],
-        json!({"op": "web.search", "target": null, "ok": false, "code": "web_disabled",
+        json!({"seq": 1, "op": "web.search", "target": null, "ok": false, "code": "web_disabled",
                "cost_milli": 0, "web": {"query": "clax"}})
     );
     assert_eq!(
@@ -1178,7 +1179,7 @@ catch (e) { return [e.code, e.message]; }"#,
     assert_eq!(seam.reached_the_source, 0, "no call reached the web source");
     assert_eq!(
         seam.calls,
-        json!([{"op": "web.search", "target": null, "ok": false, "code": "web_disabled",
+        json!([{"seq": 0, "op": "web.search", "target": null, "ok": false, "code": "web_disabled",
                 "cost_milli": 0, "web": {"query": "clax"}}])
     );
     assert_eq!(seam.web_records, 0);

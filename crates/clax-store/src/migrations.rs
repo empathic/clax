@@ -2623,22 +2623,20 @@ pub const MIGRATIONS: &[&str] = &[
     CREATE INDEX queue_members_in_order ON queue_members(queue_id, created_at, person);",
     // 72: the packs each version carries (`crate::packs`; the packs
     // design, section 5): one row a pack a version's `clax.json` lists, at
-    // the hash the version check answered, its Pack API version and its
-    // `data`, written in the version's own transaction. Versions are kept
-    // while the artifact lives, so a hash maps to every version that
-    // carried it (`pack_versions_by_hash`).
-    //
-    // Each approval of a pack at a hash (`crate::pack_approvals`; the Pack
-    // API reference, 9.1): the version whose files the approver was shown,
-    // the manifest's `needs` and `data`, the hashes of the packs it depends
-    // on, the operations it brings to thread runs, who approved it and
-    // when, and who withdrew it and when. And the text of each approved
-    // hash's files (`pack_texts`, one row a hash, shared by every clax that
-    // approved it), kept while an approval names the hash.
+    // the hash the version check answered, its Pack API version, its
+    // `data`, and what a run needs of it (`crate::pack_runs`): the hashes
+    // of the packs its library calls (`deps_json`, `{name: hash}`) and
+    // every operation its library defines (`operations_json`), written in
+    // the version's own transaction. Versions are recorded while the
+    // artifact lives, so a hash maps to every version that carried it
+    // (`pack_versions_by_hash`). And the text of each pack hash's files
+    // (`pack_texts`, one row a hash, shared by every clax whose versions
+    // carry it), so a run that started with a hash reads it after its
+    // version stops being current.
     //
     // Deleting the artifact removes its rows (the foreign keys on a row
     // delete, the trigger on the soft delete), and a hash's texts once no
-    // approval names it (`pack_texts_unnamed`).
+    // version carries it (`pack_texts_unused`).
     //
     // `pack_versions` is the migration's mark (`MARKS_AFTER_APP`).
     "CREATE TABLE pack_versions (
@@ -2648,41 +2646,27 @@ pub const MIGRATIONS: &[&str] = &[
         hash TEXT NOT NULL CHECK (hash GLOB 'sha256:*' AND length(hash) = 71),
         clax_pack TEXT NOT NULL,
         data INTEGER NOT NULL,
+        deps_json TEXT NOT NULL DEFAULT '{}',
+        operations_json TEXT NOT NULL DEFAULT '[]',
         PRIMARY KEY (artifact_id, version_n, name)
     ) WITHOUT ROWID;
     CREATE INDEX pack_versions_by_hash ON pack_versions(artifact_id, name, hash, version_n);
-    CREATE TABLE pack_approvals (
-        artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
-        name TEXT NOT NULL,
-        hash TEXT NOT NULL CHECK (hash GLOB 'sha256:*' AND length(hash) = 71),
-        version_n INTEGER NOT NULL,
-        needs_json TEXT NOT NULL,
-        deps_json TEXT NOT NULL,
-        thread_ops_json TEXT NOT NULL,
-        data INTEGER NOT NULL,
-        approved_at TEXT NOT NULL,
-        by TEXT NOT NULL CHECK (by <> ''),
-        withdrawn_at TEXT,
-        withdrawn_by TEXT CHECK ((withdrawn_at IS NULL) = (withdrawn_by IS NULL)),
-        PRIMARY KEY (artifact_id, name, hash)
-    ) WITHOUT ROWID;
-    CREATE INDEX pack_approvals_by_hash ON pack_approvals(hash);
+    CREATE INDEX pack_versions_of_hash ON pack_versions(hash);
     CREATE TABLE pack_texts (
         hash TEXT PRIMARY KEY CHECK (hash GLOB 'sha256:*' AND length(hash) = 71),
         name TEXT NOT NULL,
         files_json TEXT NOT NULL,
-        kept_at TEXT NOT NULL
+        added_at TEXT NOT NULL
     ) WITHOUT ROWID;
     CREATE TRIGGER pack_versions_on_delete AFTER UPDATE OF deleted_at ON artifacts
     WHEN NEW.deleted_at IS NOT NULL
     BEGIN
         DELETE FROM pack_versions WHERE artifact_id = NEW.id;
-        DELETE FROM pack_approvals WHERE artifact_id = NEW.id;
     END;
-    CREATE TRIGGER pack_texts_unnamed AFTER DELETE ON pack_approvals
+    CREATE TRIGGER pack_texts_unused AFTER DELETE ON pack_versions
     BEGIN
         DELETE FROM pack_texts WHERE hash = OLD.hash
-            AND NOT EXISTS (SELECT 1 FROM pack_approvals WHERE hash = OLD.hash);
+            AND NOT EXISTS (SELECT 1 FROM pack_versions WHERE hash = OLD.hash);
     END;",
     // 73: the snapshot of long-lived state a ClaxBot script step began
     // with (`bot_steps.kept_json`, `crate::bot_runs::Store::set_step_kept_once`):
@@ -2751,7 +2735,7 @@ pub const MIGRATIONS: &[&str] = &[
         kept_at TEXT NOT NULL
     ) WITHOUT ROWID;",
     // 76: packs' evals (`crate::pack_evals`; the Pack API reference, 7.7):
-    // an eval of a clax's pack at the hash in force when it started, the
+    // an eval of a clax's pack at the current version's hash when it started, the
     // version that carried it (whose cases it runs) and the build, who
     // started it and for which person, and its status; and each of its
     // trials, one run of a case's agent at a tier on a scratch store of its
@@ -6398,9 +6382,8 @@ mod tests {
                  DROP TABLE pack_test_acceptances;
                  DROP TABLE pack_test_results;
                  DROP TRIGGER pack_versions_on_delete;
-                 DROP TRIGGER pack_texts_unnamed;
+                 DROP TRIGGER pack_texts_unused;
                  DROP TABLE pack_texts;
-                 DROP TABLE pack_approvals;
                  DROP TABLE pack_versions;
                  ALTER TABLE bot_steps DROP COLUMN kept_json;
                  DROP INDEX queue_members_in_order;
@@ -6480,9 +6463,8 @@ mod tests {
                  DROP TABLE pack_test_acceptances;
                  DROP TABLE pack_test_results;
                  DROP TRIGGER pack_versions_on_delete;
-                 DROP TRIGGER pack_texts_unnamed;
+                 DROP TRIGGER pack_texts_unused;
                  DROP TABLE pack_texts;
-                 DROP TABLE pack_approvals;
                  DROP TABLE pack_versions;
                  ALTER TABLE bot_steps DROP COLUMN kept_json;
                  DROP INDEX queue_members_in_order;
@@ -6539,9 +6521,8 @@ mod tests {
                  DROP TABLE pack_test_acceptances;
                  DROP TABLE pack_test_results;
                  DROP TRIGGER pack_versions_on_delete;
-                 DROP TRIGGER pack_texts_unnamed;
+                 DROP TRIGGER pack_texts_unused;
                  DROP TABLE pack_texts;
-                 DROP TABLE pack_approvals;
                  DROP TABLE pack_versions;
                  ALTER TABLE bot_steps DROP COLUMN kept_json;
                  INSERT INTO artifacts (id, title, created_at, updated_at, current_version, contract_version)

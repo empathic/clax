@@ -2,9 +2,14 @@
 //! section 8.10).
 //!
 //! A library's `clax.<dep>.<op>(…)`, for an operation its `needs.packs`
-//! declares, is answered by the dependency's library in a fresh sandbox
-//! of its own: a nested library call, under the same run, person and
-//! journal, with the dependency's own `needs`, documents and gate. Each
+//! declares, is a host call of the caller's invocation, checked and
+//! journaled by its host, and answered by the dependency's library in the
+//! same library service ([`Deps::service`]), invoked from inside that
+//! host call while the caller waits: a nested library call, under the
+//! same run, person and journal, with the dependency's own `needs`,
+//! documents and gate. A library is never entered while one of its
+//! operations runs (the validator refuses cycles, and the service ends
+//! such an invocation thrown). Each
 //! library of the tree has a [`Level`]: its journal (its inner calls'
 //! rows), its documents and its gate; the dependency called at the
 //! caller's inner call `i` has the level [`Level::below`] gives, whose
@@ -52,8 +57,8 @@
 //!   ([`Tree`]): its host calls, at every level and dependency calls
 //!   included, count toward the one `max_calls`; a nested call runs under
 //!   the CPU the tree has left (the outer `cpu_ms` less what the
-//!   sandboxes of the tree that ended used), and the tree's CPU is
-//!   checked again as each call ends (a sandbox's CPU is known when it
+//!   invocations of the tree that ended used), and the tree's CPU is
+//!   checked again as each call ends (an invocation's CPU is known when it
 //!   ends, so the live chain may use up to [`PLACE_LEVELS`] x `cpu_ms`
 //!   before the outer call ends; what it used is charged); the logs of
 //!   every call are kept
@@ -61,21 +66,21 @@
 //!   the same `max_result_bytes`. Running out anywhere ends the outer call
 //!   as a single library running out does: `provider_error`,
 //!   [`LibraryEnd::OutOfCompute`](crate::LibraryEnd::OutOfCompute) with
-//!   the limit's kind. Memory is the one limit not shared: each sandbox
-//!   has the outer `memory_bytes`, and since a library's inner calls reach
-//!   the host one at a time, at most one chain is alive, at most
-//!   [`PLACE_LEVELS`] sandboxes: 4 x 64 MiB = 256 MiB at the defaults. The
-//!   usage the outer call reports, and a run charges, is the tree's: the
-//!   CPU and busy time of every sandbox, and the memory of the deepest
-//!   chain.
+//!   the limit's kind. Memory is the service's, one heap every library of
+//!   the clax shares: `memory_bytes`, 64 MiB at the defaults, whatever the
+//!   depth. The usage the outer call reports, and a run charges, is the
+//!   tree's: the CPU and busy time of every invocation, and the service's
+//!   memory.
 
 use crate::call::LibraryLimits;
 use crate::docs::LibraryDocs;
-use crate::host::{AllowAll, Gate};
+use crate::host::{AllowAll, Gate, LIBRARY_OPS};
 #[cfg(doc)]
 use crate::journal::PLACE_LEVELS;
 use crate::journal::{InnerJournal, MemoryJournal};
-use clax_bot_sandbox::{CancelToken, ErrorKind, HostError, MaybeSendSync, Sandbox};
+use clax_bot_sandbox::{
+    CancelToken, ErrorKind, HostError, MaybeSendSync, Service, ServiceModule, ServiceSpec,
+};
 use clax_pack::ValidPack;
 use std::sync::Mutex;
 
@@ -167,45 +172,44 @@ impl Level for MemoryLevel<'_> {
 
 /// What a tree of library calls shares: every pack a library of it may
 /// call, by name (each as its dependent's approval pinned it, or as the
-/// same version of the clax carries it in a pack's test), the sandbox
-/// each nested call runs in, and the run's cancel token.
+/// same version of the clax carries it in a pack's test), the library
+/// service every call of it is invoked on, and the run's cancel token.
 #[derive(Clone, Copy)]
 pub struct Deps<'a> {
     pub packs: &'a [ValidPack],
-    pub sandbox: &'a dyn Sandbox,
+    pub service: &'a dyn Service,
     pub cancel: &'a CancelToken,
 }
 
-/// How many libraries the longest chain of calls that starts at the
-/// library of the pack `name` passes through, its own among them, its
-/// dependencies taken among `packs`: 1 for a pack that calls no other
-/// pack's library, at most [`PLACE_LEVELS`] (the depth a chain may reach,
-/// which the validator holds every pack to), 0 for a name none of `packs`
-/// has. It is what a call of that library may start one inside another
-/// at once: a sandbox that bounds the runs it has in flight reserves that
-/// many for them (`clax_bot_sandbox::Script::nests`).
+/// What a library service holds for `packs` (section 8.4): each pack with
+/// a library as the module `packs/<name>/lib.js`
+/// ([`clax_pack::service_module`]), its `clax` the five `db` operations
+/// ([`LIBRARY_OPS`]) and each operation its `needs.packs` declares
+/// (`<dep>.<op>`), under `limits`: the most CPU one call may be given and
+/// the memory of the whole service.
 #[must_use]
-pub fn chain_levels(name: &str, packs: &[ValidPack]) -> u8 {
-    fn walk<'p>(name: &'p str, packs: &'p [ValidPack], on: &mut Vec<&'p str>) -> usize {
-        let Some(pack) = packs.iter().find(|p| p.name == name) else {
-            return 0;
-        };
-        if on.contains(&name) || on.len() >= crate::journal::PLACE_LEVELS {
-            return 0;
-        }
-        on.push(name);
-        let below = pack
-            .manifest
-            .packs
-            .keys()
-            .map(|dep| walk(dep, packs, on))
-            .max()
-            .unwrap_or(0);
-        on.pop();
-        1 + below
+pub fn service_spec(packs: &[ValidPack], limits: LibraryLimits) -> ServiceSpec {
+    ServiceSpec {
+        modules: packs
+            .iter()
+            .filter_map(|pack| {
+                Some(ServiceModule {
+                    pack: pack.name.clone(),
+                    source: pack.service_module()?,
+                    ops: LIBRARY_OPS
+                        .iter()
+                        .map(ToString::to_string)
+                        .chain(
+                            pack.manifest.packs.iter().flat_map(|(dep, ops)| {
+                                ops.iter().map(move |op| format!("{dep}.{op}"))
+                            }),
+                        )
+                        .collect(),
+                })
+            })
+            .collect(),
+        limits: limits.0,
     }
-    let levels = walk(name, packs, &mut Vec::new()).min(crate::journal::PLACE_LEVELS);
-    u8::try_from(levels).unwrap_or(u8::MAX)
 }
 
 /// What one tree of library calls shares (section 8.10, the module
@@ -224,10 +228,11 @@ struct TreeState {
     begun: bool,
     /// Host calls made, at every level.
     calls: u32,
-    /// CPU used by the sandboxes of the tree that ended, in microseconds.
+    /// CPU used by the invocations of the tree that ended, in
+    /// microseconds.
     cpu_us: u64,
     /// Whether a nested call was made: until one is, the outer call's
-    /// sandbox holds the CPU limit alone.
+    /// invocation is held to the CPU limit alone.
     nested: bool,
     /// The logs of the nested calls that ended, in the order they ended,
     /// and their bytes.
@@ -306,9 +311,9 @@ impl Tree {
         Ok(())
     }
 
-    /// Adds what a sandbox of the tree used, as it ended; a tree that made
-    /// a nested call runs out of CPU when it is now over the outer
-    /// `cpu_ms` (a call alone is held to it by its sandbox).
+    /// Adds what an invocation of the tree used, as it ended; a tree that
+    /// made a nested call runs out of CPU when it is now over the outer
+    /// `cpu_ms` (a call alone is held to it by its service).
     pub(crate) fn spend_cpu(&self, cpu_us: u64) {
         let mut st = self.state();
         st.cpu_us = st.cpu_us.saturating_add(cpu_us);
@@ -325,7 +330,7 @@ impl Tree {
     }
 
     /// The CPU, in milliseconds, a nested call starting now may use: the
-    /// outer `cpu_ms` less what the tree's ended sandboxes used; `None`
+    /// outer `cpu_ms` less what the tree's ended invocations used; `None`
     /// when none is left.
     pub(crate) fn cpu_left_ms(&self) -> Option<u64> {
         let mut st = self.state();

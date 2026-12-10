@@ -2,7 +2,7 @@
 //! lists, or refuses the version, and keeps every tree it is given.
 
 use crate::Store;
-use clax_core::packs::{PackBrought, PackRefused, VersionCheck, VersionPack, VersionTree};
+use clax_core::packs::{PackForRuns, PackRefused, VersionCheck, VersionPack, VersionTree};
 use clax_core::{ArtifactId, Result};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -100,13 +100,13 @@ impl VersionCheck for Check {
             .collect())
     }
 
-    /// Each pack brings its `pack.json`'s `needs`, no dependency, the one
-    /// thread operation `<name>.cards`, and its files but `cases/`.
-    async fn brought(
+    /// Each pack has no dependency, the one operation `<name>.cards`, and
+    /// its files but `cases/`.
+    async fn for_runs(
         &self,
         tree: &VersionTree<'_>,
         packs: &[VersionPack],
-    ) -> Result<Vec<PackBrought>> {
+    ) -> Result<Vec<PackForRuns>> {
         let mut out = Vec::new();
         for p in packs {
             let dir = format!("packs/{}/", p.name);
@@ -125,16 +125,10 @@ impl VersionCheck for Check {
                     );
                 }
             }
-            let needs = texts
-                .get("pack.json")
-                .and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok())
-                .and_then(|m| m.get("needs").cloned())
-                .unwrap_or_else(|| serde_json::json!({}));
-            out.push(PackBrought {
+            out.push(PackForRuns {
                 name: p.name.clone(),
-                needs,
                 deps: BTreeMap::new(),
-                thread_ops: vec![format!("{}.cards", p.name)],
+                operations: vec![format!("{}.cards", p.name)],
                 texts,
             });
         }

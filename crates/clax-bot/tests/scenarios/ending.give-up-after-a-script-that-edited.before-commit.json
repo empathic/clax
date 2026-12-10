@@ -486,6 +486,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "files.write",
+            "seq": 0,
             "target": "extra.css"
           }
         ],

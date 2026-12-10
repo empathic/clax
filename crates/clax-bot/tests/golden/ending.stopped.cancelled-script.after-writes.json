@@ -307,6 +307,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "files.write",
+            "seq": 0,
             "target": "extra.css"
           },
           {
@@ -314,6 +315,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "draft.publish",
+            "seq": 1,
             "target": "<artifact>"
           },
           {
@@ -321,6 +323,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "threads.reply",
+            "seq": 2,
             "target": "<thread-1>"
           },
           {
@@ -328,6 +331,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "files.write",
+            "seq": 3,
             "target": "late.css"
           },
           {
@@ -335,6 +339,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "artifact.get",
+            "seq": 4,
             "target": "<artifact>"
           }
         ],

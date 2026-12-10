@@ -177,21 +177,19 @@ impl VersionPack {
     }
 }
 
-/// What a pack a version carries brings into force with it, as the check
-/// read its files: the store keeps it in the version's own transaction, so
-/// the pack is in force once the version is current, with no person's
-/// action (`clax_store`'s `pack_approvals`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct PackBrought {
+/// What a run needs of a pack a version carries, read from the
+/// version's files by the check: the store records it with the version,
+/// in the version's own transaction (`clax_store`'s `pack_runs`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackForRuns {
     /// The pack's name.
     pub name: String,
-    /// `pack.json`'s `needs`, `{}` when it has none.
-    pub needs: Value,
     /// The packs its library calls (reference 8.10), by name, at the hash
     /// the version carries of each.
     pub deps: BTreeMap<String, String>,
-    /// The operations (`<pack>.<op>`) it brings to ClaxBot's thread runs.
-    pub thread_ops: Vec<String>,
+    /// Every operation its library defines (`<pack>.<op>`): what a thread
+    /// run that binds the pack is given.
+    pub operations: Vec<String>,
     /// The text of each of its files but its `cases/`, by path from the
     /// pack's directory.
     pub texts: BTreeMap<String, String>,
@@ -210,29 +208,31 @@ pub trait VersionCheck: Send + Sync {
     /// content store's, for a file that could not be read.
     async fn check(&self, tree: &VersionTree<'_>) -> Result<Vec<VersionPack>>;
 
-    /// What each of `packs`, this check's answer for `tree`, brings into
-    /// force with the version ([`PackBrought`]), asked after
-    /// [`check`](Self::check) passed and before anything of the version is
-    /// written. By default nothing: the store then keeps nothing of the
-    /// packs but what [`VersionPack`] says.
+    /// What a run needs of each of `packs`, this check's answer for
+    /// `tree` ([`PackForRuns`]), asked after [`check`](Self::check) passed
+    /// and before anything of the version is written. By default nothing:
+    /// the store then records nothing of the packs but what
+    /// [`VersionPack`] says.
     ///
     /// # Errors
     /// The content store's, for a file that could not be read.
-    async fn brought(
+    async fn for_runs(
         &self,
         tree: &VersionTree<'_>,
         packs: &[VersionPack],
-    ) -> Result<Vec<PackBrought>> {
+    ) -> Result<Vec<PackForRuns>> {
         let _ = (tree, packs);
         Ok(Vec::new())
     }
 
-    /// Whether `pack`, at version `n` of `artifact`, may be approved, come
-    /// into force or bind into a new run on this build: only when its tests
-    /// passed here ([`Bindable`]). A check that has not decided them passed
-    /// starts deciding them in the background and answers
-    /// [`Bindable::Undecided`] meanwhile; a run already bound keeps its pack
-    /// whatever this answers. By default every pack binds.
+    /// Whether `pack`, at version `n` of `artifact`, may bind into a new
+    /// run or a page's registration on this build: only when its tests
+    /// passed here ([`Bindable`]). A check that keeps no result for the
+    /// hash on this build starts deciding it in the background, once, and
+    /// answers [`Bindable::Undecided`] meanwhile; one whose kept result is
+    /// inconclusive answers [`Bindable::Inconclusive`] and starts nothing.
+    /// A run already bound keeps its pack whatever this answers. By
+    /// default every pack binds.
     ///
     /// # Errors
     /// The store's.
@@ -240,11 +240,18 @@ pub trait VersionCheck: Send + Sync {
         let _ = (artifact, n, pack);
         Ok(Bindable::Binds)
     }
+
+    /// The build of Clax this check keeps its packs' test results under,
+    /// the one [`bindable`](Self::bindable) reads; `None` for a check that
+    /// runs no tests.
+    fn tests_build(&self) -> Option<String> {
+        None
+    }
 }
 
 /// What a pack hash's tests on this build allow ([`VersionCheck::bindable`]):
-/// only a hash whose tests passed here may be approved, come into force,
-/// or bind into a new run or a page's registration.
+/// only a hash whose tests passed here binds into a new run or a page's
+/// registration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bindable {
     /// Its tests passed on this build (or the check runs none).
@@ -252,11 +259,18 @@ pub enum Bindable {
     /// Its tests are decided failed on this build: refused
     /// [`CODE_TESTS_FAILED`] until a version whose tests pass is published.
     Failed,
-    /// Its tests have not passed on this build: not run here yet (a new
-    /// build), being run, or undecided (accepted or not). They are being
-    /// decided in the background: refused [`CODE_TESTS_INCONCLUSIVE`], and
-    /// the same request may pass once they pass.
+    /// No result of its tests is kept on this build yet (a new build, or
+    /// one pruned): they are being run in the background. Refused
+    /// [`CODE_TESTS_INCONCLUSIVE`]; the same request may pass once they
+    /// pass.
     Undecided,
+    /// Its tests are kept inconclusive on this build (accepted or not): a
+    /// case ran out of CPU or memory, or was not reached within the
+    /// suite's time. Refused [`CODE_TESTS_INCONCLUSIVE`]; no request runs
+    /// them again, only a publish of a version that carries the hash and
+    /// runs its tests, so the pack's cases must be fixed and the pack
+    /// published again.
+    Inconclusive,
 }
 
 impl Bindable {
@@ -273,7 +287,7 @@ impl Bindable {
         match self {
             Bindable::Binds => None,
             Bindable::Failed => Some(CODE_TESTS_FAILED),
-            Bindable::Undecided => Some(CODE_TESTS_INCONCLUSIVE),
+            Bindable::Undecided | Bindable::Inconclusive => Some(CODE_TESTS_INCONCLUSIVE),
         }
     }
 }

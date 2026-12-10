@@ -8,10 +8,11 @@
 //!   version `n`, `{name, clax_pack, hash, data, pack_data_changed,
 //!   needs, surface, library, self_prefixes, module}`: its Pack API
 //!   version, its hash and `data`, why its library may not write now under
-//!   the 9.4 rule (`clax_store::pack_approvals::data_changed` against the
-//!   pack in force on the clax: a message starting `pack_data_changed`,
-//!   `null` when it may; with no hash of the pack in force, as before any
-//!   approval, there is no newer shape and it may), `pack.json`'s `needs`
+//!   the 9.4 rule (`clax_store::pack_runs::data_changed` against the
+//!   pack of the clax's current version: a message starting
+//!   `pack_data_changed`, `null` when it may; when the current version
+//!   carries no such pack there is no newer shape and it may),
+//!   `pack.json`'s `needs`
 //!   (`{db: {read, write}, packs}`),
 //!   its surface in the canonical manifest notation, the operations its
 //!   library answers, the collection prefixes the clax's db rules in
@@ -125,10 +126,10 @@ async fn found(
             let Some(pack) = packs.iter().find(|p| p.name == name).cloned() else {
                 return Err(CoreError::NotFound);
             };
-            let in_force = st.packs_in_force(&id)?.into_iter().find(|p| p.name == name);
-            let changed = clax_store::pack_approvals::data_changed(
+            let current = st.current_packs(&id)?.into_iter().find(|p| p.name == name);
+            let changed = clax_store::pack_runs::data_changed(
                 &pack.name,
-                in_force.as_ref().map(|p| (p.hash.as_str(), p.data)),
+                current.as_ref().map(|p| (p.hash.as_str(), p.data)),
                 &pack.hash,
                 pack.data,
             );

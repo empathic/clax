@@ -1,15 +1,13 @@
 //! A pack's cases run and judged (sections 7.4 and 9.2 of the Pack API
 //! reference): the reference's board pack, and copies of it changed.
 
-use crate::common::{Files, board, board_files, edited, lib, sandbox, tiny, valid};
-use async_trait::async_trait;
-use clax_bot_js::{CpuClock, CpuMeter, QuickJs};
-use clax_bot_sandbox::{CancelToken, Host, Limits, Sandbox, Script, ScriptOutcome};
+use crate::common::{Counting, Files, board, board_files, edited, lib, sandbox, tiny, valid};
+use clax_bot_js::{CpuClock, CpuMeter};
+use clax_bot_sandbox::Limits;
 use clax_pack::{LibraryTest, Observed, Outcome, Status, Verdict};
 use clax_pack_run::{LibraryLimits, run_case, run_cases};
 use serde_json::json;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 fn verdicts(results: &[(String, Verdict, Observed)]) -> Vec<(&str, Status)> {
@@ -225,26 +223,6 @@ impl CpuMeter for TickMeter {
     }
 }
 
-/// The native sandbox on the ticking clock, counting the scripts it runs.
-struct Counting {
-    inner: QuickJs,
-    runs: AtomicU32,
-}
-
-#[async_trait]
-impl Sandbox for Counting {
-    async fn run(
-        &self,
-        script: &Script,
-        host: &dyn Host,
-        limits: &Limits,
-        cancel: &CancelToken,
-    ) -> ScriptOutcome {
-        self.runs.fetch_add(1, Ordering::SeqCst);
-        self.inner.run(script, host, limits, cancel).await
-    }
-}
-
 #[tokio::test]
 async fn a_case_out_of_cpu_is_run_once_more_and_inconclusive() {
     let pack = tiny(&lib("while (true) {}", "return 1;", "return null;"));
@@ -257,16 +235,14 @@ async fn a_case_out_of_cpu_is_run_once_more_and_inconclusive() {
         outcome: Outcome::Error("provider_error".into()),
         after: None,
     };
-    let sandbox = Counting {
-        inner: sandbox().with_clock(Arc::new(Tick)),
-        runs: AtomicU32::new(0),
-    };
+    // Each attempt in a fresh service.
+    let sandbox = Counting::over(sandbox().with_clock(Arc::new(Tick)));
     let limits = LibraryLimits(Limits {
         cpu_ms: 1,
         ..Limits::default()
     });
     let observed = run_case(&sandbox, &pack, &[], &case, limits).await;
-    assert_eq!(sandbox.runs.load(Ordering::SeqCst), 2);
+    assert_eq!(sandbox.services(), 2);
     assert_eq!(
         observed.inconclusive.as_deref(),
         Some("ran out of CPU (1 ms) twice")

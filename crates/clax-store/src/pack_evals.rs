@@ -2,8 +2,8 @@
 //! migration 76; the Pack API reference, 7.7; the packs design, section 5,
 //! "Cases: tests and evals").
 //!
-//! - **An eval** is of one pack of one clax, at the hash in force when it
-//!   started and the version that carried it (whose cases it runs), on a
+//! - **An eval** is of one pack of one clax, at the current version's
+//!   hash when it started and the version that carried it (whose cases it runs), on a
 //!   build; started by someone (`by`, as the store names an actor) for a
 //!   person, who pays for its runs. It is `running` until each of its
 //!   trials is judged (`ended`) or it is stopped (`cancelled`).

@@ -24,8 +24,8 @@
 //! person, the admin at another's page, a guest, a link viewer, a visitor),
 //! `not_declared` and `not_approved` as `sample`'s. A Clax whose runs bind
 //! no pack (`Bot::packs` false: no driver serves them): 501 `not_yet`.
-//! Every request is checked again, so a withdrawn approval refuses the
-//! next.
+//! Every request is checked again, so a withdrawn capability approval
+//! refuses the next.
 //!
 //! **Where.** A daemon and a Worker alike: the pages' hub
 //! (`AppState::bot_pages`) is in memory, so a daemon's restart and a
@@ -35,11 +35,12 @@
 //! (`Store::take_over_page_calls`).
 //!
 //! **Registering.** A page registers once for each pack whose page
-//! operations it answers, or whose agents it starts: `pack` is a pack in
-//! force on the clax (404 `unknown_pack` otherwise;
+//! operations it answers, or whose agents it starts: `pack` is a pack of
+//! the clax's current version (404 `unknown_pack` otherwise;
 //! 400 `tests_failed` for one whose tests failed on this build, 409
-//! `tests_inconclusive`, to try again, for one whose tests have not passed
-//! here yet, as a start of its agents is refused), and `operations`
+//! `tests_inconclusive` for one whose tests have not passed here yet, as a
+//! start of its agents is refused: to try again while they run, to fix and
+//! publish again once kept inconclusive), and `operations`
 //! (none for a page that only starts runs) name operations of that pack,
 //! each one its manifest gives the page (`page`, or tagged `@waits`; 400
 //! `not_page_operation` otherwise). A run is never offered to a page for
@@ -60,7 +61,7 @@
 //!
 //! **Starting** is the one start agent runs have
 //! (`super::agent_runs::start_run`): the run acts for the viewer, holds at
-//! most what the agent (and a variant) and the pack's approval allow,
+//! most what the agent (and a variant) allow,
 //! narrowed by `allow`, and never Clax's own surface, so it cannot edit
 //! the clax. `registration` must be the page's own of the agent's pack:
 //! the run's events and end are told to it. **Who pays** is the author's
@@ -352,36 +353,22 @@ pub async fn register(
                 return Ok(Err(ApiError::new(
                     StatusCode::NOT_FOUND,
                     "unknown_pack",
-                    crate::agent_runs::not_in_force(st, &id2, &name)?,
+                    crate::agent_runs::no_pack(&name),
                 )));
             };
             // As a start of one of its agents is refused: no new run binds
             // it.
-            match binds {
-                clax_core::packs::Bindable::Binds => {}
-                clax_core::packs::Bindable::Failed => {
-                    return Ok(Err(ApiError::new(
-                        StatusCode::BAD_REQUEST,
-                        clax_core::packs::CODE_TESTS_FAILED,
-                        format!(
-                            "the pack `{name}` at {} failed its tests on this build, so no \
-                             new run binds it; publish a version whose tests pass",
-                            bound.hash
-                        ),
-                    )));
-                }
-                clax_core::packs::Bindable::Undecided => {
-                    return Ok(Err(ApiError::new(
-                        StatusCode::CONFLICT,
-                        clax_core::packs::CODE_TESTS_INCONCLUSIVE,
-                        format!(
-                            "the tests of the pack `{name}` at {} have not passed on this \
-                             build of Clax, so no new run binds it; they are being run now: \
-                             register again once they pass",
-                            bound.hash
-                        ),
-                    )));
-                }
+            if let Some(code) = binds.code() {
+                let status = if code == clax_core::packs::CODE_TESTS_FAILED {
+                    StatusCode::BAD_REQUEST
+                } else {
+                    StatusCode::CONFLICT
+                };
+                return Ok(Err(ApiError::new(
+                    status,
+                    code,
+                    crate::agent_runs::not_bound(&name, &bound.hash, binds, "register again"),
+                )));
             }
             let texts = st.pack_text(&bound.hash)?.ok_or(CoreError::NotFound)?;
             let pack = clax_bot::library::pack_of(&name, &texts.files).map_err(|why| {

@@ -263,7 +263,7 @@ impl Which {
 pub struct PageTag {
     /// The pack, the registration's surface name.
     pub pack: String,
-    /// The pack hash in force when the page registered.
+    /// The current version's pack hash when the page registered.
     pub pack_hash: String,
     /// The operations the page gave handlers for, dotted (`board.selection`).
     pub operations: Vec<String>,

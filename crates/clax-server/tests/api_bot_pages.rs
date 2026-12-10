@@ -147,8 +147,8 @@ impl Daemon {
         json_of(r.send().await.unwrap()).await
     }
 
-    /// The board clax declaring `bot` as `bot`, its pack approved and,
-    /// when `approve_bot`, its capabilities: its ID.
+    /// The board clax declaring `bot` as `bot`, with its capabilities
+    /// approved when `approve_bot`: its ID.
     async fn board(&self, bot: Option<Value>, approve_bot: bool) -> String {
         let (s, v) = self
             .api(
@@ -172,30 +172,10 @@ impl Daemon {
                 .await;
             assert_eq!(s, 200, "{path}: {v}");
         }
-        self.approve_pack(&aid, 1).await;
         if approve_bot {
             self.approve_caps(&aid).await;
         }
         aid
-    }
-
-    async fn approve_pack(&self, aid: &str, version: u32) {
-        let (_, packs) = self
-            .api(
-                Method::GET,
-                &format!("/api/artifacts/{aid}/pack-approvals"),
-                None,
-            )
-            .await;
-        let hash = packs["packs"][0]["hash"].as_str().unwrap().to_string();
-        let (s, v) = self
-            .api(
-                Method::PUT,
-                &format!("/api/artifacts/{aid}/pack-approvals/board"),
-                Some(json!({"version": version, "hash": hash})),
-            )
-            .await;
-        assert_eq!(s, 200, "{v}");
     }
 
     async fn approve_caps(&self, aid: &str) {
@@ -516,7 +496,7 @@ async fn a_page_is_refused_what_its_clax_and_viewer_do_not_allow() {
         "{v}"
     );
     assert_eq!(
-        v["error"]["message"], "this clax has no pack `sprints`",
+        v["error"]["message"], "this clax's current version has no pack `sprints`",
         "{v}"
     );
     let reg = page.register(&["board.selection"]).await;
@@ -1078,35 +1058,8 @@ impl clax_server::pack_tests::PackTests for KeptOnly {
     }
 }
 
-/// A page registers for its pack after the pack's approval was
-/// withdrawn: a withdrawal takes no pack out of force.
-#[tokio::test]
-async fn a_page_registers_for_its_pack_after_a_withdrawal() {
-    let fake = FakeMessages::start(vec![]).await;
-    let d = daemon(&fake).await;
-    let aid = d.board(Some(json!({})), true).await;
-    let (s, v) = d
-        .api(
-            Method::DELETE,
-            &format!("/api/artifacts/{aid}/pack-approvals/board"),
-            None,
-        )
-        .await;
-    assert_eq!(s, 200, "{v}");
-    let (s, v) = d
-        .page(&aid)
-        .await
-        .send(
-            Method::POST,
-            "bot/pages",
-            Some(json!({"pack": "board", "operations": []})),
-        )
-        .await;
-    assert_eq!(s, 200, "{v}");
-}
-
-/// A pack that failed its tests on this build is out of force for pages
-/// too: a page's registration for it is refused 400 `tests_failed`, as a
+/// A pack that failed its tests on this build binds into nothing for
+/// pages either: a page's registration for it is refused 400 `tests_failed`, as a
 /// start of its agents is, while the clax still takes a version that
 /// carries the pack unchanged.
 #[tokio::test]
@@ -1228,12 +1181,6 @@ async fn on_a_hosted_clax_the_page_s_maker_alone_uses_its_bot() {
             assert_eq!(s, 200, "{path}: {v}");
         }
     };
-    approve(
-        &mia,
-        format!("/api/artifacts/{aid}/pack-approvals/board"),
-        json!({"version": 1, "hash": d_hash(&h, &aid)}),
-    )
-    .await;
     let (_, a) = h
         .api(&mia, Method::GET, &format!("/api/artifacts/{aid}"), None)
         .await;
@@ -1322,12 +1269,6 @@ async fn on_a_hosted_clax_the_page_s_maker_alone_uses_its_bot() {
         .made_by(&bo, "Bo's board", files(Some(json!({})), 1))
         .await
         .unwrap();
-    approve(
-        &bo,
-        format!("/api/artifacts/{bos_board}/pack-approvals/board"),
-        json!({"version": 1, "hash": d_hash(&h, &bos_board)}),
-    )
-    .await;
     let (_, a) = h
         .api(
             &bo,
@@ -1367,12 +1308,6 @@ async fn on_a_hosted_clax_the_page_s_maker_alone_uses_its_bot() {
     );
 }
 
-/// The hash of the board pack `aid`'s first version carries.
-fn d_hash(h: &clax_testkit::hosted::Hosted, aid: &str) -> String {
-    let id = clax_core::ArtifactId::parse(aid).unwrap();
-    h.ts.store.version_packs(&id, 1).unwrap().remove(0).hash
-}
-
 /// A build under which every library test of a pack fails.
 struct FailsOn(&'static str);
 
@@ -1405,8 +1340,8 @@ impl clax_server::pack_tests::PackTests for FailsOn {
     }
 }
 
-/// After an upgrade (a new build key) a page's registration for a pack in
-/// force is refused 409 `tests_inconclusive` until its tests are decided
+/// After an upgrade (a new build key) a page's registration for a pack of
+/// the current version is refused 409 `tests_inconclusive` until its tests are decided
 /// on the new build, the refusal starting them; once they fail there, 400
 /// `tests_failed`.
 #[tokio::test]

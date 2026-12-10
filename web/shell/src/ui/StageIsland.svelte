@@ -15,8 +15,9 @@
   // blocked the page from other sites (BlockedNotice) sits in the foot too,
   // loaded the first time a page reports one, for a clax still at `self`
   // (and, to whoever may approve, once it is `unrestricted`, to reload).
-  // A clax's packs ask nobody for anything: a pack is in force once the
-  // version that carries it is current, so nothing here prompts about them.
+  // A clax's packs ask nobody for anything: a pack is part of the clax's
+  // source, used from the version that carries it, so nothing here prompts
+  // about them.
   import type { Component } from "svelte";
   import { fromStore } from "svelte/store";
   import { INDEX_FILE } from "../../../bridge/src/protocol";

@@ -161,7 +161,8 @@ pub(crate) fn set_row(env: &Env, run: &str, set: &str, second: &str, third: &str
     assert_eq!(changed, 1);
 }
 
-/// A step's `calls`, without how long each took.
+/// A step's `calls`, without how long each took or their places
+/// ([`places`]).
 fn calls(step: &Step) -> Vec<Value> {
     step.payload.as_ref().unwrap()["calls"]
         .as_array()
@@ -170,8 +171,19 @@ fn calls(step: &Step) -> Vec<Value> {
         .map(|c| {
             let mut c = c.clone();
             c.as_object_mut().unwrap().remove("ms");
+            c.as_object_mut().unwrap().remove("seq");
             c
         })
+        .collect()
+}
+
+/// The journal place of each of a step's `calls`.
+fn places(step: &Step) -> Vec<i64> {
+    step.payload.as_ref().unwrap()["calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["seq"].as_i64().unwrap())
         .collect()
 }
 
@@ -264,7 +276,8 @@ fn check_work(f: &Fake, run: &str, attempts: i64) {
     );
     // Each call that reached the run loop, with what the fake names as
     // its target; the call whose arguments the sandbox passed on and
-    // the surface's definition refused has none.
+    // the surface's definition refused has none. Each keeps its place.
+    assert_eq!(places(step), [0, 1, 2, 3, 4, 5, 6, 7]);
     assert_eq!(
         calls(step),
         json!([

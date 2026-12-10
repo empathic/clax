@@ -644,6 +644,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "files.write",
+            "seq": 0,
             "target": "extra.css"
           },
           {
@@ -651,6 +652,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "files.list",
+            "seq": 1,
             "target": null
           },
           {
@@ -658,6 +660,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "files.list",
+            "seq": 2,
             "target": null
           }
         ],

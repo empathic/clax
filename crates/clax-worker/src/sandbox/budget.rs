@@ -1,30 +1,35 @@
 //! The object's budget of dynamic Workers in flight: how [`LoaderSandbox`]
-//! starts no load that could leave a chain of runs unable to finish.
+//! starts no load that could leave a script unable to finish.
 //!
 //! Cloudflare lets one Durable Object have [`MAX_IN_FLIGHT`] dynamic
-//! Workers with requests in flight at once. A run's host call may start
-//! another run, which waits for its own isolate inside the first one's
-//! call (a pack's library call, whose library calls another pack's, and
-//! so on): a *chain*, its outermost run and every run started below it,
-//! one at a time per level, each awaited inside its parent's host call.
-//! Were each load to take a slot as it came, outermost runs could hold
-//! every slot while each waits on a nested load that can never start.
+//! Workers with requests in flight at once. A step's script and the
+//! clax's library service its first library call starts are two
+//! isolates, the service's loaded from inside the script's host call, which
+//! waits for it: a *chain* of at most two loads. Were each load to take a
+//! slot as it came, scripts could hold every slot while each waits on a
+//! service that can never load.
 //!
 //! # The rule
 //!
-//! - An **outermost** load (a run no host call of another run started)
-//!   reserves its chain's whole room, `1 +` [`Script::nests`], before its
-//!   isolate is loaded, and takes the first of it. When the room is not
-//!   free it waits its turn: first come, first served, a later load never
-//!   passing an earlier one, until the room is free or its run is
-//!   cancelled (which gives up its place).
-//! - A **nested** load (a run started from inside a host call of a run
-//!   in the chain) takes one slot of its chain's room, at once. A chain
-//!   whose room is all in use refuses it at once, as
-//!   [`ErrorKind::Unavailable`]: it never waits.
-//! - A run returns its slot when it ends, however it ends (a value, an
-//!   error, a trap, a cancel, a dropped future); the outermost run returns
-//!   the chain's whole room.
+//! - An **outermost** load (a script, or a service no script's host call
+//!   started: a pack's publish-time case) reserves its chain's whole room
+//!   before its isolate is loaded, and takes the first of it: 2 for a
+//!   script that may start a library service ([`Script::serves`]), else 1.
+//!   When the room is not free it waits its turn: first come, first
+//!   served, a later load never passing an earlier one, until the room is
+//!   free or its run is cancelled (which gives up its place).
+//! - A **nested** load (a service started from inside a host call of a
+//!   script in the chain) takes the chain's other slot, at once. A chain
+//!   whose room is all in use (a script that reserved none, or a second
+//!   service) refuses it at once, as [`ErrorKind::Unavailable`]: it never
+//!   waits.
+//! - A load returns its slot when it ends, however it ends (a value, an
+//!   error, a trap, a cancel, a dropped future, a service closed); the
+//!   outermost run returns the chain's whole room.
+//!
+//! A service's invocations load nothing: one service answers every call
+//! of the clax's libraries, a dependency's among them, from its one
+//! isolate.
 //!
 //! # Invariant, and why nothing deadlocks
 //!
@@ -39,19 +44,19 @@
 //! wait only on live chains, which never wait on them: the wait-for graph
 //! has no cycle. Its turn comes: the loads ahead of it are finitely many,
 //! and each is granted once the chains ahead of it end, since no room
-//! is larger than the capacity (a script declaring more is refused at
-//! once).
+//! (at most 2) is larger than the capacity (10).
 //!
 //! # Which chain a load is in
 //!
 //! A run's host calls are polled [`Admission::within`] its chain: while
-//! one is polled, the chain is this thread's current chain, and a run
+//! one is polled, the chain is this thread's current chain, and a load
 //! started inside it ([`admit`] is first polled there) is a nested load of
-//! that chain. A run awaited inside the host call that starts it is
-//! nested, as `clax_pack_run::call_library_at`'s library calls are; one
-//! spawned on a task of its own, or one a host call waits on without
-//! polling it, is an outermost load, and a host call must not wait on
-//! such a run: that run could wait on the room the waiting chain holds.
+//! that chain. The service a script's library call starts is loaded so,
+//! from inside the host call that waits on it, and holds its slot until
+//! it is closed (when the script execution ends). A load spawned on a
+//! task of its own, or one a host call waits on without polling it, is
+//! an outermost load, and a host call must not wait on such a load: it
+//! could wait on the room the waiting chain holds.
 //!
 //! One budget serves the isolate ([`Budget::shared`]): every
 //! [`LoaderSandbox`] in it draws on it, so one rebuilt after a wake still
@@ -59,7 +64,7 @@
 //! bounds their loads together, under each one's own figure.
 //!
 //! [`LoaderSandbox`]: super::LoaderSandbox
-//! [`Script::nests`]: clax_bot_sandbox::Script::nests
+//! [`Script::serves`]: clax_bot_sandbox::Script::serves
 //! [`ErrorKind::Unavailable`]: clax_bot_sandbox::ErrorKind::Unavailable
 
 use std::cell::RefCell;
@@ -227,12 +232,12 @@ impl Budget {
         self.lock().usage
     }
 
-    /// Reserves a chain's room of `1 + nests` slots, taking the first,
+    /// Reserves a chain's room of `1 + serves` slots, taking the first,
     /// once the loads before it are granted and the room is free.
-    fn reserve(&self, nests: u8) -> Reserve {
+    fn reserve(&self, serves: bool) -> Reserve {
         Reserve {
             budget: self.clone(),
-            need: 1 + u32::from(nests),
+            need: 1 + u32::from(serves),
             ticket: None,
         }
     }
@@ -246,10 +251,12 @@ impl Budget {
             ));
         };
         if room.in_use >= room.room {
-            return Err(Refused::Unavailable(format!(
-                "the run's chain has no room left: its outermost script may start runs {} deep below it (Script::nests), and all are in flight",
-                room.room - 1
-            )));
+            return Err(Refused::Unavailable(if room.room > 1 {
+                "the run's chain has no room left: its script's one library service is in flight"
+                    .to_string()
+            } else {
+                "the run's chain has no room left: its script reserved none for a library service (Script::serves)".to_string()
+            }));
         }
         room.in_use += 1;
         state.usage.in_flight += 1;
@@ -418,15 +425,19 @@ impl<F: Future + Unpin> Future for Within<F> {
     }
 }
 
-/// Admits a run that may start runs `nests` deep below it: a slot of the
-/// current chain when it is started inside one's host call (its `nests`
-/// then unread), else its own chain's room from `budget`, waiting its
-/// turn until then or until `cancel` is cancelled.
+/// Admits a load that may start a library service inside it (`serves`):
+/// a slot of the current chain when it is started inside one's host call
+/// (`serves` then unread), else its own chain's room from `budget`,
+/// waiting its turn until then or until `cancel` is cancelled.
 ///
 /// # Errors
 /// [`Refused::Cancelled`] when cancelled while it waited, and
 /// [`Refused::Unavailable`] for a load that can never be admitted.
-pub async fn admit(budget: &Budget, nests: u8, cancel: &CancelToken) -> Result<Admission, Refused> {
+pub async fn admit(
+    budget: &Budget,
+    serves: bool,
+    cancel: &CancelToken,
+) -> Result<Admission, Refused> {
     // Read on the first poll, inside the starting host call's.
     if let Some((current, chain)) = CURRENT.with(|c| c.borrow().clone()) {
         // A run on another budget nests in its chain's all the same:
@@ -436,7 +447,7 @@ pub async fn admit(budget: &Budget, nests: u8, cancel: &CancelToken) -> Result<A
     if cancel.is_cancelled() {
         return Err(Refused::Cancelled);
     }
-    match select(budget.reserve(nests), Box::pin(cancel.cancelled())).await {
+    match select(budget.reserve(serves), Box::pin(cancel.cancelled())).await {
         Either::Left((reserved, _)) => reserved.map(Admission::Outer),
         Either::Right(((), _)) => Err(Refused::Cancelled),
     }

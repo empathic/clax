@@ -19,9 +19,9 @@
   // made with the browser's cookie through the shell's confirmation flow
   // (`hosted/api.ts` `setContentSecurityPolicy`, `held.ts`); for anyone else
   // who opens the panel, a line when the clax is served unrestricted.
-  // A clax's packs are not among its permissions: a pack is in force once
-  // the version that carries it is current, so the panel reads none and
-  // shows no pack row.
+  // A clax's packs are not among its permissions: a pack is part of the
+  // clax's source, used from the version that carries it, so the panel
+  // reads none and shows no pack row.
   import { onMount, tick, untrack } from "svelte";
   import { fromStore } from "svelte/store";
   import { getToken } from "../api";

@@ -5,8 +5,8 @@
 //!   sandboxes in flight holds and the most it held
 //!   (`crate::sandbox::budget::Budget::shared`): `reserved`, `in_flight`,
 //!   `peak_reserved`, `peak_in_flight` and `waited`. A test reads from it
-//!   the room a run's script reserved for the libraries its packs may
-//!   start (`clax_bot_sandbox::Script::nests`).
+//!   the room a run's script reserved for the library service its packs
+//!   may start (`clax_bot_sandbox::Script::serves`).
 
 use axum::body::Body;
 use axum::http::{Method, Request};

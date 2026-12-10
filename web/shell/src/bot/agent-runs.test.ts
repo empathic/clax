@@ -56,7 +56,7 @@ describe("the words of an agent's run", () => {
 
   it("shows a name's reordering characters by their code points", () => {
     expect(agentWords({ agent: `board/gro${RLO}omer` })).toBe("The agent “gro⟨U+202E⟩omer” of the pack “board”");
-    expect(leftOutWords({ name: `no​tes`, why: "waiting" })).toBe("“no⟨U+200B⟩tes”: it waits for approval");
+    expect(leftOutWords({ name: `no​tes`, why: "tests_failed" })).toBe("“no⟨U+200B⟩tes”: its tests fail on this build of Clax");
   });
 
   it("says the tier with the model, and the model alone without one", () => {
@@ -109,7 +109,7 @@ describe("an agent's run in the run panel", () => {
     expect(hash.querySelector("summary")!.textContent).toBe("sha256:9f2c4e1a7b3d");
     expect(hash.querySelector("summary")!.getAttribute("aria-label")).toBe("Hash sha256:9f2c4e1a7b3d: show it in full");
     expect(hash.querySelector(".full")!.textContent).toBe("sha256:9f2c4e1a7b3d5f60817263544a5b6c7d8e9f00112233445566778899aabbccdd");
-    expect(facts.querySelector('[data-left-out="notes"]')!.textContent).toBe("“notes”: it waits for approval");
+    expect(facts.querySelector('[data-left-out="notes"]')!.textContent).toBe("“notes”: its tests fail on this build of Clax");
     expect(facts.querySelector('pre[aria-label="Result"]')).toBeNull();
     click(button(panel, "Stop"));
     await settle();

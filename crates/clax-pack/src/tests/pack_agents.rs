@@ -1,9 +1,9 @@
-//! An agent and its variants resolved against the files an approval kept
+//! An agent and its variants resolved against the files recorded
 //! (reference 5.5, 6.5 and 11.2), on the reference's `board` pack and its
 //! variant `triage-mine`.
 
 use super::{board, replaced};
-use crate::approved::{Environment, StartCode, approved_agent, resolve};
+use crate::pack_agents::{Environment, StartCode, agent_of_hash, resolve};
 use crate::variant::check_write;
 use crate::{Limits, Settings, Variant};
 use clax_core::config::ModelTier;
@@ -11,7 +11,7 @@ use clax_surface::Reserved;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-/// The board pack's files as an approval keeps them: by path from its
+/// The board pack's files as the store records them: by path from its
 /// directory, as text, with `edits` (a path and its new text).
 fn kept(edits: &[(&str, String)]) -> BTreeMap<String, String> {
     let mut files: BTreeMap<String, String> = board()
@@ -43,8 +43,8 @@ fn variant(body: Value) -> Variant {
 }
 
 /// The groomer, from `files`.
-fn groomer(files: &BTreeMap<String, String>) -> crate::approved::ApprovedAgent {
-    approved_agent(
+fn groomer(files: &BTreeMap<String, String>) -> crate::pack_agents::ApprovedAgent {
+    agent_of_hash(
         "board",
         "groomer",
         files,
@@ -87,7 +87,7 @@ fn words_written_in_a_file_are_that_file_s() {
 
 #[test]
 fn no_such_agent_file_is_none() {
-    let none = approved_agent(
+    let none = agent_of_hash(
         "board",
         "nobody",
         &kept(&[]),

@@ -1164,11 +1164,11 @@ pub fn start_run(
         &new.web,
         &new.thread_ids,
     )?;
-    // The clax's packs in force bind too, by hash, into every thread run
-    // on it (`clax_bot::library`); a pack its current version carries that
-    // is not in force is named among those left out.
+    // The packs of the clax's current version bind too, by hash, into
+    // every thread run on it (`clax_bot::library`); one whose tests have
+    // not passed on this build is named among those left out.
     let joined = if bot.packs {
-        let (packs, left_out, skills) = pack_bindings(st, aid, art.current_version)?;
+        let (packs, left_out, skills) = pack_bindings(st, aid)?;
         if packs.is_empty() && left_out.is_empty() {
             joined
         } else {
@@ -1211,10 +1211,10 @@ pub fn start_run(
     .map_err(|active| run_active(&active.id))
 }
 
-/// Whether `p`, a pack in force on `aid`, binds into a new run on this
-/// build, of whatever kind: only when its tests passed here; decided
-/// failed, or not yet passed (no result here, or undecided: then its tests
-/// are started in the background), it does not
+/// Whether `p`, a pack of `aid`'s current version, binds into a new run
+/// on this build, of whatever kind: only when its tests passed here;
+/// decided failed, kept inconclusive, or with no result here (then its
+/// tests are started in the background, once), it does not
 /// (`clax_store::Store::pack_bindable`, the installed check's answer). The
 /// one place a new run asks it.
 ///
@@ -1223,7 +1223,7 @@ pub fn start_run(
 pub fn pack_binds(
     st: &Store,
     aid: &ArtifactId,
-    p: &clax_store::pack_approvals::BindablePack,
+    p: &clax_store::pack_runs::RunPack,
 ) -> clax_core::Result<clax_core::packs::Bindable> {
     let pack = st
         .version_packs(aid, p.version)?
@@ -1235,44 +1235,41 @@ pub fn pack_binds(
     }
 }
 
-/// The bindings of the packs in force on `aid` (version `current`), each
-/// pinned to its hash with the operations its approval brings to thread
-/// runs, in name order; and the packs the version carries that none is in
-/// force for, with their state (`waiting` or `withdrawn`). A pack in
-/// force whose approval brings no operation binds nothing and is not
-/// left out. Last, the skills of the packs bound that a run holding
-/// their operations is told of (`clax_bot::skills::skills_told`), read
-/// from the files each approval kept under its hash.
+/// The bindings of the packs of `aid`'s current version, each pinned to
+/// its hash with every operation its library defines, in name order; and
+/// the packs left out of the run because their tests have not passed on
+/// this build, with why. A pack whose library defines no operation binds
+/// nothing and is not left out. Last, the skills of the packs bound that a
+/// run holding their operations is told of
+/// (`clax_bot::skills::skills_told`), read from the texts of each hash.
 ///
 /// # Errors
 /// The store's.
 fn pack_bindings(
     st: &Store,
     aid: &ArtifactId,
-    current: u32,
 ) -> clax_core::Result<(
     Vec<clax_store::bot_runs::StoredBinding>,
     Vec<clax_bot::joins::PackLeftOut>,
     Vec<clax_bot::skills::Listed>,
 )> {
-    // The version's packs first: a clax that carries none is read no
-    // further.
-    let carried = st.version_packs(aid, current)?;
-    if carried.is_empty() {
+    let current = st.current_packs(aid)?;
+    if current.is_empty() {
         return Ok((Vec::new(), Vec::new(), Vec::new()));
     }
     // A pack whose tests have not passed on this build is left out of new
     // runs (`clax_server::pack_tests::Tests::bindable`): `tests_failed`
     // when they failed here, `tests_inconclusive` while they are not yet
-    // decided passed (decided in the background meanwhile).
+    // decided passed (with no result here, decided once in the background
+    // meanwhile).
     let mut left_out = Vec::new();
     // A pack that calls another pack's library (reference 8.10) is bound
-    // as any other: its provider runs its dependencies at the hashes its
-    // approval recorded.
-    let mut in_force = Vec::new();
-    for p in st.packs_in_force(aid)? {
+    // as any other: its provider runs its dependencies at the hashes the
+    // version records.
+    let mut bound = Vec::new();
+    for p in current {
         match pack_binds(st, aid, &p)?.code() {
-            None => in_force.push(p),
+            None => bound.push(p),
             Some(why) => left_out.push(clax_bot::joins::PackLeftOut {
                 name: p.name.clone(),
                 why: why.into(),
@@ -1280,9 +1277,9 @@ fn pack_bindings(
         }
     }
     let mut skills = Vec::new();
-    let packs = in_force
+    let packs = bound
         .iter()
-        .filter(|p| !p.thread_ops.is_empty())
+        .filter(|p| !p.operations.is_empty())
         .map(|p| {
             let pin = clax_bot::library::PackPin {
                 artifact: aid.as_str().to_string(),
@@ -1291,10 +1288,10 @@ fn pack_bindings(
                 version: p.version,
                 data: p.data,
             };
-            clax_bot::library::pack_binding(&pin, p.thread_ops.clone())
+            clax_bot::library::pack_binding(&pin, p.operations.clone())
         })
         .collect::<Vec<_>>();
-    for p in &in_force {
+    for p in &bound {
         if !packs.iter().any(|b| b.surface() == p.name) {
             continue;
         }
@@ -1306,29 +1303,13 @@ fn pack_bindings(
             continue;
         }
         match clax_bot::library::pack_of(&p.name, &texts.files) {
-            Ok(pack) => skills.extend(clax_bot::skills::skills_told(&pack, &p.hash, &p.thread_ops)),
+            Ok(pack) => skills.extend(clax_bot::skills::skills_told(&pack, &p.hash, &p.operations)),
             Err(why) => tracing::warn!(
                 "a run on {aid} is told of no skill of the pack {} at {}: {why}",
                 p.name,
                 p.hash
             ),
         }
-    }
-    for carried in carried {
-        if in_force.iter().any(|p| p.name == carried.name)
-            || left_out.iter().any(|l| l.name == carried.name)
-        {
-            continue;
-        }
-        let state = st.pack_state(aid, &carried.name, &carried.hash)?;
-        let why = match state {
-            clax_store::pack_approvals::HashState::Withdrawn => "withdrawn",
-            _ => "waiting",
-        };
-        left_out.push(clax_bot::joins::PackLeftOut {
-            name: carried.name,
-            why: why.into(),
-        });
     }
     Ok((packs, left_out, skills))
 }
@@ -2017,7 +1998,9 @@ pub fn step_view(s: &clax_store::bot_runs::Step, credits_milli: i64) -> Value {
     v
 }
 
-/// A run's steps as `GET /api/bot/runs/<id>` shows them ([`step_view`]).
+/// A run's steps as `GET /api/bot/runs/<id>` shows them ([`step_view`],
+/// each call a pack's library answered with what the library did,
+/// [`with_library`]).
 ///
 /// # Errors
 /// The store's.
@@ -2027,10 +2010,152 @@ pub fn steps_view(
     steps: &[clax_store::bot_runs::Step],
 ) -> clax_core::Result<Vec<Value>> {
     let credits = credits_by_step(st, run)?;
-    Ok(steps
+    steps
         .iter()
-        .map(|s| step_view(s, credits.get(&s.n).copied().unwrap_or(0)))
-        .collect())
+        .map(|s| {
+            let mut v = step_view(s, credits.get(&s.n).copied().unwrap_or(0));
+            with_library(st, run, s, &mut v)?;
+            Ok(v)
+        })
+        .collect()
+}
+
+/// Adds to each call of script step view `v` ([`step_view`]) of step `s`
+/// of run `run` that a pack's library answered what the library did:
+/// `library: {calls, logs?, compute?}`, read from the step's journal (the
+/// inner calls' rows and the call's trace, `clax_pack_run::trace_seq`), so
+/// a step executed again shows what its first execution journaled.
+///
+/// - `calls`: the library's inner calls in the order it made them, each
+///   `{op, ok, error?, target?, writes?, calls?}`: its operation (`db.get`,
+///   `db.batch`, `<pack>.<op>` for a dependency's), whether it succeeded,
+///   a failure's code, what it named as a script's own `db.*` call shows
+///   it (`target`, `collection/id` or `collection`), for a `db.batch` how
+///   many writes of each kind (`writes`, `{set?, update?, delete?,
+///   other?}`), and for a dependency call the inner calls its library made
+///   (`calls`). Never an argument's or a result's content.
+/// - `logs`: the library's console lines for the call, its dependencies'
+///   after its own, within the call's log limit.
+/// - `compute`: what the call was charged on its pack's line, `{line,
+///   mib_ms, cpu_ms}`; absent for a call that ran nothing.
+///
+/// A step committed before calls kept their places, and a call no library
+/// answered, get none. Readers see less ([`for_reader`]).
+///
+/// # Errors
+/// The store's.
+pub fn with_library(
+    st: &Store,
+    run: &str,
+    s: &clax_store::bot_runs::Step,
+    v: &mut Value,
+) -> clax_core::Result<()> {
+    let Some(stored) = s.payload.as_ref().and_then(|p| p["calls"].as_array()) else {
+        return Ok(());
+    };
+    if s.kind != clax_store::bot_runs::StepKind::Script || !stored.iter().any(|c| c["seq"].is_i64())
+    {
+        return Ok(());
+    }
+    let rows = st.bot_inner_rows(run, s.n)?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    if let Some(Value::Array(calls)) = v.get_mut("calls") {
+        for (c, kept) in calls.iter_mut().zip(stored) {
+            if let Some(library) = kept["seq"]
+                .as_i64()
+                .and_then(|seq| library_view(&rows, seq))
+            {
+                c["library"] = library;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What [`with_library`] shows of the library call the script made at
+/// place `outer`, from its step's inner rows `rows`; `None` when the
+/// journal holds nothing of it.
+fn library_view(rows: &[clax_store::bot_runs::InnerCallRow], outer: i64) -> Option<Value> {
+    /// An inner call and those made below it, by its index at its level.
+    struct Node {
+        i: u8,
+        call: Value,
+        calls: Vec<Node>,
+    }
+    fn place(nodes: &mut Vec<Node>, path: &[u8], call: Value) {
+        if let [first, rest @ ..] = path {
+            match nodes.iter_mut().rfind(|n| n.i == *first) {
+                Some(n) if !rest.is_empty() => place(&mut n.calls, rest, call),
+                // A call whose caller's row is missing is shown at the
+                // caller's level.
+                _ => nodes.push(Node {
+                    i: path[path.len() - 1],
+                    call,
+                    calls: Vec::new(),
+                }),
+            }
+        }
+    }
+    fn json_of(nodes: Vec<Node>) -> Value {
+        Value::Array(
+            nodes
+                .into_iter()
+                .map(|n| {
+                    let mut call = n.call;
+                    if !n.calls.is_empty() {
+                        call["calls"] = json_of(n.calls);
+                    }
+                    call
+                })
+                .collect(),
+        )
+    }
+    let base = clax_pack_run::trace_seq(outer)?;
+    let mut trace: Option<Value> = None;
+    let mut nodes = Vec::new();
+    for r in rows
+        .iter()
+        .filter(|r| r.seq >= base && r.seq - base < 1 << 32)
+    {
+        let low = r.seq - base;
+        if low == 0 {
+            trace = r.trace.clone();
+            continue;
+        }
+        let mut path: Vec<u8> = (0..4)
+            .map(|d| u8::try_from((low >> (8 * (3 - d))) & 0xff).unwrap_or(0))
+            .collect();
+        while path.last() == Some(&0) {
+            path.pop();
+        }
+        let key: Vec<String> = path.iter().map(u8::to_string).collect();
+        let mut call = json!({"op": r.op, "ok": r.ok});
+        if !r.ok {
+            call["error"] = json!(r.code);
+        }
+        let shown = trace.as_ref().and_then(|t| t["args"].get(key.join(".")));
+        for k in ["target", "writes"] {
+            if let Some(x) = shown.and_then(|s| s.get(k)).filter(|x| !x.is_null()) {
+                call[k] = x.clone();
+            }
+        }
+        place(&mut nodes, &path, call);
+    }
+    if nodes.is_empty() && trace.is_none() {
+        return None;
+    }
+    let mut library = json!({"calls": json_of(nodes)});
+    if let Some(t) = &trace {
+        if t["logs"].as_array().is_some_and(|l| !l.is_empty()) {
+            library["logs"] = t["logs"].clone();
+        }
+        if t["compute"].is_object() {
+            library["compute"] = t["compute"].clone();
+        }
+    }
+    Some(library)
 }
 
 /// Whether `caller` is shown what the provider said of `run`'s failed
@@ -2108,11 +2233,13 @@ fn event_without_instance_failure(mut data: Value, on_instance: bool) -> Value {
 
 /// What of a step someone who only reads the run's artifact sees (neither
 /// the person it acts for nor an admin): its place, kind, state, times,
-/// credits, a script's title and its calls' ops and outcomes, a finish's
+/// credits, a script's title and its calls' ops and outcomes (a pack
+/// call's `library` its inner calls' ops and outcomes alone), a finish's
 /// summary or an end's reason; never what was read with the acting
 /// person's rights: narration, code, values, logs, errors, what a provider
 /// answered a failed model call (`error_detail`), a call's target or its
-/// web query or URL (`web`). A finish's `sources` stay: they are
+/// web query or URL (`web`), nor a library's logs, compute or what its
+/// inner calls named (`target`, `writes`) or failed with (`error`). A finish's `sources` stay: they are
 /// part of the reply ClaxBot posts, which readers of the artifact see.
 pub fn for_reader(step: &mut Value) {
     if let Some(o) = step.as_object_mut() {
@@ -2137,7 +2264,30 @@ pub fn for_reader(step: &mut Value) {
                     c.remove("target");
                     c.remove("error");
                     c.remove("web");
+                    if let Some(lib) = c.get_mut("library").and_then(Value::as_object_mut) {
+                        lib.remove("logs");
+                        lib.remove("compute");
+                        if let Some(inner) = lib.get_mut("calls") {
+                            inner_for_reader(inner);
+                        }
+                    }
                 }
+            }
+        }
+    }
+}
+
+/// A library's inner calls (`library.calls`, [`with_library`]) as a reader
+/// sees them ([`for_reader`]): each one's op, outcome and the calls below
+/// it, never what it named or the code it failed with.
+fn inner_for_reader(calls: &mut Value) {
+    for c in calls.as_array_mut().into_iter().flatten() {
+        if let Some(c) = c.as_object_mut() {
+            c.remove("target");
+            c.remove("writes");
+            c.remove("error");
+            if let Some(below) = c.get_mut("calls") {
+                inner_for_reader(below);
             }
         }
     }
@@ -2227,14 +2377,15 @@ pub fn panel_event(
                 return Ok(None);
             };
             let credits = credits_by_step(st, run_id)?;
-            let step = steps
-                .iter()
-                .find(|s| s.n == n)
-                .map(|s| step_view(s, credits.get(&s.n).copied().unwrap_or(0)))
-                .unwrap_or_else(|| {
-                    json!({"n": n, "kind": d["kind"], "status": "done",
-                                         "credits_milli": d["credits_milli"]})
-                });
+            let step = match steps.iter().find(|s| s.n == n) {
+                Some(s) => {
+                    let mut v = step_view(s, credits.get(&s.n).copied().unwrap_or(0));
+                    with_library(st, run_id, s, &mut v)?;
+                    v
+                }
+                None => json!({"n": n, "kind": d["kind"], "status": "done",
+                               "credits_milli": d["credits_milli"]}),
+            };
             json!({"step": step, "run": run_view(st, &run)?})
         }
         "run_end" => {

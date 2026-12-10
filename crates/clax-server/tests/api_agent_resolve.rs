@@ -1,10 +1,10 @@
 //! Resolving an agent or a variant (`clax_server::agent_runs`, Pack API
-//! reference 5.5, 6.5, 6.6 and 11.2): only against a pack in force, from
-//! the files its approval kept.
+//! reference 5.5, 6.5, 6.6 and 11.2): only against a pack of the clax's
+//! current version, from the files recorded for its hash.
 
 use clax_core::ArtifactId;
 use clax_core::db::{Caller, Level};
-use clax_pack::approved::StartCode;
+use clax_pack::pack_agents::StartCode;
 use clax_server::agent_runs::{StartRefusal, resolve_agent};
 use clax_testkit::TestServer;
 use clax_testkit::packs::{BOARD_HASH, board_files};
@@ -33,19 +33,6 @@ async fn board(ts: &TestServer) -> String {
     v["artifact"]["id"].as_str().unwrap().to_string()
 }
 
-async fn approve(ts: &TestServer, aid: &str) {
-    let (s, v) = send(
-        authed(
-            ts,
-            Method::PUT,
-            &format!("/api/artifacts/{aid}/pack-approvals/board"),
-        )
-        .json(&json!({"version": 1, "hash": BOARD_HASH})),
-    )
-    .await;
-    assert_eq!(s, 200, "{v}");
-}
-
 /// The reference's variant `triage-mine` (section 12).
 fn triage() -> Value {
     json!({
@@ -64,10 +51,10 @@ fn code_of(r: StartRefusal) -> StartCode {
     }
 }
 
-/// An agent or a variant resolves only against a pack in force, from the
-/// files its approval kept.
+/// An agent or a variant resolves only against a pack of the clax's
+/// current version, from the files recorded for its hash.
 #[tokio::test]
-async fn an_agent_and_a_variant_resolve_against_the_hash_in_force() {
+async fn an_agent_and_a_variant_resolve_against_the_current_hash() {
     let ts = TestServer::spawn().await;
     let aid = board(&ts).await;
     let id = ArtifactId::parse(&aid).unwrap();
@@ -76,12 +63,7 @@ async fn an_agent_and_a_variant_resolve_against_the_hash_in_force() {
         let (state, id, owner) = (&ts.state, id.clone(), owner.clone());
         async move { resolve_agent(state, &id, name, None, &owner).await }
     };
-    // In force with its version: its agent resolves at once.
-    assert_eq!(
-        resolve("board/groomer").await.unwrap().pack.hash,
-        BOARD_HASH
-    );
-    approve(&ts, &aid).await;
+    // Published with its version: its agent resolves at once.
     let g = resolve("board/groomer").await.unwrap();
     assert_eq!(
         (g.kind.as_str(), g.pack.hash.as_str()),
@@ -192,17 +174,4 @@ async fn an_agent_and_a_variant_resolve_against_the_hash_in_force() {
         code_of(resolve("clax:agents/big").await.unwrap_err()),
         StartCode::AgentWidens
     );
-
-    // A withdrawal takes nothing out of force: both still resolve.
-    let (s, v) = send(authed(
-        &ts,
-        Method::DELETE,
-        &format!("/api/artifacts/{aid}/pack-approvals/board"),
-    ))
-    .await;
-    assert_eq!(s, 200, "{v}");
-    for name in ["board/groomer", "clax:agents/triage-mine"] {
-        let r = resolve_agent(&ts.state, &id, name, None, &owner).await;
-        assert!(r.is_ok(), "{name}");
-    }
 }

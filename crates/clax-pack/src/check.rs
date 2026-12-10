@@ -16,7 +16,6 @@ use crate::version::Version;
 use clax_core::db::Rules;
 use clax_surface::json::quoted;
 use clax_surface::{Definition, Reserved};
-use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The path of the clax's manifest, from its root.
@@ -59,7 +58,7 @@ impl Pack {
 }
 
 /// A pack that passed every check of section 11, and every pack it
-/// depends on too: what a later step runs, binds, approves and tests.
+/// depends on too: what a later step runs, binds and tests.
 /// Only [`check`] makes one, and only a valid pack has a [`PackHash`].
 ///
 /// Only [`check`] and [`check_read`] make one: it is `#[non_exhaustive]`,
@@ -110,12 +109,11 @@ impl ValidPack {
             .collect()
     }
 
-    /// The body the sandbox runs for one call of the library operation
-    /// `op` (its name below the surface) with the checked arguments
-    /// `args` (section 8.4), when the library answers `op`.
+    /// The module a library service loads for the pack (section 8.4,
+    /// [`crate::service_module`]), when the pack has a library.
     #[must_use]
-    pub fn library_body(&self, op: &str, args: &[Value]) -> Option<String> {
-        self.library.as_ref()?.body(op, args)
+    pub fn service_module(&self) -> Option<String> {
+        self.library.as_ref().map(Library::service_module)
     }
 
     /// The module the clax's own page runs the library as (section 8.11,

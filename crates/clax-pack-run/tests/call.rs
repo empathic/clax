@@ -10,7 +10,7 @@ use clax_bot_sandbox::{
 };
 use clax_pack_run::{
     AllowAll, Deps, Flat, LibraryCall, LibraryDocs, LibraryEnd, LibraryLimits, MemoryJournal, Nest,
-    ScratchDocs, Tree, call_library, call_library_at,
+    ScratchDocs, Tree, call_library, call_library_at, service_spec,
 };
 use clax_store::docs::{BatchOp, BatchWrite};
 use serde_json::{Value, json};
@@ -561,9 +561,10 @@ async fn a_call_made_again_that_runs_out_is_interrupted() {
     let packs = [];
     let tree = Tree::new(limits);
     tree.began();
+    let service = sandbox.serve(service_spec(std::slice::from_ref(&pack), limits));
     let deps = Deps {
         packs: &packs,
-        sandbox: &sandbox,
+        service: &*service,
         cancel: &cancel,
     };
     let out = call_library_at(&call, Nest::new(deps, &level, 0, 0, &tree)).await;
