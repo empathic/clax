@@ -31,11 +31,13 @@
   // shows at phone width only, where it holds the bar's hidden items, unless
   // it holds Clone with git or Usage, which have no other home in the bar.
   // At full width in the app it then lists those, Permissions… and the legal links.
+  // Inspect (`inspectHref`, the clax's Inspect page) is listed at every
+  // width outside the app, for a browser that may open it.
   import { tick } from "svelte";
   import { onHost } from "../transport";
   import type { PublishOpener, UsageItem } from "./more-menu.svelte";
 
-  let { rawHref, canCopy, onCopy, onVersions, pageHref = null, getHref = null, onFork, onClone = null, onShare = null, onPublish = null, onPermissions = null, onAnalytics = null, onPeople = null, onBot = null, usage = null, legal = null }: { rawHref: string | null; canCopy: boolean; onCopy(): void; onVersions?(): void; pageHref?: string | null; getHref?: string | null; onFork?(): void; onClone?: (() => void) | null; onShare?: (() => void) | null; onPublish?: { label: string; open(): void } | null; onPermissions?: (() => void) | null; onAnalytics?: (() => void) | null; onPeople?: (() => void) | null; onBot?: PublishOpener | null; usage?: UsageItem | null; legal?: { terms_url: string; privacy_url: string } | null } = $props();
+  let { rawHref, canCopy, onCopy, onVersions, pageHref = null, getHref = null, onFork, onClone = null, onShare = null, onPublish = null, onPermissions = null, onAnalytics = null, onPeople = null, onBot = null, usage = null, legal = null, inspectHref = null }: { rawHref: string | null; canCopy: boolean; onCopy(): void; onVersions?(): void; pageHref?: string | null; getHref?: string | null; onFork?(): void; onClone?: (() => void) | null; onShare?: (() => void) | null; onPublish?: { label: string; open(): void } | null; onPermissions?: (() => void) | null; onAnalytics?: (() => void) | null; onPeople?: (() => void) | null; onBot?: PublishOpener | null; usage?: UsageItem | null; legal?: { terms_url: string; privacy_url: string } | null; inspectHref?: string | null } = $props();
   let open = $state(false);
   const app = onHost();
   // Phone width, as the bar's `hide-sm` rule draws it; read on each open.
@@ -101,6 +103,7 @@
       {#if phone && onShare}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { open = false; onShare(); }}>Share…</button>{/if}
       {#if phone && onPublish}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { open = false; onPublish.open(); }}>{onPublish.label}</button>{/if}
       {#if onPermissions}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { open = false; onPermissions(); }}>Permissions…</button>{/if}
+      {#if inspectHref && !app}<a role="menuitem" tabindex="-1" href={inspectHref} onclick={close}>Inspect</a>{/if}
       {#if usage}<a role="menuitem" tabindex="-1" class="usage" class:warn={usage.warn} class:out={usage.out} href={usage.href} aria-label={`Usage: ${usage.label}`} title={usage.title} onclick={close}>Usage <span class="usage-n">{usage.text}</span></a>{/if}
       {#if onAnalytics}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { open = false; onAnalytics(); }}>Analytics…</button>{/if}
       {#if legal}
