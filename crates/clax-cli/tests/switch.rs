@@ -66,6 +66,9 @@ import os, socket, sys, threading
 version, seen = sys.argv[1], sys.argv[2]
 threading.Thread(target=lambda: (sys.stdin.read(), os._exit(0)), daemon=True).start()
 s = socket.socket()
+# As a daemon's listener does (tokio sets it): without it, the connections
+# it accepted linger in TIME_WAIT and refuse a bind on its port after it.
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 s.bind(("127.0.0.1", 0))
 s.listen(16)
 print(s.getsockname()[1], flush=True)
