@@ -3,7 +3,8 @@
 //! over stdin/stdout, heartbeats the session, and ends it when stdin closes.
 //! Antigravity's and opencode's shims serve every conversation of their
 //! process instead, with a session per root conversation or opencode
-//! session ([`Conversations`]).
+//! session ([`Conversations`]); opencode's leaves its sessions live when it
+//! exits.
 //!
 //! Stdout carries the MCP protocol only; diagnostics go to stderr.
 
@@ -194,9 +195,10 @@ fn parse_lsof_cwd(out: &str) -> Option<PathBuf> {
 /// [`STAMP_AGE`] ([`sweep_stamps`]), whichever conversation it belongs to.
 ///
 /// Under opencode, likewise, each opencode session gets its own Clax
-/// session on its first call, and every one is ended on exit; a session
-/// ended meanwhile (the plugin's `session-end` hook) is not registered
-/// again until that opencode session's next call.
+/// session on its first call. None is ended on exit: opencode stops the
+/// shim when it unloads or reloads a project, and its sessions go on. A
+/// session ended meanwhile (the plugin's `session-end` hook) is not
+/// registered again until that opencode session's next call.
 pub async fn run(
     harness: Harness,
     home: &Home,
@@ -292,7 +294,7 @@ pub async fn run(
     if harness == Harness::Opencode {
         let conversations = Arc::new(Conversations::new(harness, tools, reg, connect, heartbeat));
         let served = serve(conversations.clone(), None).await;
-        conversations.end_all(END_TIMEOUT).await;
+        conversations.leave_all(END_TIMEOUT).await;
         return served;
     }
     if harness == Harness::Antigravity {
@@ -343,15 +345,20 @@ pub(crate) async fn beat(client: DaemonClient, every: Duration, until_ended: boo
     }
 }
 
-/// Sends the last reports of `tools`' calls, then ends their client's
-/// session, each within `within`.
-pub(crate) async fn end(tools: &ClaxTools, within: Duration) {
+/// Sends the last reports of `tools`' calls, within `within`.
+pub(crate) async fn settle(tools: &ClaxTools, within: Duration) {
     if tokio::time::timeout(within, tools.settle_reports())
         .await
         .is_err()
     {
         tracing::warn!("tool-call reports still unsent at exit");
     }
+}
+
+/// Sends the last reports of `tools`' calls, then ends their client's
+/// session, each within `within`.
+pub(crate) async fn end(tools: &ClaxTools, within: Duration) {
+    settle(tools, within).await;
     match tokio::time::timeout(within, tools.client().end_session()).await {
         Ok(Ok(_)) => {}
         Ok(Err(e)) => tracing::warn!("ending the session failed: {e}"),

@@ -101,7 +101,8 @@ impl Conversations {
 
     /// The tools of `root`'s session (of the session with no harness
     /// session ID for `None`), made and heartbeated on first use; `None`
-    /// once [`Conversations::end_all`] has run. Under opencode, a session
+    /// once [`Conversations::end_all`] or [`Conversations::leave_all`] has
+    /// run. Under opencode, a session
     /// that someone else ends (the plugin's `session-end` hook) is dropped
     /// at its next heartbeat, so its next call makes it anew.
     pub fn tools_for(&self, root: Option<&str>) -> Option<ClaxTools> {
@@ -146,20 +147,35 @@ impl Conversations {
     /// returns the root conversation IDs it held. No conversation is made
     /// after it starts.
     pub async fn end_all(&self, within: Duration) -> Vec<String> {
-        let held = {
-            let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
-            held.closed = true;
-            std::mem::take(&mut held.by_root)
-        };
         let mut ending = tokio::task::JoinSet::new();
         let mut roots = Vec::new();
-        for (root, c) in held {
+        for (root, c) in self.close() {
             c.beat.abort();
             roots.extend(root);
             ending.spawn(async move { crate::shim::end(&c.tools, within).await });
         }
         ending.join_all().await;
         roots
+    }
+
+    /// Settles reports and stops heartbeating every session, each within
+    /// `within`, and leaves the sessions live: the next shim's first call
+    /// for one takes it up, and one never called again ends idle. No
+    /// conversation is made after it starts.
+    pub async fn leave_all(&self, within: Duration) {
+        let mut settling = tokio::task::JoinSet::new();
+        for (_, c) in self.close() {
+            c.beat.abort();
+            settling.spawn(async move { crate::shim::settle(&c.tools, within).await });
+        }
+        settling.join_all().await;
+    }
+
+    /// Takes every conversation; none is made from now on.
+    fn close(&self) -> BTreeMap<Option<String>, Conversation> {
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        held.closed = true;
+        std::mem::take(&mut held.by_root)
     }
 }
 
