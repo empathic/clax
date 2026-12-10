@@ -242,7 +242,7 @@ describe("the device page signed out", () => {
     const m = await signedOut(true);
     const a = m.root.querySelector<HTMLAnchorElement>("[data-testid=github-signin]");
     expect(a?.getAttribute("href")).toBe("/auth/github?next=%2Fdevice%3Fcode%3DWXYZ-4821");
-    expect(m.root.textContent).toContain("Another Clax asks to publish here as you. Sign in first");
+    expect(m.root.textContent).toContain("A Clax asks to work on your pages here as you. Sign in first");
   });
 
   it("asks_for_a_sign_in_link_without_github", async () => {

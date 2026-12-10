@@ -218,12 +218,12 @@
         <p class="muted">Reading your sign-in…</p>
       {:else if !me.person || me.person.guest}
         {#if me.github}
-          <p>Another Clax asks to publish here as you. Sign in first, and this page comes back to approve it.</p>
+          <p>A Clax asks to work on your pages here as you. Sign in first, and this page comes back to approve it.</p>
           {@render githubButton(deviceGithub)}
           {@render agree("signing in")}
           <p class="hint">Or open a sign-in link from a device that is signed in, then come back to this page.</p>
         {:else}
-          <p>Another Clax asks to publish here as you. Sign in first: open a sign-in link from a device that is signed in, then come back to this page.</p>
+          <p>A Clax asks to work on your pages here as you. Sign in first: open a sign-in link from a device that is signed in, then come back to this page.</p>
         {/if}
       {:else if decided === "approved" && queueOnly}
         <p data-testid="device-queue-approved"><strong>{device ? device.client_name : "That Clax"}</strong> may now ask you for a report queue. Its request will wait in your inbox.{back ? "" : " You can close this tab."}</p>
