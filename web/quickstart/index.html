@@ -208,7 +208,7 @@
    * on a local Clax's `<ID>.localhost` site, from that host's port; else null. */
   let PAGE_URL = ARTIFACT !== "this page" && /\.localhost$/.test(location.hostname)
     ? `${location.protocol}//localhost${location.port ? ":" + location.port : ""}/a/${ARTIFACT}` : null;
-  /** Takes `address()`'s answer, `{origin, url}` or null; anything else is ignored. */
+  /** Takes `address()`'s answer, `{origin, url, hosted, public}` or null; anything else is ignored. */
   function placed(a) {
     if (!a || typeof a.origin !== "string" || typeof a.url !== "string") return;
     SHELL = a.origin; PAGE_URL = a.url; HOSTED_HERE = a.hosted === true;

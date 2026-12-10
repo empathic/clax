@@ -178,8 +178,10 @@ These come from the tool layer itself, not the daemon:
   this machine signed in to the public Clax and started, or waited on,
   its device sign-in (**Hosted artifacts, directly**). Extra fields
   `origin` and `call_again` (true for `sign_in_pending`: the person has
-  not decided yet), and `until` for `sign_in_held_off`. None names the
-  approval page, its code or a token.
+  not decided yet), `tell_terminal` for `sign_in_pending` once the
+  approval page was opened (the line naming the code it shows, for the
+  agent to write in chat), and `until` for `sign_in_held_off`. None names
+  the approval page's address or a token.
 - `invalid_token` (MCP tools): a hosted Clax refused this machine's
   sign-in (revoked there). The message says to sign in again; the token is
   not sent again.
@@ -1346,10 +1348,11 @@ the local daemon. Pi's tools do not: they use **Remote artifacts**, below.
 - *Signing in.* A call that needs the public Clax (`https://clax.dev`)
   while this machine is not signed in there starts a device sign-in
   (`POST /api/hosted/device/code {client_name}`), opens the approval page
-  in the person's browser, and polls `POST /api/hosted/device/token` for
-  as long as `ask` waits; `sign_in_pending` when the person has not
-  decided. The sign-in that waits is kept in `pending.json` beside the
-  sign-in, so a later call polls the same code and opens no second page.
+  in the person's browser, and answers `sign_in_pending` at once, with the
+  code to say. The sign-in that waits is kept in `pending.json` beside the
+  sign-in, so a later call polls the same code (`POST
+  /api/hosted/device/token`) for as long as `ask` waits, `sign_in_pending`
+  while the person has not decided, and opens no second page.
   One that was denied, or never answered, holds new ones to that origin
   off for 24 hours (`sign_in_held_off`). For any other address the tools
   answer `remote_sign_in_required`, and `connect_instance` asks the
@@ -1567,9 +1570,12 @@ hosted one):
 For the public Clax, and a hosted Clax this machine is signed in to, the
 MCP tool `connect_instance` makes no connection request: the tools sign
 in themselves (**Hosted artifacts, directly**), and its result is
-`{origin, status, call_again}` with `status` `connected` (and `watch`),
-`open` (with `opened`, and a `note`; call again with the same arguments),
-`dismissed`, `expired` or `not_now` (with `until`).
+`{origin, status, call_again}` with `status` `connected` (and `watch`, or
+`watch_error` when the page could not be watched), `open` (with `opened`,
+a `note`, and once the approval page was opened `tell_terminal`, the line
+naming the code it shows; call again with the same arguments),
+`dismissed`, `expired` or `not_now` (with `until`). A sign-in that could
+not be started or polled is the error `sign_in_failed`, with `origin`.
 
 For any other address, the MCP tool `connect_instance {url_or_origin |
 request_id, reason?, timeout_s?}` posts the request and
@@ -8032,7 +8038,7 @@ A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `sh
   `"comment"`, `"threads"`, `"versions"`, `"publish"`, `"fork"` or
   `"send"`, for 6 s or until the viewer presses anywhere in Clax's own bar or panels or presses Escape there (a press in the page does not reach Clax: call `highlight` again to move the ring, or let it lapse), and resolves `false` when that control is not shown to them now
   (on a phone, versions, publish and fork are in a menu); `can(control)`
-  answers the same without drawing; `commentMode(on)` turns comment mode on or off, only from a click or key press in the page (while comment mode is on, a click in the page picks what to comment on and never reaches the page, so leave it from a key press; the viewer's Escape or Comment button also leaves it); `address()` resolves `{origin, url}`, the Clax that frames the page and the page's address there (`<origin>/a/<ID>`), or `null` in the Clax app: a page's site sends no referrer, so this is how a page learns them. Declare `{"shell": {}}`.
+  answers the same without drawing; `commentMode(on)` turns comment mode on or off, only from a click or key press in the page (while comment mode is on, a click in the page picks what to comment on and never reaches the page, so leave it from a key press; the viewer's Escape or Comment button also leaves it); `address()` resolves `{origin, url, hosted, public}`, the Clax that frames the page, the page's address there (`<origin>/a/<ID>`), and whether that Clax is a hosted one and the public one (clax.dev), or `null` in the Clax app: a page's site sends no referrer, so this is how a page learns them. Declare `{"shell": {}}`.
   Only the owner and editors get it: elsewhere `use("shell")` resolves
   `null`. Types: `ClaxExtensions.Shell` in `clax-extensions.d.ts`.
 - `notify`, `share`, `file`, `camera`, `location`: Clax's device

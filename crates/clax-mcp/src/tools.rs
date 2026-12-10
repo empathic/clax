@@ -1540,7 +1540,8 @@ enum SignedIn {
 
 impl SignedIn {
     /// The error result of a call that needed the sign-in to `origin` and
-    /// did not get it. It names no approval page, code or token.
+    /// did not get it. It names no approval page's address or token; a
+    /// pending one names the code that page shows (`tell_terminal`).
     fn refusal(&self, origin: &str) -> CallToolResult {
         let by_hand = format!("The person can sign in themselves with `clax remote add {origin}`.");
         let (code, message, more) = match self {

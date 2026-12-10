@@ -13,8 +13,10 @@
 //   (`CapEnv.commentMode`), only on the viewer's gesture in the page (the
 //   composer tier, judged when the call arrives: registry.ts); `unavailable`
 //   where the view cannot comment.
-// - `address()` resolves `{origin, url}`: the shell's own origin and the
-//   artifact's unpinned address in it (`<origin>/a/<aid>`), or `null` where
+// - `address()` resolves `{origin, url, hosted, public}`: the shell's own
+//   origin, the artifact's unpinned address in it (`<origin>/a/<aid>`),
+//   and whether the shell's Clax is a hosted one and the public one
+//   (`/api/hosted/me`), or `null` where
 //   no agent could open it: an origin that is not `http`/`https` (the Clax
 //   app's `clax://app` on Apple) or one on the reserved `.invalid` domain
 //   (its `https://app.clax.invalid` on Android). A framed page cannot read either itself: the site's
