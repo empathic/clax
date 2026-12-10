@@ -290,9 +290,11 @@ pub async fn assemble(
                 wakes.for_viewer(&reads).as_ref(),
                 &mut participants,
             );
+            let can_send = st.has_live_armed_watcher(&lookup)?;
             let mut artifact = with_owner(
                 &a,
                 owner.as_ref(),
+                can_send,
                 &working,
                 &participants,
                 clax_http::views::artifact::live_part(st, &a)?.as_ref(),

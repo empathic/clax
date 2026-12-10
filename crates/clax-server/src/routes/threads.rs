@@ -1360,7 +1360,17 @@ pub async fn send(
     let view = s
         .store_call(move |st| {
             let vis = vf.build(st)?;
-            refuse_send_comments_off(st, &id, may_resolve)?;
+            if let Err(err) = refuse_send_comments_off(st, &id, may_resolve) {
+                if page {
+                    let _ = record_and_wake_refused_page_send(
+                        &ctx.waiters,
+                        st,
+                        &id,
+                        clax_core::RefusedPageSendReason::CommentsOff,
+                    );
+                }
+                return Err(err);
+            }
             if thread_of(st, &id, &tid)?.status == "resolved" {
                 return Err(CoreError::invalid(
                     "thread_resolved",
@@ -1391,6 +1401,105 @@ pub async fn send(
         })
         .await?;
     Ok(Json(json!({"thread": view})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PageSendRefusedBody {
+    reason: clax_core::RefusedPageSendReason,
+}
+
+fn record_and_wake_refused_page_send(
+    waiters: &clax_realtime::feedback::FeedbackWaiters,
+    st: &Store,
+    id: &ArtifactId,
+    reason: clax_core::RefusedPageSendReason,
+) -> clax_core::Result<()> {
+    let now = st.now();
+    waiters.record_refused_page_send(id.as_str(), reason, &now);
+    let mut targets: Vec<String> = st.watchers(id)?.into_iter().map(|w| w.session_id).collect();
+    if let Some(a) = st.get_artifact(id)?
+        && let Some(owner_sid) = a.owner_session_id
+        && !targets.contains(&owner_sid)
+        && st
+            .get_session(&owner_sid)?
+            .is_some_and(|s| s.ended_at.is_none())
+    {
+        targets.push(owner_sid);
+    }
+    waiters.wake(targets.iter());
+    Ok(())
+}
+
+/// `POST /api/artifacts/{aid}/page-send-refused` — browser-only reason-only
+/// notification fired by the shell when a viewer-gestured `comments.sendToClaude()`
+/// call is refused (`no_session`, `off`, or `comments_off`). Never accepts
+/// comment text; surfaces once in `feedback` on the watching/owning session's
+/// next `piggyback` or `wait` poll.
+pub async fn page_send_refused(
+    State(s): State<AppState>,
+    d: clax_http::agent::DeniedToGrants,
+    _o: SameOrigin,
+    who: Identity,
+    extensions: axum::http::Extensions,
+    aid: Result<Path<String>, PathRejection>,
+    req: Result<Json<PageSendRefusedBody>, JsonRejection>,
+) -> Result<StatusCode, ApiError> {
+    d.refuse_agents()?;
+    let id = parse_id(&path(aid)?)?;
+    let b = body(req)?;
+    let hosted = s.hosted.is_some();
+    let member = extensions
+        .get::<clax_http::hosted::HostedRequest>()
+        .and_then(|h| h.member.clone());
+    let waiters = s.feedback_waiters.clone();
+    let allowed = s
+        .store_call(move |st| {
+            let a = st.get_artifact(&id)?.ok_or(CoreError::NotFound)?;
+            if st.is_hidden(&a.id) {
+                return Err(CoreError::NotFound);
+            }
+            if hosted {
+                let caller = match who.caller(st, None) {
+                    Ok(c) => c,
+                    Err(_) => return Ok(false),
+                };
+                let ok = match caller {
+                    Caller::Owner { .. } => true,
+                    Caller::Person { .. } => {
+                        let reads =
+                            clax_http::hosted::reads_comments(st, member.as_ref(), id.as_str())?;
+                        let sends = match member.as_ref() {
+                            Some(m) => m.allows_at(
+                                st,
+                                (clax_core::rights::RightType::Comments, "send"),
+                                id.as_str(),
+                            )?,
+                            None => true,
+                        };
+                        reads && sends
+                    }
+                    Caller::Viewer { .. } => {
+                        st.link_access(id.as_str())?
+                            == Some(clax_store::hosted::LinkAccess::Commenter)
+                    }
+                    _ => false,
+                };
+                if !ok {
+                    return Ok(false);
+                }
+            }
+            record_and_wake_refused_page_send(&waiters, st, &id, b.reason)?;
+            Ok(true)
+        })
+        .await?;
+    if !allowed {
+        return Err(ApiError::forbidden(
+            "forbidden",
+            "comment access is required to report a refused page send",
+        ));
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// A send of threads `tids` of artifact `id` to ClaxBot (`to: "claxbot"`,

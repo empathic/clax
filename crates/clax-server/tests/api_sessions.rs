@@ -745,3 +745,339 @@ async fn a_session_names_its_person_and_rights() {
         "{v}"
     );
 }
+
+#[tokio::test]
+async fn dir_filter_matches_repo_worktrees_deleted_worktrees_and_enforces_owner_cwd_visibility() {
+    let ts = TestServer::spawn_on("0.0.0.0".parse().unwrap(), |_| {}).await;
+    let d = tempfile::tempdir().unwrap();
+    let base = d.path().canonicalize().unwrap();
+    let repo = base.join("proj");
+    let sub = repo.join("packages/web");
+    let wt = base.join("proj-wt");
+    let wt_gitdir = repo.join(".git/worktrees/wt");
+    let other_repo = base.join("other");
+    let foo = base.join("foo");
+    let foobar = base.join("foobar");
+    for p in [
+        &sub,
+        &wt_gitdir,
+        &wt,
+        &other_repo.join(".git"),
+        &foo,
+        &foobar,
+    ] {
+        std::fs::create_dir_all(p).unwrap();
+    }
+    std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(
+        wt.join(".git"),
+        format!("gitdir: {}\n", wt_gitdir.display()),
+    )
+    .unwrap();
+    std::fs::write(wt_gitdir.join("commondir"), "../..\n").unwrap();
+    std::fs::write(wt_gitdir.join("HEAD"), "ref: refs/heads/feat\n").unwrap();
+    std::fs::write(other_repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+
+    let reg = |hsid: &str, cwd: &std::path::Path| json!({"harness": "claude", "harness_session_id": hsid, "cwd": cwd.to_string_lossy()});
+    let s_main = register(&ts, reg("dir-main", &sub)).await;
+    let s_wt = register(&ts, reg("dir-wt", &wt)).await;
+    let s_other = register(&ts, reg("dir-other", &other_repo)).await;
+    let s_foo = register(&ts, reg("dir-foo", &foo)).await;
+    let s_foobar = register(&ts, reg("dir-foobar", &foobar)).await;
+    assert_eq!(s_main["repo_root"], repo.to_string_lossy().as_ref());
+    assert_eq!(s_wt["repo_root"], repo.to_string_lossy().as_ref());
+
+    async fn pub_one(ts: &TestServer, sid: &str) -> String {
+        let res = publish_as(ts, Some(sid)).await;
+        assert_eq!(res.status(), 201);
+        res.json::<Value>().await.unwrap()["artifact"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+    let a_main = pub_one(&ts, s_main["id"].as_str().unwrap()).await;
+    let a_wt = pub_one(&ts, s_wt["id"].as_str().unwrap()).await;
+    let a_other = pub_one(&ts, s_other["id"].as_str().unwrap()).await;
+    let a_foo = pub_one(&ts, s_foo["id"].as_str().unwrap()).await;
+    let a_foobar = pub_one(&ts, s_foobar["id"].as_str().unwrap()).await;
+
+    // Delete the linked worktree from disk: persisted repo_root still matches!
+    std::fs::remove_dir_all(&wt).unwrap();
+
+    let enc = |p: &std::path::Path| {
+        url::form_urlencoded::byte_serialize(p.to_string_lossy().as_bytes()).collect::<String>()
+    };
+    let ids = |v: &Value| -> Vec<String> {
+        v["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    // Daemon token: ?dir=<repo> matches main subdir and deleted linked worktree, with owner_cwd.
+    let by_repo: Value = ts
+        .get_authed(&format!("/api/artifacts?dir={}", enc(&repo)))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let got_ids = ids(&by_repo);
+    assert!(
+        got_ids.contains(&a_main) && got_ids.contains(&a_wt),
+        "{by_repo}"
+    );
+    assert!(
+        !got_ids.contains(&a_other) && !got_ids.contains(&a_foo),
+        "{by_repo}"
+    );
+    let main_entry = by_repo["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == a_main)
+        .unwrap();
+    assert_eq!(main_entry["owner_cwd"], sub.to_string_lossy().as_ref());
+
+    // Component-wise non-git matching: foo matches foo, never foobar.
+    let by_foo: Value = ts
+        .get_authed(&format!("/api/artifacts?dir={}", enc(&foo)))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ids(&by_foo), vec![a_foo.clone()]);
+    assert!(!ids(&by_foo).contains(&a_foobar));
+
+    // Browser / anonymous caller never sees owner_cwd and cannot probe via ?dir=.
+    let browser_list: Value = ts.get("/api/artifacts").await.json().await.unwrap();
+    for a in browser_list["artifacts"].as_array().unwrap() {
+        assert!(
+            a.get("owner_cwd").is_none(),
+            "browser must not see owner_cwd: {a}"
+        );
+    }
+    let browser_one: Value = ts
+        .get(&format!("/api/artifacts/{a_main}"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        browser_one["artifact"].get("owner_cwd").is_none(),
+        "browser GET artifact must not see owner_cwd: {browser_one}"
+    );
+    let browser_probe: Value = ts
+        .get(&format!("/api/artifacts?dir={}", enc(&repo)))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        ids(&browser_probe),
+        Vec::<String>::new(),
+        "browser ?dir= must not act as a directory-probing oracle"
+    );
+
+    // Connected grant caller sees owner_cwd ONLY on its own grant's sessions and cannot probe local paths.
+    let sam = ts.connect_person("Sam", "clax:collaborator").await;
+    let sam_sess = sam
+        .register_with(json!({
+            "harness": "claude",
+            "harness_session_id": "sam-dir-1",
+            "cwd": "/remote/work/sam-app/ui",
+            "repo_root": "/remote/work/sam-app"
+        }))
+        .await;
+    let sam_sid = sam_sess["id"].as_str().unwrap();
+    let sam_pub = sam
+        .agent(
+            "POST",
+            "/api/artifacts",
+            Some(sam_sid),
+            Some(json!({
+                "title": "Sam App",
+                "files": {"index.html": {"content": "<p>sam</p>", "encoding": "utf8"}}
+            })),
+        )
+        .await;
+    assert_eq!(sam_pub.status(), 201);
+    let sam_aid = sam_pub.json::<Value>().await.unwrap()["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let sam_all: Value = sam
+        .get(Some(sam_sid), "/api/artifacts")
+        .await
+        .json()
+        .await
+        .unwrap();
+    let sam_sees_main = sam_all["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == a_main)
+        .unwrap();
+    assert!(
+        sam_sees_main["owner_cwd"].is_null(),
+        "grant must not see local session owner_cwd: {sam_sees_main}"
+    );
+    let sam_sees_own = sam_all["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == sam_aid)
+        .unwrap();
+    assert_eq!(sam_sees_own["owner_cwd"], "/remote/work/sam-app/ui");
+
+    let sam_probe_local: Value = sam
+        .get(Some(sam_sid), &format!("/api/artifacts?dir={}", enc(&repo)))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        ids(&sam_probe_local).is_empty(),
+        "grant ?dir= must not match local owner artifacts: {sam_probe_local}"
+    );
+    let sam_own_dir: Value = sam
+        .get(
+            Some(sam_sid),
+            "/api/artifacts?dir=%2Fremote%2Fwork%2Fsam-app",
+        )
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ids(&sam_own_dir), vec![sam_aid]);
+}
+
+#[tokio::test]
+async fn can_send_to_agent_follows_armed_watchers_and_non_owner_publish_warns() {
+    let ts = TestServer::spawn().await;
+    let s1 = register(
+        &ts,
+        json!({"harness": "claude", "harness_session_id": "cs-1", "cwd": "/w"}),
+    )
+    .await;
+    let s2 = register(
+        &ts,
+        json!({"harness": "claude", "harness_session_id": "cs-2", "cwd": "/w"}),
+    )
+    .await;
+    let sid1 = s1["id"].as_str().unwrap();
+    let sid2 = s2["id"].as_str().unwrap();
+
+    let created = publish_as(&ts, Some(sid1)).await;
+    assert_eq!(created.status(), 201);
+    let aid = created.json::<Value>().await.unwrap()["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    async fn state(ts: &TestServer, aid: &str) -> (bool, bool) {
+        let v: Value = ts
+            .get(&format!("/api/artifacts/{aid}"))
+            .await
+            .json()
+            .await
+            .unwrap();
+        (
+            v["artifact"]["owner_live"].as_bool().unwrap(),
+            v["artifact"]["can_send_to_agent"].as_bool().unwrap(),
+        )
+    }
+    assert_eq!(state(&ts, &aid).await, (true, true));
+
+    // Owner ends -> neither owner_live nor can_send_to_agent.
+    ts.end_session(sid1).await;
+    assert_eq!(state(&ts, &aid).await, (false, false));
+
+    // Session 2 watches with replies disarmed -> still cannot send.
+    let res = ts
+        .authed(
+            ts.client
+                .put(format!("{}/api/sessions/{sid2}/watches/{aid}", ts.base)),
+        )
+        .json(&json!({"replies_armed": false}))
+        .send()
+        .await
+        .unwrap();
+    assert!(res.status().is_success());
+    assert_eq!(state(&ts, &aid).await, (false, false));
+
+    // Session 2 arms replies -> owner_live stays false, can_send_to_agent becomes true.
+    let res = ts
+        .authed(
+            ts.client
+                .put(format!("{}/api/sessions/{sid2}/watches/{aid}", ts.base)),
+        )
+        .json(&json!({"replies_armed": true}))
+        .send()
+        .await
+        .unwrap();
+    assert!(res.status().is_success());
+    assert_eq!(state(&ts, &aid).await, (false, true));
+
+    // Session 2 (non-owner) publishes a new version -> warning is returned.
+    let upd = ts
+        .authed(
+            ts.client
+                .post(format!("{}/api/artifacts/{aid}/versions", ts.base))
+                .header("X-Clax-Session", sid2)
+                .json(&json!({
+                    "if_version": 1,
+                    "files": {"index.html": {"content": "<p>v2</p>", "encoding": "utf8"}}
+                })),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(upd.status(), 201);
+    let upd_body: Value = upd.json().await.unwrap();
+    assert!(
+        upd_body["warning"]
+            .as_str()
+            .is_some_and(|w| w.contains("watch")),
+        "expected non-owner publish warning: {upd_body}"
+    );
+
+    // Re-registering a session after an idle reap restores its armed watch.
+    let s3 = register(
+        &ts,
+        json!({"harness": "claude", "harness_session_id": "cs-resume", "cwd": "/w"}),
+    )
+    .await;
+    let sid3 = s3["id"].as_str().unwrap().to_string();
+    let aid3 = publish_as(&ts, Some(&sid3))
+        .await
+        .json::<Value>()
+        .await
+        .unwrap()["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let store = ts.store.clone();
+    let reaped = tokio::task::spawn_blocking(move || {
+        store
+            .reap_sessions(std::time::Duration::ZERO, &|_| false)
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(reaped.ended.contains(&sid3), "{:?}", reaped.ended);
+    assert_eq!(state(&ts, &aid3).await, (false, false));
+    let resumed = register(
+        &ts,
+        json!({"harness": "claude", "harness_session_id": "cs-resume", "cwd": "/w"}),
+    )
+    .await;
+    assert_ne!(resumed["id"], sid3);
+    assert_eq!(
+        state(&ts, &aid3).await,
+        (false, true),
+        "resumed session restores armed watch, enabling can_send_to_agent"
+    );
+}

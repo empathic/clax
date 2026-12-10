@@ -65,10 +65,12 @@ export interface Registration {
   /** Pi's session file, the session's transcript; left out when Pi has
    * none (an older daemon ignores it). */
   transcript_path?: string;
-  /** The repository and branch of `cwd` (spec §11), which name the
-   * session; left out outside a repository. */
+  /** The repository, branch, and canonical common repository root of `cwd`
+   * (spec §11), which name the session and support project filtering; left
+   * out outside a repository. */
   repo?: string;
   branch?: string;
+  repo_root?: string;
 }
 
 /** A harness session as the daemon reports it. */
@@ -84,6 +86,8 @@ export interface Session {
   ended_at: string | null;
   /** The agent's name (spec §11). */
   name?: string | null;
+  /** Canonical common git repository root of `cwd`, when in a repository. */
+  repo_root?: string | null;
 }
 
 export interface RawResponse {
@@ -588,14 +592,22 @@ export class DaemonClient {
 
   /** `GET /api/artifacts`: `{artifacts: [..]}`, pinned first, then most recently updated. */
   list(): Promise<any> {
-    return this.json("/api/artifacts", { method: "GET" });
+    return this.listWith([]);
   }
 
   /** `GET /api/artifacts?tag=…`: the artifacts carrying every tag in `tags`
    * (each an ID or a name), as `list` gives them. */
   listTagged(tags: string[]): Promise<any> {
-    const q = new URLSearchParams(tags.map(t => ["tag", t])).toString();
-    return this.json(`/api/artifacts?${q}`, { method: "GET" });
+    return this.listWith(tags);
+  }
+
+  /** `GET /api/artifacts` with optional `tag` and `dir` query params. */
+  listWith(tags: string[], dir?: string): Promise<any> {
+    const q = new URLSearchParams();
+    for (const t of tags) q.append("tag", t);
+    if (dir !== undefined) q.set("dir", dir);
+    const qs = q.toString();
+    return this.json(qs ? `/api/artifacts?${qs}` : "/api/artifacts", { method: "GET" });
   }
 
   /** `GET /api/tags`: `{tags: [{id, name, colour, description, count, …}], colours, may_manage}`. */

@@ -495,3 +495,145 @@ async fn starting_a_wait_wakes_a_parked_inject_poll() {
     let got = within("the wait poll's answer", waiter).await.unwrap();
     assert_eq!(got["feedback"][0]["thread_id"], t["id"]);
 }
+
+#[tokio::test]
+async fn refused_page_send_wakes_and_delivers_once_in_feedback() {
+    use serde_json::json;
+    let ts = TestServer::spawn().await;
+    let s = ts.register_session("claude", "refused-1").await;
+    let sid = s["id"].as_str().unwrap().to_string();
+    let aid = ts.publish_as(&sid, "Interactive Page", "<h2>Hi</h2>").await["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // Disarm watch so no armed session is listening, while still watching/owning.
+    let disarm = ts
+        .authed(
+            ts.client
+                .put(format!("{}/api/sessions/{sid}/watches/{aid}", ts.base)),
+        )
+        .json(&json!({"replies_armed": false}))
+        .send()
+        .await
+        .unwrap();
+    assert!(disarm.status().is_success());
+
+    // Agent caller is refused 403 not_for_agents.
+    let agent_post = ts
+        .authed(
+            ts.client
+                .post(format!("{}/api/artifacts/{aid}/page-send-refused", ts.base))
+                .header("x-clax-channel", "agent")
+                .header("origin", &ts.base)
+                .json(&json!({"reason": "no_session"})),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(agent_post.status(), 403);
+
+    // Cross-origin request is refused (403 forbidden_origin for a local viewer; 401/403 for owner cookie).
+    let cross_viewer = ts
+        .client
+        .post(format!("{}/api/artifacts/{aid}/page-send-refused", ts.base))
+        .header("cookie", format!("clax_viewer={}", ts.local_browser()))
+        .header("origin", "https://evil.example")
+        .json(&json!({"reason": "no_session"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cross_viewer.status(), 403);
+    let cross_owner = ts
+        .client
+        .post(format!("{}/api/artifacts/{aid}/page-send-refused", ts.base))
+        .header("cookie", ts.owner_cookie())
+        .header("origin", "https://evil.example")
+        .json(&json!({"reason": "no_session"}))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        matches!(cross_owner.status().as_u16(), 401 | 403),
+        "{}",
+        cross_owner.status()
+    );
+
+    // Unknown reason is refused 400.
+    let bad = ts
+        .client
+        .post(format!("{}/api/artifacts/{aid}/page-send-refused", ts.base))
+        .header("cookie", ts.owner_cookie())
+        .header("origin", &ts.base)
+        .json(&json!({"reason": "arbitrary_untrusted_text"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), 400);
+
+    // Park a wait poll; a same-origin viewer refusal wakes it and delivers once.
+    let wait = ts.authed(ts.client.get(format!(
+        "{}/api/sessions/{sid}/feedback?tier=wait&wait=600",
+        ts.base
+    )));
+    let waiter =
+        tokio::spawn(async move { wait.send().await.unwrap().json::<Value>().await.unwrap() });
+    ts.wait_feedback_waiters(&sid, 1).await;
+
+    let report = ts
+        .client
+        .post(format!("{}/api/artifacts/{aid}/page-send-refused", ts.base))
+        .header("cookie", ts.owner_cookie())
+        .header("origin", &ts.base)
+        .json(&json!({"reason": "no_session"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(report.status(), 204);
+
+    let got = within("refused page send wakes wait poll", waiter)
+        .await
+        .unwrap();
+    assert_eq!(got["feedback"].as_array().unwrap().len(), 1, "{got}");
+    assert_eq!(got["feedback"][0]["kind"], "page_send_refused");
+    assert_eq!(got["feedback"][0]["artifact_id"], aid);
+    assert_eq!(got["feedback"][0]["reason"], "no_session");
+    assert_eq!(got["feedback"][0]["count"], 1);
+    assert!(
+        got["text"].as_str().is_some_and(
+            |t| t.contains("comments.sendToClaude()") && t.contains("Interactive Page")
+        ),
+        "{got}"
+    );
+
+    // Consumed once: subsequent piggyback poll sees empty feedback.
+    let empty: Value = ts
+        .get_authed(&format!("/api/sessions/{sid}/feedback?tier=piggyback"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(empty["feedback"], json!([]));
+
+    // Repeated refusals coalesce into a single count=2 item on next piggyback poll.
+    for _ in 0..2 {
+        let r = ts
+            .client
+            .post(format!("{}/api/artifacts/{aid}/page-send-refused", ts.base))
+            .header("cookie", ts.owner_cookie())
+            .header("origin", &ts.base)
+            .json(&json!({"reason": "comments_off"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 204);
+    }
+    let coalesced: Value = ts
+        .get_authed(&format!("/api/sessions/{sid}/feedback?tier=piggyback"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(coalesced["feedback"].as_array().unwrap().len(), 1);
+    assert_eq!(coalesced["feedback"][0]["reason"], "comments_off");
+    assert_eq!(coalesced["feedback"][0]["count"], 2);
+}

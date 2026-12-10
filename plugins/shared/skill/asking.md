@@ -3,16 +3,19 @@
 When you need a decision, a choice between options, or something only the
 person knows, ask where "Where to ask" says.
 
-- One to four questions per call. Each has a short `header` (at most 12
-  characters) and two to four `options` with a `description` each; mark the
-  one you recommend with `recommended: true`; put a mockup or a code snippet
-  in an option's `preview`. Leave `options` out for a free-text answer. Set
-  `multi_select` when several may apply. The person can always type their
-  own answer instead.
+- Pass `questions` (1–4 items), with optional `url_or_id`, `thread_id`,
+  `timeout_s`, and `in_terminal` (`true` to show in Clax that you are asking
+  in the terminal, later cancelled with `question_id` and `cancel: true`).
+  Each item in `questions` has `question`, a short `header` (at most 12
+  characters), optional `options` (2–4 items with `label`, optional
+  `description`, `preview`, `recommended`; omit for free text), `multi_select`,
+  and `other` (default true).
 - A question's text renders as GitHub-flavoured Markdown, with no images
   and no raw HTML; option labels and descriptions show as plain text, and
   a `preview` verbatim in monospace.
-- When the result says `call_again`, call `ask` again with `question_id`.
+- When the result says `call_again`, call `ask` again with `question_id`. To
+  request access to withheld content, pass `approval` (and resume with
+  `approval_id`) instead of `questions`.
 - The answers to your question come back in the result's `reply`. An
   `answers` array on any tool result (`ask`'s included) holds late answers
   to other questions you asked.

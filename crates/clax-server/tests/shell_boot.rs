@@ -704,3 +704,33 @@ async fn an_owner_cookie_without_its_proof_gets_the_bare_entry() {
         "Secret plans"
     );
 }
+
+#[tokio::test]
+async fn bootstrap_never_contains_owner_cwd() {
+    let dist = dist();
+    let ts = TestServer::spawn_with_web(dist.path()).await;
+    let res = ts
+        .post_json(
+            "/api/sessions",
+            json!({"harness": "claude", "harness_session_id": "boot-cwd", "cwd": "/private/secret-workspace"}),
+        )
+        .await;
+    assert_eq!(res.status(), 201);
+    let sid = res.json::<Value>().await.unwrap()["session"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let created = ts.publish_as(&sid, "Boot Page", "<p>hi</p>").await;
+    let id = created["artifact"]["id"].as_str().unwrap();
+    let html = page(&ts, &format!("/a/{id}"), &[])
+        .await
+        .text()
+        .await
+        .unwrap();
+    let (raw, b) = boot(&html);
+    assert!(
+        !raw.contains("owner_cwd") && !raw.contains("/private/secret-workspace"),
+        "bootstrap must never leak owner_cwd: {raw}"
+    );
+    assert_eq!(b["artifact"]["artifact"]["can_send_to_agent"], true);
+}

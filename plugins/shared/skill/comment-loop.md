@@ -49,7 +49,10 @@ When several agents work on one artifact, the person picks which one a
 comment goes to. Watching an artifact makes you one of the agents they can
 pick; you receive the comments sent to you, and comments sent without naming
 an agent, not every comment on the artifact. Later comments on a thread go
-to the agent it was sent to.
+to the agent it was sent to. If a viewer triggers a page's `sendToClaude()`
+while no session is watching with replies armed (or while comments are off), a
+reason-only `page_send_refused` notice appears in your next `feedback` so you
+know to call `watch` with `replies: true`.
 
 When one arrives:
 

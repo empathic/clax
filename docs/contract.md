@@ -411,7 +411,10 @@ Result:
 ```
 
 `url` is for the person. `files` lists every published path of the new
-version, including files carried forward from the previous one.
+version, including files carried forward from the previous one. When an
+update is published by a session other than the artifact's owner session,
+`warning` notes that another session owns the artifact and suggests calling
+`watch` to receive comments on it.
 
 Errors:
 
@@ -521,7 +524,8 @@ such file in that version).
 | Name | Type | Required | Meaning |
 |---|---|---|---|
 | `limit` | integer ≥ 0 | no | Most artifacts to return. |
-| `scope` | `"all"` or `"mine"` | no | `all` (default) or only artifacts this session created. Without a session (the daemon's `/mcp`), `mine` is empty. |
+| `scope` | `"all"`, `"mine"`, or `"project"` | no | `all` (default), `mine` (only artifacts this session created; empty without a session), or `project` (only artifacts created from this session's directory or git repository, including linked worktrees; cannot be combined with `dir`). |
+| `dir` | string | no | Only artifacts created from this directory or its git repository (including linked worktrees; `GET /api/artifacts?dir=…`). Cannot be combined with `scope: "project"`. |
 | `tags` | array of strings | no | Only artifacts carrying every one of these tags (names or IDs; `GET /api/artifacts?tag=…`). A name no tag has matches nothing. |
 
 Result, pinned first, then most recently updated:
@@ -533,21 +537,29 @@ Result, pinned first, then most recently updated:
       "id": "7q3k9mzx2b4t",
       "url": "http://localhost:7480/a/7q3k9mzx2b4t",
       "title": "Sales Dashboard",
+      "description": "Quarterly revenue by region",
       "version": 2,
       "pinned": false,
       "tags": ["design", "draft"],
       "updated_at": "2026-09-29T10:15:02.114Z",
-      "owner_session_id": "01K6AB3Q9X7N2M4P5R6S8T0V1W"
+      "owner_session_id": "01K6AB3Q9X7N2M4P5R6S8T0V1W",
+      "owner_cwd": "/Users/ada/work/sales"
     }
   ],
   "feedback": []
 }
 ```
 
-`owner_session_id` is `null` for artifacts published without a session.
-`tags` are the names of the tags it carries, sorted by name.
+`description` is the artifact's one-line description (or `null` when absent or
+withheld). `owner_session_id` is `null` for artifacts published without a
+session. `owner_cwd` is the owning session's working directory when visible to
+the caller (daemon token for local sessions; grant caller for its own grant's
+sessions), and `null` otherwise. `tags` are the names of the tags it carries,
+sorted by name.
 
-Errors: only those every tool can return.
+Errors: `invalid_args` when both `scope: "project"` and `dir` are passed or
+`dir` is blank or contains control characters; plus those every tool can
+return.
 
 ### delete
 
@@ -3592,11 +3604,17 @@ so `resolve(id, false)` and `delete(id)` follow the level rule above.
 - **Anchors.** Anchors from the page always name the page the frame shows and
   the version the view shows. Text follows the contract's rule (non-blank, at
   most 4096 bytes of UTF-8, no control characters but newline and tab).
-- **Sending to the agent.** `canSendToClaude` is `"available"` while the
-  artifact's owner session is live, `"no_session"` otherwise, and `"off"`
-  under the composer-only form; the answer is reused for 30 seconds and asked
-  again after a page load, a new version, a `feedback_state` event, or a
-  stream reconnect.
+- **Sending to the agent.** `canSendToClaude` is `"available"` while any live
+  agent session watches the artifact with replies armed (reported on the
+  artifact view as `can_send_to_agent`, preserving `owner_live` for the owner
+  session itself), `"no_session"` otherwise, and `"off"` under the
+  composer-only form; the answer is reused for 30 seconds and asked again after
+  a page load, a new version, an `agents` or `feedback_state` event, or a
+  stream reconnect. When a viewer-gestured `sendToClaude` is refused because
+  no armed session is watching (or comments are off), a reason-only notice
+  (`POST /api/artifacts/<id>/page-send-refused`, carrying only the closed
+  reason code, never comment text) is delivered once in the next `feedback`
+  handover to sessions watching or owning that artifact.
 - **Budgets.** Per artifact in a browser tab a page may open the composer (or
   a thread card) 5 times in 10 seconds and write 10 times a minute; beyond
   that calls reject `rate_limited` (an `open` past the rate is dropped).
@@ -6859,6 +6877,7 @@ router), and a test fails when it differs:
 | `GET /api/artifacts/{aid}/net-grants` | Denied | no |
 | `PUT /api/artifacts/{aid}/net-grants` | Denied | no |
 | `POST /api/artifacts/{aid}/net:fetch` | Denied | no |
+| `POST /api/artifacts/{aid}/page-send-refused` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/artifacts/{aid}/permissions` | Denied | yes: 403 `not_for_agents` |
 | `POST /api/artifacts/{aid}/push` | Denied | no |
 | `GET /api/artifacts/{aid}/remotes` | Denied | no |
@@ -7991,9 +8010,9 @@ What a page written for claude.ai meets in Clax, beyond the gesture rules:
   `search()` works only in the person's browser.
 - `downloads`: at most one prompt at a time and 3 per 30 seconds;
   `request` (export answers) always rejects `request_unknown`.
-- `comments`: `canSendToClaude()` answers `available` while the publishing
-  agent session is live, `no_session` otherwise (never `writers_only`), and
-  `off` under `composer_only`. There is no batch form of `sendToClaude`: one
+- `comments`: `canSendToClaude()` answers `available` while any live agent
+  session watches the artifact with replies armed, `no_session` otherwise
+  (never `writers_only`), and `off` under `composer_only`. There is no batch form of `sendToClaude`: one
   call sends one comment. `reply`, `resolve`, `delete`, and
   `sendToClaude({threadId})` act only on threads the page created in the
   current page load (`not_found` otherwise). On another machine, reopening
@@ -11814,10 +11833,16 @@ was made; and a run's end, sent until it is acknowledged.
   `{artifact, versions, site}` (`site`: the site hosts the shell frames it
   on, `{"domain", "scheme", "port"}`, `port` null for the scheme's default);
   like each entry of the artifact list, `artifact`
-  carries `owner_live`, `owner_harness`, `owner_name` (the owner
-  agent's name, or null) and `participants`, never the
-  owner's session row, and `owner_session_id` (with each version's
-  `session_id`) only with the token. Content and asset URLs are readable by anyone who can
+  carries `owner_live`, `can_send_to_agent` (true while any live session
+  watches the artifact with replies armed), `owner_harness`, `owner_name`
+  (the owner agent's name, or null) and `participants`, never the
+  owner's session row, `owner_session_id` (with each version's
+  `session_id`) only with the token, and `owner_cwd` only when visible to the
+  caller (daemon token for local sessions; grant caller for its own grant's
+  sessions; never browsers, anonymous callers, snapshots, or the HTML
+  bootstrap). `GET /api/artifacts?dir=…` filters by canonical common git
+  repository root (or directory path outside git) only over artifacts whose
+  `owner_cwd` is visible to the caller, preventing directory-probing oracles. Content and asset URLs are readable by anyone who can
   reach the daemon and knows the unguessable artifact or asset ID.
 - A connected person's machine holds no token: its agents and CLI sign
   each request with the machine's key (`Authorization: Clax-Grant`, see

@@ -28,7 +28,7 @@ import { type Anchor, type AnchorArea, type AnchorRect, type Box, INDEX_FILE, MA
 import { nameProblem, textProblem } from "../../../bridge/src/text-rule";
 import { ApiError, getArtifact } from "../api";
 import type { ArtifactEvent } from "../events";
-import { type Thread, addComment, createThread, deleteThread, reopenThread, resolveThread, respaced, sendToAgent } from "../threads";
+import { type Thread, addComment, createThread, deleteThread, reopenThread, reportPageSendRefused, resolveThread, respaced, sendToAgent } from "../threads";
 import { declaredConfig } from "./availability";
 import { seconds, takeSlot } from "./budget";
 import { COMMENTS_OFF } from "../failure";
@@ -58,6 +58,8 @@ export const MAX_LABEL_BYTES = 128;
 export const MAX_CLIP_BYTES = 5 * 1024 * 1024;
 /** How long a `canSendToClaude` answer is reused when no event says the sessions changed. */
 export const CAN_SEND_TTL_MS = 30_000;
+/** Shortest gap between two refused page-send reports for the same reason on one artifact. */
+export const REFUSED_REPORT_MIN_MS = 10_000;
 /** Longest area fingerprint `tag` or `text` (the daemon's `MAX_FINGERPRINT`). */
 const MAX_FINGERPRINT = 64;
 const HTML_HASH = /^sha256:[0-9a-f]{64}$/;
@@ -212,6 +214,18 @@ export const commentsHandler: HandlerFactory = (env, grants) => {
   };
   /** The cached `canSendToClaude` answer and when it was asked. */
   let canSendCache: { at: number; answer: Promise<"available" | "no_session"> } | null = null;
+  /** Last time each refusal reason was reported to the daemon for this artifact. */
+  const lastRefusedReport = new Map<string, number>();
+  /** Fires a throttled, reason-only notice when a viewer-gestured
+   * `sendToClaude` is refused (never sends comment text; never awaits). */
+  const noteRefused = (reason: "no_session" | "off" | "comments_off") => {
+    if (disposed) return;
+    const now = performance.now();
+    const prev = lastRefusedReport.get(reason);
+    if (prev !== undefined && now - prev < REFUSED_REPORT_MIN_MS) return;
+    lastRefusedReport.set(reason, now);
+    reportPageSendRefused(env.aid, reason);
+  };
 
   const closed = () => new CapError("unavailable", "this view has closed");
   const ui = () => {
@@ -379,7 +393,7 @@ export const commentsHandler: HandlerFactory = (env, grants) => {
     if (!canSendCache || Date.now() - canSendCache.at > CAN_SEND_TTL_MS) {
       canSendCache = {
         at: Date.now(),
-        answer: getArtifact(env.aid).then(a => (a.artifact.owner_live ? "available" as const : "no_session" as const), () => "no_session" as const),
+        answer: getArtifact(env.aid).then(a => ((a.artifact.can_send_to_agent ?? a.artifact.owner_live) ? "available" as const : "no_session" as const), () => "no_session" as const),
       };
     }
     return canSendCache.answer;
@@ -473,7 +487,15 @@ export const commentsHandler: HandlerFactory = (env, grants) => {
           // Decided before anything is written: the viewer's own recent
           // gesture, and a session that can receive it.
           strictly("claude_unavailable", "sending to the agent (nothing was posted)");
-          if ((await canSend()) !== "available") throw new CapError("claude_unavailable", "no agent session can receive it now; nothing was posted");
+          if (env.commentsOff?.()) {
+            noteRefused("comments_off");
+            throw new CapError("unavailable", COMMENTS_OFF);
+          }
+          const sendStatus = await canSend();
+          if (sendStatus !== "available") {
+            noteRefused(sendStatus);
+            throw new CapError("claude_unavailable", "no agent session can receive it now; nothing was posted");
+          }
           if (disposed) throw closed();
           await consent();
           writing();

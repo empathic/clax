@@ -3,7 +3,7 @@ import type { ShellToBridge } from "../../../bridge/src/protocol";
 import type { Thread } from "../threads";
 import type { Working } from "../view/working-model";
 import { forgetBudgets } from "./budget";
-import { REFUSED_RATE, WRITE_RATE, cleanLabel, commentsHandler, pageAnchor, textProblem } from "./comments";
+import { REFUSED_RATE, REFUSED_REPORT_MIN_MS, WRITE_RATE, cleanLabel, commentsHandler, pageAnchor, textProblem } from "./comments";
 import { forgetGestures, noteShellInput, notePointerAt, notePointerOver } from "./gesture";
 import { Grants } from "./grants";
 import type { CapEnv, CommentsUi } from "./host";
@@ -326,6 +326,61 @@ describe("comments in the shell", () => {
     expect(urls.at(-1)).toBe("/api/artifacts/7q3k9mzx2b4t/threads/01J9C/send");
     // The send is the page's: its approval request names the page.
     expect(sent.at(-1)?.["x-clax-via"]).toBe("page");
+  });
+
+  it("canSendToClaude reads can_send_to_agent with fallback to owner_live and refreshes on agents event", async () => {
+    let artifact: Record<string, unknown> = { id: "7q3k9mzx2b4t", owner_live: false, can_send_to_agent: true };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === "/api/artifacts/7q3k9mzx2b4t") return new Response(JSON.stringify({ artifact, versions: [] }));
+      return new Response(JSON.stringify({ thread: T("01J9C") }), { status: 201 });
+    }));
+    const { h } = setup({ comments: {} });
+    // Watching session armed while owner is dead -> available.
+    expect(await h.call("canSendToClaude", [])).toBe("available");
+    // Owner live but replies disarmed -> no_session once agents event invalidates cache.
+    artifact = { id: "7q3k9mzx2b4t", owner_live: true, can_send_to_agent: false };
+    h.onEvent!({ type: "agents" });
+    expect(await h.call("canSendToClaude", [])).toBe("no_session");
+    // Older server omitting can_send_to_agent falls back to owner_live.
+    artifact = { id: "7q3k9mzx2b4t", owner_live: true };
+    h.onEvent!({ type: "version", artifact_id: "7q3k9mzx2b4t", n: 2 });
+    expect(await h.call("canSendToClaude", [])).toBe("available");
+  });
+
+  it("gestured sendToClaude refusals report reason-only notices, throttled and never without a gesture", async () => {
+    const reports: { url: string; body: string }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/page-send-refused")) {
+        reports.push({ url, body: String(init?.body ?? "") });
+        return new Response(null, { status: 204 });
+      }
+      if (url === "/api/artifacts/7q3k9mzx2b4t") {
+        return new Response(JSON.stringify({ artifact: { id: "7q3k9mzx2b4t", owner_live: false, can_send_to_agent: false }, versions: [] }));
+      }
+      return new Response(JSON.stringify({ thread: T("01J9C") }), { status: 201 });
+    }));
+    let commentsOff = false;
+    const { h } = setup({ comments: {} }, "allow", { commentsOff: () => commentsOff });
+    // Without a gesture: refused before checking canSend and never reported.
+    gesture(false);
+    await expect(h.call("sendToClaude", [{ anchor: T("x").anchor, text: "secret comment body" }])).rejects.toMatchObject({ code: "claude_unavailable" });
+    expect(reports).toHaveLength(0);
+    // With a viewer gesture: reports reason-only no_session (no text).
+    gesture(true);
+    await expect(h.call("sendToClaude", [{ anchor: T("x").anchor, text: "secret comment body" }])).rejects.toMatchObject({ code: "claude_unavailable" });
+    expect(reports).toEqual([{ url: "/api/artifacts/7q3k9mzx2b4t/page-send-refused", body: JSON.stringify({ reason: "no_session" }) }]);
+    expect(reports[0].body).not.toContain("secret");
+    // Immediate repeat within throttle window is suppressed.
+    await expect(h.call("sendToClaude", [{ anchor: T("x").anchor, text: "second" }])).rejects.toMatchObject({ code: "claude_unavailable" });
+    expect(reports).toHaveLength(1);
+    // Past the throttle window, a new gestured attempt reports again.
+    clock += REFUSED_REPORT_MIN_MS;
+    await expect(h.call("sendToClaude", [{ anchor: T("x").anchor, text: "third" }])).rejects.toMatchObject({ code: "claude_unavailable" });
+    expect(reports).toHaveLength(2);
+    // Distinct reason (comments_off) is not blocked by no_session's throttle.
+    commentsOff = true;
+    await expect(h.call("sendToClaude", [{ anchor: T("x").anchor, text: "off" }])).rejects.toMatchObject({ code: "unavailable" });
+    expect(reports.at(-1)).toEqual({ url: "/api/artifacts/7q3k9mzx2b4t/page-send-refused", body: JSON.stringify({ reason: "comments_off" }) });
   });
 
   it("custom anchoring: register, thread handles, placement, reveal, release", async () => {

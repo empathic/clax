@@ -638,3 +638,68 @@ async fn a_doc_id_is_one_path_segment() {
         }))
         .await));
 }
+
+#[tokio::test]
+async fn doc_id_accepts_id_alias_over_mcp_without_exposing_id_in_schema() {
+    use rmcp::model::{CallToolRequestParams, CallToolResponse};
+    let ts = TestServer::spawn().await;
+    let t = tools_for(&ts);
+    let aid = artifact(&ts, json!({})).await;
+    let call_ok = |name: &'static str, args: Value| {
+        let t = t.clone();
+        async move {
+            let CallToolResponse::Complete(r) = t
+                .call_direct(
+                    CallToolRequestParams::new(name)
+                        .with_arguments(args.as_object().unwrap().clone()),
+                )
+                .await
+                .unwrap()
+            else {
+                panic!("{name} completes");
+            };
+            let (v, is_error) = body(&r);
+            assert!(!is_error, "{name}: {v}");
+            v
+        }
+    };
+    let s = call_ok(
+        "db_set",
+        json!({"url_or_id": aid, "collection": "tasks", "id": "t1", "data": {"body": "hello world"}}),
+    )
+    .await;
+    assert_eq!(s["version"], 1);
+    let g = call_ok(
+        "db_get",
+        json!({"url_or_id": aid, "collection": "tasks", "id": "t1"}),
+    )
+    .await;
+    assert_eq!(g["doc"]["data"]["body"], "hello world");
+    let u = call_ok(
+        "db_update",
+        json!({"url_or_id": aid, "collection": "tasks", "id": "t1", "data": {"done": false}, "if_version": 1}),
+    )
+    .await;
+    assert_eq!(u["version"], 2);
+    let sr = call_ok(
+        "db_str_replace",
+        json!({"url_or_id": aid, "collection": "tasks", "id": "t1", "field": "body", "old_str": "world", "new_str": "clax", "if_version": 2}),
+    )
+    .await;
+    assert_eq!(sr["version"], 3);
+    let b = call_ok(
+        "db_batch",
+        json!({
+            "url_or_id": aid,
+            "writes": [{"op": "set", "collection": "tasks", "id": "t2", "data": {"n": 1}}]
+        }),
+    )
+    .await;
+    assert_eq!(b["results"][0]["version"], 4);
+    let d = call_ok(
+        "db_delete",
+        json!({"url_or_id": aid, "collection": "tasks", "id": "t1", "if_version": 3}),
+    )
+    .await;
+    assert_eq!(d["deleted"], true);
+}

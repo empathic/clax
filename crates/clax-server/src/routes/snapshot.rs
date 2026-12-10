@@ -120,9 +120,11 @@ pub async fn snapshot(
                 Some(sid) => st.get_session(sid)?,
                 None => None,
             };
+            let can_send = st.has_live_armed_watcher(&id)?;
             let artifact = with_owner(
                 &a,
                 owner.as_ref(),
+                can_send,
                 &working,
                 &st.participants(&id)?,
                 live_part(st, &a)?.as_ref(),
