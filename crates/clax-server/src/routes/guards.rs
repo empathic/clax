@@ -403,6 +403,7 @@ mod l10 {
             "bot_content" => include_str!("bot_content.rs"),
             "bot_messages" => include_str!("bot_messages.rs"),
             "bot_joins" => include_str!("bot_joins.rs"),
+            "clax_runs" => include_str!("clax_runs.rs"),
             "artifacts" => include_str!("artifacts.rs"),
             "assets" => include_str!("assets.rs"),
             "connect" => include_str!("connect.rs"),

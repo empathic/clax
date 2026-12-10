@@ -21,6 +21,7 @@ pub mod bot_messages;
 pub mod bot_pages;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod bot_surfaces;
+pub mod clax_runs;
 pub mod client_imports;
 pub mod confirmations;
 pub mod connect;

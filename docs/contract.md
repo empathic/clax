@@ -3734,6 +3734,28 @@ back and forward carry it to the frame, and a fragment change inside the page
 (a link or a script) replaces the address bar's fragment without a history
 entry of the shell's own; copy link includes it.
 
+`/inspect/<id>` is the clax's Inspect page, one of the gallery's pages,
+which the artifact view's more menu opens (Inspect): what the clax is, what
+it holds and what it has done, read-only, each part a tab. Its query holds
+what is open: `tab` (`files`, the default, `declares`, `data` or `runs`),
+`v` (a version; the version in force without it), `file` (a file's
+published path), `c` (a collection of documents) and `run` (a run's ID), so
+a view is linked and reloaded as it was; each choice is a history entry.
+Every part reads the routes the shell already reads, with the viewer's own
+rights: Files a version's files (`GET /api/artifacts/<id>`, each file's
+bytes from `GET /api/artifacts/<id>/versions/<n>/files/<path>`, shown as
+text or, for a raster image, drawn from its bytes, never rendered as
+markup); Declares `GET /api/artifacts/<id>/permissions` and `GET
+/api/artifacts/<id>/pack-approvals`; Data `GET
+/api/artifacts/<id>/docs:collections`, `GET /api/artifacts/<id>/docs` and
+`GET /api/artifacts/<id>/kept`; Runs `GET /api/artifacts/<id>/runs` and,
+for a run open, `GET /api/bot/runs/<id>` and its events. A route that
+refuses the viewer leaves its part empty, saying nothing of what exists.
+The more menu lists Inspect in every browser view of a clax that is not
+deleted, outside the Clax app: on a local daemon to every browser, on a
+hosted one to a signed-in member, since the hosted gate sends a guest or a
+visitor with no session to sign in at every gallery page.
+
 ### The Clax app
 
 The Clax app (`apps/clax_app`, Android, macOS, iPhone and iPad) runs
@@ -6937,6 +6959,7 @@ router), and a test fails when it differs:
 | `PUT /api/artifacts/{aid}/remotes/{rid}/bundle` | Denied | yes: 403 `not_for_agents` |
 | `POST /api/artifacts/{aid}/remotes/{rid}/retry` | Denied | no |
 | `GET /api/artifacts/{aid}/room` | Denied | yes: 403 `not_for_agents` |
+| `GET /api/artifacts/{aid}/runs` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/artifacts/{aid}/sample` | Denied | no |
 | `POST /api/artifacts/{aid}/sample` | Denied | yes: 403 `not_for_agents` |
 | `DELETE /api/artifacts/{aid}/sample-grant` | Denied | no |
@@ -7120,6 +7143,7 @@ router), and a test fails when it differs:
 | `GET /connect/b/{code}` | Denied | no |
 | `GET /healthz` | Denied | no |
 | `GET /inbox` | Denied | no |
+| `GET /inspect/{aid}` | Denied | no |
 | `GET /login` | Denied | no |
 | `ANY /mcp` | Denied | no |
 | `POST /mcp/json` | Denied | no |
@@ -11001,6 +11025,7 @@ handle, `*system` as "Clax".
 | `GET /api/artifacts/<id>/kept` → `{states: [{name, bytes, updated_at, parts: [{part, version, bytes, updated_at}]}]}`, in name order, a state with no part not listed; never a part's value | those who may start a run on the artifact's states (the row above; 403 `forbidden`), and read the artifact (else 404); agents 403 `not_for_agents` | — |
 | `DELETE /api/artifacts/<id>/kept/<name>` → `{name, parts}`: removes every part of the state, in one transaction of the artifact's store (400 `invalid_name`); runs on it are not refused or stopped: a run's next `kept.read` finds its parts absent, and a commit pinned to a version it read meets `conflict`; the snapshot a run's open step began with is kept until that step commits | the same; SameOrigin | — |
 | `GET /api/bot/runs?artifact=`, `GET /api/bot/runs/<id>`, `GET /api/bot/runs/<id>/events` | the person a run acts for, admins, and anyone who may read its artifact (read-only); a live page's runs the owner's alone; on a hosted Clax an admin as below | `view.run` |
+| `GET /api/artifacts/<id>/runs` → `{runs}`: every run on the clax of every kind, newest first (at most 100), without steps, each as `GET /api/bot/runs?artifact=` shows it with `origin` (`thread`, `brief`, `agent` a run of the clax's agents, `page` such a run its page started, `eval` a trial of an eval of one of its packs, `other` a host's run bound into it), `agent` (`<pack>/<agent>` or a variant's path, for `agent`, `page` and `eval`; `null` otherwise and to an overseer) and `eval` (the trial's eval ID, else `null`) | whoever may list `GET /api/bot/runs?artifact=` (else 404), each run as that route and `GET /api/bot/runs/<id>` show it: a thread's or a brief's run every such caller's; an agent's, a page's and an eval's their person's and admins' alone; agents 403 `not_for_agents` | — |
 | `POST /api/bot/runs/<id>/cancel`, `GET /api/bot/runs/<id>/draft/<path>` | the person it acts for and admins (403 `not_permitted`, a draft 404); on a hosted Clax a draft for an admin only at an artifact they made | `bot.cancel` |
 | `GET /api/admin/people`, `PUT …/<person>/flags`, `…/credits` | admins | `view.admin {page: people}`, `admin.flag`, `admin.credits` |
 | `PUT /api/admin/people/<person>/role {role}` | the owner alone (403 `owner_only`); the owner's own role 400 `owner_role` | `admin.role` |
@@ -11479,8 +11504,9 @@ is inconclusive.
   artifact: its only binding is the pack's, naming the trial (`fixture`),
   so its library's documents are its scratch store, its page operations
   are answered by the case's `page` script, and it holds nothing of Clax's
-  own. No listing of the clax's runs shows it; its person reads it on
-  `GET /api/bot/runs/<id>`. The pack's approval is checked on every call:
+  own. `GET /api/bot/runs?artifact=` does not list it; `GET
+  /api/artifacts/<id>/runs` lists it (`origin` `eval`) to its person and
+  admins, and its person reads it on `GET /api/bot/runs/<id>`. The pack's approval is checked on every call:
   withdrawn, the next call is `forbidden`.
 - **Judged** when its run ends, once: a run that ran out of credits, was
   stopped other than at its limits, could not go on, or whose scratch
