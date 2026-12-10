@@ -399,6 +399,16 @@ argument, or the artifact's stored root is legacy (as when a page moves
 off the legacy runtime). A warning never refuses the publish; a version
 with nothing to warn of carries no `warnings`.
 
+Every update is proposed (see "Proposed versions" below). A version that
+came from a candidate carries `candidate` (`{id, state, base, url}`) and
+`checked`, `checked: <passed> of <total> checks passed`; `clax publish`
+prints that line after the URL. `clax publish --no-wait` (an update) sends
+`Prefer: respond-async`: a version that checks are due on is not waited
+for, and it prints the candidate (`{id, url, candidate}` with `--json`),
+which is published or refused after; one with nothing to check publishes
+at once. A version a candidate becomes carries `warnings` as one made at
+once does, read from the candidate's files.
+
 With `tags`, the tool first reads the tags there are (`GET /api/tags`): a
 name that is none fails the call with `unknown_tag`, naming the tags there
 are, and nothing is published. Once the version is published, it adds them
@@ -431,7 +441,14 @@ this way, with that version's declaration. An `X-Clax-Session`, when given, must
 name a live session (400 `unknown_session` otherwise), which the version
 records. It
 answers as a publish does (201 `{artifact, version, url, note_truncated}`),
-and a `version` event follows. Errors: 409 `conflict` with `current` when
+and a `version` event follows. It is proposed as a publish is (see
+"Proposed versions"): a restore that checks are due on is a candidate,
+exactly as a publish of the same files is. The request waits for it and
+answers 201 with `candidate` beside the version, or the candidate's
+refusal; with `Prefer: respond-async` it answers 202 `{candidate, url}` at
+once. The version a candidate becomes is labelled and noted as the
+restore, and its `version.publish` names the candidate in place of
+`restored_from`. Errors: 409 `conflict` with `current` when
 `if_version` is not the current version; 404 `not_found` for an unknown
 artifact or version; 400 `invalid_args` when `version` or `if_version` is
 missing; 400 `live_page` for a live page. The new version keeps version
@@ -3476,6 +3493,110 @@ the spectators seen in the last 15 s (see "Live seats and spectators"); a
 spectator's report is not listed, and answers the list without them. An artifact lists at most 64 people: a newcomer takes
 the place of the gone person whose last report is oldest, and with none
 gone the report is 429 `limit_reached`.
+
+### Proposed versions
+
+(`docs/superpowers/specs/2026-12-03-proposed-versions-design.md`.) Every
+update of an artifact is proposed before it becomes the next version: a
+publish (`POST /api/artifacts/<id>/versions`, and so `clax publish`, the
+MCP `publish` tool, the Pi plugin and a page's `artifact.publish`), a
+restore (`versions:restore`) and ClaxBot's `draft.publish`. Checks
+registered with the daemon (`clax_core::checks::Check`) say which of their
+checks are due on the proposed version; with none due (always, while no
+check is registered, as on a Clax built from this repository alone) the
+version is made at once and the request answers as it always has. A
+creation (`POST /api/artifacts`, a fork, an import) is not an update and is
+made directly; a pushed commit adopted as a version, a job's publish step,
+an app draft's publish, a live page's snapshot and the quickstart are made
+directly too, unchecked.
+
+A proposal is given its root contract before any check sees it, as the
+version would be (see the publish tool's `contract`, above): a publish refused
+`contract_required` or `contract_unsupported` is refused at once, never
+proposed, and the `clax.json` the daemon writes to declare the root is
+among the proposal's files. A candidate keeps those files and publishes
+them, so the version it becomes is served, and its artifact stores the
+root, exactly as when the version is made at once; a proposed restore keeps
+the restored version's root, legacy included.
+
+A proposal that checks are due on is a *candidate*: its files are kept as a
+branch off the current version, beside the artifact's assets and never in
+its repository (no git client, whatever its token, can list, fetch or write
+a candidate's files; they are read only through the candidate routes below,
+which withhold them as a version's are), it is recorded (`version.propose`,
+and `check.start` for each due check, named `<registrant>:<what>`), and its
+checks run in turn against that branch on the daemon's runtime (on the
+hosted Worker, in the instance's own task and from its alarm, so a
+candidate an eviction cut short is settled by the next incarnation),
+outside the artifact's content lock. Each check is admitted and charged on
+its own: the person the proposal is for (a ClaxBot run's person, on its
+step) is refused `credits_exhausted` before a check when they have no
+credits left this week, and a check's cost is charged to them with its
+decision (`check.result`). When every check passes and its base is still
+the current version, the candidate becomes the next version
+(`version.publish` naming `candidate`); else it is refused and gets no
+version number (`version.refuse`): `check_failed` or `check_inconclusive`
+(naming the check), `conflict` when another version was made on its base
+first, `credits_exhausted`, `check_unavailable` when no registered check
+answers for one of its checks, and `candidate_changed` when a file of its
+branch is not the one its proposal recorded (the version is written from
+the recorded files only). Its proposer's right to publish is decided again
+in the transaction that would publish it, as a pushed commit's pusher's
+is: a proposer who lost it is refused `forbidden`, and a candidate whose
+ClaxBot run was cancelled or ended while it waited is refused
+`run_cancelled`; neither runs nor charges another check once that is so,
+nor does a candidate whose base is no longer current. A refused candidate's
+branch and its refusal's detail are kept thirty days. A daemon that starts
+settles every candidate a previous process left checking, running only the
+checks it has not decided.
+
+The publish route waits for its candidate and answers as above: 201 with
+the version, and `candidate: {id, state, base, url}` when it came from
+one, or the refusal. With `Prefer: respond-async` (RFC 7240) it answers
+202 `{candidate: {id, state: "checking", base, url}, url, note_truncated}`
+at once. A publish sent again with the same `Idempotency-Key` while the
+candidate its first sending proposed is checking names that candidate,
+once it is refused answers its refusal, and once published answers its
+version; it never proposes a second one. ClaxBot's `draft.publish` of a
+version that checks are due on proposes a candidate too: the call waits on
+it (the operation is tagged `@waits`), the run parks holding no driver and
+no sandbox, and when the candidate settles its answer (`{version}`, or the
+refusal: `check_failed`, `conflict`, …) is journaled at the call's place
+and the run resumes with it. The candidate's `candidate` events (on the
+artifact's stream topic and `/api/events`: `{artifact_id, candidate_id,
+state, checks_done, checks_total}`) say how it goes.
+
+The candidates are read as the versions are (`Filtered`, a person's agent
+filtered as for a version's files):
+`GET /api/artifacts/<aid>/candidates[?limit=&cursor=&kept=true]` answers
+`{candidates, next_cursor}`, a page newest first (`limit` 50 by default,
+1 to 1000; `cursor` the `next_cursor` of the page before, `null` on the
+last; `kept=true` only those checking or refused with their files kept,
+as the version menu shows them), each `{id, state, base, version_n,
+reason, person, created_at, settled_at, url, checks_done, checks_total,
+files_kept, files_withheld?, refused_by?}` (`refused_by`: the first check
+that refused it); `GET /api/artifacts/<aid>/candidates/<cid>` answers
+`{candidate}`, that with `checks` (each `{id, name, state (pending\|running\|passed\|failed\|inconclusive),
+detail, cost, created_at, started_at, ended_at}`), `files` (`{path:
+{content_type, size, sha256}}`), `carried`, `files_withheld?`,
+`files_kept` and `detail` (its refusal's detail, `null` once its branch is
+dropped); `GET /api/artifacts/<aid>/candidates/<cid>/files/<path>` serves
+one file of its branch (a published candidate's, of the version it became)
+as a version's raw file is served (`nosniff`, CSP `sandbox`; 404 for a file
+withheld, missing, or dropped). Whoever may read the artifact's versions
+reads a candidate's state, base, proposer and its checks' names and
+states; its files are withheld as a version's are (those it carries as its
+base withholds them, those it puts when the reader may not see its
+proposer), and so are its checks' details and costs (`detail: null, cost:
+null, detail_withheld: true`) and its refusal's detail when the reader may
+not see the proposer. On a hosted Clax each answers 404 for an artifact out
+of the caller's reach.
+
+The artifact view's version menu shows, above the current version, each
+candidate still checking ("Proposed by you · checking, 1 of 2 checks"),
+updated live, and each refused one with its reason and the check that
+refused it while its files are kept; a chip beside the menu says a
+proposed version is being checked.
 
 ### Live seats and spectators
 
@@ -6897,6 +7018,9 @@ router), and a test fails when it differs:
 | `DELETE /api/artifacts/{aid}` | Own | `clax-artifacts` `delete` | 2 MiB | yes |
 | `GET /api/artifacts/{aid}/versions` | Filtered | `clax-artifacts` `read` | 2 MiB | yes |
 | `GET /api/artifacts/{aid}/versions/{n}` | Filtered | `clax-artifacts` `read` | 2 MiB | yes |
+| `GET /api/artifacts/{aid}/candidates` | Filtered | `clax-artifacts` `read` | 2 MiB | yes |
+| `GET /api/artifacts/{aid}/candidates/{cid}` | Filtered | `clax-artifacts` `read` | 2 MiB | yes |
+| `GET /api/artifacts/{aid}/candidates/{cid}/files/{*path}` | Filtered | `clax-artifacts` `read` | 2 MiB | yes |
 | `POST /api/artifacts/{aid}/versions` | Filtered | `clax-artifacts` `update` | 96 MiB | yes |
 | `GET /api/artifacts/{aid}/files` | Filtered | `clax-artifacts` `read` | 2 MiB | yes |
 | `GET /api/artifacts/{aid}/head` | Filtered | `clax-artifacts` `read` | 2 MiB | yes |
@@ -10311,8 +10435,12 @@ the body below.
 | Kind | Body | Recorded at |
 |---|---|---|
 | `artifact.create` | `title, kind (html\|live), icon, capabilities, contract_version`; `forked_from{artifact_id, n}` on a fork | first publish, a fork, or a live page's creation |
-| `version.publish` | `n, label, note, title, files{path:{sha256,size,content_type}}, content_sha256, carried[paths], addresses[thread IDs], by_page`; `source{artifact_id, n}` on a fork's version 1; `restored_from` (the version restored) for a restore | every version write, a restore (`versions:restore`) included; for a restore, `carried` names only the files (other than `index.html`) whose bytes equal the previous version's |
+| `version.publish` | `n, label, note, title, files{path:{sha256,size,content_type}}, content_sha256, carried[paths], addresses[thread IDs], by_page`; `source{artifact_id, n}` on a fork's version 1; `restored_from` (the version restored) for a restore made at once (one proposed as a candidate has `candidate` instead); `candidate` for a version that accepts a candidate (its step then has two parents: the path's previous step and the candidate's last) | every version write, a restore (`versions:restore`) included; for a restore, `carried` names only the files (other than `index.html`) whose bytes equal the previous version's |
 | `version.push_refused` | `commit, person, session, reason (unknown_person\|person_revoked\|not_a_person\|no_right\|session_ended\|foreign_session\|grant_ended\|push_too_large\|invalid_manifest\|invalid_capabilities\|contract_unsupported\|contract_required\|admin_only), message?` (`system:daemon`) | a commit pushed to an artifact's repository left unrecorded because its pusher may not publish the artifact, its trees are too large, or its `clax.json` is not a valid manifest, declares a root it may not, or changes the declaration its pusher does not administer (`message`: the refusal's words, for a refusal of the commit's contents); once per commit |
+| `version.propose` | `candidate, base, files{path:{sha256,size,content_type}}, content_sha256, person, session?, run?` | an update proposed as a candidate on version `base`: one that a registered check is due on ("Proposed versions"); its step's parent in an artifact's path is the step of its base version. Every later record of the candidate (`check.start`, `check.result`, `version.refuse`, and the `version.publish` that accepts it) carries the actor, channel, git state and tool call this record was made under; a candidate whose proposal is not recorded reads as `anonymous` |
+| `check.start` | `check, candidate, name, detail` (`name` `<registrant>:<what>`; `detail` the check's own JSON, never file contents) | a check of a candidate made `pending` with its proposal |
+| `check.result` | `check, candidate, name, outcome (passed\|failed\|inconclusive), detail, cost{lines[{line, qty}], credits_milli, charged?, run?}` | a check decided, its cost charged in the same transaction |
+| `version.refuse` | `candidate, base, reason, failed[check names], current?` (the current version, for `conflict`) | a candidate refused: it gets no version number, and in an artifact's path its steps are a dead end |
 | `artifact.update` | `fields{title?, description?, icon?, pinned?, capabilities?, db_read_grants?, tags?, share?{op (set\|remove), id, person, github_login, access?, reason? (owner)}}`; `db_read_grants` is `{"grant": <source ID>}` or `{"revoke": <source ID>}`, with the source as `artifact2_id` | pin, unpin, metadata edits, the owner's cross-app read grants (see "Reading another app's documents"); a change to its tags (`tags`: the names it carries after); a share set or removed (`reason: owner` when a share is dropped because it reached the owner, at the owner's GitHub sign-in or a viewer folded into the owner) |
 | `artifact.delete` | `title, current_version` | delete |
 | `asset.upload` | `asset_id, path, sha256, size, content_type`; `forked_from{artifact_id, asset_id}` on a fork's copy | asset store writes, and each asset a fork copies |
@@ -10574,6 +10702,13 @@ artifact, such as `person.*`, stay.
   that artifact, in artifact ID order; then `clax-install-<install8>`, the
   steps that touch no artifact. A step on two artifacts (a thread move)
   appears in both, under one step ID, with symmetric `same-change` refs.
+  An artifact's steps chain in `seq` order, each after the one before,
+  except a candidate's: its `version.propose` follows the step of the
+  version it was based on (the path's previous step when that step is not
+  selected), its `check.*` steps follow it, its `version.refuse` ends the
+  branch, which is then a dead end (off the head's ancestry), and the
+  `version.publish` that accepts it has the path's previous step and the
+  candidate's last as its parents. The head is the last step of the chain.
   `graph.meta.clax` names the install, the exporting build, the shape, the
   normalized selection, `first_seq`, `last_seq` and `redaction`.
 - **`--shape journal`**: one linear path, `clax-export-<digest>`.
@@ -10619,6 +10754,8 @@ clax://<install>/a/<artifact>/t/<thread>           thread
 clax://<install>/a/<artifact>/t/<thread>/c/<comment>
 clax://<install>/a/<artifact>/d/<collection>/<doc>
 clax://<install>/a/<artifact>/asset/<asset ID>     asset
+clax://<install>/a/<artifact>/candidate/<ID>       candidate (a proposed version)
+clax://<install>/a/<artifact>/check/<ID>           check of a candidate
 clax://<install>/s/<session>                       agent session
 clax://<install>/s/<session>/call/<call ID>        tool call
 clax://<install>/call/<call ID>                    tool call of the sessionless /mcp
@@ -10633,7 +10770,8 @@ clax://<install>/backfill/<table>/<row ID>         a history row the backfill sk
 A step's change key is the object its kind names: a version for
 `version.publish` and `live.snapshot`, a comment for `comment.add`, a
 thread for the other thread kinds (a moved thread under its target), the
-document, asset, question or call for theirs, the session for watch,
+document, asset, question or call for theirs, the candidate for
+`version.propose` and `version.refuse`, the check for `check.*`, the session for watch,
 working and session events, the artifact for a batch `thread.send`, and the
 site for `live.join`, `live.split` and `live.join_answer`.
 
@@ -10646,7 +10784,7 @@ site for `live.join`, `live.split` and `live.join_answer`.
 | `tool-call` | a step made under a call → `clax://<install>/s/<session>/call/<call ID>` |
 | `tool-use` | a `tool.call` or `tool.call_id` step with a harness call ID → `agent://<provider>/<harness session ID>/tool/<harness call ID>` |
 | `at-revision` | an agent step with `git.head` → `git:<normalized remote>@<head>` (`github:owner/repo` for GitHub; `git:file://<repo root>@<head>` without a remote) |
-| `artifact`, `thread`, `version`, `question` | a step → the objects it concerns |
+| `artifact`, `thread`, `version`, `question`, `candidate` | a step → the objects it concerns (a candidate's proposal and refusal → its base `version`) |
 | `replies-to` | `comment.add` → its thread |
 | `addresses` | `version.publish`, `live.snapshot`, `thread.addressed`, and a `thread.resolve` with an `addressed_version` → the thread |
 | `resolves` | `thread.resolve` → the thread |

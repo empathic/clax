@@ -10,11 +10,15 @@
   // At phone width the menu button and `v12 of 46` are hidden (the more
   // menu's Versions item opens the panel, as a sheet); `Reload for latest`
   // stays.
+  // A candidate checking (a proposed version whose checks run) shows as a
+  // chip beside it; the panel lists the candidates above the current
+  // version.
   import type { RowInput } from "../view/version-rows";
+  import type { CandidateBrief } from "../view/candidates-model";
   import { partFailed } from "../conn-notice";
   import type VersionPanelT from "./VersionPanel.svelte";
 
-  let { shown, latest, newer = null, dot, open, onToggle, onLatest, input, hrefFor, onChoose, live }: {
+  let { shown, latest, newer = null, dot, open, onToggle, onLatest, input, hrefFor, onChoose, live, candidates = [] }: {
     shown: number; latest: number; dot: boolean; open: boolean; onToggle(): void; input: () => RowInput; hrefFor(n: number): string; onChoose(n: number): void;
     /** The newest version the event stream announced past `latest`, if any. */
     newer?: number | null;
@@ -22,7 +26,10 @@
     onLatest?: () => void;
     /** A live page, whose versions are snapshots. */
     live?: boolean;
+    /** The artifact's candidates, as its stream last read them. */
+    candidates?: CandidateBrief[];
   } = $props();
+  const checking = $derived(candidates.some(c => c.state === "checking"));
   const noun = $derived(live ? "snapshot" : "version");
   const top = $derived(Math.max(latest, newer ?? 0));
   /** What the main part does: nothing (one menu button), back to the latest from an older pick, or reload for a newer version. */
@@ -37,6 +44,7 @@
 </script>
 
 <div class={["version-menu", action && "split"]}>
+  {#if checking}<button type="button" class="vcheck hide-sm" style="font:500 12px var(--font);color:var(--muted);padding:2px 8px;border-radius:9px;border:1px dashed var(--border-hover);margin-right:6px" title="A proposed version is being checked" onclick={onToggle}>Checking…</button>{/if}
   {#if action === "reload"}
     <button type="button" class="vmain primary reload" aria-label={`Reload for latest, ${noun} ${top}`} title={`Load ${noun} ${top}, published since this page loaded`} onclick={() => onLatest?.()}>Reload for latest</button>
   {:else if action === "back"}
@@ -48,6 +56,6 @@
     {#if action}<span aria-hidden="true">▾</span>{:else if shown < latest}v{shown}<span>of {latest} ▾</span>{:else}Latest<span>▾</span>{/if}{#if dot}<i class="new" aria-hidden="true"></i>{/if}
   </button>
   {#if open && Panel}
-    <Panel input={input()} {hrefFor} {onChoose} onClose={() => { onToggle(); button?.focus(); }} />
+    <Panel input={input()} {candidates} {hrefFor} {onChoose} onClose={() => { onToggle(); button?.focus(); }} />
   {/if}
 </div>

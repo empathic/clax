@@ -120,6 +120,8 @@ Minimal skeleton:
 // take effect at once.
 // A script's clock is its step's start for the whole run (measuring
 // elapsed time reads 0), and Math.random() is seeded per step.
+// A call marked (may take long) is awaited like any other: the
+// script goes on when it is answered, however long that takes.
 // web.* calls are charged to the person you act for and limited
 // per run; `left` on every answer says what the run has left.
 
@@ -233,7 +235,7 @@ declare const clax: {
   draft: {
     /** Static checks of the draft: HTML parses, the page contract, inline script syntax, references resolve. No rendering. */
     check(): Promise<CheckReport>;
-    /** Publishes the draft as the artifact's next version (once a script; `addresses`: the thread IDs it addresses, the request's by default). On conflict, call draft.rebase() and publish again. (writes) Errors: conflict, already_published, forbidden, invalid. */
+    /** Publishes the draft as the artifact's next version (once a script; `addresses`: the thread IDs it addresses, the request's by default). A version that checks are due on is published once they pass. On conflict, call draft.rebase() and publish again. (writes) (may take long) Errors: conflict, already_published, forbidden, invalid, check_failed, check_inconclusive. */
     publish(opts?: { note?: string; addresses?: string[] }): Promise<PublishResult>;
     /** Moves the draft onto the artifact's current version, keeping its own changes. `conflicts` are paths both changed: the draft keeps its own; read theirs with draft.theirs(path). (writes) Errors: not_found. */
     rebase(): Promise<RebaseReport>;

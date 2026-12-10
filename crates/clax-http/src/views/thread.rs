@@ -823,6 +823,41 @@ impl Vis {
         Ok((artifact, version))
     }
 
+    /// What of candidate `c` (a proposed version, `clax_store::candidates`)
+    /// the reader may not see, as a version's files are withheld: whether
+    /// it sees its proposer (who wrote the files it puts, and so its
+    /// refusal's detail and its failing cases), and the paths it may not
+    /// see: those it carries from `base`, its base version, that `base`
+    /// withholds, and those it puts when it may not see the proposer.
+    pub fn filter_candidate(
+        &self,
+        base: Option<&Version>,
+        c: &clax_store::candidates::Candidate,
+    ) -> (bool, Vec<String>) {
+        let Some(vis) = self.filtering() else {
+            return (true, Vec::new());
+        };
+        let sees = vis.sees(
+            &[Author::of_token(c.person.as_deref())],
+            &c.artifact_id,
+            None,
+        );
+        let from_base: Vec<&str> = base.map(|b| withheld_files(vis, b)).unwrap_or_default();
+        let hidden = c
+            .files
+            .keys()
+            .filter(|p| {
+                if c.carried.contains(p) {
+                    from_base.contains(&p.as_str())
+                } else {
+                    !sees
+                }
+            })
+            .cloned()
+            .collect();
+        (sees, hidden)
+    }
+
     /// The paths of version `v`'s files the reader may not see.
     pub fn filter_hidden_files(&self, v: &Version) -> Vec<String> {
         match self.filtering() {

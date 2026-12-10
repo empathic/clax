@@ -2,7 +2,7 @@
 //! version, once in a script.
 
 use super::session::ClaxSession;
-use crate::host::{PublishDraft, Published, run_plan};
+use crate::host::{PublishDraft, PublishRun, Published, run_publish};
 use crate::surface::{Answer, Call, recorded};
 use clax_bot_sandbox::HostError;
 use serde_json::Value;
@@ -27,7 +27,12 @@ impl ClaxSession<'_> {
     /// recorded success moves the draft's base again.
     ///
     /// A success is journaled in the publish's own transaction; a
-    /// refusal or a failure is the run loop's to journal.
+    /// refusal or a failure is the run loop's to journal. A version that
+    /// checks are due on is proposed (a candidate, checked outside the
+    /// script): the call waits on it ([`Answer::waiting_until`]) and the
+    /// run parks; the candidate's settling journals the call's answer
+    /// (`{version}`, or the refusal) at its place, and the step run again
+    /// is answered from it.
     pub(super) async fn publish(&self, call: &Call<'_>) -> Answer {
         if let Some(e) = call.replay {
             return Answer::of(recorded(e).and_then(|v| self.published(&v).map(|()| v)));
@@ -65,13 +70,18 @@ impl ClaxSession<'_> {
                 )
                 .await?;
             let entry = self.cx.claim.entry(call.place, call.op, call.raw)?;
-            let got = run_plan(plan, entry).await?;
-            self.published(&got)?;
-            Ok(got)
+            match run_publish(plan, entry).await? {
+                PublishRun::Published(got) => {
+                    self.published(&got)?;
+                    Ok(PublishRun::Published(got))
+                }
+                waiting => Ok(waiting),
+            }
         }
         .await;
         match wrote {
-            Ok(v) => Answer::written(Ok(v)),
+            Ok(PublishRun::Published(v)) => Answer::written(Ok(v)),
+            Ok(PublishRun::Waiting(until)) => Answer::waiting_until(until),
             Err(e) => Answer::refused(e),
         }
     }

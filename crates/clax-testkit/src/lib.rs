@@ -11,6 +11,7 @@
 #![warn(clippy::disallowed_methods)]
 
 mod client;
+pub mod checks;
 pub mod clients;
 mod clock;
 mod events;

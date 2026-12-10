@@ -224,6 +224,18 @@ fn body_class(kind: &str, field: &str) -> Class {
             "n" | "files" | "content_sha256" | "carried" | "addresses" | "by_page" | "origin"
             | "path" | "source" | "files_unreadable" | "restored_from",
         ) => Safe,
+        ("version.publish", "candidate") => Safe,
+        // A candidate and its checks: IDs, hashes, names, outcomes and
+        // costs. A check's detail is its implementer's JSON, hashed as
+        // text: it carries no file contents, but may say more than names.
+        (
+            "version.propose",
+            "candidate" | "base" | "files" | "content_sha256" | "person" | "session" | "run",
+        ) => Safe,
+        ("version.refuse", "candidate" | "base" | "reason" | "failed" | "current") => Safe,
+        ("check.start" | "check.result", "check" | "candidate" | "name") => Safe,
+        ("check.start" | "check.result", "detail") => Text,
+        ("check.result", "outcome" | "cost") => Safe,
         ("artifact.update", "fields") => Fields,
         ("artifact.delete", "title") => Text,
         ("artifact.delete", "current_version") => Safe,

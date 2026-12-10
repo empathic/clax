@@ -24,6 +24,7 @@ use clax_http::views::artifact::live_part;
 use clax_http::views::artifact::strip_sessions;
 use clax_http::views::artifact::with_owner;
 use clax_http::views::thread::VisFor;
+use clax_store::candidates::Proposed;
 use clax_store::live::LivePage;
 use clax_store::{MetaPatch, Participants, Store};
 use serde::Deserialize;
@@ -1500,6 +1501,14 @@ pub async fn list_versions(
 /// 400 `invalid_args`: the switch is set at creation and by its own route.
 /// The answer carries `pending_capabilities` and `warnings`, as a
 /// create's does.
+///
+/// The version is proposed ([`Store::propose_version_async`]): with no
+/// check due it is made at once and the answer is as it always was. With
+/// checks due it is a candidate: the route waits for it to settle and
+/// answers 201 with the version and the candidate's brief (`candidate`),
+/// or the candidate's refusal; with `Prefer: respond-async` it answers 202
+/// `{candidate, url}` at once. A publish sent again with the agent
+/// token's key while its candidate checks names that candidate.
 pub async fn publish(
     State(s): State<AppState>,
     TokenOrAgent(a): TokenOrAgent<clax_http::agent::Publish>,
@@ -1553,7 +1562,18 @@ pub async fn publish(
     let vf = VisFor::of(&a.caller, &s);
     let drafts = s.drafts.clone();
     let mut scan = LegacyScan::of(&p);
-    let (artifact, version, warnings) = s
+    // Subscribed before the publish, so a candidate's settling is never
+    // missed between its proposal and the wait below.
+    let mut settled_rx = s.events.subscribe();
+    let respond_async = prefers_async(&headers);
+    let after = (
+        events.clone(),
+        ctx.clone(),
+        vf.clone(),
+        drafts.clone(),
+        audit.clone(),
+    );
+    let outcome = s
         .store_call_async(move |st| async move {
             let st = &*st;
             let session = publishing_session(st, &session, grant.as_deref())?;
@@ -1566,7 +1586,28 @@ pub async fn publish(
                 Some(&id),
                 &vf.build(st)?,
             )? {
-                return Ok((a, v, Vec::new()));
+                return Ok(Published::Done(a, v, None, Vec::new()));
+            }
+            // Sent again while the candidate its first sending proposed
+            // checks (or once it was refused): the same candidate, never
+            // a second one.
+            if let (Some(g), Some(k)) = (grant.as_deref(), key.as_deref())
+                && let Some(cand) = st.candidate_of_key(&id, g, k)?
+            {
+                match cand.state {
+                    clax_store::candidates::CandidateState::Refused => {
+                        return Err(clax_store::candidates::refusal_error(&cand));
+                    }
+                    _ => {
+                        scan.note_stored_root(st, &id)?;
+                        return Ok(Published::Checking {
+                            approved: st.capability_approval(&id)?,
+                            candidate: Box::new(cand),
+                            session,
+                            scan,
+                        });
+                    }
+                }
             }
             // Read before the clear below: the threads this session was
             // working on are linked to the new version.
@@ -1585,9 +1626,21 @@ pub async fn publish(
             p.publish_key = publish_key_of(&grant, &key);
             let approved = st.capability_approval(&id)?;
             scan.note_stored_root(st, &id)?;
-            let (artifact, version) = st
-                .publish_version_async(&audit, &id, p, session.as_deref())
-                .await?;
+            let (artifact, version) = match st
+                .propose_version_async(&audit, &id, p, session.as_deref())
+                .await?
+            {
+                Proposed::Published(a, v) => (a, v),
+                Proposed::Checking(cand, _) => {
+                    events.publish(crate::candidates::event_of(st, &cand));
+                    return Ok(Published::Checking {
+                        candidate: Box::new(cand),
+                        approved,
+                        session,
+                        scan,
+                    });
+                }
+            };
             super::permissions::tell_if_narrowed(st, &events, &id, approved.as_ref())?;
             if let Some(sid) = &session {
                 published_from(st, &audit, &ctx, &drafts, sid, &artifact, retarget)?;
@@ -1605,10 +1658,47 @@ pub async fn publish(
                 }
             }
             let warnings = legacy_warnings(st, scan, &artifact, &version).await?;
-            let (a, v) = vis.filter_published(st, &artifact, &version)?;
-            Ok((a, v, warnings))
+            vis.filter_published(st, &artifact, &version)
+                .map(|(a, v)| Published::Done(a, v, None, warnings))
         })
         .await?;
+    let (artifact, version, candidate, warnings) = match outcome {
+        Published::Done(a, v, c, w) => (a, v, c, w),
+        Published::Checking {
+            candidate,
+            approved,
+            session,
+            scan,
+        } => {
+            let url = format!("/a/{}", candidate.artifact_id);
+            if respond_async {
+                let v = json!({"candidate": candidate_brief(&candidate), "url": url,
+                               "note_truncated": truncated});
+                return Ok((StatusCode::ACCEPTED, Json(v)));
+            }
+            wait_settled(&s, &mut settled_rx, &candidate.id).await?;
+            let (events, ctx, vf, drafts, audit) = after;
+            let cid = candidate.id.clone();
+            s.store_call_async(move |st| async move {
+                let st = &*st;
+                let cand = st.candidate(&cid)?.ok_or(CoreError::NotFound)?;
+                let Some(n) = cand.version_n else {
+                    return Err(clax_store::candidates::refusal_error(&cand));
+                };
+                let id = clax_core::ArtifactId::parse(&cand.artifact_id)?;
+                let artifact = st.get_artifact(&id)?.ok_or(CoreError::NotFound)?;
+                let version = st.get_version(&id, n)?.ok_or(CoreError::NotFound)?;
+                super::permissions::tell_if_narrowed(st, &events, &id, approved.as_ref())?;
+                if let Some(sid) = &session {
+                    published_from(st, &audit, &ctx, &drafts, sid, &artifact, retarget)?;
+                }
+                let warnings = legacy_warnings(st, scan, &artifact, &version).await?;
+                let (a, v) = vf.build(st)?.filter_published(st, &artifact, &version)?;
+                Ok((a, v, Some(candidate_brief(&cand)), warnings))
+            })
+            .await?
+        }
+    };
     // A public twin that follows new versions gets this one.
     if let Ok(id) = clax_core::ArtifactId::parse(artifact["id"].as_str().unwrap_or_default()) {
         crate::public::after_publish(&s, &id);
@@ -1619,11 +1709,95 @@ pub async fn publish(
     if !warnings.is_empty() {
         v["warnings"] = json!(warnings);
     }
+    if let Some(c) = candidate {
+        v["candidate"] = c;
+    }
     say_pending(&s, &mut v).await?;
     if !a.holds_token() {
         strip_sessions(&mut v);
     }
     Ok((StatusCode::CREATED, Json(v)))
+}
+
+/// What a publish's store call came to: the version made (filtered for
+/// its reader, with its candidate's brief when it came from one), or a
+/// candidate checking.
+enum Published {
+    /// The version and artifact, the candidate's brief, and the answer's
+    /// `warnings` ([`legacy_warnings`]).
+    Done(Value, Value, Option<Value>, Vec<String>),
+    Checking {
+        candidate: Box<clax_store::candidates::Candidate>,
+        approved: Option<clax_store::capability_approvals::Approval>,
+        session: Option<String>,
+        /// What the publish's files were read for, to warn of once the
+        /// candidate is a version.
+        scan: LegacyScan,
+    },
+}
+
+/// Whether the request asks for an answer before its work is done
+/// (`Prefer: respond-async`, RFC 7240): a publish proposed as a candidate
+/// (checks are due on it) then answers 202 with its candidate.
+fn prefers_async(headers: &HeaderMap) -> bool {
+    headers
+        .get_all("prefer")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|p| p.trim().eq_ignore_ascii_case("respond-async"))
+}
+
+/// A candidate as a publish's answer names it: `{id, state, base, url}`.
+fn candidate_brief(c: &clax_store::candidates::Candidate) -> Value {
+    json!({
+        "id": c.id, "state": c.state, "base": c.base,
+        "url": format!("/api/artifacts/{}/candidates/{}", c.artifact_id, c.id),
+    })
+}
+
+/// Waits until candidate `id` is no longer checking: read from the store
+/// first, then on each `candidate` event naming it (and again whenever
+/// `rx`, subscribed before the candidate was proposed, fell behind).
+async fn wait_settled(
+    s: &AppState,
+    rx: &mut tokio::sync::broadcast::Receiver<clax_core::events::Stamped>,
+    id: &str,
+) -> Result<(), ApiError> {
+    use tokio::sync::broadcast::error::RecvError;
+    loop {
+        let cid = id.to_string();
+        let checking = s
+            .store_call(move |st| {
+                Ok(st
+                    .candidate(&cid)?
+                    .is_some_and(|c| c.state == clax_store::candidates::CandidateState::Checking))
+            })
+            .await?;
+        if !checking {
+            return Ok(());
+        }
+        loop {
+            match rx.recv().await {
+                Ok(e) => {
+                    if let Event::Candidate {
+                        candidate_id,
+                        state,
+                        ..
+                    } = &e.event
+                        && candidate_id == id
+                        && state != "checking"
+                    {
+                        break;
+                    }
+                }
+                Err(RecvError::Lagged(_)) => break,
+                Err(RecvError::Closed) => {
+                    return Err(ApiError::from(CoreError::TaskFailed));
+                }
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -1640,8 +1814,12 @@ pub struct RestoreBody {
 
 /// `POST /api/artifacts/<aid>/versions:restore` `{version, if_version}`:
 /// republishes version `version`'s files as a new version, in one store
-/// transaction ([`Store::restore_version`]), without a publish's checks on
-/// them (they are history); documents are untouched. Optional `title`,
+/// transaction ([`Store::propose_restore_async`]), without a publish's
+/// path checks on them (they are history); documents are untouched. It is
+/// proposed as a publish is: a restore that checks are due on is a
+/// candidate, waited on as a publish waits (its answer then carries
+/// `candidate`, or the candidate's refusal), or answered 202 `{candidate,
+/// url}` at once with `Prefer: respond-async`. Optional `title`,
 /// `icon`, `capabilities`, `label` and `note` are set in the same version
 /// as a publish sets them (checked as a publish's: 400
 /// `invalid_capabilities`, `label_too_long`); without them the declaration
@@ -1722,21 +1900,24 @@ pub async fn restore(
     }
     let session = session_header(&headers)?;
     let events = s.events.clone();
-    let (artifact, version) = s
+    // Subscribed before the restore, as a publish's wait is.
+    let mut settled_rx = s.events.subscribe();
+    let respond_async = prefers_async(&headers);
+    let outcome = s
         .store_call_async(move |st| async move {
             let st = &*st;
             let session = publishing_session(st, &session, None)?;
             let approved = st.capability_approval(&id)?;
-            let (artifact, version) = st
-                .restore_version_declaring_async(
-                    &audit,
-                    &id,
-                    n,
-                    if_version,
-                    session.as_deref(),
-                    declaration,
-                )
-                .await?;
+            let (artifact, version) = match st
+                .propose_restore_async(&audit, &id, n, if_version, session.as_deref(), declaration)
+                .await?
+            {
+                Proposed::Published(a, v) => (a, v),
+                Proposed::Checking(cand, _) => {
+                    events.publish(crate::candidates::event_of(st, &cand));
+                    return Ok(Restored::Checking(Box::new(cand), approved));
+                }
+            };
             super::permissions::tell_if_narrowed(st, &events, &id, approved.as_ref())?;
             events.publish(Event::Version {
                 artifact_id: artifact.id.clone(),
@@ -1745,14 +1926,54 @@ pub async fn restore(
                 title: Some(artifact.title.clone()),
                 at: Some(version.created_at.clone()),
             });
-            Ok((artifact, version))
+            Ok(Restored::Done(Box::new((artifact, version))))
         })
         .await?;
+    let (artifact, version, candidate) = match outcome {
+        Restored::Done(made) => (made.0, made.1, None),
+        Restored::Checking(candidate, approved) => {
+            if respond_async {
+                let url = format!("/a/{}", candidate.artifact_id);
+                let v = json!({"candidate": candidate_brief(&candidate), "url": url,
+                               "note_truncated": truncated});
+                return Ok((StatusCode::ACCEPTED, Json(v)));
+            }
+            // The version and its event come with the candidate's
+            // acceptance (`crate::candidates`).
+            wait_settled(&s, &mut settled_rx, &candidate.id).await?;
+            let (events, cid) = (s.events.clone(), candidate.id.clone());
+            s.store_call(move |st| {
+                let cand = st.candidate(&cid)?.ok_or(CoreError::NotFound)?;
+                let Some(n) = cand.version_n else {
+                    return Err(clax_store::candidates::refusal_error(&cand));
+                };
+                let id = clax_core::ArtifactId::parse(&cand.artifact_id)?;
+                let artifact = st.get_artifact(&id)?.ok_or(CoreError::NotFound)?;
+                let version = st.get_version(&id, n)?.ok_or(CoreError::NotFound)?;
+                super::permissions::tell_if_narrowed(st, &events, &id, approved.as_ref())?;
+                Ok((artifact, version, Some(candidate_brief(&cand))))
+            })
+            .await?
+        }
+    };
     let url = format!("/a/{}", artifact.id);
     let mut v =
         json!({"artifact": artifact, "version": version, "url": url, "note_truncated": truncated});
+    if let Some(c) = candidate {
+        v["candidate"] = c;
+    }
     say_pending(&s, &mut v).await?;
     Ok((StatusCode::CREATED, Json(v)))
+}
+
+/// What a restore's store call came to: the version made, or a candidate
+/// checking and the capability approval held before it.
+enum Restored {
+    Done(Box<(clax_core::model::Artifact, clax_core::model::Version)>),
+    Checking(
+        Box<clax_store::candidates::Candidate>,
+        Option<clax_store::capability_approvals::Approval>,
+    ),
 }
 
 /// Sets `answer`'s `pending_capabilities` (a publish answer's): what its
