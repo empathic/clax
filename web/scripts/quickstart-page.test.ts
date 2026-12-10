@@ -425,11 +425,13 @@ describe("bringing your own agent", () => {
       await settle();
       expect(asked).toEqual(["/api/hosted/me"]);
       expect(panel()).toContain("Press Continue, then Approve.");
+      expect(document.querySelector('[data-id="signin"] .t')!.textContent).toBe("Sign in to this Clax (localhost:8788)");
       me(true);
       loadBare();
       (document.querySelector('[data-id="attach"]') as HTMLElement).click();
       await settle();
       expect(panel()).toContain("clax.dev opens in your browser and asks if your agent can work on your pages. Press Approve. Approving brings you back to this page.");
+      expect(document.querySelector('[data-id="signin"] .t')!.textContent).toBe("Sign in to clax.dev");
       // Signing in agrees to the documents the Clax shows, so the sign-in step names them.
       (document.querySelector('[data-id="signin"]') as HTMLElement).click();
       expect(panel()).not.toContain("you agree to");
