@@ -1,0 +1,85 @@
+<!doctype html>
+<!--
+  A pull request's walkthrough page (docs/pr-walkthrough.md). Copy it, fill
+  the parts marked FILL, delete the blocks you do not use, and delete these
+  comments. Keep it to about one screen: a reviewer should see what changed
+  before deciding to read the diff.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FILL: #123 Short name</title>
+<style>
+:root{color-scheme:light;--bg:#f4f2ec;--surface:#fffefa;--fg:#242922;--muted:#687065;--line:#dcded3;--accent:#a54120;--code:#f0f1ea;--good:#246347;--goodbg:#e6efe6;--bad:#963d37;--badbg:#f9e8e3}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#1b201d;--surface:#272d27;--fg:#dddfd6;--muted:#bac2b6;--line:#424c43;--accent:#f2af88;--code:#1f2520;--good:#9fd0af;--goodbg:#2c4033;--bad:#efaea5;--badbg:#47302e}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#1b201d;--surface:#272d27;--fg:#dddfd6;--muted:#bac2b6;--line:#424c43;--accent:#f2af88;--code:#1f2520;--good:#9fd0af;--goodbg:#2c4033;--bad:#efaea5;--badbg:#47302e}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{max-width:1040px;margin:0 auto;padding:28px 16px 64px}
+a{color:var(--accent);text-underline-offset:3px}
+code{font:.85em ui-monospace,SFMono-Regular,Consolas,monospace;background:var(--code);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+.eyebrow{font:11px/1.4 ui-monospace,monospace;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+h1{font-size:clamp(24px,3.2vw,32px);line-height:1.2;letter-spacing:-.03em;margin:6px 0 10px}
+.why{font-size:18px;max-width:64ch;margin:0 0 28px}
+h2{font-size:17px;margin:32px 0 8px}
+figure{margin:0 0 24px}
+figcaption{font-size:14px;color:var(--muted);margin-top:8px;max-width:72ch}
+figcaption b{color:var(--fg)}
+.shot{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.pair>div{min-width:0}
+.pair.stack{grid-template-columns:1fr}
+.tag{display:inline-block;font:11px ui-monospace,monospace;letter-spacing:.08em;text-transform:uppercase;border-radius:30px;padding:2px 9px;margin-bottom:6px}
+.tag.before{background:var(--badbg);color:var(--bad)}.tag.after{background:var(--goodbg);color:var(--good)}
+ul{margin:0;padding-left:20px}li{margin-bottom:4px}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:0 32px}
+footer{margin-top:36px;padding-top:12px;border-top:1px solid var(--line);font-size:13px;color:var(--muted)}
+@media(max-width:720px){.pair,.cols{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<main>
+<div class="eyebrow">Pull request <a href="FILL: the pull request's URL">#FILL</a> · FILL: branch → base</div>
+<h1>FILL: the change in a few words, not the commit title's prefix</h1>
+<p class="why">FILL: one or two sentences. What was wrong or missing, and what a person now sees or can do.</p>
+
+<!-- A before/after pair: the same shot from the base and the branch. Side by side suits a
+     clip up to about 600 px wide; for anything wider add class="pair stack" so each keeps the full width. -->
+<figure>
+  <div class="pair">
+    <div><span class="tag before">Before</span><img class="shot" src="shots/before-NAME.png" alt="FILL: what the image shows"></div>
+    <div><span class="tag after">After</span><img class="shot" src="shots/after-NAME.png" alt="FILL"></div>
+  </div>
+  <figcaption><b>FILL: where this is.</b> FILL: one line on what to notice.</figcaption>
+</figure>
+
+<!-- A single still, for something new that has no before. -->
+<figure>
+  <img class="shot" src="shots/after-NAME.png" alt="FILL">
+  <figcaption><b>FILL.</b> FILL</figcaption>
+</figure>
+
+<!-- For a change with nothing to see in the app (a route, a store rule, a CLI command), put a
+     diagram (inline SVG) or a command and its output in a <pre> here, and say what it shows.
+     Never a drawing of a screen. -->
+
+<div class="cols">
+  <div>
+    <h2>Where to look</h2>
+    <ul>
+      <li>FILL: <code>path/to/file</code>: why a reviewer should read it.</li>
+    </ul>
+  </div>
+  <div>
+    <h2>Not in this change</h2>
+    <ul>
+      <li>FILL: what a reader might expect and will not find, or "Nothing held back."</li>
+    </ul>
+  </div>
+</div>
+
+<footer>FILL: Captured from <code>web/e2e/FILL.spec.ts</code> at <code>abc1234</code> (after) and <code>def5678</code> (before) on DATE, on a scratch daemon with a scripted model. The data is the test's, not anyone's.</footer>
+</main>
+</body>
+</html>

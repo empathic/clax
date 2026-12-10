@@ -4,6 +4,15 @@
 test layout. This file adds the rules an agent must follow in this
 repository.
 
+## Pull requests
+
+- Before opening a pull request, make its walkthrough: a one-page visual
+  summary on clax.dev with captures from the browser tests, linked first
+  in the description. The steps are in `docs/pr-walkthrough.md` (in Claude
+  Code, the `pr-walkthrough` skill). It is expected, not required: when you
+  cannot make one, say why in the description. Dependency bumps and
+  release pull requests are exempt.
+
 ## Quality annotations: qualifier
 
 This repository keeps findings, risks, deferred work, paths not taken and

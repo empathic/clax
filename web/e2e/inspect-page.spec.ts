@@ -2,14 +2,13 @@
 // on a real daemon: a clax with a finished ClaxBot run on one of its
 // threads, driven against a scripted Messages API (fake-messages.ts).
 // Inspect opens from the more menu and shows a file's stored contents and
-// the run's steps; a reload keeps what is open. With CLAX_INSPECT_SHOTS
-// set, it also renders the page at desktop and phone width in light and
-// dark into that directory.
-import { mkdirSync } from "node:fs";
+// the run's steps; a reload keeps what is open. With
+// CLAX_WALKTHROUGH_SHOTS set (walkthrough.ts), it also photographs the page
+// at desktop and phone width in light and dark, and fails if it scrolls
+// sideways.
 import { api, contentFrame, expect, postThread, publish, startDaemon, test } from "./fixtures";
 import { fakeMessages, finishTurn, scriptTurn } from "./fake-messages";
-
-const SHOTS = process.env.CLAX_INSPECT_SHOTS;
+import { WALKTHROUGH_DIR, walkthroughShot } from "./walkthrough";
 
 /** A daemon of the test's own, on `fake`. */
 const botDaemon = (fake: { base: string }) => startDaemon({
@@ -63,24 +62,33 @@ test("Inspect opens from the more menu and shows a file and a run's steps", asyn
     await expect(script.getByLabel("Code")).toContainText("return a.title;");
     await expect(steps.locator(".finish")).toContainText("Done");
 
+    // The more menu's Inspect item, for the walkthrough.
+    if (WALKTHROUGH_DIR) {
+      await page.goto(`${d.base}/a/${id}`);
+      await contentFrame(page, id, 1);
+      await page.getByRole("button", { name: "More" }).click();
+      await walkthroughShot(page, "more-menu", { clip: page.getByRole("menu"), pad: 16 });
+      await page.keyboard.press("Escape");
+      await page.goto(`${d.base}/inspect/${id}?tab=runs&run=${run.id}`);
+    }
+
     // A reload keeps the run open.
     await page.reload();
     await expect(page.getByRole("list", { name: "Steps" })).toContainText("Reading the page first.");
     expect(fake.left()).toBe(0);
 
-    if (SHOTS) {
-      mkdirSync(SHOTS, { recursive: true });
+    if (WALKTHROUGH_DIR) {
       for (const [size, viewport] of [["desktop", { width: 1440, height: 900 }], ["phone", { width: 390, height: 844 }]] as const) {
         await page.setViewportSize(viewport);
         for (const theme of ["light", "dark"] as const) {
           await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
           await page.goto(`${d.base}/inspect/${id}?file=notes%2Fround.txt`);
           await expect(page.getByRole("region", { name: "Contents" })).toContainText("Round to cents.");
-          await page.screenshot({ path: `${SHOTS}/inspect-files-${theme}-${size}.png`, fullPage: true });
+          await walkthroughShot(page, `inspect-files-${theme}-${size}`);
           expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
           await page.goto(`${d.base}/inspect/${id}?tab=runs&run=${run.id}`);
           await expect(page.getByRole("list", { name: "Steps" })).toContainText("Reading the page first.");
-          await page.screenshot({ path: `${SHOTS}/inspect-run-${theme}-${size}.png`, fullPage: true });
+          await walkthroughShot(page, `inspect-run-${theme}-${size}`);
           expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
         }
       }
