@@ -297,6 +297,15 @@ impl Shim {
         self.stop_daemon();
     }
 
+    /// Closes the shim's stdin and waits for it to exit, leaving its daemon
+    /// running: the directory is the next shim's.
+    async fn exit_keeping_daemon(mut self) -> tempfile::TempDir {
+        if let Some(client) = self.client.take() {
+            client.cancel().await.unwrap();
+        }
+        std::mem::replace(&mut self.dir, tempfile::tempdir().unwrap())
+    }
+
     /// [`Shim::finish`], keeping the shim's directory for the test to read.
     async fn finish_keeping_dir(mut self) -> tempfile::TempDir {
         if let Some(client) = self.client.take() {
@@ -1077,6 +1086,28 @@ async fn an_opencode_session_ended_elsewhere_stays_ended_until_its_next_call() {
         .await);
     assert_ne!(next["session"]["id"], ended, "{next}");
     assert_eq!(next["session"]["harness_session_id"], "ses_1", "{next}");
+    shim.finish().await;
+}
+
+#[tokio::test]
+async fn an_opencode_session_outlives_its_shim_and_the_next_shim_takes_it_up() {
+    let shim = Shim::start_opencode(None).await;
+    let first = ok(&shim
+        .call_with_meta(from_opencode("ses_1"), "status", json!({}))
+        .await)["session"]["id"]
+        .clone();
+    let dir = shim.exit_keeping_daemon().await;
+
+    let shim = Shim::spawn(dir, None, "opencode", ("CLAX_SESSION_ID", "from-env")).await;
+    assert_eq!(
+        opencode_sessions(&shim).await,
+        [(json!("ses_1"), first.clone())],
+        "the first shim's exit ended no session"
+    );
+    let again = ok(&shim
+        .call_with_meta(from_opencode("ses_1"), "status", json!({}))
+        .await);
+    assert_eq!(again["session"]["id"], first, "{again}");
     shim.finish().await;
 }
 

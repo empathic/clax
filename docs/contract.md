@@ -2247,8 +2247,14 @@ subagents' sessions:
   registers with no harness session ID. `CLAX_SESSION_ID` is not read.
 - A Clax session that is ended while the shim runs (the `session-end`
   hook) is not registered again by a heartbeat; the opencode session's
-  next call registers a new one. On SIGTERM or when stdin closes, the shim
-  ends every session it registered, as under Antigravity.
+  next call registers a new one.
+- On SIGTERM or when stdin closes, the shim ends no session: opencode
+  stops it when it unloads or reloads a project, and the project's
+  sessions go on. A session's next call, through the next shim, takes up
+  its row while that is live, so a comment waiting on it is still
+  delivered. A row not seen for 5 minutes ends idle like any other, and a
+  session that calls after that gets its watches back, as any session
+  ended idle does.
 
 The plugin, in opencode's server:
 
