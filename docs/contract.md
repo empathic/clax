@@ -3677,6 +3677,27 @@ back and forward carry it to the frame, and a fragment change inside the page
 (a link or a script) replaces the address bar's fragment without a history
 entry of the shell's own; copy link includes it.
 
+`/inspect/<id>` is the clax's Inspect page, one of the gallery's pages,
+which the artifact view's more menu opens (Inspect): what the clax is, what
+it holds and what it has done, read-only, each part a tab. Its query holds
+what is open: `tab` (`files`, the default, `declares`, `data` or `runs`),
+`v` (a version; the current version without it), `file` (a file's
+published path), `c` (a collection of documents) and `run` (a run's ID), so
+a view is linked and reloaded as it was; each choice is a history entry.
+Every part reads the routes the shell already reads, with the viewer's own
+rights: Files a version's files (`GET /api/artifacts/<id>`, each file's
+bytes from `GET /api/artifacts/<id>/versions/<n>/files/<path>`, shown as
+text or, for a raster image, drawn from its bytes, never rendered as
+markup); Declares `GET /api/artifacts/<id>/permissions`; Data `GET
+/api/artifacts/<id>/docs:collections` and `GET /api/artifacts/<id>/docs`;
+Runs `GET /api/bot/runs?artifact=` and, for a run open, `GET
+/api/bot/runs/<id>` and its events. A route that refuses the viewer leaves
+its part empty, saying nothing of what exists.
+The more menu lists Inspect in every browser view of a clax that is not
+deleted, outside the Clax app: on a local daemon to every browser, on a
+hosted one to a signed-in member, since the hosted gate sends a guest or a
+visitor with no session to sign in at every gallery page.
+
 ### The Clax app
 
 The Clax app (`apps/clax_app`, Android, macOS, iPhone and iPad) runs
@@ -7050,6 +7071,7 @@ router), and a test fails when it differs:
 | `GET /connect/b/{code}` | Denied | no |
 | `GET /healthz` | Denied | no |
 | `GET /inbox` | Denied | no |
+| `GET /inspect/{aid}` | Denied | no |
 | `GET /login` | Denied | no |
 | `ANY /mcp` | Denied | no |
 | `POST /mcp/json` | Denied | no |
@@ -10581,6 +10603,7 @@ handle, `*system` as "Clax".
 | `GET /api/agents` | as before; ClaxBot is listed first (`handle: "claxbot"`, `builtin: true`, `live`, or `unavailable: no_flag\|no_credits\|not_configured\|model_not_priced`) where the caller may send | — |
 | `POST /api/bot/runs {thread_ids, artifact_id}`; a send or batch with `to: "claxbot"`; `POST /api/artifacts:new` with `build: "claxbot"`; a person's comment on a thread whose last run ended | the sender (a person, or their agent: the run acts for that person); SameOrigin | `bot.run_start`, or `bot.refused` and 403 `no_flag`, `credits_exhausted`, `not_configured` or `model_not_priced` before any model call |
 | `GET /api/bot/runs?artifact=`, `GET /api/bot/runs/<id>`, `GET /api/bot/runs/<id>/events` | the person a run acts for, admins, and anyone who may read its artifact (read-only); a live page's runs the owner's alone; on a hosted Clax an admin as below | `view.run` |
+| `GET /api/artifacts/<id>/runs` → `{runs}`: every run on the clax of every kind, newest first (at most 100), without steps, each as `GET /api/bot/runs?artifact=` shows it with `origin` (`thread`, `brief`, `agent` a run of the clax's agents, `page` such a run its page started, `eval` a trial of an eval of one of its packs, `other` a host's run bound into it), `agent` (`<pack>/<agent>` or a variant's path, for `agent`, `page` and `eval`; `null` otherwise and to an overseer) and `eval` (the trial's eval ID, else `null`) | whoever may list `GET /api/bot/runs?artifact=` (else 404), each run as that route and `GET /api/bot/runs/<id>` show it: a thread's or a brief's run every such caller's; an agent's, a page's and an eval's their person's and admins' alone; agents 403 `not_for_agents` | — |
 | `POST /api/bot/runs/<id>/cancel`, `GET /api/bot/runs/<id>/draft/<path>` | the person it acts for and admins (403 `not_permitted`, a draft 404); on a hosted Clax a draft for an admin only at an artifact they made | `bot.cancel` |
 | `GET /api/admin/people`, `PUT …/<person>/flags`, `…/credits` | admins | `view.admin {page: people}`, `admin.flag`, `admin.credits` |
 | `PUT /api/admin/people/<person>/role {role}` | the owner alone (403 `owner_only`); the owner's own role 400 `owner_role` | `admin.role` |
