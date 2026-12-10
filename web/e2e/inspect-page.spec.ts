@@ -33,7 +33,7 @@ test("Inspect opens from the more menu and shows a file and a run's steps", asyn
     const id = artifact.id;
     const t = await postThread(d.base, id, "The totals row should round to cents.");
     const { run } = await api(d.base, d.token, "/api/bot/runs", { method: "POST", body: JSON.stringify({ thread_ids: [t.id], artifact_id: id }) }) as { run: { id: string } };
-    await expect.poll(async () => ((await api(d.base, d.token, `/api/bot/runs/${run.id}`)) as { run: { status: string } }).run.status).toBe("finished");
+    await expect.poll(async () => ((await api(d.base, d.token, `/api/bot/runs/${run.id}`)) as { status: string }).status).toBe("finished");
 
     await page.goto(`${d.base}/a/${id}`);
     await contentFrame(page, id, 1);
