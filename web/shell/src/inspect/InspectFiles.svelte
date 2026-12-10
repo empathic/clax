@@ -2,7 +2,7 @@
 
 <script lang="ts">
   // The Inspect page's Files: every file of a version as a tree (the
-  // version in force unless another is chosen, from every version, newest
+  // current version unless another is chosen, from every version, newest
   // first), and the file open: its stored contents as text with line
   // numbers, a raster image drawn from its bytes (an object URL of the
   // page's own image type), or, for anything else, its size and type. A
@@ -48,7 +48,7 @@
   <div class="itree">
     <label class="iver"><span>Version</span>
       <select value={shown} onchange={e => onVersion(Number(e.currentTarget.value))}>
-        {#each rows as r (r.n)}<option value={r.n}>v{r.n}{r.n === current ? " · in force" : ""} · {r.who} · {r.when}</option>{/each}
+        {#each rows as r (r.n)}<option value={r.n}>v{r.n}{r.n === current ? " · current" : ""} · {r.who} · {r.when}</option>{/each}
       </select>
     </label>
     <p class="icount">{fileCount(tree)} {fileCount(tree) === 1 ? "file" : "files"}</p>

@@ -3681,7 +3681,7 @@ entry of the shell's own; copy link includes it.
 which the artifact view's more menu opens (Inspect): what the clax is, what
 it holds and what it has done, read-only, each part a tab. Its query holds
 what is open: `tab` (`files`, the default, `declares`, `data` or `runs`),
-`v` (a version; the version in force without it), `file` (a file's
+`v` (a version; the current version without it), `file` (a file's
 published path), `c` (a collection of documents) and `run` (a run's ID), so
 a view is linked and reloaded as it was; each choice is a history entry.
 Every part reads the routes the shell already reads, with the viewer's own

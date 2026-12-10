@@ -66,11 +66,11 @@ describe("a version's files", () => {
 });
 
 describe("what it declares", () => {
-  it("says of each declared capability whether it is in force or waits", () => {
+  it("says of each declared capability whether it is active or waits", () => {
     expect(capabilityLines({ declared: { sample: {}, db: {}, net: {} }, in_force: { db: {} }, pending: { version: 2, capabilities: ["net"], hosts: [], declaration_sha256: "x" } })).toEqual([
-      { name: "db", state: "In force" },
+      { name: "db", state: "Active" },
       { name: "net", state: "Waiting for approval" },
-      { name: "sample", state: "Declared, not in force" },
+      { name: "sample", state: "Declared, not active" },
     ]);
   });
 });

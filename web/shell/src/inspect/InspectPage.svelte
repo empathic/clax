@@ -57,7 +57,7 @@
   {#if error}
     <p class="ierr" role="alert">{error}</p>
   {:else if route && artifact}
-    <p class="isub">v{artifact.current_version} in force · {versions.length} {versions.length === 1 ? "version" : "versions"} · read-only</p>
+    <p class="isub">v{artifact.current_version} current · {versions.length} {versions.length === 1 ? "version" : "versions"} · read-only</p>
     <div class="itabs" role="tablist" aria-label="Inspect">
       {#each TABS as t (t.id)}
         <a role="tab" href={inspectHref({ id: route.id, tab: t.id })} aria-selected={route.tab === t.id}

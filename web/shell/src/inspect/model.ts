@@ -28,7 +28,7 @@ export const TABS: { id: Tab; label: string }[] = [
 ];
 
 /** What the page's address names: the clax, the part shown, and within it
- * the version (null: the version in force) and file, the run, or the
+ * the version (null: the current version) and file, the run, or the
  * collection open. */
 export type InspectRoute = { id: string; tab: Tab; version: number | null; file: string | null; run: string | null; collection: string | null };
 
@@ -137,15 +137,15 @@ export function fileUrl(id: string, version: number, path: string): string {
 
 // ---- what it declares ----
 
-/** One capability the version in force declares, and whether it is in force or waits. */
+/** One capability the current version declares, and whether it is active or waits. */
 export type CapabilityLine = { name: string; state: string };
 
-/** Each capability `p` declares, by name: in force, waiting for approval, or declared and not in force. */
+/** Each capability `p` declares, by name: active, waiting for approval, or declared and not active. */
 export function capabilityLines(p: Pick<PermissionsView, "declared" | "in_force" | "pending">): CapabilityLine[] {
   const waiting = new Set(p.pending?.capabilities ?? []);
   return Object.keys(p.declared).sort().map(name => ({
     name,
-    state: waiting.has(name) ? "Waiting for approval" : Object.hasOwn(p.in_force, name) ? "In force" : "Declared, not in force",
+    state: waiting.has(name) ? "Waiting for approval" : Object.hasOwn(p.in_force, name) ? "Active" : "Declared, not active",
   }));
 }
 

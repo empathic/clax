@@ -1,8 +1,8 @@
 <svelte:options css="injected" />
 
 <script lang="ts">
-  // The Inspect page's Declares: the capabilities the version in force
-  // declares, each in force or waiting for approval (as the Permissions
+  // The Inspect page's Declares: the capabilities the current version
+  // declares, each active or waiting for approval (as the Permissions
   // panel reads them, `GET …/permissions`). The route is for whoever
   // approves the clax's capabilities: to anyone else it answers a refusal,
   // and the part shows nothing. Read-only: approving and withdrawing stay
