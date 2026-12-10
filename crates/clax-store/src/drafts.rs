@@ -659,7 +659,7 @@ mod tests {
     #[test]
     fn delete_removes_every_row_and_the_files_and_spares_apps() {
         // On the pool and the home's files: it reads the draft's directory.
-        let (_d, st) = crate::test_util::pool_store();
+        let (_d, st) = crate::test_util::files_store();
         let app = artifact_with_caps(&st, json!({"db": {}}));
         set(&st, &app, "notes/n1", json!({}), &OWNER);
         let d = st
@@ -739,7 +739,7 @@ mod tests {
     #[test]
     fn the_sweep_goes_on_past_a_draft_it_cannot_delete() {
         // On the pool and the home's files: it reads the draft's directory.
-        let (_d, st) = crate::test_util::pool_store();
+        let (_d, st) = crate::test_util::files_store();
         let stuck = st
             .create_draft(DAEMON, None, publish("Stuck", None))
             .unwrap();

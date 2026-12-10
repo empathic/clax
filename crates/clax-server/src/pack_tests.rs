@@ -51,11 +51,14 @@
 //!   the owner): a payer whose week's credits are used up (and not
 //!   unenforced) is refused `credits_exhausted` before any case runs, as a
 //!   run is. A carried pack's run again, and the background suite of a new
-//!   build, are the clax's own: whoever answers for it pays (on their own
-//!   run's step when that run published), never a collaborator who
-//!   published; when they cannot be charged, that suite is not run (the
-//!   publish goes on, the pack stays undecided and binds nothing) and the
-//!   next publish, or request, that finds it undecided tries again. The key source is the payer's
+//!   build, are the clax's own: whoever answers for it pays, never a
+//!   collaborator who published; when they cannot be charged, that suite
+//!   is not run (the publish goes on, the pack stays undecided and binds
+//!   nothing) and the next publish, or request, that finds it undecided
+//!   tries again. A ClaxBot run's `draft.publish` runs no carried pack's
+//!   cases either (a script's host call runs no case: a new or changed
+//!   pack's are a candidate's checks, `crate::candidates`), and leaves
+//!   such a pack as it is, in the same way. The key source is the payer's
 //!   (`Store::key_source_of`), as a library call's is: on a person's own
 //!   key a line that applies to the instance's key alone is recorded and
 //!   not billed. A kept result runs nothing, and charges nothing.
@@ -88,7 +91,7 @@ use clax_pack_run::{MESSAGE_BYTES, build_key, cut};
 use clax_store::Store;
 use clax_store::pack_tests::TestStatus;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -308,6 +311,9 @@ impl PackTests for SandboxTests {
     }
 }
 
+/// What one suite holds while it runs ([`Tests::run_one`]).
+type SuiteLock = Arc<tokio::sync::Mutex<()>>;
+
 /// The tests step of a daemon's version check (see the [module
 /// docs](self)).
 #[derive(Clone)]
@@ -326,6 +332,9 @@ pub struct Tests {
     /// The `(hash, build)` whose suite is being decided in the background:
     /// one suite at a time for each; one that could not be decided stays.
     deciding: Arc<Mutex<HashSet<(String, String)>>>,
+    /// The `(hash, build)` whose suite a candidate's check runs now, each
+    /// with the lock it holds meanwhile ([`Tests::run_one`]).
+    suites: Arc<Mutex<HashMap<(String, String), SuiteLock>>>,
     /// Whether the daemon is hosted: who answers for a clax, and so pays
     /// for a suite no person made, is then its maker ([`Tests::answerer`]).
     hosted: bool,
@@ -349,6 +358,7 @@ impl Tests {
             publish_timeout,
             runtime: clax_rt::Handle::try_current().ok(),
             deciding: Arc::new(Mutex::new(HashSet::new())),
+            suites: Arc::default(),
             hosted: false,
         }
     }
@@ -405,15 +415,14 @@ impl Tests {
     ///
     /// # Errors
     /// The store's.
-    fn charge(st: &Store, payer: &Payer, pack: &str, compute: i64) -> Result<()> {
+    fn charge(st: &Store, payer: &Payer, pack: &str, compute: i64) -> Result<i64> {
         if compute <= 0 {
-            return Ok(());
+            return Ok(0);
         }
         let ks = st.key_source_of(payer.person())?;
         let usage =
             clax_store::credits::Metered::new(clax_store::credits::tests_line(pack), compute, ks);
-        st.charge_pack_tests(payer, &[usage])?;
-        Ok(())
+        st.charge_pack_tests(payer, &[usage])
     }
 
     /// A daemon's: [`SandboxTests::for_daemon`] over `state`'s store, its
@@ -599,6 +608,9 @@ impl Tests {
     /// Runs and keeps `pack`'s suite on `build`, its files read from
     /// version `n` of `id`: whether it was decided, `false` when whoever
     /// answers for the clax could not be charged, nothing run or kept.
+    /// It is recorded as a check of version `n` (`cases:<pack>`,
+    /// `clax_store::candidates`): started before its cases run and decided
+    /// with their result and cost, or `skipped` when nobody could pay.
     async fn decide(
         &self,
         id: &ArtifactId,
@@ -609,6 +621,14 @@ impl Tests {
         let st = self.store.upgrade().ok_or(CoreError::TaskFailed)?;
         let checked = crate::packs::check_version(&st, id, n).await?;
         let report = &checked.0;
+        let ctx = clax_core::audit::AuditCtx::DAEMON;
+        let check = st.start_version_check(
+            &ctx,
+            id,
+            n,
+            &clax_store::candidates::NewCheck::cases(&pack.name, &pack.hash, build),
+        )?;
+        let mut cost: Option<(i64, i64, Payer)> = None;
         let (status, report) = match report
             .valid
             .iter()
@@ -619,12 +639,14 @@ impl Tests {
                 // and a suite they cannot pay for is not started.
                 let payer = Payer::Person(self.answerer(&st, id)?);
                 if !Tests::can_pay(&st, payer.person())? {
+                    st.decide_check(&ctx, &check.id, &skipped())?;
                     return Ok(false);
                 }
                 let (results, compute) = self
                     .run_within(v, &report.valid, self.clock.now(), &payer)
                     .await;
-                Tests::charge(&st, &payer, &pack.name, compute)?;
+                let credits = Tests::charge(&st, &payer, &pack.name, compute)?;
+                cost = Some((compute, credits, payer));
                 report_of(v, build, &results)
             }
             // This build's static checks no longer let the pack in: decided
@@ -640,7 +662,152 @@ impl Tests {
             &report,
             KEPT_UNCARRIED,
         )?;
+        st.decide_check(&ctx, &check.id, &check_result(status, &report, cost))?;
         Ok(true)
+    }
+
+    /// Who pays for `tree`'s cases: its payer, else whoever answers for
+    /// the clax (the owner for a clax not made yet).
+    ///
+    /// # Errors
+    /// The store's.
+    fn payer_of(&self, st: &Store, tree: &VersionTree<'_>) -> Result<Payer> {
+        Ok(match &tree.payer {
+            Some(p) => p.clone(),
+            None if st.get_artifact(tree.artifact)?.is_some() => {
+                Payer::Person(self.answerer(st, tree.artifact)?)
+            }
+            None => Payer::Person(clax_store::roles::OWNER.to_string()),
+        })
+    }
+
+    /// The packs of `packs`, those `tree` carries, whose cases must run
+    /// before it is accepted (`VersionCheck::due`), running none: each it
+    /// brings in or changes (not carried at the same hash from the clax's
+    /// current version, or its source's) with no decided result on this
+    /// build. A carried pack is never due, as it is never refused.
+    ///
+    /// # Errors
+    /// The version's refusal when a pack's kept result is failed (or, for
+    /// a pushed commit checked again, undecided), as [`Tests::check`]
+    /// gives it; `credits_exhausted` when some are due and who pays
+    /// cannot; the store's.
+    pub fn due(&self, tree: &VersionTree<'_>, packs: &[VersionPack]) -> Result<Vec<VersionPack>> {
+        let st = self.store.upgrade().ok_or(CoreError::TaskFailed)?;
+        let build = self.runner.build();
+        let exists = st.get_artifact(tree.artifact)?.is_some();
+        let now = if exists {
+            Some(tree.artifact)
+        } else {
+            tree.source
+        };
+        let mut carried = HashSet::new();
+        if let Some(now) = now
+            && let Some(a) = st.get_artifact(now)?
+        {
+            carried.extend(
+                st.version_packs(now, a.current_version)?
+                    .into_iter()
+                    .map(|p| p.hash),
+            );
+        }
+        let (mut due, mut refused) = (Vec::new(), Vec::new());
+        for p in packs {
+            if carried.contains(&p.hash) {
+                continue;
+            }
+            match st.pack_test_result(&p.hash, &p.clax_pack, &build)? {
+                Some(r) if r.status == TestStatus::Passed => {}
+                Some(r) if r.status == TestStatus::Failed => refused.push((r.status, r.report)),
+                Some(r) if tree.kept_only => refused.push((r.status, r.report)),
+                _ => due.push(p.clone()),
+            }
+        }
+        if !refused.is_empty() {
+            refused.sort_by(|a, b| a.1["pack"].as_str().cmp(&b.1["pack"].as_str()));
+            return Err(refusal(refused));
+        }
+        if !due.is_empty() {
+            Tests::admit(&st, &self.payer_of(&st, tree)?)?;
+        }
+        Ok(due)
+    }
+
+    /// Runs `v`'s cases (`p` as the version carries it) for `tree`, one
+    /// of its due packs, within the suite's budget from `started`,
+    /// charges who pays, and keeps the result as [`Tests::check`] does.
+    /// Results are kept by pack hash and build, so a decided result kept
+    /// for `p` on this build (another candidate's, or this one's before
+    /// its process stopped) answers it, running and charging nothing. One
+    /// suite runs at a time for each hash and build in this process, so a
+    /// second candidate carrying the same pack waits for the first's
+    /// result instead of paying for its own. The charge and the kept
+    /// result are written in one transaction
+    /// (`Store::charge_and_keep_pack_test_result`), so a process stopped
+    /// between the two neither charges twice nor keeps a result unpaid.
+    ///
+    /// # Errors
+    /// `credits_exhausted` when who pays cannot; the store's.
+    pub async fn run_one(
+        &self,
+        tree: &VersionTree<'_>,
+        p: &VersionPack,
+        v: &ValidPack,
+        valid: &[ValidPack],
+        started: DateTime<Utc>,
+    ) -> Result<clax_core::packs::CasesRun> {
+        let st = self.store.upgrade().ok_or(CoreError::TaskFailed)?;
+        let build = self.runner.build();
+        let decided = |st: &Store| -> Result<Option<clax_store::pack_tests::TestResult>> {
+            Ok(st
+                .pack_test_result(&p.hash, &p.clax_pack, &build)?
+                .filter(|r| r.status != TestStatus::Inconclusive))
+        };
+        if let Some(kept) = decided(&st)? {
+            return Ok(cases_run(&kept, 0, 0));
+        }
+        let suite = self.suite(&p.hash, &build);
+        let _running = suite.lock().await;
+        if let Some(kept) = decided(&st)? {
+            return Ok(cases_run(&kept, 0, 0));
+        }
+        let payer = self.payer_of(&st, tree)?;
+        Tests::admit(&st, &payer)?;
+        let (results, compute) = self.run_within(v, valid, started, &payer).await;
+        let (status, report) = report_of(v, &build, &results);
+        let usage = if compute > 0 {
+            vec![clax_store::credits::Metered::new(
+                clax_store::credits::tests_line(&p.name),
+                compute,
+                st.key_source_of(payer.person())?,
+            )]
+        } else {
+            Vec::new()
+        };
+        let (credits_milli, kept) = st.charge_and_keep_pack_test_result(
+            &payer,
+            &usage,
+            &p.hash,
+            &p.clax_pack,
+            &build,
+            status,
+            &report,
+            KEPT_UNCARRIED,
+        )?;
+        Ok(cases_run(&kept, compute, credits_milli))
+    }
+
+    /// The lock one suite of the pack at `hash` on `build` holds while it
+    /// runs in this process ([`Tests::run_one`]).
+    fn suite(&self, hash: &str, build: &str) -> SuiteLock {
+        let mut suites = self.suites.lock().unwrap();
+        // A lock nobody holds or waits on goes: the map holds the suites
+        // running now.
+        suites.retain(|_, l| Arc::strong_count(l) > 1);
+        suites
+            .entry((hash.to_string(), build.to_string()))
+            .or_default()
+            .clone()
     }
 
     /// Passes `packs`, those `tree` carries, when each passed its cases on
@@ -689,11 +856,15 @@ impl Tests {
         for p in packs {
             let kept = st.pack_test_result(&p.hash, &p.clax_pack, &build)?;
             if carried.contains(&p.hash) {
-                // A pushed commit checked again runs nothing.
+                // A pushed commit checked again runs nothing, nor does a
+                // ClaxBot run's publish, which never runs a case inside its
+                // script's host call: the pack stays undecided, for the
+                // next publish or the background suite to decide.
                 let decided = kept
                     .as_ref()
                     .is_some_and(|r| r.status != TestStatus::Inconclusive);
-                if exists && !tree.kept_only && !decided {
+                let scripted = matches!(tree.payer, Some(Payer::Run { .. }));
+                if exists && !tree.kept_only && !decided && !scripted {
                     to_run.push((p, true));
                 }
                 continue;
@@ -778,6 +949,92 @@ impl Tests {
         }
         refused.sort_by(|a, b| a.1["pack"].as_str().cmp(&b.1["pack"].as_str()));
         Err(refusal(refused))
+    }
+}
+
+/// A check not run, refusing nothing.
+fn skipped() -> clax_store::candidates::CheckResult {
+    clax_store::candidates::CheckResult {
+        state: clax_store::candidates::CheckState::Skipped,
+        passed: None,
+        total: None,
+        failing: Vec::new(),
+        compute: None,
+        credits_milli: None,
+        charged: None,
+    }
+}
+
+/// What a pack's kept result says of its cases; `compute` and
+/// `credits_milli` what running them now cost (none for a result kept
+/// before, which charged nothing).
+fn cases_run(
+    kept: &clax_store::pack_tests::TestResult,
+    compute: i64,
+    credits_milli: i64,
+) -> clax_core::packs::CasesRun {
+    let failing = kept.report["cases"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            Some((
+                c["name"].as_str()?.to_string(),
+                c["status"].as_str()?.to_string(),
+            ))
+        })
+        .collect();
+    let count = |k: &str| u32::try_from(kept.report[k].as_u64().unwrap_or(0)).unwrap_or(0);
+    clax_core::packs::CasesRun {
+        outcome: match kept.status {
+            TestStatus::Passed => clax_core::packs::CasesOutcome::Passed,
+            TestStatus::Failed => clax_core::packs::CasesOutcome::Failed,
+            TestStatus::Inconclusive => clax_core::packs::CasesOutcome::Inconclusive,
+        },
+        passed: count("passed"),
+        total: count("total"),
+        failing,
+        compute,
+        credits_milli,
+    }
+}
+
+/// A check's decision from a pack's kept `status` and `report`, and what
+/// its cases cost and whom they charged.
+fn check_result(
+    status: TestStatus,
+    report: &Value,
+    cost: Option<(i64, i64, Payer)>,
+) -> clax_store::candidates::CheckResult {
+    use clax_store::candidates::{CheckState, Failing};
+    let count = |k: &str| report[k].as_u64().and_then(|n| u32::try_from(n).ok());
+    let failing = report["cases"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            Some(Failing {
+                name: c["name"].as_str()?.to_string(),
+                code: c["status"].as_str()?.to_string(),
+            })
+        })
+        .collect();
+    let (compute, credits, charged) = match cost {
+        Some((c, k, p)) => (Some(c), Some(k), Some(p)),
+        None => (None, None, None),
+    };
+    clax_store::candidates::CheckResult {
+        state: match status {
+            TestStatus::Passed => CheckState::Passed,
+            TestStatus::Failed => CheckState::Failed,
+            TestStatus::Inconclusive => CheckState::Inconclusive,
+        },
+        passed: count("passed"),
+        total: count("total"),
+        failing,
+        compute,
+        credits_milli: credits,
+        charged,
     }
 }
 

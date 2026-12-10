@@ -7,9 +7,9 @@ const shape = (nodes: FileNode[]): unknown[] => nodes.map(n => (n.kind === "dir"
 
 describe("the page's address", () => {
   it("reads the clax, the part and what is open in it, and writes them back", () => {
-    expect(parseInspect("/inspect/7q3k9mzx2b4t", "")).toEqual({ id: "7q3k9mzx2b4t", tab: "files", version: null, compare: null, file: null, run: null, collection: null });
-    const r = parseInspect("/inspect/7q3k9mzx2b4t", "?tab=runs&v=3&cmp=2&file=packs%2Fboard%2Flib.js&run=R1&c=cards");
-    expect(r).toEqual({ id: "7q3k9mzx2b4t", tab: "runs", version: 3, compare: 2, file: "packs/board/lib.js", run: "R1", collection: "cards" });
+    expect(parseInspect("/inspect/7q3k9mzx2b4t", "")).toEqual({ id: "7q3k9mzx2b4t", tab: "files", version: null, compare: null, file: null, run: null, collection: null, candidate: null });
+    const r = parseInspect("/inspect/7q3k9mzx2b4t", "?tab=runs&v=3&cmp=2&file=packs%2Fboard%2Flib.js&run=R1&c=cards&cand=C1");
+    expect(r).toEqual({ id: "7q3k9mzx2b4t", tab: "runs", version: 3, compare: 2, file: "packs/board/lib.js", run: "R1", collection: "cards", candidate: "C1" });
     expect(parseInspect(new URL(inspectHref(r!), "http://x").pathname, new URL(inspectHref(r!), "http://x").search)).toEqual(r);
     expect(inspectHref({ id: "7q3k9mzx2b4t", tab: "files" })).toBe("/inspect/7q3k9mzx2b4t");
   });

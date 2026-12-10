@@ -17,10 +17,11 @@ import { relativeTime } from "../format";
 
 export { bytesText };
 
-/** The page's four parts. */
-export type Tab = "files" | "declares" | "data" | "runs";
+/** The page's parts. */
+export type Tab = "files" | "checks" | "declares" | "data" | "runs";
 export const TABS: { id: Tab; label: string }[] = [
   { id: "files", label: "Files" },
+  { id: "checks", label: "Checks" },
   { id: "declares", label: "Declares" },
   { id: "data", label: "Data" },
   { id: "runs", label: "Runs" },
@@ -29,7 +30,7 @@ export const TABS: { id: Tab; label: string }[] = [
 /** What the page's address names: the clax, the part shown, and within it
  * the version (null: the current version), the version it is compared
  * with (null: none) and the file, the run, or the collection open. */
-export type InspectRoute = { id: string; tab: Tab; version: number | null; compare: number | null; file: string | null; run: string | null; collection: string | null };
+export type InspectRoute = { id: string; tab: Tab; version: number | null; compare: number | null; file: string | null; run: string | null; collection: string | null; candidate: string | null };
 
 const ID = /^[0-9a-hj-km-np-tv-z]{12}$/;
 const isTab = (t: string | null): t is Tab => TABS.some(x => x.id === t);
@@ -50,6 +51,7 @@ export function parseInspect(pathname: string, search: string): InspectRoute | n
     file: q.get("file") || null,
     run: q.get("run") || null,
     collection: q.get("c") || null,
+    candidate: q.get("cand") || null,
   };
 }
 
@@ -62,6 +64,7 @@ export function inspectHref(r: Pick<InspectRoute, "id"> & Partial<InspectRoute>)
   if (r.file) q.set("file", r.file);
   if (r.run) q.set("run", r.run);
   if (r.collection) q.set("c", r.collection);
+  if (r.candidate) q.set("cand", r.candidate);
   const s = q.toString();
   return `/inspect/${encodeURIComponent(r.id)}${s ? `?${s}` : ""}`;
 }

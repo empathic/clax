@@ -4440,6 +4440,413 @@
     "status": "expired"
    },
    "backfilled": false
+  },
+  {
+   "seq": 132,
+   "at": "2026-10-06T14:10:01.132Z",
+   "kind": "version.propose",
+   "actor": {
+    "type": "agent",
+    "session_id": "01JB9S00000000000000000001",
+    "harness": "claude",
+    "harness_session_id": "3f2c9a1e-5b7d-4c11-9e0a-2d6f8b1c0e44",
+    "agent_handle": "a_9f3k2m",
+    "transcript_path": "/Users/alex/.claude/projects/-Users-alex-work-app/3f2c9a1e-5b7d-4c11-9e0a-2d6f8b1c0e44.jsonl"
+   },
+   "ids": {
+    "artifact": "b4ckf1llart0",
+    "artifact2": null,
+    "thread": null,
+    "session": "01JB9S00000000000000000001",
+    "question": null,
+    "call": null,
+    "origin": null
+   },
+   "body": {
+    "v": 1,
+    "clax_version": "0.3.1",
+    "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+    "via": "mcp",
+    "candidate": "01JBCA00000000000000000001",
+    "base": 1,
+    "files": {
+     "index.html": {
+      "sha256": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "size": 2048,
+      "content_type": "text/html"
+     },
+     "clax.json": {
+      "sha256": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+      "size": 120,
+      "content_type": "application/json"
+     },
+     "packs/board/pack.json": {
+      "sha256": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+      "size": 300,
+      "content_type": "application/json"
+     }
+    },
+    "content_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+    "person": null,
+    "session": "01JB9S00000000000000000001"
+   },
+   "backfilled": false
+  },
+  {
+   "seq": 133,
+   "at": "2026-10-06T14:10:02.133Z",
+   "kind": "check.start",
+   "actor": {
+    "type": "agent",
+    "session_id": "01JB9S00000000000000000001",
+    "harness": "claude",
+    "harness_session_id": "3f2c9a1e-5b7d-4c11-9e0a-2d6f8b1c0e44",
+    "agent_handle": "a_9f3k2m",
+    "transcript_path": "/Users/alex/.claude/projects/-Users-alex-work-app/3f2c9a1e-5b7d-4c11-9e0a-2d6f8b1c0e44.jsonl"
+   },
+   "ids": {
+    "artifact": "b4ckf1llart0",
+    "artifact2": null,
+    "thread": null,
+    "session": "01JB9S00000000000000000001",
+    "question": null,
+    "call": null,
+    "origin": null
+   },
+   "body": {
+    "v": 1,
+    "clax_version": "0.3.1",
+    "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+    "via": "mcp",
+    "check": "01JBCK00000000000000000001",
+    "candidate": "01JBCA00000000000000000001",
+    "name": "cases:board",
+    "pack": "board",
+    "hash": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+    "build": "quickjs-2025-04-26/clax-pack-1"
+   },
+   "backfilled": false
+  },
+  {
+   "seq": 134,
+   "at": "2026-10-06T14:10:03.134Z",
+   "kind": "check.result",
+   "actor": {
+    "type": "system",
+    "reason": "daemon"
+   },
+   "ids": {
+    "artifact": "b4ckf1llart0",
+    "artifact2": null,
+    "thread": null,
+    "session": null,
+    "question": null,
+    "call": null,
+    "origin": null
+   },
+   "body": {
+    "v": 1,
+    "clax_version": "0.3.1",
+    "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+    "via": "daemon",
+    "check": "01JBCK00000000000000000001",
+    "candidate": "01JBCA00000000000000000001",
+    "name": "cases:board",
+    "pack": "board",
+    "hash": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+    "build": "quickjs-2025-04-26/clax-pack-1",
+    "outcome": "failed",
+    "passed": 2,
+    "total": 3,
+    "failing": [
+     {
+      "name": "move-to-doing",
+      "code": "failed"
+     }
+    ],
+    "compute": 5120,
+    "credits_milli": 3,
+    "charged": "*owner",
+    "charged_run": null
+   },
+   "backfilled": false
+  },
+  {
+   "seq": 135,
+   "at": "2026-10-06T14:10:04.135Z",
+   "kind": "version.refuse",
+   "actor": {
+    "type": "system",
+    "reason": "daemon"
+   },
+   "ids": {
+    "artifact": "b4ckf1llart0",
+    "artifact2": null,
+    "thread": null,
+    "session": null,
+    "question": null,
+    "call": null,
+    "origin": null
+   },
+   "body": {
+    "v": 1,
+    "clax_version": "0.3.1",
+    "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+    "via": "daemon",
+    "candidate": "01JBCA00000000000000000001",
+    "base": 1,
+    "reason": "tests_failed",
+    "failed": [
+     "cases:board"
+    ]
+   },
+   "backfilled": false
+  },
+  {
+   "seq": 136,
+   "at": "2026-10-06T14:10:05.136Z",
+   "kind": "version.propose",
+   "actor": {
+    "type": "agent",
+    "session_id": "01JB9S00000000000000000001",
+    "harness": "claude",
+    "harness_session_id": "3f2c9a1e-5b7d-4c11-9e0a-2d6f8b1c0e44",
+    "agent_handle": "a_9f3k2m",
+    "transcript_path": "/Users/alex/.claude/projects/-Users-alex-work-app/3f2c9a1e-5b7d-4c11-9e0a-2d6f8b1c0e44.jsonl"
+   },
+   "ids": {
+    "artifact": "b4ckf1llart0",
+    "artifact2": null,
+    "thread": null,
+    "session": "01JB9S00000000000000000001",
+    "question": null,
+    "call": null,
+    "origin": null
+   },
+   "body": {
+    "v": 1,
+    "clax_version": "0.3.1",
+    "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+    "via": "mcp",
+    "candidate": "01JBCA00000000000000000002",
+    "base": 1,
+    "files": {
+     "index.html": {
+      "sha256": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "size": 2048,
+      "content_type": "text/html"
+     },
+     "clax.json": {
+      "sha256": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+      "size": 120,
+      "content_type": "application/json"
+     },
+     "packs/board/pack.json": {
+      "sha256": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+      "size": 300,
+      "content_type": "application/json"
+     }
+    },
+    "content_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+    "person": null,
+    "session": "01JB9S00000000000000000001"
+   },
+   "backfilled": false
+  },
+  {
+   "seq": 137,
+   "at": "2026-10-06T14:10:06.137Z",
+   "kind": "check.start",
+   "actor": {
+    "type": "agent",
+    "session_id": "01JB9S00000000000000000001",
+    "harness": "claude",
+    "harness_session_id": "3f2c9a1e-5b7d-4c11-9e0a-2d6f8b1c0e44",
+    "agent_handle": "a_9f3k2m",
+    "transcript_path": "/Users/alex/.claude/projects/-Users-alex-work-app/3f2c9a1e-5b7d-4c11-9e0a-2d6f8b1c0e44.jsonl"
+   },
+   "ids": {
+    "artifact": "b4ckf1llart0",
+    "artifact2": null,
+    "thread": null,
+    "session": "01JB9S00000000000000000001",
+    "question": null,
+    "call": null,
+    "origin": null
+   },
+   "body": {
+    "v": 1,
+    "clax_version": "0.3.1",
+    "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+    "via": "mcp",
+    "check": "01JBCK00000000000000000002",
+    "candidate": "01JBCA00000000000000000002",
+    "name": "cases:board",
+    "pack": "board",
+    "hash": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+    "build": "quickjs-2025-04-26/clax-pack-1"
+   },
+   "backfilled": false
+  },
+  {
+   "seq": 138,
+   "at": "2026-10-06T14:10:07.138Z",
+   "kind": "check.result",
+   "actor": {
+    "type": "system",
+    "reason": "daemon"
+   },
+   "ids": {
+    "artifact": "b4ckf1llart0",
+    "artifact2": null,
+    "thread": null,
+    "session": null,
+    "question": null,
+    "call": null,
+    "origin": null
+   },
+   "body": {
+    "v": 1,
+    "clax_version": "0.3.1",
+    "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+    "via": "daemon",
+    "check": "01JBCK00000000000000000002",
+    "candidate": "01JBCA00000000000000000002",
+    "name": "cases:board",
+    "pack": "board",
+    "hash": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+    "build": "quickjs-2025-04-26/clax-pack-1",
+    "outcome": "passed",
+    "passed": 3,
+    "total": 3,
+    "failing": [],
+    "compute": 4096,
+    "credits_milli": 2,
+    "charged": "*owner",
+    "charged_run": null
+   },
+   "backfilled": false
+  },
+  {
+   "seq": 139,
+   "at": "2026-10-06T14:10:08.139Z",
+   "kind": "version.publish",
+   "actor": {
+    "type": "system",
+    "reason": "daemon"
+   },
+   "ids": {
+    "artifact": "b4ckf1llart0",
+    "artifact2": null,
+    "thread": null,
+    "session": null,
+    "question": null,
+    "call": null,
+    "origin": null
+   },
+   "body": {
+    "v": 1,
+    "clax_version": "0.3.1",
+    "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+    "via": "daemon",
+    "n": 2,
+    "label": null,
+    "note": "Board with a done column",
+    "title": "Old notes",
+    "files": {
+     "index.html": {
+      "sha256": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "size": 2048,
+      "content_type": "text/html"
+     },
+     "clax.json": {
+      "sha256": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+      "size": 120,
+      "content_type": "application/json"
+     },
+     "packs/board/pack.json": {
+      "sha256": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+      "size": 300,
+      "content_type": "application/json"
+     }
+    },
+    "content_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+    "carried": [],
+    "addresses": [],
+    "by_page": false,
+    "candidate": "01JBCA00000000000000000002"
+   },
+   "backfilled": false
+  },
+  {
+   "seq": 140,
+   "at": "2026-10-06T14:10:09.140Z",
+   "kind": "check.start",
+   "actor": {
+    "type": "system",
+    "reason": "daemon"
+   },
+   "ids": {
+    "artifact": "b4ckf1llart0",
+    "artifact2": null,
+    "thread": null,
+    "session": null,
+    "question": null,
+    "call": null,
+    "origin": null
+   },
+   "body": {
+    "v": 1,
+    "clax_version": "0.3.1",
+    "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+    "via": "daemon",
+    "check": "01JBCK00000000000000000003",
+    "n": 2,
+    "name": "cases:board",
+    "pack": "board",
+    "hash": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+    "build": "quickjs-2025-09-13/clax-pack-1"
+   },
+   "backfilled": false
+  },
+  {
+   "seq": 141,
+   "at": "2026-10-06T14:10:10.141Z",
+   "kind": "check.result",
+   "actor": {
+    "type": "system",
+    "reason": "daemon"
+   },
+   "ids": {
+    "artifact": "b4ckf1llart0",
+    "artifact2": null,
+    "thread": null,
+    "session": null,
+    "question": null,
+    "call": null,
+    "origin": null
+   },
+   "body": {
+    "v": 1,
+    "clax_version": "0.3.1",
+    "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+    "via": "daemon",
+    "check": "01JBCK00000000000000000003",
+    "n": 2,
+    "name": "cases:board",
+    "pack": "board",
+    "hash": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+    "build": "quickjs-2025-09-13/clax-pack-1",
+    "outcome": "passed",
+    "passed": 3,
+    "total": 3,
+    "failing": [],
+    "compute": 4096,
+    "credits_milli": 2,
+    "charged": "*owner",
+    "charged_run": null
+   },
+   "backfilled": false
   }
  ]
 }

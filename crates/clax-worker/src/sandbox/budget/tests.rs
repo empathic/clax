@@ -13,7 +13,7 @@ type Run<T> = Pin<Box<dyn Future<Output = T>>>;
 /// one person whose share no test before the per-person ones reaches.
 fn solo(serves: bool) -> Ask<'static> {
     Ask {
-        room: room(serves, false),
+        room: room(serves),
         person: Some("solo"),
         share: u32::MAX,
     }
@@ -383,13 +383,10 @@ fn now(budget: &Budget, ask: Ask<'static>, cancel: &CancelToken) -> Option<Admis
 
 #[test]
 fn a_share_is_one_run_at_a_time_of_the_largest_room_each() {
-    assert_eq!(LARGEST_ROOM, room(true, true));
-    assert_eq!(
-        (room(false, false), room(true, false), room(false, true)),
-        (1, 2, 2)
-    );
-    assert_eq!(share(1), 3);
-    assert_eq!(share(4), 12);
+    assert_eq!(LARGEST_ROOM, room(true));
+    assert_eq!((room(false), room(true)), (1, 2));
+    assert_eq!(share(1), 2);
+    assert_eq!(share(4), 8);
     // The setting is at least 1: a share is never smaller than a room.
     assert_eq!(share(0), LARGEST_ROOM);
 }
@@ -399,14 +396,14 @@ fn a_person_at_their_share_does_not_delay_another() {
     let budget = Budget::new(10);
     let mut cx = Context::from_waker(Waker::noop());
     let cancel = CancelToken::new();
-    // A holds their whole share: one publishing script with its service.
-    let a_first = now(&budget, of("a", room(true, true)), &cancel).expect("fits");
+    // A holds their whole share: one script with its service.
+    let a_first = now(&budget, of("a", room(true)), &cancel).expect("fits");
     // A's next load waits on A's own share, with room free beside it.
     let mut a_next = Box::pin(admit(&budget, of("a", 1), &cancel));
     assert!(a_next.as_mut().poll(&mut cx).is_pending());
     // B, later, is not held behind it.
-    let b = now(&budget, of("b", room(true, false)), &cancel).expect("b is not delayed");
-    assert_eq!(budget.usage().reserved, 5);
+    let b = now(&budget, of("b", room(true)), &cancel).expect("b is not delayed");
+    assert_eq!(budget.usage().reserved, 4);
     assert_eq!(budget.usage().waiting, 1);
     drop(b);
     assert!(
@@ -419,17 +416,17 @@ fn a_person_at_their_share_does_not_delay_another() {
 
 #[test]
 fn a_person_at_their_share_is_granted_once_their_own_chain_ends_and_is_not_passed() {
-    let budget = Budget::new(4);
+    let budget = Budget::new(3);
     let mut cx = Context::from_waker(Waker::noop());
     let cancel = CancelToken::new();
-    let a_first = now(&budget, of("a", 2), &cancel).expect("fits");
-    // A wants 3 more: past A's share of 3.
-    let mut a_next = Box::pin(admit(&budget, of("a", 3), &cancel));
+    let a_first = now(&budget, of("a", 1), &cancel).expect("fits");
+    // A wants 2 more: past A's share of 2.
+    let mut a_next = Box::pin(admit(&budget, of("a", 2), &cancel));
     assert!(a_next.as_mut().poll(&mut cx).is_pending());
     // B takes the two slots left, passing A's waiter, held by its share.
     let b = now(&budget, of("b", 2), &cancel).expect("b passes a waiter held by its share");
     // A's chain ends: A's waiter is within A's share now, but two of the
-    // room's four are B's; it waits on the room, and so does every load
+    // room's three are B's; it waits on the room, and so does every load
     // after it.
     drop(a_first);
     assert!(a_next.as_mut().poll(&mut cx).is_pending());
@@ -450,15 +447,15 @@ fn a_person_at_their_share_is_granted_once_their_own_chain_ends_and_is_not_passe
     };
     // A holds their share again: A's later load waits on it.
     assert!(a_after.as_mut().poll(&mut cx).is_pending());
-    assert_eq!(budget.usage().reserved, 4);
+    assert_eq!(budget.usage().reserved, 3);
 }
 
 #[test]
 fn people_under_their_share_are_still_served_first_come_first_served() {
-    let budget = Budget::new(4);
+    let budget = Budget::new(3);
     let mut cx = Context::from_waker(Waker::noop());
     let cancel = CancelToken::new();
-    let a = now(&budget, of("a", 3), &cancel).expect("fits");
+    let a = now(&budget, of("a", 2), &cancel).expect("fits");
     // B wants 2, one is free: B waits on the room.
     let mut b = Box::pin(admit(&budget, of("b", 2), &cancel));
     assert!(b.as_mut().poll(&mut cx).is_pending());
@@ -485,7 +482,7 @@ fn unattributed_loads_draw_on_one_share_of_their_own() {
         person: None,
         share: share(1),
     };
-    let first = now(&budget, unattributed(3), &cancel).expect("fits");
+    let first = now(&budget, unattributed(2), &cancel).expect("fits");
     let mut next = Box::pin(admit(&budget, unattributed(1), &cancel));
     assert!(next.as_mut().poll(&mut cx).is_pending());
     // A person's load is not theirs.
@@ -516,91 +513,69 @@ fn a_room_larger_than_its_share_is_refused_at_once() {
 }
 
 #[test]
-fn a_publish_case_inside_a_publishing_scripts_chain_is_admitted() {
-    // A script that may publish and serve: its service is in flight when
-    // a host call (draft.publish) runs a pack's case, a service load of
-    // its own, nested in the script's chain.
+fn a_scripts_chain_has_room_for_its_service_alone() {
+    // A script that serves: its service takes the chain's second slot, and
+    // a further load from inside its host calls has none (a publish's
+    // cases run as a candidate's checks, never inside the script).
     let budget = Budget::new(10);
     let mut cx = Context::from_waker(Waker::noop());
     let cancel = CancelToken::new();
-    let script = now(&budget, of("a", room(true, true)), &cancel).expect("fits");
+    let script = now(&budget, of("a", room(true)), &cancel).expect("fits");
     let mut service = script.within(Box::pin(admit(&budget, of("a", 1), &cancel)));
     let Poll::Ready(Ok(service)) = Pin::new(&mut service).poll(&mut cx) else {
         panic!("the script's library service takes its slot");
     };
-    let mut case = script.within(Box::pin(admit(&budget, of("a", 1), &cancel)));
-    let Poll::Ready(Ok(case)) = Pin::new(&mut case).poll(&mut cx) else {
-        panic!("the publish's case takes the third slot");
-    };
-    assert!(case.is_nested());
-    assert_eq!(budget.usage().in_flight, 3);
-    // A second case at once has no room: a suite's cases run one by one.
+    assert!(service.is_nested());
+    assert_eq!(budget.usage().in_flight, 2);
     let mut more = script.within(Box::pin(admit(&budget, of("a", 1), &cancel)));
     assert!(matches!(
         Pin::new(&mut more).poll(&mut cx),
         Poll::Ready(Err(Refused::Unavailable(_)))
     ));
-    drop(case);
-    let mut next = script.within(Box::pin(admit(&budget, of("a", 1), &cancel)));
-    assert!(matches!(
-        Pin::new(&mut next).poll(&mut cx),
-        Poll::Ready(Ok(_))
-    ));
-    drop(next);
     drop(service);
     drop(script);
-    // A script that may not publish has no room for the case.
-    let plain = now(&budget, of("a", room(true, false)), &cancel).expect("fits");
+    // A script that may not serve has no room for one.
+    let plain = now(&budget, of("a", room(false)), &cancel).expect("fits");
     let mut service = plain.within(Box::pin(admit(&budget, of("a", 1), &cancel)));
-    let Poll::Ready(Ok(_service)) = Pin::new(&mut service).poll(&mut cx) else {
-        panic!("the service takes its slot");
-    };
-    let mut case = plain.within(Box::pin(admit(&budget, of("a", 1), &cancel)));
     assert!(matches!(
-        Pin::new(&mut case).poll(&mut cx),
+        Pin::new(&mut service).poll(&mut cx),
         Poll::Ready(Err(Refused::Unavailable(_)))
     ));
 }
 
-/// A publishing script of `person`'s whose service is in flight when its
-/// host call runs a publish's case nested in its chain: three loads.
-fn publishing_run(budget: Budget, person: &'static str) -> Run<Result<u8, Refused>> {
+/// A serving script of `person`'s whose service is in flight while its
+/// host call yields: two loads.
+fn serving_run(budget: Budget, person: &'static str) -> Run<Result<u8, Refused>> {
     Box::pin(async move {
         let cancel = CancelToken::new();
-        let admitted = admit(&budget, of(person, room(true, true)), &cancel).await?;
+        let admitted = admit(&budget, of(person, room(true)), &cancel).await?;
         for _ in 0..YIELDS {
             YieldNow(false).await;
         }
         let service = admitted
             .within(Box::pin(admit(&budget, of(person, 1), &cancel)))
             .await?;
-        let case = fake_run(
-            budget.clone(),
-            false,
-            false,
-            cancel.clone(),
-            Rc::new(Seen::default()),
-        );
-        let loads = admitted.within(case).await?;
+        for _ in 0..YIELDS {
+            YieldNow(false).await;
+        }
         drop(service);
-        Ok(2 + loads)
+        Ok(2)
     })
 }
 
 #[test]
-fn several_peoples_publishing_scripts_at_their_shares_all_finish() {
-    // Four people, two scripts each that publish and serve, on ten slots:
-    // each person's second waits on their own share, and none is left
-    // waiting.
+fn several_peoples_serving_scripts_at_their_shares_all_finish() {
+    // Five people, two serving scripts each, on ten slots: each person's
+    // second waits on their own share, and none is left waiting.
     let budget = Budget::new(10);
-    let runs: Vec<_> = ["a", "a", "b", "b", "c", "c", "d", "d"]
+    let runs: Vec<_> = ["a", "a", "b", "b", "c", "c", "d", "d", "e", "e"]
         .into_iter()
-        .map(|p| publishing_run(budget.clone(), p))
+        .map(|p| serving_run(budget.clone(), p))
         .collect();
     let out = drive(runs).expect("no run is left waiting");
-    assert_eq!(out, vec![Ok(3); 8]);
+    assert_eq!(out, vec![Ok(2); 10]);
     let usage = budget.usage();
-    assert_eq!(usage.peak_reserved, 9);
+    assert_eq!(usage.peak_reserved, 10);
     assert_eq!((usage.reserved, usage.in_flight, usage.waiting), (0, 0, 0));
 }
 
@@ -619,18 +594,18 @@ impl Future for LockWait {
     }
 }
 
-/// A's publishing script, holding A's whole share, whose host call then
-/// waits on the clax's content lock; and A's publish through the API,
-/// which holds that lock while its one case loads as an outermost load of
-/// A's, `at_once` or not: whether the case was decided (its isolate
-/// taken) or ended unavailable.
+/// A's serving script, holding A's whole share, whose host call then
+/// waits on the clax's content lock (its `draft.publish`); and A's publish
+/// through the API of a carried pack, which holds that lock while its one
+/// case loads as an outermost load of A's, `at_once` or not: whether the
+/// case was decided (its isolate taken) or ended unavailable.
 fn own_publish_and_own_run(at_once: bool) -> Vec<Run<Result<bool, Refused>>> {
     let budget = Budget::new(MAX_IN_FLIGHT);
     let lock = Rc::new(Cell::new(false));
     let (b, held) = (budget.clone(), lock.clone());
     let script: Run<Result<bool, Refused>> = Box::pin(async move {
         let cancel = CancelToken::new();
-        let admitted = admit(&b, of("a", room(true, true)), &cancel).await?;
+        let admitted = admit(&b, of("a", room(true)), &cancel).await?;
         YieldNow(false).await;
         admitted.within(Box::pin(LockWait(held))).await;
         Ok(true)
@@ -668,7 +643,7 @@ fn a_person_s_own_publish_and_own_run_wait_on_each_other_only_when_its_case_may_
 
 #[test]
 fn a_load_at_once_is_granted_now_or_refused_and_leaves_no_place() {
-    let budget = Budget::new(4);
+    let budget = Budget::new(3);
     let mut cx = Context::from_waker(Waker::noop());
     let cancel = CancelToken::new();
     // Within its share and the free room: granted on its first poll.
@@ -682,7 +657,7 @@ fn a_load_at_once_is_granted_now_or_refused_and_leaves_no_place() {
     };
     assert!(!a.is_nested());
     // B holds the rest of the room; C, waiting on it, is in line.
-    let b = now(&budget, of("b", 3), &cancel).expect("fits");
+    let b = now(&budget, of("b", 2), &cancel).expect("fits");
     let mut c = Box::pin(admit(&budget, of("c", 1), &cancel));
     assert!(c.as_mut().poll(&mut cx).is_pending());
     // Held back by the room: refused at once, and out of line.
@@ -698,7 +673,8 @@ fn a_load_at_once_is_granted_now_or_refused_and_leaves_no_place() {
     assert_eq!(budget.usage().waiting, 1, "only C waits");
     // Inside a script's host call it is nested all the same.
     std::mem::drop(b);
-    let script = now(&budget, of("e", room(false, true)), &cancel).expect("fits");
+    std::mem::drop(c);
+    let script = now(&budget, of("e", room(true)), &cancel).expect("fits");
     let mut case = script.within(Box::pin(clax_bot_sandbox::at_once(admit(
         &budget,
         of("e", 1),

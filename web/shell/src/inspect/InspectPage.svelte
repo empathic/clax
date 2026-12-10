@@ -5,6 +5,9 @@
   // what a clax is, what it holds and what it has done, read-only, in four
   // parts, each a tab: Files (every file of a version, as a tree, each
   // opening to its stored contents, or compared with another version),
+  // Checks (the current version's checks on this build, and each proposed
+  // version with its checks, what they cost, and its files compared with
+  // its base),
   // Declares (its capabilities, each in force or waiting, and its packs:
   // the current version's, and older ones running runs still use), Data (its documents by collection, and its
   // long-lived states) and Runs (every ClaxBot run on it the viewer may
@@ -22,6 +25,7 @@
   import InspectDeclares from "./InspectDeclares.svelte";
   import InspectFiles from "./InspectFiles.svelte";
   import InspectRuns from "./InspectRuns.svelte";
+  import InspectChecks from "./InspectChecks.svelte";
 
   /** `onready`: called once the page shows its first data. */
   const p: { stream: EventStream; onready?: () => void | Promise<void> } = $props();
@@ -36,7 +40,7 @@
     route = { ...route, ...next };
     history.pushState(history.state, "", inspectHref(route));
   }
-  const tab = (t: Tab) => go({ tab: t, file: null, compare: null, run: null, collection: null });
+  const tab = (t: Tab) => go({ tab: t, file: null, compare: null, run: null, collection: null, candidate: null });
   /** Opens file `path` of version `n` in Files. */
   const openFile = (n: number, path: string) => go({ tab: "files", version: n === artifact?.current_version ? null : n, compare: null, file: path, run: null, collection: null });
   const popped = () => { route = parseInspect(location.pathname, location.search); };
@@ -71,6 +75,8 @@
     <div class="ipart" role="tabpanel" aria-label={TABS.find(t => t.id === route!.tab)?.label}>
       {#if route.tab === "files"}
         <InspectFiles id={route.id} {versions} current={artifact.current_version} version={route.version} compare={route.compare} file={route.file} onFile={f => go({ file: f })} onVersion={n => go({ version: n === artifact!.current_version ? null : n, file: route!.file })} onCompare={n => go({ compare: n })} />
+      {:else if route.tab === "checks"}
+        <InspectChecks id={route.id} {versions} current={artifact.current_version} candidate={route.candidate} file={route.file} onCandidate={c => go({ candidate: c, file: null })} onFile={f => go({ file: f })} />
       {:else if route.tab === "declares"}
         <InspectDeclares id={route.id} onOpen={openFile} />
       {:else if route.tab === "data"}

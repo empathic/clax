@@ -144,6 +144,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod agent_runs;
 pub mod bot;
+pub mod candidates;
 pub mod catalog;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod core;

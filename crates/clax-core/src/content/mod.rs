@@ -96,6 +96,21 @@
 //! agent's person may not see is never recorded while that agent's token
 //! can still fetch it. A store with no ledger knows no pusher and no token.
 //!
+//! # Branches
+//!
+//! A branch is a set of files beside the versions, off one version and
+//! named by the caller: a proposed version (a candidate, `clax_store`'s
+//! `candidates`) is kept as one while its checks run.
+//! [`ContentStore::write_branch`] keeps its put files and the paths it
+//! carries from the version it is off; [`ContentStore::read_branch_file`]
+//! reads one of its files; [`ContentStore::drop_branch`] removes it. A
+//! branch is never part of the versions' history: every store keeps it
+//! beside its assets ([`branch`]), under keys no asset row names, so no
+//! route serves it and, in git, no client can list, fetch or write it (a
+//! candidate's files may not be seen by everyone who may fetch the
+//! artifact's repository). The store makes the version from the branch's
+//! files, checked against what it recorded of them, as any other write.
+//!
 //! # Assets
 //!
 //! Assets belong to one artifact and are not versioned: an upload makes a new
@@ -164,6 +179,7 @@
 //! [`fs::FsContent`] keeps it at `artifacts/<id>/clips/<thread>.png`, where
 //! every home has it.
 
+pub mod branch;
 pub mod fs;
 pub mod memory;
 
@@ -353,6 +369,38 @@ pub trait ContentStore: Send + Sync {
     /// Removes every version and asset of `id`. Succeeds when there are
     /// none.
     async fn delete_artifact(&self, id: &ArtifactId) -> Result<()>;
+
+    /// Writes `write` as the branch `branch` of `id`, off version `base`:
+    /// its carried paths, read from version `base`, and its put files (see
+    /// [Branches](self#branches)), beside the store's assets. Create-only:
+    /// fails, changing nothing, when `branch` is there. `branch` is a name
+    /// of `[A-Za-z0-9_-]`. Every store keeps branches this way
+    /// ([`branch`]); none overrides it.
+    async fn write_branch(
+        &self,
+        id: &ArtifactId,
+        branch: &str,
+        base: u32,
+        write: &VersionWrite<'_>,
+    ) -> Result<()> {
+        branch::write(self, id, branch, base, write).await
+    }
+
+    /// The bytes of `path` in the branch `branch` of `id`; `None` when the
+    /// branch or the file is not there.
+    async fn read_branch_file(
+        &self,
+        id: &ArtifactId,
+        branch: &str,
+        path: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        branch::read_file(self, id, branch, path).await
+    }
+
+    /// Removes the branch `branch` of `id`. Succeeds when it is not there.
+    async fn drop_branch(&self, id: &ArtifactId, branch: &str) -> Result<()> {
+        branch::drop(self, id, branch).await
+    }
 
     /// Stores `bytes` as the asset `key`, which is visible only once they
     /// are all written.
@@ -691,6 +739,32 @@ pub trait PushLedger: Send + Sync {
     async fn tokens(&self, id: &ArtifactId) -> Result<Vec<RepoToken>>;
     /// [`ContentStore::revoke_repo_token`].
     async fn revoke(&self, id: &ArtifactId, token: &str) -> Result<()>;
+}
+
+/// Whether `s` names a branch: non-empty, ASCII letters, digits, `_` and
+/// `-` only.
+#[must_use]
+pub fn is_branch_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// The `invalid_path` refusal of a branch name [`is_branch_name`] refuses.
+pub(crate) fn bad_branch(branch: &str) -> crate::CoreError {
+    crate::CoreError::invalid(
+        "invalid_path",
+        format!("'{branch}' is not a valid branch name"),
+    )
+}
+
+/// The error for a branch an operation expected to find.
+pub fn missing_branch(id: &ArtifactId, branch: &str) -> crate::CoreError {
+    crate::CoreError::Io(std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        format!("{id} has no branch {branch}"),
+    ))
 }
 
 fn unsupported(id: &ArtifactId, what: &str) -> crate::CoreError {

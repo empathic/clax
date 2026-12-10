@@ -143,3 +143,18 @@ test("Inspect opens from the more menu and shows a file, a comparison, the pack 
     await fake.stop();
   }
 });
+
+test("Checks shows a proposed version with its checks and its files compared with its base", async ({ page, daemon: d }) => {
+  const { artifact } = await publish(d.base, d.token, "Board", FILES);
+  const id = artifact.id;
+  // A version that changes the pack's library is proposed, checked and published.
+  await publish(d.base, d.token, "Board", { ...FILES, "packs/board/lib.js": FILES["packs/board/lib.js"].replace("return 2;", "return 3;") }, 1, id);
+  await page.goto(`${d.base}/inspect/${id}?tab=checks`);
+  const row = page.locator(".icandrow").first();
+  await expect(row).toContainText("published as v2");
+  await row.getByRole("button").click();
+  await expect(page.locator(".ichecks")).toContainText("cases:board");
+  const lib = page.locator(".icfile.changed", { hasText: "packs/board/lib.js" });
+  await lib.getByRole("button").click();
+  await expect(page.getByLabel("What changed in packs/board/lib.js")).toContainText("+   return 3;");
+});

@@ -23,7 +23,7 @@
 //! the store's journaled write paths, which record the entry in the
 //! write's transaction: [`Store::add_comment_journaled`],
 //! [`Store::resolve_thread_journaled`],
-//! [`Store::publish_version_journaled`], [`Store::create_artifact_journaled`],
+//! [`Store::propose_version_journaled`], [`Store::create_artifact_journaled`],
 //! and [`Store::with_bot_journal`]
 //! for a write over [`clax_store::Tx`]. A key the journal holds is answered
 //! from it without writing; one reused for another call is `key_reused`.
@@ -336,6 +336,35 @@ pub type WritePlan<'a> = Box<dyn FnOnce(CallEntry) -> PlanFuture<'a> + Send + 'a
 #[cfg(target_arch = "wasm32")]
 pub type WritePlan<'a> = Box<dyn FnOnce(CallEntry) -> PlanFuture<'a> + 'a>;
 
+/// What a [`PublishPlan`] came to: the version published and its journal
+/// entry; or a proposed version (a candidate, `clax_store::candidates`)
+/// still checking, which the call waits on until `until` (`None`: until
+/// the candidate settles and answers it).
+#[derive(Debug)]
+pub enum Publishing {
+    Journaled(Journaled),
+    Waiting {
+        until: Option<chrono::DateTime<chrono::Utc>>,
+    },
+}
+
+/// What a [`PublishPlan`] returns.
+#[cfg(not(target_arch = "wasm32"))]
+pub type PublishFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Publishing, WriteFailed>> + Send + 'a>>;
+/// What a [`PublishPlan`] returns.
+#[cfg(target_arch = "wasm32")]
+pub type PublishFuture<'a> = Pin<Box<dyn Future<Output = Result<Publishing, WriteFailed>> + 'a>>;
+
+/// A checked publish ([`BotHost::plan_publish`]), to run with its journal
+/// entry: a [`WritePlan`] that may answer that the call waits.
+#[cfg(not(target_arch = "wasm32"))]
+pub type PublishPlan<'a> = Box<dyn FnOnce(CallEntry) -> PublishFuture<'a> + Send + 'a>;
+/// A checked publish ([`BotHost::plan_publish`]), to run with its journal
+/// entry: a [`WritePlan`] that may answer that the call waits.
+#[cfg(target_arch = "wasm32")]
+pub type PublishPlan<'a> = Box<dyn FnOnce(CallEntry) -> PublishFuture<'a> + 'a>;
+
 /// Runs `plan` with `entry` and answers the call: the one place a host
 /// write's outcome becomes its answer. A write journaled is answered its
 /// value ([`Answer::written`]); a failure that left nothing written is
@@ -352,9 +381,32 @@ pub async fn run_plan(
 ) -> Answer {
     match plan(entry).await {
         Ok(j) => Answer::written(Ok(j.into_value())),
-        Err(WriteFailed::Refused(e)) => refused(&e),
-        Err(WriteFailed::Unknown(e)) => Answer::abandoned(host_error(&e)),
-        Err(WriteFailed::Diverged(e)) => Answer::diverged(HostError::new(
+        Err(e) => write_failed(e, refused),
+    }
+}
+
+/// [`run_plan`] for a [`PublishPlan`]: a publish that proposed a version
+/// still checking is answered that the call waits
+/// ([`Answer::waiting_until`]), journaled by no one.
+pub async fn run_publish(
+    plan: PublishPlan<'_>,
+    entry: CallEntry,
+    refused: impl FnOnce(&CoreError) -> Answer,
+) -> Answer {
+    match plan(entry).await {
+        Ok(Publishing::Journaled(j)) => Answer::written(Ok(j.into_value())),
+        Ok(Publishing::Waiting { until }) => Answer::waiting_until(until),
+        Err(e) => write_failed(e, refused),
+    }
+}
+
+/// The answer of a write that failed, on whichever side of the write
+/// ([`run_plan`]).
+fn write_failed(e: WriteFailed, refused: impl FnOnce(&CoreError) -> Answer) -> Answer {
+    match e {
+        WriteFailed::Refused(e) => refused(&e),
+        WriteFailed::Unknown(e) => Answer::abandoned(host_error(&e)),
+        WriteFailed::Diverged(e) => Answer::diverged(HostError::new(
             api::CODE_REPLAY_DIVERGED,
             format!(
                 "the artifact's store holds this call's earlier write, made with other arguments: \
@@ -499,12 +551,14 @@ pub trait BotHost: MaybeSendSync {
     ) -> Result<WritePlan<'s>, HostError>;
 
     /// Checks publishing `draft` as the next version of the run's
-    /// artifact and answers how; the plan's value is a [`Published`].
+    /// artifact and answers how; the plan's value is a [`Published`],
+    /// journaled, or that the call waits on the version it proposed
+    /// ([`Publishing::Waiting`]; `Store::propose_version_journaled`).
     async fn plan_publish<'s>(
         &'s self,
         cx: &OpCtx<'_>,
         draft: PublishDraft,
-    ) -> Result<WritePlan<'s>, HostError>;
+    ) -> Result<PublishPlan<'s>, HostError>;
 
     /// Checks posting `markdown` as ClaxBot's reply on thread `thread_id`
     /// (one of the run's) and answers how.
@@ -1133,7 +1187,7 @@ impl BotHost for FakeBotHost {
         &'s self,
         cx: &OpCtx<'_>,
         draft: PublishDraft,
-    ) -> Result<WritePlan<'s>, HostError> {
+    ) -> Result<PublishPlan<'s>, HostError> {
         self.check_write(cx, "draft.publish", true)?;
         let aid = self.artifact(cx.run)?;
         let current = self.current_version(cx.run)?;
@@ -1168,11 +1222,17 @@ impl BotHost for FakeBotHost {
         Ok(Box::new(move |entry: CallEntry| {
             Box::pin(async move {
                 let guard = |_: &clax_store::Tx<'_>| self.may_write(&person);
-                let j = self
+                let proposed = self
                     .store
-                    .publish_version_journaled(&ctx, &aid, p, None, &entry, &guard)
+                    .propose_version_journaled(&ctx, &aid, p, None, &entry, &guard)
                     .await
                     .map_err(WriteFailed::Refused)?;
+                let j = match proposed {
+                    clax_store::candidates::BotProposed::Journaled(j) => j,
+                    clax_store::candidates::BotProposed::Checking(_) => {
+                        return Ok(Publishing::Waiting { until: None });
+                    }
+                };
                 let mut st = self.lock();
                 st.writes.push(FakeWrite {
                     key,
@@ -1180,8 +1240,8 @@ impl BotHost for FakeBotHost {
                     args: vec![json!(draft.note), json!(draft.addresses)],
                 });
                 st.versions.push(draft);
-                Ok(j)
-            }) as PlanFuture<'s>
+                Ok(Publishing::Journaled(j))
+            }) as PublishFuture<'s>
         }))
     }
 

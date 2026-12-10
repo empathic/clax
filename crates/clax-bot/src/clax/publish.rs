@@ -2,7 +2,7 @@
 //! version, once in a script.
 
 use super::session::ClaxSession;
-use crate::host::{PublishDraft, Published, host_error, run_plan};
+use crate::host::{PublishDraft, Published, host_error, run_publish};
 use crate::surface::{Answer, Call, recorded};
 use clax_bot_sandbox::HostError;
 use serde_json::Value;
@@ -27,7 +27,12 @@ impl ClaxSession<'_> {
     /// recorded success moves the draft's base again.
     ///
     /// A success is journaled in the publish's own transaction; a
-    /// refusal or a failure is the run loop's to journal.
+    /// refusal or a failure is the run loop's to journal. A version whose
+    /// packs have cases to run is proposed (a candidate, checked outside
+    /// the script): the call waits on it ([`Answer::waiting_until`]) and
+    /// the run parks; the candidate's settling journals the call's answer
+    /// (`{version}`, or the refusal) at its place, and the step run again
+    /// is answered from it.
     pub(super) async fn publish(&self, call: &Call<'_>) -> Answer {
         if let Some(e) = call.replay {
             return Answer::of(recorded(e).and_then(|v| self.published(&v).map(|()| v)));
@@ -50,30 +55,38 @@ impl ClaxSession<'_> {
                 .collect(),
             None => self.run.thread_ids.clone(),
         };
-        let wrote = async {
-            let plan = self
-                .provider
-                .host
-                .plan_publish(
-                    &self.op_ctx(call),
-                    PublishDraft {
-                        files,
-                        if_version: base,
-                        note: opts["note"].as_str().map(str::to_string),
-                        addresses,
-                    },
-                )
-                .await?;
-            let entry = self.cx.claim.entry(call.place, call.op, call.raw)?;
-            let got = run_plan(plan, entry, |e| Answer::refused(host_error(e)))
-                .await
-                .into_result()?;
-            self.published(&got)?;
-            Ok(got)
+        let plan = match self
+            .provider
+            .host
+            .plan_publish(
+                &self.op_ctx(call),
+                PublishDraft {
+                    files,
+                    if_version: base,
+                    note: opts["note"].as_str().map(str::to_string),
+                    addresses,
+                },
+            )
+            .await
+        {
+            Ok(plan) => plan,
+            Err(e) => return Answer::refused(e),
+        };
+        let entry = match self.cx.claim.entry(call.place, call.op, call.raw) {
+            Ok(entry) => entry,
+            Err(e) => return Answer::refused(e),
+        };
+        let answer = run_publish(plan, entry, |e| Answer::refused(host_error(e))).await;
+        // A refusal, a write that may have landed, a diverged replay or a
+        // wait is answered as it is; a version moves the draft's base.
+        let Ok(v) = answer.result() else {
+            return answer;
+        };
+        if answer.is_waiting() {
+            return answer;
         }
-        .await;
-        match wrote {
-            Ok(v) => Answer::written(Ok(v)),
+        match self.published(v) {
+            Ok(()) => answer,
             Err(e) => Answer::refused(e),
         }
     }

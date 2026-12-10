@@ -156,6 +156,17 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: Option<commands::bin::Cmd>,
     },
+    /// Where this home keeps its artifacts' versions, and the removal of
+    /// old version files.
+    ///
+    /// Versions are kept in git, in <home>/repos.db. An artifact a build
+    /// before that kept in files (<home>/artifacts/<id>/versions/) moves
+    /// into git when the daemon starts, once each version is verified; its
+    /// old files stay until `clax content cleanup` removes them.
+    Content {
+        #[command(subcommand)]
+        cmd: Option<commands::content::Cmd>,
+    },
     /// Install, remove or check the Clax Chrome extension and its native
     /// messaging host.
     ///
@@ -288,7 +299,7 @@ pub fn env_port(env: Option<std::ffi::OsString>) -> Option<anyhow::Result<u16>> 
 /// `approvals` changes print the remote People link), the agent
 /// sides that run over it (`mcp`, `hook`, `feedback`), and this machine's
 /// own (its local daemon with `serve` and `stop`, installing, `doctor`,
-/// `bin`, `bot`, `version`, `haiku`). Every other command says it is not
+/// `bin`, `content`, `bot`, `version`, `haiku`). Every other command says it is not
 /// available on a remote Clax and exits 2.
 fn remote_ok(cmd: &Cmd) -> bool {
     match cmd {
@@ -311,6 +322,7 @@ fn remote_ok(cmd: &Cmd) -> bool {
         | Cmd::Init(_)
         | Cmd::Uninit(_)
         | Cmd::Bin { .. }
+        | Cmd::Content { .. }
         | Cmd::Bot(_)
         | Cmd::Pack(_)
         | Cmd::Haiku
@@ -454,6 +466,7 @@ pub(crate) fn main() {
         Cmd::Init(a) => commands::init::init(&cli, &home, a),
         Cmd::Uninit(a) => commands::init::uninit(&cli, &home, a),
         Cmd::Bin { cmd } => commands::bin::run(&cli, &home, cmd.as_ref()),
+        Cmd::Content { cmd } => commands::content::run(&cli, &home, cmd.as_ref()),
         Cmd::Extension(c) => commands::extension::run(&cli, &home, c),
         Cmd::Toolpath(c) => commands::toolpath::run(&cli, &home, c),
         Cmd::Bot(c) => commands::bot::run(&cli, c),

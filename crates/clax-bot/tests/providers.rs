@@ -1037,10 +1037,15 @@ async fn claxs_own_provider_passes_the_provider_conformance_suite() {
              the cases mint their own (`web::a_web_call_whose_transaction_fails_is_made_again` \
              drives it through the run loop)",
         ),
-        waiting: Maybe::Lacks("Clax's own surface has no operation tagged @waits"),
+        waiting: Maybe::Lacks(
+            "Clax's own provider answers that a call waits only for a draft.publish whose \
+             version is proposed as a candidate, which needs a store with a candidate runner \
+             (the daemon's checker), and these cases' store has none: \
+             crates/clax-server/tests/api_candidates.rs drives that wait through a daemon",
+        ),
         untagged: Maybe::Lacks(
-            "Clax's own provider has no answer that a call waits: none of its sessions' code \
-             builds one",
+            "Clax's own provider answers that a call waits only for draft.publish, which is \
+             tagged @waits: none of its sessions' code builds the answer for another operation",
         ),
         fail_once: Maybe::Has(Box::new(fail_once)),
         lifecycle: Maybe::Has(Box::new(lifecycle)),

@@ -169,7 +169,9 @@ async fn a_page_url_is_watched_read_and_waited_on() {
         "http://localhost:5173/settings"
     );
     let snap = read["threads"][0]["snapshot_path"].as_str().unwrap();
-    assert!(snap.ends_with("/versions/1/index.html"), "{snap}");
+    // Version 1's index.html as a file the agent opens (checked out of git).
+    assert!(snap.ends_with(&format!("/{aid}/1/index.html")), "{snap}");
+    assert!(std::fs::metadata(snap).unwrap().is_file(), "{snap}");
     assert_eq!(read["threads"][0]["addressed_pending"], false);
 
     let never = t

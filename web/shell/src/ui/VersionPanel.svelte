@@ -5,9 +5,15 @@
   // changelog. Escape or a press outside closes it.
   import { type RowInput, excerpt, versionRows } from "../view/version-rows";
   import { loadMarkdown } from "../view/md-load.svelte";
+  import { type CandidateBrief, candidateLine, namesOf, shownCandidates, whoProposed } from "../view/candidates-model";
 
-  let { input, hrefFor, onChoose, onClose }: { input: RowInput; hrefFor(n: number): string; onChoose(n: number): void; onClose(): void } = $props();
+  let { input, candidates = [], hrefFor, onChoose, onClose }: { input: RowInput; candidates?: CandidateBrief[]; hrefFor(n: number): string; onChoose(n: number): void; onClose(): void } = $props();
   const rows = $derived(versionRows(input));
+  // Above the current version: proposed versions still checking, and
+  // refused ones still kept, each opening its checks in Inspect.
+  const viewer = $derived({ me: input.me, owner: input.owner ?? false, names: namesOf(input.threads) });
+  const proposed = $derived(shownCandidates(candidates).map(c => ({ c, line: candidateLine(c, whoProposed(c.person, viewer)) })));
+  const inspectOf = (c: CandidateBrief) => `/inspect/${c.url.split("/")[3]}?tab=checks&cand=${encodeURIComponent(c.id)}`;
   // The addressed threads' titles show their first comments as text (`excerpt`).
   void loadMarkdown();
   const byId = $derived(new Map(input.threads.map(t => [t.id, t])));
@@ -29,6 +35,15 @@
 <div class="vmenu" role="dialog" aria-label={input.live ? "Snapshots" : "Versions"} tabindex="-1" bind:this={panel}
   onkeydown={e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onClose(); } }}>
   <ol>
+    {#each proposed as p (p.c.id)}
+      <li class={["vrow", "cand", p.line.tone]}>
+        <a href={inspectOf(p.c)} title="Open its checks in Inspect">
+          <span class="g">{p.line.tone === "checking" ? "…" : "×"}</span>
+          <span class="h">{p.line.title}<small>on v{p.c.base}</small></span>
+          <span class="cl">{p.line.sub}</span>
+        </a>
+      </li>
+    {/each}
     {#each rows as r (r.n)}
       <li class={["vrow", r.current && "cur"]}>
         <a href={hrefFor(r.n)} aria-current={r.current ? "page" : undefined} onclick={e => choose(e, r.n)}>
@@ -57,6 +72,9 @@
     .vrow .cl { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12px; color: var(--muted); align-items: center; }
     .pc i { font-style: normal; display: inline-block; width: 17px; height: 17px; border-radius: 50%; font: 600 10px/17px var(--font); text-align: center; background: var(--card); color: var(--fg); box-shadow: inset 0 0 0 1.5px var(--agent); }
     .pc.open i { box-shadow: inset 0 0 0 1.5px var(--you); }
+    .vrow.cand a { background: var(--card); }
+    .vrow.cand .g { color: var(--muted); }
+    .vrow.cand.refused .cl { color: var(--danger); }
     @media (max-width: 700px) { .vmenu { position: fixed; left: 0; right: 0; top: 56px; bottom: 52px; width: auto; max-height: none; box-shadow: none; border-width: 1px 0 0; border-radius: 0; } }
   }
 </style>
