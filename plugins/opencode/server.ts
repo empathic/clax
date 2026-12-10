@@ -17,7 +17,9 @@ const ROOT = dirname(fileURLToPath(import.meta.url));
 const WRAPPER = join(ROOT, "scripts", "ensure-clax.sh");
 const SKILL = join(ROOT, "skills", "clax", "SKILL.md");
 const AGENT = ["--agent", "opencode"];
-/** Where a followed session's ID is kept: `follow/<session ID>`. */
+/** Where a session that used Clax is kept, `follow/<session ID>`: true
+ * while it has a follower to start with the plugin, false once its Clax
+ * session has ended. */
 const FOLLOWED = "follow/";
 
 /** The skill's frontmatter `description`, and its text after the frontmatter. */
@@ -81,7 +83,7 @@ async function setup(ctx: Plugin.Context) {
 
   // One `clax feedback follow` per session; each line it prints is a
   // comment notice, which wakes the session. It exits 0 once the session's
-  // Clax session has ended; the session is then forgotten.
+  // Clax session has ended; the session's next turn end starts another.
   const follow = (sessionID: string) => {
     if (closing || followers.has(sessionID)) return;
     known.add(sessionID);
@@ -99,7 +101,7 @@ async function setup(ctx: Plugin.Context) {
     child.on("error", () => {});
     child.on("exit", (code) => {
       if (followers.get(sessionID) === child) followers.delete(sessionID);
-      if (code === 0 && !closing) void forget(sessionID);
+      if (code === 0 && !closing) void ctx.storage.set(FOLLOWED + sessionID, false).catch(() => {});
     });
   };
 
@@ -126,6 +128,9 @@ async function setup(ctx: Plugin.Context) {
           background: event.background,
           stop_hook_active: active,
         });
+        // `stop` joins the session: one whose Clax session had ended has
+        // one to follow again.
+        follow(sessionID);
         const said = out.trim() ? JSON.parse(out) : undefined;
         if (said?.decision !== "block" || typeof said.reason !== "string") return;
         await ctx.session.synthetic({ sessionID, text: said.reason, description: "Clax comments" });
@@ -160,7 +165,11 @@ async function setup(ctx: Plugin.Context) {
   let after: string | undefined;
   do {
     const page = await ctx.storage.scan({ prefix: FOLLOWED, after, limit: 100 }).catch(() => undefined);
-    for (const { key } of page?.entries ?? []) follow(key.slice(FOLLOWED.length));
+    for (const { key, value } of page?.entries ?? []) {
+      const sessionID = key.slice(FOLLOWED.length);
+      known.add(sessionID);
+      if (value !== false) follow(sessionID);
+    }
     after = page?.next;
   } while (after);
 

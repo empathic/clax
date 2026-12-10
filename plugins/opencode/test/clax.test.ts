@@ -80,7 +80,7 @@ function calls(h: string): string[] {
 
 /** A fake of the parts of opencode's plugin context the plugin uses. Every
  * call it records rechecks the conditions `until` waits for. */
-function fakeContext(opts: { stored?: string[]; noIdleHook?: boolean } = {}) {
+function fakeContext(opts: { stored?: string[]; ended?: string[]; noIdleHook?: boolean } = {}) {
   const waiting = new Set<() => void>();
   const changed = () => waiting.forEach((check) => check());
   const until = (cond: () => boolean) =>
@@ -97,7 +97,10 @@ function fakeContext(opts: { stored?: string[]; noIdleHook?: boolean } = {}) {
   const servers = new Map<string, Record<string, unknown>>();
   const skills: Record<string, unknown>[] = [];
   const synthetic: Record<string, unknown>[] = [];
-  const storage = new Map<string, unknown>((opts.stored ?? []).map((id) => [`follow/${id}`, true]));
+  const storage = new Map<string, unknown>([
+    ...(opts.stored ?? []).map((id): [string, unknown] => [`follow/${id}`, true]),
+    ...(opts.ended ?? []).map((id): [string, unknown] => [`follow/${id}`, false]),
+  ]);
   const removed: string[] = [];
   let toolHook: (event: { tool: string; sessionID: string }) => unknown = () => {};
   let idleHook: ((event: { sessionID: string; background: unknown[] }) => Promise<void>) | undefined;
@@ -236,14 +239,24 @@ test("cleanup stops every follower and keeps them for the next load, which start
   }
 });
 
-test("a follower that exits because its session ended is forgotten", { timeout: HANG_MS }, async () => {
-  home("ended");
-  const f = fakeContext();
+test("a session whose Clax session ended is followed again when its next turn ends", { timeout: HANG_MS }, async () => {
+  const h = home("ended");
+  const f = fakeContext({ ended: ["ses_old_done"] });
   const cleanup = await plugin.setup(f.ctx);
   try {
     f.toolCall("clax_publish", "ses_done");
-    await f.until(() => f.removed.includes("follow/ses_done"));
-    assert.equal(f.storage.has("follow/ses_done"), false);
+    await f.until(() => f.storage.get("follow/ses_done") === false);
+    assert.deepEqual(f.removed, [], "it stays known");
+    assert.equal(calls(h).filter((l) => l.startsWith("follow ")).length, 1, "the plugin's load starts no follower for an ended session");
+
+    for (const id of ["ses_done", "ses_old_done"]) {
+      const before = calls(h).length;
+      await f.idle(id);
+      await f.until(() => calls(h).length === before + 2);
+      const [stop, follow] = calls(h).slice(before);
+      assert.match(stop, new RegExp(`^hook stop \\{"session_id":"${id}","cwd":"/tmp/project",`));
+      assert.match(follow, new RegExp(`^follow \\d+ feedback follow --agent opencode --harness-session ${id}$`));
+    }
   } finally {
     await cleanup();
   }
