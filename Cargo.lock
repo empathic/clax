@@ -108,6 +108,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "antithesis-instrumentation"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "009bd9354d773dea6b85c08fa0d929ff6c52003cbe3cf496614eff79d2895eb5"
+dependencies = [
+ "cc",
+]
+
+[[package]]
+name = "antithesis_sdk"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "767249b21dcb1930549bab6dc7551881730c1ad813fa7cdd2933ffd50762490b"
+dependencies = [
+ "libc",
+ "libloading",
+ "linkme",
+ "once_cell",
+ "rand 0.8.8",
+ "rand_core 0.6.4",
+ "rustc_version_runtime",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "anyhow"
 version = "1.0.104"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -459,7 +485,7 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "clax-bot"
-version = "0.7.1"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -484,7 +510,7 @@ dependencies = [
 
 [[package]]
 name = "clax-bot-js"
-version = "0.7.1"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "clax-bot-sandbox",
@@ -498,7 +524,7 @@ dependencies = [
 
 [[package]]
 name = "clax-bot-sandbox"
-version = "0.7.1"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "oxc_allocator",
@@ -511,7 +537,7 @@ dependencies = [
 
 [[package]]
 name = "clax-cli"
-version = "0.7.1"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -540,7 +566,7 @@ dependencies = [
 
 [[package]]
 name = "clax-commands"
-version = "0.7.1"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -571,7 +597,7 @@ dependencies = [
 
 [[package]]
 name = "clax-content-git"
-version = "0.7.1"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -586,7 +612,7 @@ dependencies = [
 
 [[package]]
 name = "clax-core"
-version = "0.7.1"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -634,7 +660,7 @@ dependencies = [
 
 [[package]]
 name = "clax-embed"
-version = "0.7.1"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -660,7 +686,7 @@ dependencies = [
 
 [[package]]
 name = "clax-embedded"
-version = "0.7.1"
+version = "0.9.0"
 dependencies = [
  "rust-embed",
  "sha2",
@@ -668,15 +694,17 @@ dependencies = [
 
 [[package]]
 name = "clax-fake-exe"
-version = "0.7.1"
+version = "0.9.0"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "clax-fleet"
-version = "0.7.1"
+version = "0.9.0"
 dependencies = [
+ "antithesis-instrumentation",
+ "antithesis_sdk",
  "anyhow",
  "axum",
  "bytes",
@@ -708,7 +736,7 @@ dependencies = [
 
 [[package]]
 name = "clax-git"
-version = "0.7.1"
+version = "0.9.0"
 dependencies = [
  "axum",
  "miniz_oxide",
@@ -722,7 +750,7 @@ dependencies = [
 
 [[package]]
 name = "clax-hooks"
-version = "0.7.1"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "clax-core",
@@ -735,7 +763,7 @@ dependencies = [
 
 [[package]]
 name = "clax-http"
-version = "0.7.1"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -771,7 +799,7 @@ dependencies = [
 
 [[package]]
 name = "clax-mcp"
-version = "0.7.1"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -800,7 +828,7 @@ dependencies = [
 
 [[package]]
 name = "clax-realtime"
-version = "0.7.1"
+version = "0.9.0"
 dependencies = [
  "bytes",
  "chrono",
@@ -834,7 +862,7 @@ dependencies = [
 
 [[package]]
 name = "clax-rt"
-version = "0.7.1"
+version = "0.9.0"
 dependencies = [
  "futures-channel",
  "futures-util",
@@ -847,7 +875,7 @@ dependencies = [
 
 [[package]]
 name = "clax-sample"
-version = "0.7.1"
+version = "0.9.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -870,7 +898,7 @@ dependencies = [
 
 [[package]]
 name = "clax-server"
-version = "0.7.1"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -925,7 +953,7 @@ dependencies = [
 
 [[package]]
 name = "clax-store"
-version = "0.7.1"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -952,7 +980,7 @@ dependencies = [
 
 [[package]]
 name = "clax-surface"
-version = "0.7.1"
+version = "0.9.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -960,7 +988,7 @@ dependencies = [
 
 [[package]]
 name = "clax-testkit"
-version = "0.7.1"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1935,6 +1963,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
 
 [[package]]
+name = "libloading"
+version = "0.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55"
+dependencies = [
+ "cfg-if",
+ "windows-link",
+]
+
+[[package]]
 name = "libredox"
 version = "0.1.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1952,6 +1990,26 @@ dependencies = [
  "cc",
  "pkg-config",
  "vcpkg",
+]
+
+[[package]]
+name = "linkme"
+version = "0.3.38"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10a4e12fd3f6b22d5bc28beccac0f53bb35db4a897c6ddb709c4a0161f72eb6e"
+dependencies = [
+ "linkme-impl",
+]
+
+[[package]]
+name = "linkme-impl"
+version = "0.3.38"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22cd04c256b1cd686a45898c8fd150c79b801d96a3eb7bae1075f9eb3b4b85c1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.6",
 ]
 
 [[package]]
@@ -2710,11 +2768,22 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "rand"
+version = "0.8.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e058c7de0b26af77780c769414d6257830bb240f3c38477dbc2c16e5f54d6d4c"
+dependencies = [
+ "libc",
+ "rand_chacha 0.3.1",
+ "rand_core 0.6.4",
+]
+
+[[package]]
+name = "rand"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9ef1d0d795eb7d84685bca4f72f3649f064e6641543d3a8c415898726a57b41"
 dependencies = [
- "rand_chacha",
+ "rand_chacha 0.9.0",
  "rand_core 0.9.5",
 ]
 
@@ -2731,12 +2800,31 @@ dependencies = [
 
 [[package]]
 name = "rand_chacha"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e6c10a63a0fa32252be49d21e7709d4d4baf8d231c2dbce1eaa8141b9b127d88"
+dependencies = [
+ "ppv-lite86",
+ "rand_core 0.6.4",
+]
+
+[[package]]
+name = "rand_chacha"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d3022b5f1df60f26e1ffddd6c66e8aa15de382ae63b3a0c1bfc0e4d3e3f325cb"
 dependencies = [
  "ppv-lite86",
  "rand_core 0.9.5",
+]
+
+[[package]]
+name = "rand_core"
+version = "0.6.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ec0be4795e2f6a28069bec0b5ff3e2ac9bafc99e6a9a7dc3547996c5c816922c"
+dependencies = [
+ "getrandom 0.2.17",
 ]
 
 [[package]]
@@ -3051,6 +3139,25 @@ name = "rustc-hash"
 version = "2.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b1e7f9a428571be2dc5bc0505c13fb6bf936822b894ec87abf8a08a4e51742d"
+
+[[package]]
+name = "rustc_version"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
+dependencies = [
+ "semver",
+]
+
+[[package]]
+name = "rustc_version_runtime"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2dd18cd2bae1820af0b6ad5e54f4a51d0f3fcc53b05f845675074efcc7af071d"
+dependencies = [
+ "rustc_version",
+ "semver",
+]
 
 [[package]]
 name = "rustix"

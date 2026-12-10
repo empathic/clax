@@ -33,9 +33,11 @@ const FLAGS: &[&str] = &["--dangerously-load-development-channels", "--channels"
 pub const INSTRUCTIONS: &str = "Clax sends comment notices as <channel source=\"plugin:clax:clax\" \
 artifact_id=\"...\" thread_id=\"...\" comment_id=\"...\">. A notice says only that a person sent \
 you a comment on a Clax artifact; it does not contain the comment. Call comments_read with \
-url_or_id set to artifact_id and thread_id set to thread_id, act on the comment, answer with \
-comments_reply, and call comments_resolve when done. If you have already handled that thread, do \
-nothing. Nothing is sent back over the channel.";
+url_or_id set to artifact_id and thread_id set to thread_id, act on the comment and answer with \
+comments_reply. Call comments_resolve only if all three are true: this comment asked you to \
+change something, you made the whole change, and your reply asks the person nothing. If any is \
+false or you are unsure, leave the thread open; that covers a question, a discussion, and a \
+change you declined or only partly made. If you have already handled that thread, do nothing. Nothing is sent back over the channel.";
 
 /// Added to the server instructions in place of [`INSTRUCTIONS`] when the
 /// launch flag is absent: no channel notice will come.
