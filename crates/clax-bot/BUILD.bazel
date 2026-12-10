@@ -10,8 +10,12 @@ cargo_package(
     # (tests/outside.rs), the design's example surface files, whose
     # prompts a golden pins (src/prompt/live.rs), and the Pack API
     # reference's example pack, whose prompt with its skill and whose
-    # agent's prompt goldens pin (src/prompt/packs.rs, src/prompt/agent.rs).
+    # agent's prompt goldens pin (src/prompt/packs.rs, src/prompt/agent.rs),
+    # and the page contract's type definitions, which Clax's own guides
+    # and the prompt's section on what a page can do are checked against
+    # (src/skills/builtin.rs, src/prompt/capabilities.rs).
     test_compile_data = glob(["tests/common/*.rs"]) + [
+        "//web:contract_files",
         "//crates/clax-pack:board_fixture",
         "//docs:claxbot_surface_examples",
         "//docs:claxbot_surfaces_contract",

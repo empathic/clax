@@ -2,7 +2,7 @@
 //! lists, or refuses the version, and keeps every tree it is given.
 
 use crate::Store;
-use clax_core::packs::{PackRefused, VersionCheck, VersionPack, VersionTree};
+use clax_core::packs::{PackBrought, PackRefused, VersionCheck, VersionPack, VersionTree};
 use clax_core::{ArtifactId, Result};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -98,6 +98,47 @@ impl VersionCheck for Check {
                 }
             })
             .collect())
+    }
+
+    /// Each pack brings its `pack.json`'s `needs`, no dependency, the one
+    /// thread operation `<name>.cards`, and its files but `cases/`.
+    async fn brought(
+        &self,
+        tree: &VersionTree<'_>,
+        packs: &[VersionPack],
+    ) -> Result<Vec<PackBrought>> {
+        let mut out = Vec::new();
+        for p in packs {
+            let dir = format!("packs/{}/", p.name);
+            let mut texts = BTreeMap::new();
+            for path in tree.files.keys() {
+                let Some(rel) = path.strip_prefix(&dir) else {
+                    continue;
+                };
+                if rel.starts_with("cases/") {
+                    continue;
+                }
+                if let Some(bytes) = tree.read(path).await? {
+                    texts.insert(
+                        rel.to_string(),
+                        String::from_utf8_lossy(&bytes).into_owned(),
+                    );
+                }
+            }
+            let needs = texts
+                .get("pack.json")
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok())
+                .and_then(|m| m.get("needs").cloned())
+                .unwrap_or_else(|| serde_json::json!({}));
+            out.push(PackBrought {
+                name: p.name.clone(),
+                needs,
+                deps: BTreeMap::new(),
+                thread_ops: vec![format!("{}.cards", p.name)],
+                texts,
+            });
+        }
+        Ok(out)
     }
 }
 

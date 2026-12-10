@@ -36,15 +36,13 @@ use clax_store::roles::OWNER;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-/// A run's pack calls on the daemon: the library runtime's documents and
-/// reach (`clax_bot::library::LibraryEnv`). Native only: the hosted Worker
-/// binds no pack.
-#[cfg(not(target_arch = "wasm32"))]
+/// A run's pack calls: the library runtime's documents and reach
+/// (`clax_bot::library::LibraryEnv`).
 pub mod library;
 
 /// Where a run's page calls go: an open page of the run's clax and person
-/// (`clax_bot::page_calls::PageRoute`). Native only, as packs are.
-#[cfg(not(target_arch = "wasm32"))]
+/// (`clax_bot::page_calls::PageRoute`), through the pages' hub
+/// (`AppState::bot_pages`) a daemon and a Worker each keep.
 pub mod pages;
 
 /// The sandbox of a build without one (`native-sandbox` off, Android and
@@ -90,7 +88,10 @@ pub fn sandbox() -> Arc<dyn Sandbox> {
 /// The longest one script may keep [`sandbox`]'s engine busy under the
 /// default limits: the larger of the CPU budget times the watchdog's factor
 /// and its floor (`clax_bot_js::Watchdog::default`), past which the run is
-/// stopped from outside; zero for a build without a sandbox.
+/// stopped from outside; zero for a build without a sandbox, the Worker's
+/// included: its sandbox is the Worker's own (`crates/clax-worker`), which
+/// gives its packs' tests its watchdog's
+/// (`crate::pack_tests::SandboxTests::with_case_wall`).
 #[must_use]
 pub fn sandbox_case_wall() -> std::time::Duration {
     #[cfg(all(
@@ -112,24 +113,31 @@ pub fn sandbox_case_wall() -> std::time::Duration {
     }
 }
 
-/// The name of the engine [`sandbox`] runs scripts in, as a pack's test
-/// results name their build (`clax_pack_run::build_key`): `quickjs`, or
-/// `none` for a build without a sandbox.
+/// The name of the engine this build runs scripts in, as a pack's test
+/// results name their build (`clax_pack_run::build_key`): `quickjs` for
+/// [`sandbox`]'s; on wasm32 [`WORKER_ENGINE`], the Worker's own sandbox
+/// (`crates/clax-worker`), which a build for wasm32 serves alone; `none`
+/// for a build without a sandbox.
 #[must_use]
 pub fn sandbox_engine() -> &'static str {
-    if cfg!(all(
+    if cfg!(target_arch = "wasm32") {
+        WORKER_ENGINE
+    } else if cfg!(all(
         feature = "native-sandbox",
-        not(any(
-            target_arch = "wasm32",
-            target_os = "android",
-            target_os = "ios"
-        ))
+        not(any(target_os = "android", target_os = "ios"))
     )) {
         "quickjs"
     } else {
         "none"
     }
 }
+
+/// The engine of the Worker's sandbox, a V8 isolate the Worker Loader
+/// loads for each script (`crates/clax-worker/src/sandbox`): a pack's
+/// test results kept on the Worker are never read by a QuickJS build, nor
+/// the other way round, as the two engines differ (that crate's
+/// `PLATFORM_DIFFERENCES`).
+pub const WORKER_ENGINE: &str = "workers-v8";
 
 /// The [`Caller`] the person a run acts for is: the owner (by hand), or
 /// the connected person by their row; `None` when they are no longer one.
@@ -184,30 +192,34 @@ fn announce(state: &AppState, id: &ArtifactId, written: &[Written]) {
 /// announcement), on a task of its own: a run cancelled while the write is
 /// in the store stops waiting for it (the sandbox drops the host call),
 /// never the write, its row or its announcement. A task that ends without
-/// an outcome is `WriteFailed::Unknown`.
+/// an outcome is `WriteFailed::Unknown`, its text `what` "stopped before
+/// its outcome was recorded".
 #[cfg(not(target_arch = "wasm32"))]
-async fn on_own_task<F>(job: F) -> Result<clax_store::Journaled, WriteFailed>
+async fn on_own_task<T, F>(what: &str, job: F) -> Result<T, WriteFailed>
 where
-    F: std::future::Future<Output = Result<clax_store::Journaled, WriteFailed>> + Send + 'static,
+    F: std::future::Future<Output = Result<T, WriteFailed>> + Send + 'static,
+    T: Send + 'static,
 {
-    own_task_outcome(clax_rt::spawn(job).await)
+    own_task_outcome(what, clax_rt::spawn(job).await)
 }
 
 /// [`on_own_task`] on a Worker, where a task need not be `Send`.
 #[cfg(target_arch = "wasm32")]
-async fn on_own_task<F>(job: F) -> Result<clax_store::Journaled, WriteFailed>
+async fn on_own_task<T, F>(what: &str, job: F) -> Result<T, WriteFailed>
 where
-    F: std::future::Future<Output = Result<clax_store::Journaled, WriteFailed>> + 'static,
+    F: std::future::Future<Output = Result<T, WriteFailed>> + 'static,
+    T: 'static,
 {
-    own_task_outcome(clax_rt::spawn(job).await)
+    own_task_outcome(what, clax_rt::spawn(job).await)
 }
 
-fn own_task_outcome(
-    out: Result<Result<clax_store::Journaled, WriteFailed>, clax_rt::JoinError>,
-) -> Result<clax_store::Journaled, WriteFailed> {
+fn own_task_outcome<T>(
+    what: &str,
+    out: Result<Result<T, WriteFailed>, clax_rt::JoinError>,
+) -> Result<T, WriteFailed> {
     out.unwrap_or_else(|e| {
         Err(WriteFailed::Unknown(clax_core::CoreError::InvalidContext(
-            format!("the write stopped before its outcome was recorded: {e}"),
+            format!("{what} stopped before its outcome was recorded: {e}"),
         )))
     })
 }
@@ -968,7 +980,7 @@ impl BotHost for ServerHost {
                     args.to_vec(),
                 );
                 Ok(Box::new(move |entry: CallEntry| {
-                    Box::pin(on_own_task(async move {
+                    Box::pin(on_own_task("the write", async move {
                         let id =
                             ArtifactId::parse(&run.artifact_id).map_err(WriteFailed::Refused)?;
                         let s = |i: usize| {
@@ -1160,7 +1172,7 @@ impl BotHost for ServerHost {
             name.to_string(),
         );
         Ok(Box::new(move |entry: CallEntry| {
-            Box::pin(on_own_task(async move {
+            Box::pin(on_own_task("the write", async move {
                 // The state lives in the artifact's own store: the commit
                 // and its journal entry go the one way such writes go.
                 let (e, r, id_ref) = (entry.clone(), run.clone(), &id);
@@ -1611,45 +1623,14 @@ pub fn driver_with_web(
     );
     // A run bound to a clax's pack calls its library in the daemon's
     // sandbox (`clax_bot::library`), its documents the run's artifact's
-    // as its person. A hosted daemon binds no pack: it runs no author's
-    // code (`packs`, below).
-    let packs = state.hosted.is_none();
-    if packs {
-        let env: Arc<dyn clax_bot::library::LibraryEnv> = Arc::new(library::ServerLibraryEnv::new(
-            ServerHost::new(state.clone()),
-        ));
-        // The operations a pack's manifest gives the open page go to an
-        // open page of the run's clax and person, through the pages' hub.
-        let page_calls = Arc::new(clax_bot::page_calls::PageCalls::new(
-            state.bot_pages.broker().clone(),
-            deps.policy.clone(),
-            Arc::new(pages::ServerPages::new(state.clone())),
-        ));
-        let libraries: Arc<dyn clax_bot::Resolver> = Arc::new(
-            clax_bot::library::LibraryResolver::new(
-                state.store.clone(),
-                env.clone(),
-                deps.sandbox.clone(),
-            )
-            .with_pages(page_calls),
-        );
-        // A run told of a pack's skills reads them through the core
-        // surface `skills`, from the texts kept by the hash it is bound
-        // to, behind the gate of its library calls.
-        deps.providers.register(
-            clax_bot::skills::SKILLS_SURFACE,
-            Arc::new(clax_bot::skills::SkillsProvider::new(Arc::new(
-                clax_bot::skills::StoreSkills::new(state.store.clone(), env),
-            ))),
-        );
-        deps.providers
-            .set_resolver(Arc::new(clax_bot::registry::Chain(vec![
-                libraries,
-                registrations,
-            ])));
-    } else {
-        deps.providers.set_resolver(registrations);
-    }
+    // as its person: on every native daemon, local or hosted.
+    let page_calls = page_calls(state, deps.policy.clone());
+    let libraries = pack_libraries(&mut deps, state, Some(page_calls));
+    deps.providers
+        .set_resolver(Arc::new(clax_bot::registry::Chain(vec![
+            libraries,
+            registrations,
+        ])));
     let driver = Arc::new(clax_bot::Driver::new(
         clax_store::bot_runs::DriverId::mint(),
         Arc::new(deps),
@@ -1689,9 +1670,63 @@ pub fn driver_with_web(
             let hub: Arc<dyn clax_http::bot_joins::JoinedSurfaces> = state.bot_surfaces.clone();
             hub
         }),
-        packs,
+        packs: true,
     });
     driver
+}
+
+/// Where a run's page operations go, under `policy` (a driver's): the
+/// operations a pack's manifest gives the open page go to an open page of
+/// the run's clax and person, through the pages' hub
+/// (`AppState::bot_pages`). What a host's library resolver is given
+/// (`clax_bot::library::LibraryResolver::with_pages`): the daemon's
+/// ([`driver_with_web`]) and the Worker's.
+#[must_use]
+pub fn page_calls(
+    state: &AppState,
+    policy: Arc<dyn clax_bot::policy::RunPolicy>,
+) -> Arc<clax_bot::page_calls::PageCalls> {
+    Arc::new(clax_bot::page_calls::PageCalls::new(
+        state.bot_pages.broker().clone(),
+        policy,
+        Arc::new(pages::ServerPages::new(state.clone())),
+    ))
+}
+
+/// Makes the runs `deps` drives on `state` bind the clax's packs
+/// (`clax_bot::library`), as the daemon's and the Worker's drivers do: a
+/// run bound to a pack calls its library in `deps.sandbox`, its documents
+/// the run's artifact's as its person ([`library::ServerLibraryEnv`]); the
+/// operations a pack's manifest gives the open page go through `pages`
+/// (none: they answer `unavailable`); and a run told of a pack's skills
+/// reads them through the core surface `skills`, from the texts kept by
+/// the hash it is bound to, behind the gate of its library calls (its
+/// provider registered here). Answers the resolver of pack bindings, for
+/// the caller to set alone or chained with its others.
+pub fn pack_libraries(
+    deps: &mut clax_bot::Deps,
+    state: &AppState,
+    pages: Option<Arc<clax_bot::page_calls::PageCalls>>,
+) -> Arc<dyn clax_bot::Resolver> {
+    let env: Arc<dyn clax_bot::library::LibraryEnv> = Arc::new(library::ServerLibraryEnv::new(
+        ServerHost::new(state.clone()),
+    ));
+    let resolver = clax_bot::library::LibraryResolver::new(
+        state.store.clone(),
+        env.clone(),
+        deps.sandbox.clone(),
+    );
+    let resolver = match pages {
+        Some(pages) => resolver.with_pages(pages),
+        None => resolver,
+    };
+    deps.providers.register(
+        clax_bot::skills::SKILLS_SURFACE,
+        Arc::new(clax_bot::skills::SkillsProvider::new(Arc::new(
+            clax_bot::skills::StoreSkills::new(state.store.clone(), env),
+        ))),
+    );
+    Arc::new(resolver)
 }
 
 /// Which of ClaxBot's web operations are configured on this host now:

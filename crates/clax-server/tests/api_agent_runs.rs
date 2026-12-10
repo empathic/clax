@@ -232,26 +232,6 @@ async fn the_owner_s_agent_starts_the_groomer_holding_the_pack_alone() {
     .await;
     let d = daemon(&fake).await;
     let aid = d.board().await;
-    // Waiting for approval: refused with the resolver's code, saying so.
-    let (s, v) = d
-        .start(
-            &aid,
-            json!({"agent": "board/groomer", "request": {"ask": "Tidy"}}),
-        )
-        .await;
-    assert_eq!(
-        (s, v["error"]["code"].as_str()),
-        (400, Some("unknown_agent")),
-        "{v}"
-    );
-    assert_eq!(
-        v["error"]["message"],
-        format!(
-            "board/groomer: the pack `board` waits for approval at {BOARD_HASH}; approve it \
-             in Clax (Review, on the bar on the clax's page that names it)"
-        ),
-        "{v}"
-    );
     // A pack the clax has not.
     let (s, v) = d
         .start(
@@ -337,7 +317,7 @@ async fn the_owner_s_agent_starts_the_groomer_holding_the_pack_alone() {
     let board_at = clax_block
         .find(
             "\n# board\n\nSkills for these operations, read with `clax.skills.read(name)` \
-             when they help:\n- `wip-limits`: How to move cards without breaking a column's \
+             when they help:\n- `board/wip-limits`: How to move cards without breaking a column's \
              work-in-progress limit.\n",
         )
         .unwrap_or_else(|| panic!("the board's section lists wip-limits: {clax_block}"));
@@ -621,7 +601,7 @@ async fn a_run_keeps_its_hash_and_its_variant_s_copy() {
         d.bindings(&rid2).of("board").unwrap().hash(),
         Some(h2.as_str())
     );
-    // Withdrawn: refused at start.
+    // A withdrawal takes nothing out of force: a start still takes it.
     let (s, _) = d
         .send(
             Method::DELETE,
@@ -636,18 +616,11 @@ async fn a_run_keeps_its_hash_and_its_variant_s_copy() {
             json!({"agent": "board/groomer", "request": {"ask": "Tidy"}}),
         )
         .await;
+    assert_eq!(s, 201, "{v}");
+    let rid3 = v["run"]["id"].as_str().unwrap().to_string();
     assert_eq!(
-        (s, v["error"]["code"].as_str()),
-        (400, Some("unknown_agent")),
-        "{v}"
-    );
-    assert_eq!(
-        v["error"]["message"],
-        format!(
-            "board/groomer: the approval of the pack `board` at {h2} was withdrawn; approve \
-             it again in Clax to use it"
-        ),
-        "{v}"
+        d.bindings(&rid3).of("board").unwrap().hash(),
+        Some(h2.as_str())
     );
 }
 
@@ -1288,4 +1261,106 @@ async fn a_run_of_an_agent_shows_the_agent_working_on_its_clax() {
     );
     assert_eq!(shown.last(), Some(&Vec::new()), "{shown:?}");
     assert!(d.ts.working.for_artifact(&aid).is_empty());
+}
+
+/// On a hosted Clax the clax's maker stands where the owner stands on a
+/// person's own Clax: Mia starts her board's agents from her browser, and
+/// may leave a variant's version out; Bo, a collaborator who may send her
+/// clax's threads, starts them acting as himself but must name the
+/// version. Neither reads the other's run, and the instance's admin, who
+/// did not make the clax, reads neither.
+#[tokio::test]
+async fn on_a_hosted_clax_the_maker_may_omit_a_variant_s_version_and_runs_stay_their_starter_s() {
+    let fake = FakeMessages::start(vec![]).await;
+    let slot = Arc::new(Mutex::new(None));
+    let kept = slot.clone();
+    let h = clax_testkit::hosted::Hosted::new(START, move |state| {
+        *kept.lock().unwrap() = Some(clax_server::bot::driver(state));
+    })
+    .await;
+    h.ts.store
+        .set_bot_settings(
+            &AuditCtx::DAEMON,
+            &[(
+                clax_store::bot_settings::Setting::BaseUrl,
+                Some(json!(fake.base)),
+            )],
+        )
+        .unwrap();
+    let admin = h.owner().await;
+    let (s, v) = h
+        .api(
+            &admin,
+            Method::PUT,
+            "/api/admin/provider/key",
+            Some(json!({"key": KEY})),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let mia = h.person(&admin, "Mia", None).await;
+    let bo = h
+        .person(&admin, "Bo", Some(json!("clax:collaborator")))
+        .await;
+    for b in [&mia, &bo] {
+        h.claxbot_for(&admin, b).await;
+    }
+    let mut files = board_files(&[]);
+    files["index.html"] = json!({"content": "<p>board</p>"});
+    let aid = h.made_by(&mia, "Board", files).await.unwrap();
+    let (s, v) = h
+        .api(
+            &mia,
+            Method::PUT,
+            &format!("/api/artifacts/{aid}/pack-approvals/board"),
+            Some(json!({"version": 1, "hash": BOARD_HASH})),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    h.share(&mia, &aid, &bo, "editor").await;
+    let (s, v) = h
+        .api(
+            &mia,
+            Method::PUT,
+            &format!("/api/artifacts/{aid}/docs/clax:agents/triage-mine"),
+            Some(json!({"data": triage()})),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let version = v["doc"]["version"].as_u64().unwrap();
+    let start = |b, body: Value| {
+        let (h, path) = (&h, format!("/api/artifacts/{aid}/agent-runs"));
+        async move { h.api(b, Method::POST, &path, Some(body)).await }
+    };
+    let variant = json!({"agent": "clax:agents/triage-mine", "request": {"ask": "Triage"}});
+    let (s, v) = start(&mia, variant.clone()).await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(v["run"]["variant"]["version"], version, "{v}");
+    let mias = v["run"]["id"].as_str().unwrap().to_string();
+    let (s, v) = start(&bo, variant.clone()).await;
+    assert_eq!(
+        (s, v["error"]["code"].as_str()),
+        (400, Some("version_required")),
+        "{v}"
+    );
+    let mut pinned = variant;
+    pinned["version"] = json!(version);
+    let (s, v) = start(&bo, pinned).await;
+    assert_eq!(s, 201, "{v}");
+    let bos = v["run"]["id"].as_str().unwrap().to_string();
+    assert_eq!(h.ts.store.run(&bos).unwrap().unwrap().person, bo.pid);
+    assert_eq!(h.ts.store.run(&mias).unwrap().unwrap().person, mia.pid);
+    let get = |b, rid: &str| {
+        let (h, path) = (&h, format!("/api/artifacts/{aid}/agent-runs/{rid}"));
+        async move { h.api(b, Method::GET, &path, None).await }
+    };
+    assert_eq!(get(&mia, &mias).await.0, 200);
+    assert_eq!(get(&bo, &bos).await.0, 200);
+    assert_eq!(get(&mia, &bos).await.0, 404);
+    assert_eq!(get(&bo, &mias).await.0, 404);
+    // The instance's admin oversees it at most: never its agent or result.
+    let (s, v) = get(&admin, &mias).await;
+    assert!(
+        s == 404 || (s == 200 && v["run"]["agent"].is_null() && v["run"]["result"].is_null()),
+        "{s}: {v}"
+    );
 }

@@ -1,6 +1,6 @@
-//! The packs' tests in a native daemon's version check (the Pack API
-//! reference, 9.2; the packs design, section 5, "Cases"): a version is
-//! recorded only when every pack it carries passes its cases.
+//! The packs' tests in a version check, a local daemon's or the Worker's
+//! (the Pack API reference, 9.2; the packs design, section 5, "Cases"): a
+//! version is recorded only when every pack it carries passes its cases.
 //!
 //! - **Where.** [`crate::packs::PackCheck`] asks [`Tests::check`] after the
 //!   packs pass their static checks, under the artifact's content lock and
@@ -11,7 +11,9 @@
 //!   on a scratch store of its own, in the sandbox ClaxBot's scripts run in
 //!   ([`crate::bot::sandbox`]), under that sandbox's default limits: never
 //!   on the clax's documents. They run on the runtime that installed the
-//!   check, on a thread of its blocking pool, never on an async worker.
+//!   check, on a thread of its blocking pool, never on an async worker; on
+//!   the Worker, which has neither, in the check's own future, in its
+//!   Worker Loader sandbox ([`SandboxTests::with_case_wall`]).
 //! - **Kept.** Each pack's result is kept by its hash, its Pack API version
 //!   and the build ([`clax_pack_run::build_key`], [`PackTests::build`]) in
 //!   `pack_test_results` (`clax_store::pack_tests`). A `passed` hash runs
@@ -22,7 +24,13 @@
 //!   passes. A pack the clax's current version (for a fork, its
 //!   source's) carries at the same hash is not judged again at a publish:
 //!   failed on this build, it is out of force alone ([`Tests::bindable`]),
-//!   and the clax still takes versions. Only library tests run at a publish: a pack with none (no
+//!   and the clax still takes versions.
+//! - **Only a passed hash runs.** A hash may be approved, come into force,
+//!   or bind into a new run or a page's registration only once its tests
+//!   passed on this build ([`Tests::bindable`]): one accepted undecided
+//!   ("publish anyway") is published and waits; after a new build, a hash
+//!   in force binds nothing until its suite, started in the background by
+//!   the first request that needs it, passes there. Only library tests run at a publish: a pack with none (no
 //!   case, or evals alone) runs nothing and is kept `passed` with `total`
 //!   0, and an eval is never listed in a report.
 //! - **Refused.** A version with a failed case is refused `tests_failed`
@@ -43,7 +51,7 @@ use chrono::{DateTime, Utc};
 use clax_bot_sandbox::Sandbox;
 use clax_core::ArtifactId;
 use clax_core::packs::{
-    CODE_TESTS_FAILED, CODE_TESTS_INCONCLUSIVE, PackRefused, VersionPack, VersionTree,
+    Bindable, CODE_TESTS_FAILED, CODE_TESTS_INCONCLUSIVE, PackRefused, VersionPack, VersionTree,
 };
 use clax_core::working::Clock;
 use clax_core::{CoreError, Result};
@@ -87,10 +95,18 @@ pub fn daemon_build() -> String {
 pub type CaseResults = Vec<(String, Verdict, Observed)>;
 
 /// What runs a pack's cases.
-#[async_trait::async_trait]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 pub trait PackTests: Send + Sync {
     /// The build the results are kept under ([`clax_pack_run::build_key`]).
     fn build(&self) -> String;
+
+    /// The longest one library test may keep its sandbox busy before the
+    /// sandbox's watchdog stops it ([`Tests::budget`]): this build's
+    /// [`crate::bot::sandbox_case_wall`] unless the runner says otherwise.
+    fn case_wall(&self) -> Duration {
+        crate::bot::sandbox_case_wall()
+    }
 
     /// The library tests of `pack` named in `names`, run and judged;
     /// `packs` are the version's valid packs, those `pack` depends on
@@ -98,13 +114,35 @@ pub trait PackTests: Send + Sync {
     async fn run(&self, pack: &ValidPack, packs: &[ValidPack], names: &[String]) -> CaseResults;
 }
 
+/// The sandbox [`SandboxTests`] runs the cases in, `Send + Sync` as
+/// [`PackTests`] is: the sandbox itself natively; on a Worker, whose
+/// sandbox holds JavaScript values, in a `SendWrapper`, as
+/// `crate::bot::DriverRuns` keeps its driver.
+#[cfg(not(target_arch = "wasm32"))]
+type SharedSandbox = Arc<dyn Sandbox>;
+#[cfg(target_arch = "wasm32")]
+type SharedSandbox = send_wrapper::SendWrapper<Arc<dyn Sandbox>>;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn shared(sandbox: Arc<dyn Sandbox>) -> SharedSandbox {
+    sandbox
+}
+
+#[cfg(target_arch = "wasm32")]
+fn shared(sandbox: Arc<dyn Sandbox>) -> SharedSandbox {
+    send_wrapper::SendWrapper::new(sandbox)
+}
+
 /// The cases of a pack in a sandbox ([`clax_pack_run::run_cases`]).
 pub struct SandboxTests {
-    sandbox: Arc<dyn Sandbox>,
+    sandbox: SharedSandbox,
     build: String,
+    /// [`PackTests::case_wall`] of `sandbox`.
+    case_wall: Duration,
     /// The runtime the cases run on when the check is called off one: a
     /// store worker's thread.
-    runtime: Option<tokio::runtime::Handle>,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    runtime: Option<clax_rt::Handle>,
 }
 
 impl SandboxTests {
@@ -113,10 +151,22 @@ impl SandboxTests {
     #[must_use]
     pub fn new(sandbox: Arc<dyn Sandbox>, engine: &str) -> SandboxTests {
         SandboxTests {
-            sandbox,
+            sandbox: shared(sandbox),
             build: build_key(engine),
+            case_wall: crate::bot::sandbox_case_wall(),
             // A store worker that runs the check is on no runtime.
-            runtime: tokio::runtime::Handle::try_current().ok(),
+            runtime: clax_rt::Handle::try_current().ok(),
+        }
+    }
+
+    /// The same, a case's longest busy time `wall` (its sandbox's
+    /// watchdog): for a sandbox that is not [`crate::bot::sandbox`], the
+    /// Worker's.
+    #[must_use]
+    pub fn with_case_wall(self, wall: Duration) -> SandboxTests {
+        SandboxTests {
+            case_wall: wall,
+            ..self
         }
     }
 
@@ -146,33 +196,45 @@ pub fn undecided(pack: &ValidPack, names: &[String], why: &str) -> CaseResults {
         .collect()
 }
 
-#[async_trait::async_trait]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl PackTests for SandboxTests {
     fn build(&self) -> String {
         self.build.clone()
     }
 
+    fn case_wall(&self) -> Duration {
+        self.case_wall
+    }
+
     async fn run(&self, pack: &ValidPack, packs: &[ValidPack], names: &[String]) -> CaseResults {
-        let (sandbox, owned, picked) = (self.sandbox.clone(), pack.clone(), names.to_vec());
+        let (sandbox, owned, picked) = (Arc::clone(&self.sandbox), pack.clone(), names.to_vec());
         let deps = packs.to_vec();
         let job = move || async move {
             clax_pack_run::run_cases(sandbox.as_ref(), &owned, &deps, &picked).await
         };
+        // A Worker has one event loop and no blocking pool: the cases run
+        // in the check's own future.
+        #[cfg(target_arch = "wasm32")]
+        {
+            job().await
+        }
         // Awaited on a runtime: run there. A store worker's thread, or a
         // synchronous store method's, drives the check itself, so the
         // cases go to the runtime's blocking pool instead.
-        if tokio::runtime::Handle::try_current().is_ok()
-            && !clax_core::content::driven_synchronously()
+        #[cfg(not(target_arch = "wasm32"))]
         {
-            return job().await;
-        }
-        let Some(rt) = self.runtime.clone() else {
-            return undecided(pack, names, "no runtime runs the cases here");
-        };
-        let on = rt.clone();
-        match rt.spawn_blocking(move || on.block_on(job())).await {
-            Ok(results) => results,
-            Err(e) => undecided(pack, names, &format!("the cases' run ended early ({e})")),
+            if clax_rt::in_runtime() && !clax_core::content::driven_synchronously() {
+                return job().await;
+            }
+            let Some(rt) = self.runtime.clone() else {
+                return undecided(pack, names, "no runtime runs the cases here");
+            };
+            let on = rt.clone();
+            match rt.spawn_blocking(move || on.block_on(job())).await {
+                Ok(results) => results,
+                Err(e) => undecided(pack, names, &format!("the cases' run ended early ({e})")),
+            }
         }
     }
 }
@@ -191,7 +253,7 @@ pub struct Tests {
     publish_timeout: Duration,
     /// The runtime a suite decided in the background runs on: the one the
     /// check was made on.
-    runtime: Option<tokio::runtime::Handle>,
+    runtime: Option<clax_rt::Handle>,
     /// The `(hash, build)` whose suite is being decided in the background:
     /// one suite at a time for each.
     deciding: Arc<Mutex<HashSet<(String, String)>>>,
@@ -213,7 +275,7 @@ impl Tests {
             store: Arc::downgrade(store),
             clock,
             publish_timeout,
-            runtime: tokio::runtime::Handle::try_current().ok(),
+            runtime: clax_rt::Handle::try_current().ok(),
             deciding: Arc::new(Mutex::new(HashSet::new())),
         }
     }
@@ -233,13 +295,15 @@ impl Tests {
 
     /// How long a version's suite may take: the publish's deadline less the
     /// longest one library test may take, run [`clax_pack_run::ATTEMPTS`]
-    /// times (each to the sandbox's watchdog,
-    /// [`crate::bot::sandbox_case_wall`]), so the
+    /// times (each to the sandbox's watchdog, [`PackTests::case_wall`]), so the
     /// case under way when the budget runs out still ends inside the
     /// publish's deadline. A case not started by then is undecided.
     #[must_use]
     pub fn budget(&self) -> Duration {
-        let attempts = crate::bot::sandbox_case_wall().saturating_mul(clax_pack_run::ATTEMPTS);
+        let attempts = self
+            .runner
+            .case_wall()
+            .saturating_mul(clax_pack_run::ATTEMPTS);
         self.publish_timeout.saturating_sub(attempts)
     }
 
@@ -279,24 +343,27 @@ impl Tests {
         out
     }
 
-    /// Whether `pack`, in force on `id` as version `n` carries it, binds into
-    /// a new run on this build (`VersionCheck::bindable`): not when its
-    /// result here is `failed`. With no result on this build (a new build,
-    /// or one pruned), it binds, and its suite is decided in the
-    /// background, once for each hash and build at a time, so the next run
-    /// start finds it: its files read from version `n`, run under the same
-    /// budget as a publish's, kept as a publish keeps it.
+    /// Whether `pack`, at version `n` of `id`, may be approved, come into
+    /// force or bind into a new run on this build
+    /// (`VersionCheck::bindable`): only when its result here is `passed`.
+    /// `failed` is [`Bindable::Failed`]. With no result on this build (a
+    /// new build, or one pruned) or an undecided one (accepted or not), it
+    /// is [`Bindable::Undecided`], and its suite is decided in the
+    /// background, once for each hash and build at a time, so a later
+    /// request finds it: its files read from version `n`, run under the
+    /// same budget as a publish's, kept as a publish keeps it.
     ///
     /// # Errors
     /// The store's.
-    pub fn bindable(&self, id: &ArtifactId, n: u32, pack: &VersionPack) -> Result<bool> {
+    pub fn bindable(&self, id: &ArtifactId, n: u32, pack: &VersionPack) -> Result<Bindable> {
         let st = self.store.upgrade().ok_or(CoreError::TaskFailed)?;
         let build = self.runner.build();
         match st.pack_test_result(&pack.hash, &pack.clax_pack, &build)? {
-            Some(r) => Ok(r.status != TestStatus::Failed),
-            None => {
+            Some(r) if r.status == TestStatus::Passed => Ok(Bindable::Binds),
+            Some(r) if r.status == TestStatus::Failed => Ok(Bindable::Failed),
+            _ => {
                 self.decide_later(id, n, pack, build);
-                Ok(true)
+                Ok(Bindable::Undecided)
             }
         }
     }

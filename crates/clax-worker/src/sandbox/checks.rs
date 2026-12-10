@@ -22,6 +22,7 @@ use clax_bot_sandbox::{
 use serde_json::{Value, json};
 use worker::{Env, Response, Result};
 
+use super::budget::{Budget, MAX_IN_FLIGHT};
 use super::{LoaderSandbox, PLATFORM_DIFFERENCES, PLATFORM_ONLY};
 
 /// The Worker's own cases, beside the conformance suite's.
@@ -39,10 +40,83 @@ const OWN: &[(&str, &str)] = &[
         "the busy time between host calls counts against the watchdog",
     ),
     (
+        "worker_deep_scripts_are_refused_and_the_instance_runs_on",
+        "5,000 nested parentheses, 2,000 nested functions and 100,000 `!` each end unavailable, their check run apart from the instance (clax-checker), and the instance runs the next script",
+    ),
+    (
         "worker_no_network_reaches_a_local_listener",
         "fetch, WebSocket, EventSource, sendBeacon, connect and the Cache API, as globals and from the global's prototypes, all fail",
     ),
+    (
+        "worker_a_host_call_loads_isolates_as_deep_as_the_budget",
+        "each run's host call loads the next run's isolate, a chain as long as the object's budget of isolates in flight",
+    ),
+    (
+        "worker_outer_runs_past_the_budget_wait_and_nested_loads_finish",
+        "six chains of five isolates on a budget of ten: two run at once, the rest wait their turn, and every nested load starts",
+    ),
+    (
+        "worker_a_run_cancelled_while_it_waits_for_room_loads_nothing",
+        "a run waiting for room in the budget ends cancelled when cancelled, and the room it would have taken is never reserved",
+    ),
 ];
+
+/// The deepest chain of runs a [`Nesting`] case builds: one isolate for
+/// each slot of the object's budget.
+const DEEPEST: u8 = (super::budget::MAX_IN_FLIGHT - 1) as u8;
+
+/// A run's host whose `echo` runs the next script of a chain, `below`
+/// more under it, and answers what it returned; the last one answers 0.
+/// Each script returns what its call answered plus one: the outermost,
+/// the chain's length.
+struct Nesting<'a> {
+    sandbox: &'a LoaderSandbox,
+    below: u8,
+    cancel: &'a CancelToken,
+}
+
+const NESTED_CODE: &str = "return (await clax.echo()) + 1";
+
+impl Nesting<'_> {
+    async fn chain(&self, title: String, nests: u8) -> ScriptOutcome {
+        let script = Script::new(title, NESTED_CODE).with_nests(nests);
+        self.sandbox
+            .run(&script, self, &Limits::default(), self.cancel)
+            .await
+    }
+}
+
+#[async_trait::async_trait(?Send)]
+impl Host for Nesting<'_> {
+    async fn call(&self, _op: &str, _args: Value) -> std::result::Result<Value, HostError> {
+        if self.below == 0 {
+            return Ok(json!(0));
+        }
+        let next = Nesting {
+            below: self.below - 1,
+            ..*self
+        };
+        let outcome = Box::pin(next.chain(format!("level {}", self.below), 0)).await;
+        match (outcome.value, outcome.error) {
+            (Some(v), None) => Ok(v),
+            (_, e) => Err(HostError::new(
+                "nested",
+                format!("the nested run ended: {e:?}"),
+            )),
+        }
+    }
+}
+
+/// Cancels a token on its first call, then answers it.
+struct CancelOther(CancelToken);
+
+#[async_trait::async_trait(?Send)]
+impl Host for CancelOther {
+    async fn call(&self, _op: &str, args: Value) -> std::result::Result<Value, HostError> {
+        self.0.cancel();
+        Ok(args)
+    }
+}
 
 /// The network probe: each way out a Worker has, as a global and as the
 /// runtime's own on the global object's prototypes; what each did.
@@ -162,7 +236,7 @@ pub async fn route(env: &Env, path: &str, method: &str, query: &str) -> Option<R
                 .await
                 .map(|()| ScriptOutcome::default())
                 .map_err(|e| (e, None)),
-            None => own(&sandbox, name, port).await,
+            None => own(env, &sandbox, name, port).await,
         },
     };
     Some(Response::from_json(&match result {
@@ -205,7 +279,7 @@ impl Host for Echo {
     }
 }
 
-async fn own(sandbox: &LoaderSandbox, name: &str, port: Option<u16>) -> Checked {
+async fn own(env: &Env, sandbox: &LoaderSandbox, name: &str, port: Option<u16>) -> Checked {
     let limits = Limits::default();
     match name {
         "worker_without_a_loader_is_unavailable" => {
@@ -225,6 +299,46 @@ async fn own(sandbox: &LoaderSandbox, name: &str, port: Option<u16>) -> Checked 
                 kind == Some(ErrorKind::Unavailable),
                 "expected unavailable",
             )
+        }
+        "worker_deep_scripts_are_refused_and_the_instance_runs_on" => {
+            // Each would overflow a stack of the module that parses it: the
+            // checker's, never this one's. Had this module trapped, this
+            // request would have ended with it, before the last script.
+            let deep = [
+                format!("return {}1{}", "(".repeat(5_000), ")".repeat(5_000)),
+                format!(
+                    "return {}1{}",
+                    "(function(){return ".repeat(2_000),
+                    "})".repeat(2_000)
+                ),
+                format!("return {}1", "!".repeat(100_000)),
+            ];
+            for code in deep {
+                let outcome = sandbox
+                    .run(
+                        &Script::new(name, code),
+                        &Echo,
+                        &limits,
+                        &CancelToken::new(),
+                    )
+                    .await;
+                let refused = outcome.error.as_ref().is_some_and(|e| {
+                    e.kind == ErrorKind::Unavailable && e.message.contains("could not be checked")
+                });
+                if !refused {
+                    return Err(("expected unavailable: not checked".into(), Some(outcome)));
+                }
+            }
+            let next = sandbox
+                .run(
+                    &Script::new(name, "return 1"),
+                    &Echo,
+                    &limits,
+                    &CancelToken::new(),
+                )
+                .await;
+            let ran = next.error.is_none() && next.value == Some(json!(1));
+            expect(next, ran, "expected the next script to return 1")
         }
         "worker_a_cancel_during_a_host_call_ends_the_run" => {
             let cancel = CancelToken::new();
@@ -300,6 +414,104 @@ async fn own(sandbox: &LoaderSandbox, name: &str, port: Option<u16>) -> Checked 
             let ok = outcome.error.is_none() && made.is_empty();
             expect(outcome, ok, &format!("a way out did not fail: {made:?}"))
         }
+        "worker_a_host_call_loads_isolates_as_deep_as_the_budget" => {
+            let budget = Budget::new(MAX_IN_FLIGHT);
+            let sandbox = sandbox_on(env, &budget)?;
+            let cancel = CancelToken::new();
+            let host = Nesting {
+                sandbox: &sandbox,
+                below: DEEPEST,
+                cancel: &cancel,
+            };
+            let outcome = host.chain(name.to_string(), DEEPEST).await;
+            let usage = budget.usage();
+            let ok = outcome.error.is_none()
+                && outcome.value == Some(json!(DEEPEST + 1))
+                && usage.peak_in_flight == MAX_IN_FLIGHT
+                && (usage.reserved, usage.in_flight) == (0, 0);
+            let what = format!(
+                "expected {} from a chain of {} isolates in flight at once, all returned; usage {usage:?}",
+                DEEPEST + 1,
+                MAX_IN_FLIGHT
+            );
+            expect(outcome, ok, &what)
+        }
+        "worker_outer_runs_past_the_budget_wait_and_nested_loads_finish" => {
+            // A script and four libraries below it (`clax_pack::PLACE_LEVELS`,
+            // a crate the Worker does not build with yet), each loaded
+            // from its parent's host call.
+            let deep = 4u8;
+            let budget = Budget::new(MAX_IN_FLIGHT);
+            let sandbox = sandbox_on(env, &budget)?;
+            let cancel = CancelToken::new();
+            let hosts: Vec<Nesting<'_>> = (0..6)
+                .map(|_| Nesting {
+                    sandbox: &sandbox,
+                    below: deep,
+                    cancel: &cancel,
+                })
+                .collect();
+            let outcomes = futures_util::future::join_all(
+                hosts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, h)| h.chain(format!("chain {i}"), deep)),
+            )
+            .await;
+            let usage = budget.usage();
+            let values: Vec<_> = outcomes
+                .iter()
+                .map(|o| (o.value.clone(), o.error.as_ref().map(|e| e.kind)))
+                .collect();
+            let ok = values.iter().all(|v| *v == (Some(json!(deep + 1)), None))
+                && usage.waited == 4
+                && usage.peak_reserved == MAX_IN_FLIGHT
+                && usage.peak_in_flight <= MAX_IN_FLIGHT
+                && (usage.reserved, usage.in_flight, usage.waiting) == (0, 0, 0);
+            let what = format!(
+                "expected six chains of {} each, four of them after waiting; got {values:?}, usage {usage:?}",
+                deep + 1
+            );
+            expect(ScriptOutcome::default(), ok, &what)
+        }
+        "worker_a_run_cancelled_while_it_waits_for_room_loads_nothing" => {
+            // One slot: the first run holds it while the second waits,
+            // and the first run's host call cancels the second.
+            let budget = Budget::new(1);
+            let sandbox = sandbox_on(env, &budget)?;
+            let waiting = CancelToken::new();
+            let first = Script::new("first", "return await clax.echo(1)");
+            let second = Script::new("second", "return await clax.echo(2)");
+            let host = CancelOther(waiting.clone());
+            let (a, b) = futures_util::future::join(
+                sandbox.run(&first, &host, &limits, &CancelToken::new()),
+                sandbox.run(&second, &Echo, &limits, &waiting),
+            )
+            .await;
+            let usage = budget.usage();
+            let ok = a.error.is_none()
+                && a.value == Some(json!([1]))
+                && b.error.as_ref().map(|e| e.kind) == Some(ErrorKind::Cancelled)
+                && b.calls.is_empty()
+                && b.mem_peak_bytes == 0
+                && usage.waited == 1
+                && usage.peak_in_flight == 1
+                && (usage.reserved, usage.in_flight, usage.waiting) == (0, 0, 0);
+            let what = format!(
+                "expected the first to return [1] and the second cancelled before it loaded; first {a:?}, usage {usage:?}"
+            );
+            expect(b, ok, &what)
+        }
         _ => Err((format!("no case {name:?}"), None)),
     }
+}
+
+/// The case sandbox over the same binding, its runs drawing on `budget`.
+fn sandbox_on(
+    env: &Env,
+    budget: &Budget,
+) -> std::result::Result<LoaderSandbox, (String, Option<ScriptOutcome>)> {
+    Ok(LoaderSandbox::from_env(env, OPS.iter().copied())
+        .map_err(|e| (e, None))?
+        .with_budget(budget.clone()))
 }

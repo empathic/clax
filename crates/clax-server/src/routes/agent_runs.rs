@@ -29,21 +29,27 @@
 //!
 //! **A variant** is a shared document (reference 6.1): a person or a
 //! person's agent names the version they chose (`version`), and a start
-//! against another is 409 `stale_version` with `current`. The owner and
-//! the owner's agents may leave it out, and are given the current one.
+//! against another is 409 `stale_version` with `current`. Who answers for
+//! the clax and their agents may leave it out, and are given the current
+//! one: on a person's own Clax the owner and the owner's agents; on a
+//! hosted one whoever administers the clax (`clax_http::agent::administers`:
+//! its maker, who stands there where the owner stands on their own Clax).
 //!
 //! **Refusals**, in order: 404 (no such clax, or one the caller does not
 //! read); 403 `not_permitted`; 400 `invalid_request` (the body, an
 //! `allow` pattern, a request not of the kind's type); 400
 //! `version_required`; the resolver's 400 `unknown_agent`,
-//! `agent_stale`, `agent_widens`, `invalid_settings` and 409
-//! `stale_version`; 400 `agent_stale` for a pattern of the starter's
+//! `agent_stale`, `agent_widens`, `invalid_settings`, `tests_failed` and
+//! 409 `stale_version`, `tests_inconclusive` (the pack's tests have not
+//! passed on this build yet: they are being run, and the same start may
+//! pass once they pass); 400 `agent_stale` for a pattern of the starter's
 //! `allow` that matches no operation the agent holds; 400
 //! `invalid_name`/403 `forbidden` for `kept`; the
 //! refusals of a start (403 `no_flag`, `credits_exhausted`,
 //! `not_configured`, `model_not_priced`); 429 `too_many_runs`.
 
 use super::artifacts::path;
+use crate::agent_runs::bindings_of;
 use crate::agent_runs::{ResolvedAgent, StartRefusal, resolve_agent};
 use axum::Json;
 use axum::body::Bytes;
@@ -59,7 +65,7 @@ use clax_http::error::ApiError;
 use clax_http::state::AppState;
 use clax_http::viewer::SameOrigin;
 use clax_store::Store;
-use clax_store::bot_runs::{Bindings, NewAgentRun, Run, StepKind, StoredBinding, VariantText};
+use clax_store::bot_runs::{NewAgentRun, Run, StepKind, VariantText};
 use clax_surface::Pattern;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -100,6 +106,11 @@ fn invalid(message: impl Into<String>) -> ApiError {
 /// The API error of a refused start.
 fn refused(r: StartRefusal) -> ApiError {
     match r {
+        // Tests not yet passed on this build: the same start may pass once
+        // they do, a conflict as an undecided publish is.
+        StartRefusal::Refused(r) if r.code == clax_pack::approved::StartCode::TestsInconclusive => {
+            ApiError::new(StatusCode::CONFLICT, r.code.as_str(), r.message)
+        }
         StartRefusal::Refused(r) => ApiError::bad_request(r.code.as_str(), r.message),
         StartRefusal::Stale { path, current } => {
             let mut e = ApiError::new(
@@ -164,96 +175,6 @@ fn agent_label(resolved: &ResolvedAgent) -> String {
         .map_or_else(|| resolved.name(), |v| v.path.clone())
 }
 
-/// The run's bindings: its pack's, pinned to the hash in force with its
-/// agent ([`clax_bot::library::agent_binding`]) and the operations it
-/// holds (`held`: its library's, and those the open page answers), naming
-/// the page that started it when one did
-/// ([`clax_bot::library::page_scope`]); the skills it is told of for
-/// them, when there are any; its long-lived state, when it is started on
-/// one. Never Clax's own surface: no run of a clax's agent edits the clax.
-///
-/// For an eval's trial (`fixture`), the pack's binding names the trial
-/// ([`clax_bot::library::fixture_binding`]): its documents are the
-/// trial's scratch store, and the operations the open page answers are
-/// the case's script's to answer.
-pub(crate) fn bindings_of(
-    st: &Store,
-    aid: &ArtifactId,
-    resolved: &ResolvedAgent,
-    held: Vec<String>,
-    kept: Option<&str>,
-    page: Option<&str>,
-    fixture: Option<&clax_bot::library::Fixture>,
-) -> clax_core::Result<Bindings> {
-    let p = &resolved.pack;
-    let pin = clax_bot::library::PackPin {
-        artifact: aid.as_str().to_string(),
-        name: p.name.clone(),
-        hash: p.hash.clone(),
-        version: p.version,
-        data: p.data,
-    };
-    let agent = clax_bot::library::AgentPin {
-        name: resolved.agent.clone(),
-        sha256: resolved.agent_sha256.clone(),
-        declares: resolved.base_ops.clone(),
-        limits: clax_bot::surface::SurfaceLimits {
-            max_effects: None,
-            max_steps: resolved.limits.max_steps,
-            max_run_minutes: resolved.limits.max_run_minutes,
-            max_run_credits: resolved.limits.max_run_credits.map(u64::from),
-        },
-        tier: Some(resolved.tier.as_str().to_string()),
-        variant: resolved
-            .variant
-            .as_ref()
-            .map(|v| clax_bot::library::VariantPin {
-                path: v.path.clone(),
-                version: v.version,
-                sha256: v.sha256.clone(),
-            }),
-    };
-    // The pack with the packs its library calls (reference 8.10), as
-    // their approvals kept them: a pack that depends on another reads only
-    // with it.
-    let tree = clax_bot::library::read_tree(st, &pin).map_err(|why| {
-        CoreError::invalid(
-            "internal",
-            format!("the pack {} does not read: {why}", p.name),
-        )
-    })?;
-    let pack = tree.pack(&p.name).cloned().ok_or(CoreError::NotFound)?;
-    // Every operation of the pack's surface is answered: by its library,
-    // or by an open page (`clax_bot::page_calls`).
-    let held: Vec<String> = held
-        .into_iter()
-        .filter(|op| pack.surface.operation(op).is_some())
-        .collect();
-    let mut binding = match fixture {
-        Some(f) => clax_bot::library::fixture_binding(&pin, &agent, f, held.clone()),
-        None => clax_bot::library::agent_binding(&pin, &agent, held.clone()),
-    };
-    if let Some(registration) = page {
-        let mut scope = binding.scope().clone();
-        clax_bot::library::page_scope(&mut scope, registration);
-        binding = StoredBinding::bound(
-            binding.surface().to_string(),
-            binding.hash().map(str::to_string),
-            None,
-            None,
-            scope,
-            held.clone(),
-        );
-    }
-    let mut all = vec![binding];
-    let told = clax_bot::skills::skills_told(&pack, &p.hash, &held);
-    all.extend(clax_bot::skills::skills_binding(told));
-    if let Some(name) = kept {
-        all.push(StoredBinding::kept(aid.as_str(), name));
-    }
-    Bindings::bound(all).map_err(|e| CoreError::invalid("run_invalid", format!("{e:?}")))
-}
-
 /// `POST /api/artifacts/<id>/agent-runs` (see the module docs).
 pub async fn start(
     State(s): State<AppState>,
@@ -297,8 +218,9 @@ pub(crate) async fn start_run(
     clax_http::seats::require_seat(s, &caller, &id).await?;
     let (hosted, live) = (s.hosted.is_some(), s.live_ids.contains(id.as_str()));
     // Held to the bounds every allow list is (`allow_patterns`: so many
-    // patterns, each no longer than an operation's name can be).
-    let definition_limits = s.bot_surfaces.limits().definition;
+    // patterns, each no longer than an operation's name can be), as the
+    // pages' hub, which a Worker keeps too, holds them.
+    let definition_limits = s.bot_pages.limits().definition;
     let allow = b
         .allow
         .as_deref()
@@ -323,17 +245,24 @@ pub(crate) async fn start_run(
                     "you may not start this clax's agents",
                 ));
             }
-            crate::bot::reads_as(
+            // Who answers for the clax may leave a variant's version out.
+            let answers = if hosted {
+                clax_http::agent::administers(st, &who, id2.as_str(), true)?
+            } else {
+                matches!(who, Caller::Owner { .. } | Caller::OwnerAgent { .. })
+            };
+            let reads = crate::bot::reads_as(
                 st,
                 hosted,
                 &sender2.person,
                 sender2.agent_grant.as_deref(),
                 id2.as_str(),
-            )
+            )?;
+            Ok((reads, answers))
         })
         .await?;
+    let (reads, pins_optional) = reads;
     let variant = b.agent.starts_with(clax_pack::VARIANTS);
-    let pins_optional = matches!(caller, Caller::Owner { .. } | Caller::OwnerAgent { .. });
     if variant && b.version.is_none() && !pins_optional {
         return Err(ApiError::bad_request(
             "version_required",
@@ -361,7 +290,7 @@ pub(crate) async fn start_run(
     }
     let held = narrowed(&resolved, allow.as_deref())?;
     let bot = s.bot.clone();
-    let max_live = s.bot_surfaces.limits().runs_per_registration;
+    let max_live = s.bot_pages.limits().runs_per_registration;
     let view = s
         .store_call(move |st| {
             let ctx = audit.resolve(st)?;
@@ -440,7 +369,7 @@ pub(crate) async fn start_run(
 
 /// The agent a run of a pack's agent is of (`<pack>/<agent>`, or the
 /// variant's path), from its pack binding; `None` for any other run.
-fn agent_of(st: &Store, run: &Run) -> clax_core::Result<Option<String>> {
+pub(crate) fn agent_of(st: &Store, run: &Run) -> clax_core::Result<Option<String>> {
     let Some((_, made)) = st.run_as_made(&run.id)? else {
         return Ok(None);
     };

@@ -6,7 +6,9 @@ one codegen unit), then runs bazel/wasm/worker_bundle.mjs over it with the
 pinned wasm-bindgen, wasm-opt and esbuild (bazel/wasm/tools.MODULE.bazel).
 Its output is one directory, the one wrangler.jsonc's `main` names through
 crates/clax-worker/build.sh: index.js, index_bg.wasm, package.json and
-worker/shim.mjs.
+worker/shim.mjs, and checker_bg.wasm: the checker module
+(crates/clax-checker), built the same way, which the bundle runs through
+checker_glue.mjs in an instance apart from the Worker's own.
 """
 
 _RELEASE_FLAGS = ["-Copt-level=z", "-Ccodegen-units=1"]
@@ -34,6 +36,9 @@ def _worker_bundle_impl(ctx):
     wasm = [f for f in ctx.attr.wasm[0][DefaultInfo].files.to_list() if f.extension == "wasm"]
     if len(wasm) != 1:
         fail("%s gives %d wasm modules, not one" % (ctx.attr.wasm[0].label, len(wasm)))
+    checker = [f for f in ctx.attr._checker[0][DefaultInfo].files.to_list() if f.extension == "wasm"]
+    if len(checker) != 1:
+        fail("%s gives %d wasm modules, not one" % (ctx.attr._checker[0].label, len(checker)))
     out = ctx.actions.declare_directory(ctx.label.name)
     node = ctx.toolchains["@rules_nodejs//nodejs:toolchain_type"].nodeinfo
     package_json = json.encode({
@@ -49,6 +54,8 @@ def _worker_bundle_impl(ctx):
     args = ctx.actions.args()
     args.add(ctx.file._script)
     args.add("--wasm", wasm[0])
+    args.add("--checker", checker[0])
+    args.add("--checker-glue", ctx.file._checker_glue)
     args.add("--out", out.path)
     args.add("--wasm-bindgen", ctx.executable._wasm_bindgen)
     args.add("--wasm-opt", ctx.executable._wasm_opt)
@@ -59,7 +66,7 @@ def _worker_bundle_impl(ctx):
     ctx.actions.run(
         executable = node.node,
         arguments = [args],
-        inputs = depset([wasm[0], ctx.file._script, ctx.file._shim]),
+        inputs = depset([wasm[0], checker[0], ctx.file._checker_glue, ctx.file._script, ctx.file._shim]),
         tools = [ctx.executable._wasm_bindgen, ctx.executable._wasm_opt, ctx.executable._esbuild] + ctx.files._wasm_opt_lib,
         outputs = [out],
         mnemonic = "WorkerBundle",
@@ -78,6 +85,10 @@ worker_bundle = rule(
         "sdk_version": attr.string(mandatory = True),
         "version": attr.string(mandatory = True),
         "wasm": attr.label(mandatory = True, cfg = _wasm_release),
+        # The parsing checks' own module (crates/clax-checker) and the glue
+        # that runs it apart from the Worker's (checker_glue.mjs).
+        "_checker": attr.label(default = "//crates/clax-checker:clax_checker_wasm_shared", cfg = _wasm_release),
+        "_checker_glue": attr.label(default = "//bazel/wasm:checker_glue.mjs", allow_single_file = True),
         "_esbuild": attr.label(default = "//bazel/wasm:esbuild", executable = True, allow_single_file = True, cfg = "exec"),
         "_script": attr.label(default = "//bazel/wasm:worker_bundle.mjs", allow_single_file = True),
         "_shim": attr.label(default = "@worker_build_js//:src/js/shim.js", allow_single_file = True),

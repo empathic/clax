@@ -176,6 +176,38 @@ pub struct Deps<'a> {
     pub cancel: &'a CancelToken,
 }
 
+/// How many libraries the longest chain of calls that starts at the
+/// library of the pack `name` passes through, its own among them, its
+/// dependencies taken among `packs`: 1 for a pack that calls no other
+/// pack's library, at most [`PLACE_LEVELS`] (the depth a chain may reach,
+/// which the validator holds every pack to), 0 for a name none of `packs`
+/// has. It is what a call of that library may start one inside another
+/// at once: a sandbox that bounds the runs it has in flight reserves that
+/// many for them (`clax_bot_sandbox::Script::nests`).
+#[must_use]
+pub fn chain_levels(name: &str, packs: &[ValidPack]) -> u8 {
+    fn walk<'p>(name: &'p str, packs: &'p [ValidPack], on: &mut Vec<&'p str>) -> usize {
+        let Some(pack) = packs.iter().find(|p| p.name == name) else {
+            return 0;
+        };
+        if on.contains(&name) || on.len() >= crate::journal::PLACE_LEVELS {
+            return 0;
+        }
+        on.push(name);
+        let below = pack
+            .manifest
+            .packs
+            .keys()
+            .map(|dep| walk(dep, packs, on))
+            .max()
+            .unwrap_or(0);
+        on.pop();
+        1 + below
+    }
+    let levels = walk(name, packs, &mut Vec::new()).min(crate::journal::PLACE_LEVELS);
+    u8::try_from(levels).unwrap_or(u8::MAX)
+}
+
 /// What one tree of library calls shares (section 8.10, the module
 /// documentation): whether a write of it landed, and the outer call's
 /// limits, which every call of the tree spends together. Made once for

@@ -663,15 +663,33 @@ pub const HTML_UTF8: &str = "text/html; charset=utf-8";
 /// The test mode's source (`CLAX_TEST_ROUTES` and `CLAX_TEST_WEB`): a
 /// [`FakeWebSource`] scripted by `POST /_worker/web-fixtures`
 /// ([`FakeWebSource::from_fixtures`]'s shape), which a later load
-/// replaces whole.
+/// replaces whole. The fixtures' `hold`, a list of URLs, holds a fetch of
+/// each (its URL as fetched, normalized) until fixtures that do not hold
+/// it are loaded, or the call is cancelled, and then answers as those
+/// fixtures say: a test's way to keep a script's step open while it
+/// stops the Worker. A fetch held is among the calls ([`FixtureWeb::calls`])
+/// as `["held", url]` from when it starts waiting.
 #[derive(Default)]
 pub struct FixtureWeb {
     fake: Mutex<Arc<FakeWebSource>>,
+    held: Mutex<Vec<String>>,
+    /// The fetches held since the last load, by URL.
+    waited: Mutex<Vec<String>>,
+    /// Woken at each load.
+    loaded: tokio::sync::Notify,
 }
 
 impl FixtureWeb {
     fn current(&self) -> Arc<FakeWebSource> {
         self.fake.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn holds(&self, url: &str) -> bool {
+        self.held
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|h| h == url)
     }
 
     /// Scripts the source from `v`, replacing what it had.
@@ -680,19 +698,45 @@ impl FixtureWeb {
     /// What in `v` is not a fixture ([`FakeWebSource::from_fixtures`]);
     /// the source is unchanged then.
     pub fn load(&self, v: &Value) -> Result<(), String> {
-        self.replace(FakeWebSource::from_fixtures(v)?);
+        self.replace(FakeWebSource::from_fixtures(v)?, v);
         Ok(())
     }
 
-    /// Makes `fake` the source, replacing what it had.
-    pub fn replace(&self, fake: FakeWebSource) {
+    /// Makes `fake` the source, replacing what it had, holding the URLs
+    /// `v`'s `hold` lists (`v`, the fixtures `fake` was made of).
+    pub fn replace(&self, fake: FakeWebSource, v: &Value) {
+        let held = v
+            .get("hold")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
         *self.fake.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(fake);
+        *self.held.lock().unwrap_or_else(|e| e.into_inner()) = held;
+        self.waited
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.loaded.notify_waiters();
     }
 
-    /// The calls since the last load ([`FakeWebSource::calls`]).
+    /// The calls since the last load ([`FakeWebSource::calls`]), then
+    /// the fetches held since then, each `("held", url)`.
     #[must_use]
     pub fn calls(&self) -> Vec<(String, String)> {
-        self.current().calls()
+        let mut calls = self.current().calls();
+        calls.extend(
+            self.waited
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .map(|u| ("held".to_string(), u.clone())),
+        );
+        calls
     }
 }
 
@@ -715,6 +759,20 @@ impl WebSource for FixtureWeb {
         hop: &(dyn for<'u> Fn(&'u PublicUrl) -> Result<(), WebError> + Sync),
         cancel: &CancelToken,
     ) -> Result<FetchedPage, WebError> {
+        let at = url.normalized().to_string();
+        loop {
+            let loaded = self.loaded.notified();
+            if !self.holds(&at) || cancel.is_cancelled() {
+                break;
+            }
+            {
+                let mut waited = self.waited.lock().unwrap_or_else(|e| e.into_inner());
+                if !waited.contains(&at) {
+                    waited.push(at.clone());
+                }
+            }
+            futures_util::future::select(Box::pin(loaded), Box::pin(cancel.cancelled())).await;
+        }
         self.current().fetch(url, format, limits, hop, cancel).await
     }
 }
@@ -2026,5 +2084,45 @@ mod tests {
             w.search(&q, &c).await.unwrap_err().code,
             CODE_WEB_UNAVAILABLE
         );
+    }
+
+    /// A fetch of a URL the fixtures hold waits until fixtures that do
+    /// not hold it are loaded, and answers as those say; a cancel ends
+    /// the wait.
+    #[tokio::test]
+    async fn a_held_fetch_waits_for_fixtures_that_release_it() {
+        let page = json!({"status": 200, "content_type": "text/markdown", "text": "# Held"});
+        let w = FixtureWeb::default();
+        w.load(
+            &json!({"pages": {"https://hold.example/": page}, "hold": ["https://hold.example/"]}),
+        )
+        .unwrap();
+        let c = CancelToken::new();
+        let limits = FetchLimits::default();
+        let at = url("https://hold.example/");
+        let mut fetch = Box::pin(w.fetch(&at, Format::Auto, &limits, &any, &c));
+        assert!(futures_util::poll!(fetch.as_mut()).is_pending());
+        assert_eq!(
+            w.calls(),
+            [("held".to_string(), "https://hold.example/".to_string())]
+        );
+        // Loaded again with the hold: still held.
+        w.load(
+            &json!({"pages": {"https://hold.example/": page}, "hold": ["https://hold.example/"]}),
+        )
+        .unwrap();
+        assert!(futures_util::poll!(fetch.as_mut()).is_pending());
+        w.load(&json!({"pages": {"https://hold.example/": page}}))
+            .unwrap();
+        assert_eq!(fetch.await.unwrap().text, "# Held");
+        // Held again, and cancelled.
+        w.load(
+            &json!({"pages": {"https://hold.example/": page}, "hold": ["https://hold.example/"]}),
+        )
+        .unwrap();
+        let mut fetch = Box::pin(w.fetch(&at, Format::Auto, &limits, &any, &c));
+        assert!(futures_util::poll!(fetch.as_mut()).is_pending());
+        c.cancel();
+        assert_eq!(fetch.await.unwrap_err().code, CODE_CANCELLED);
     }
 }

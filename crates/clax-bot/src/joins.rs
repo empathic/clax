@@ -166,8 +166,10 @@ pub fn bindings_with(artifact_id: &str, web: &str, joined: Vec<StoredBinding>) -
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PackLeftOut {
     pub name: String,
-    /// `waiting`, `withdrawn`, `name_taken`, `limit`, `unsupported` or
-    /// `tests_failed` (its tests fail on this build of Clax).
+    /// `waiting`, `withdrawn`, `name_taken`, `limit`, `unsupported`,
+    /// `tests_failed` (its tests fail on this build of Clax) or
+    /// `tests_inconclusive` (its tests have not passed on this build yet:
+    /// they are being run).
     pub why: String,
 }
 
@@ -576,7 +578,7 @@ mod tests {
             )
         };
         let skill = |pack: &str, name: &str, hash: &str| crate::skills::Listed {
-            name: name.into(),
+            name: format!("{pack}/{name}"),
             pack: pack.into(),
             hash: hash.into(),
             description: "D.".into(),
@@ -612,7 +614,7 @@ mod tests {
             .iter()
             .map(|s| (s.pack.as_str(), s.name.as_str()))
             .collect();
-        assert_eq!(listed, [("board", "wip-limits"), ("p5", "z")]);
+        assert_eq!(listed, [("board", "board/wip-limits"), ("p5", "p5/z")]);
         // No skill of a pack bound: no `skills` binding.
         let made = bindings_of(
             "a1",

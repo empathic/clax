@@ -229,14 +229,20 @@ describe("use(\"bot\")", () => {
     send: async () => { throw new Error("no request"); },
     socket() { throw new Error("no socket"); },
   });
-  const owner = { kind: "owner", level: "admin", can_edit: true };
+  const owner = { kind: "owner", level: "admin", can_edit: true, answers_for: true };
 
-  it("is the namespace when the declaration in force has bot and the caller is the owner, else null", async () => {
+  it("is the namespace when the declaration in force has bot and the server serves it to the caller, else null", async () => {
     expect(Object.keys((await botFor(siteOf({ bot: {} }, owner))) as object).sort()).toEqual(["serve", "start"]);
+    // A hosted Clax's maker is a person the server answers for.
+    const maker = { kind: "person", id: "p1", level: "admin", can_edit: true, answers_for: true };
+    expect(Object.keys((await botFor(siteOf({ bot: {} }, maker))) as object).sort()).toEqual(["serve", "start"]);
     // Not declared, or waiting for approval (the declaration in force leaves it out).
     expect(await botFor(siteOf({}, owner))).toBeNull();
-    // Any viewer but the owner.
-    for (const kind of ["person", "guest", "link", "visitor"]) expect(await botFor(siteOf({ bot: {} }, { kind, level: "view", can_edit: false }))).toBeNull();
+    // Anyone the server does not answer for: the instance's owner at another's
+    // page, another person, a guest, a link viewer, a visitor.
+    for (const kind of ["owner", "person", "guest", "link", "visitor"]) expect(await botFor(siteOf({ bot: {} }, { kind, level: "view", can_edit: false, answers_for: false }))).toBeNull();
+    // A server that does not say is not taken to answer for the caller.
+    expect(await botFor(siteOf({ bot: {} }, { kind: "owner", level: "admin", can_edit: true }))).toBeNull();
     // Either could not be read.
     expect(await botFor(siteOf({ bot: {} }, new CapabilityError("unavailable", "x")))).toBeNull();
     expect(await botFor(siteOf(new CapabilityError("unavailable", "x"), owner))).toBeNull();

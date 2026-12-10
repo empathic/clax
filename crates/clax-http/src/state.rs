@@ -339,6 +339,14 @@ pub struct AppState {
     /// [`AppState::assemble`] sets the host's default (each artifact's file
     /// in the home natively), which a host with its own stores replaces.
     pub app_data: Arc<dyn crate::app_data_host::AppDataHost>,
+    /// Where evals' trials keep their scratch stores
+    /// (`clax_pack_run::TrialStores`): [`AppState::assemble`] sets files
+    /// under the home (`<home>/evals`), which the Worker replaces with
+    /// databases in its instance object's storage.
+    pub trial_stores: Arc<dyn clax_pack_run::TrialStores>,
+    /// Told when an eval starts, so the native daemon's drive of the evals
+    /// to settle (`clax_server::pack_evals::drive`) follows its runs.
+    pub evals_started: Arc<tokio::sync::Notify>,
     /// The queue owner of each job client ([`crate::jobs_owner`]), in
     /// memory only: empty at every start.
     pub jobs_owners: Arc<crate::jobs_owner::JobsOwners>,
@@ -361,8 +369,9 @@ pub struct AppState {
     /// The registrations clax pages made to answer their packs' page
     /// operations, apart from the hosts' and under limits of their own
     /// ([`clax_bot::bot_surfaces::HubLimits::pages`]): each its page's
-    /// artifact and viewer's. The native daemon's alone.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// artifact and viewer's. A daemon's and a Worker's: none at any
+    /// start (or after a Durable Object was evicted), which a page's
+    /// bridge meets as a daemon's restart and registers again.
     pub bot_pages: Arc<crate::bot_surfaces::Surfaces>,
     /// Where the instance's own feedback integration comes from
     /// ([`InstanceFeedback`]), which the host sets after
@@ -486,6 +495,7 @@ impl AppState {
         let grant_auth = Arc::new(crate::grant_auth::GrantAuth::load(&p.store)?);
         let vis_gen = VisGen::install(&p.store);
         let app_data = crate::app_data_host::default_host(&p.store, &p.home);
+        let trial_stores = Arc::new(clax_pack_run::FileTrialStores::of_home(&p.home));
         let settings = Arc::new(crate::settings::Settings::at_start(
             &p.home,
             p.hosted.is_some(),
@@ -510,7 +520,6 @@ impl AppState {
                     ..clax_bot::bot_surfaces::HubLimits::default()
                 },
             )),
-            #[cfg(not(target_arch = "wasm32"))]
             bot_pages: Arc::new(crate::bot_surfaces::Surfaces::new(
                 p.store.clone(),
                 p.question_sleeper.clone(),
@@ -592,6 +601,8 @@ impl AppState {
             },
             test_daemon: false,
             app_data,
+            trial_stores,
+            evals_started: Arc::default(),
             web: p.web,
             quickstart: None,
             embed: p.embed,
@@ -749,7 +760,9 @@ impl AppState {
 
     /// Starts what turns the store's changes and the event bus into the
     /// streams' events: the stream hub's listener, the live seats' link to
-    /// it, and the inbox, approvals, pushes and git remotes listeners. The
+    /// it, and the inbox, approvals, pushes and git remotes listeners; and
+    /// tells the store how to learn whether `sample` is served
+    /// (`Store::set_sample_served`). The
     /// daemon's `clax_server::start_listeners` adds the people routes' and
     /// the linked threads' sync. Returns the handles of the tasks they
     /// spawn, which run until aborted.
@@ -775,6 +788,10 @@ impl AppState {
         tasks.push(crate::views::approval::listen(self));
         crate::pushes::listen(self);
         tasks.push(crate::git_remotes::listen(self));
+        // Whether pages are served `sample` now, which ClaxBot tells a
+        // run (`clax_bot::prompt::Here`).
+        let sample = self.sample.clone();
+        self.store.set_sample_served(move || sample.available());
         tasks
     }
 }

@@ -347,6 +347,21 @@ impl Store {
         })
     }
 
+    /// Every eval of every pack of `artifact`, newest first: what a listing
+    /// of the clax's runs reads its trials' runs from.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn pack_evals_of_artifact(&self, artifact: &ArtifactId) -> Result<Vec<Eval>> {
+        self.with_read(|c| {
+            let mut q = c.prepare_cached(&format!(
+                "SELECT {EVAL_COLS} FROM pack_evals WHERE artifact_id = ?1 ORDER BY seq DESC"
+            ))?;
+            let rows = q.query_map(params![artifact.as_str()], row_to_eval)?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
     /// The evals that are running, oldest first: what a daemon that starts
     /// follows again.
     ///
@@ -462,31 +477,6 @@ impl Store {
             eval_in(tx, id)?.ok_or(CoreError::NotFound)
         })
     }
-}
-
-/// Asks each run of `artifact`'s evals that has not ended to stop, as
-/// `ctx`, in `tx`: an artifact being deleted, whose evals go with it. The
-/// runs it asked, whose drivers are to be told.
-pub(crate) fn stop_runs_of_artifact_in(
-    st: &Store,
-    tx: &rusqlite::Transaction<'_>,
-    ctx: &AuditCtx,
-    artifact: &str,
-) -> Result<Vec<String>> {
-    let runs: Vec<String> = tx
-        .prepare_cached(&format!(
-            "SELECT t.run_id FROM pack_eval_trials t
-               JOIN pack_evals e ON e.id = t.eval_id
-               JOIN bot_runs r ON r.id = t.run_id
-              WHERE e.artifact_id = ?1 AND r.status IN {LIVE}
-              ORDER BY e.seq, t.ordinal"
-        ))?
-        .query_map(params![artifact], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    for rid in &runs {
-        st.cancel_run_in(tx, ctx, rid)?;
-    }
-    Ok(runs)
 }
 
 /// Of `artifact`'s pack `pack`, removes the evals that are not running but

@@ -63,6 +63,15 @@ impl AnthropicProvider {
         AnthropicProvider::with_source(base_url, KeySource::Fixed(api_key.into()))
     }
 
+    /// A provider sending `key` to `base_url`: a key chosen for one call
+    /// (ClaxBot's model key for the owner), never logged or shown.
+    pub fn with_api_key(
+        base_url: impl Into<String>,
+        key: &crate::messages::ApiKey,
+    ) -> AnthropicProvider {
+        AnthropicProvider::new(base_url, key.expose())
+    }
+
     /// A provider reading its key from `key` on every call; a call made
     /// while a slot is empty ends in one `sampling_disabled` error.
     pub fn with_source(base_url: impl Into<String>, key: KeySource) -> AnthropicProvider {

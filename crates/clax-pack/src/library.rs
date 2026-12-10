@@ -28,7 +28,7 @@ pub const BODY_PREFIX: &str = "\"use strict\"; ";
 
 /// One static export of a library: an operation's name below its
 /// surface, bound to a top-level `async function`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Export {
     /// The local name of the `async function` the export is bound to:
     /// `listColumns` for `export { listColumns as "columns.list" }`.
@@ -40,7 +40,7 @@ pub struct Export {
 /// A library that parses as a module and uses no module syntax section
 /// 8.3 refuses: its exports, and its text with the export syntax
 /// blanked (S′ of section 8.4).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Library {
     exports: BTreeMap<String, Export>,
     stripped: String,
@@ -386,22 +386,51 @@ fn export_name(name: &ModuleExportName<'_>) -> String {
 /// a thread whose stack is sized from the text
 /// ([`clax_stack::javascript`]) and cannot overflow; a text whose stack
 /// the system will not reserve is refused `too_large` at step `E5`, and
-/// never read on the caller's stack. On wasm32, which has no threads,
-/// they run where they are called.
+/// never read on the caller's stack. On wasm32 (the hosted Worker), which
+/// has no threads, they run in the checker module, in an instance of its
+/// own ([`clax_stack::apart`]): a text too deep for it is refused
+/// `too_large` at `E5` the same way, and the Worker's own module never
+/// parses it.
 ///
 /// # Errors
 /// The refusal, at its line.
 pub fn read_library(text: &str) -> Result<Library, Fail> {
-    clax_stack::on_stack(clax_stack::javascript(text), || read_library_here(text)).unwrap_or_else(
-        |refused| {
-            Err(Fail::new(
-                Step::E5,
-                Code::TooLarge,
-                Place::Whole,
-                format!("`lib.js` cannot be read: {refused}"),
-            ))
-        },
+    #[cfg(not(target_arch = "wasm32"))]
+    let answer = clax_stack::on_stack(clax_stack::javascript(text), || read_library_here(text));
+    #[cfg(target_arch = "wasm32")]
+    let answer =
+        clax_stack::apart("read_library", text).map(|json| library_answer_from_json(&json));
+    answer.unwrap_or_else(|refused| Err(unread(&refused)))
+}
+
+/// The refusal of a `lib.js` whose parse was refused, or ended without an
+/// answer ([`clax_stack::Refused`]).
+fn unread(refused: &clax_stack::Refused) -> Fail {
+    Fail::new(
+        Step::E5,
+        Code::TooLarge,
+        Place::Whole,
+        format!("`lib.js` cannot be read: {refused}"),
     )
+}
+
+/// [`read_library`]'s answer for `text` as JSON, read on the stack it is
+/// called on: the checker module's export (crates/clax-checker), which
+/// the Worker runs in an instance of its own.
+#[must_use]
+pub fn read_library_json(text: &str) -> String {
+    serde_json::to_string(&read_library_here(text)).unwrap_or_default()
+}
+
+/// The answer [`read_library_json`] wrote; text that is not one is the
+/// refusal of a `lib.js` that could not be read.
+pub fn library_answer_from_json(json: &str) -> Result<Library, Fail> {
+    serde_json::from_str(json).unwrap_or_else(|e| {
+        Err(unread(&clax_stack::Refused {
+            stack: 0,
+            message: format!("the checker's answer does not read: {e}"),
+        }))
+    })
 }
 
 /// [`read_library`], on the stack it is called on.

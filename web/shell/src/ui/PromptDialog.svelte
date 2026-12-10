@@ -12,9 +12,10 @@
   // the same pointer (by its pointerId) went down after arming, judged by the
   // event's own timeStamp as well as by when it is handled, so input the
   // browser queued while the main thread was busy is not counted as fresh.
-  // Escape dismisses it (neither allow nor deny). While it is open the rest
-  // of the shell is inert and Tab stays among its buttons ("Don't allow"
-  // alone until "Allow" is armed).
+  // Escape or its Close button dismisses it (neither allow nor deny, so the
+  // page may ask again). While it is open the rest of the shell is inert and
+  // Tab stays among its buttons (Close and "Don't allow" until "Allow" is
+  // armed).
   import { after as later } from "../clock";
   import { nextFrame } from "../view/after-paint";
   import { onHostVisibility, visibility } from "../visibility";
@@ -113,6 +114,7 @@
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div class="prompt" role="dialog" aria-modal="true" aria-labelledby="prompt-title" aria-describedby="prompt-body" tabindex="-1"
     bind:this={box} onkeydown={e => { if (box) trapTab(e, box); }}>
+    <button type="button" class="close ghost" aria-label="Close" onclick={() => ask.answer("dismiss")}>×</button>
     <h2 id="prompt-title">{ask.prompt.title}</h2>
     <p id="prompt-body">{ask.prompt.body}</p>
     <div class="actions">

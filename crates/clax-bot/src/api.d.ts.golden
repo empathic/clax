@@ -113,7 +113,7 @@ declare const clax: {
   draft: {
     /** Static checks of the draft: HTML parses, the page contract, inline script syntax, references resolve. No rendering. */
     check(): Promise<CheckReport>;
-    /** Publishes the draft as the artifact's next version (once a script; `addresses`: the thread IDs it addresses, the request's by default). On conflict, call draft.rebase() and publish again. (writes) Errors: conflict, already_published, forbidden, invalid. */
+    /** Publishes the draft as the artifact's next version (once a script; `addresses`: the thread IDs it addresses, the request's by default). On conflict, call draft.rebase() and publish again. (writes) Errors: conflict, already_published, forbidden, invalid, tests_failed, tests_inconclusive. */
     publish(opts?: { note?: string; addresses?: string[] }): Promise<PublishResult>;
     /** Moves the draft onto the artifact's current version, keeping its own changes. `conflicts` are paths both changed: the draft keeps its own; read theirs with draft.theirs(path). (writes) Errors: not_found. */
     rebase(): Promise<RebaseReport>;

@@ -124,9 +124,10 @@ pub struct Bot {
     /// nothing is read for one.
     pub joins: Option<Arc<dyn crate::bot_joins::JoinedSurfaces>>,
     /// Whether the runs made here bind the clax's packs in force
-    /// (`clax_bot::library`): set with a native, not hosted, daemon's
-    /// driver, which serves them. False (the default, a hosted daemon's
-    /// and the Worker's): no run binds a pack, and none is read for one.
+    /// (`clax_bot::library`): set with a driver that serves them, a native
+    /// daemon's, local or hosted, and the Worker's. False (the default, a
+    /// daemon's with no driver): no run binds a pack, and none is read for
+    /// one.
     pub packs: bool,
 }
 

@@ -15,7 +15,13 @@
 //! pages keep in the database ([`StoredSettings`]: the Worker has no
 //! config file, and it charges the Durable Object request and Toolpath
 //! storage lines, `infra_lines`), and the keys: the key-encryption key
-//! from the `CLAX_KEK` secret ([`kek_of`]) and no environment key.
+//! from the `CLAX_KEK` secret ([`kek_of`]) and no environment key. Runs
+//! bind the packs in force on their clax as the daemon's do
+//! (`clax_server::bot::pack_libraries`, [`Parts::packs`]): each library
+//! call runs in the same sandbox, as a load nested in the step script's
+//! (its room reserved by `Script::nests`), and a step's library calls
+//! share its script's CPU limit, which keeps a step's library compute far
+//! under [`alarm_budget`] (the Pack API reference, 8.9).
 //!
 //! At the incarnation's first event the driver starts ([`Driver::start`]
 //! with `take_over`: the artifacts a crash left without a version are
@@ -135,6 +141,40 @@ pub fn sandbox(env: &worker::Env) -> Result<Arc<dyn Sandbox>, String> {
 /// Always, natively.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn sandbox(_env: &worker::Env) -> Result<Arc<dyn Sandbox>, String> {
+    Err("the Worker Loader sandbox is a Worker's (wasm32)".into())
+}
+
+/// What runs a pack's cases at a publish on this Worker
+/// (`clax_server::pack_tests`): a [`crate::sandbox::LoaderSandbox`] as
+/// [`sandbox`]'s, its results kept under the Worker's engine
+/// (`clax_server::bot::sandbox_engine`), and a case's longest busy time
+/// its watchdog's deadline at the default CPU budget, the limits a case
+/// runs under (`clax_pack_run::LibraryLimits`'s default is
+/// [`clax_bot_sandbox::Limits`]'s), so the suite's budget
+/// (`clax_server::pack_tests::Tests::budget`) leaves room for two attempts
+/// of the case under way.
+///
+/// # Errors
+/// Why the sandbox refused the operations.
+#[cfg(target_arch = "wasm32")]
+pub fn pack_tests(env: &worker::Env) -> Result<clax_server::pack_tests::SandboxTests, String> {
+    let watchdog = crate::sandbox::Watchdog::default();
+    let sandbox = crate::sandbox::LoaderSandbox::from_env(env, clax_bot::api::op_names())?
+        .with_watchdog(watchdog);
+    let wall = watchdog.deadline_ms(clax_bot_sandbox::Limits::default().cpu_ms);
+    Ok(clax_server::pack_tests::SandboxTests::new(
+        Arc::new(sandbox),
+        clax_server::bot::sandbox_engine(),
+    )
+    .with_case_wall(Duration::from_millis(wall)))
+}
+
+/// The Worker Loader sandbox runs on wasm32 only.
+///
+/// # Errors
+/// Always, natively.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn pack_tests(_env: &worker::Env) -> Result<clax_server::pack_tests::SandboxTests, String> {
     Err("the Worker Loader sandbox is a Worker's (wasm32)".into())
 }
 
@@ -423,6 +463,13 @@ pub struct Parts {
     /// How far ahead the alarm is kept while one drives ([`RESUME_AFTER`]
     /// but in the Worker's tests).
     pub resume_after: Duration,
+    /// The state whose clax's packs the runs bind, their libraries run in
+    /// `sandbox` as the daemon's are, and the operations a pack gives the
+    /// open page sent to an open page through the state's pages' hub
+    /// (`clax_server::bot::pack_libraries` with
+    /// `clax_server::bot::page_calls`); none: a pack binding is served by
+    /// no provider.
+    pub packs: Option<clax_http::state::AppState>,
 }
 
 impl WorkerBot {
@@ -447,10 +494,15 @@ impl WorkerBot {
             parts.keys,
             Arc::new(clax_server::bot::StoreClock(parts.store)),
         );
-        let deps = match parts.web {
+        let mut deps = match parts.web {
             Some(web) => deps.with_web(web),
             None => deps,
         };
+        if let Some(state) = &parts.packs {
+            let pages = clax_server::bot::page_calls(state, deps.policy.clone());
+            let libraries = clax_server::bot::pack_libraries(&mut deps, state, Some(pages));
+            deps.providers.set_resolver(libraries);
+        }
         let driver = Arc::new(Driver::new(DriverId::mint(), Arc::new(deps), parts.events));
         let kicks = Arc::new(Kicks::new(clax_server::bot::DriverRuns::of(driver.clone())));
         let bot = WorkerBot {

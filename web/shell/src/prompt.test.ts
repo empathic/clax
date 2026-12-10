@@ -306,23 +306,29 @@ describe("PromptDialog", () => {
     });
   }
 
-  it("dismisses on Escape at once, and denies on Don't allow", () => {
+  it("dismisses on Escape or Close at once, and denies on Don't allow", () => {
     const first = mountDialog();
     dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     expect(first.answer).toHaveBeenCalledWith("dismiss");
+    document.body.replaceChildren();
+    const cancelled = mountDialog();
+    cancelled.root.querySelector<HTMLButtonElement>("button.close")!.click();
+    expect(cancelled.answer).toHaveBeenCalledWith("dismiss");
+    expect(cancelled.answer).toHaveBeenCalledTimes(1);
     document.body.replaceChildren();
     const second = mountDialog();
     button(second.root, "Don't allow").click();
     expect(second.answer).toHaveBeenCalledWith("deny");
   });
 
-  it("keeps Tab inside itself, on its refusing button alone until Allow is armed, and makes the rest of the shell inert", () => {
+  it("keeps Tab inside itself, on Close and its refusing button until Allow is armed, and makes the rest of the shell inert", () => {
     const outside = document.createElement("button");
     outside.textContent = "Send to claude";
     document.body.append(outside);
     const { root, unmount } = mountDialog();
     const deny = button(root, "Don't allow");
     const allow = button(root, "Allow");
+    const cancel = root.querySelector<HTMLButtonElement>("button.close")!;
     expect(document.activeElement).toBe(deny);
     expect(outside.hasAttribute("inert")).toBe(true);
     const tab = (shiftKey = false) => {
@@ -334,11 +340,11 @@ describe("PromptDialog", () => {
     expect(document.activeElement).toBe(deny);
     arm();
     expect(allow.disabled).toBe(false);
-    // Armed: Tab cycles between the two, both ways.
+    // Armed: Tab cycles among the three, both ways.
     expect(tab()).toBe(false);
     allow.focus();
     expect(tab()).toBe(true);
-    expect(document.activeElement).toBe(deny);
+    expect(document.activeElement).toBe(cancel);
     expect(tab(true)).toBe(true);
     expect(document.activeElement).toBe(allow);
     unmount();

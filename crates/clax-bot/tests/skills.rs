@@ -1,9 +1,11 @@
 //! A pack's skills through a run (`clax_bot::skills`): a run told of a
 //! skill reads its text with `clax.skills.read`, from the files kept
 //! under the hash its listing names, as a journaled call answered from
-//! the journal when its step runs again; a name it was not told of is
-//! `not_found`, a withdrawn approval `forbidden`; and a run told of none
-//! has no `clax.skills`.
+//! the journal when its step runs again; a skill is named
+//! `<pack>/<skill>`, and a name it was not told of, a bare one among them,
+//! is `not_found`; a withdrawn approval is `forbidden`; and every run of
+//! Clax's own kind, told of a pack's skill or not, reads Clax's own
+//! guides (`clax/packs`, `clax_bot::skills::builtin`).
 
 use crate::common::*;
 use clax_bot::library::PackPin;
@@ -175,14 +177,14 @@ fn journal(env: &Env, run: &str) -> Vec<(String, bool)> {
 }
 
 const READS: &str = r#"
-const code = async (name) => { try { return await clax.skills.read(name); } catch (e) { return e.code; } };
-return [await code("on-a"), await code("on-b"), await code("t/on-a")];
+const code = async (name) => { try { return await clax.skills.read(name); } catch (e) { return [e.code, e.message]; } };
+return [await code("t/on-a"), await code("t/on-b"), await code("on-a")];
 "#;
 
-/// A listed name answers its text, its pack and its description; a name
-/// the run was not told of (a skill about an operation it does not
-/// hold, or a name qualified by its pack) is `not_found`; each read is
-/// journaled.
+/// A listed name, `<pack>/<skill>`, answers its text, its pack and its
+/// description; a name the run was not told of (a skill about an
+/// operation it does not hold) is `not_found`, and so is a bare name,
+/// its message naming the qualified one; each read is journaled.
 #[tokio::test]
 async fn a_listed_skill_is_read_and_one_not_listed_is_not_found() {
     let env = Env::new().await;
@@ -195,9 +197,9 @@ async fn a_listed_skill_is_read_and_one_not_listed_is_not_found() {
     assert_eq!(
         value(&env, &run),
         json!([
-            {"name": "on-a", "pack": "t", "description": "How to a.", "text": "Call a."},
-            "not_found",
-            "not_found",
+            {"name": "t/on-a", "pack": "t", "description": "How to a.", "text": "Call a.", "hash": H1},
+            ["not_found", "this run was told of no skill t/on-b"],
+            ["not_found", "a skill is named <pack>/<skill>: read t/on-a"],
         ])
     );
     assert_eq!(
@@ -219,7 +221,7 @@ async fn the_text_read_is_the_pinned_hashs() {
     source.keep(H1, files("As approved first."));
     source.keep(H2, files("As approved later."));
     let run = pack_run(&env, H1, &["t.a"]);
-    one_script(&env, r#"return (await clax.skills.read("on-a")).text;"#);
+    one_script(&env, r#"return (await clax.skills.read("t/on-a")).text;"#);
     let deps = deps(&env, &source);
     assert_eq!(finish(&env, &deps, &run).await, RunStatus::Finished);
     assert_eq!(value(&env, &run), json!("As approved first."));
@@ -233,7 +235,7 @@ async fn a_read_made_again_is_answered_from_the_journal() {
     let source = Arc::new(Source::default());
     source.keep(H1, files("Before the crash."));
     let run = pack_run(&env, H1, &["t.a"]);
-    one_script(&env, r#"return (await clax.skills.read("on-a")).text;"#);
+    one_script(&env, r#"return (await clax.skills.read("t/on-a")).text;"#);
     let mut crashing = deps(&env, &source);
     let fired = Arc::new(AtomicBool::new(false));
     crashing.crash = Some(Arc::new(move |p| {
@@ -267,7 +269,7 @@ async fn a_read_after_a_withdrawal_is_forbidden() {
     let run = pack_run(&env, H1, &["t.a"]);
     one_script(
         &env,
-        r#"try { await clax.skills.read("on-a"); return "read"; } catch (e) { return e.code; }"#,
+        r#"try { await clax.skills.read("t/on-a"); return "read"; } catch (e) { return e.code; }"#,
     );
     let deps = deps(&env, &source);
     assert_eq!(finish(&env, &deps, &run).await, RunStatus::Finished);
@@ -285,7 +287,7 @@ async fn a_read_counts_against_the_scripts_calls() {
     let run = pack_run(&env, H1, &["t.a"]);
     one_script(
         &env,
-        r#"await clax.skills.read("on-a"); await clax.skills.read("on-a"); return "past the limit";"#,
+        r#"await clax.skills.read("t/on-a"); await clax.skills.read("t/on-a"); return "past the limit";"#,
     );
     let deps = deps(&env, &source);
     assert_eq!(finish(&env, &deps, &run).await, RunStatus::Finished);
@@ -300,20 +302,205 @@ async fn a_read_counts_against_the_scripts_calls() {
     assert_eq!(journal(&env, &run), [("skills.read".to_string(), true)]);
 }
 
-/// A run told of no skill (it holds no operation one is about) has no
-/// binding of `skills`, and its script no `clax.skills`.
+/// A run told of no pack's skill (it holds no operation one is about)
+/// keeps no binding of `skills`, and is bound to it all the same for
+/// Clax's own guides, which the default provider serves with no pack
+/// and no gate: `clax/packs` answers its text and the hash of it, a
+/// pack's skill it was not told of is `not_found`, and a bare guide's
+/// name is `not_found` naming the qualified one.
 #[tokio::test]
-async fn a_run_told_of_no_skill_has_no_clax_skills() {
+async fn a_run_told_of_no_skill_reads_claxs_own_guides() {
     let env = Env::new().await;
-    let source = Arc::new(Source::default());
-    source.keep(H1, files("Call a."));
-    // `on-b` is about `t.b`; a binding holding only an operation of
-    // neither skill is made by naming none.
     let run = pack_run(&env, H1, &[]);
     let (_, made) = env.run_as_made(&run);
     assert!(made.bindings().unwrap().of(SKILLS_SURFACE).is_none());
-    one_script(&env, "return typeof clax.skills;");
-    let deps = deps(&env, &source);
-    assert_eq!(finish(&env, &deps, &run).await, RunStatus::Finished);
-    assert_eq!(value(&env, &run), json!("undefined"));
+    one_script(
+        &env,
+        r#"
+const code = async (name) => { try { return await clax.skills.read(name); } catch (e) { return [e.code, e.message]; } };
+const guide = await code("clax/packs");
+return [guide.name, guide.pack, guide.hash, guide.text.slice(0, 7), await code("t/on-a"), await code("packs"), await code("nothing")];
+"#,
+    );
+    assert_eq!(finish(&env, &env.deps(), &run).await, RunStatus::Finished);
+    let packs = clax_bot::skills::builtin::guide("clax/packs").unwrap();
+    assert!(packs.text.starts_with("# Packs"));
+    assert_eq!(
+        value(&env, &run),
+        json!([
+            "clax/packs",
+            "clax",
+            clax_bot::skills::builtin::hash(packs),
+            "# Packs",
+            ["not_found", "this run was told of no skill t/on-a"],
+            [
+                "not_found",
+                "a skill is named <pack>/<skill>: read clax/packs"
+            ],
+            ["not_found", "this run was told of no skill nothing"],
+        ])
+    );
+}
+
+/// A run of Clax's own kind with no pack, made as every such run was
+/// before packs (its bindings of version 1), reads Clax's own guides.
+#[tokio::test]
+async fn a_plain_thread_run_reads_claxs_own_guides() {
+    let env = Env::new().await;
+    let run = env.run();
+    one_script(
+        &env,
+        r#"return (await clax.skills.read("clax/sample")).pack;"#,
+    );
+    assert_eq!(finish(&env, &env.deps(), &run).await, RunStatus::Finished);
+    assert_eq!(value(&env, &run), json!("clax"));
+}
+
+/// The packs' check a person's own Clax installs, as far as a run can
+/// tell it apart: the Pack API's static checks against Clax's own
+/// names, then every case through the library runtime, a version
+/// refused `invalid_pack` or `tests_failed` as the daemon's check
+/// refuses it (`clax_server::packs::PackCheck`, which this crate cannot
+/// reach).
+struct PackCheck;
+
+#[async_trait::async_trait]
+impl clax_core::packs::VersionCheck for PackCheck {
+    async fn check(
+        &self,
+        tree: &clax_core::packs::VersionTree<'_>,
+    ) -> clax_core::Result<Vec<clax_core::packs::VersionPack>> {
+        use clax_core::packs::{CODE_INVALID_PACK, CODE_TESTS_FAILED, PackRefused};
+        let mut files = BTreeMap::new();
+        for path in tree.files.keys() {
+            if (path == "clax.json" || path.starts_with("packs/"))
+                && let Some(bytes) = tree.read(path).await?
+            {
+                files.insert(path.clone(), bytes);
+            }
+        }
+        let reserved = clax_surface::Reserved::of(&[clax_bot::api::definition()]);
+        let report = clax_pack::check(&files, &clax_pack::Settings::default(), &reserved);
+        let refused = |code: &'static str, message: String| -> clax_core::CoreError {
+            PackRefused {
+                code,
+                message,
+                detail: serde_json::Map::new(),
+            }
+            .into()
+        };
+        if !report.ok() {
+            return Err(refused(CODE_INVALID_PACK, format!("{:?}", report.refusals)));
+        }
+        let sandbox = clax_bot_js::QuickJs::new(Vec::<String>::new());
+        for pack in &report.valid {
+            for (name, verdict, _) in
+                clax_pack_run::run_cases(&sandbox, pack, &report.valid, &[]).await
+            {
+                if verdict.status != clax_pack::Status::Passed {
+                    return Err(refused(CODE_TESTS_FAILED, format!("{name}: {verdict:?}")));
+                }
+            }
+        }
+        Ok(report
+            .valid
+            .iter()
+            .map(|p| clax_core::packs::VersionPack {
+                name: p.name.clone(),
+                hash: p.hash.to_string(),
+                clax_pack: p.manifest.version.to_string(),
+                data: p.manifest.data,
+            })
+            .collect())
+    }
+}
+
+/// The path from a request for an AI to a published clax with a pack is
+/// open to a model: a scripted model reads `clax/packs`, writes the
+/// guide's example into the draft (the page left as it was), and
+/// `draft.publish` passes the packs' checks and cases and publishes the
+/// version. It cannot show that a real model follows the guide; it shows
+/// that following it works.
+#[tokio::test]
+async fn a_run_that_follows_the_packs_guide_publishes_a_clax_with_a_pack() {
+    let env = Env::new().await;
+    env.store.set_version_check(Arc::new(PackCheck));
+    let run = env.run();
+    let guide = clax_bot::skills::builtin::guide("clax/packs").unwrap();
+    let files = clax_bot::skills::builtin::example(guide.text);
+    assert!(
+        files.contains_key("packs/bar/agents/bartender.json"),
+        "{files:?}"
+    );
+    let code = [
+        "const guide = await clax.skills.read(\"clax/packs\");",
+        "if (!guide.text.includes(\"#### `packs/bar/lib.js`\")) throw new Error(\"no example\");",
+        &format!("const files = {};", serde_json::to_string(&files).unwrap()),
+        "for (const [path, text] of Object.entries(files)) await clax.files.write(path, text);",
+        "const published = await clax.draft.publish({ note: \"Mo, with an agent\" });",
+        "return { hash: guide.hash, version: published.version };",
+    ]
+    .join("\n");
+    env.api.push(script_turn("tu_1", "Mo", &code));
+    env.api.push(finish_turn("done"));
+    assert_eq!(finish(&env, &env.deps(), &run).await, RunStatus::Finished);
+    let v = value(&env, &run);
+    assert_eq!(
+        v["hash"],
+        json!(clax_bot::skills::builtin::hash(guide)),
+        "{v}"
+    );
+    assert_eq!(v["version"], json!(2), "{v}");
+    let ops = journal(&env, &run);
+    assert_eq!(ops.first(), Some(&("skills.read".to_string(), true)));
+    assert_eq!(
+        ops.last(),
+        Some(&("draft.publish".to_string(), true)),
+        "{ops:?}"
+    );
+}
+
+/// The binding of `skills` a run of Clax's own kind is given at each
+/// bind, not stored with it, is the same at every tick, and its system
+/// prompt is the one its first turn was sent, kept with the run: a run
+/// whose driver died after its first turn and was resumed by another is
+/// sent the same system prompt, and its script still reads a guide.
+#[tokio::test]
+async fn a_resumed_run_has_the_same_guides_binding_and_prompt() {
+    let env = Env::new().await;
+    let run = env.run();
+    one_script(&env, r#"return (await clax.skills.read("clax/db")).name;"#);
+    let mut crashing = env.deps();
+    let fired = Arc::new(AtomicBool::new(false));
+    crashing.crash = Some(Arc::new(move |p| {
+        p == CrashPoint::BeforeCommit {
+            step: 2,
+            kind: StepKind::Script,
+        } && !fired.swap(true, Ordering::SeqCst)
+    }));
+    let (row, made) = env.run_as_made(&run);
+    let first = env.deps().providers.bind(&row, &made).unwrap();
+    let outcomes = env.drive(&crashing, &run, &DriverId::mint()).await;
+    assert_eq!(
+        outcomes.last().unwrap().next,
+        Next::Waiting(Wait::Crashed),
+        "{outcomes:?}"
+    );
+    env.clock.advance(61);
+    // The script step is run again: the model is asked nothing more
+    // until the finish.
+    assert_eq!(finish(&env, &env.deps(), &run).await, RunStatus::Finished);
+    assert_eq!(value(&env, &run), json!("clax/db"));
+    let (row, made) = env.run_as_made(&run);
+    let again = env.deps().providers.bind(&row, &made).unwrap();
+    assert_eq!(first.info.bindings, again.info.bindings);
+    assert!(made.bindings().unwrap().of(SKILLS_SURFACE).is_none());
+    let systems: Vec<Value> = env
+        .api
+        .requests()
+        .iter()
+        .map(|r| r.body["system"].clone())
+        .collect();
+    assert!(systems.len() >= 2, "{}", systems.len());
+    assert!(systems.iter().all(|s| *s == systems[0]));
 }

@@ -25,6 +25,7 @@
 //! | `{kind}` | The paragraph about the request | The kind's doc comment in `src/clax.d.ts` |
 //! | `{rules.web}` | That web text is data, in runs with a web operation | The `web` namespace's doc comment in `src/clax.d.ts` |
 //! | `{clax.page_contract}` | The page contract, Clax's own rule | [`page_contract`], of `docs/contract.md` |
+//! | `{clax.here}` | Which Clax the run is on, a person's own or a hosted one, under "What a page can do" | [`Here::line`], of [`Here::of`] the run's store |
 //! | `{declarations}` | The declaration of the API the run has | [`crate::api::dts`], or `crate::api::dts_with` in a run a join bound other surfaces into |
 //! | `{core.code_mode}`, `{core.finish}` | The core's paragraphs on scripts and on ending | [`standard::CorePiece`] |
 //! | `{surfaces}` | Nothing in a run with no join; else, under `# <surface>`, each joined surface's section (`joined_note`, then its rules) | [`file::surfaces`] |
@@ -49,6 +50,9 @@
 #[warn(clippy::disallowed_methods)]
 #[cfg(test)]
 mod agent;
+#[warn(clippy::disallowed_methods)]
+#[cfg(test)]
+mod capabilities;
 pub(crate) mod file;
 #[warn(clippy::disallowed_methods)]
 #[cfg(test)]
@@ -98,15 +102,78 @@ pub const NUDGE: &str = "Call run_script, finish or give_up.";
 const SOURCE: &str = include_str!("clax.prompt.md");
 
 /// A slot of a surface's own: its whole name, `<surface>.<name>`, and
-/// the code that gives its text. Only code that ships with a surface
-/// supplies one, so a list of these is all the own slots a prompt file
-/// of that surface may have, and each has what renders it.
-pub(crate) type Own = (&'static str, fn() -> &'static str);
+/// the code that gives its text, given where the run is ([`Here`]). Only
+/// code that ships with a surface supplies one, so a list of these is
+/// all the own slots a prompt file of that surface may have, and each
+/// has what renders it.
+pub(crate) type Own = (&'static str, fn(Here) -> &'static str);
 
 /// The slots of Clax's own that its prompt file may have: the page
 /// contract ([`page_contract`]), which is Clax's rule and not the
-/// core's.
-const CLAX_OWN: &[Own] = &[("clax.page_contract", page_contract)];
+/// core's, and the line that says which Clax the run is on
+/// ([`Here::line`]).
+const CLAX_OWN: &[Own] = &[
+    ("clax.page_contract", |_| page_contract()),
+    ("clax.here", Here::line),
+];
+
+/// Which Clax a run is on, as its store says when the run's first turn
+/// is made: whether it is hosted (`clax_store::Store::is_hosted`, set
+/// from the instance's hosted configuration, `clax_http::hosted`), which
+/// decides who approves a page's capabilities and packs and who pays for
+/// a page's agent; and whether it serves `sample` to pages now
+/// (`clax_store::Store::sample_served`, whether its sample provider is
+/// configured: the Worker's never is). The prompt says both in one line
+/// (`{clax.here}`), so the model does not guess.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Here {
+    /// A hosted Clax: the Worker, or a native daemon in hosted mode.
+    pub hosted: bool,
+    /// Whether pages are served `sample`.
+    pub sample: bool,
+}
+
+impl Here {
+    /// A person's own Clax that serves no `sample`: what
+    /// [`system_prompt`] renders.
+    pub const OWN: Here = Here {
+        hosted: false,
+        sample: false,
+    };
+    /// A hosted Clax that serves no `sample`, as the Worker is.
+    pub const HOSTED: Here = Here {
+        hosted: true,
+        sample: false,
+    };
+
+    /// Where a run whose store is `store` is.
+    #[must_use]
+    pub fn of(store: &clax_store::Store) -> Here {
+        Here {
+            hosted: store.is_hosted(),
+            sample: store.sample_served(),
+        }
+    }
+
+    /// The prompt's line for it (`{clax.here}`).
+    #[must_use]
+    pub fn line(self) -> &'static str {
+        match (self.hosted, self.sample) {
+            (false, false) => {
+                "This Clax is the person's own: they approve what a page declares, and a page's agents run for them on their credits. It serves no `sample` to pages (no key is set up for it): never build on `sample` here."
+            }
+            (false, true) => {
+                "This Clax is the person's own: they approve what a page declares, and a page's agents run for them on their credits. It serves `sample` to pages, in the person's own browser."
+            }
+            (true, false) => {
+                "This Clax is hosted: a page's maker approves what it declares and is the one `bot` is served to, and a page's agent runs on the credits of whoever starts it. It serves no `sample` to pages: never build on `sample` here."
+            }
+            (true, true) => {
+                "This Clax is hosted: a page's maker approves what it declares and is the one `bot` is served to, and a page's agent runs on the credits of whoever starts it. It serves `sample` to pages."
+            }
+        }
+    }
+}
 
 /// Every namespace of `surface` that has rules, in declaration order (a
 /// namespace before those inside it): its dotted path below the surface,
@@ -182,6 +249,8 @@ pub(crate) struct Run<'a> {
     /// decides whether it is told what one is
     /// ([`standard::CorePiece::Messages`]).
     pub messages: bool,
+    /// Which Clax the run is on, for the own slots that say so.
+    pub here: Here,
 }
 
 /// A prompt file read for a surface, with what renders it.
@@ -296,7 +365,7 @@ impl<'a> Prompt<'a> {
             Slot::Core(standard::CorePiece::Messages) if !run.messages => String::new(),
             Slot::Core(piece) => piece.text().to_string(),
             Slot::Own(name) => match self.own.iter().find(|(own, _)| own == name) {
-                Some((_, text)) => text().to_string(),
+                Some((_, text)) => text(run.here).to_string(),
                 None => unreachable!(
                     "the file was read against the names of `own`, which has no `{{{name}}}`"
                 ),
@@ -401,46 +470,101 @@ impl Piece {
 /// `src/clax.prompt.md`.
 pub const PROMPT_FILE_PIECE: &str = "prompt:clax";
 
+/// The binding of the core surface `skills` a run of Clax's own kind is
+/// rendered with when its bindings have none
+/// ([`crate::skills::guides_binding`], which
+/// `crate::registry::Providers::bind` gives such a run): Clax's own
+/// guides alone.
+static GUIDES: LazyLock<Binding> = LazyLock::new(|| {
+    let stored = crate::skills::guides_binding();
+    Binding {
+        surface: stored.surface().to_string(),
+        hash: None,
+        scope: stored.scope().clone(),
+        operations: stored.operations().unwrap_or_default().to_vec(),
+        limits: crate::surface::SurfaceLimits::default(),
+    }
+});
+
+/// The declaration a run of Clax's own kind whose web grant has `shape`
+/// and that no join or pack bound anything into reads: Clax's operations
+/// and `clax.skills.read` ([`crate::api::dts_with`]).
+#[cfg(test)]
+#[warn(clippy::disallowed_methods)]
+#[must_use]
+pub(crate) fn clax_dts(shape: WebShape) -> String {
+    crate::api::dts_with(shape, &[crate::skills::skills_definition()], &|op| {
+        GUIDES.has(op)
+    })
+    .expect("Clax's surface and `skills` put each of their names on `clax` once")
+}
+
 /// The system section of `src/clax.prompt.md` for a run of `request`
-/// and `shape`, which has Clax's own surface and no other yet and can
-/// be shown no image; `piece` as [`Prompt::system`] takes it.
-fn render_system(request: RequestKind, shape: WebShape, piece: impl FnMut(&str, &str)) -> String {
-    let declaration = crate::api::dts(shape);
-    let run = Run {
-        kind: request.as_str(),
-        has: &|name| crate::api::declared(name, shape),
-        declarations: declaration.strip_suffix('\n').unwrap_or(&declaration),
-        others: &[],
-        images: false,
-        messages: false,
-    };
-    PROMPT.system(&run, piece)
+/// and `shape`, which has Clax's own surface and the core surface
+/// `skills` for Clax's own guides and no other, and can be shown no
+/// image, on the Clax `here` says; `piece` as [`Prompt::system`] takes
+/// it.
+fn render_system(
+    request: RequestKind,
+    shape: WebShape,
+    here: Here,
+    piece: impl FnMut(&str, &str),
+) -> String {
+    let guides: (&Binding, &Definition) = (&GUIDES, crate::skills::skills_definition());
+    render_clax_with(request, shape, here, &[guides], None, piece)
+        .expect("Clax's surface and `skills` put each of their names on `clax` once")
+}
+
+/// The pieces that pin Clax's own guides ([`crate::skills::builtin`]) a
+/// run of Clax's own kind may read: `skill:clax/<guide>`, each with the
+/// SHA-256 of its text, after the prompt's own pieces. They are no part
+/// of the prompt's text; recorded with it, they say which texts the run
+/// was given to read.
+fn guide_pieces() -> impl Iterator<Item = Piece> {
+    crate::skills::builtin::GUIDES.iter().map(|g| {
+        Piece::of(
+            format!("skill:{}/{}", crate::skills::builtin::PACK, g.name),
+            g.text,
+        )
+    })
+}
+
+/// [`system_prompt`] of a run on the Clax `here` says.
+#[must_use]
+pub fn system_prompt_at(request: RequestKind, shape: WebShape, here: Here) -> String {
+    render_system(request, shape, here, |_, _| {})
 }
 
 /// The system prompt of every turn of a run of `request` whose web grant
 /// has `shape` ([`crate::web::WebShape`], fixed when the run is made):
 /// the system section of `src/clax.prompt.md` with the kind's paragraph,
 /// the page contract and the declaration of the API the run has
-/// ([`crate::api::dts`], with the shape's `web.*` operations), and, when
+/// ([`crate::api::dts`], with the shape's `web.*` operations, and the
+/// core surface `skills` it reads Clax's own guides with, whose rules are
+/// the section `# skills`), and, when
 /// the shape has either operation, the `web` namespace's rules: that
-/// web text is data (spec 2026-11-02-claxbot-web-tools §6.4).
+/// web text is data (spec 2026-11-02-claxbot-web-tools §6.4). It is
+/// the prompt of a run on a person's own Clax ([`Here::OWN`]);
+/// [`system_prompt_at`] is that of a run on either.
 #[must_use]
 pub fn system_prompt(request: RequestKind, shape: WebShape) -> String {
-    render_system(request, shape, |_, _| {})
+    system_prompt_at(request, shape, Here::OWN)
 }
 
 /// The pieces [`system_prompt`] of `request` and `shape` is made of
 /// ([`Piece`]): the prompt file first, then each slot's in the order the
-/// file first has it, each name once. Runs with the same pieces have the
-/// same system prompt.
+/// file first has it, each name once, then the pieces of Clax's own
+/// guides ([`guide_pieces`]). Runs with the same pieces have the same
+/// system prompt.
 #[must_use]
 pub fn system_pieces(request: RequestKind, shape: WebShape) -> Vec<Piece> {
     let mut pieces = vec![Piece::of(PROMPT_FILE_PIECE, SOURCE)];
-    render_system(request, shape, |name, text| {
+    render_system(request, shape, Here::OWN, |name, text| {
         if pieces.iter().all(|p| p.name != name) {
             pieces.push(Piece::of(name, text));
         }
     });
+    pieces.extend(guide_pieces());
     pieces
 }
 
@@ -603,6 +727,8 @@ fn render_other(
         others: &others,
         images: false,
         messages: surface.kind(kind).is_some_and(|k| k.message.is_some()),
+        // A host's or a pack's prompt file has no slot of Clax's own.
+        here: Here::OWN,
     };
     Ok(prompt.system(&run, piece))
 }
@@ -701,8 +827,24 @@ pub fn system_of(
     bound: &[(&Binding, &Definition)],
     own: Option<&str>,
 ) -> Result<String, String> {
+    system_at(run, surface, bound, own, Here::OWN)
+}
+
+/// [`system_of`] of a run on the Clax `here` says, which a run of Clax's
+/// own kind is told (`{clax.here}`); the run loop's first turn gives
+/// [`Here::of`] its store.
+///
+/// # Errors
+/// As [`system_of`].
+pub fn system_at(
+    run: &RunInfo,
+    surface: &Definition,
+    bound: &[(&Binding, &Definition)],
+    own: Option<&str>,
+    here: Here,
+) -> Result<String, String> {
     let system = match claxs_kind(run) {
-        Some(kind) => render_clax(kind, run, bound, |_, _| {}),
+        Some(kind) => render_clax(kind, run, bound, here, |_, _| {}),
         None => render_other(run, surface, bound, own, |_, _| {}),
     }?;
     Ok(with_kept(run, system))
@@ -722,8 +864,9 @@ fn with_kept(run: &RunInfo, system: String) -> String {
 /// ([`Piece`]): the prompt file first ([`PROMPT_FILE_PIECE`],
 /// [`STANDARD_PROMPT_PIECE`] or `prompt:<surface>`), then each slot's in
 /// the order the file first has it, each name once. Runs with the same
-/// pieces have the same system prompt. A run's first turn records them
-/// ([`recorded_pieces`]).
+/// pieces have the same system prompt. A run of Clax's own kind has the
+/// pieces of Clax's own guides after them ([`guide_pieces`]). A run's
+/// first turn records them ([`recorded_pieces`]).
 ///
 /// # Errors
 /// As [`system_of`].
@@ -732,6 +875,21 @@ pub fn system_pieces_of(
     surface: &Definition,
     bound: &[(&Binding, &Definition)],
     own: Option<&str>,
+) -> Result<Vec<Piece>, String> {
+    system_pieces_at(run, surface, bound, own, Here::OWN)
+}
+
+/// [`system_pieces_of`] of a run on the Clax `here` says, as
+/// [`system_at`] renders it.
+///
+/// # Errors
+/// As [`system_of`].
+pub fn system_pieces_at(
+    run: &RunInfo,
+    surface: &Definition,
+    bound: &[(&Binding, &Definition)],
+    own: Option<&str>,
+    here: Here,
 ) -> Result<Vec<Piece>, String> {
     let mut pieces = match claxs_kind(run) {
         None => {
@@ -746,11 +904,12 @@ pub fn system_pieces_of(
         }
         Some(kind) => {
             let mut pieces = vec![Piece::of(PROMPT_FILE_PIECE, SOURCE)];
-            render_clax(kind, run, bound, |name, text| {
+            render_clax(kind, run, bound, here, |name, text| {
                 if pieces.iter().all(|p| p.name != name) {
                     pieces.push(Piece::of(name, text));
                 }
             })?;
+            pieces.extend(guide_pieces());
             pieces
         }
     };
@@ -770,7 +929,9 @@ pub fn system_pieces_of(
 /// rules that the run has, by the rule [`render_other`] tells them by:
 /// the prompt's last section is `# <surface>`. Of `bound`, a binding of another surface whose
 /// definition is its own (whose provider gave its surface's definition)
-/// and that has an operation counts.
+/// and that has an operation counts. A run with no binding of the core
+/// surface `skills` is rendered as bound to it for Clax's own guides
+/// ([`GUIDES`]), as the registry binds it.
 ///
 /// # Errors
 /// Two of the bound surfaces put one name on `clax`.
@@ -778,10 +939,11 @@ fn render_clax(
     kind: RequestKind,
     run: &RunInfo,
     bound: &[(&Binding, &Definition)],
+    here: Here,
     piece: impl FnMut(&str, &str),
 ) -> Result<String, String> {
     let shape = shape_of(run);
-    let others: Vec<(&Binding, &Definition)> = bound
+    let mut others: Vec<(&Binding, &Definition)> = bound
         .iter()
         .filter(|(binding, definition)| {
             binding.surface != CLAX_SURFACE
@@ -790,25 +952,35 @@ fn render_clax(
         })
         .copied()
         .collect();
+    // Clax's own guides are read through `skills`, which every run of
+    // Clax's own kind is bound to (`crate::registry::Providers::bind`).
+    if !others
+        .iter()
+        .any(|(binding, _)| binding.surface == crate::skills::SKILLS_SURFACE)
+    {
+        others.push((&GUIDES, crate::skills::skills_definition()));
+    }
     // The clax's packs this run does not bind, which the run was made
     // with (`crate::joins::bindings_of`): their own section, last.
     let left_out = packs_left_out_note(run);
-    if others.is_empty() {
-        let Some(note) = left_out else {
-            return Ok(render_system(kind, shape, piece));
-        };
-        let declaration = crate::api::dts(shape);
-        let sections = [(LEFT_OUT_SECTION, note.as_str())];
-        let run = Run {
-            kind: kind.as_str(),
-            has: &|name| crate::api::declared(name, shape),
-            declarations: declaration.strip_suffix('\n').unwrap_or(&declaration),
-            others: &sections,
-            images: false,
-            messages: false,
-        };
-        return Ok(PROMPT.system(&run, piece));
-    }
+    render_clax_with(kind, shape, here, &others, left_out, piece)
+}
+
+/// [`render_clax`] of a run of `kind` whose web grant has `shape`, bound
+/// to `others` besides `clax` (the core surface `skills` among them),
+/// with the section `left_out` on the clax's packs it does not bind, on
+/// the Clax `here` says.
+///
+/// # Errors
+/// Two of the bound surfaces put one name on `clax`.
+fn render_clax_with(
+    kind: RequestKind,
+    shape: WebShape,
+    here: Here,
+    others: &[(&Binding, &Definition)],
+    left_out: Option<String>,
+    piece: impl FnMut(&str, &str),
+) -> Result<String, String> {
     let has_other = |op: &str| others.iter().any(|(binding, _)| binding.has(op));
     let definitions: Vec<&Definition> = others.iter().map(|(_, definition)| *definition).collect();
     let declaration = crate::api::dts_with(shape, &definitions, &has_other)?;
@@ -869,6 +1041,7 @@ fn render_clax(
         images: false,
         // Clax's own kinds take no messages.
         messages: false,
+        here,
     };
     Ok(PROMPT.system(&run, piece))
 }
@@ -1217,6 +1390,13 @@ mod tests {
     use crate::golden::{expect_none, golden, mismatch};
     use crate::host::{ArtifactMeta, CommentMeta, ThreadMeta};
 
+    /// What `{surfaces}` is in a run of Clax's own kind bound to nothing
+    /// else: the section `# skills`, the core surface's rules.
+    pub(super) fn guides_section() -> String {
+        let skills = crate::skills::skills_definition();
+        file::surfaces(&[(skills.name(), skills.rules().unwrap())])
+    }
+
     /// `source` as a host's surface file.
     pub(super) fn host_surface(source: &str) -> Definition {
         let reserved = clax_surface::Reserved::of(&[crate::api::definition()]);
@@ -1478,10 +1658,8 @@ interface Done {
             assert_eq!(on.matches(rule).count(), 1);
             // Nothing else differs but the declaration.
             assert_eq!(
-                on.replace(rule, "").replace(
-                    &crate::api::dts(shape),
-                    &crate::api::dts(WebShape::default())
-                ),
+                on.replace(rule, "")
+                    .replace(&clax_dts(shape), &clax_dts(WebShape::default())),
                 system_prompt(RequestKind::Brief, WebShape::default())
             );
         }
@@ -1607,12 +1785,12 @@ interface Done {
         );
         assert_eq!(
             changed("{clax.page_contract}", "{clax.contract}"),
-            "line 26: unknown slot `{clax.contract}`: the slots of the surface `clax`'s own are \
-             `{clax.page_contract}`"
+            "line 27: unknown slot `{clax.contract}`: the slots of the surface `clax`'s own are \
+             `{clax.page_contract}`, `{clax.here}`"
         );
         assert_eq!(
             changed("--- opener brief ---\n", "--- opener triage ---\n"),
-            "line 42: an opener for `triage`, which is no kind of the surface"
+            "line 61: an opener for `triage`, which is no kind of the surface"
         );
         assert_eq!(
             changed("publish({{note, addresses}})", "publish({note, addresses})"),
@@ -1627,18 +1805,18 @@ interface Done {
         );
         assert_eq!(
             changed("```\n{surfaces}\n", "{surfaces}\n```\n"),
-            "line 32: `{surfaces}` is the system section's last line, alone on it: anywhere \
+            "line 51: `{surfaces}` is the system section's last line, alone on it: anywhere \
              else, a run with other surfaces or a run with none would lose an empty line \
              between two paragraphs or have one too many"
         );
         assert_eq!(
             changed("```json\n{request}\n```\n", ""),
-            "line 34: the request section has no `{request}` slot: without it a run would not \
+            "line 53: the request section has no `{request}` slot: without it a run would not \
              be sent its request"
         );
         assert_eq!(
             changed("--- request ---\n", "--- request --- \n"),
-            "line 34: a header with white space after it: a header is `--- <name> ---`, with \
+            "line 53: a header with white space after it: a header is `--- <name> ---`, with \
              plain spaces, and nothing else on its line"
         );
         // The slots the file has, each where the module's table says.
@@ -1651,6 +1829,7 @@ interface Done {
                 "rules.web",
                 "core.finish",
                 "clax.page_contract",
+                "clax.here",
                 "declarations",
                 "surfaces"
             ]
@@ -1766,6 +1945,7 @@ interface Done {
             others: &[],
             images,
             messages: false,
+            here: Here::OWN,
         };
         let mut pieces = Vec::new();
         let text = prompt.system(&run, |name, _| pieces.push(name.to_string()));
@@ -1916,7 +2096,7 @@ interface Kinds {
     fn a_slot_of_a_surfaces_own_is_supplied_by_its_code() {
         let shell = host_surface(SHELL);
         let file = a_file("{rules}\n- {shell.tips}");
-        let own: &[Own] = &[("shell.tips", || "Draw first.")];
+        let own: &[Own] = &[("shell.tips", |_| "Draw first.")];
         let prompt = Prompt::read(&file, &shell, own).unwrap();
         assert_eq!(
             shell_run(&prompt, &[], false),
@@ -1937,7 +2117,7 @@ interface Kinds {
         );
         // Code that would supply a slot of the core's, or of Clax's.
         for name in ["core.data", "rules.windows", "clax.page_contract", "tips"] {
-            let own: &[Own] = &[(name, || "Mine.")];
+            let own: &[Own] = &[(name, |_| "Mine.")];
             assert_eq!(
                 Prompt::read(&file, &shell, own).err().unwrap(),
                 format!(
@@ -1963,12 +2143,13 @@ interface Kinds {
                 let p = system_prompt(request, shape);
                 assert!(p.contains(&format!("\n- {paragraph}\n- Follow the page contract")));
                 assert!(p.contains(&format!(
-                    "\n# Page contract\n\n{}\n\n# The",
+                    "\n# Page contract\n\n{}\n\n# What a page can do\n",
                     page_contract()
                 )));
                 assert!(p.ends_with(&format!(
-                    "\n# The clax API\n\n```ts\n{}```\n",
-                    crate::api::dts(shape)
+                    "\n# The clax API\n\n```ts\n{}```\n{}",
+                    clax_dts(shape),
+                    guides_section()
                 )));
                 let rule = format!("\n- {}\n", namespace_rules("web").unwrap());
                 assert_eq!(p.contains(&rule), shape.any(), "{shape:?}");
@@ -2042,18 +2223,37 @@ interface Kinds {
                 "kind:thread",
                 "core.finish",
                 "clax.page_contract",
-                "declarations"
+                "clax.here",
+                "declarations",
+                "surfaces",
+                "skill:clax/db",
+                "skill:clax/packs",
+                "skill:clax/sample",
             ]
         );
-        let declaration = crate::api::dts(WebShape::default());
+        let declaration = clax_dts(WebShape::default());
+        let guides = guides_section();
+        let guide = |name: &str| crate::skills::builtin::guide(name).unwrap().text;
         let texts = [
             SOURCE,
             standard::CorePiece::CodeMode.text(),
             &clax.kind("thread").unwrap().doc,
             standard::CorePiece::Finish.text(),
             page_contract(),
+            Here::OWN.line(),
             declaration.strip_suffix('\n').unwrap(),
+            &guides,
+            guide("clax/db"),
+            guide("clax/packs"),
+            guide("clax/sample"),
         ];
+        assert_eq!(pieces.len(), texts.len());
+        // A guide's piece is its hash as a read answers it.
+        let packs = crate::skills::builtin::guide("clax/packs").unwrap();
+        assert_eq!(
+            format!("sha256:{}", pieces[9].sha256),
+            crate::skills::builtin::hash(packs)
+        );
         for (piece, text) in pieces.iter().zip(texts) {
             assert_eq!(piece.sha256, hash(text), "{}", piece.name);
             assert_eq!(piece.sha256.len(), 64);
@@ -2081,7 +2281,12 @@ interface Kinds {
                 "rules.web",
                 "core.finish",
                 "clax.page_contract",
-                "declarations"
+                "clax.here",
+                "declarations",
+                "surfaces",
+                "skill:clax/db",
+                "skill:clax/packs",
+                "skill:clax/sample",
             ]
         );
         assert_eq!(pieces[2].sha256, hash(&clax.kind("brief").unwrap().doc));
@@ -2107,8 +2312,11 @@ interface Kinds {
         keep(namespace_rules("web").unwrap());
         clax.kinds().iter().for_each(|k| keep(&k.doc));
         standard::CorePiece::ALL.iter().for_each(|p| keep(p.text()));
+        keep(&guides_section());
+        keep(Here::OWN.line());
+        keep(Here::HOSTED.line());
         for shape in SHAPES {
-            keep(crate::api::dts(shape).strip_suffix('\n').unwrap());
+            keep(clax_dts(shape).strip_suffix('\n').unwrap());
         }
 
         let mut seen: Vec<(String, Vec<Piece>)> = Vec::new();
@@ -2116,6 +2324,11 @@ interface Kinds {
             for shape in SHAPES {
                 let prompt = system_prompt(request, shape);
                 let pieces = system_pieces(request, shape);
+                // The guides' pieces pin texts the prompt does not hold.
+                let pieces: Vec<Piece> = pieces
+                    .into_iter()
+                    .filter(|p| !p.name.starts_with("skill:"))
+                    .collect();
                 let text_of = |name: &str| -> String {
                     let piece = pieces.iter().find(|p| p.name == name);
                     piece
@@ -2126,7 +2339,7 @@ interface Kinds {
                     surface: "clax",
                     kinds: &["thread", "brief"],
                     ruled_namespaces: &["web"],
-                    own: &["clax.page_contract"],
+                    own: &["clax.page_contract", "clax.here"],
                 };
                 let file = PromptFile::parse(&text_of(PROMPT_FILE_PIECE), &known).unwrap();
                 let rebuilt = file.system.render(|slot| match slot {

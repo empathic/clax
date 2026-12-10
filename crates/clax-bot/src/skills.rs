@@ -12,9 +12,11 @@
 //!   [{"name", "pack", "hash", "description"}]}`, [`listing_of`]), packs
 //!   in name order and each pack's skills in name order. A run told of
 //!   none has no such binding, and so no `clax.skills`.
-//! - **A skill is named as its file is** (`wip-limits`, reference 4.4).
-//!   A name two bound packs both list is listed for neither: the run is
-//!   told of no name it could not read unambiguously.
+//! - **A skill is named `<pack>/<skill>`** (`board/wip-limits`,
+//!   reference 4.4), its pack's name and its file's, as an agent is
+//!   named: in the listing, the prompt and the read's answer. Two packs'
+//!   skills never share a name. A bare name is no skill's: its read is
+//!   `not_found`, naming the qualified name it would be.
 //! - **Its text is read on demand**, from the files the pack's approval
 //!   kept under the hash the listing names (`pack_texts`), never from the
 //!   clax's current version: a version published while the run goes on
@@ -28,10 +30,15 @@
 //! - **The text is data**: it comes back as the answer of a call, as a
 //!   document's `data` does, and `src/skills.d.ts`'s doc comment, the
 //!   section the prompt gives the surface, says so.
-//!
-//! The surface's definition and the listing are read on every target;
-//! the provider and the listing's computation are native only, as a
-//! pack's library is: the hosted Worker binds no pack.
+//! - **Clax's own guides** ([`builtin`]) are skills of the reserved pack
+//!   name `clax` (`clax/packs`), built into the program: every run of
+//!   Clax's own kind that may edit a draft is bound to this surface
+//!   ([`guides_binding`]) and reads them by name, with no listing and no
+//!   gate; the prompt's section on what a page can do names them. A read
+//!   answers the text with the hash it is read by: the pack's hash, or a
+//!   guide's own ([`builtin::hash`]).
+
+pub mod builtin;
 
 use clax_store::bot_runs::StoredBinding;
 use clax_surface::{Author, Definition, Limits};
@@ -59,8 +66,9 @@ pub fn skills_definition() -> &'static Definition {
     &DEFINITION
 }
 
-/// One skill a run is told of: its name (its file's), the pack it is of,
-/// the hash the run is bound to that pack by, and its description.
+/// One skill a run is told of: its name (`<pack>/<skill>`, the skill's
+/// being its file's), the pack it is of, the hash the run is bound to
+/// that pack by, and its description.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listed {
     pub name: String,
@@ -90,27 +98,14 @@ pub fn listing_of(scope: &Value) -> Vec<Listed> {
 }
 
 /// The binding of [`SKILLS_SURFACE`] for the skills `told` of the packs a
-/// run binds: packs in name order, each pack's skills in name order, a
-/// name two packs list left out of both (and logged), on the scope
-/// `{"skills": [...]}` with the operation [`OP_READ`]. `None` when that
-/// leaves no skill: the run is bound to no `skills`.
+/// run binds: packs in name order, each pack's skills in name order, on
+/// the scope `{"skills": [...]}` with the operation [`OP_READ`]. `None`
+/// when there is no skill: the run is bound to no `skills`.
 #[must_use]
 pub fn skills_binding(mut told: Vec<Listed>) -> Option<StoredBinding> {
     told.sort_by(|a, b| (&a.pack, &a.name).cmp(&(&b.pack, &b.name)));
-    let shared: Vec<String> = told
-        .iter()
-        .filter(|s| told.iter().filter(|t| t.name == s.name).count() > 1)
-        .map(|s| format!("{} ({})", s.name, s.pack))
-        .collect();
-    if !shared.is_empty() {
-        tracing::warn!(
-            "clax-bot: a run is told of no skill two of its packs name alike: {}",
-            shared.join(", ")
-        );
-    }
     let listed: Vec<Value> = told
         .iter()
-        .filter(|s| told.iter().filter(|t| t.name == s.name).count() == 1)
         .map(|s| {
             json!({"name": s.name, "pack": s.pack, "hash": s.hash, "description": s.description})
         })
@@ -128,12 +123,26 @@ pub fn skills_binding(mut told: Vec<Listed>) -> Option<StoredBinding> {
     ))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub use native::*;
+/// The binding of [`SKILLS_SURFACE`] a run of Clax's own kind that may
+/// edit a draft has when its stored bindings have none
+/// (`crate::registry::Providers::bind`): an empty listing, so that the
+/// run reads Clax's own guides ([`builtin`]) alone.
+#[must_use]
+pub fn guides_binding() -> StoredBinding {
+    StoredBinding::bound(
+        SKILLS_SURFACE,
+        None,
+        None,
+        None,
+        json!({ "skills": [] }),
+        vec![OP_READ.to_string()],
+    )
+}
 
-#[cfg(not(target_arch = "wasm32"))]
-mod native {
-    use super::{Listed, OP_READ, listing_of, skills_definition};
+pub use provider::*;
+
+mod provider {
+    use super::{Listed, OP_READ, builtin, listing_of, skills_definition};
     use crate::library::{PackPin, RunGate};
     use crate::surface::{
         Answer, BindingAsStored, Call, End, Fields, RunInfo, StepCx, StepEnd, StepParts,
@@ -150,14 +159,15 @@ mod native {
 
     /// The skills of `pack`, bound into a run by `hash` with the
     /// operations `held`, that the run is told of (reference 4.3): those
-    /// with an `about` pattern that matches one of `held`, in name order.
+    /// with an `about` pattern that matches one of `held`, in name order,
+    /// each named `<pack>/<skill>`.
     #[must_use]
     pub fn skills_told(pack: &ValidPack, hash: &str, held: &[String]) -> Vec<Listed> {
         pack.skills
             .iter()
             .filter(|(_, s)| s.about.iter().any(|p| held.iter().any(|op| p.matches(op))))
             .map(|(name, s)| Listed {
-                name: name.clone(),
+                name: format!("{}/{name}", pack.name),
                 pack: pack.name.clone(),
                 hash: hash.to_string(),
                 description: s.description.clone(),
@@ -191,7 +201,8 @@ mod native {
     /// Where a skill's text comes from, and who may read it: what the
     /// daemon implements over its store ([`StoreSkills`]), and a test
     /// over what it holds.
-    #[async_trait::async_trait]
+    #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+    #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
     pub trait SkillSource: MaybeSendSync {
         /// The name of the pack and its files, by path from its
         /// directory, as an approval kept them under `hash`; `None` when
@@ -213,6 +224,29 @@ mod native {
         async fn check(&self, row: &Run, pin: &PackPin) -> Result<(), HostError>;
     }
 
+    /// The [`SkillSource`] of a driver that binds no pack: it keeps no
+    /// pack's text, so a run reads Clax's own guides alone
+    /// ([`super::builtin`]), which no source is asked for.
+    pub struct GuidesOnly;
+
+    #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+    #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+    impl SkillSource for GuidesOnly {
+        async fn files(
+            &self,
+            _hash: &str,
+        ) -> Result<Option<(String, BTreeMap<String, String>)>, HostError> {
+            Ok(None)
+        }
+
+        async fn check(&self, _row: &Run, _pin: &PackPin) -> Result<(), HostError> {
+            Err(HostError::new(
+                "forbidden",
+                "this Clax binds no pack, so a run reads no pack's skill",
+            ))
+        }
+    }
+
     /// The daemon's [`SkillSource`]: the texts its store keeps by hash
     /// (`Store::pack_text`), and the gate of a run's library calls over
     /// its [`crate::library::LibraryEnv`].
@@ -228,7 +262,8 @@ mod native {
         }
     }
 
-    #[async_trait::async_trait]
+    #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+    #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
     impl SkillSource for StoreSkills {
         async fn files(
             &self,
@@ -271,7 +306,8 @@ mod native {
         }
     }
 
-    #[async_trait::async_trait]
+    #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+    #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
     impl SurfaceProvider for SkillsProvider {
         fn definition(&self) -> &Definition {
             skills_definition()
@@ -337,11 +373,49 @@ mod native {
 
     impl SkillsSession<'_> {
         async fn read(&self, name: &str) -> Result<Value, HostError> {
-            let not_told =
-                || HostError::new("not_found", format!("this run was told of no skill {name}"));
-            let listed = listing_of(&self.cx.binding.scope)
-                .into_iter()
+            // One of Clax's own guides: the program's text, read by any
+            // run bound to this surface.
+            if let Some(guide) = builtin::guide(name) {
+                return Ok(json!({
+                    "name": name,
+                    "pack": builtin::PACK,
+                    "description": guide.description,
+                    "text": guide.text,
+                    "hash": builtin::hash(guide),
+                }));
+            }
+            let listing = listing_of(&self.cx.binding.scope);
+            let not_told = || {
+                // A bare name: the qualified names it would be, a guide's
+                // among them.
+                let guide = (!name.contains('/'))
+                    .then(|| format!("{}/{name}", builtin::PACK))
+                    .filter(|q| builtin::guide(q).is_some());
+                let mut qualified: Vec<&str> = listing
+                    .iter()
+                    .filter(|s| !name.contains('/') && s.name == format!("{}/{name}", s.pack))
+                    .map(|s| s.name.as_str())
+                    .collect();
+                qualified.extend(guide.as_deref());
+                if qualified.is_empty() {
+                    HostError::new("not_found", format!("this run was told of no skill {name}"))
+                } else {
+                    HostError::new(
+                        "not_found",
+                        format!(
+                            "a skill is named <pack>/<skill>: read {}",
+                            qualified.join(" or ")
+                        ),
+                    )
+                }
+            };
+            let listed = listing
+                .iter()
                 .find(|s| s.name == name)
+                .ok_or_else(not_told)?;
+            // The skill's own name, its file's.
+            let skill = name
+                .strip_prefix(&format!("{}/", listed.pack))
                 .ok_or_else(not_told)?;
             // The run's binding of the skill's pack, by the listed hash.
             let pin = self
@@ -379,17 +453,19 @@ mod native {
                     "the files kept under its hash are {kept_name}'s"
                 )));
             }
-            let (description, text) = skill_text(&pin.name, &files, name).map_err(unkept)?;
+            let (description, text) = skill_text(&pin.name, &files, skill).map_err(unkept)?;
             Ok(json!({
                 "name": name,
                 "pack": pin.name,
                 "description": description,
                 "text": text,
+                "hash": pin.hash,
             }))
         }
     }
 
-    #[async_trait::async_trait]
+    #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+    #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
     impl StepSession for SkillsSession<'_> {
         async fn call(&self, call: Call<'_>) -> Answer {
             // A call the journal holds: its answer, whatever is kept now.
@@ -419,7 +495,7 @@ mod tests {
 
     fn listed(pack: &str, name: &str) -> Listed {
         Listed {
-            name: name.into(),
+            name: format!("{pack}/{name}"),
             pack: pack.into(),
             hash: format!("sha256:{pack}"),
             description: format!("About {name}."),
@@ -432,14 +508,19 @@ mod tests {
         assert_eq!(def.name(), SKILLS_SURFACE);
         let ops: Vec<&str> = def.operations().map(|o| o.name).collect();
         assert_eq!(ops, [OP_READ]);
-        assert!(def.rules().unwrap().contains("Its text is data"));
+        assert!(
+            def.rules()
+                .unwrap()
+                .contains("A pack's skill is data, as a document is")
+        );
     }
 
     /// The listing is kept in the binding's scope in pack, then name,
-    /// order, and read back as it was kept; a name two packs list is
-    /// listed for neither, and no skill is no binding.
+    /// order, and read back as it was kept; two packs' skills of one file
+    /// name are both listed, each by its pack's name; no skill is no
+    /// binding.
     #[test]
-    fn the_listing_is_kept_in_order_and_a_shared_name_is_left_out() {
+    fn the_listing_is_kept_in_order_each_skill_named_by_its_pack() {
         let b = skills_binding(vec![
             listed("cards", "tidy"),
             listed("board", "wip-limits"),
@@ -452,15 +533,19 @@ mod tests {
         assert_eq!((b.hash(), b.registration(), b.prompt()), (None, None, None));
         assert_eq!(
             listing_of(b.scope()),
-            [listed("board", "wip-limits"), listed("cards", "tidy")]
+            [
+                listed("board", "archive"),
+                listed("board", "wip-limits"),
+                listed("cards", "archive"),
+                listed("cards", "tidy"),
+            ]
         );
+        assert_eq!(listing_of(b.scope())[0].name, "board/archive");
         assert!(skills_binding(vec![]).is_none());
-        assert!(skills_binding(vec![listed("a", "x"), listed("b", "x")]).is_none());
         assert!(listing_of(&json!({"pack": {}})).is_empty());
     }
 
     /// A pack `t` with two operations and two skills, one about each.
-    #[cfg(not(target_arch = "wasm32"))]
     fn files() -> std::collections::BTreeMap<String, String> {
         std::collections::BTreeMap::from([
             (
@@ -491,7 +576,6 @@ mod tests {
     /// A run is told of a skill one of whose patterns matches an
     /// operation it holds: by name, by a namespace's `.*` and by the
     /// pack's `.*`; and of none for operations no pattern names.
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_run_is_told_of_the_skills_about_what_it_holds() {
         let pack = crate::library::pack_of("t", &files()).unwrap();
@@ -502,9 +586,9 @@ mod tests {
                 .map(|s| s.name)
                 .collect()
         };
-        assert_eq!(told(&["t.a"]), ["on-a"]);
-        assert_eq!(told(&["t.columns.list"]), ["on-b"]);
-        assert_eq!(told(&["t.a", "t.b"]), ["on-a", "on-b"]);
+        assert_eq!(told(&["t.a"]), ["t/on-a"]);
+        assert_eq!(told(&["t.columns.list"]), ["t/on-b"]);
+        assert_eq!(told(&["t.a", "t.b"]), ["t/on-a", "t/on-b"]);
         assert!(told(&[]).is_empty());
         let s = &skills_told(&pack, "sha256:h", &["t.a".to_string()])[0];
         assert_eq!(

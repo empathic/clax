@@ -16,15 +16,30 @@
 //! | `GET bot/runs/<run>` | none | `{run}`, with the kind's `result` once it finished |
 //! | `POST bot/runs/<run>/cancel` | none | `{run}` |
 //!
-//! **Who may.** The site's owner, while the clax declares `bot` and its
-//! approval is in force: 403 `owner_only` for any other caller (a person,
-//! a guest, a link viewer, a visitor), `not_declared` and `not_approved`
-//! as `sample`'s. A hosted Clax binds no pack: 501 `not_yet`. Every
-//! request is checked again, so a withdrawn approval refuses the next.
+//! **Who may.** Whoever answers for the clax (`crate::bot::pages::answers_for`):
+//! on a person's own Clax its owner; on a hosted one the page's maker, who
+//! stands there where the owner stands on their own Clax (the instance's
+//! admin only at a page they made). That while the clax declares `bot` and
+//! its approval is in force: 403 `owner_only` for any other caller (another
+//! person, the admin at another's page, a guest, a link viewer, a visitor),
+//! `not_declared` and `not_approved` as `sample`'s. A Clax whose runs bind
+//! no pack (`Bot::packs` false: no driver serves them): 501 `not_yet`.
+//! Every request is checked again, so a withdrawn approval refuses the
+//! next.
+//!
+//! **Where.** A daemon and a Worker alike: the pages' hub
+//! (`AppState::bot_pages`) is in memory, so a daemon's restart and a
+//! Durable Object's eviction both forget every registration. The page's
+//! bridge meets that as `unknown_registration` and registers again, and
+//! its registration takes over the calls its earlier one held
+//! (`Store::take_over_page_calls`).
 //!
 //! **Registering.** A page registers once for each pack whose page
 //! operations it answers, or whose agents it starts: `pack` is a pack in
-//! force on the clax (404 `unknown_pack` otherwise), and `operations`
+//! force on the clax (404 `unknown_pack` otherwise;
+//! 400 `tests_failed` for one whose tests failed on this build, 409
+//! `tests_inconclusive`, to try again, for one whose tests have not passed
+//! here yet, as a start of its agents is refused), and `operations`
 //! (none for a page that only starts runs) name operations of that pack,
 //! each one its manifest gives the page (`page`, or tagged `@waits`; 400
 //! `not_page_operation` otherwise). A run is never offered to a page for
@@ -132,16 +147,25 @@ fn from_page(headers: &HeaderMap) -> Result<(), ApiError> {
     }
 }
 
-/// The viewer the site's caller is, as a run of theirs acts for them: the
-/// owner alone in this version.
-fn viewer_of(caller: &Caller) -> Result<String, ApiError> {
+/// The person the site's caller is, as a run of theirs acts for them
+/// (`*owner` for the owner, a person's public ID), before it is asked
+/// whether they answer for the clax; `None` for anyone else (a guest, a
+/// link viewer, a visitor, an agent).
+fn person_of(caller: &Caller) -> Option<String> {
     match caller {
-        Caller::Owner { .. } => Ok(clax_store::roles::OWNER.to_string()),
-        _ => Err(ApiError::forbidden(
-            "owner_only",
-            "ClaxBot agents serve this clax's owner alone for now",
-        )),
+        Caller::Owner { .. } => Some(clax_store::roles::OWNER.to_string()),
+        Caller::Person { viewer } => Some(viewer.public_id.clone()),
+        _ => None,
     }
+}
+
+/// 403 `owner_only`: the caller does not answer for the clax.
+fn owner_only() -> ApiError {
+    ApiError::forbidden(
+        "owner_only",
+        "ClaxBot agents serve only who answers for this clax: its owner on a person's own Clax, \
+         its maker on a hosted one",
+    )
 }
 
 /// The page's artifact and owner key, once it may use `bot` now (the
@@ -158,20 +182,25 @@ async fn admitted(
         return Err(ApiError::new(
             StatusCode::NOT_IMPLEMENTED,
             "not_yet",
-            "a hosted Clax runs no clax's packs, so its pages start no agent and answer no run",
+            "this Clax runs no clax's packs, so its pages start no agent and answer no run",
         ));
     }
-    let viewer = viewer_of(caller)?;
-    let id2 = id.clone();
-    let (artifact, in_force) = s
+    let person = person_of(caller).ok_or_else(owner_only)?;
+    let (id2, hosted, viewer) = (id.clone(), s.hosted.is_some(), person.clone());
+    let (artifact, in_force, answers) = s
         .store_call(move |st| {
             let Some(a) = st.get_artifact(&id2)? else {
                 return Ok(None);
             };
-            Ok(Some((a, st.capabilities_in_force(&id2)?)))
+            let answers = crate::bot::pages::answers_for(st, hosted, &viewer, id2.as_str())?;
+            Ok(Some((a, st.capabilities_in_force(&id2)?, answers)))
         })
         .await?
         .ok_or_else(ApiError::not_found)?;
+    if !answers {
+        return Err(owner_only());
+    }
+    let viewer = person;
     if artifact.capabilities.get("bot").is_none() {
         return Err(ApiError::forbidden(
             "not_declared",
@@ -224,9 +253,7 @@ async fn adopt(s: &AppState, owner: &OwnerKey, to: &str, tag: &PageTag, wake: bo
             .unwrap_or_default();
         open.into_iter()
             .filter(|(_, reg)| {
-                reg != to
-                    && pages.registration(reg, |_| ()).is_none()
-                    && s.bot_surfaces.registration(reg, |_| ()).is_none()
+                reg != to && pages.registration(reg, |_| ()).is_none() && !held_by_hosts(s, reg)
             })
             .map(|(id, _)| id)
             .collect()
@@ -278,6 +305,20 @@ async fn adopt(s: &AppState, owner: &OwnerKey, to: &str, tag: &PageTag, wake: bo
     }
 }
 
+/// Whether the hosts' hub holds the registration `id`: a native daemon's
+/// alone ([`AppState::bot_surfaces`]); a Worker keeps no hosts' hub.
+#[cfg(not(target_arch = "wasm32"))]
+fn held_by_hosts(s: &AppState, id: &str) -> bool {
+    s.bot_surfaces.registration(id, |_| ()).is_some()
+}
+
+/// Whether the hosts' hub holds the registration `id`: a Worker keeps
+/// none.
+#[cfg(target_arch = "wasm32")]
+fn held_by_hosts(_s: &AppState, _id: &str) -> bool {
+    false
+}
+
 /// `POST bot/pages` (the module docs, "Registering").
 pub async fn register(
     State(s): State<AppState>,
@@ -314,18 +355,33 @@ pub async fn register(
                     crate::agent_runs::not_in_force(st, &id2, &name)?,
                 )));
             };
-            if !binds {
-                // As a start of one of its agents is refused: no new run
-                // binds it.
-                return Ok(Err(ApiError::new(
-                    StatusCode::BAD_REQUEST,
-                    "tests_failed",
-                    format!(
-                        "the pack `{name}` at {} failed its tests on this build, so no new \
-                         run binds it; publish a version whose tests pass",
-                        bound.hash
-                    ),
-                )));
+            // As a start of one of its agents is refused: no new run binds
+            // it.
+            match binds {
+                clax_core::packs::Bindable::Binds => {}
+                clax_core::packs::Bindable::Failed => {
+                    return Ok(Err(ApiError::new(
+                        StatusCode::BAD_REQUEST,
+                        clax_core::packs::CODE_TESTS_FAILED,
+                        format!(
+                            "the pack `{name}` at {} failed its tests on this build, so no \
+                             new run binds it; publish a version whose tests pass",
+                            bound.hash
+                        ),
+                    )));
+                }
+                clax_core::packs::Bindable::Undecided => {
+                    return Ok(Err(ApiError::new(
+                        StatusCode::CONFLICT,
+                        clax_core::packs::CODE_TESTS_INCONCLUSIVE,
+                        format!(
+                            "the tests of the pack `{name}` at {} have not passed on this \
+                             build of Clax, so no new run binds it; they are being run now: \
+                             register again once they pass",
+                            bound.hash
+                        ),
+                    )));
+                }
             }
             let texts = st.pack_text(&bound.hash)?.ok_or(CoreError::NotFound)?;
             let pack = clax_bot::library::pack_of(&name, &texts.files).map_err(|why| {
@@ -562,13 +618,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_owner_alone_is_a_page_s_viewer() {
+    fn a_page_s_viewer_is_the_owner_or_a_person_never_an_agent() {
         assert_eq!(
-            viewer_of(&Caller::Owner { browser: false }).unwrap(),
-            clax_store::roles::OWNER
+            person_of(&Caller::Owner { browser: false }).as_deref(),
+            Some(clax_store::roles::OWNER)
         );
         for other in [Caller::Anonymous, Caller::OwnerAgent { session: None }] {
-            assert_eq!(viewer_of(&other).unwrap_err().code, "owner_only");
+            assert_eq!(person_of(&other), None);
         }
     }
 

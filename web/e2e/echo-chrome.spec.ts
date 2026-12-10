@@ -316,8 +316,9 @@ test("a press on the prompt's backdrop, then Escape, leaves the typing inert", a
 
 test("Tab and Shift+Tab stay in the prompt, and after Escape the typing stays inert", async ({ page }) => {
   const { dialog, deny, unchanged } = await promptRaised(page, "Consent tab");
+  // Before "Allow" is armed, Tab moves between Close and the refusing button only.
   await page.keyboard.press("Tab");
-  await expect(deny).toBeFocused();
+  await expect(dialog.getByRole("button", { name: "Close" })).toBeFocused();
   await page.keyboard.press("Shift+Tab");
   await expect(deny).toBeFocused();
   await page.keyboard.press("Escape");

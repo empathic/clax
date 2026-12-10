@@ -1,4 +1,4 @@
-//! What a run's pack calls reach on the daemon
+//! What a run's pack calls reach on the server
 //! (`clax_bot::library::LibraryEnv`): the run's artifact's documents as
 //! the run's person, at their level under the clax's db rules, and
 //! whether that person still reaches the artifact. Every read of the
@@ -27,9 +27,9 @@
 //! after still gets its row and its announcement.
 //!
 //! An eval's trial (`LibraryCallCx::fixture`) is no artifact's: its
-//! documents are the trial's scratch store, the file the eval's start made
-//! ([`crate::pack_evals::scratch_path`]), opened and never made here, as
-//! its owner with no db rules; its batch goes through the same
+//! documents are the trial's scratch store, the one the eval's start made
+//! where the host keeps them (`AppState::trial_stores`), opened and never
+//! made here, as its owner with no db rules; its batch goes through the same
 //! `clax_store::landed::app_write`, its guard the gate (the pack's
 //! approval), and lands there alone, announcing nothing to any page. The run has no artifact, so it reaches none
 //! ([`LibraryEnv::reach`]); its pack's approval is the gate's.
@@ -55,8 +55,9 @@ use clax_store::docs::{
 };
 use clax_store::landed::{Landed, WriteFailed};
 use serde_json::Value;
+use std::sync::Arc;
 
-/// The daemon's [`LibraryEnv`]: over the server's state, as its
+/// The server's [`LibraryEnv`]: over its state, as its
 /// [`ServerHost`] is.
 pub struct ServerLibraryEnv {
     host: ServerHost,
@@ -69,7 +70,8 @@ impl ServerLibraryEnv {
     }
 }
 
-#[async_trait::async_trait]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl LibraryEnv for ServerLibraryEnv {
     async fn docs<'a>(&'a self, cx: LibraryCallCx<'a>) -> Box<dyn LibraryDocs + 'a> {
         if let Some(trial) = cx.fixture {
@@ -164,12 +166,13 @@ impl LibraryEnv for ServerLibraryEnv {
 }
 
 impl ServerLibraryEnv {
-    /// The scratch store of the eval's trial `trial`, as the eval's start
-    /// made it: `NotFound` when there is none.
-    fn scratch(&self, trial: &str) -> clax_core::Result<clax_pack_run::ScratchDocs> {
-        let path = crate::pack_evals::scratch_path(&self.host.state.home, trial)
-            .ok_or(CoreError::NotFound)?;
-        clax_pack_run::ScratchDocs::existing(&path)
+    /// The scratch store of the eval's trial `trial` (`<eval ID>/<n>`), as
+    /// the eval's start made it where the host keeps them
+    /// (`AppState::trial_stores`): `NotFound` when there is none, or for a
+    /// trial that is not well formed.
+    fn scratch(&self, trial: &str) -> clax_core::Result<Arc<clax_pack_run::ScratchDocs>> {
+        let (eval, n) = clax_bot::library::Fixture::parts(trial).ok_or(CoreError::NotFound)?;
+        self.host.state.trial_stores.open(eval, n)
     }
 }
 
@@ -185,13 +188,14 @@ impl ServerLibraryEnv {
 struct TrialDocs<'a> {
     host: &'a ServerHost,
     cx: LibraryCallCx<'a>,
-    docs: clax_pack_run::ScratchDocs,
+    docs: Arc<clax_pack_run::ScratchDocs>,
 }
 
-#[async_trait::async_trait]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl LibraryDocs for TrialDocs<'_> {
     fn rules(&self) -> &Rules {
-        LibraryDocs::rules(&self.docs)
+        LibraryDocs::rules(&*self.docs)
     }
 
     async fn collections(&self) -> clax_core::Result<Vec<String>> {
@@ -265,7 +269,8 @@ impl Unreachable {
     }
 }
 
-#[async_trait::async_trait]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl LibraryDocs for Unreachable {
     fn rules(&self) -> &Rules {
         static NONE: std::sync::LazyLock<Rules> = std::sync::LazyLock::new(Rules::default);
@@ -436,7 +441,8 @@ fn written(landed: Result<Landed<Vec<Written>>, WriteFailed>) -> Result<Vec<Writ
     }
 }
 
-#[async_trait::async_trait]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl LibraryDocs for RunDocs<'_> {
     fn rules(&self) -> &Rules {
         static NONE: std::sync::LazyLock<Rules> = std::sync::LazyLock::new(Rules::default);
@@ -538,11 +544,6 @@ impl LibraryDocs for RunDocs<'_> {
             entry,
             writes,
         );
-        match tokio::spawn(job).await {
-            Ok(done) => done,
-            Err(e) => Err(WriteFailed::Unknown(CoreError::InvalidContext(format!(
-                "the library's batch stopped before its outcome was recorded: {e}"
-            )))),
-        }
+        super::on_own_task("the library's batch", job).await
     }
 }

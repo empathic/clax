@@ -21,20 +21,24 @@
 //! - `DELETE /api/artifacts/<id>/packs/<name>/evals/<eval>` stops it: each
 //!   trial's run that has not ended is cancelled; `{eval}`.
 //!
-//! **Who may.** The owner's browser and the owner's agents (the daemon's
-//! token), on a local daemon: an eval runs the clax author's code with a
-//! model and spends credits, and its results show what the pack's agents
-//! did. An artifact that does not exist is 404, to anyone; anyone else is
-//! then 403 `not_permitted` (a person's agent is refused before, by the
-//! route's need, `owner_agents_only`). A hosted daemon, which runs no pack's library, serves none of
-//! these routes.
+//! **Who may.** Who answers for the clax, and their agents: an eval runs
+//! the clax author's code with a model and spends credits, and its results
+//! show what the pack's agents did. On a person's own Clax that is the
+//! owner's browser and the owner's agents (the daemon's token); on a hosted
+//! one whoever administers the clax (`clax_http::agent::administers`: its
+//! maker, who stands there where the owner stands on their own Clax, and
+//! the maker's agents; the instance's admin only at a page they made). An
+//! artifact that does not exist is 404, to anyone, as is one on a hosted
+//! Clax the caller does not read; anyone else is then 403 `not_permitted`.
+//! Every native daemon serves these routes, and the Worker too, which
+//! settles its evals from its alarm (`crate::pack_evals::settle_due`).
 //!
 //! **What it costs.** Every trial is a run of the pack's agent, paid for
-//! by the owner as their runs are; each is held to its `max_run_credits`
-//! (the agent's, within the instance's), so a start's `plan.max_credits`
-//! bounds what it may spend. A start whose runs would take the owner past
-//! the live runs a person may have (the hub's `runs_per_registration`) is
-//! 429 `too_many_runs`.
+//! by its starter as their runs are (on a hosted Clax from their credits);
+//! each is held to its `max_run_credits` (the agent's, within the
+//! instance's), so a start's `plan.max_credits` bounds what it may spend.
+//! A start whose runs would take its starter past the live runs a person
+//! may have (the hub's `runs_per_registration`) is 429 `too_many_runs`.
 
 use super::artifacts::path;
 use axum::Json;
@@ -53,29 +57,39 @@ use clax_http::viewer::SameOrigin;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-/// The owner, or the owner's agent: who may run and read evals.
-fn owner(caller: &Caller) -> Result<(), ApiError> {
-    match caller {
-        Caller::Owner { .. } | Caller::OwnerAgent { .. } => Ok(()),
-        _ => Err(ApiError::forbidden(
-            "not_permitted",
-            "only the owner and the owner's agents run a pack's evals",
-        )),
-    }
-}
-
-/// The artifact `aid`, when it exists and the daemon runs packs: 404
-/// otherwise.
-async fn artifact(s: &AppState, aid: &str) -> Result<ArtifactId, ApiError> {
+/// The artifact `aid`, when it exists, the daemon runs packs and `caller`
+/// may run and read its evals (the module docs, "Who may"): 404 for none
+/// (and on a hosted Clax for one `caller` does not read), else 403
+/// `not_permitted` for a caller who does not answer for it.
+async fn artifact(s: &AppState, caller: &Caller, aid: &str) -> Result<ArtifactId, ApiError> {
     let id = ArtifactId::parse(aid).map_err(|_| ApiError::not_found())?;
     if !s.bot.packs {
         return Err(ApiError::not_found());
     }
-    let id2 = id.clone();
+    let (id2, who) = (id.clone(), caller.clone());
+    let (hosted, live) = (s.hosted.is_some(), s.live_ids.contains(id.as_str()));
     s.store_call(move |st| {
-        st.get_artifact(&id2)?
-            .map(|_| ())
-            .ok_or(CoreError::NotFound)
+        st.get_artifact(&id2)?.ok_or(CoreError::NotFound)?;
+        let answers = if hosted {
+            clax_http::agent::administers(st, &who, id2.as_str(), true)?
+        } else {
+            matches!(who, Caller::Owner { .. } | Caller::OwnerAgent { .. })
+        };
+        if answers {
+            return Ok(());
+        }
+        // An agent's need read its right at the clax already.
+        if hosted
+            && !who.is_agent()
+            && !super::bot::reads_artifact(st, hosted, &who, id2.as_str(), live)?
+        {
+            return Err(CoreError::NotFound);
+        }
+        Err(CoreError::invalid(
+            "not_permitted",
+            "only who answers for this clax (its owner, or on a hosted Clax its maker) and \
+             their agents run its packs' evals",
+        ))
     })
     .await?;
     Ok(id)
@@ -91,8 +105,7 @@ pub async fn start(
     raw: Bytes,
 ) -> Result<Response, ApiError> {
     let (aid, name) = path(p)?;
-    let id = artifact(&s, &aid).await?;
-    owner(&a.caller)?;
+    let id = artifact(&s, &a.caller, &aid).await?;
     let ask: crate::pack_evals::Ask = if raw.is_empty() {
         crate::pack_evals::Ask::default()
     } else {
@@ -100,9 +113,19 @@ pub async fn start(
             .map_err(|e| ApiError::bad_request("invalid_request", e.to_string()))?
     };
     let sender = super::bot::sender_of(&a.caller).ok_or_else(|| {
-        ApiError::forbidden("not_permitted", "only the owner runs a pack's evals")
+        ApiError::forbidden(
+            "not_permitted",
+            "only who answers for this clax and their agents run its packs' evals",
+        )
     })?;
-    let plan = crate::pack_evals::plan(&s, &id, &name, &sender.person, &ask).await?;
+    let plan = clax_rt::sendable(crate::pack_evals::plan(
+        &s,
+        &id,
+        &name,
+        &sender.person,
+        &ask,
+    ))
+    .await?;
     let planned = plan.view();
     if ask.dry_run {
         return Ok((StatusCode::OK, Json(json!({"plan": planned}))).into_response());
@@ -112,8 +135,9 @@ pub async fn start(
     let ctx = s.store_call(move |st| audit.resolve(st)).await?;
     // The eval as its start's transaction left it: once that commits the
     // eval runs, and nothing read after it may answer the start failed.
-    let (eval, trials) = crate::pack_evals::start(&s, ctx, &id, plan, &by).await?;
-    let view = crate::pack_evals::view(&s, &eval, &trials).await;
+    let (eval, trials) =
+        clax_rt::sendable(crate::pack_evals::start(&s, ctx, &id, plan, &by)).await?;
+    let view = clax_rt::sendable(crate::pack_evals::view(&s, &eval, &trials)).await;
     Ok((
         StatusCode::CREATED,
         Json(json!({
@@ -132,8 +156,7 @@ pub async fn list(
     p: Result<Path<(String, String)>, PathRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let (aid, name) = path(p)?;
-    let id = artifact(&s, &aid).await?;
-    owner(&a.caller)?;
+    let id = artifact(&s, &a.caller, &aid).await?;
     let evals = s.store_call(move |st| st.pack_evals_of(&id, &name)).await?;
     Ok(Json(json!({
         "evals": evals.iter().map(|e| json!({
@@ -173,8 +196,7 @@ pub async fn get(
     q: Result<Query<WaitQuery>, QueryRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let (aid, name, eid) = path(p)?;
-    let id = artifact(&s, &aid).await?;
-    owner(&a.caller)?;
+    let id = artifact(&s, &a.caller, &aid).await?;
     let wait = q
         .map_err(|e| ApiError::bad_request("invalid_request", e.body_text()))?
         .0
@@ -182,13 +204,13 @@ pub async fn get(
         .unwrap_or(0)
         .min(crate::pack_evals::max_wait_ms(&s));
     eval_of(&s, &id, &name, &eid).await?;
-    let (mut eval, mut trials) = crate::pack_evals::settle(&s, &eid).await?;
+    let (mut eval, mut trials) = clax_rt::sendable(crate::pack_evals::settle(&s, &eid)).await?;
     if wait > 0 && trials.iter().any(|t| t.verdict.is_none()) {
-        crate::pack_evals::wait_for_next(&s, &trials, Some(wait)).await;
-        (eval, trials) = crate::pack_evals::settle(&s, &eid).await?;
+        clax_rt::sendable(crate::pack_evals::wait_for_next(&s, &trials, Some(wait))).await;
+        (eval, trials) = clax_rt::sendable(crate::pack_evals::settle(&s, &eid)).await?;
     }
     Ok(Json(
-        json!({"eval": crate::pack_evals::view(&s, &eval, &trials).await}),
+        json!({"eval": clax_rt::sendable(crate::pack_evals::view(&s, &eval, &trials)).await}),
     ))
 }
 
@@ -201,13 +223,12 @@ pub async fn cancel(
     p: Result<Path<(String, String, String)>, PathRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let (aid, name, eid) = path(p)?;
-    let id = artifact(&s, &aid).await?;
-    owner(&a.caller)?;
+    let id = artifact(&s, &a.caller, &aid).await?;
     eval_of(&s, &id, &name, &eid).await?;
     let ctx = s.store_call(move |st| audit.resolve(st)).await?;
-    crate::pack_evals::cancel(&s, ctx, &eid).await?;
-    let (eval, trials) = crate::pack_evals::settle(&s, &eid).await?;
+    clax_rt::sendable(crate::pack_evals::cancel(&s, ctx, &eid)).await?;
+    let (eval, trials) = clax_rt::sendable(crate::pack_evals::settle(&s, &eid)).await?;
     Ok(Json(
-        json!({"eval": crate::pack_evals::view(&s, &eval, &trials).await}),
+        json!({"eval": clax_rt::sendable(crate::pack_evals::view(&s, &eval, &trials)).await}),
     ))
 }

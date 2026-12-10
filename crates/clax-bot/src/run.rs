@@ -378,6 +378,7 @@ impl Deps {
         let mut providers = Providers::new();
         providers.register_clax(store.clone(), host.clone(), None, clock.clone());
         providers.register_kept(store.clone(), host);
+        providers.register_guides();
         Deps {
             store,
             client,
@@ -2171,8 +2172,12 @@ impl Tick<'_> {
                 // Every run, a pack agent's narrowed by a variant or its
                 // starter too, is declared the operations its bindings hold.
                 let bound = self.surfaces.definitions();
-                let system = prompt::system_of(info, kind.definition(), &bound, own)?;
-                let pieces = prompt::system_pieces_of(info, kind.definition(), &bound, own)?;
+                // Which Clax the run is on, as its store was told
+                // (`{clax.here}`); the prompt is kept with the run, so a
+                // resumed run is sent what its first turn was.
+                let here = prompt::Here::of(self.store);
+                let system = prompt::system_at(info, kind.definition(), &bound, own, here)?;
+                let pieces = prompt::system_pieces_at(info, kind.definition(), &bound, own, here)?;
                 let message = prompt::request_of(info, kind.definition(), &resolved, own)?;
                 Ok((
                     prompt::System::of(system, agent.as_ref()),
