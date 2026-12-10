@@ -224,14 +224,14 @@ fn a_symbolic_link_in_a_pack_is_refused_and_not_followed() {
 /// refused with its whole size.
 #[test]
 fn a_file_over_its_size_is_refused_with_its_size() {
-    let big = format!("// {}\n", "x".repeat(3 * 1024 * 1024));
-    let dir = board(&[("packs/board/lib.js", Some(&big))]);
+    let big = format!("// {}\n", "x".repeat(65 * 1024));
+    let dir = board(&[("packs/board/surface.d.ts", Some(&big))]);
     let (code, _, err) = run(dir.path(), &[]);
     assert_eq!(code, Some(1));
     assert_eq!(
         err.lines().collect::<Vec<_>>(),
         [format!(
-            "error: packs/board/lib.js: too_large: the file is {} bytes, and the limit is 262144",
+            "error: packs/board/surface.d.ts: too_large: the file is {} bytes, and the limit is 65536",
             big.len()
         )],
     );

@@ -163,16 +163,44 @@ where
         })
 }
 
-/// The error an error result `value` becomes: `<code>: <message>`. Both
-/// come from the daemon, so they are cleaned as the [`Client`]'s errors
-/// are: neither can move the cursor or reorder the line.
+/// A tool's error result: the whole of it (`{"error": {...}}`), for a
+/// command that says more of it than its code and message. It reads as
+/// `<code>: <message>`. Both come from the daemon, so they are cleaned as
+/// the [`Client`]'s errors are: neither can move the cursor or reorder
+/// the line.
+#[derive(Debug)]
+pub struct ToolError {
+    pub value: serde_json::Value,
+}
+
+impl ToolError {
+    /// The error's code.
+    #[must_use]
+    pub fn code(&self) -> &str {
+        self.value["error"]["code"].as_str().unwrap_or("error")
+    }
+}
+
+impl std::fmt::Display for ToolError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let e = &self.value["error"];
+        write!(
+            f,
+            "{}: {}",
+            crate::term::clean_line(self.code()),
+            crate::term::clean_line(e["message"].as_str().unwrap_or("the tool failed"))
+        )
+    }
+}
+
+impl std::error::Error for ToolError {}
+
+/// The error an error result `value` becomes ([`ToolError`]).
 fn tool_error(value: &serde_json::Value) -> anyhow::Error {
-    let e = &value["error"];
-    anyhow::anyhow!(
-        "{}: {}",
-        crate::term::clean_line(e["code"].as_str().unwrap_or("error")),
-        crate::term::clean_line(e["message"].as_str().unwrap_or("the tool failed"))
-    )
+    ToolError {
+        value: value.clone(),
+    }
+    .into()
 }
 
 #[cfg(test)]

@@ -199,10 +199,10 @@ async fn the_publish_answer_says_what_waits() {
 #[tokio::test]
 async fn bot_waits_for_its_owner_like_sample_and_asks_again_once_dropped() {
     let ts = TestServer::spawn().await;
-    // Only `{}` declares `bot` for now: who pays is a later member.
+    // `bot` takes who pays alone, the viewer or the author.
     let (status, body) = send(authed(&ts, Method::POST, "/api/artifacts").json(&json!({
         "title": "Board",
-        "capabilities": {"bot": {"pays": "viewer"}},
+        "capabilities": {"bot": {"pays": "someone"}},
         "files": {"index.html": {"content": "<p>1</p>"}},
     })))
     .await;

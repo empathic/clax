@@ -30,7 +30,12 @@
 //!    by `clax_store::docs::script_failure`. A batch goes to
 //!    [`LibraryDocs::batch`], which answers a batch made again under its
 //!    operation ID first, then asks the gate whether the call may write,
-//!    inside the write where the store allows, then writes.
+//!    inside the write where the store allows, then writes. Its failure
+//!    says which side of the write it is on
+//!    (`clax_store::landed::WriteFailed`): a refusal is the store's; a
+//!    batch the store holds under the operation ID with other arguments
+//!    ends the library call `replay_diverged`, as a call that differs from
+//!    its row does; an outcome not known breaks the host (below).
 //!
 //! Its outcome, a refusal included, is kept as the call's row
 //! ([`InnerJournal::keep`]), and a batch is written under the operation
@@ -58,7 +63,7 @@
 
 use crate::call::{LibraryCall, LibraryEnd, LibraryLimits, call_library_at};
 use crate::deps::{Deps, Level, Tree};
-use crate::docs::{InnerWrite, LibraryDocs, WriteError};
+use crate::docs::{InnerWrite, LibraryDocs};
 use crate::journal::{InnerJournal, InnerRow, MAX_INNER_CALLS, args_hash};
 use clax_bot_sandbox::{ErrorKind, Host, HostError, MaybeSendSync};
 use clax_core::CoreError;
@@ -67,6 +72,7 @@ use clax_pack::{ValidPack, covered};
 use clax_store::docs::{
     Doc, MAX_UNLIMITED_QUERY_BYTES, batch_answer, batch_writes, parse_where, script_failure,
 };
+use clax_store::landed::WriteFailed;
 use clax_surface::{Author, Definition, Limits};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -701,8 +707,17 @@ impl<'a> LibraryHost<'a> {
                     .batch(&call, writes.clone(), gate)
                     .await
                     .map_err(|e| match e {
-                        WriteError::Gate(e) => Stop::of_gate(e),
-                        WriteError::Store(e) => Stop::of_store(&e),
+                        WriteFailed::Refused(e) => Stop::of_store(&e),
+                        WriteFailed::Unknown(e) => Stop::Broken(HostError::new(
+                            "unavailable",
+                            format!("the batch may have been written and its outcome was not recorded: {e}"),
+                        )),
+                        WriteFailed::Diverged(e) => Stop::Diverged(HostError::new(
+                            CODE_REPLAY_DIVERGED,
+                            format!(
+                                "inner call {i} of this library call is a batch with other arguments than the one the store holds from when it was first made: the call took another path when run again ({e})"
+                            ),
+                        )),
                     })?;
             return Ok(batch_answer(&writes, &written));
         }

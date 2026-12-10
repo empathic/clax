@@ -2168,29 +2168,9 @@ impl Tick<'_> {
             };
             let request = kind.request(info).await.map_err(|e| e.to_string());
             let request = request.and_then(|resolved| {
+                // Every run, a pack agent's narrowed by a variant or its
+                // starter too, is declared the operations its bindings hold.
                 let bound = self.surfaces.definitions();
-                // A run of a pack's agent declares its base agent's
-                // operations in Clax's block (`AgentWords::declares`),
-                // whatever narrower set its binding holds.
-                let declared = agent
-                    .as_ref()
-                    .and_then(|a| a.declares.clone())
-                    .and_then(|ops| {
-                        bound
-                            .iter()
-                            .find(|(b, _)| b.surface == info.kind_surface())
-                            .map(|(b, _)| crate::surface::Binding {
-                                operations: ops,
-                                ..(*b).clone()
-                            })
-                    });
-                let bound: Vec<_> = bound
-                    .into_iter()
-                    .map(|(b, d)| match &declared {
-                        Some(x) if x.surface == b.surface => (x, d),
-                        _ => (b, d),
-                    })
-                    .collect();
                 let system = prompt::system_of(info, kind.definition(), &bound, own)?;
                 let pieces = prompt::system_pieces_of(info, kind.definition(), &bound, own)?;
                 let message = prompt::request_of(info, kind.definition(), &resolved, own)?;

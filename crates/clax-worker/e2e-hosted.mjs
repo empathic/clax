@@ -590,6 +590,21 @@ async function main() {
     const other = await probe(harbour.id);
     check(other.object_doc === null, "another artifact's object holds no such document", other);
 
+    // A write of the packs' variants (clax:agents) is checked in the
+    // artifact's object as a daemon's store checks it
+    // (clax_server::variants): an invalid one is refused and not stored.
+    const variant = `${origin}/api/artifacts/${notes.id}/docs/clax:agents/x`;
+    const headers = { "content-type": "application/json", authorization: `Bearer ${TOKEN}` };
+    const bad = await fetch(variant, { method: "PUT", headers, body: JSON.stringify({ data: { base: "board/groomer", kind: "task" } }) });
+    const refusal = await bad.json().catch(() => null);
+    check(
+      bad.status === 400 && refusal?.error?.code === "invalid_argument" && refusal?.error?.message?.startsWith("unknown_field: /kind: "),
+      "an invalid variant is refused in the artifact's object",
+      { status: bad.status, refusal },
+    );
+    const none = await fetch(variant, { headers });
+    check(none.status === 404, "the refused variant is not stored", { status: none.status });
+
     // An old keyed asset URL (on the public origin) serves no bytes: at
     // most a redirect to its artifact's site, where the access check is.
     const form = new FormData();

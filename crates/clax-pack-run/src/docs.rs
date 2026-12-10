@@ -11,6 +11,7 @@ use clax_core::{CoreError, Result};
 use clax_pack::Store;
 use clax_store::app_data::{AppData, ExportedDoc, OpId, WriteCtx};
 use clax_store::docs::{BatchWrite, Doc, DocPage, DocQuery, Filter, MAX_LIMIT, Written};
+use clax_store::landed::WriteFailed;
 use serde_json::{Map, Value};
 use std::sync::{Arc, Mutex};
 
@@ -75,14 +76,18 @@ pub trait LibraryDocs: MaybeSendSync {
     ///    finds it there and keeps it as it is.
     ///
     /// # Errors
-    /// [`WriteError::Gate`] with the gate's refusal, nothing written;
-    /// [`WriteError::Store`] with the store's.
+    /// On which side of the write, as every write of a script's
+    /// (`clax_store::landed`): [`WriteFailed::Refused`] with the gate's
+    /// refusal ([`gate_error`]) or the store's, nothing written;
+    /// [`WriteFailed::Diverged`] when the store holds another batch under
+    /// `call`'s operation ID; [`WriteFailed::Unknown`] when the batch may
+    /// have landed.
     async fn batch(
         &self,
         call: &InnerWrite,
         writes: Vec<BatchWrite>,
         gate: &dyn Gate,
-    ) -> std::result::Result<Vec<Written>, WriteError>;
+    ) -> std::result::Result<Vec<Written>, WriteFailed>;
 }
 
 /// What identifies a library's batch ([`LibraryDocs::batch`]): its
@@ -98,18 +103,42 @@ pub struct InnerWrite {
     pub op_id: Option<OpId>,
 }
 
-/// Why [`LibraryDocs::batch`] wrote nothing, or may not have.
-#[derive(Debug)]
-pub enum WriteError {
-    /// The gate refused the write, or could not decide.
-    Gate(HostError),
-    /// The store's error.
-    Store(CoreError),
+/// A [`Gate`]'s error as a store's, which [`WriteFailed::Refused`]
+/// carries: its refusal (`forbidden`, `not_found`) keeps its code; a
+/// failure to decide is a failure, which stops the library call.
+#[must_use]
+pub fn gate_error(e: HostError) -> CoreError {
+    match e.code.as_str() {
+        "forbidden" => CoreError::invalid("forbidden", e.message),
+        "not_found" => CoreError::invalid("not_found", e.message),
+        _ => CoreError::InvalidContext(e.message),
+    }
 }
 
-/// A scratch document store in memory, as a pack's test has it (section
-/// 7.4): seeded from a case, each document at version 1, reached as its
-/// owner with no db rules, its clock stopped at the epoch.
+/// A scratch store's clock: stopped at the epoch.
+fn epoch() -> Arc<ManualClock> {
+    Arc::new(ManualClock::at("1970-01-01T00:00:00Z"))
+}
+
+/// The documents of `seed` as a store takes a copy of them.
+fn exported(seed: &Store) -> Vec<ExportedDoc> {
+    seed.iter()
+        .flat_map(|(collection, docs)| {
+            docs.iter().map(move |(id, body)| ExportedDoc {
+                path: format!("{collection}/{id}"),
+                collection: collection.clone(),
+                json: Value::Object(body.clone()).to_string(),
+                version: 1,
+                updated_at: String::new(),
+            })
+        })
+        .collect()
+}
+
+/// A scratch document store, as a pack's test has it in memory (section
+/// 7.4) and an eval's trial in a file of its own (7.7): seeded from a
+/// case, each document at version 1, reached as its owner with no db
+/// rules, its clock stopped at the epoch.
 pub struct ScratchDocs {
     data: Mutex<AppData>,
     rules: Rules,
@@ -123,29 +152,47 @@ impl ScratchDocs {
     /// # Errors
     /// The store could not be made or seeded.
     pub fn new(seed: &Store) -> Result<ScratchDocs> {
-        let clock = Arc::new(ManualClock::at("1970-01-01T00:00:00Z"));
         // A library's write of a variant is checked as a clax's store
         // checks it (Pack API reference 6.4).
-        let data = AppData::open_in_memory(clock)?
-            .with_check(Arc::new(clax_pack::variant::WriteCheck::default()));
-        let docs: Vec<ExportedDoc> = seed
-            .iter()
-            .flat_map(|(collection, docs)| {
-                docs.iter().map(move |(id, body)| ExportedDoc {
-                    path: format!("{collection}/{id}"),
-                    collection: collection.clone(),
-                    json: Value::Object(body.clone()).to_string(),
-                    version: 1,
-                    updated_at: String::new(),
-                })
-            })
-            .collect();
-        data.seed(&docs)?;
-        Ok(ScratchDocs {
-            data: Mutex::new(data),
+        let docs = ScratchDocs::on(AppData::open_in_memory(epoch())?);
+        docs.data().seed(&exported(seed))?;
+        Ok(docs)
+    }
+
+    /// A scratch store in the file at `path`, as an eval's trial has it
+    /// (section 7.7): made when it is missing (with its directory) and
+    /// seeded from `seed`, each document at version 1, reached as its owner
+    /// with no db rules, its clock stopped at the epoch. A store that was
+    /// written since it was made (its document sequence moved) is opened
+    /// as it is and not seeded again, so a trial that is resumed finds the
+    /// documents it left.
+    ///
+    /// # Errors
+    /// The file could not be made, opened or seeded.
+    pub fn at(path: &std::path::Path, seed: &Store) -> Result<ScratchDocs> {
+        let docs = ScratchDocs::on(AppData::open(path, epoch())?);
+        if docs.doc_seq()? == 0 {
+            docs.data().seed(&exported(seed))?;
+        }
+        Ok(docs)
+    }
+
+    /// The scratch store [`ScratchDocs::at`] made at `path`, which a
+    /// trial's library calls and its observation open: `NotFound` when
+    /// there is none, and none is made.
+    ///
+    /// # Errors
+    /// `NotFound`; the store's.
+    pub fn existing(path: &std::path::Path) -> Result<ScratchDocs> {
+        Ok(ScratchDocs::on(AppData::open_existing(path, epoch())?))
+    }
+
+    fn on(data: AppData) -> ScratchDocs {
+        ScratchDocs {
+            data: Mutex::new(data.with_check(Arc::new(clax_pack::variant::WriteCheck::default()))),
             rules: Rules::default(),
             caller: Caller::new(Level::Owner, None),
-        })
+        }
     }
 
     /// The same store under the clax's own db rules `rules`, whose private
@@ -167,7 +214,7 @@ impl ScratchDocs {
             id: id.to_string(),
             digest: String::new(),
         };
-        match self.data().applied_batch(&op) {
+        match self.data().applied::<serde_json::Value>(&op) {
             Ok(found) => Ok(found.is_some()),
             Err(CoreError::Invalid {
                 code: "key_reused", ..
@@ -212,6 +259,31 @@ impl ScratchDocs {
     /// The store could not be read.
     pub fn doc_seq(&self) -> Result<i64> {
         self.data().doc_seq()
+    }
+
+    /// The batch this store holds under the operation ID `op`, as it was
+    /// answered then; `None` when none was made under it.
+    ///
+    /// # Errors
+    /// The store's (`key_reused` for one made under the ID with another
+    /// digest).
+    pub fn applied_batch(&self, op: &OpId) -> Result<Option<Vec<Written>>> {
+        self.data().applied::<Vec<Written>>(op)
+    }
+
+    /// Writes `writes` in one transaction under the operation ID `op`,
+    /// with no last-writer-wins, as the store's owner: a library call's
+    /// batch once its gate passed.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn batch_under(&self, op: Option<OpId>, writes: Vec<BatchWrite>) -> Result<Vec<Written>> {
+        let mut w = WriteCtx::of(&clax_core::audit::AuditCtx::DAEMON);
+        if let Some(op) = op {
+            w = w.with_op(op);
+        }
+        self.data()
+            .doc_batch(&w, &self.rules, writes, false, &self.caller)
     }
 
     /// Writes `writes` as another writer would, outside any library call:
@@ -285,23 +357,29 @@ impl LibraryDocs for ScratchDocs {
         call: &InnerWrite,
         writes: Vec<BatchWrite>,
         gate: &dyn Gate,
-    ) -> std::result::Result<Vec<Written>, WriteError> {
-        // 1. A batch made again answers what it answered.
-        if let Some(op) = &call.op_id
-            && let Some(written) = self.data().applied_batch(op).map_err(WriteError::Store)?
-        {
-            return Ok(written);
+    ) -> std::result::Result<Vec<Written>, WriteFailed> {
+        // 1. A batch made again answers what it answered; another batch
+        // under the operation ID is a divergence.
+        if let Some(op) = &call.op_id {
+            match self.applied_batch(op) {
+                Ok(Some(written)) => return Ok(written),
+                Ok(None) => {}
+                Err(
+                    e @ CoreError::Invalid {
+                        code: "key_reused", ..
+                    },
+                ) => return Err(WriteFailed::Diverged(e)),
+                Err(e) => return Err(WriteFailed::Refused(e)),
+            }
         }
         // 2. The gate. A scratch store has one writer, so nothing lands
         // between the gate and the write.
-        gate.check(true).await.map_err(WriteError::Gate)?;
-        // 3. The write, under the call's operation ID.
-        let mut w = WriteCtx::of(&clax_core::audit::AuditCtx::DAEMON);
-        if let Some(op) = call.op_id.clone() {
-            w = w.with_op(op);
-        }
-        self.data()
-            .doc_batch(&w, &self.rules, writes, false, &self.caller)
-            .map_err(WriteError::Store)
+        gate.check(true)
+            .await
+            .map_err(|e| WriteFailed::Refused(gate_error(e)))?;
+        // 3. The write, under the call's operation ID: all or none, in
+        // the process's own store, so its failure wrote nothing.
+        self.batch_under(call.op_id.clone(), writes)
+            .map_err(WriteFailed::Refused)
     }
 }

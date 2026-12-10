@@ -44,6 +44,8 @@ mod api_bot_content;
 mod api_bot_joins;
 #[cfg(any(not(clax_split), clax_split = "api_bot_messages"))]
 mod api_bot_messages;
+#[cfg(any(not(clax_split), clax_split = "api_bot_pages"))]
+mod api_bot_pages;
 #[cfg(any(not(clax_split), clax_split = "api_bot_surfaces"))]
 mod api_bot_surfaces;
 #[cfg(any(not(clax_split), clax_split = "api_bot_surfaces_bounds"))]
@@ -136,6 +138,8 @@ mod api_notices;
 mod api_owner;
 #[cfg(any(not(clax_split), clax_split = "api_pack_approvals"))]
 mod api_pack_approvals;
+#[cfg(any(not(clax_split), clax_split = "api_pack_evals"))]
+mod api_pack_evals;
 #[cfg(any(not(clax_split), clax_split = "api_pack_tests"))]
 mod api_pack_tests;
 #[cfg(any(not(clax_split), clax_split = "api_packs"))]

@@ -255,6 +255,11 @@ impl Core {
         let mut tasks = background_tasks(&state, cfg.reap_interval);
         tasks.extend(listeners);
         tasks.push(crate::bot::start_driver(&bot_driver));
+        // The packs' evals a previous process left running, settled from
+        // their trials' runs as they end.
+        if state.bot.packs {
+            tasks.push(crate::pack_evals::follow_running(&state));
+        }
         // The registered surfaces' deadlines (`clax_http::bot_surfaces`).
         tasks.push(tokio::spawn(clax_http::bot_surfaces::run_timer(
             state.clone(),

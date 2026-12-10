@@ -657,6 +657,17 @@ A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `sh
   after each render that moves its tiles, `chrome()` (the window's form
   and the pointer in use), and `on(name, fn)`. Types: `ClaxExtensions.Home` in
   `clax-extensions.d.ts`. See "The home screen's capability" below.
+- `bot` (Clax's own): the clax's ClaxBot agents, on a local Clax, for the
+  owner alone (`null` for anyone else, and on a hosted Clax).
+  `serve({"<pack>.<op>": handler, …})` answers the page operations of the
+  clax's packs (a pack's `page` list and its `@waits` operations) for the
+  owner's runs, each answer checked against the operation's declared
+  result; `start(agent, request, {allow?})` starts `<pack>/<agent>`
+  or a variant `clax:agents/<name>` as the owner, resolving a run whose
+  `done` is the kind's result and `on("step" | "parked" | "resumed", fn)`
+  says how it goes. Declare `{"bot": {}}`; `{"bot": {"pays": "author"}}`
+  is refused at start for now. Types: `ClaxExtensions.Bot` in
+  `clax-extensions.d.ts`. See "The `bot` capability" below.
 - `permissions`: `state()` and `request()`; the only prompt is the consent
   to the first page-written comment.
 

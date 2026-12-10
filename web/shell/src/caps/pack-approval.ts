@@ -43,8 +43,10 @@ export type PackView = {
   needs?: Record<string, unknown>; operations?: PackOperation[]; thread_default?: string[]; depends_on?: PackDependency[]; texts?: Record<string, string>; changes?: PackChanges;
   tests?: PackTests;
 };
+/** What this Clax allows a run of any agent: the model tiers it has, and its own limits (a local daemon's read gives it). */
+export type PackEnvironment = { tiers: string[]; max_steps: number; max_run_credits: number; max_run_minutes: number };
 /** The answer to `GET /api/artifacts/<id>/pack-approvals`. */
-export type PackApprovalsView = { version: number; packs: PackView[] };
+export type PackApprovalsView = { version: number; packs: PackView[]; environment?: PackEnvironment };
 
 async function auth(): Promise<Record<string, string>> {
   const token = await getToken();
@@ -184,14 +186,20 @@ export function servingApprovals(p: PackView): PackApproval[] {
 }
 
 /** What `needs` lets the pack's library reach, one line each. */
+/** Items as a sentence lists them: "a", "a and b", "a, b and c". */
+export function andList(items: string[]): string {
+  return items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}
+
 export function needsLines(needs: Record<string, unknown> | undefined): string[] {
   if (!needs) return [];
   const lines: string[] = [];
-  const list = (v: unknown) => (Array.isArray(v) ? v.map(String).join(", ") : JSON.stringify(v));
+  const list = (v: unknown) => (Array.isArray(v) ? andList(v.map(String)) : JSON.stringify(v));
+  const collections = (v: unknown[]) => `${v.length === 1 ? "collection" : "collections"} ${list(v)}`;
   const db = needs.db as Record<string, unknown> | undefined;
   if (db && typeof db === "object") {
-    if (Array.isArray(db.read) && db.read.length) lines.push(`Reads the collections ${list(db.read)}`);
-    if (Array.isArray(db.write) && db.write.length) lines.push(`Writes the collections ${list(db.write)}`);
+    if (Array.isArray(db.read) && db.read.length) lines.push(`Reads the ${collections(db.read)}`);
+    if (Array.isArray(db.write) && db.write.length) lines.push(`Writes the ${collections(db.write)}`);
   }
   const packs = needs.packs as Record<string, unknown> | undefined;
   if (packs && typeof packs === "object") for (const [name, ops] of Object.entries(packs)) lines.push(`Calls the pack “${name}”: ${list(ops)}`);
@@ -211,22 +219,53 @@ export function accessWords(op: PackOperation): string {
   return `${a}${op.waits ? ", waits for the viewer" : ""}${op.answered_by === "page" ? ", answered by the open page" : ""}`;
 }
 
-/** One agent the pack defines, as its file under `agents/` says. */
-export type PackAgent = { name: string; model: string | null; allow: string[]; words: string | null };
+/** An agent's own bounds on a run (the Pack API reference, 5.1), each left out when it gives none. */
+export type AgentLimits = { max_steps?: number; max_run_credits?: number; max_run_minutes?: number };
+/** One agent the pack defines, as its file under `agents/` says: its model tier (`model`, "default" when its file names none; null when the file does not parse), its limits and its words. */
+export type PackAgent = { name: string; model: string | null; allow: string[]; limits: AgentLimits; words: string | null };
 
-/** The agents `texts` defines (`agents/<name>.json`, with the words file it names). A file that does not parse shows as an agent with nothing known; its text is shown with the pack's files. */
+/** A count as the shell writes one: with separators ("1,200"). */
+const count = new Intl.NumberFormat("en-US");
+
+/** What an agent's limits let one run of it spend: "at most 6 steps, 50 credits and 10 minutes a run"; with none of its own, that this Clax's apply. */
+export function limitWords(l: AgentLimits): string {
+  const n = (v: number | undefined, one: string) => (v === undefined ? null : `${count.format(v)} ${one}${v === 1 ? "" : "s"}`);
+  const parts = [n(l.max_steps, "step"), n(l.max_run_credits, "credit"), n(l.max_run_minutes, "minute")].filter((p): p is string => p !== null);
+  return parts.length ? `at most ${andList(parts)} a run` : "no limits of its own: this Clax's apply";
+}
+
+/** What of agent `a` this Clax refuses at a run's start (`invalid_settings`), each said: a tier it has no model for, and each limit above its own. None without the environment, or for an agent whose file does not parse. */
+export function refusedWords(a: PackAgent, env: PackEnvironment | null | undefined): string[] {
+  if (!env || a.model === null) return [];
+  const out: string[] = [];
+  if (!env.tiers.includes(a.model)) out.push(`This Clax has no tier “${a.model}”: a run of it is refused.`);
+  const units = { max_steps: "step", max_run_credits: "credit", max_run_minutes: "minute" } as const;
+  for (const k of ["max_steps", "max_run_credits", "max_run_minutes"] as const) {
+    const v = a.limits[k];
+    if (v !== undefined && v > env[k]) out.push(`${count.format(v)} ${units[k]}s is above this Clax's ${count.format(env[k])}: a run of it is refused.`);
+  }
+  return out;
+}
+
+/** The agents `texts` defines (`agents/<name>.json`, with its words inline or the words file it names). A file that does not parse shows as an agent with nothing known; its text is shown with the pack's files. */
 export function packAgents(texts: Record<string, string> | undefined): PackAgent[] {
   if (!texts) return [];
   return Object.keys(texts).filter(p => /^agents\/[^/]+\.json$/.test(p)).sort().map(path => {
     const name = path.slice("agents/".length, -".json".length);
-    let m: { model?: unknown; allow?: unknown; words?: { file?: unknown } } = {};
-    try { m = JSON.parse(texts[path]) ?? {}; } catch { /* shown as written below */ }
-    const file = typeof m.words?.file === "string" ? `agents/${m.words.file}` : null;
+    let m: { model?: unknown; allow?: unknown; limits?: unknown; words?: unknown } | null = null;
+    try { m = JSON.parse(texts[path]); } catch { /* shown as written below */ }
+    if (!m || typeof m !== "object") return { name, model: null, allow: [], limits: {}, words: null };
+    const words = m.words as { file?: unknown } | string | undefined;
+    const file = typeof words === "object" && words && typeof words.file === "string" ? `agents/${words.file}` : null;
+    const given = (m.limits && typeof m.limits === "object" ? m.limits : {}) as Record<string, unknown>;
+    const limits: AgentLimits = {};
+    for (const k of ["max_steps", "max_run_credits", "max_run_minutes"] as const) if (typeof given[k] === "number") limits[k] = given[k];
     return {
       name,
-      model: typeof m.model === "string" ? m.model : null,
+      model: typeof m.model === "string" ? m.model : "default",
       allow: Array.isArray(m.allow) ? m.allow.map(String) : [],
-      words: file !== null && Object.hasOwn(texts, file) ? texts[file] : null,
+      limits,
+      words: typeof words === "string" ? words : file !== null && Object.hasOwn(texts, file) ? texts[file] : null,
     };
   });
 }

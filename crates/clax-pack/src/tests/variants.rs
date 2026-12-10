@@ -24,7 +24,7 @@ fn at(p: &str) -> Place {
 #[test]
 fn each_refusal_of_a_variant_write() {
     let s = Settings::default();
-    let long = "w".repeat(4097);
+    let long = "w".repeat(clax_surface::wire::PROMPT_BYTES + 1);
     let cases: Vec<(&str, &str, Value, Refused)> = vec![
         (
             "clax:agents/x/notes",

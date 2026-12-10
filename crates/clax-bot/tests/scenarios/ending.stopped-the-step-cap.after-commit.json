@@ -266,6 +266,7 @@
       "kind": "stopped",
       "n": 2,
       "payload": {
+        "limit": "1 steps",
         "notice": "I stopped before finishing: this run reached its limit of 1 steps. I had not run any scripts yet.",
         "reason": "run_cap"
       },

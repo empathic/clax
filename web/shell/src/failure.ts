@@ -18,13 +18,14 @@ export const APPROVE_FAILED = "Could not approve";
 export const SHEET_FAILED = "Could not open the keyboard shortcuts";
 export const COPY_FAILED = "Could not copy the link";
 /** What the shell says when a lazy part of the bridge could not load in the page. */
-export const PART_FAILED: Record<"comment" | "clip" | "caps" | "origin" | "room" | "sample" | "test" | "pack", string> = {
+export const PART_FAILED: Record<"comment" | "clip" | "caps" | "origin" | "room" | "sample" | "bot" | "test" | "pack", string> = {
   comment: "Comment mode could not load in this page",
   clip: "Screenshots could not load in this page",
   caps: "This page's capabilities could not load",
   origin: "This page's data could not load",
   room: "This page's live room could not load",
   sample: "This page's Claude calls could not load",
+  bot: "This page's ClaxBot agents could not load",
   test: "This page's tests could not load",
   pack: "This page's packs could not load",
 };

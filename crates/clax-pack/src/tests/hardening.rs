@@ -365,15 +365,6 @@ fn files_over_their_size() {
             vec![want("too_large", file("surface.d.ts"), Place::Whole)],
         ),
         row_under(
-            "B4: a skill's and an agent's .json",
-            settings(|s| s.entry_bytes = 10),
-            vec![],
-            vec![
-                want("too_large", file("agents/groomer.json"), Place::Whole),
-                want("too_large", file("skills/wip-limits.json"), Place::Whole),
-            ],
-        ),
-        row_under(
             "B4: a text file under agents/",
             settings(|s| s.words_bytes = 10),
             vec![],
@@ -456,4 +447,15 @@ fn messages_name_things_as_a_pack_writes_them() {
     assert_eq!(r.refusals[0].at, pointer(&format!("/{key}")));
     let r = check(&board(), &Settings::default());
     assert!(r.ok());
+}
+
+/// A pack's name is its surface's: the core's bound of a name in
+/// `bot.packs`, which cannot name the surface crate, is held to the
+/// surface crate's bound of a name.
+#[test]
+fn a_pack_name_is_bounded_as_a_surface_name_is() {
+    assert_eq!(
+        clax_core::manifest::MAX_PACK_NAME_BYTES,
+        clax_surface::Limits::default().name_bytes
+    );
 }

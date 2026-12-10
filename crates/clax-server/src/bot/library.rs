@@ -6,47 +6,54 @@
 //! [`ServerHost`]'s do.
 //!
 //! A library's batch is written as ClaxBot's own `db.batch` is
-//! ([`ServerHost`]'s `plan_write`), through the store's journaled write
-//! path, at the inner call's journal place:
+//! ([`ServerHost`]'s `plan_write`), through
+//! `clax_store::landed::app_write`, at the inner call's journal place:
+//! a batch the artifact's store holds under the place's operation ID is
+//! answered from that record before anything could refuse it; the guard
+//! is the run's write right (`bot_guard`) and the pack's
+//! (`clax_bot::library::PackGuard::unwritable_in`: for the library's pin
+//! and the pin of each library above it in the call tree, approval not
+//! withdrawn and the stored shape not moved past the hash's `data`; for
+//! each pack it depends on, approval not withdrawn); the batch is made
+//! under the operation ID, and its row journaled with no guard. Then the
+//! documents' changes are announced. Its failure reaches the library host
+//! as `app_write` answered it (`WriteFailed`): a failure once the batch
+//! may have landed stops the library call (never a refusal it could
+//! catch), and another batch held under the place's operation ID ends it
+//! `replay_diverged`.
 //!
-//! 1. a batch made before under the place's operation ID is answered
-//!    from the artifact store's record (`AppDataOp::Applied`), before
-//!    anything could refuse it; its row is journaled with no guard (the
-//!    write stands) and its documents' changes are announced;
-//! 2. `Store::app_write_begin` with the guard: the run's write right
-//!    (`bot_guard`) and the pack's (`clax_bot::library::PackGuard::
-//!    unwritable_in`: for the library's pin and the pin of each library
-//!    above it in the call tree, approval not withdrawn and the stored
-//!    shape not moved past the hash's `data`; for each pack it depends
-//!    on, approval not withdrawn);
-//! 3. the batch under the operation ID;
-//! 4. its row, journaled with no guard that could refuse it: the write
-//!    landed, and nothing answers a refusal for a write that landed. The
-//!    changes are announced.
+//! The whole runs on a task of its own: a run cancelled while its library
+//! waits on its batch drops the library call, and the write that lands
+//! after still gets its row and its announcement.
 //!
-//! Steps 3 and 4 run on a task of their own: a run cancelled while its
-//! library waits on its batch drops the library call, and the write that
-//! lands after still gets its row and its announcement.
+//! An eval's trial (`LibraryCallCx::fixture`) is no artifact's: its
+//! documents are the trial's scratch store, the file the eval's start made
+//! ([`crate::pack_evals::scratch_path`]), opened and never made here, as
+//! its owner with no db rules; its batch goes through the same
+//! `clax_store::landed::app_write`, its guard the gate (the pack's
+//! approval), and lands there alone, announcing nothing to any page. The run has no artifact, so it reaches none
+//! ([`LibraryEnv::reach`]); its pack's approval is the gate's.
 //!
-//! A change announced at 1 is one the write did not announce: a row is
-//! lost only when step 4 failed, before its announcement. A crash after
-//! step 4's announcement leaves the row, and the call made again is
-//! answered from it. So a change is announced once in every path the
-//! code takes; were it announced twice, the second event would say the
-//! same version of the same document, which a page reads again and finds
-//! unchanged.
+//! A change announced from the store's record is one the write did not
+//! announce: a row is lost only when its journaling failed, before the
+//! announcement. A crash after the announcement leaves the row, and the
+//! call made again is answered from it. So a change is announced once in
+//! every path the code takes; were it announced twice, the second event
+//! would say the same version of the same document, which a page reads
+//! again and finds unchanged.
 
-use super::{ServerHost, bot_guard, db_caller};
+use super::{ServerHost, announce, bot_guard, db_caller};
 use clax_bot::library::{LibraryCallCx, LibraryEnv};
 use clax_bot_sandbox::HostError;
 use clax_core::db::Rules;
 use clax_core::{ArtifactId, CoreError};
-use clax_pack_run::{Gate, InnerWrite, LibraryDocs, WriteError};
+use clax_pack_run::{Gate, InnerWrite, LibraryDocs, gate_error as as_core};
 use clax_store::app_data::{AppDataOp, AppDataReply, WireCaller, WriteCtx};
 use clax_store::bot_runs::Run;
 use clax_store::docs::{
     BatchWrite, Doc, DocPage, DocQuery, Filter, MAX_LIMIT, Written, batch_answer,
 };
+use clax_store::landed::{Landed, WriteFailed};
 use serde_json::Value;
 
 /// The daemon's [`LibraryEnv`]: over the server's state, as its
@@ -62,19 +69,19 @@ impl ServerLibraryEnv {
     }
 }
 
-/// A host error as the library host takes a store's: a refusal keeps
-/// its code; anything else is a failure, which stops the library call.
-fn as_core(e: HostError) -> CoreError {
-    match e.code.as_str() {
-        "forbidden" => CoreError::invalid("forbidden", e.message),
-        "not_found" => CoreError::invalid("not_found", e.message),
-        _ => CoreError::InvalidContext(e.message),
-    }
-}
-
 #[async_trait::async_trait]
 impl LibraryEnv for ServerLibraryEnv {
     async fn docs<'a>(&'a self, cx: LibraryCallCx<'a>) -> Box<dyn LibraryDocs + 'a> {
+        if let Some(trial) = cx.fixture {
+            return match self.scratch(trial) {
+                Ok(docs) => Box::new(TrialDocs {
+                    host: &self.host,
+                    cx,
+                    docs,
+                }),
+                Err(e) => Box::new(Unreachable(e.to_string())),
+            };
+        }
         let aid = cx.row.artifact_id.clone();
         let rules = self
             .host
@@ -94,6 +101,11 @@ impl LibraryEnv for ServerLibraryEnv {
     }
 
     async fn reach(&self, row: &Run) -> Result<(), HostError> {
+        // A run with no artifact (an eval's trial) reaches no artifact's
+        // documents: its library's are its scratch store.
+        if row.artifact().is_none() {
+            return Ok(());
+        }
         let me = self.host.me();
         let row = row.clone();
         self.host
@@ -101,7 +113,24 @@ impl LibraryEnv for ServerLibraryEnv {
             .await
     }
 
-    async fn began(&self, row: &Run, first: &str) -> Result<bool, HostError> {
+    async fn began(
+        &self,
+        row: &Run,
+        fixture: Option<&str>,
+        first: &str,
+    ) -> Result<bool, HostError> {
+        if let Some(trial) = fixture {
+            return self
+                .scratch(trial)
+                .and_then(|docs| docs.began(first))
+                .map_err(|e| {
+                    HostError::new(
+                        "unavailable",
+                        format!("the trial's scratch store could not be read: {e}"),
+                    )
+                    .retryable()
+                });
+        }
         // The operation ID with no digest: a record under the ID with any
         // digest answers `key_reused`, which says a batch was made there.
         let op = clax_store::app_data::OpId {
@@ -115,7 +144,7 @@ impl LibraryEnv for ServerLibraryEnv {
             .app_data
             .call(&id, AppDataOp::Applied { op })
             .await
-            .and_then(AppDataReply::into_applied)
+            .and_then(AppDataReply::into_applied::<Value>)
         {
             Ok(found) => Ok(found.is_some()),
             Err(CoreError::Invalid {
@@ -127,6 +156,150 @@ impl LibraryEnv for ServerLibraryEnv {
             )
             .retryable()),
         }
+    }
+
+    async fn working(&self, row: &Run, agent: &str, on: bool) {
+        super::show_agent_working(&self.host.state, row, agent, on);
+    }
+}
+
+impl ServerLibraryEnv {
+    /// The scratch store of the eval's trial `trial`, as the eval's start
+    /// made it: `NotFound` when there is none.
+    fn scratch(&self, trial: &str) -> clax_core::Result<clax_pack_run::ScratchDocs> {
+        let path = crate::pack_evals::scratch_path(&self.host.state.home, trial)
+            .ok_or(CoreError::NotFound)?;
+        clax_pack_run::ScratchDocs::existing(&path)
+    }
+}
+
+/// The documents of an eval's trial: its scratch store, read as
+/// [`clax_pack_run::ScratchDocs`] reads it, its batch made through
+/// [`clax_store::landed::app_write`] as every script write is: the
+/// journal's answer for the inner call's place, the batch the store holds
+/// under its operation ID, the gate (the pack's approval at the pinned
+/// hash), the batch under that ID, and the inner call's row with no
+/// guard. A trial's write announces nothing. A call dropped between its
+/// write and its row leaves the write to be answered from the store when
+/// the call is made again.
+struct TrialDocs<'a> {
+    host: &'a ServerHost,
+    cx: LibraryCallCx<'a>,
+    docs: clax_pack_run::ScratchDocs,
+}
+
+#[async_trait::async_trait]
+impl LibraryDocs for TrialDocs<'_> {
+    fn rules(&self) -> &Rules {
+        LibraryDocs::rules(&self.docs)
+    }
+
+    async fn collections(&self) -> clax_core::Result<Vec<String>> {
+        self.docs.collections().await
+    }
+
+    async fn list(
+        &self,
+        collection: &str,
+        limit: Option<usize>,
+        cursor: Option<String>,
+    ) -> clax_core::Result<DocPage> {
+        self.docs.list(collection, limit, cursor).await
+    }
+
+    async fn get(&self, collection: &str, id: &str) -> clax_core::Result<Option<Doc>> {
+        self.docs.get(collection, id).await
+    }
+
+    async fn query(
+        &self,
+        collection: &str,
+        filters: Vec<Filter>,
+        cursor: Option<String>,
+    ) -> clax_core::Result<DocPage> {
+        self.docs.query(collection, filters, cursor).await
+    }
+
+    async fn batch(
+        &self,
+        call: &InnerWrite,
+        writes: Vec<BatchWrite>,
+        gate: &dyn Gate,
+    ) -> Result<Vec<Written>, WriteFailed> {
+        let failed = |e: HostError| WriteFailed::Refused(as_core(e));
+        let place = self.cx.inner_place(call.index).map_err(failed)?;
+        let entry = self
+            .cx
+            .claim
+            .entry_hashed(&place, &call.op, &call.args_hash)
+            .map_err(failed)?;
+        let store = &self.host.state.store;
+        let (docs, writes_ref) = (&self.docs, &writes);
+        let e = entry.clone();
+        let landed = clax_store::landed::app_write(
+            store.call(move |st| st.journaled(&e)),
+            async { docs.applied_batch(&entry.op_id()) },
+            async { gate.check(true).await.map_err(as_core) },
+            |()| async { docs.batch_under(Some(entry.op_id()), writes_ref.clone()) },
+            |written: &Vec<Written>| {
+                let answer = batch_answer(writes_ref, written);
+                let e = entry.clone();
+                async move { store.call(move |st| st.journal_app_write(&e, answer)).await }
+            },
+        )
+        .await;
+        written(landed)
+    }
+}
+
+/// The documents of a trial whose scratch store could not be opened:
+/// every call fails with why, and nothing is reached.
+struct Unreachable(String);
+
+impl Unreachable {
+    fn error(&self) -> CoreError {
+        CoreError::InvalidContext(format!(
+            "the trial's scratch store could not be opened: {}",
+            self.0
+        ))
+    }
+}
+
+#[async_trait::async_trait]
+impl LibraryDocs for Unreachable {
+    fn rules(&self) -> &Rules {
+        static NONE: std::sync::LazyLock<Rules> = std::sync::LazyLock::new(Rules::default);
+        &NONE
+    }
+    async fn collections(&self) -> clax_core::Result<Vec<String>> {
+        Err(self.error())
+    }
+    async fn list(
+        &self,
+        _collection: &str,
+        _limit: Option<usize>,
+        _cursor: Option<String>,
+    ) -> clax_core::Result<DocPage> {
+        Err(self.error())
+    }
+    async fn get(&self, _collection: &str, _id: &str) -> clax_core::Result<Option<Doc>> {
+        Err(self.error())
+    }
+    async fn query(
+        &self,
+        _collection: &str,
+        _filters: Vec<Filter>,
+        _cursor: Option<String>,
+    ) -> clax_core::Result<DocPage> {
+        Err(self.error())
+    }
+    async fn batch(
+        &self,
+        _call: &InnerWrite,
+        _writes: Vec<BatchWrite>,
+        _gate: &dyn Gate,
+    ) -> Result<Vec<Written>, WriteFailed> {
+        Err(WriteFailed::Refused(self.error()))
     }
 }
 
@@ -180,82 +353,87 @@ impl RunDocs<'_> {
             .await?
             .into_page()
     }
-
-    /// Announces the documents `written` changed.
-    fn announce(&self, id: &ArtifactId, written: &[Written]) {
-        announce(&self.host.state, id, written);
-    }
-
-    /// Journals `answer` as the inner call's row (see [`journal_landed`]).
-    async fn journal_landed(
-        &self,
-        entry: clax_store::bot_runs::CallEntry,
-        answer: Value,
-    ) -> clax_core::Result<()> {
-        journal_landed(&self.host.state, entry, answer).await
-    }
 }
 
-/// Announces the documents `written` of `id` changed.
-fn announce(state: &clax_http::state::AppState, id: &ArtifactId, written: &[Written]) {
-    for c in written.iter().filter_map(|w| w.change.clone()) {
-        state.events.publish(clax_core::Event::Doc {
-            artifact_id: id.as_str().to_string(),
-            path: c.path,
-            version: c.version,
-            private_to: c.private_to,
-            read_level: c.read_level,
-            self_read: c.self_read,
-        });
-    }
-}
-
-/// Journals `answer` as the inner call's row, with no guard that could
-/// refuse it: the write it answers has landed.
-async fn journal_landed(
-    state: &clax_http::state::AppState,
-    entry: clax_store::bot_runs::CallEntry,
-    answer: Value,
-) -> clax_core::Result<()> {
-    state
-        .store
-        .call(move |st| {
-            let none = |_: &clax_store::Tx<'_>| Ok(());
-            st.journal_app_write(&entry, &none, answer).map(|_| ())
-        })
-        .await
-}
-
-/// Steps 3 and 4 of a library's batch (the module documentation): the
-/// batch `op` of `id`, then its row and its changes' announcement. Run as
-/// a task of its own, so a library call dropped at its cancellation while
-/// it waits on them (the sandbox stops waiting on a host call once the
-/// run is cancelled) still records and announces a write that landed.
+/// A library's batch (the module documentation): `writes` of artifact
+/// `id` as `row`'s person, journaled as `entry`, through
+/// [`clax_store::landed::app_write`], its guard the run's write right and
+/// the packs' (`packs`), and its changes announced. Run as a task of its
+/// own, so a library call dropped at its cancellation while it waits on it
+/// (the sandbox stops waiting on a host call once the run is cancelled)
+/// still records and announces a write that landed.
 async fn write_and_record(
-    state: clax_http::state::AppState,
+    host: ServerHost,
+    row: Run,
+    packs: clax_bot::library::PackGuard,
     id: ArtifactId,
-    op: AppDataOp,
+    caps: Value,
     entry: clax_store::bot_runs::CallEntry,
     writes: Vec<BatchWrite>,
-) -> Result<Vec<Written>, WriteError> {
-    let written = state
-        .app_data
-        .call(&id, op)
-        .await
-        .and_then(AppDataReply::into_batch)
-        .map_err(WriteError::Store)?;
-    // Its row, with no guard that could refuse a write that landed; a
-    // failure leaves the call's outcome unrecorded, which stops the
-    // library call (never a refusal it could catch).
-    journal_landed(&state, entry, batch_answer(&writes, &written))
-        .await
-        .map_err(|e| {
-            WriteError::Store(CoreError::InvalidContext(format!(
-                "the library's batch was written and its journal row was not: {e}"
-            )))
-        })?;
-    announce(&state, &id, &written);
+) -> Result<Vec<Written>, WriteFailed> {
+    let state = &host.state;
+    let (data, id_ref, writes_ref, hosted) =
+        (&state.app_data, &id, &writes, state.hosted.is_some());
+    let op_id = entry.op_id();
+    let (e, person) = (entry.clone(), row.person.clone());
+    let landed = clax_store::landed::app_write(
+        state.store.call(move |st| st.journaled(&e)),
+        async {
+            data.call(id_ref, AppDataOp::Applied { op: entry.op_id() })
+                .await?
+                .into_applied::<Vec<Written>>()
+        },
+        state.store.call(move |st| {
+            let write_right = bot_guard(st, &row);
+            st.app_write_guard(&|tx: &clax_store::Tx<'_>| {
+                write_right(tx)?;
+                match packs.unwritable_in(tx)? {
+                    Some(why) => Err(CoreError::invalid("forbidden", why)),
+                    None => Ok(()),
+                }
+            })?;
+            db_caller(st, hosted, &row, "write").map_err(as_core)
+        }),
+        move |caller| async move {
+            let audit = clax_core::audit::AuditCtx {
+                actor: clax_core::audit::Actor::Bot {
+                    on_behalf_of: person,
+                },
+                ..clax_core::audit::AuditCtx::DAEMON
+            };
+            let op = AppDataOp::Batch {
+                ctx: WriteCtx::of(&audit).with_op(op_id),
+                caps,
+                writes: writes_ref.clone(),
+                lww: false,
+                caller: WireCaller::from(&caller),
+                view: None,
+            };
+            data.call(id_ref, op).await?.into_batch()
+        },
+        |written: &Vec<Written>| {
+            let answer = batch_answer(writes_ref, written);
+            let (store, e) = (state.store.clone(), entry.clone());
+            async move { store.call(move |st| st.journal_app_write(&e, answer)).await }
+        },
+    )
+    .await;
+    let written = written(landed)?;
+    announce(state, &id, &written);
     Ok(written)
+}
+
+/// What a library's batch answers the library host for what
+/// [`clax_store::landed::app_write`] answered: what it wrote, or its
+/// failure as it is. A call the journal answered already is an outcome
+/// not known here: the library host reads the row on the call made again.
+fn written(landed: Result<Landed<Vec<Written>>, WriteFailed>) -> Result<Vec<Written>, WriteFailed> {
+    match landed?.written {
+        Some(written) => Ok(written),
+        None => Err(WriteFailed::Unknown(CoreError::InvalidContext(
+            "the journal holds this batch already".into(),
+        ))),
+    }
 }
 
 #[async_trait::async_trait]
@@ -339,95 +517,30 @@ impl LibraryDocs for RunDocs<'_> {
         call: &InnerWrite,
         writes: Vec<BatchWrite>,
         _gate: &dyn Gate,
-    ) -> Result<Vec<Written>, WriteError> {
-        let store_err = WriteError::Store;
-        let failed = |e: HostError| WriteError::Store(as_core(e));
+    ) -> Result<Vec<Written>, WriteFailed> {
+        let failed = |e: HostError| WriteFailed::Refused(as_core(e));
         let place = self.cx.inner_place(call.index).map_err(failed)?;
         let entry = self
             .cx
             .claim
             .entry_hashed(&place, &call.op, &call.args_hash)
             .map_err(failed)?;
-        let op_id = entry.op_id();
-        let id = self.id().map_err(store_err)?;
-        let app_data = &self.host.state.app_data;
-        // 1. A batch made before under the place's operation ID.
-        let applied = app_data
-            .call(&id, AppDataOp::Applied { op: op_id.clone() })
-            .await
-            .and_then(AppDataReply::into_applied)
-            .map_err(store_err)?;
-        if let Some(written) = applied {
-            if let Err(e) = self
-                .journal_landed(entry, batch_answer(&writes, &written))
-                .await
-            {
-                tracing::warn!(
-                    "clax-server: the row of a library's batch made before (run {}, place {}): {e}",
-                    self.cx.row.id,
-                    place.seq
-                );
-            }
-            self.announce(&id, &written);
-            return Ok(written);
-        }
-        // 2. The guard, in the instance's transaction: the run's write
-        // right and the pack's.
-        let (row, packs) = (self.cx.row.clone(), self.cx.guard.clone());
-        let begin = entry.clone();
-        let begun = self
-            .host
-            .state
-            .store
-            .call(move |st| {
-                let write_right = bot_guard(st, &row);
-                let guard = |tx: &clax_store::Tx<'_>| -> clax_core::Result<()> {
-                    write_right(tx)?;
-                    match packs.unwritable_in(tx)? {
-                        Some(why) => Err(CoreError::invalid("forbidden", why)),
-                        None => Ok(()),
-                    }
-                };
-                st.app_write_begin(&begin, &guard)
-                    .map(|prev| prev.is_some())
-            })
-            .await;
-        let refused = |e: CoreError| match e {
-            CoreError::Invalid {
-                code: "forbidden",
-                message,
-            } => WriteError::Gate(HostError::new("forbidden", message)),
-            e => WriteError::Store(e),
-        };
-        if begun.map_err(refused)? {
-            // The journal holds the inner call already: the library host
-            // reads it on the call made again.
-            return Err(WriteError::Store(CoreError::InvalidContext(
-                "the journal holds this batch already".into(),
-            )));
-        }
-        // 3. The batch, under the operation ID, as the run's person.
-        let caller = self.caller("write").await.map_err(refused)?;
-        let audit = clax_core::audit::AuditCtx {
-            actor: clax_core::audit::Actor::Bot {
-                on_behalf_of: self.cx.row.person.clone(),
-            },
-            ..clax_core::audit::AuditCtx::DAEMON
-        };
-        let op = AppDataOp::Batch {
-            ctx: WriteCtx::of(&audit).with_op(op_id),
-            caps: self.caps().map_err(store_err)?,
-            writes: writes.clone(),
-            lww: false,
-            caller,
-            view: None,
-        };
-        // 3 and 4. The batch, its row and its announcement, on a task of
-        // their own: a cancel that drops this call does not drop them.
-        let job = write_and_record(self.host.state.clone(), id, op, entry, writes);
+        let id = self.id().map_err(WriteFailed::Refused)?;
+        let caps = self.caps().map_err(WriteFailed::Refused)?;
+        // On a task of its own: a cancel that drops this call does not drop
+        // the write, its row or its announcement.
+        let job = write_and_record(
+            self.host.me(),
+            self.cx.row.clone(),
+            self.cx.guard.clone(),
+            id,
+            caps,
+            entry,
+            writes,
+        );
         match tokio::spawn(job).await {
             Ok(done) => done,
-            Err(e) => Err(WriteError::Store(CoreError::InvalidContext(format!(
+            Err(e) => Err(WriteFailed::Unknown(CoreError::InvalidContext(format!(
                 "the library's batch stopped before its outcome was recorded: {e}"
             )))),
         }

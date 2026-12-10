@@ -292,8 +292,9 @@ pub fn resolve(
                 return Err(refused(
                     StartCode::AgentStale,
                     format!(
-                        "{path}: /allow: {} match no operation its base `{name}` allows; it allows {}",
+                        "{path}: /allow: {} {} no operation its base `{name}` allows; it allows {}",
                         stale.join(", "),
+                        if stale.len() == 1 { "matches" } else { "match" },
                         listed(&base_ops)
                     ),
                 ));

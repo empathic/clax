@@ -177,12 +177,12 @@ pub(crate) fn kept_settings(
 }
 
 /// A failure as a script is thrown it.
-fn host_error(failure: CallFailure) -> HostError {
+pub(crate) fn host_error(failure: CallFailure) -> HostError {
     let e = HostError::new(failure.code, failure.message);
     if failure.retryable { e.retryable() } else { e }
 }
 
-fn millis(d: Duration) -> u64 {
+pub(crate) fn millis(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
@@ -364,7 +364,7 @@ impl OutsideProvider {
 /// text a person or the model wrote: a give-up's `reason` is empty
 /// ([`wire::Ended`]). A stop's reason and a failure's code are Clax's
 /// own codes.
-fn as_told(end: &End, declares_kind: bool) -> wire::End {
+pub(crate) fn as_told(end: &End, declares_kind: bool) -> wire::End {
     match end.clone() {
         End::Finished => wire::End::Finished {},
         End::GaveUp { code, reason } => wire::End::GaveUp {
@@ -499,7 +499,7 @@ struct OutsideSession<'s> {
 /// cannot be read (`e`): `unavailable`, journaled by no one, so the step
 /// run again reads it again; never "nothing happened", which an effect
 /// sent by an earlier attempt may not be.
-fn unread(op: &str, e: &clax_core::CoreError) -> Answer {
+pub(crate) fn unread(op: &str, e: &clax_core::CoreError) -> Answer {
     Answer::unwritten(
         HostError::new(
             CODE_UNAVAILABLE,
@@ -572,6 +572,68 @@ impl OutsideSession<'_> {
             None => failure,
         })
     }
+}
+
+/// A call of an operation tagged `@waits` that has no answer yet:
+/// waiting until the deadline the call was first opened with, which the
+/// store's row of it keeps (an attempt that finds the call still waiting
+/// does not move it), else `deadline`.
+pub(crate) fn waiting_at(
+    claim: &crate::surface::Claim<'_>,
+    place: &crate::surface::CallPlace,
+    deadline: Option<Millis>,
+) -> Answer {
+    Answer::waiting_until(
+        claim
+            .pending_call(place)
+            .ok()
+            .flatten()
+            .and_then(|kept| kept.expires_at)
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(&at).ok())
+            .map(|at| at.to_utc())
+            .or(deadline.map(crate::broker::stored::at)),
+    )
+}
+
+/// The event a host is told of `progress` of a run of its surface
+/// `surface` ([`clax_surface::wire::Event`]): what the run waits on names
+/// its surface, and its operation and deadline only when the surface is
+/// `surface`. `None` for a park whose `waiting_on` does not read.
+pub(crate) fn progress_event(run: &str, surface: &str, progress: &Progress<'_>) -> Option<Value> {
+    Some(match *progress {
+        Progress::Step {
+            step,
+            kind,
+            delivered,
+        } => {
+            let mut v = json!({"type": "step", "step": step, "kind": kind.as_str()});
+            if !delivered.is_empty() {
+                v["messages"] = json!(delivered);
+            }
+            v
+        }
+        Progress::Parked { step, waiting_on } => {
+            // What the run waits on, as its row keeps it: a host is told
+            // nothing of one that does not read, never an empty name.
+            let (Some(on_surface), Some(op)) =
+                (waiting_on["surface"].as_str(), waiting_on["op"].as_str())
+            else {
+                tracing::warn!(
+                    "clax-bot: what run {run} waits on does not read ({waiting_on}): its host is \
+                     not told it parked"
+                );
+                return None;
+            };
+            let mut on = json!({"surface": on_surface});
+            if on_surface == surface {
+                let prefix = format!("{surface}.");
+                on["op"] = json!(op.strip_prefix(&prefix).unwrap_or(op));
+                on["deadline"] = waiting_on["deadline"].clone();
+            }
+            json!({"type": "parked", "step": step, "waiting_on": on})
+        }
+        Progress::Resumed { step } => json!({"type": "resumed", "step": step}),
+    })
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
@@ -691,17 +753,7 @@ impl StepSession for OutsideSession<'_> {
             // The call's deadline is the one it was first opened with,
             // which the store's row of it keeps: an attempt that finds
             // the call still waiting does not move it.
-            Outcome::NotYet if waits => Answer::waiting_until(
-                self.cx
-                    .claim
-                    .pending_call(call.place)
-                    .ok()
-                    .flatten()
-                    .and_then(|kept| kept.expires_at)
-                    .and_then(|at| chrono::DateTime::parse_from_rfc3339(&at).ok())
-                    .map(|at| at.to_utc())
-                    .or(deadline.map(crate::broker::stored::at)),
-            ),
+            Outcome::NotYet if waits => waiting_at(&self.cx.claim, call.place, deadline),
             // The broker settles a call at its deadline, so this is a
             // broker that could not read the outcome: nothing is known
             // of the call, and nothing is journaled.
@@ -800,41 +852,8 @@ impl SurfaceProvider for OutsideProvider {
         if self.served.is_none() || run.kind_surface() != self.surface {
             return;
         }
-        let event = match *progress {
-            Progress::Step {
-                step,
-                kind,
-                delivered,
-            } => {
-                let mut v = json!({"type": "step", "step": step, "kind": kind.as_str()});
-                if !delivered.is_empty() {
-                    v["messages"] = json!(delivered);
-                }
-                v
-            }
-            Progress::Parked { step, waiting_on } => {
-                // What the run waits on, as its row keeps it: a host is
-                // told nothing of one that does not read, never an empty
-                // name.
-                let (Some(surface), Some(op)) =
-                    (waiting_on["surface"].as_str(), waiting_on["op"].as_str())
-                else {
-                    tracing::warn!(
-                        "clax-bot: what run {} waits on does not read ({waiting_on}): its host is \
-                         not told it parked",
-                        run.id
-                    );
-                    return;
-                };
-                let mut on = json!({"surface": surface});
-                if surface == self.surface {
-                    let prefix = format!("{}.", self.surface);
-                    on["op"] = json!(op.strip_prefix(&prefix).unwrap_or(op));
-                    on["deadline"] = waiting_on["deadline"].clone();
-                }
-                json!({"type": "parked", "step": step, "waiting_on": on})
-            }
-            Progress::Resumed { step } => json!({"type": "resumed", "step": step}),
+        let Some(event) = progress_event(&run.id, &self.surface, progress) else {
+            return;
         };
         self.broker.progress(&self.registration, &run.id, event);
     }

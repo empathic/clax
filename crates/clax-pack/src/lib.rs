@@ -89,9 +89,9 @@ pub use library::{
     BODY_PREFIX, Export, Library, MODULE_PREFIX, SHADOWED, library_body, page_module, read_library,
     strip_exports,
 };
-pub use manifest::Manifest;
+pub use manifest::{Manifest, PLACE_LEVELS};
 pub use refusal::{Code, Fail, Place, Refusal, Step};
-pub use settings::Settings;
+pub use settings::{AGENTS, SKILLS, Settings};
 pub use surface::{Answerers, PASSED_ON, PackSurface, below, read_surface};
 pub use variant::{VARIANTS, Variant};
 pub use verdict::{

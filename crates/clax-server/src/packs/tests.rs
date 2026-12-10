@@ -253,7 +253,7 @@ async fn a_file_over_its_limit_is_refused_by_its_recorded_size_unread() {
     let files = board_with(&[]);
     let id = ArtifactId::generate();
     let mut metas = files.metas();
-    let max = Settings::default().library_bytes;
+    let max = usize::try_from(clax_core::publish::MAX_FILE_BYTES).unwrap();
     metas.get_mut("packs/board/lib.js").unwrap().size = (max + 1) as u64;
     let listed = vec!["board".to_string()];
     let Err(CoreError::PackRefused(r)) = check

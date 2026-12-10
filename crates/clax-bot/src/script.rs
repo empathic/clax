@@ -263,6 +263,17 @@ impl Host for StepHost<'_> {
         } else {
             u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
         };
+        // A provider found the call differs from what the earlier attempt
+        // did at its place: the replay ends here, unjournaled, as above.
+        if answer.is_diverged() {
+            let why = match answer.result() {
+                Err(e) => e.message.clone(),
+                Ok(_) => String::new(),
+            };
+            self.lock().diverged = Some((seq, why.clone()));
+            let diverged = Answer::refused(HostError::new(CODE_REPLAY_DIVERGED, why));
+            return HostReply::Answer(self.told(seq, op, diverged, false, ms));
+        }
         // The call took effect and its row could not be written: the
         // script is not answered (an answer it caught could make it do
         // the effect again under another key), the sandbox ends the
@@ -598,6 +609,9 @@ impl Tick<'_> {
         // A call took effect and could not be journaled: nothing of the
         // attempt is kept, as for a lost claim, and the tick fails so the
         // step is executed again and the call answered under its key.
+        // The attempt is counted against the step as a commit that
+        // failed, so a call whose row is never written ends the run
+        // `failed` at `max_commit_failures` and cannot hold it open.
         let abandoned = host
             .calls
             .lock()
@@ -607,6 +621,7 @@ impl Tick<'_> {
         if let Some(why) = abandoned {
             drop(host);
             drop(sessions);
+            let _ = self.store.note_commit_failure(&self.run.id, self.n);
             return Err(CoreError::invalid(
                 "call_unjournaled",
                 format!(

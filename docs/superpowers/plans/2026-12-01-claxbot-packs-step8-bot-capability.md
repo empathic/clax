@@ -186,3 +186,21 @@ T1 ∥ T2 ∥ T3 (a worktree each) → T4 → T5 (may start beside T4) → T6.
 - **Q4. Which tab answers?** Recommend the one that served most recently, re-offered on a drop before it accepts.
 - **Q5. Limits for pages?** Recommend 8 registrations and 16 unended runs per artifact and viewer, 256 page registrations an instance, all settings.
 - **Q6. Do page registrations need storage, or only memory?** Recommend the columns on `bot_registrations`, so a run parked on a `@waits` call finds its viewer's page again after a daemon restart without a host's re-registration rules.
+
+## 11. As built: T3 to T6
+
+Where the build departs from sections 2 to 4 above:
+
+- **Routes.** The `bot` routes are mounted in the site API's own router and in no other (`crates/clax-server/src/routes/site_api.rs`, `routes/bot_pages.rs`), so no `/api/artifacts/{aid}/bot/…` twin exists and none needs refusing `pages_only`; a request without the site's page marker is refused `pages_only` all the same. `POST bot/pages` takes `pack` (a page that only starts runs registers with no operation), and there is no `DELETE`: the hub has no way to drop a registration, so `Serving.stop()` registers again with no operation and a call already sent is answered `unavailable`.
+- **Hash.** A page's registration is kept with the pack hash its page registered at and the operations it named (`clax_http::bot_surfaces::PageTag`, in memory); a call goes only to one whose surface definition hash and pack hash are the run's.
+- **No page.** A call that waits, made while no page is open, opens no call: the run parks until the step's start plus the wait limit, and a page's registration wakes it (`Store::runs_waiting_for_page`); a page's `serve` and registration offer it calls a closed page of the same viewer had not accepted (`Store::reoffer_page_calls`: never sent, or a read).
+- **Who pays** is `capabilities.bot.pays`, built: `"viewer"` (the default) is the only payer served; `"author"` is refused at start, `author_pays_unavailable`. Another payer than the approved one waits for approval again.
+- **Not built:** `run.send` (agent runs have no messages route), `StartOptions.key`; a handler's undeclared error is sent as `provider_error`, which the hub settles `invalid_result`.
+
+## 12. As built: T1 and T2
+
+Where the build departs from sections 1, 3 and 5 above:
+
+- **T1** as planned (894792bb0): `bot` is gated, labelled "ClaxBot agents", approved by the owner as `sample` is, served to the owner's view alone. `{}` was its only form at first; T4 added `pays` (9ffbe10e6): `"viewer"`, the default, and `"author"`, accepted and waiting for approval but refused at start, `author_pays_unavailable`, until a meter bounds it (record db674588, for decision). A version that changes the payer waits for approval again, though it adds no capability name (record fe2cdf1d, for decision). The approval's copy says what one approval allows: starting the packs' agents at any time without asking again, each on its agent's model up to the per-run credit limit, kept by later versions declaring it the same way (c8ba8740a).
+- **T2** (f326eaa94). The hub keys a page's registration by its owner, `(artifact, viewer)` (`OwnerKey`, `Hub::register_for`), makes room only among that owner's own registrations and never drops a host's or another viewer's. `HubLimits::pages()` is the daemon's figures, not the plan's: `registrations_per_owner` is `registrations_per_name`'s, and the hub holds `registrations` in all, the hosts' figure, where Q5 proposed 256 (record 9a934cd5, for decision). No migration: a page's registration is kept in the hub's memory only, with no `artifact_id` or `viewer` column, and `Hub::owned` stands in for `Store::page_registrations` (record 8526d76f, for decision; its stated reason, that migration 73 was taken, no longer holds: this branch's migrations are 72 to 75). After a restart a page registers anew; T3's broker moves a closed page's calls to the viewer's next registration (`Store::reoffer_page_calls`).
+- **Left out:** viewers other than the owner (record 77765faa), a viewer's consent, and the per-clax daily meter (section 5, step 8b).

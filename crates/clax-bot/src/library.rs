@@ -32,6 +32,14 @@
 //!    call of another pack's library it made, at the larger of its
 //!    memory limit and peak.
 //!
+//! A call of an operation the pack's manifest gives the open page (`page`,
+//! and every operation tagged `@waits`, reference 2.1) is no library
+//! call: it goes to an open page of the clax through the resolver's page
+//! broker ([`crate::page_calls`]), and is `unavailable` where there is
+//! none. A run a page started (its binding's scope names the page's
+//! registration, [`page_scope`]) tells that registration how it goes and
+//! how it ended, through the same broker.
+//!
 //! A library's `clax.<dep>.<op>` call (section 8.10) runs the
 //! dependency's library in a fresh sandbox of its own, as a nested
 //! library call under the same run, person and journal
@@ -49,13 +57,18 @@
 //! nothing, the attempt is dropped and the step executed again, where
 //! the call made again replays the library's inner calls from their rows
 //! and its batch from the store's record of its operation ID, so nothing
-//! is written twice.
+//! is written twice. One made again that takes another path at a place
+//! where its earlier attempt left an inner row or a batch
+//! (`LibraryEnd::Diverged`) answers [`Answer::diverged`]: the replay ends
+//! there, `replay_diverged`, and nothing is journaled at its place.
 
 use crate::host::host_error;
+use crate::page_calls::{PageCall, PageCalls};
 use crate::registry::Resolver;
+use crate::scripted_page::{PageAnswers, ScriptedPage};
 use crate::surface::{
-    Answer, BindingAsStored, Call, CallPlace, Claim, End, Fields, RunInfo, StepCx, StepEnd,
-    StepParts, StepSession, SurfaceProvider, err_json, recorded,
+    Answer, BindingAsStored, Call, CallPlace, Claim, End, Fields, Progress, RunInfo, StepCx,
+    StepEnd, StepParts, StepSession, SurfaceProvider, err_json, recorded,
 };
 use clax_bot_sandbox::{HostError, MaybeSendSync, Sandbox};
 use clax_core::ArtifactId;
@@ -175,8 +188,9 @@ impl Path {
 /// What the pack binding of a run of one of the pack's agents adds to its
 /// scope (`{"pack": {…}, "agent": {…}}`, beside [`PackPin`]): the agent's
 /// name in the pack and the SHA-256 of its file at the pinned hash; the
-/// operations its system prompt declares (*B*: the pack's operations its
-/// kind and its `allow` both match, which every variant of it shares);
+/// base agent's operations (*B*: the pack's operations its kind and its
+/// `allow` both match, which bound every variant of it), kept as it was
+/// started (a run is declared those its binding holds);
 /// its limits; and, for a variant, the variant's path, the document
 /// version it was read at and the SHA-256 of the copy kept
 /// (`bot_variant_texts`). A binding without it is a pack bound into a
@@ -287,13 +301,156 @@ pub fn agent_binding(pin: &PackPin, agent: &AgentPin, operations: Vec<String>) -
     )
 }
 
+/// What the pack binding of an eval's trial adds to its scope
+/// (`{"pack": {…}, "agent": {…}, "fixture": {"trial", "page"}}`, the Pack
+/// API reference 7.7): the trial whose scratch store is the run's
+/// documents, instead of any artifact's, and the case's scripted answers
+/// of the open page. A run bound so has no artifact
+/// ([`clax_store::bot_runs::Run::artifact`] is `None`), and a binding
+/// that names a fixture binds no run that has one ([`LibraryResolver`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fixture {
+    /// The trial: `<eval ID>/<ordinal>`, an eval's ULID and its trial's
+    /// number ([`Fixture::parts`]), by which the daemon finds its store.
+    pub trial: String,
+    /// The case's `page` (7.7), in its order.
+    pub page: Vec<clax_pack::PageAnswer>,
+}
+
+impl Fixture {
+    /// The scope member `fixture`.
+    #[must_use]
+    pub fn value(&self) -> Value {
+        let page: Vec<Value> = self
+            .page
+            .iter()
+            .map(|p| {
+                let mut v = json!({"op": p.op});
+                if let Some(args) = &p.args {
+                    v["args"] = json!(args);
+                }
+                match &p.reply {
+                    clax_pack::PageReply::Answer(a) => v["answer"] = a.clone(),
+                    clax_pack::PageReply::Error(code) => v["error"] = json!(code),
+                }
+                v
+            })
+            .collect();
+        json!({"trial": self.trial, "page": page})
+    }
+
+    /// The fixture a pack binding's scope names, when it names a whole
+    /// one whose trial is well formed ([`Fixture::parts`]).
+    #[must_use]
+    pub fn of(scope: &Value) -> Option<Fixture> {
+        let f = scope.get("fixture")?;
+        let trial = f.get("trial")?.as_str()?.to_string();
+        Fixture::parts(&trial)?;
+        let page = f
+            .get("page")?
+            .as_array()?
+            .iter()
+            .map(|p| {
+                let reply = match (p.get("answer"), p.get("error").and_then(Value::as_str)) {
+                    (Some(a), None) => clax_pack::PageReply::Answer(a.clone()),
+                    (None, Some(code)) => clax_pack::PageReply::Error(code.to_string()),
+                    _ => return None,
+                };
+                Some(clax_pack::PageAnswer {
+                    op: p.get("op")?.as_str()?.to_string(),
+                    args: match p.get("args") {
+                        None => None,
+                        Some(a) => Some(a.as_array()?.clone()),
+                    },
+                    reply,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Fixture { trial, page })
+    }
+
+    /// Whether a pack binding's scope names a fixture at all, well formed
+    /// or not: such a binding never binds an artifact's run.
+    #[must_use]
+    pub fn named(scope: &Value) -> bool {
+        scope.get("fixture").is_some()
+    }
+
+    /// The eval's ID and the trial's number of `trial`
+    /// (`<eval ID>/<ordinal>`): an ID of 26 ASCII letters and digits (a
+    /// ULID) and a number from 1 written without a leading zero; `None`
+    /// for anything else, which names no store.
+    #[must_use]
+    pub fn parts(trial: &str) -> Option<(&str, u32)> {
+        let (eval, n) = trial.split_once('/')?;
+        let id_ok = eval.len() == 26 && eval.bytes().all(|b| b.is_ascii_alphanumeric());
+        let n_ok = !n.is_empty() && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit());
+        if !(id_ok && n_ok) {
+            return None;
+        }
+        Some((eval, n.parse().ok().filter(|n| *n >= 1)?))
+    }
+}
+
+/// The binding of the pack `pin` names for a trial of an eval: an agent's
+/// ([`agent_binding`]) whose scope names `fixture`, holding `operations`.
+#[must_use]
+pub fn fixture_binding(
+    pin: &PackPin,
+    agent: &AgentPin,
+    fixture: &Fixture,
+    operations: Vec<String>,
+) -> StoredBinding {
+    let mut scope = pin.scope();
+    scope["agent"] = agent.value();
+    scope["fixture"] = fixture.value();
+    StoredBinding::bound(
+        pin.name.clone(),
+        Some(pin.hash.clone()),
+        None,
+        None,
+        scope,
+        operations,
+    )
+}
+
+/// `scope`, a pack binding's, naming the page registration that started
+/// the run (`{"page": {"registration": …}}`): the run's events and end
+/// are told to it ([`LibraryProvider`]).
+pub fn page_scope(scope: &mut Value, registration: &str) {
+    scope["page"] = json!({"registration": registration});
+}
+
+/// The page registration that started a run, as its pack binding's scope
+/// names it ([`page_scope`]); `None` for a run no page started.
+#[must_use]
+pub fn started_by_page(scope: &Value) -> Option<String> {
+    scope
+        .get("page")?
+        .get("registration")?
+        .as_str()
+        .map(str::to_string)
+}
+
+/// The SHA-256, in lowercase hex, of a pack surface's canonical manifest:
+/// the hash a page's registration of the surface has
+/// ([`crate::bot_surfaces::read_registration`]), and what a run's page
+/// call is made and judged under.
+#[must_use]
+pub fn surface_hash(surface: &Definition) -> String {
+    clax_core::audit::sha256_hex(clax_surface::canonical_manifest(surface).as_bytes())
+}
+
 /// One library call's context, for its documents
 /// ([`LibraryEnv::docs`]): the run's row, the pin of the pack whose
 /// library it is, what its batch's guard checks of the approvals
 /// (`guard`: that pin, the pins of the libraries above it and of the
 /// packs it depends on, section 8.10), the driver's claim, the script
 /// call's place, and the library's path under it (a dependency's), under
-/// which the library's batch is journaled at its inner place.
+/// which the library's batch is journaled at its inner place. For an
+/// eval's trial, `fixture` names the trial whose scratch store the
+/// documents are ([`Fixture::trial`]); `None` for every other run, whose
+/// documents are its artifact's.
 #[derive(Clone)]
 pub struct LibraryCallCx<'a> {
     pub row: &'a Run,
@@ -302,6 +459,7 @@ pub struct LibraryCallCx<'a> {
     pub claim: Claim<'a>,
     pub outer: &'a CallPlace,
     pub path: Path,
+    pub fixture: Option<&'a str>,
 }
 
 /// What a library's write and its calls are held to of the approvals
@@ -427,25 +585,38 @@ fn inner_place(claim: &Claim<'_>, outer: &CallPlace, path: &[u8]) -> Result<Call
 pub trait LibraryEnv: MaybeSendSync {
     /// The documents of the run's artifact as the run's person, at their
     /// level under the clax's db rules, for one library call. Its batch
-    /// ([`LibraryDocs::batch`]) answers a batch made before under the
-    /// inner call's operation ID from the artifact store's record, then
-    /// writes under that ID through the store's journaled write path
-    /// (`Store::app_write_begin`, the write, `Store::journal_app_write`),
-    /// with the run's write guard and the pack's
-    /// (`clax_store::pack_approvals::pack_unwritable_in`) inside the
-    /// journal's transaction, so the inner call's row is journaled with
-    /// the write.
+    /// ([`LibraryDocs::batch`]) goes through
+    /// `clax_store::landed::app_write`: a batch made before under the
+    /// inner call's operation ID answered from the artifact store's
+    /// record, the run's write guard and the pack's
+    /// (`clax_store::pack_approvals::pack_unwritable_in`) in a journal
+    /// transaction before the write, the write under that ID, and the
+    /// inner call's row with no guard.
+    ///
+    /// For an eval's trial (`cx.fixture`), the documents are the trial's
+    /// scratch store and nothing of any artifact's: reached as its owner
+    /// with no db rules, a write landing there alone.
     async fn docs<'a>(&'a self, cx: LibraryCallCx<'a>) -> Box<dyn LibraryDocs + 'a>;
 
     /// Whether the run's person may still reach the run's artifact:
-    /// `forbidden` when not, a retryable error when it cannot be told.
+    /// `forbidden` when not, a retryable error when it cannot be told. A
+    /// run with no artifact (an eval's trial) reaches none and is refused
+    /// nothing here: its pack's approval is the gate's to check.
     async fn reach(&self, row: &Run) -> Result<(), HostError>;
 
-    /// Whether the artifact's store holds a batch written under the
-    /// operation ID `first` (with any digest): the ID of a library call's
-    /// first inner place, where a library whose first inner call is its
-    /// batch wrote, its row lost.
-    async fn began(&self, row: &Run, first: &str) -> Result<bool, HostError>;
+    /// Whether the run's store holds a batch written under the operation
+    /// ID `first` (with any digest): the ID of a library call's first
+    /// inner place, where a library whose first inner call is its batch
+    /// wrote, its row lost. The store is the artifact's, or for an eval's
+    /// trial (`fixture`) the trial's scratch store.
+    async fn began(&self, row: &Run, fixture: Option<&str>, first: &str)
+    -> Result<bool, HostError>;
+
+    /// Shows the run `row` of the agent `agent` (`<pack>/<agent>`, or a
+    /// variant's path) at work on its artifact (`on`), renewed at each
+    /// step, or no longer (`!on`, when the run has ended). Nothing is
+    /// answered; an environment that shows nothing does nothing.
+    async fn working(&self, _row: &Run, _agent: &str, _on: bool) {}
 }
 
 /// The gate of a run's library calls (reference 8.5, check 4): the run's
@@ -619,6 +790,7 @@ pub struct RunLevel<'a> {
     claim: Claim<'a>,
     outer: &'a CallPlace,
     path: Path,
+    fixture: Option<&'a str>,
     journal: StoreJournal<'a>,
     docs: Box<dyn LibraryDocs + 'a>,
     gate: RunGate<'a>,
@@ -627,7 +799,8 @@ pub struct RunLevel<'a> {
 impl<'a> RunLevel<'a> {
     /// The level of the library of the pack `pin` pins at `path` under
     /// the script's call `outer`, below the libraries whose pins are
-    /// `above` (nearest first).
+    /// `above` (nearest first); its documents an eval's trial's scratch
+    /// store when `fixture` names the trial ([`LibraryCallCx::fixture`]).
     #[allow(clippy::too_many_arguments)]
     pub async fn new(
         env: &'a dyn LibraryEnv,
@@ -639,6 +812,7 @@ impl<'a> RunLevel<'a> {
         claim: Claim<'a>,
         outer: &'a CallPlace,
         path: Path,
+        fixture: Option<&'a str>,
     ) -> RunLevel<'a> {
         let guard = tree.guard(pin, &above);
         let docs = env
@@ -649,6 +823,7 @@ impl<'a> RunLevel<'a> {
                 claim,
                 outer,
                 path,
+                fixture,
             })
             .await;
         RunLevel {
@@ -661,6 +836,7 @@ impl<'a> RunLevel<'a> {
             claim,
             outer,
             path,
+            fixture,
             journal: StoreJournal::at(claim, outer, path),
             docs,
             gate: RunGate::with(env, store, row, guard),
@@ -702,7 +878,16 @@ impl Level for RunLevel<'_> {
         above.extend(self.above.iter().cloned());
         Ok(Some(Box::new(
             RunLevel::new(
-                self.env, self.store, self.row, self.tree, pin, above, self.claim, self.outer, path,
+                self.env,
+                self.store,
+                self.row,
+                self.tree,
+                pin,
+                above,
+                self.claim,
+                self.outer,
+                path,
+                self.fixture,
             )
             .await,
         )))
@@ -773,6 +958,8 @@ pub struct LibraryResolver {
     env: Arc<dyn LibraryEnv>,
     sandbox: Arc<dyn Sandbox>,
     held: Mutex<Vec<(String, Arc<PackTree>)>>,
+    /// Where page operations go; `None`: they answer `unavailable`.
+    pages: Option<Arc<PageCalls>>,
 }
 
 impl LibraryResolver {
@@ -787,7 +974,16 @@ impl LibraryResolver {
             env,
             sandbox,
             held: Mutex::new(Vec::new()),
+            pages: None,
         }
+    }
+
+    /// This resolver, sending the pack operations the open page answers
+    /// through `pages`.
+    #[must_use]
+    pub fn with_pages(mut self, pages: Arc<PageCalls>) -> LibraryResolver {
+        self.pages = Some(pages);
+        self
     }
 
     /// The pack kept for `pin` and its dependencies, read and checked
@@ -955,16 +1151,38 @@ impl Resolver for LibraryResolver {
             return None;
         }
         let pin = PackPin::of(&binding.scope)?;
-        if pin.name != binding.surface || pin.artifact != row.artifact_id {
+        if pin.name != binding.surface {
             return None;
         }
+        // An eval's trial's binding binds only a run with no artifact, and
+        // that run binds no other pack: its documents are the trial's
+        // scratch store, never the pinned clax's (`LibraryEnv::docs`).
+        let fixture = if Fixture::named(&binding.scope) {
+            if row.artifact().is_some() {
+                return None;
+            }
+            Some(Fixture::of(&binding.scope)?)
+        } else {
+            if pin.artifact != row.artifact_id {
+                return None;
+            }
+            None
+        };
         let tree = self.pack(&pin)?;
-        tree.pack(&pin.name)?;
+        let definition = surface_hash(&tree.pack(&pin.name)?.surface);
+        let page: Option<Arc<dyn PageAnswers>> = fixture
+            .as_ref()
+            .map(|f| Arc::new(ScriptedPage::new(f.page.clone())) as Arc<dyn PageAnswers>);
         Some(Arc::new(LibraryProvider {
             agent: AgentPin::of(&binding.scope),
+            started_by: started_by_page(&binding.scope),
+            definition,
+            pages: self.pages.clone(),
             pin,
             tree,
             operations: binding.operations.clone(),
+            fixture: fixture.map(|f| f.trial),
+            page,
             store: self.store.clone(),
             env: self.env.clone(),
             sandbox: self.sandbox.clone(),
@@ -983,12 +1201,55 @@ pub struct LibraryProvider {
     /// The agent the run is of, when it is a run of one of the pack's
     /// agents.
     agent: Option<AgentPin>,
+    /// For an eval's trial, the trial whose scratch store the library's
+    /// documents are ([`Fixture::trial`]).
+    fixture: Option<String>,
+    /// Who answers the run's calls of the operations the open page
+    /// answers, when anyone here does: for an eval's trial, the case's
+    /// script ([`ScriptedPage`]). `None`: such a call goes to an open page
+    /// of the clax ([`LibrarySession::page_call`]).
+    page: Option<Arc<dyn PageAnswers>>,
+    /// The page registration that started the run, when a page did.
+    started_by: Option<String>,
+    /// [`surface_hash`] of the pack's surface.
+    definition: String,
+    /// Where page operations go.
+    pages: Option<Arc<PageCalls>>,
     store: Arc<Store>,
     env: Arc<dyn LibraryEnv>,
     sandbox: Arc<dyn Sandbox>,
 }
 
 impl LibraryProvider {
+    /// The agent the provider's run is of, as the run is shown at work:
+    /// `<pack>/<agent>`, or the variant's path. `None` for a pack bound
+    /// into a thread run, and for a run of another surface's kind.
+    fn shown_agent(&self, run: &RunInfo) -> Option<String> {
+        let agent = self.agent.as_ref()?;
+        if run.kind_surface() != self.pin.name {
+            return None;
+        }
+        Some(match &agent.variant {
+            Some(v) => v.path.clone(),
+            None => format!("{}/{}", self.pin.name, agent.name),
+        })
+    }
+
+    /// Shows run `run` of the provider's agent at work (`on`) or no
+    /// longer, through the environment; a run whose row does not read is
+    /// logged and not shown.
+    async fn show_working(&self, run: &RunInfo, on: bool) {
+        let Some(agent) = self.shown_agent(run) else {
+            return;
+        };
+        let id = run.id.clone();
+        match self.store.call(move |st| st.run(&id)).await {
+            Ok(Some(row)) => self.env.working(&row, &agent, on).await,
+            Ok(None) => {}
+            Err(e) => tracing::warn!("clax-bot: showing run {} at work: {e}", run.id),
+        }
+    }
+
     /// The pin the provider serves.
     #[must_use]
     pub fn pin(&self) -> &PackPin {
@@ -1014,12 +1275,17 @@ impl LibraryProvider {
         env: Arc<dyn LibraryEnv>,
         sandbox: Arc<dyn Sandbox>,
     ) -> Option<LibraryProvider> {
-        tree.pack(&pin.name)?;
+        let definition = surface_hash(&tree.pack(&pin.name)?.surface);
         Some(LibraryProvider {
             pin,
             tree,
             operations,
             agent: None,
+            fixture: None,
+            page: None,
+            started_by: None,
+            definition,
+            pages: None,
             store,
             env,
             sandbox,
@@ -1043,15 +1309,13 @@ impl SurfaceProvider for LibraryProvider {
     /// The agent a run of one of the pack's agents is of
     /// ([`crate::prompt::AgentWords`]): its words from the files kept for
     /// the pinned hash, a variant's from the copy kept when the run was
-    /// started (`bot_variant_texts`), the operations its system prompt
-    /// declares ([`AgentPin::declares`]) and, when the binding holds
-    /// fewer, those it holds. `Ok(None)` for a pack bound into a thread
-    /// run.
+    /// started (`bot_variant_texts`). `Ok(None)` for a pack bound into a
+    /// thread run.
     ///
     /// # Errors
     /// `prompt_gone` (not retryable) when the agent's file or the
     /// variant's copy is no longer kept; a store error, retryable.
-    fn agent(&self, run: &RunInfo) -> Result<Option<crate::prompt::AgentWords>, HostError> {
+    fn agent(&self, _run: &RunInfo) -> Result<Option<crate::prompt::AgentWords>, HostError> {
         let Some(agent) = &self.agent else {
             return Ok(None);
         };
@@ -1089,16 +1353,10 @@ impl SurfaceProvider for LibraryProvider {
                 })
             }
         };
-        let held = run
-            .binding(&self.pin.name)
-            .map(|b| b.operations.clone())
-            .unwrap_or_default();
         Ok(Some(crate::prompt::AgentWords {
             name: format!("{}/{}", self.pin.name, agent.name),
             words,
             variant,
-            holds: (held.len() < agent.declares.len()).then_some(held),
-            declares: Some(agent.declares.clone()),
         }))
     }
 
@@ -1144,12 +1402,53 @@ impl SurfaceProvider for LibraryProvider {
         Ok(Fields::new())
     }
 
+    /// A run of one of the pack's agents is shown at work on its clax,
+    /// as the agent ([`LibraryEnv::working`]), renewed at each step.
+    async fn working(&self, run: &RunInfo) {
+        self.show_working(run, true).await;
+    }
+
+    /// Tells the page registration that started the run how it goes
+    /// (as an outside provider tells its host, `crate::outside`). Lossy,
+    /// as a host's events are.
+    fn progress(&self, run: &RunInfo, progress: &Progress<'_>) {
+        let (Some(registration), Some(pages)) = (&self.started_by, &self.pages) else {
+            return;
+        };
+        if run.kind_surface() != self.pin.name {
+            return;
+        }
+        if let Some(event) = crate::outside::progress_event(&run.id, &self.pin.name, progress) {
+            pages.broker().progress(registration, &run.id, event);
+        }
+    }
+
+    /// Shows a run of one of the pack's agents no longer at work, and
+    /// records the run's end for the page registration that started it,
+    /// delivered with each of its `serve`s until it acknowledges: what the
+    /// page's `run.done` settles on. A failure is logged: the page can
+    /// read the run's state.
     async fn ended(
         &self,
-        _run: &RunInfo,
-        _end: &End,
-        _result: Option<&Value>,
+        run: &RunInfo,
+        end: &End,
+        result: Option<&Value>,
     ) -> Result<(), HostError> {
+        self.show_working(run, false).await;
+        let (Some(registration), Some(pages)) = (&self.started_by, &self.pages) else {
+            return Ok(());
+        };
+        if let Err(why) = pages.broker().ended(
+            registration,
+            &run.id,
+            crate::outside::as_told(end, true),
+            result.cloned(),
+        ) {
+            tracing::warn!(
+                "clax-bot: the end of run {} was not kept for its page {registration}: {why}",
+                run.id
+            );
+        }
         Ok(())
     }
 }
@@ -1169,6 +1468,41 @@ struct LibrarySession<'s> {
 }
 
 impl LibrarySession<'_> {
+    /// A call of an operation the open page answers
+    /// ([`crate::page_calls`]): `unavailable` where no page broker is
+    /// given.
+    async fn page_call(&self, gate: &RunGate<'_>, call: Call<'_>) -> Answer {
+        let p = self.provider;
+        let Some(pages) = &p.pages else {
+            return Answer::refused(
+                HostError::new(
+                    "unavailable",
+                    format!(
+                        "clax.{}: no open page answers this clax's page operations here. \
+                         Nothing happened",
+                        call.op
+                    ),
+                )
+                .retryable(),
+            );
+        };
+        let waits = p
+            .pack()
+            .surface
+            .operation(call.op)
+            .is_some_and(|o| o.op.waits);
+        let page = PageCall {
+            row: &self.row,
+            pack: &p.pin.name,
+            pack_hash: &p.pin.hash,
+            definition: &p.definition,
+            waits,
+            step_started_ms: self.now_ms,
+            gate,
+        };
+        pages.call(&self.cx, &page, &call).await
+    }
+
     /// Whether an earlier attempt began the library call at `outer`: a
     /// row of the journal at one of its inner places, at any level of its
     /// call tree, or a batch the artifact's store holds under the
@@ -1210,7 +1544,8 @@ impl LibrarySession<'_> {
                 })?
                 .op_id()
                 .id;
-            if self.provider.env.began(&self.row, &id).await? {
+            let fixture = self.provider.fixture.as_deref();
+            if self.provider.env.began(&self.row, fixture, &id).await? {
                 return Ok(true);
             }
         }
@@ -1241,6 +1576,16 @@ impl StepSession for LibrarySession<'_> {
             ));
         }
         let gate = RunGate::with(&*p.env, &p.store, &self.row, p.tree.guard(pin, &[]));
+        let prefix = format!("{}.", pin.name);
+        let below = call.op.strip_prefix(&prefix).unwrap_or(call.op);
+        // An operation the open page answers is no library call: an eval's
+        // trial's script answers it, else an open page of the clax.
+        if p.pack().answerers.page.contains(below) {
+            if let Some(page) = &p.page {
+                return page.answer(&self.cx, &call, &gate).await;
+            }
+            return self.page_call(&gate, call).await;
+        }
         // The gate before the library runs, unless an earlier attempt
         // began this call: its write may have landed, and nothing answers
         // a refusal for a write that landed (the library host answers
@@ -1256,8 +1601,7 @@ impl StepSession for LibrarySession<'_> {
                 Answer::refused(e)
             };
         }
-        let prefix = format!("{}.", pin.name);
-        let op = call.op.strip_prefix(&prefix).unwrap_or(call.op);
+        let op = below;
         let place = call.place;
         let seed = seed_of(&format!(
             "bot:{}:{}:{}",
@@ -1284,6 +1628,7 @@ impl StepSession for LibrarySession<'_> {
             self.cx.claim,
             place,
             Path::default(),
+            p.fixture.as_deref(),
         )
         .await;
         let tree = Tree::new(limits);
@@ -1313,6 +1658,18 @@ impl StepSession for LibrarySession<'_> {
                     HostError::new("unavailable", "the library call was not run").retryable()
                 });
                 return Answer::unwritten(e);
+            }
+            // The call made again took another path at a place where its
+            // earlier attempt left a row or a batch: the replay ends here,
+            // journaled by no one.
+            LibraryEnd::Diverged => {
+                let e = out.settled.err().unwrap_or_else(|| {
+                    HostError::new(
+                        crate::api::CODE_REPLAY_DIVERGED,
+                        "the library call diverged",
+                    )
+                });
+                return Answer::diverged(e);
             }
             _ => {}
         }

@@ -2026,7 +2026,10 @@ async fn a_hosts_run_caps_are_held_within_the_instances(kept: Kept) {
     assert_eq!(next, Next::Done(RunStatus::Stopped));
     let host_stop = ending_of(d, &by_host);
     assert_eq!(host_stop.1.as_deref(), Some("run_cap"));
-    assert_eq!(host_stop.2, json!({"reason": "run_cap"}));
+    assert_eq!(
+        host_stop.2,
+        json!({"reason": "run_cap", "limit": "2 steps"})
+    );
     assert_eq!(host_stop.4, 3, "a turn, a script and the stop");
     assert_eq!(
         host_stop.3,
@@ -2064,7 +2067,10 @@ async fn a_hosts_run_caps_are_held_within_the_instances(kept: Kept) {
     assert_eq!(out.last().unwrap().next, Next::Done(RunStatus::Stopped));
     let minutes = ending_of(d, &run);
     assert_eq!(minutes.1.as_deref(), Some("run_cap"));
-    assert_eq!(minutes.2, json!({"reason": "run_cap"}));
+    assert_eq!(
+        minutes.2,
+        json!({"reason": "run_cap", "limit": "1 minutes"})
+    );
     assert_eq!(minutes.4, 2, "a turn and the stop");
 }
 

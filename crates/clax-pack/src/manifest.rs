@@ -12,8 +12,17 @@ use crate::version::{self, Version, members};
 use clax_surface::json::{Node, quoted};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The highest `data` a manifest may give.
-pub const MAX_DATA: u32 = 2_147_483_647;
+/// The highest `data` a manifest may give: the largest signed 32-bit
+/// whole number.
+pub const MAX_DATA: u32 = i32::MAX.unsigned_abs();
+
+/// How many libraries one chain of calls may pass through: a library the
+/// script called and, below it, the packs it depends on (section 8.10),
+/// three deep. A run's call journal places each level's inner calls in one
+/// byte of an inner call's place (`clax_pack_run::inner_seq`), so a longer
+/// chain has no place there; a pack whose `needs.packs` reach a longer one
+/// is refused at publish (`dependency_too_deep`, step `C13`).
+pub const PLACE_LEVELS: usize = 4;
 
 /// A pack's manifest, read and checked.
 ///
@@ -246,7 +255,7 @@ fn names(node: &Node, here: &str) -> Result<Vec<String>, Fail> {
                 Code::InvalidField,
                 &at_,
                 format!(
-                    "`{}` is not an operation's name below its surface: identifiers of ASCII letters, digits, `_` and `$` joined by `.` (`columns.list`), at most 1,024 bytes",
+                    "`{}` is not an operation's name below its surface: identifiers of ASCII letters, digits, `_` and `$` joined by `.` (`columns.list`)",
                     quoted(s)
                 ),
             ));

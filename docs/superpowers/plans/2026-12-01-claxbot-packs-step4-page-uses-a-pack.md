@@ -297,3 +297,18 @@ Recipe `just web-e2e`.
 3. **A page whose own content security policy refuses `'self'` scripts.** Recommended: resolve `null` and log a console warning, as a part that cannot load does.
 4. **A run's `db.query` stops at 100 documents without saying so.** Recommended: page through every match in both places, under `MAX_UNLIMITED_QUERY_BYTES`, and say so in 8.5.
 5. **The order of steps.** Recommended: step 2 reserves the nested journal places and keeps its rules pure, so that steps 2 and 4 can be built without rework.
+
+## As built
+
+T1 to T7 are built. Where the code departs from the plan:
+
+- **T1.** The descriptor is `{name, clax_pack, hash, data, pack_data_changed, needs, surface, library, self_prefixes, module}`: it names the pack's hash, and in place of `current_data` it carries `pack_data_changed`, the store's 9.4 rule already applied (`clax_store::pack_approvals::data_changed`: another hash than the one in force, with a lower `data`, may not write; `null` while none is in force) (dee416cce, caa2d6199). The module's address carries the SHA-256 of its text, which a request must give, so its year-long cache is keyed by what Clax made (18dd68c89); `version` takes a canonical decimal only. The three routes are the site API's alone, as planned.
+- **T2.** The fixture is `crates/clax-pack-run/conformance/page/{constants,deps,engine,needs,one_write,pins,settle,values}.json`, run through the library runtime itself rather than a copy of its rules. `engine.json` was added (bf23548ea): calls are counted and their arguments measured in UTF-8 when made, sent one at a time once the library waits and never once its body settled.
+- **T3** as planned, in `web/bridge/src/pack/{rules,values,run}.ts`; the library's site calls are the pack part's own (`pack/docs.ts`), over the site client's `send`, so a page using `db` alone loads none of them (6078f4555).
+- **T4** as planned. `claude.pack` resolves `null` for a draft preview (it has no bridge), and for a module the page cannot load, saying so on the console (Q2 and Q3 as recommended), and for a pack one of whose dependencies cannot be loaded.
+- **T5.** Dependencies in a run (e3b9c8b56), then one tree (caa2d6199): once a write of the tree landed no level asks its gate; the caller's gate is asked before each dependency call; nothing is written below an operation tagged `@read`; the outer call's limits are the tree's (one call limit, the CPU left, one log limit), at most `clax_pack_run::PLACE_LEVELS` deep. A dependency's `provider_error` the caller does not catch settles the caller `provider_error` (3a4a39876). The depth is not checked at publish.
+- **T6** as planned (`web/e2e/packs.spec.ts`): one tab moves a card, a second tab gets `conflict`, and `sprints.start` calls `board.move` in the page.
+- **T7** as planned (91afe5695).
+- **Section 8, item 7.** The page applies the store's 9.4 rule (against the hash in force), not a comparison with the current version's `data` (dee416cce; records 7508ff92 and 8baf3a80, for decision). It reads the rule once per page load: `claude.pack` is memoised.
+- **Q1** is the validator's C16, `missing_capability` (dff7f7cf2). **Q4** is built in the library runtime and the page: a library's `db.query` pages through every match. ClaxBot's own `db.query` for a model's script still answers one page.
+- **Left out:** CPU, memory and log limits for a library in the page, and a limit on a call that waits on something other than an inner call (record 0b8be88b).

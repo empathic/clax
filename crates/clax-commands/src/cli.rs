@@ -399,6 +399,8 @@ pub(crate) fn main() {
         // `clax bot` and `clax pack` read the files they are given and
         // nothing else: they run where no Clax home can be named, with
         // one that names nothing, and never look at it.
+        // `clax pack eval` asks the daemon, as other commands do.
+        (Cmd::Pack(commands::pack::Cmd::Eval(_)), Ok(home)) => home,
         (Cmd::Bot(_) | Cmd::Pack(_), _) => clax_core::Home::at(std::path::PathBuf::new()),
         (_, Ok(home)) => home,
         (_, Err(e)) => {
@@ -448,7 +450,7 @@ pub(crate) fn main() {
         Cmd::Extension(c) => commands::extension::run(&cli, &home, c),
         Cmd::Toolpath(c) => commands::toolpath::run(&cli, &home, c),
         Cmd::Bot(c) => commands::bot::run(&cli, c),
-        Cmd::Pack(c) => commands::pack::run(&cli, c),
+        Cmd::Pack(c) => commands::pack::run(&cli, &home, c),
         Cmd::Haiku => commands::haiku::run(&cli),
         Cmd::Version(a) => commands::version::run(&cli, a),
         Cmd::NativeHost(a) => commands::native_host::run(&cli, &home, a),
