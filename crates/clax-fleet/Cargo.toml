@@ -14,6 +14,12 @@ workspace = true
 name = "clax-fleet"
 path = "src/main.rs"
 
+[features]
+# The build Antithesis tests (antithesis/README.md): the coverage
+# instrumentation's runtime and the fleet's own assertions. Off in every
+# other build, which then has neither crate.
+antithesis = ["dep:antithesis-instrumentation", "dep:antithesis_sdk"]
+
 [dependencies]
 clax-core = { path = "../clax-core" }
 clax-sample = { path = "../clax-sample" }
@@ -22,6 +28,8 @@ clax-http = { path = "../clax-http" }
 clax-server = { path = "../clax-server" }
 clax-embedded = { path = "../clax-embedded" }
 anyhow.workspace = true
+antithesis-instrumentation = { version = "0.1.1", optional = true }
+antithesis_sdk = { version = "0.4.0", optional = true }
 axum = { workspace = true, features = ["http1", "tokio", "ws"] }
 bytes.workspace = true
 clap.workspace = true
