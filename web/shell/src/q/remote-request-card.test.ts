@@ -23,7 +23,8 @@ describe("RemoteRequestCard", () => {
     const m = mount(RemoteRequestCard, { item: item("remote_request"), now });
     const card = m.root.querySelector(".rcard")!;
     expect(card.getAttribute("data-request")).toBe(ID);
-    expect(card.querySelector(".chead > span")!.textContent).toBe("Claude Code wants to work on Acme Clax (https://clax.example): https://clax.example/a/7q3k9mzx2b4t");
+    expect(card.querySelector(".chead > span")!.textContent).toBe("Claude Code wants to work on Acme Clax (https://clax.example)");
+    expect(card.querySelector(".meta")!.textContent).toBe("Page: https://clax.example/a/7q3k9mzx2b4t");
     expect(card.querySelector(".reason")!.textContent).toBe("“to read the launch plan”");
     expect([...card.querySelectorAll(".acts button")].map(b => b.textContent!.trim())).toEqual(["Continue to Acme Clax", "Not now", "Never for this Clax"]);
   });

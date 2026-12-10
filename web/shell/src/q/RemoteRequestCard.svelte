@@ -18,7 +18,7 @@
   import { relativeTime } from "../format";
   import { type Held, Refused } from "../held";
   import { refusal } from "../people/refusal";
-  import { remoteRequestText } from "./inbox-model";
+  import { remoteRequestTitle } from "./inbox-model";
   import { type RemoteAnswer, answerRemote, pageOnOrigin, toApproval } from "./remote-api";
 
   let { item, now }: { item: InboxItem; now?: Date } = $props();
@@ -63,9 +63,10 @@
 
 <article class="rcard" data-request={r?.id ?? ""} data-status={status ?? "gone"} tabindex="-1" aria-label="Request to connect a Clax">
   <header class="chead">
-    <span>{remoteRequestText(item)}</span>
+    <span>{remoteRequestTitle(item)}</span>
     <time datetime={item.created_at}>{relativeTime(item.created_at, now ?? new Date())}</time>
   </header>
+  {#if r?.url}<p class="meta">Page: {r.url}</p>{/if}
   {#if r?.reason}<p class="meta reason">“{r.reason}”</p>{/if}
   {#if item.artifact && item.thread}<p class="meta">Asked while working <a class="where" href={`/a/${item.artifact.id}?thread=${item.thread.id}`}>in a thread{item.artifact.title ? ` on ${item.artifact.title}` : ""}</a></p>{/if}
   {#if r && r.askers > 1}<p class="meta">{r.askers} agents asked</p>{/if}

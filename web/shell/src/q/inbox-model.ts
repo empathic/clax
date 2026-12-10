@@ -95,14 +95,19 @@ export function itemTitle(i: InboxItem, others: InboxItem[] = [], { page = true 
 export const remoteRequestWho = (i: InboxItem, others: InboxItem[] = []): string =>
   !i.agent ? "your agent" : i.agent.own === false ? named(i.agent, others) : harnessLabel(i.agent.harness);
 
-/** A connection request's line, as its card reads: "<who> wants to work
- * on <name>", with the instance's origin when its name is not its host and
- * the page it asked for when it named one. */
-export function remoteRequestText(i: InboxItem, others: InboxItem[] = []): string {
+/** A connection request's heading on its card: "<who> wants to work on
+ * <name>", with the instance's origin when its name is not its host. */
+export function remoteRequestTitle(i: InboxItem, others: InboxItem[] = []): string {
   const r = i.remote_request;
   if (!r) return "A request to connect a Clax";
   const who = remoteRequestWho(i, others);
-  return `${who[0].toUpperCase()}${who.slice(1)} wants to work on ${r.name}${r.origin.endsWith(`//${r.name}`) ? "" : ` (${r.origin})`}${r.url ? `: ${r.url}` : ""}`;
+  return `${who[0].toUpperCase()}${who.slice(1)} wants to work on ${r.name}${r.origin.endsWith(`//${r.name}`) ? "" : ` (${r.origin})`}`;
+}
+
+/** A connection request on one line: its heading, then the page it asked for when it named one. */
+export function remoteRequestText(i: InboxItem, others: InboxItem[] = []): string {
+  const url = i.remote_request?.url;
+  return `${remoteRequestTitle(i, others)}${url ? `: ${url}` : ""}`;
 }
 
 
