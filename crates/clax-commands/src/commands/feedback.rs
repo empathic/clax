@@ -394,12 +394,22 @@ pub fn run(_cli: &crate::Cli, home: &Home, cmd: &Cmd) -> anyhow::Result<()> {
     // printed with --once, which ends the command.
     let (tx, ended) = std::sync::mpsc::channel::<(String, bool)>();
     let mut following = std::collections::BTreeSet::from([LOCAL.to_string()]);
+    // Whether the local follower has found a daemon.
+    let local_seen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     {
         let (home, target, tx) = (home.clone(), target.clone(), tx.clone());
+        let seen = local_seen.clone();
         std::thread::spawn(move || {
             let mut printed = false;
-            let followed = follow(
-                &home,
+            let find = || match Client::discover(&home) {
+                Some(c) => {
+                    seen.store(true, std::sync::atomic::Ordering::Relaxed);
+                    Found::Client(Box::new(c.agent_channel()))
+                }
+                None => Found::NotYet,
+            };
+            let followed = follow_on(
+                find,
                 &target,
                 &pace,
                 None,
@@ -465,7 +475,8 @@ pub fn run(_cli: &crate::Cli, home: &Home, cmd: &Cmd) -> anyhow::Result<()> {
             Ok((_, true)) => return Ok(()),
             Ok((clax, false)) => {
                 following.remove(&clax);
-                if following.is_empty() {
+                let seen = local_seen.load(std::sync::atomic::Ordering::Relaxed);
+                if done_following(&following, seen) {
                     return Ok(());
                 }
             }
@@ -476,6 +487,14 @@ pub fn run(_cli: &crate::Cli, home: &Home, cmd: &Cmd) -> anyhow::Result<()> {
 
 /// The local daemon's follower, among the hosted origins.
 const LOCAL: &str = "local";
+
+/// Whether following is done once a follower ended without printing,
+/// leaving `following`: none is left, or only the local one, which waits
+/// for a daemon without end and, having found none (`local_seen`), has no
+/// session to follow.
+fn done_following(following: &std::collections::BTreeSet<String>, local_seen: bool) -> bool {
+    following.is_empty() || (!local_seen && following.len() == 1 && following.contains(LOCAL))
+}
 
 /// How often `clax feedback follow` looks for a hosted Clax the session
 /// has registered with since.
@@ -532,6 +551,18 @@ mod tests {
             ),
             Some(Target::Harness("claude", "c1".into()))
         );
+    }
+
+    #[test]
+    fn following_ends_when_only_a_local_follower_that_found_no_daemon_is_left() {
+        let set = |o: &[&str]| o.iter().map(|s| s.to_string()).collect();
+        // The session ended on its hosted Clax, and no local daemon ever ran.
+        assert!(done_following(&set(&[LOCAL]), false));
+        // A local daemon was found: its follower ends with the session there.
+        assert!(!done_following(&set(&[LOCAL]), true));
+        assert!(!done_following(&set(&[LOCAL, "https://clax.dev"]), false));
+        assert!(!done_following(&set(&["https://clax.dev"]), false));
+        assert!(done_following(&set(&[]), true));
     }
 
     #[test]
