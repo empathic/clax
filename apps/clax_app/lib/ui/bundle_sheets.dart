@@ -59,6 +59,8 @@ List<String> capabilityWords(Map<String, Object?> caps) => [
       'sample' => 'use Claude (on your API key)',
       'net' => 'use the internet: ${_hosts(value).join(', ')}',
       'shell' => 'point at Clax’s own buttons',
+      'apps' => 'see your list of apps',
+      'edit_apps' => 'edit your other apps',
       _ => deviceCapWords[key] ?? 'use “$key”',
     },
 ];

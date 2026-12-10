@@ -1050,5 +1050,54 @@ const host = { init: p => log.push('init'), setVisible: v => log.push('visible '
       final none = ShellSession(base)..documentStarted(shell);
       expect(none.documentLoaded(shell)!.native, isEmpty);
     });
+
+    test('AppsDeviceEvent and DeviceResult.error extra encode cleanly', () {
+      const event = AppsDeviceEvent([
+        {
+          'id': 'a1b2c3d4e5f6',
+          'title': 'Timer',
+          'self': false,
+        },
+      ]);
+      expect(
+        event.toJs(),
+        'window.claxHost?.deviceEvent(JSON.parse(${jsonEncode(jsonEncode({
+          'cap': 'apps',
+          'name': 'change',
+          'data': [
+            {
+              'id': 'a1b2c3d4e5f6',
+              'title': 'Timer',
+              'self': false,
+            },
+          ],
+        }))}))',
+      );
+      const err = DeviceResult.error(
+        'r1',
+        'conflict',
+        'App is now at version 5.',
+        extra: {'current': 5},
+      );
+      final encoded = err.toJs();
+      expect(encoded, startsWith('window.claxHost?.deviceResult(JSON.parse('));
+      final inner = jsonDecode(
+        jsonDecode(
+          encoded.substring(
+            'window.claxHost?.deviceResult(JSON.parse('.length,
+            encoded.length - 2,
+          ),
+        ) as String,
+      ) as Map<String, Object?>;
+      expect(inner, {
+        'id': 'r1',
+        'ok': false,
+        'error': {
+          'code': 'conflict',
+          'message': 'App is now at version 5.',
+          'current': 5,
+        },
+      });
+    });
   });
 }

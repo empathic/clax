@@ -34,9 +34,9 @@ export const ORIGIN_CAPABILITIES: readonly string[] = ["db", "assets", "user", "
 export const ALIASES: Readonly<Record<string, CapabilityName>> = Object.freeze({ self: "artifact" });
 
 /** Capabilities whose page side is a lazy part of its own (parts/<name>.ts),
- * or `home`, built in the caps part (caps/home.ts): the part builds the
- * whole frozen namespace, and its member list lives there. */
-export const PART_CAPABILITIES = ["room", "sample", "home"] as const;
+ * or `home`, `apps`, `edit_apps`, built in the caps part (caps/home.ts): the
+ * part builds the whole frozen namespace, and its member list lives there. */
+export const PART_CAPABILITIES = ["room", "sample", "home", "apps", "edit_apps"] as const;
 export type PartCapabilityName = (typeof PART_CAPABILITIES)[number];
 export type UsableName = CapabilityName | PartCapabilityName;
 
@@ -45,7 +45,7 @@ export function isPartCapability(name: string): name is PartCapabilityName {
 }
 
 export function isCapabilityName(name: string): name is UsableName {
-  return Object.prototype.hasOwnProperty.call(CAPABILITY_METHODS, name) || isPartCapability(name);
+  return Object.hasOwn(CAPABILITY_METHODS, name) || isPartCapability(name);
 }
 
 /** Members implemented in the page (validation, builders, DOM access) instead of a plain shell call. */

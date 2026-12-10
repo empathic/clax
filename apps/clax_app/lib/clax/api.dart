@@ -52,6 +52,11 @@ abstract interface class ClaxApi {
   /// [createArtifact]'s.
   Future<PublishResult> publish(String aid, PublishRequest r);
 
+  /// Publishes a new version as the owner with `x-clax-via: page` (no
+  /// `X-Clax-Session`), recording `by_page = true` for edits initiated by
+  /// another app (`edit_apps.publish`). `r.ifVersion` is required.
+  Future<PublishResult> publishAsPage(String aid, PublishRequest r);
+
   /// `PUT /api/artifacts/<aid>/capability-approval`, as the person (no
   /// session): approves version [version]'s declaration, named by its
   /// [declarationSha256] from a create's or publish's
@@ -227,6 +232,14 @@ abstract interface class ClaxApi {
   /// Adds the owner's comment to thread [tid]. On a thread sent to the
   /// agent, the daemon sends the comment too.
   Future<ThreadView> postOwnerComment(String aid, String tid, String body);
+
+  /// Creates an unsent whole-artifact comment thread on [aid] at [version]
+  /// as the owner (`POST /api/artifacts/<aid>/threads`, `via_page = false`).
+  Future<ThreadView> createThread(
+    String aid, {
+    required int version,
+    required String body,
+  });
 
   /// Sends thread [tid] to every live owner and watcher of [aid] (the
   /// shell's Send to Clax); idempotent.

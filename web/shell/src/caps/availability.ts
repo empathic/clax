@@ -5,8 +5,9 @@
 // declaration), `assets` only to the owner shell;
 // `room` when declared; `sample` to the owner shell, when declared and the
 // daemon has a provider; the device capabilities (`notify`, `share`, `file`,
-// `camera`, `location`) when declared and the Clax app hosts the view
-// (device-link.ts); `home` when declared, the Clax app hosts the view and
+// `camera`, `location`), `apps`, and `edit_apps` when declared and the
+// Clax app hosts the view (device-link.ts); `home` when declared, the Clax
+// app hosts the view and
 // the app says this view is its home app (`home.available`); `net` to the
 // owner shell when declared; `shell` to the owner shell and editors (the
 // viewer's `may_edit`) when declared; `site` (no
@@ -23,30 +24,30 @@ export type Served = { sample?: boolean; device?: boolean; home?: boolean; site?
 
 export const CAPABILITIES = ["artifact", "db", "downloads", "user", "comments", "assets", "room", "sample"] as const;
 
+/** Capabilities served only when the Clax app hosts the view (`deviceLink`). */
+export const APP_CAPS = ["notify", "share", "file", "camera", "location", "apps", "edit_apps"] as const;
+
 const declares = (name: string, declared: Declared) =>
-  Object.prototype.hasOwnProperty.call(declared, name) || (name === "artifact" && Object.prototype.hasOwnProperty.call(declared, "self"));
+  Object.hasOwn(declared, name) || (name === "artifact" && Object.hasOwn(declared, "self"));
 
 /** Whether `use(name)` resolves a namespace for this view; `owner` is the shell holding the token. */
 export function isAvailable(name: string, declared: Declared, owner: boolean, served: Served = {}): boolean {
+  // user.d.ts: isOwner, canEdit, can, and me need no declaration.
+  if (name === "permissions" || name === "user") return true;
+  // Not a capability a page declares: the relay of its own site's API calls (site.ts).
+  if (name === "site") return served.site === true;
+  if (!declares(name, declared)) return false;
   switch (name) {
-    case "permissions": return true;
-    case "user": return true; // user.d.ts: isOwner, canEdit, can, and me need no declaration
-    case "artifact": case "db": case "downloads": case "comments": return declares(name, declared);
-    case "room": return declares(name, declared);
-    case "assets": return owner && declares(name, declared);
+    case "artifact": case "db": case "downloads": case "comments": case "room": return true;
+    // The owner's views only: `assets` and `net` require the owner shell.
+    case "assets": case "net": return owner;
     // The owner's browser only: the key is the owner's, and a LAN viewer cannot spend it.
-    case "sample": return owner && declares(name, declared) && served.sample === true;
-    case "notify": case "share": case "file": case "camera": case "location": return declares(name, declared) && served.device === true;
+    case "sample": return owner && served.sample === true;
     // Declaring it grants nothing: the app serves it to its home app only.
-    case "home": return declares(name, declared) && served.home === true;
-    // The owner's views only: the fetch route takes the token (net.ts).
-    case "net": return owner && declares(name, declared);
+    case "home": return served.home === true;
     // The owner's and editors' views: a reader's tour has no Fork or Publish to point at.
-    case "shell": return (owner || served.edits === true) && declares(name, declared);
-    // Not a capability a page declares: the relay of its own site's API
-    // calls, which the Clax app's shell alone makes (site.ts).
-    case "site": return served.site === true;
-    default: return false;
+    case "shell": return owner || served.edits === true;
+    default: return (APP_CAPS as readonly string[]).includes(name) && served.device === true;
   }
 }
 

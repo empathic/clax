@@ -7867,7 +7867,7 @@ opened directly, `db`, `assets`, `user` and `room` still resolve), so render wit
 capability first and light features up when it resolves.
 `permissions` and `user` need no declaration.
 
-A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `share`, `file`, `camera`, `location`) is in force only once the person who answers for the artifact approves (on your own Clax, its owner; on a hosted Clax, the page's maker) the version that first declares it, or a new `net` host, in Clax. Until then `use()` resolves `null` for it, and the version before keeps what was approved. Publishing never approves, whoever publishes; the publish result says what waits. Tell the person to approve it in Clax.
+A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `share`, `file`, `camera`, `location`, `apps`, `edit_apps`) is in force only once the person who answers for the artifact approves (on your own Clax, its owner; on a hosted Clax, the page's maker) the version that first declares it, or a new `net` host, in Clax. Until then `use()` resolves `null` for it, and the version before keeps what was approved. Publishing never approves, whoever publishes; the publish result says what waits. Tell the person to approve it in Clax.
 
 - `artifact` (alias `self`): `publish(html)` saves a complete document
   (starting `<!doctype html>`) as a new version, and every open view reloads
@@ -7945,6 +7945,22 @@ A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `sh
   after each render that moves its tiles, `chrome()` (the window's form
   and the pointer in use), and `on(name, fn)`. Types: `ClaxExtensions.Home` in
   `clax-extensions.d.ts`. See "The home screen's capability" below.
+- `apps` (Clax's own): lists the person's apps in the Clax app (`{"apps": {}}`,
+  gated, served only in the Clax app outside the inspect and migration views;
+  `null` everywhere else). `list()` asks once per app and resolves non-sensitive
+  metadata `{id, title, description, updatedAt, version, icon, self}[]`
+  (excluding the home app and drafts); `on("change", fn)` subscribes while
+  allowed. Types: `ClaxExtensions.Apps` in `clax-extensions.d.ts`.
+- `edit_apps` (Clax's own): reads and edits another app in the Clax app
+  (`{"edit_apps": {}}`, gated separately from `apps`, served only in the Clax
+  app outside inspect/migration views; `null` everywhere else). `read(id)` and
+  `publish(id, options)` ask per `(caller, target)` pair (`clax.json` is never
+  exposed or writable, target capabilities stay unchanged, `publish` requires
+  `ifVersion` CAS and a strict click gesture, and preserves version history);
+  `request(id, {prompt})` queues an AI change thread on target `id` after a
+  strict click gesture and mandatory per-call verbatim prompt confirmation.
+  Never targets the home app, self, drafts, or live pages. Types:
+  `ClaxExtensions.EditApps` in `clax-extensions.d.ts`.
 - `permissions`: `state()` and `request()`; the only prompt is the consent
   to the first page-written comment.
 
@@ -8196,6 +8212,75 @@ copy of its documents as any update; a home app the person changed is
 updated only when they choose "Update (replaces your changes)", and "Keep
 mine" is remembered for that release. The documents stay either way.
 
+### Listing and editing other apps in the Clax app
+
+Ordinary apps in the Clax app (`apps/clax_app`) may declare two separate
+gated capabilities to discover and edit other installed apps:
+`{"apps": {}}` and `{"edit_apps": {}}`. Neither takes any options (any
+non-empty object is 400 `invalid_capabilities`). Both are gated in
+`clax-core` (`your list of apps` and `editing other apps`), and both resolve
+only in the Clax app outside the inspect and migration views (`?inspect=1` /
+`?migrate=1`): in a browser, on `clax.dev`, in draft inspection, or while
+unapproved, `use()` resolves `null`. Their types are `ClaxExtensions.Apps`
+and `ClaxExtensions.EditApps` in `clax-extensions.d.ts`. Calls travel over
+the Clax app's `device` / `deviceResult` / `deviceEvent` channel.
+
+- **`apps`:**
+  - `list()` returns `[{id, title, description, updatedAt, version, icon, self}]`,
+    newest first, excluding the designated home app and hidden drafts. It
+    never exposes documents, declared or approved capabilities, grants,
+    sync/remote secrets, or session metadata.
+  - `on("change", fn)` subscribes to updates (`deviceEvent {cap: "apps",
+    name: "change", data}`) and returns an unsubscribe function. Events are
+    delivered only while the caller holds an active allow grant (after a
+    granted `list()`), and catch up when the screen returns to the
+    foreground.
+  - The first `list()` asks the person in a native consent dialog (500 ms
+    arming delay, "Don't allow" focused) and remembers Allow or Don't allow
+    in `<support>/apps-grants.json` until revoked or reset in the app
+    inspector under **Other apps**. Dismissing rejects `dismissed` and
+    stores nothing.
+- **`edit_apps`:**
+  - `read(id)` returns `{id, title, description, icon, version, files,
+    allFiles}` for target `id`'s current version, excluding `clax.json`.
+  - `publish(id, options)` publishes a new version of target `id` with
+    `{ifVersion, files?, title?, description?, icon?, label?, note?}` as a
+    page-initiated version (`x-clax-via: page`, preserving full version
+    history for Undo/Restore). `files` is a patch map (`string` writes or
+    replaces UTF-8 text; `null` removes that path; omitted files, including
+    `index.html` and binary assets, are carried forward). `clax.json` (any
+    case) is refused (`refused`), deleting `index.html` is refused
+    (`bad_request`), and target capabilities are passed unchanged (no
+    escalation). Enforces the strict viewer gesture (`no_gesture` /
+    `shell_input_recent`), a per-`(caller, target)` rate limit (2 s gap,
+    10/min -> `rate_limited`), compare-and-set on `ifVersion` (`conflict`
+    with `current`), and serialization against active updates/agent runs
+    (`busy` and `FeedbackWorker.hold`).
+  - `request(id, {prompt})` queues a whole-artifact AI change thread on
+    target `id` (`POST /api/artifacts/<id>/threads` with `via_page=false`
+    and `POST .../send`) through ClaxApp's agent loop, returning
+    `{id, threadId, queued}`. Enforces the strict viewer gesture, a per-tab
+    rate limit (5 s gap, 5/min -> `rate_limited`), prompt validation (1 to
+    4000 chars, no disallowed control or bidi override characters), and
+    **mandatory per-call confirmation** displaying the caller, target, and
+    full verbatim prompt (never auto-approved by any standing grant).
+  - **Hard target exclusions** (enforced before any consent prompt):
+    malformed 12-character artifact IDs (`bad_request`), self-targeting
+    `id == caller` (`bad_request` — use `artifact.publish`), the home app
+    (`refused`), hidden drafts or missing artifacts (`not_found`), live
+    pages (`refused`), and views whose WebView navigated away from the
+    screen's artifact (`refused`).
+  - **Runtime consent & privilege-mismatch warning:** `read` and `publish`
+    prompt per `(caller, target)` pair (500 ms arming delay, "Don't allow"
+    focused) with Don't allow, Allow once, and an unchecked "Always allow
+    for “<Target>”" toggle; `publish` lists the changed/added/deleted paths.
+    Whenever the target declares any gated capability the caller does not,
+    the dialog explicitly names those capabilities and warns that editing
+    the target can act through them. The app inspector's **Other apps**
+    section shows grants and remembered denials on both caller and target,
+    each revocable or resettable; deleting either app clears all grants
+    referencing it.
+
 ### Reading another app's documents
 
 An artifact (app A) may read another artifact's (app B's) documents,
@@ -8307,7 +8392,8 @@ of the event stream), and any later `get()` rejects `not_granted`.
 ### Approving capabilities
 
 The gated capabilities are `net`, `sample`, `shell`, `notify`, `share`,
-`file`, `camera` and `location`; the rest act only inside the artifact.
+`file`, `camera`, `location`, `apps` and `edit_apps`; the rest act only
+inside the artifact.
 `account` is reserved: it is gated too, but no runtime serves it yet, so
 `use("account")` resolves `null` even once approved, and a page should not
 declare it. A gated name takes effect only once it is approved, and the

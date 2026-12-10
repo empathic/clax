@@ -579,6 +579,132 @@ declare namespace ClaxExtensions {
       url: string;
     }
   }
+
+  /**
+   * Lists the person's apps in the Clax app. Declare `{"apps": {}}` (no
+   * options) and obtain it with `await claude.use("apps")`: gated on owner
+   * approval, and served only in the Clax app outside the inspect and
+   * migration views (`null` everywhere else, so render without it first).
+   *
+   * The first `list()` asks the person to allow seeing their app list and
+   * remembers Allow or Don't allow until revoked or reset in the app
+   * inspector. Dismissing rejects `dismissed` and stores nothing. The home
+   * app and hidden drafts are never listed, and no documents, capabilities,
+   * grants, secrets, or session metadata are exposed. `on("change", fn)`
+   * receives updates only while allowed (after a granted `list()`), and
+   * catches up when the app returns to the foreground.
+   */
+  namespace Apps {
+    type ErrorCode = "denied" | "dismissed" | "refused" | "bad_request" | "unavailable";
+
+    interface App {
+      id: string;
+      title: string;
+      description: string;
+      /** ISO 8601. */
+      updatedAt: string;
+      version: number;
+      icon: Home.Icon;
+      /** `true` only for the calling app itself. */
+      self: boolean;
+    }
+
+    interface Apps {
+      list(): Promise<App[]>;
+      on(name: "change", fn: (apps: App[]) => void): () => void;
+    }
+  }
+
+  /**
+   * Inspects and edits another app in the Clax app, either by publishing a
+   * new version directly or by filing an AI change request. Declare
+   * `{"edit_apps": {}}` (no options, separate from `"apps"`) and obtain it
+   * with `await claude.use("edit_apps")`: gated on owner approval, and
+   * served only in the Clax app outside the inspect and migration views
+   * (`null` everywhere else).
+   *
+   * Hard exclusions (always refused without prompting): invalid artifact IDs,
+   * the calling app itself (`bad_request` — use `artifact.publish`), the
+   * designated home app (`refused`), hidden drafts or missing apps
+   * (`not_found`), and live pages (`refused`).
+   *
+   * - `read(id)` and `publish(id, options)` require explicit per-pair
+   *   `(caller, target)` consent (Allow once, optional Always allow for that
+   *   target, or Don't allow). `clax.json` is never exposed by `read` and
+   *   never writable by `publish`; the target's capabilities stay unchanged.
+   *   `publish` preserves full version history, carries forward omitted files
+   *   (including `index.html` and binary assets), requires `ifVersion` CAS,
+   *   and needs a strict viewer gesture and rate-limit slot.
+   * - `request(id, { prompt })` queues a whole-artifact AI change thread on
+   *   target `id` through ClaxApp's agent loop. It needs a strict viewer
+   *   gesture, rate-limit slot, and mandatory per-call confirmation showing
+   *   the full verbatim prompt (never auto-approved by any standing grant).
+   */
+  namespace EditApps {
+    type ErrorCode =
+      | "bad_request"
+      | "refused"
+      | "denied"
+      | "dismissed"
+      | "not_found"
+      | "conflict"
+      | "busy"
+      | "no_gesture"
+      | "shell_input_recent"
+      | "rate_limited"
+      | "unavailable";
+
+    interface TargetApp {
+      id: string;
+      title: string;
+      description: string;
+      icon: Home.Icon;
+      version: number;
+      /** Current version's text files, excluding `clax.json`. */
+      files: Record<string, string>;
+      /** All file paths in the current version, excluding `clax.json`. */
+      allFiles: string[];
+    }
+
+    interface PublishOptions {
+      /** Required compare-and-set version; stale values reject `conflict` with `current`. */
+      ifVersion: number;
+      /** Patch map: string writes/replaces a UTF-8 file, `null` deletes it. `clax.json` is refused; `index.html` cannot be deleted. */
+      files?: Record<string, string | null>;
+      title?: string;
+      description?: string;
+      icon?: string;
+      label?: string;
+      note?: string;
+    }
+
+    interface PublishResult {
+      id: string;
+      version: number;
+    }
+
+    interface RequestOptions {
+      /** Trimmed non-empty prompt (1..4000 chars), shown verbatim for owner confirmation. */
+      prompt: string;
+    }
+
+    interface RequestResult {
+      id: string;
+      threadId: string;
+      queued: boolean;
+    }
+
+    interface EditApps {
+      read(id: string): Promise<TargetApp>;
+      publish(id: string, options: PublishOptions): Promise<PublishResult>;
+      request(id: string, options: RequestOptions): Promise<RequestResult>;
+    }
+  }
+}
+
+interface ClaudeCapabilityMap {
+  apps: ClaxExtensions.Apps.Apps;
+  edit_apps: ClaxExtensions.EditApps.EditApps;
 }
 
 /** What Clax adds to `window.claude` (`claude.d.ts` `interface Claude`). */

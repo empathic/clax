@@ -114,6 +114,16 @@ void main() {
       ]);
       expect(capabilityWords({'sample': {}}), ['use Claude (on your API key)']);
       expect(capabilityWords({'shell': {}}), ['point at Clax’s own buttons']);
+      expect(capabilityWords({'apps': {}, 'edit_apps': {}}), [
+        'see your list of apps',
+        'edit your other apps',
+      ]);
+      expect(
+        addedCapabilityWords(
+          const CapabilityDelta(capabilities: ['apps', 'edit_apps'], hosts: []),
+        ),
+        ['see your list of apps', 'edit your other apps'],
+      );
     });
 
     test('added capabilities: new ones and new net hosts only', () {

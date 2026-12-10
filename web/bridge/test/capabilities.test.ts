@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CAPABILITY_METHODS } from "../src/capabilities";
-import { HOME_METHODS } from "../src/caps/home";
+import { APPS_METHODS, EDIT_APPS_METHODS, HOME_METHODS, appNamespace } from "../src/caps/home";
 import { ROOM_METHODS } from "../src/caps/room";
 import { SAMPLE_METHODS } from "../src/caps/sample";
+import { Rpc } from "../src/rpc";
 
 /** A contract file (resolved from this file: under jsdom `import.meta.url` is
  * not a file URL) with its comments removed, so parentheses and braces in prose cannot confuse the scan. */
@@ -71,5 +72,44 @@ describe("the namespace method lists match the 0.2.61 contract", () => {
 
   it("room (its part's own list)", () => {
     expect([...ROOM_METHODS].sort()).toEqual(functions(contract("room")));
+  });
+
+  it("apps and edit_apps (the caps part's own lists)", () => {
+    expect([...APPS_METHODS, "on"].sort()).toEqual(members(ext, "interface Apps {"));
+    expect([...EDIT_APPS_METHODS].sort()).toEqual(members(ext, "interface EditApps {"));
+  });
+
+  it("apps exposes list over RPC and local on(change, fn); edit_apps exposes read, publish, request", () => {
+    const sent: unknown[] = [];
+    const rpc = new Rpc(m => sent.push(m));
+    rpc.connect();
+    const apps = appNamespace("apps", rpc) as {
+      list(): Promise<unknown>;
+      on(name: string, fn: (data: unknown) => void): () => void;
+    };
+    const heard: unknown[] = [];
+    const stop = apps.on("change", v => heard.push(v));
+    rpc.accept({ type: "clax:event", ns: "apps", topic: "change", data: [{ id: "a1" }] });
+    expect(heard).toEqual([[{ id: "a1" }]]);
+    stop();
+    rpc.accept({ type: "clax:event", ns: "apps", topic: "change", data: [{ id: "a2" }] });
+    expect(heard).toHaveLength(1);
+    void apps.list();
+    expect(sent.at(-1)).toMatchObject({ type: "clax:call", ns: "apps", method: "list", args: [] });
+
+    const editApps = appNamespace("edit_apps", rpc) as {
+      read(id: string): Promise<unknown>;
+      publish(id: string, opts: unknown): Promise<unknown>;
+      request(id: string, opts: unknown): Promise<unknown>;
+    };
+    void editApps.read("a1");
+    void editApps.publish("a1", { ifVersion: 1 });
+    void editApps.request("a1", { prompt: "hi" });
+    expect(sent.slice(-3)).toMatchObject([
+      { ns: "edit_apps", method: "read", args: ["a1"] },
+      { ns: "edit_apps", method: "publish", args: ["a1", { ifVersion: 1 }] },
+      { ns: "edit_apps", method: "request", args: ["a1", { prompt: "hi" }] },
+    ]);
+    vi.restoreAllMocks();
   });
 });

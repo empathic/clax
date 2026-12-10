@@ -6,11 +6,10 @@ import type { Rpc } from "../rpc";
 import { artifactLocals } from "./artifact";
 import { type CapsEnv, commentsLocals } from "./comments";
 import { downloadsLocals } from "./downloads";
-import { homeNamespace } from "./home";
 import { locationLocals } from "./location";
 import { netLocals } from "./net";
 
-export function localsFor(name: CapabilityName | "home", rpc: Rpc, config: unknown, env: CapsEnv): Local {
+export function localsFor(name: CapabilityName, rpc: Rpc, config: unknown, env: CapsEnv): Local {
   switch (name) {
     case "artifact":
       return artifactLocals(rpc);
@@ -22,8 +21,6 @@ export function localsFor(name: CapabilityName | "home", rpc: Rpc, config: unkno
       return netLocals(rpc);
     case "location":
       return locationLocals(rpc);
-    case "home":
-      return homeNamespace(rpc) as unknown as Local;
     default:
       return {};
   }

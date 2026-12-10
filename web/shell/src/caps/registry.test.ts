@@ -122,4 +122,37 @@ describe("a lazy capability judges the viewer's gesture when the call arrives, n
     await expect(call).resolves.toBe(true);
     expect(commentMode).toHaveBeenCalledWith(true);
   });
+
+  it("edit_apps.publish and request judge strict gesture at arrival before their chunk loads", async () => {
+    const run = async (arrival: typeof at.verdict, loaded: typeof at.verdict) => {
+      sessionStorage.clear();
+      const { REGISTRY, link } = await registry();
+      const sent: string[] = [];
+      link.call = async (cap, method) => { sent.push(`${cap}.${method}`); return { ok: true }; };
+      at.verdict = arrival;
+      const calls = Promise.allSettled([
+        REGISTRY.edit_apps(env(), null as never).call("publish", ["8r4m0nay3c5v", { ifVersion: 1 }]),
+        REGISTRY.edit_apps(env(), null as never).call("request", ["8r4m0nay3c5v", { prompt: "Update header" }]),
+      ]);
+      await settle();
+      at.verdict = loaded;
+      at.open();
+      return {
+        results: (await calls).map(r => r.status === "fulfilled" ? r.value : (r.reason as { code?: string }).code),
+        sent: sent.sort(),
+      };
+    };
+    expect(await run("ok", "no_gesture")).toEqual({
+      results: [{ ok: true }, { ok: true }],
+      sent: ["edit_apps.publish", "edit_apps.request"],
+    });
+    expect(await run("no_gesture", "ok")).toEqual({
+      results: ["no_gesture", "no_gesture"],
+      sent: [],
+    });
+    expect(await run("shell_input_recent", "ok")).toEqual({
+      results: ["shell_input_recent", "shell_input_recent"],
+      sent: [],
+    });
+  });
 });

@@ -592,7 +592,7 @@ opened directly, `db`, `assets`, `user` and `room` still resolve), so render wit
 capability first and light features up when it resolves.
 `permissions` and `user` need no declaration.
 
-A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `share`, `file`, `camera`, `location`) is in force only once the person who answers for the artifact approves (on your own Clax, its owner; on a hosted Clax, the page's maker) the version that first declares it, or a new `net` host, in Clax. Until then `use()` resolves `null` for it, and the version before keeps what was approved. Publishing never approves, whoever publishes; the publish result says what waits. Tell the person to approve it in Clax.
+A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `share`, `file`, `camera`, `location`, `apps`, `edit_apps`) is in force only once the person who answers for the artifact approves (on your own Clax, its owner; on a hosted Clax, the page's maker) the version that first declares it, or a new `net` host, in Clax. Until then `use()` resolves `null` for it, and the version before keeps what was approved. Publishing never approves, whoever publishes; the publish result says what waits. Tell the person to approve it in Clax.
 
 - `artifact` (alias `self`): `publish(html)` saves a complete document
   (starting `<!doctype html>`) as a new version, and every open view reloads
@@ -670,6 +670,22 @@ A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `sh
   after each render that moves its tiles, `chrome()` (the window's form
   and the pointer in use), and `on(name, fn)`. Types: `ClaxExtensions.Home` in
   `clax-extensions.d.ts`. See "The home screen's capability" below.
+- `apps` (Clax's own): lists the person's apps in the Clax app (`{"apps": {}}`,
+  gated, served only in the Clax app outside the inspect and migration views;
+  `null` everywhere else). `list()` asks once per app and resolves non-sensitive
+  metadata `{id, title, description, updatedAt, version, icon, self}[]`
+  (excluding the home app and drafts); `on("change", fn)` subscribes while
+  allowed. Types: `ClaxExtensions.Apps` in `clax-extensions.d.ts`.
+- `edit_apps` (Clax's own): reads and edits another app in the Clax app
+  (`{"edit_apps": {}}`, gated separately from `apps`, served only in the Clax
+  app outside inspect/migration views; `null` everywhere else). `read(id)` and
+  `publish(id, options)` ask per `(caller, target)` pair (`clax.json` is never
+  exposed or writable, target capabilities stay unchanged, `publish` requires
+  `ifVersion` CAS and a strict click gesture, and preserves version history);
+  `request(id, {prompt})` queues an AI change thread on target `id` after a
+  strict click gesture and mandatory per-call verbatim prompt confirmation.
+  Never targets the home app, self, drafts, or live pages. Types:
+  `ClaxExtensions.EditApps` in `clax-extensions.d.ts`.
 - `permissions`: `state()` and `request()`; the only prompt is the consent
   to the first page-written comment.
 

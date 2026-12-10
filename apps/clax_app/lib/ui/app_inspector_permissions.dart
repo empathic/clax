@@ -11,6 +11,7 @@ library;
 import 'package:flutter/material.dart';
 
 import '../clax/api.dart';
+import '../platform/apps/apps_grants.dart';
 import '../platform/device/device_grants.dart';
 import '../platform/device/device_host.dart';
 import 'read_consent_dialog.dart';
@@ -341,6 +342,76 @@ class AiPermissions implements PermissionSource {
         revoke: () => api.revokeSample(app.id),
       ),
     ];
+  }
+}
+
+/// The person's runtime grants and remembered denials for listing and editing
+/// other apps (`apps` and `edit_apps`), shown on both the calling app and the
+/// target app. Revoking or resetting clears the grant so the next call asks
+/// again.
+class OtherAppsPermissions implements PermissionSource {
+  const OtherAppsPermissions(this.grants);
+
+  final AppsGrantStore grants;
+
+  @override
+  String get kind => 'apps';
+
+  @override
+  String get title => 'Other apps';
+
+  @override
+  String get description => 'Seeing your list of apps and editing other apps.';
+
+  @override
+  IconData get icon => Icons.apps_rounded;
+
+  @override
+  Future<List<Permission>> load(InspectedApp app) async {
+    final rows = <Permission>[];
+    if (grants.listGrant(app.id) case final list?) {
+      rows.add(
+        Permission(
+          label: list.allowed
+              ? 'See your list of apps'
+              : 'Not allowed to see your list of apps',
+          detail: list.allowed
+              ? 'Allowed ${versionDay(list.at.toIso8601String())}'
+              : 'You said no ${versionDay(list.at.toIso8601String())}; '
+                    'reset it to be asked again',
+          revoke: () => grants.clearListGrant(app.id),
+          revokeLabel: list.allowed ? 'Revoke' : 'Reset',
+        ),
+      );
+    }
+    for (final MapEntry(key: target, value: d)
+        in grants.editTargetsOf(app.id).entries) {
+      rows.add(
+        Permission(
+          label: d.allowed
+              ? 'Read and edit ${app.titleOf(target)}'
+              : 'Not allowed to read or edit ${app.titleOf(target)}',
+          detail: d.allowed
+              ? 'Allowed ${versionDay(d.at.toIso8601String())}'
+              : 'You said no ${versionDay(d.at.toIso8601String())}; '
+                    'reset it to be asked again',
+          revoke: () => grants.clearEditGrant(app.id, target),
+          revokeLabel: d.allowed ? 'Revoke' : 'Reset',
+        ),
+      );
+    }
+    for (final MapEntry(key: caller, value: d)
+        in grants.editorsOf(app.id).entries) {
+      if (!d.allowed) continue;
+      rows.add(
+        Permission(
+          label: '${app.titleOf(caller)} can read and edit this app',
+          detail: 'Allowed ${versionDay(d.at.toIso8601String())}',
+          revoke: () => grants.clearEditGrant(caller, app.id),
+        ),
+      );
+    }
+    return rows;
   }
 }
 

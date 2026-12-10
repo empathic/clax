@@ -12,6 +12,7 @@ import '../clax/api.dart';
 import '../platform/clock.dart';
 import '../home/home_host.dart';
 import '../platform/app_notice.dart';
+import '../platform/apps/apps_host.dart';
 import '../platform/device/device_host.dart';
 import '../platform/settings_store.dart';
 import '../platform/voice.dart';
@@ -297,6 +298,7 @@ class AppScreen extends StatefulWidget {
     this.initialThread,
     this.initialComment,
     this.device,
+    this.apps,
     this.build,
     this.home,
     this.openApp,
@@ -457,6 +459,10 @@ class AppScreen extends StatefulWidget {
   /// Makes the page's device capability calls (`notify`, `share`, `files`,
   /// `camera`, `location`); without it each is answered `unavailable`.
   final DeviceHost? device;
+
+  /// Makes the page's cross-app capability calls (`apps`, `edit_apps`);
+  /// without it each is answered `unavailable`.
+  final AppsHost? apps;
 
   /// The plans and builds; null shows no build and offers no Add to plan.
   final BuildLink? build;
@@ -830,6 +836,23 @@ class _AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
         }),
       );
     }
+    if (widget.apps case final a?) {
+      _subs.add(
+        a.listEvents.listen((snapshot) {
+          if (!mounted ||
+              widget.surface.document != widget.aid ||
+              !a.mayPushList(widget.aid)) {
+            return;
+          }
+          final list = a.forCaller(widget.aid, snapshot);
+          if (_toldVisible == false) {
+            _appsBehind = list;
+            return;
+          }
+          unawaited(widget.surface.call(AppsDeviceEvent(list)));
+        }),
+      );
+    }
     if (widget.build case final b?) {
       _build = b.control.buildOf(widget.aid);
       _subs
@@ -920,6 +943,7 @@ class _AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
         _comments.register(_toggleOpen, comment: _toggleComment);
       }
       _catchUpHome();
+      _catchUpApps();
       unawaited(_showNotice());
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _showHeldNotice();
@@ -1756,6 +1780,24 @@ class _AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
     },
   );
 
+  /// Latest `apps` list update held while the page was hidden.
+  List<Map<String, Object?>>? _appsBehind;
+
+  /// Sends the latest held `apps` list update when the screen returns to the
+  /// front, if the app still holds a list grant.
+  void _catchUpApps() {
+    final held = _appsBehind;
+    final a = widget.apps;
+    if (held == null) return;
+    _appsBehind = null;
+    if (a == null ||
+        widget.surface.document != widget.aid ||
+        !a.mayPushList(widget.aid)) {
+      return;
+    }
+    unawaited(widget.surface.call(AppsDeviceEvent(held)));
+  }
+
   /// A `home` event came while the page was not shown.
   var _homeBehind = false;
 
@@ -1829,6 +1871,28 @@ class _AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
       unawaited(
         _home(r).then((a) {
           if (mounted) unawaited(widget.surface.call(a));
+        }),
+      );
+      return;
+    }
+    if (r.cap == 'apps' || r.cap == 'edit_apps') {
+      if (widget.surface.document != widget.aid) {
+        unawaited(
+          widget.surface.call(
+            DeviceResult.error(r.id, 'refused', 'not this app'),
+          ),
+        );
+        return;
+      }
+      final a = widget.apps;
+      final answer = a == null
+          ? Future.value(
+              DeviceResult.error(r.id, 'unavailable', 'not available here'),
+            )
+          : a.handle(widget.aid, r);
+      unawaited(
+        answer.then((res) {
+          if (mounted) unawaited(widget.surface.call(res));
         }),
       );
       return;
