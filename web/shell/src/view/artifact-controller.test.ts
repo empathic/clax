@@ -1730,4 +1730,33 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     expect(ctl.here(null)).toBe(`/a/${ID}?app=1`);
     ctl.dispose();
   });
+
+  it("handles 401 guest_name_required on submitDraft and reply without losing drafts", async () => {
+    const t9 = thread("t9");
+    const guest401 = () => new Response(JSON.stringify({ error: { code: "guest_name_required", message: "give your name first" } }), { status: 401 });
+    const { ctl } = await started({
+      artifact: { comment_gate: "allowed", may_comment: true },
+      routes: (url, init) => {
+        if (init?.method === "POST" && (url === `/api/artifacts/${ID}/threads` || url === `/api/artifacts/${ID}/threads/t9/comments`)) return guest401();
+        return undefined;
+      },
+    });
+    const draft = { pickId: "p1", anchor: t9.anchor, version: 2, clip: null, capturing: false, clipToken: "p1" };
+    ctl.set({ draft });
+    await expect(ctl.submitDraft("keep my draft", draft)).rejects.toThrow();
+    expect(ctl.state.get().draft).toEqual(draft);
+    expect(ctl.state.get().menu).toBe("people");
+    expect(ctl.state.get().askName).toBe("comment");
+    expect(ctl.state.get().data?.artifact.comment_gate).toBe("guest_name_required");
+
+    // Reset gate and test reply fallback too.
+    ctl.setMe({ public_id: "u_mia", display_name: "Mia", created_at: "2026-10-01T00:00:00Z" });
+    expect(ctl.state.get().data?.artifact.comment_gate).toBe("allowed");
+    expect(ctl.state.get().menu).toBeNull();
+    await expect(ctl.reply(t9, "keep my reply")).rejects.toThrow();
+    expect(ctl.state.get().menu).toBe("people");
+    expect(ctl.state.get().askName).toBe("comment");
+    expect(ctl.state.get().data?.artifact.comment_gate).toBe("guest_name_required");
+    ctl.dispose();
+  });
 });

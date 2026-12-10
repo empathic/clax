@@ -37,7 +37,7 @@
   import { ownTarget, sendsFor } from "../view/send-menu";
   import { unsent } from "../view/batch-model";
   import { BOT, botView, sendToBot, withBot } from "../bot/send.svelte";
-  import { type ArtifactController, type Loaded, type ViewState, commentsOff } from "../view/artifact-controller";
+  import { type ArtifactController, type Loaded, type ViewState, commentGate, commentsOff, signInForHere } from "../view/artifact-controller";
   import { emptyLayer, writersIn } from "../view/live-layers";
   import DrawerChrome from "./DrawerChrome.svelte";
   import { drawer } from "./drawer.svelte";
@@ -80,7 +80,36 @@
     }
   });
   const clip = async (t: Thread) => (t.clip_url ? (await import("../api-image")).apiImageSrc(t.clip_url) : null);
+  const gate = $derived(commentGate(s));
+  const off = $derived(commentsOff(s));
+  const canWrite = $derived(!s.spectator && !off && gate === "allowed");
+  const noReply = $derived(
+    off
+      ? `${COMMENTS_OFF}.`
+      : gate === "forbidden"
+        ? "You have view-only access to this page."
+        : gate === "sign_in_required" || gate === "guest_name_required"
+          ? true
+          : undefined,
+  );
+  const showGatePrompt = $derived(!s.spectator && !off && (gate === "sign_in_required" || gate === "guest_name_required"));
 </script>
+
+{#snippet gatePrompt()}
+  {#if gate === "sign_in_required"}
+    <div class="gate-prompt" data-testid="comment-gate-signin">
+      <p>Sign in to comment on this page</p>
+      <a class="primary gate-signin" href={signInForHere()}>Sign in</a>
+    </div>
+  {:else if gate === "guest_name_required"}
+    <div class="gate-prompt" data-testid="comment-gate-name">
+      <p>Add your name to comment or reply</p>
+      {#await import("./ViewerName.svelte") then { default: ViewerName }}
+        <ViewerName setNotice={ctl.setNotice} onViewer={v => ctl.setMe(v)} />
+      {/await}
+    </div>
+  {/if}
+{/snippet}
 
 {#snippet writers(tid: string | null)}
   <LiveWriters writers={writersIn(s.live?.layer ?? emptyLayer(), tid, s.live?.now ?? 0).map(w => ({ ...w, name: ctl.liveView?.nameOf(w.person_id) ?? "Viewer" }))} />
@@ -104,8 +133,9 @@
   onResolve={t => ctl.resolveThread(t)} onReply={(t, body) => ctl.reply(t, body)}
   selection={s.selection} batchNote={s.batchNote} batchBusy={s.batchBusy} sendTo={target}
   onToggle={(t, shift, order) => ctl.toggleSelect(t, shift, order)} onClear={() => ctl.clearSelection()} onNote={v => ctl.setBatchNote(v)}
-  compose={s.spectator || commentsOff(s) ? undefined : { version: ctl.shown(s), host: ctl }} readOnly={!!s.spectator} noReply={commentsOff(s) ? `${COMMENTS_OFF}.` : undefined}
-  noSend={commentsOff(s) && s.data.artifact.may_resolve === false} live={s.spectator ? undefined : live}
+  compose={canWrite ? { version: ctl.shown(s), host: ctl } : undefined} gatePrompt={showGatePrompt ? gatePrompt : undefined}
+  readOnly={!!s.spectator} {noReply} noResolve={gate !== "allowed" && s.data.artifact.may_resolve === false}
+  noSend={(off || !canWrite) && s.data.artifact.may_resolve === false} live={s.spectator ? undefined : live}
   onSendSelection={() => go(() => s.selection.ids, () => ctl.sendSelection())} onSendUnsent={() => go(() => unsent(s.threads, botView.claimed).map(t => t.id), () => ctl.sendUnsent(botView.claimed))} claimed={botView.claimed} onChoose={choose} {above}
   view={{ now: sidebarView.now, onChange: v => sidebarView.set(v), side: drawer.prefs.layout === "left" ? "left" : "right" }} />
 </DrawerChrome>

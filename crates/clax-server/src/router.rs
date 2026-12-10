@@ -653,6 +653,7 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
             post(admin::refresh_catalog),
         )
         .route("/api/admin/usage", get(admin::usage))
+        .route("/api/admin/waitlist", get(admin::waitlist))
         .route("/api/audit", get(audit_trail::list))
         .route("/api/audit/{seq}", get(audit_trail::get))
         .route("/api/remotes", get(remotes::list).post(remotes::add))

@@ -57,14 +57,29 @@
   let me = $state<api.HostedMe | null>(null);
   let publicList = $state<api.PublicArtifact[]>([]);
   let invite = $state<{ name: string | null } | null | false>(null);
-  let link = $state<{ public_id: string; name: string | null; owner: boolean } | null | false>(null);
+  let link = $state<{ public_id: string; name: string | null; github_login?: string | null; owner: boolean } | null | false>(null);
   let name = $state("");
   let secret = $state("");
   let busy = $state(false);
   let err = $state<string | null>(null);
+  let waitlistEmail = $state("");
+  let waitlistBusy = $state(false);
+  let waitlistDone = $state(false);
+  let waitlistErr = $state<string | null>(null);
   const msg = refusal;
   const next = nextOfPage();
   const github = next === null ? "/auth/github" : `/auth/github?next=${encodeURIComponent(next)}`;
+
+  function accountLabel(p: { display_name?: string | null; name?: string | null; github_login?: string | null; public_id: string }): string {
+    const display = (p.display_name ?? p.name ?? "").trim();
+    const login = p.github_login?.trim() || "";
+    if (display && login) return `${display} (@${login})`;
+    if (login) return `@${login}`;
+    if (display) return `${display} (${p.public_id})`;
+    return p.public_id;
+  }
+
+  const originHost = $derived(me?.origin ? (() => { try { return new URL(me.origin).host; } catch { return me.origin; } })() : "");
 
   const TITLE = { setup: "Set up Clax", join: "Join Clax", signin: "Sign in", device: "Connect a Clax", status: "Sign in" } as const;
 
@@ -112,11 +127,33 @@
   const join = () => run(() => page.kind === "join" ? api.acceptInvite(page.code, current !== null) : Promise.resolve());
   const signin = () => run(() => page.kind === "signin" ? api.acceptSignin(page.code, current !== null) : Promise.resolve());
   const linkName = $derived(link ? (link.name ?? "an unnamed person") : "");
+  const linkIdentity = $derived(link ? accountLabel(link) : "");
   const currentName = $derived(current?.display_name ?? "an unnamed person");
   const legal = $derived(me?.legal ?? null);
   async function signOut() {
     busy = true;
     try { await forgetThenSignOut(api.signOut); me = await api.me(); } catch (x) { err = msg(x); } finally { busy = false; }
+  }
+  async function switchAccount() {
+    if (busy) return;
+    busy = true; err = null;
+    try {
+      await forgetThenSignOut(api.signOut);
+      me = await api.me();
+      device = null;
+      decided = null;
+    } catch (x) { err = msg(x); } finally { busy = false; }
+  }
+  async function submitWaitlist(e: Event) {
+    e.preventDefault();
+    const em = waitlistEmail.trim();
+    if (waitlistBusy || !em) return;
+    waitlistBusy = true; waitlistErr = null;
+    try {
+      await api.joinWaitlist(em);
+      waitlistDone = true;
+      waitlistEmail = "";
+    } catch (x) { waitlistErr = msg(x); } finally { waitlistBusy = false; }
   }
 
   onMount(async () => {
@@ -131,7 +168,7 @@
       if (q !== null) { deviceCode = q; history.replaceState(null, "", "/device"); }
     }
     try { me = await api.me(); } catch (x) { err = msg(x); }
-    if (page.kind === "status" && me?.person && next !== null) { location.replace(next); return; }
+    if (page.kind === "status" && me?.person && !me.person.guest && next !== null) { location.replace(next); return; }
     if (page.kind === "status" && !me?.person) {
       try { publicList = (await api.publicArtifacts()).artifacts; } catch { publicList = []; }
     }
@@ -182,10 +219,10 @@
         <p>This sign-in link is not valid. It may have been used, or its ten minutes passed: make a new one on People, on a device that is signed in.</p>
         {#if current}<p class="hint">You are signed in here as <strong>{currentName}</strong>.</p>{/if}
       {:else if current && current.public_id === link.public_id}
-        <p>This browser is already signed in as <strong>{linkName}</strong>. The link is not needed here.</p>
+        <p>This browser is already signed in as <strong>{linkIdentity}</strong>. The link is not needed here.</p>
         <div class="acts"><a class="go" href="/">Open the gallery</a></div>
       {:else}
-        <p>This link signs this browser in as <strong>{linkName}</strong>{link.owner ? ", the owner" : ""}, once. Everything you do here afterwards is done as {linkName}. Use it only if you made it yourself.</p>
+        <p>This link signs this browser in as <strong>{linkIdentity}</strong>{link.owner ? ", the owner" : ""}, once. Everything you do here afterwards is done as {linkName}. Use it only if you made it yourself.</p>
         {#if current}
           <p class="now" data-testid="signed-in-now">You are signed in here as <strong>{currentName}</strong>{current.guest ? " (a guest)" : current.owner ? ", the owner" : ""}. Signing in as {linkName} signs you out of {currentName}.</p>
         {/if}
@@ -214,16 +251,16 @@
       {:else if decided === "denied"}
         <p>Denied: that Clax is not signed in.{back ? " Going back to it…" : " You can close this tab."}</p>
       {:else if device && queueOnly}
-        <p><strong>{device.client_name}</strong>, from {device.peer_ip || "an unknown address"}, asks to request a report queue from you, <strong>{me.person.display_name ?? "you"}</strong>. Check that it shows the code <code>{deviceCode.trim().toUpperCase()}</code>.</p>
+        <p><strong>{device.client_name}</strong>, from {device.peer_ip || "an unknown address"}, asks to request a report queue on <strong>{originHost || "this Clax"}</strong> from <strong>{accountLabel(me.person)}</strong>{me.person.owner ? " (the owner)" : ""}. Check that it shows the code <code>{deviceCode.trim().toUpperCase()}</code>.</p>
         {#if !device.same_address}<p class="now" data-testid="other-address">It asked from another address than this browser's. Approve only if you started this yourself, just now, on that machine.</p>{/if}
         <p class="hint" data-testid="device-queue">It gets a token that can only ask you for a report queue: you approve or deny the queue itself in your inbox. The token ends once that request is decided, or after an hour, and shows on People, where you can revoke it.</p>
-        <div class="acts"><button class="primary" type="button" disabled={busy} onclick={() => decide(true)}>Approve</button><button type="button" disabled={busy} onclick={() => decide(false)}>Deny</button></div>
+        <div class="acts"><button class="primary" type="button" disabled={busy} onclick={() => decide(true)}>Approve</button><button type="button" disabled={busy} onclick={() => decide(false)}>Deny</button><button type="button" class="ghost" data-testid="device-switch-account" disabled={busy} onclick={switchAccount}>Switch account</button></div>
         {#if back}<p class="hint" data-testid="device-return">Approve, then go back to {new URL(back).host}.</p>{/if}
       {:else if device}
-        <p><strong>{device.client_name}</strong>{isApp ? ", the Clax app," : ","} from {device.peer_ip || "an unknown address"}, asks to publish here as you, <strong>{me.person.display_name ?? "you"}</strong>. Check that it shows the code <code>{deviceCode.trim().toUpperCase()}</code>.</p>
+        <p><strong>{device.client_name}</strong>{isApp ? ", the Clax app," : ","} from {device.peer_ip || "an unknown address"}, asks to publish to <strong>{originHost || "this Clax"}</strong> as <strong>{accountLabel(me.person)}</strong>{me.person.owner ? " (the owner)" : ""}. Check that it shows the code <code>{deviceCode.trim().toUpperCase()}</code>.</p>
         {#if !device.same_address}<p class="now" data-testid="other-address">It asked from another address than this browser's. Approve only if you started this sign-in yourself, just now, on that machine: anyone who sent you this link would publish as you.</p>{/if}
         <p class="hint" data-testid={isApp ? "device-app" : undefined}>It gets an agent token of yours: {isApp ? "what it publishes is yours, within your rights, and an app it publishes stays private until you share it." : "what it publishes is public as yours, within your rights."}{#if isApp}{" "}As the Clax app, it may also change who can see or edit the pages you made{me.person.owner ? " and, as the owner, any page on this site" : ""}, and whether anyone may comment on them.{/if} It shows on People{isApp ? " among your devices" : ""}, where you can revoke it.{#if legal}{" "}<span class="legal">What it does here is yours under the <a href={legal.terms_url} target="_blank" rel="noopener">Terms of Service</a>.</span>{/if}</p>
-        <div class="acts"><button class="primary" type="button" disabled={busy} onclick={() => decide(true)}>Approve</button><button type="button" disabled={busy} onclick={() => decide(false)}>Deny</button></div>
+        <div class="acts"><button class="primary" type="button" disabled={busy} onclick={() => decide(true)}>Approve</button><button type="button" disabled={busy} onclick={() => decide(false)}>Deny</button><button type="button" class="ghost" data-testid="device-switch-account" disabled={busy} onclick={switchAccount}>Switch account</button></div>
         {#if back}<p class="hint" data-testid="device-return">Approve, then go back to {new URL(back).host}.</p>{/if}
       {:else}
         <form onsubmit={lookUp}>
@@ -233,10 +270,14 @@
         </form>
       {/if}
     {:else if me?.person && !me.person.guest}
-      <p>You are signed in as <strong>{me.person.display_name ?? "an unnamed person"}</strong>{me.person.owner ? ", the owner" : ""}.</p>
+      <p>You are signed in as <strong>{me.person.display_name ?? "an unnamed person"}</strong>{#if me.person.github_login}{" "}(@{me.person.github_login}){/if}{me.person.owner ? ", the owner" : ""}.</p>
       <div class="acts"><a class="go" href="/">Open the gallery</a><button type="button" onclick={signOut} disabled={busy}>Sign out</button></div>
     {:else if me?.person}
       <p>You are a guest named <strong>{me.person.display_name}</strong>. Guests see only the pages shared with them by link, and may comment on those that allow it.</p>
+      {#if me.github}
+        {@render githubButton(github)}
+        {@render agree("signing in")}
+      {/if}
       <div class="acts"><button type="button" onclick={signOut} disabled={busy}>Sign out</button></div>
     {:else}
       {#if me?.github}
@@ -244,6 +285,18 @@
         {@render githubButton(github)}
         {@render agree("signing in")}
         <p class="hint">Or ask someone here for an invite, or, on a device that is signed in, make a sign-in link on People.</p>
+        <details class="waitlist" data-testid="waitlist">
+          <summary>No GitHub account? Get notified when email sign-up opens</summary>
+          {#if waitlistDone}
+            <p class="hint" role="status" data-testid="waitlist-done">You are on the list. We will email you when sign-up without GitHub opens.</p>
+          {:else}
+            <form class="waitlist-form" onsubmit={submitWaitlist}>
+              <label class="field">Email address <input type="email" name="waitlist_email" required autocomplete="email" placeholder="you@example.com" value={waitlistEmail} oninput={e => { waitlistEmail = e.currentTarget.value; }} /></label>
+              <button type="submit" disabled={waitlistBusy || !waitlistEmail.trim()}>Notify me</button>
+            </form>
+            {#if waitlistErr}<p class="err" role="alert" data-testid="waitlist-err">{waitlistErr}</p>{/if}
+          {/if}
+        </details>
       {:else}
         <p>You are not signed in. Ask someone here for an invite, or, on a device that is signed in, make a sign-in link on People.</p>
       {/if}
@@ -297,6 +350,11 @@
     .signin .silegal { margin-top: 16px; text-align: center; font-size: 12.5px; color: var(--muted); }
     .signin .silegal a { color: inherit; }
     .signin .now { border-inline-start: 3px solid var(--accent); padding: 6px 10px; background: var(--bg); border-radius: 4px; }
+    .signin .waitlist { border-top: 1px solid var(--border); padding-top: 10px; }
+    .signin .waitlist summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+    .signin .waitlist summary:hover { color: var(--fg); }
+    .signin .waitlist-form { margin-top: 10px; }
+    .signin .waitlist-form button { align-self: flex-start; }
     @media (max-width: 520px) {
       .signin { padding-top: 24px; }
       .signin .sicard { padding: 18px 16px 20px; }

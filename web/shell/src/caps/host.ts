@@ -3,7 +3,7 @@
 // through one handler per capability, and relays SSE events to handlers that
 // follow the stream. Every call is answered, with a value or `{code, message}`.
 import type { Anchor, Box, BridgeToShell, ShellToBridge } from "../../../bridge/src/protocol";
-import type { FileMeta, SampleStatus } from "../api";
+import type { CommentGate, FileMeta, SampleStatus } from "../api";
 import type { ArtifactEvent } from "../events";
 import type { Thread } from "../threads";
 import type { Working } from "../view/working-model";
@@ -98,6 +98,9 @@ export interface CapEnv {
    * 2026-10-21-app-push-pull §5.6): the page's comment writes and composer
    * reject `unavailable` without a request, as a spectator's do. */
   commentsOff?(): boolean;
+  /** Caller's commenting gate: `forbidden` and `sign_in_required` reject
+   * page comment writes and composer opens `unavailable` without a request. */
+  commentGate?(): CommentGate;
   /** The write journal of an app bundle's live migration (app/host.ts),
    * while one runs: `db` sends each document's value before the first write
    * to it, and writes only once the journal has it. */

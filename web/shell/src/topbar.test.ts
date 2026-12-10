@@ -567,4 +567,55 @@ describe("the top bar and the sidebar with the Comments switch, and an app's hea
     expect(sharer.root.querySelector("a.get-in-clax")!.classList.contains("ghost")).toBe(true);
     sharer.unmount();
   });
+
+  it("replaces Comment with Sign in to comment and shows sidebar callout when comment_gate is sign_in_required", async () => {
+    stubMedia({ "(min-width: 900px)": true });
+    const view = await mountView(answer({ comment_gate: "sign_in_required", may_comment: false, may_resolve: false }), threadRoutes([]));
+    const link = await waitFor(() => view.root.querySelector<HTMLAnchorElement>("a.signin-comment"), "Sign in to comment link");
+    expect(link.textContent?.trim()).toBe("Sign in to comment");
+    expect(link.getAttribute("href")).toBe(`/signin?next=${encodeURIComponent(location.pathname + location.search + location.hash)}`);
+    expect(view.root.querySelector("button.comment")).toBeNull();
+    const callout = await waitFor(() => view.root.querySelector("[data-testid=comment-gate-signin]"), "sidebar sign-in callout");
+    expect(callout.textContent).toContain("Sign in to comment on this page");
+    expect(view.root.querySelector(".new-comment")).toBeNull();
+    expect(view.root.querySelector('input[aria-label="Reply"]')).toBeNull();
+    view.controller().toggleComment();
+    expect(view.controller().state.get().commenting).toBe(false);
+  });
+
+  it("opens People name prompt on Comment click and shows inline guest name prompt when comment_gate is guest_name_required", async () => {
+    stubMedia({ "(min-width: 900px)": true });
+    const view = await mountView(answer({ comment_gate: "guest_name_required", may_comment: false, may_resolve: false }), threadRoutes([]));
+    const comment = await waitFor(() => view.root.querySelector<HTMLButtonElement>("button.comment"), "the Comment button");
+    expect(comment.disabled).toBe(false);
+    expect(comment.title).toBe("Add your name to comment on this page");
+    const callout = await waitFor(() => view.root.querySelector("[data-testid=comment-gate-name]"), "sidebar guest name callout");
+    expect(callout.textContent).toContain("Add your name to comment or reply");
+    expect(view.root.querySelector(".new-comment")).toBeNull();
+    expect(view.root.querySelector('input[aria-label="Reply"]')).toBeNull();
+    flush(() => comment.click());
+    expect(view.controller().state.get().menu).toBe("people");
+    expect(view.controller().state.get().askName).toBe("comment");
+    expect(view.controller().state.get().commenting).toBe(false);
+    // Saving a guest name unlocks commenting and enters comment mode.
+    view.controller().setMe({ public_id: "u_mia", display_name: "Mia", created_at: "2026-10-01T00:00:00Z" });
+    await waitFor(() => view.controller().state.get().commenting, "commenting unlocked");
+    expect(view.controller().state.get().data?.artifact.comment_gate).toBe("allowed");
+    expect(view.controller().state.get().askName).toBeNull();
+  });
+
+  it("disables Comment and hides write/resolve controls when comment_gate is forbidden", async () => {
+    stubMedia({ "(min-width: 900px)": true });
+    const view = await mountView(answer({ comment_gate: "forbidden", may_comment: false, may_resolve: false }), threadRoutes([]));
+    const comment = await waitFor(() => view.root.querySelector<HTMLButtonElement>("button.comment"), "the Comment button");
+    expect(comment.disabled).toBe(true);
+    expect(comment.title).toBe("You have view-only access to this page");
+    const card = await waitFor(() => view.root.querySelector<HTMLElement>('[data-thread="tA"]'), "the thread card");
+    flush(() => card.click());
+    expect(view.root.querySelector(".new-comment")).toBeNull();
+    expect(view.root.querySelector('input[aria-label="Reply"]')).toBeNull();
+    const actionLabels = [...card.querySelectorAll(".actions button")].map(b => b.textContent ?? "");
+    expect(actionLabels.some(t => t === "Resolve" || t === "Reopen" || t.startsWith("Send"))).toBe(false);
+    expect(view.root.querySelector(".send-unsent")).toBeNull();
+  });
 });

@@ -703,4 +703,9 @@ async fn an_owner_cookie_without_its_proof_gets_the_bare_entry() {
         boot(&html).1["artifact"]["artifact"]["title"],
         "Secret plans"
     );
+    assert_eq!(
+        boot(&html).1["artifact"]["artifact"]["comment_gate"],
+        "allowed"
+    );
+    assert_eq!(boot(&html).1["artifact"]["artifact"]["may_comment"], true);
 }

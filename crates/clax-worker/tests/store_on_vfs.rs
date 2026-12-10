@@ -582,3 +582,47 @@ fn a_prune_backlog_is_pruned_in_bounded_commits_on_the_vfs() {
     );
     assert_eq!(store.integrity_check().unwrap(), "ok");
 }
+
+#[test]
+fn migration_72_registered_commenter_and_waitlist_work_on_the_vfs() {
+    use clax_store::hosted::LinkAccess;
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at(dir.path().join("clax"));
+    let pages = Rc::new(MemPages::default());
+    let (store, registered) = open_store(&pages, &home);
+    let ctx = AuditCtx::DAEMON;
+    let (a, _) = store
+        .create_artifact(&ctx, validate(page("Public", "hello")).unwrap(), None)
+        .unwrap();
+    let (access, listed) = store
+        .set_general_access(
+            &ctx,
+            &a.id,
+            Some(LinkAccess::RegisteredCommenter),
+            Some(true),
+        )
+        .unwrap();
+    assert_eq!(access, Some(LinkAccess::RegisteredCommenter));
+    assert!(listed);
+    assert_eq!(
+        store.link_access(&a.id).unwrap(),
+        Some(LinkAccess::RegisteredCommenter)
+    );
+    store.add_waitlist_email("Alice@Example.com").unwrap();
+    store.add_waitlist_email("bob@example.com").unwrap();
+    let page_rows = store.list_waitlist(10, 0).unwrap();
+    assert_eq!(page_rows.total, 2);
+    assert_eq!(page_rows.next_offset, None);
+    drop(store);
+    drop(registered);
+
+    // Reopen on the same page store and confirm persisted state.
+    let (store, _registered) = open_store(&pages, &home);
+    assert_eq!(
+        store.link_access(&a.id).unwrap(),
+        Some(LinkAccess::RegisteredCommenter)
+    );
+    let reopened = store.list_waitlist(10, 0).unwrap();
+    assert_eq!(reopened.total, 2);
+    assert_eq!(store.integrity_check().unwrap(), "ok");
+}

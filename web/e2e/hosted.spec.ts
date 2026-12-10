@@ -118,7 +118,7 @@ test("setup, an invite joined in a second browser, a sign-in link for a third, a
     // account it is and that it would sign them out; nothing is spent
     // without the click.
     await owner.goto(link);
-    await expect(owner.getByText("This link signs this browser in as Sam, once.", { exact: false })).toBeVisible();
+    await expect(owner.locator(".signin")).toContainText(/This link signs this browser in as Sam \(u_[^)]+\), once\./);
     await expect(owner.getByTestId("signed-in-now")).toHaveText("You are signed in here as Ada, the owner. Signing in as Sam signs you out of Ada.");
     await expect(owner.getByRole("button", { name: "Sign in as Sam" })).toBeVisible();
     const unconfirmed = await owner.request.post(`${origin}/api/hosted/signin-links/${link.split("/").pop()}/accept`, { headers: { origin }, data: {} });
@@ -455,7 +455,10 @@ test("another machine's Clax signs in by device code: the page names it, warns w
     await owner.goto(verification_uri_complete);
     await expect(owner).toHaveURL(`${origin}/device`);
     await expect(owner.getByRole("heading", { name: "Connect a Clax" })).toBeVisible();
-    await expect(owner.locator(".signin")).toContainText("Clax on alex-laptop, from 203.0.113.9, asks to publish here as you, Ada.");
+    await expect(owner.locator(".signin")).toContainText(
+      new RegExp(`Clax on alex-laptop, from 203\\.0\\.113\\.9, asks to publish to ${new URL(origin).host.replace(/\./g, "\\.")} as Ada \\(u_[^)]+\\) \\(the owner\\)\\.`),
+    );
+    await expect(owner.getByTestId("device-switch-account")).toBeVisible();
     await expect(owner.locator(".signin code")).toHaveText(user_code);
     await expect(owner.getByTestId("other-address")).toContainText("Approve only if you started this sign-in yourself");
     await shots(owner, "device-other-address");
@@ -699,6 +702,77 @@ test("a member tags the artifact they made with the owner's tags, and manages no
     await expect(mia.locator(".tsub")).toHaveText("The owner keeps this list. You can put these tags on the artifacts you made.");
     await expect(mia.getByRole("button", { name: "New tag" })).toHaveCount(0);
     await expect(mia.locator(".trow button")).toHaveCount(0);
+  } finally {
+    await d.stop();
+  }
+});
+
+test("public link comment gates and device account specificity", async ({ browser }) => {
+  const { d, origin } = await hostedDaemon();
+  try {
+    const art = (await publish(d.base, d.token, "Roadmap", { "index.html": "<title>Roadmap</title><h1>Roadmap</h1><p>Public notes</p>" })).artifact;
+    const owner = await page(browser);
+    await owner.goto(`${origin}/setup?secret=${encodeURIComponent(SECRET)}`);
+    await owner.getByLabel("Your name").fill("Ada");
+    await owner.getByRole("button", { name: "Create the first person" }).click();
+    await owner.waitForURL(`${origin}/`);
+
+    // 1. registered_commenter: signed-out visitor sees Sign in to comment and lands on /signin?next=.
+    await owner.goto(`${origin}/settings/sharing`);
+    await owner.getByRole("combobox", { name: "Page to share" }).selectOption({ label: "Roadmap" });
+    await owner.getByRole("combobox", { name: "What its link allows" }).selectOption("registered_commenter");
+    await owner.getByRole("button", { name: "Share by link" }).click();
+    await expect(owner.locator(".hosted-links .line")).toContainText("Roadmap");
+
+    const visitor = await page(browser);
+    await visitor.goto(`${origin}/a/${art.id}`);
+    const signinLink = visitor.locator(".topbar a.signin-comment");
+    await expect(signinLink).toHaveText("Sign in to comment");
+    await expect(visitor.locator("[data-testid=comment-gate-signin]")).toBeVisible();
+    await expect(visitor.locator(".new-comment")).toHaveCount(0);
+    await signinLink.click();
+    await visitor.waitForURL(u => u.pathname === "/signin" && u.searchParams.get("next") === `/a/${art.id}`);
+
+    // 2. commenter: signed-out visitor sees inline guest-name prompt (never 401), saves name, and comments.
+    await owner.goto(`${origin}/settings/sharing`);
+    await owner.getByRole("combobox", { name: "Who may do what on Roadmap" }).selectOption("commenter");
+    const guest = await page(browser);
+    await guest.goto(`${origin}/a/${art.id}`);
+    const namePrompt = guest.locator("[data-testid=comment-gate-name]");
+    await expect(namePrompt).toBeVisible();
+    const nameInput = namePrompt.locator("input.viewer-name");
+    await nameInput.fill("Mia");
+    await nameInput.press("Enter");
+    await expect(guest.locator(".new-comment-open")).toBeVisible();
+    await guest.locator(".new-comment-open").click();
+    await guest.locator(".new-comment textarea").fill("Looks great");
+    await guest.locator(".new-comment button.primary").click();
+    await expect(guest.locator(".thread-card").filter({ hasText: "Looks great" })).toContainText("Mia");
+
+    // 3. viewer: signed-out visitor sees disabled Comment button and no composer/reply box.
+    await owner.goto(`${origin}/settings/sharing`);
+    await owner.getByRole("combobox", { name: "Who may do what on Roadmap" }).selectOption("viewer");
+    const reader = await page(browser);
+    await reader.goto(`${origin}/a/${art.id}`);
+    const commentBtn = reader.locator(".topbar button.comment");
+    await expect(commentBtn).toBeDisabled();
+    await expect(commentBtn).toHaveAttribute("title", "You have view-only access to this page");
+    await expect(reader.locator(".new-comment")).toHaveCount(0);
+    await expect(reader.locator('input[aria-label="Reply"]')).toHaveCount(0);
+
+    // 4. /device shows specific account identity + host and Switch account preserves code flow.
+    const started = await fetch(`${d.base}/api/hosted/device/code`, {
+      method: "POST",
+      headers: { "content-type": "application/json", host: new URL(origin).host },
+      body: JSON.stringify({ client_name: "Laptop Clax" }),
+    });
+    expect(started.status).toBe(200);
+    const { user_code } = (await started.json()) as { user_code: string };
+    await owner.goto(`${origin}/device?code=${encodeURIComponent(user_code)}`);
+    await expect(owner.locator(".sicard")).toContainText(`asks to publish to ${new URL(origin).host} as Ada (`);
+    await expect(owner.locator(".sicard")).toContainText("(the owner)");
+    await owner.locator("[data-testid=device-switch-account]").click();
+    await expect(owner.locator(".sicard")).toContainText("Another Clax asks to publish here as you.");
   } finally {
     await d.stop();
   }

@@ -65,7 +65,7 @@
 //!   one holds the daemon-wide event stream (`/api/events`, 403);
 //! - anyone else (a guest, or no session) reaches only the routes of pages
 //!   shared by link ([`guest_need`]), within the page's
-//!   [`LinkAccess::rights`] (a guest's) or its viewer rights (no session);
+//!   [`LinkAccess::guest_rights`] (a guest's) or its viewer rights (no session);
 //!   a write a guest could make answers 401 `guest_name_required` to no
 //!   session; either may ask for a read git token of the page
 //!   ([`crate::git_remotes`], rate limited as [`Attempt::GitToken`]); the
@@ -228,6 +228,8 @@ pub enum Attempt {
     /// counted per client address; one over the rate is answered as any
     /// other and not counted ([`Hosted::page_view`]).
     PageView,
+    /// Joining the general sign-up waitlist (`POST /api/hosted/waitlist`).
+    Waitlist,
 }
 
 impl Attempt {
@@ -244,6 +246,7 @@ impl Attempt {
             Attempt::SiteWriteArtifact => (600.0, 0.1),
             Attempt::Install => (10.0, 60.0),
             Attempt::PageView => (30.0, 2.0),
+            Attempt::Waitlist => (5.0, 600.0),
         }
     }
 }
@@ -804,7 +807,7 @@ pub struct HostedRequest {
 /// rule): their granted rights apply only at artifacts the owner made or
 /// they made, an artifact another person made is reached only through its
 /// share with them, and at an artifact shared by link its
-/// [`LinkAccess::rights`] apply too. Anything else is out of reach.
+/// [`LinkAccess::member_rights`] apply too. Anything else is out of reach.
 #[derive(Clone, Debug)]
 pub struct MemberRights {
     /// The person's public ID, what `own` locations are resolved by; `None`
@@ -897,7 +900,7 @@ impl MemberRights {
         }
         Ok(st
             .link_access(aid)?
-            .is_some_and(|a| a.rights(aid).allows(kind, action, Some(aid), &none)))
+            .is_some_and(|a| a.member_rights(aid).allows(kind, action, Some(aid), &none)))
     }
 
     /// [`MemberRights::allows_at`] on the blocking pool.
@@ -1179,7 +1182,7 @@ impl MemberRights {
 /// `read`, by their scope or the page's link), as `GET
 /// /api/artifacts/<aid>/threads` asks; `None` (a guest, a visitor, a local
 /// daemon's caller) is not limited here: a guest's and a visitor's link
-/// always reads comments ([`LinkAccess::rights`]).
+/// always reads comments ([`LinkAccess::member_rights`]).
 ///
 /// # Errors
 /// The store's.
@@ -1573,17 +1576,138 @@ async fn guest_may(
         return Err(ApiError::not_found().into_response());
     };
     let none = |_: &str| false;
-    let may = |a: LinkAccess| a.rights(aid).allows(kind, action, Some(aid), &none);
-    let held = if guest { access } else { LinkAccess::Viewer };
-    if may(held) && (guest || !viewer) {
+    let guest_allows = access
+        .guest_rights(aid)
+        .allows(kind, action, Some(aid), &none);
+    let member_allows = access
+        .member_rights(aid)
+        .allows(kind, action, Some(aid), &none);
+    let viewer_allows = LinkAccess::Viewer
+        .guest_rights(aid)
+        .allows(kind, action, Some(aid), &none);
+    let allowed = if guest {
+        guest_allows
+    } else {
+        viewer_allows && !viewer
+    };
+    if allowed {
         Ok(())
-    } else if !guest && may(access) && action == "read" {
+    } else if !guest && guest_allows && action == "read" {
         // A viewer's own marks: no session has a viewer.
         Err(sign_in_required())
-    } else if !guest && may(access) {
+    } else if !guest && guest_allows {
         Err(guest_name_required())
+    } else if !guest && member_allows {
+        Err(sign_in_required())
+    } else if guest && member_allows {
+        Err(ApiError::forbidden(
+            "not_permitted",
+            "sign in with an account to comment on this page",
+        )
+        .into_response())
     } else {
         Err(not_permitted())
+    }
+}
+
+/// Whether a caller may post comments on an artifact, independent of the
+/// artifact's `comments` toggle (which can change live over the stream).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommentGate {
+    /// Caller may write comments and replies right away.
+    Allowed,
+    /// Anonymous visitor on a `commenter` link: must pick a guest name first.
+    GuestNameRequired,
+    /// Anonymous visitor or guest on a `registered_commenter` link: must sign
+    /// in with an account first.
+    SignInRequired,
+    /// Caller has view-only access (or no comment write rights).
+    Forbidden,
+}
+
+/// Computes the [`CommentGate`] for `caller` (and optional browser `member`
+/// rights) on artifact `aid`.
+///
+/// # Errors
+/// The store's.
+pub fn comment_gate(
+    st: &clax_store::Store,
+    caller: &crate::auth::Caller,
+    member: Option<&MemberRights>,
+    hosted: bool,
+    aid: &str,
+) -> clax_core::Result<CommentGate> {
+    use crate::auth::Caller;
+    let write = (RightType::Comments, "write");
+    if !hosted {
+        return match caller {
+            Caller::PersonAgent { person, rights, .. } => {
+                let own = |x: &str| {
+                    st.artifact_created_by(x, person.as_deref())
+                        .unwrap_or(false)
+                };
+                Ok(if rights.allows(write.0, write.1, Some(aid), &own) {
+                    CommentGate::Allowed
+                } else {
+                    CommentGate::Forbidden
+                })
+            }
+            _ => Ok(CommentGate::Allowed),
+        };
+    }
+    match (caller, member) {
+        (Caller::PersonAgent { person, rights, .. }, _) => {
+            let own = |x: &str| {
+                st.artifact_created_by(x, person.as_deref())
+                    .unwrap_or(false)
+            };
+            if !rights.allows(write.0, write.1, Some(aid), &own) {
+                return Ok(CommentGate::Forbidden);
+            }
+            let m = match person.as_deref() {
+                Some(p) => MemberRights::of_person(st, p)?,
+                None => MemberRights::owner(st)?,
+            };
+            Ok(if m.allows_at(st, write, aid)? {
+                CommentGate::Allowed
+            } else {
+                CommentGate::Forbidden
+            })
+        }
+        (_, Some(m)) => Ok(if m.allows_at(st, write, aid)? {
+            CommentGate::Allowed
+        } else {
+            CommentGate::Forbidden
+        }),
+        (Caller::Owner { .. } | Caller::OwnerAgent { .. }, None) => {
+            Ok(if MemberRights::owner(st)?.allows_at(st, write, aid)? {
+                CommentGate::Allowed
+            } else {
+                CommentGate::Forbidden
+            })
+        }
+        (Caller::Person { viewer }, None) => Ok(
+            if MemberRights::of_person(st, &viewer.public_id)?.allows_at(st, write, aid)? {
+                CommentGate::Allowed
+            } else {
+                CommentGate::Forbidden
+            },
+        ),
+        (Caller::Viewer { viewer }, None) => {
+            let guest = st.is_guest(&viewer.id)?;
+            Ok(match st.link_access(aid)? {
+                Some(LinkAccess::Commenter) if guest => CommentGate::Allowed,
+                Some(LinkAccess::Commenter) => CommentGate::GuestNameRequired,
+                Some(LinkAccess::RegisteredCommenter) => CommentGate::SignInRequired,
+                Some(LinkAccess::Viewer) | None => CommentGate::Forbidden,
+            })
+        }
+        (Caller::Anonymous, None) => Ok(match st.link_access(aid)? {
+            Some(LinkAccess::Commenter) => CommentGate::GuestNameRequired,
+            Some(LinkAccess::RegisteredCommenter) => CommentGate::SignInRequired,
+            Some(LinkAccess::Viewer) | None => CommentGate::Forbidden,
+        }),
     }
 }
 
@@ -2080,6 +2204,7 @@ pub fn person_view(who: &SessionViewer) -> Value {
     json!({
         "public_id": who.viewer.public_id,
         "display_name": who.viewer.display_name,
+        "github_login": who.github_login,
         "owner": who.owner,
         "guest": who.guest,
     })
@@ -2611,5 +2736,194 @@ mod tests {
                 String::from_utf8_lossy(bad)
             );
         }
+    }
+
+    #[test]
+    fn waitlist_rate_limit_bursts_five_and_refills_over_ten_minutes() {
+        let clock =
+            std::sync::Arc::new(clax_core::working::ManualClock::at("2026-10-12T10:00:00Z"));
+        let l = Limits::new(clock.clone());
+        let ip: std::net::IpAddr = "203.0.113.10".parse().unwrap();
+        for _ in 0..5 {
+            assert_eq!(l.take(Attempt::Waitlist, ip), Ok(()));
+        }
+        assert_eq!(l.take(Attempt::Waitlist, ip), Err(600));
+        clock.advance(599);
+        assert!(l.take(Attempt::Waitlist, ip).is_err());
+        clock.advance(1);
+        assert_eq!(l.take(Attempt::Waitlist, ip), Ok(()));
+        assert!(l.take(Attempt::Waitlist, ip).is_err());
+    }
+
+    #[test]
+    fn comment_gate_truth_table_across_local_and_hosted_callers() {
+        use crate::auth::Caller;
+        use clax_core::audit::AuditCtx;
+        use clax_core::publish::{FileInput, PublishRequest, validate};
+        use clax_store::people::InvitePerson;
+        use clax_store::shares::{ShareAccess, ShareTo};
+        use std::collections::BTreeMap;
+
+        let dir = tempfile::tempdir().unwrap();
+        let st = clax_store::Store::open(&clax_core::Home::at(dir.path().join("ax"))).unwrap();
+        let owner = st.hosted_setup(&AuditCtx::DAEMON, "Ada").unwrap().who;
+        let (_, inv) = st
+            .create_invite(&AuditCtx::DAEMON, InvitePerson::New("Sam".into()), None)
+            .unwrap();
+        let sam = st
+            .redeem_invite_in_browser(&AuditCtx::DAEMON, inv.expose())
+            .unwrap()
+            .who;
+        let guest = st.create_guest(&AuditCtx::DAEMON, "Mia").unwrap().who;
+
+        let make_art = |title: &str| -> String {
+            let req = PublishRequest {
+                title: Some(title.into()),
+                files: BTreeMap::from([(
+                    "index.html".into(),
+                    Some(FileInput {
+                        content: "<p>hi</p>".into(),
+                        encoding: Default::default(),
+                        content_type: None,
+                    }),
+                )]),
+                ..Default::default()
+            };
+            st.create_artifact(&AuditCtx::DAEMON, validate(req).unwrap(), None)
+                .unwrap()
+                .0
+                .id
+        };
+        let owner_art = make_art("Owner art");
+        let sam_art = st
+            .fork_artifact(
+                &AuditCtx::DAEMON,
+                &clax_core::ArtifactId::parse(&owner_art).unwrap(),
+                None,
+                Some(&sam.viewer.public_id),
+                None,
+            )
+            .unwrap()
+            .0
+            .id;
+
+        let owner_m = MemberRights::owner(&st).unwrap();
+        let sam_m = MemberRights::of_person(&st, &sam.viewer.public_id).unwrap();
+        let owner_c = Caller::Owner { browser: true };
+        let sam_c = Caller::Person {
+            viewer: sam.viewer.clone(),
+        };
+        let guest_c = Caller::Viewer {
+            viewer: guest.viewer.clone(),
+        };
+        let anon_c = Caller::Anonymous;
+
+        // Local daemon: browser callers are always allowed.
+        for c in [&owner_c, &sam_c, &guest_c, &anon_c] {
+            assert_eq!(
+                comment_gate(&st, c, None, false, &owner_art).unwrap(),
+                CommentGate::Allowed
+            );
+        }
+
+        // Hosted, unshared: owner allowed on own artifact, forbidden on Sam's.
+        assert_eq!(
+            comment_gate(&st, &owner_c, Some(&owner_m), true, &owner_art).unwrap(),
+            CommentGate::Allowed
+        );
+        assert_eq!(
+            comment_gate(&st, &owner_c, Some(&owner_m), true, &sam_art).unwrap(),
+            CommentGate::Forbidden
+        );
+        assert_eq!(
+            comment_gate(&st, &sam_c, Some(&sam_m), true, &sam_art).unwrap(),
+            CommentGate::Allowed
+        );
+        assert_eq!(
+            comment_gate(&st, &anon_c, None, true, &owner_art).unwrap(),
+            CommentGate::Forbidden
+        );
+
+        // Hosted, viewer-only share to owner on Sam's artifact -> Forbidden; commenter share -> Allowed.
+        let owner_to = ShareTo::Person(owner.viewer.public_id.clone());
+        let share = st
+            .share_artifact(
+                &AuditCtx::DAEMON,
+                &sam_art,
+                &owner_to,
+                ShareAccess::Viewer,
+                None,
+            )
+            .unwrap();
+        let owner_m = MemberRights::owner(&st).unwrap();
+        assert_eq!(
+            comment_gate(&st, &owner_c, Some(&owner_m), true, &sam_art).unwrap(),
+            CommentGate::Forbidden
+        );
+        st.share_artifact(
+            &AuditCtx::DAEMON,
+            &sam_art,
+            &owner_to,
+            ShareAccess::Commenter,
+            None,
+        )
+        .unwrap();
+        let owner_m = MemberRights::owner(&st).unwrap();
+        assert_eq!(
+            comment_gate(&st, &owner_c, Some(&owner_m), true, &sam_art).unwrap(),
+            CommentGate::Allowed
+        );
+
+        // Hosted, link modes on owner's artifact (no direct share to Sam).
+        // 1. Viewer link: Sam (within owner reach -> depends on person_rights; default reader has read only).
+        st.set_link_access(&AuditCtx::DAEMON, &owner_art, Some(LinkAccess::Viewer))
+            .unwrap();
+        assert_eq!(
+            comment_gate(&st, &anon_c, None, true, &owner_art).unwrap(),
+            CommentGate::Forbidden
+        );
+        assert_eq!(
+            comment_gate(&st, &guest_c, None, true, &owner_art).unwrap(),
+            CommentGate::Forbidden
+        );
+
+        // 2. RegisteredCommenter link on Sam's artifact (beyond owner's unshared reach -> remove share first):
+        st.unshare_artifact(&AuditCtx::DAEMON, &sam_art, &share.id)
+            .unwrap();
+        let owner_m = MemberRights::owner(&st).unwrap();
+        st.set_link_access(
+            &AuditCtx::DAEMON,
+            &sam_art,
+            Some(LinkAccess::RegisteredCommenter),
+        )
+        .unwrap();
+        assert_eq!(
+            comment_gate(&st, &owner_c, Some(&owner_m), true, &sam_art).unwrap(),
+            CommentGate::Allowed
+        );
+        assert_eq!(
+            comment_gate(&st, &anon_c, None, true, &sam_art).unwrap(),
+            CommentGate::SignInRequired
+        );
+        assert_eq!(
+            comment_gate(&st, &guest_c, None, true, &sam_art).unwrap(),
+            CommentGate::SignInRequired
+        );
+
+        // 3. Open Commenter link on Sam's artifact:
+        st.set_link_access(&AuditCtx::DAEMON, &sam_art, Some(LinkAccess::Commenter))
+            .unwrap();
+        assert_eq!(
+            comment_gate(&st, &owner_c, Some(&owner_m), true, &sam_art).unwrap(),
+            CommentGate::Allowed
+        );
+        assert_eq!(
+            comment_gate(&st, &guest_c, None, true, &sam_art).unwrap(),
+            CommentGate::Allowed
+        );
+        assert_eq!(
+            comment_gate(&st, &anon_c, None, true, &sam_art).unwrap(),
+            CommentGate::GuestNameRequired
+        );
     }
 }

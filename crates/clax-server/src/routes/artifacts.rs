@@ -1055,6 +1055,19 @@ pub async fn get(
             // Its Comments switch, forks and app (an artifact carrying a
             // bundle).
             super::app_bundles::stamp_app_fields(st, &a, &mut artifact)?;
+            // Whether the caller may post comments here, orthogonal to the
+            // artifact's Comments switch.
+            let gate = clax_http::hosted::comment_gate(
+                st,
+                &caller,
+                browser_member.as_ref(),
+                hosted,
+                a.id.as_str(),
+            )?;
+            let comments_on = artifact["comments"].as_bool().unwrap_or(true);
+            artifact["comment_gate"] = json!(gate);
+            artifact["may_comment"] =
+                json!(gate == clax_http::hosted::CommentGate::Allowed && comments_on);
             // The declaration in force, and for who may approve it what
             // waits.
             super::app_bundles::stamp_capabilities(
@@ -1083,7 +1096,7 @@ pub async fn get(
     }
     // Where the shell frames it (the bootstrap's `site`).
     v["site"] = crate::shell::boot::site_of(&s, &headers);
-    if has_viewer {
+    if has_viewer || hosted {
         Ok((
             [
                 (header::CACHE_CONTROL, "private, no-cache"),

@@ -238,6 +238,9 @@ export const commentsHandler: HandlerFactory = (env, grants) => {
    * §5.6); resolving and the rest stay. */
   const commentable = () => {
     if (env.commentsOff?.()) throw new CapError("unavailable", COMMENTS_OFF);
+    const gate = env.commentGate?.();
+    if (gate === "forbidden") throw new CapError("unavailable", "you have view-only access to this page");
+    if (gate === "sign_in_required") throw new CapError("unavailable", "sign in to comment on this page");
   };
   const opening = () => {
     seated();

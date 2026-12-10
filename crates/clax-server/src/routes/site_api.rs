@@ -526,6 +526,7 @@ pub(crate) fn site_hosted_request(
                 viewer: st.owner_viewer(true)?,
                 owner: true,
                 guest: false,
+                github_login: None,
             }),
             if hosted {
                 Some(MemberRights::owner(st)?)
@@ -539,6 +540,7 @@ pub(crate) fn site_hosted_request(
                     viewer,
                     owner: false,
                     guest: false,
+                    github_login: None,
                 }),
                 Some(MemberRights::of_person(st, pid)?),
             ),
@@ -549,6 +551,7 @@ pub(crate) fn site_hosted_request(
                 viewer,
                 owner: false,
                 guest: true,
+                github_login: None,
             }),
             None,
         ),

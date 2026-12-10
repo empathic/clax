@@ -28,8 +28,8 @@
   import { inertOutside, trapTab } from "./modal";
   import ContentSecurityPolicySetting from "./ContentSecurityPolicySetting.svelte";
   import {
-    ACCESS_LABEL, ACCESSES, COMMENTS_LABEL, COMMENTS_NOTE, GENERAL_LABEL, GENERAL_NOTE, GENERALS, LINK_ACCESSES, SITE_NOTE,
-    linkRequest, shareDetail, shareName, subject, suggest,
+    ACCESS_LABEL, ACCESSES, COMMENTS_LABEL, COMMENTS_NOTE, GENERAL_LABEL, GENERALS, LINK_ACCESSES, LINK_ACCESS_LABEL, SITE_NOTE,
+    generalNote, linkRequest, shareDetail, shareName, subject, suggest,
   } from "./share-model";
 
   type Open = Extract<api.Sharing, { can_share: true }>;
@@ -183,11 +183,11 @@
       </select>
       {#if data.general !== "restricted"}
         <select aria-label="What anyone with the link may do" disabled={busy} onchange={e => { void setGeneral(e.currentTarget, data.general, e.currentTarget.value as api.LinkAccess, () => linkAccess); }}>
-          {#each LINK_ACCESSES as a (a)}<option value={a} selected={a === linkAccess}>{ACCESS_LABEL[a]}</option>{/each}
+          {#each LINK_ACCESSES as a (a)}<option value={a} selected={a === linkAccess}>{LINK_ACCESS_LABEL[a]}</option>{/each}
         </select>
       {/if}
     </div>
-    <p class="meta" data-testid="general-note">{GENERAL_NOTE[data.general]}</p>
+    <p class="meta" data-testid="general-note">{generalNote(data.general, linkAccess)}</p>
 
     {#if data.site_access && data.site_url}
       <h3>Site</h3>

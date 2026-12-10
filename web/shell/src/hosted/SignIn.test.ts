@@ -55,7 +55,7 @@ describe("a device asking only to request a report queue", () => {
   it("says it asks to request a report queue, never that it signs in or publishes as the person", async () => {
     const m = await approvalPage(null, false, null, ["queue.request"]);
     const text = m.root.textContent ?? "";
-    expect(text).toContain("Clax on Pixel, from 203.0.113.9, asks to request a report queue from you, Sam. Check that it shows the code WXYZ-4821.");
+    expect(text).toContain("Clax on Pixel, from 203.0.113.9, asks to request a report queue on clax.example from Sam (u_sam). Check that it shows the code WXYZ-4821.");
     expect(m.root.querySelector('[data-testid="device-queue"]')!.textContent).toBe("It gets a token that can only ask you for a report queue: you approve or deny the queue itself in your inbox. The token ends once that request is decided, or after an hour, and shows on People, where you can revoke it.");
     expect(text).not.toContain("publish");
     expect(text).not.toContain("agent token");
@@ -68,7 +68,7 @@ describe("a device asking only to request a report queue", () => {
   it("keeps the whole sign-in's text without a scope", async () => {
     const m = await approvalPage(null);
     const text = m.root.textContent ?? "";
-    expect(text).toContain("Clax on Pixel, from 203.0.113.9, asks to publish here as you, Sam.");
+    expect(text).toContain("Clax on Pixel, from 203.0.113.9, asks to publish to clax.example as Sam (u_sam).");
     expect(text).not.toContain("report queue");
     await press(m, "Approve");
     expect(m.root.textContent).toContain("Clax on Pixel is signed in as you.");
@@ -134,5 +134,83 @@ describe("the device page signed out", () => {
     const m = await signedOut(false);
     expect(m.root.querySelector("[data-testid=github-signin]")).toBeNull();
     expect(m.root.textContent).toContain("open a sign-in link from a device that is signed in");
+  });
+});
+
+describe("device account specificity and switching", () => {
+  it("names GitHub login and host on /device and lets Switch account keep the code", async () => {
+    history.replaceState(null, "", "/device?code=WXYZ-4821");
+    let signedOut = false;
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const key = `${init?.method ?? "GET"} ${url}`;
+      calls.push(key);
+      if (key === "GET /api/hosted/me") {
+        return new Response(JSON.stringify(signedOut
+          ? { origin: "https://clax.example", setup_open: false, signed_in: false, person: null, github: true }
+          : { origin: "https://clax.example", setup_open: false, signed_in: true, github: true, person: { public_id: "u_bryan", display_name: "Bryan", github_login: "bryank", owner: true, guest: false } }));
+      }
+      if (key === "GET /api/hosted/device/WXYZ-4821") return new Response(JSON.stringify(waiting(null)));
+      if (key === "POST /api/hosted/signout") { signedOut = true; return new Response("{}"); }
+      return new Response("{}", { status: 404 });
+    }));
+    const m = mount(SignIn, {});
+    await settle();
+    expect(m.root.textContent).toContain("asks to publish to clax.example as Bryan (@bryank) (the owner).");
+    m.root.querySelector<HTMLButtonElement>("[data-testid=device-switch-account]")!.click();
+    await settle();
+    expect(calls).toContain("POST /api/hosted/signout");
+    const gh = m.root.querySelector<HTMLAnchorElement>("[data-testid=github-signin]");
+    expect(gh?.getAttribute("href")).toBe("/auth/github?next=%2Fdevice%3Fcode%3DWXYZ-4821");
+  });
+});
+
+describe("guest sign-in upgrade and waitlist", () => {
+  it("does not redirect a guest on /signin?next= and offers GitHub sign-in with next", async () => {
+    history.replaceState(null, "", "/signin?next=%2Fa%2Fabc");
+    stubFetch({
+      "GET /api/hosted/me": { origin: "https://clax.example", setup_open: false, signed_in: true, github: true, person: { public_id: "u_g", display_name: "Mia", owner: false, guest: true } },
+    });
+    const m = mount(SignIn, {});
+    await settle();
+    expect(m.root.textContent).toContain("You are a guest named Mia.");
+    const gh = m.root.querySelector<HTMLAnchorElement>("[data-testid=github-signin]");
+    expect(gh?.getAttribute("href")).toBe("/auth/github?next=%2Fa%2Fabc");
+  });
+
+  it("shows the waitlist form on signed-out /signin only when GitHub login is configured", async () => {
+    history.replaceState(null, "", "/signin");
+    const posted: unknown[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/hosted/me") return new Response(JSON.stringify({ origin: "https://clax.example", setup_open: false, signed_in: false, person: null, github: true }));
+      if (url === "/api/hosted/public") return new Response(JSON.stringify({ artifacts: [] }));
+      if (url === "/api/hosted/waitlist" && init?.method === "POST") {
+        posted.push(JSON.parse(String(init.body)));
+        return new Response(JSON.stringify({ ok: true }));
+      }
+      return new Response("{}", { status: 404 });
+    }));
+    const m = mount(SignIn, {});
+    await settle();
+    const wl = m.root.querySelector<HTMLDetailsElement>("[data-testid=waitlist]")!;
+    expect(wl).not.toBeNull();
+    const input = wl.querySelector<HTMLInputElement>("input[name=waitlist_email]")!;
+    input.value = "reader@example.com";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    wl.querySelector<HTMLFormElement>("form")!.requestSubmit();
+    await settle();
+    expect(posted).toEqual([{ email: "reader@example.com" }]);
+    expect(m.root.querySelector("[data-testid=waitlist-done]")?.textContent).toContain("You are on the list");
+    m.unmount();
+
+    stubFetch({
+      "GET /api/hosted/me": { origin: "https://clax.example", setup_open: false, signed_in: false, person: null, github: false },
+      "GET /api/hosted/public": { artifacts: [] },
+    });
+    const noGh = mount(SignIn, {});
+    await settle();
+    expect(noGh.root.querySelector("[data-testid=waitlist]")).toBeNull();
+    noGh.unmount();
   });
 });

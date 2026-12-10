@@ -1,5 +1,10 @@
 <svelte:options css="injected" />
 
+<script lang="ts" module>
+  /** Whole-artifact comment drafts kept across temporary unmounts (e.g. guest-name prompts). */
+  const drafts = new Map<string, string>();
+</script>
+
 <script lang="ts">
   // The threads panel's New comment box: a comment on the whole artifact,
   // not a spot on it. Pressing it opens the usual composer (Composer.svelte)
@@ -15,16 +20,32 @@
 
   // `onText` hears the composer's text as it is typed, and "" as it closes.
   let { version, host, onText }: { version: number; host: WholeHost; onText?(text: string): void } = $props();
-  let open = $state(false);
+  // svelte-ignore state_referenced_locally
+  let restore = drafts.get(host.id) ?? "";
+  let open = $state(!!restore);
+  let box: HTMLDivElement | undefined = $state();
   let opener: HTMLButtonElement | undefined = $state();
   const draft = $derived(wholeDraft(version, `whole-${version}`));
+  $effect(() => {
+    if (!open || !restore) return;
+    const ta = box?.querySelector<HTMLTextAreaElement>("textarea");
+    if (!ta) return;
+    ta.value = restore;
+    restore = "";
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+  });
   // While it holds text, the connection notice says what was written is kept.
-  const typed = (text: string) => { connKept("new-comment", !!text.trim()); onText?.(text); };
+  const typed = (text: string) => {
+    if (text.trim()) drafts.set(host.id, text);
+    else if (box?.querySelector("textarea")?.value.trim() === "") drafts.delete(host.id);
+    connKept("new-comment", !!text.trim());
+    onText?.(text);
+  };
   // Focus goes back to the box when the composer closes.
-  const close = () => { open = false; queueMicrotask(() => opener?.focus()); };
+  const close = () => { drafts.delete(host.id); restore = ""; open = false; queueMicrotask(() => opener?.focus()); };
 </script>
 
-<div class="new-comment">
+<div class="new-comment" bind:this={box}>
   {#if open}
     <Composer {draft} onText={typed} inline={e => failureText(POST_FAILED, e)} onCancel={close} onSubmit={async body => { await postWhole(host, version, body); close(); }} />
   {:else}

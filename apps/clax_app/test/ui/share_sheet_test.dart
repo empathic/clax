@@ -262,8 +262,8 @@ void main() {
     await pick(
       tester,
       const ValueKey('share-link-access'),
-      'Can comment',
-      shows: picked(const ValueKey('share-link-access'), 'Can comment'),
+      'Anyone can comment',
+      shows: picked(const ValueKey('share-link-access'), 'Anyone can comment'),
     );
     expect(copy.linkAccess, 'commenter');
 
@@ -872,4 +872,43 @@ void main() {
     await copyToClipboard('https://clax.example/a/x');
     expect(got, 'https://clax.example/a/x');
   });
+
+  testWidgets(
+    'displays and selects registered_commenter link access without crashing',
+    (tester) async {
+      setUpRemote(null, 'link');
+      copy.linkAccess = 'registered_commenter';
+      await open(tester);
+      expect(
+        picked(
+          const ValueKey('share-link-access'),
+          'Signed-in users can comment',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.text(
+          'Anyone with the link can open it; commenting requires signing in.',
+        ),
+        findsOneWidget,
+      );
+      await pick(
+        tester,
+        const ValueKey('share-link-access'),
+        'Can view',
+        shows: picked(const ValueKey('share-link-access'), 'Can view'),
+      );
+      expect(copy.linkAccess, 'viewer');
+      await pick(
+        tester,
+        const ValueKey('share-link-access'),
+        'Signed-in users can comment',
+        shows: picked(
+          const ValueKey('share-link-access'),
+          'Signed-in users can comment',
+        ),
+      );
+      expect(copy.linkAccess, 'registered_commenter');
+    },
+  );
 }

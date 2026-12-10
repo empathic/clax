@@ -1661,10 +1661,22 @@ app's versions with the bundle each carries.
   carry `comments`, and each change is a `comments` event on the
   artifact's stream topic. `GET /api/artifacts/<id>` and the page's
   bootstrap also carry `may_resolve`: whether the caller may resolve the
-  artifact's threads (below), and `may_edit`: whether the caller may edit
+  artifact's threads (below), `may_edit`: whether the caller may edit
   it (the owner, on a hosted daemon when the owner's rights `update` it,
   and a signed-in person whose rights `update` it; never a guest or a
-  person's agent). While it
+  person's agent), `comment_gate` (`allowed`, `guest_name_required`,
+  `sign_in_required`, or `forbidden`: whether the caller's identity and
+  rights permit commenting, orthogonal to the `comments` switch), and
+  `may_comment` (`true` when `comment_gate` is `allowed` and `comments`
+  is on). On a hosted daemon, `PUT /api/hosted/artifacts/<id>/link` accepts
+  `viewer`, `registered_commenter` (anyone with the link reads; only
+  signed-in registered members may comment, reply, or send), `commenter`,
+  or `null`. `GET /api/hosted/me` and `GET /api/hosted/signin-links/<code>`
+  include `github_login` when a GitHub account is linked. On a hosted
+  daemon with GitHub login enabled, `POST /api/hosted/waitlist {email}`
+  (browser-only, same-origin, rate-limited) idempotently records an email
+  for non-GitHub sign-up notification and answers `{"ok": true}` with
+  `Cache-Control: no-store`. While it
   is off, a new thread or comment is refused 403 `comments_off` to
   everyone, the owner included (read in the write's own transaction; a
   keyed resend still answers what it made), so Can comment acts as Can
@@ -6828,6 +6840,7 @@ router), and a test fails when it differs:
 | `PUT /api/admin/queues` | Denied | yes: 403 `not_for_agents` |
 | `POST /api/admin/shutdown` | Denied | no |
 | `GET /api/admin/usage` | Denied | yes: 403 `not_for_agents` |
+| `GET /api/admin/waitlist` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/admin/web` | Denied | yes: 403 `not_for_agents` |
 | `PUT /api/admin/web` | Denied | yes: 403 `not_for_agents` |
 | `DELETE /api/admin/web/token` | Denied | yes: 403 `not_for_agents` |
@@ -10587,6 +10600,7 @@ handle, `*system` as "Clax".
 | `GET`/`PUT /api/admin/provider`, `PUT`/`DELETE …/key`, `POST …/test`, `GET …/models` | admins | `view.admin {page: provider\|provider.test\|provider.models}`, `admin.provider`, `admin.key` (scope `instance`) |
 | `GET`/`PUT /api/admin/web`, `PUT`/`DELETE /api/admin/web/token`; the answer's `configured` is `{search, fetch}`, which operations the host's source can perform now (the Worker: both; a daemon: fetch always, search once a Cloudflare account ID and token are set); `unavailable` is null, or the reason web use is off whatever the credentials, with both of `configured` false: the instance's configured public origin or site domain names no host, so it could not refuse a fetch of its own hosts (the reason quotes the value, and holds for the life of the process), or the host found its source cannot run where it runs (a Worker whose AI binding throws under `wrangler dev --local`); the first holds over the second; `checking` is true while the host's check of its source is still running (the Worker waits for it at most 2 s before answering) | admins | `view.admin {page: web}`, `admin.provider`, `admin.key` (scope `cloudflare`) |
 | `GET`/`PUT /api/admin/pricing`, `POST`/`DELETE …/models`, `POST …/tokenulator`, `GET /api/admin/usage?week=` | admins | `view.admin {page: pricing\|usage}`, `admin.cost_line` |
+| `GET /api/admin/waitlist?limit=&offset=` | admins | `view.admin {page: waitlist}` |
 | `POST /api/admin/pricing/catalog/refresh` | admins | — (it replaces the cached public price catalog alone) |
 | `GET /api/audit?…`, `GET /api/audit/<seq>` | admins every event (on a hosted Clax every event but those naming an artifact out of their own reach), anyone else their scope (Toolpath journal, "Kinds"); a live page's events the owner's alone | `view.audit {filters}` |
 | `GET /api/toolpath/export` | the owner, and admins (live pages refused); on a hosted Clax each exports their own reach | — |

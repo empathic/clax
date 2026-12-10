@@ -199,7 +199,7 @@ impl Store {
             || self.with_tx(|tx| Ok(linked(tx, user.id)?.is_some_and(|(_, owner, _)| owner)))?;
         if as_owner {
             if self.hosted_needs_setup()? {
-                let signed = self
+                let mut signed = self
                     .hosted_setup_via(ctx, user.display(), SignInVia::GitHub, &extra)
                     .or_else(|e| match code_of(&e) {
                         Some("name_taken" | "invalid_name") => {
@@ -209,6 +209,7 @@ impl Store {
                     })?;
                 let id = signed.who.viewer.id.clone();
                 self.with_tx(|tx| link(self, tx, user, &id).map(drop))?;
+                signed.who.github_login = Some(user.login.clone());
                 return Ok((signed, GitHubOutcome::Owner));
             }
             // The owner's name follows the account's, when it is free.

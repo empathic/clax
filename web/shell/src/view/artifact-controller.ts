@@ -3,7 +3,7 @@
 // gives it.
 import { type Anchor, type AnchorResult, INDEX_FILE, type ShellToBridge } from "../../../bridge/src/protocol";
 import { approveCapabilities } from "../caps/approval";
-import { ApiError, type Artifact, type Attention, type ContentSecurityPolicy, type PendingCapabilities, type SampleStatus, type TagRef, type Version, getArtifact, getToken } from "../api";
+import { ApiError, type Artifact, type Attention, type CommentGate, type ContentSecurityPolicy, type PendingCapabilities, type SampleStatus, type TagRef, type Version, getArtifact, getToken } from "../api";
 import { getDrafts, getSampleStatus, putLooked, putSeen } from "./view-api";
 import { acceptByeFromFrame, acceptFromFrame, acceptSiteState, helloMatches, sendToFrame } from "../bridge-link";
 import type { Declared } from "../caps/availability";
@@ -194,6 +194,17 @@ export function commentsOff(s: ViewState): boolean {
   return s.data?.artifact.comments === false;
 }
 
+/** Caller's commenting gate, orthogonal to the artifact's Comments switch. */
+export function commentGate(s: ViewState): CommentGate {
+  const a = s.data?.artifact;
+  return a?.comment_gate ?? (a?.may_comment === false ? "forbidden" : "allowed");
+}
+
+/** Sign-in link that returns to this page once signed in. */
+export function signInForHere(): string {
+  return `/signin?next=${encodeURIComponent(location.pathname + location.search + location.hash)}`;
+}
+
 /** The artifact and its site are known: the islands show. */
 /** How the declaration in force `next` differs from `served`, the one a
  * frame was served: "removed" when a name or a `net` host it had is gone,
@@ -330,6 +341,7 @@ export class ArtifactController {
   /** The thread a viewer asked to reopen before naming itself, reopened if it
    * names itself within REOPEN_NAME_MS, unless it closed the prompt with no name. */
   private reopenAfterName: { id: string; until: number } | null = null;
+  private commentAfterName = false;
   // A page anchors threads itself (comments.customAnchors): pins come from
   // its placements only, and the frame is not asked to resolve anchors.
   private customLive = false;
@@ -793,6 +805,7 @@ export class ArtifactController {
           onSampleCalls: (n: number, cap: number | null) => this.set({ sampleCalls: { n, cap } }),
           spectating: () => this.s.spectator !== null,
           commentsOff: () => commentsOff(this.s),
+          commentGate: () => commentGate(this.s),
           journal: () => this.dbJournal,
         };
       }));
@@ -1732,15 +1745,28 @@ export class ArtifactController {
     this.set({ batchBusy: false });
   }
 
+  private patchArtifact(patch: Partial<Artifact>, extra?: (s: ViewState, next: ViewState) => Partial<ViewState>): void {
+    this.set(s => {
+      if (!s.data) return {};
+      const next: ViewState = { ...s, data: { ...s.data, artifact: { ...s.data.artifact, ...patch } } };
+      return { data: next.data, ...extra?.(s, next) };
+    });
+  }
+
   /** The artifact's Comments switch is now `on` (the Share dialog changed
    * it, or the daemon refused a comment `comments_off`): off, comment mode
    * ends and the open composer closes. */
   noteComments(on: boolean): void {
-    this.set(s => s.data ? { data: { ...s.data, artifact: { ...s.data.artifact, comments: on } }, ...!on && { commenting: false, draft: null } } : {});
+    this.patchArtifact({ comments: on, may_comment: on && commentGate(this.s) === "allowed" }, () => (on ? {} : { commenting: false, draft: null }));
   }
-  /** Takes a `comments_off` refusal as the switch turned off, and rethrows `e`. */
+  /** Takes `comments_off`, `guest_name_required` and `sign_in_required`
+   * refusals into view state without dropping typed drafts, and rethrows `e`. */
   refused(e: unknown): never {
-    if (e instanceof ApiError && e.code === "comments_off") this.noteComments(false);
+    if (e instanceof ApiError) {
+      if (e.code === "comments_off") this.noteComments(false);
+      else if (e.code === "guest_name_required") this.patchArtifact({ comment_gate: "guest_name_required", may_comment: false }, () => ({ menu: "people", askName: "comment" }));
+      else if (e.code === "sign_in_required") this.patchArtifact({ comment_gate: "sign_in_required", may_comment: false }, () => ({ commenting: false }));
+    }
     throw e;
   }
 
@@ -1758,13 +1784,29 @@ export class ArtifactController {
 
   // ---- intents ----
 
+  private commentReady(s: ViewState): boolean {
+    return !s.data?.artifact.live && !s.spectator && !commentsOff(s) && s.showDraft === null;
+  }
+
   /** Whether the view can enter comment mode: not on a live page (its
    * comments come from Chrome with the Clax extension), for a spectator,
-   * with Comments off, or while an agent's draft is shown. */
-  mayComment(s: ViewState = this.s): boolean { return !s.data?.artifact.live && !s.spectator && !commentsOff(s) && s.showDraft === null; }
+   * with Comments off, while an agent's draft is shown, or when the caller's
+   * comment gate does not allow commenting. */
+  mayComment(s: ViewState = this.s): boolean {
+    return this.commentReady(s) && commentGate(s) === "allowed";
+  }
 
-  /** The Comment button and C; nothing where `mayComment` is false. */
-  toggleComment(): void { if (this.mayComment()) { this.resumeAfter = null; this.set(s => ({ commenting: !s.commenting })); } }
+  /** The Comment button and C: opens the name prompt when a guest name is
+   * required, otherwise toggles comment mode when `mayComment` is true. */
+  toggleComment(): void {
+    if (!this.s.deleted && this.commentReady(this.s) && commentGate(this.s) === "guest_name_required") {
+      this.commentAfterName = true;
+      this.set({ menu: "people", askName: "comment" });
+    } else if (this.mayComment()) {
+      this.resumeAfter = null;
+      this.set(cur => ({ commenting: !cur.commenting }));
+    }
+  }
 
   /** A page's `shell.commentMode(on)`: enters comment mode, or leaves it
    * unless the composer holds typed text, and says whether comment mode is
@@ -1861,8 +1903,8 @@ export class ArtifactController {
   }
 
   /** Opens menu `m` from the top bar, or closes it when open. */
-  openMenu(m: "versions" | "people"): void { this.set(s => ({ menu: s.menu === m ? null : m, askName: null })); }
-  closeMenu(): void { this.set({ menu: null, askName: null }); }
+  openMenu(m: "versions" | "people"): void { this.commentAfterName = false; this.set(s => ({ menu: s.menu === m ? null : m, askName: null })); }
+  closeMenu(): void { this.commentAfterName = false; this.set({ menu: null, askName: null }); }
   /** The name prompt closed with no name given: the reopen it was for is forgotten. */
   forgetReopen(): void { this.reopenAfterName = null; }
 
@@ -1946,13 +1988,33 @@ export class ArtifactController {
     else if (moved === "added" && !this.s.declarationStale) this.set({ declarationStale: true });
     else if (moved === "same" && this.s.declarationStale) this.set({ declarationStale: false });
   }
-  /** Refetches the artifact and takes the fields about approval from the answer. */
+  /** Syncs mutable access and comments fields from a fresh artifact response. */
+  syncArtifact(a: Artifact): void {
+    this.patchArtifact(
+      { comments: a.comments, comment_gate: a.comment_gate, may_comment: a.may_comment, may_resolve: a.may_resolve, may_edit: a.may_edit, may_fork: a.may_fork },
+      (_s, next) => (this.mayComment(next) ? {} : { commenting: false }),
+    );
+  }
+  /** Refetches the artifact and takes its approval and access fields from the answer. */
   private async refetchArtifact(): Promise<void> {
     const t = this.approvalTicket();
-    try { this.takeApproval(t, (await getArtifact(this.id)).artifact); } catch { /* the next event or reload shows it */ }
+    try {
+      const a = (await getArtifact(this.id)).artifact;
+      this.takeApproval(t, a);
+      this.syncArtifact(a);
+    } catch { /* the next event or reload shows it */ }
   }
   setMe(v: Viewer): void {
     this.set({ me: v });
+    if (v.display_name && v.public_id && commentGate(this.s) === "guest_name_required") {
+      const want = this.commentAfterName;
+      this.commentAfterName = false;
+      this.patchArtifact({ comment_gate: "allowed", may_comment: !commentsOff(this.s) }, (s, next) => ({
+        ...s.askName === "comment" && { askName: null, menu: null },
+        ...want && this.mayComment(next) && { commenting: true },
+      }));
+      void this.refetchArtifact();
+    }
     const r = this.reopenAfterName;
     if (!r || !v.display_name) return;
     this.reopenAfterName = null;
@@ -2066,9 +2128,6 @@ export class ArtifactController {
       this.app?.posted(thread);
     } catch (e) {
       void report(Promise.reject(e), POST_FAILED, this.noticeFor(POST_FAILED));
-      // A hosted daemon's visitor comments once named (a guest): the people
-      // menu holds the name field.
-      if (e instanceof ApiError && e.code === "guest_name_required") this.set({ menu: "people" });
       this.refused(e);
     }
   }

@@ -57,6 +57,8 @@
     readOnly?: boolean;
     /** No reply box (the artifact's comments are off); Resolve, Send and Reopen stay. */
     noReply?: boolean;
+    /** No Resolve or Reopen buttons (the viewer cannot resolve threads here). */
+    noResolve?: boolean;
     /** No Send (the viewer may not send here now); Resolve and Reopen stay. */
     noSend?: boolean;
     /** Other people writing a reply here now (the live layers), given the thread's ID. */
@@ -69,7 +71,7 @@
     /** `onReply` may answer a promise: the box empties once it settles well, and keeps the text, saying why, when it rejects. */
     onSelect(t: Thread): void; onSend(t: Thread): void; onResolve(t: Thread): void; onReply(t: Thread, body: string): void | Promise<unknown>; onHover?(t: Thread | null): void;
   };
-  let { t, n, now, me, selected, file, history, outdated, agent, when, marker = null, versions = [], onSeen, checked = false, onToggle, send: sendButton, fold, badge, meta, tools, clip, readOnly: ro = false, noReply = false, noSend = false, writers, onReplyText, draft = "", onSelect, onSend, onResolve, onReply, onHover }: Props = $props();
+  let { t, n, now, me, selected, file, history, outdated, agent, when, marker = null, versions = [], onSeen, checked = false, onToggle, send: sendButton, fold, badge, meta, tools, clip, readOnly: ro = false, noReply = false, noResolve = false, noSend = false, writers, onReplyText, draft = "", onSelect, onSend, onResolve, onReply, onHover }: Props = $props();
   // A thread whose link ended is history here: read-only.
   const readOnly = $derived(ro || !!t.linked?.unlinked);
   const tag = $derived(linkTag(t));
@@ -257,10 +259,10 @@
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="actions" onclick={e => e.stopPropagation()}>
     {#if readOnly}{:else if t.status === "open"}
-      <button onclick={e => { hint = guardedAction(e, "resolve", () => onResolve(t)); }}>Resolve</button>
+      {#if !noResolve}<button onclick={e => { hint = guardedAction(e, "resolve", () => onResolve(t)); }}>Resolve</button>{/if}
       {#if (!t.sent_to_agent || stranded) && !noSend}{#if sendButton}{@render sendButton(guardSend)}{:else}<button class="primary" onclick={e => { guardSend(e, () => onSend(t)); }}>Send to {agent}</button>{/if}{/if}
     {:else}
-      <button onclick={e => { hint = guardedAction(e, "reopen", () => onResolve(t)); }}>Reopen</button>
+      {#if !noResolve}<button onclick={e => { hint = guardedAction(e, "reopen", () => onResolve(t)); }}>Reopen</button>{/if}
     {/if}
     {@render tools?.(t)}
   </div>

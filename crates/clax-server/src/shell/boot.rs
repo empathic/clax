@@ -347,15 +347,23 @@ pub async fn assemble(
                 json!(crate::routes::content_security_policy::of(st, &lookup)?);
             // Whether the caller may edit it, as `GET /api/artifacts/<id>`
             // says.
+            let caller_ref = caller
+                .as_ref()
+                .unwrap_or(&clax_http::auth::Caller::Anonymous);
             artifact["may_edit"] = json!(crate::routes::artifacts::browser_edits(
                 st,
-                caller
-                    .as_ref()
-                    .unwrap_or(&clax_http::auth::Caller::Anonymous),
+                caller_ref,
                 member.as_ref(),
                 hosted,
                 a.id.as_str(),
             )?);
+            let gate = clax_http::hosted::comment_gate(
+                st,
+                caller_ref,
+                member.as_ref(),
+                hosted,
+                a.id.as_str(),
+            )?;
             let may_fork = match caller {
                 Ok(c) if a.kind != clax_core::live::KIND_LIVE => {
                     crate::routes::artifacts::fork_refusal(st, &c, member_rights.as_deref(), &a.id)?
@@ -366,6 +374,10 @@ pub async fn assemble(
             artifact["may_fork"] = json!(may_fork);
             // As `GET /api/artifacts/<id>` says.
             crate::routes::app_bundles::stamp_app_fields(st, &a, &mut artifact)?;
+            let comments_on = artifact["comments"].as_bool().unwrap_or(true);
+            artifact["comment_gate"] = json!(gate);
+            artifact["may_comment"] =
+                json!(gate == clax_http::hosted::CommentGate::Allowed && comments_on);
             // As `GET /api/artifacts/<id>` says.
             crate::routes::app_bundles::stamp_capabilities(st, &a, may_approve, &mut artifact)?;
             // Who started it from a brief, as `GET /api/artifacts/<id>` says.
