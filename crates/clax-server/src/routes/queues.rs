@@ -416,12 +416,13 @@ fn maker_of(st: &Store, qid: &str) -> clax_core::Result<String> {
         .unwrap_or_else(|| OWNER_MEMBER.to_string()))
 }
 
-/// Whether people sign in here with GitHub: a hosted Clax. Only there
-/// can a GitHub login added to a queue ever become a member, so it is
-/// both the members listing's `github_logins` and what
-/// [`add_member`] asks before keeping an invite.
+/// Whether people sign in here with GitHub: a hosted Clax with GitHub
+/// sign-in set up ([`clax_http::hosted::Hosted::github`]). Only there can
+/// a GitHub login added to a queue ever become a member, so it is both
+/// the members listing's `github_logins` and what [`add_member`] asks
+/// before keeping an invite.
 fn github_sign_in(s: &AppState) -> bool {
-    s.hosted.is_some()
+    s.hosted.as_ref().is_some_and(|h| h.github.is_some())
 }
 
 /// `GET /api/queues/<qid>/members` → `{members: [{public_id, name, role,
@@ -483,10 +484,11 @@ pub struct AddMemberBody {
 /// a member gets an `access` inbox item, at once or at that sign-in. 400
 /// `invalid_login` (not 1 to 39 letters, digits or hyphens, or starting
 /// with a hyphen); 400 `queue_maker` for the maker's login; 404
-/// `not_found` for a blocked account's or a revoked person's; 400
+/// `not_found` for a blocked account's or a revoked person's; 429
 /// `limit_reached` past 100 waiting; 409 `github_sign_in_off` where no
-/// one signs in with GitHub ([`github_sign_in`]: a local Clax), whose
-/// invite could never bind, so nothing is kept.
+/// one signs in with GitHub ([`github_sign_in`]: a local Clax, or a
+/// hosted one without GitHub sign-in), whose invite could never bind, so
+/// nothing is kept.
 pub async fn add_member(
     State(s): State<AppState>,
     d: DeniedToGrants,

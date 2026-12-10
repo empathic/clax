@@ -942,6 +942,29 @@ impl Hosted {
     async fn new() -> Hosted {
         let clock = Arc::new(ManualClock::at("2026-11-24T10:00:00Z"));
         let ts = TestServer::spawn_hosted(clock, Some("the setup secret")).await;
+        Hosted::on(ts)
+    }
+
+    /// [`Hosted::new`] where people sign in with GitHub too. No test here
+    /// signs anyone in through it, so its GitHub is never called.
+    async fn with_github() -> Hosted {
+        let clock = Arc::new(ManualClock::at("2026-11-24T10:00:00Z"));
+        let limits: Arc<dyn clax_core::working::Clock> = clock.clone();
+        let ts = TestServer::spawn_hosted_with(clock, Some("the setup secret"), move |s| {
+            let origin = format!("http://localhost:{}", s.port);
+            let github =
+                clax_http::github::GitHub::new("the-client", "the-client-secret", None, None, None);
+            let h = clax_http::hosted::Hosted::new(&origin, Some("the setup secret"))
+                .unwrap()
+                .with_clock(limits)
+                .with_github(github, 100);
+            s.hosted = Some(Arc::new(h));
+        })
+        .await;
+        Hosted::on(ts)
+    }
+
+    fn on(ts: TestServer) -> Hosted {
         let raw = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -1123,12 +1146,42 @@ async fn on_a_hosted_clax_members_make_queues_once_an_administrator_says_so() {
     );
 }
 
-/// On a hosted Clax an admin adds a teammate by GitHub login: one signed
-/// in here is a member at once, anyone else is listed `pending` until
-/// removed or bound.
+/// A hosted Clax where no one signs in with GitHub keeps no invite either:
+/// it could never bind.
+#[tokio::test]
+async fn a_hosted_clax_without_github_sign_in_adds_no_github_login() {
+    let h = Hosted::new().await;
+    let owner = h.owner().await;
+    let (s, v) = h
+        .call(&owner, Method::POST, "/api/queues", json!({"name": "Bugs"}))
+        .await;
+    assert_eq!(s, 201, "{v}");
+    let qid = v["queue"]["id"].as_str().unwrap().to_string();
+    let members = format!("/api/queues/{qid}/members");
+    let (s, v) = h
+        .call(
+            &owner,
+            Method::PUT,
+            &members,
+            json!({"github_login": "octo-cat", "role": "triage"}),
+        )
+        .await;
+    assert_eq!((s, code(&v)), (409, "github_sign_in_off"), "{v}");
+    let (_, v) = h.call(&owner, Method::GET, &members, Value::Null).await;
+    assert_eq!(
+        (&v["pending"], &v["github_logins"]),
+        (&json!([]), &json!(false)),
+        "{v}"
+    );
+    assert!(h.ts.store.queue_invites(&qid).unwrap().is_empty());
+}
+
+/// On a hosted Clax where people sign in with GitHub an admin adds a
+/// teammate by GitHub login: one signed in here is a member at once, anyone
+/// else is listed `pending` until removed or bound.
 #[tokio::test]
 async fn on_a_hosted_clax_members_are_added_by_github_login_at_once_or_pending() {
-    let h = Hosted::new().await;
+    let h = Hosted::with_github().await;
     let owner = h.owner().await;
     let (s, v) = h
         .call(&owner, Method::POST, "/api/queues", json!({"name": "Bugs"}))
