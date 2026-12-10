@@ -34,8 +34,9 @@ pub struct Hosted {
 
 #[derive(Default)]
 struct State {
-    /// The tools of each hosted Clax reached, by origin.
-    tools: BTreeMap<String, ClaxTools>,
+    /// The tools of each hosted Clax reached, by origin, with the token
+    /// they send.
+    tools: BTreeMap<String, (Secret, ClaxTools)>,
     /// The origin each artifact seen on a hosted Clax is on, and each
     /// question or approval asked there, by its ID.
     artifacts: BTreeMap<String, String>,
@@ -101,15 +102,18 @@ impl Hosted {
     }
 
     /// The state, with the tools of every hosted Clax whose sign-in is gone
-    /// (removed, or refused there) dropped: they send its token no more.
-    /// The IDs seen there still name it, to say to sign in again.
+    /// (removed, refused there, or replaced with another token) dropped:
+    /// they send its token no more. The IDs seen there still name it, to
+    /// say to sign in again.
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let gone: Vec<String> = st
             .tools
-            .keys()
-            .filter(|origin| SignIn::load(&self.home, origin).is_none())
-            .cloned()
+            .iter()
+            .filter(|(origin, (token, _))| {
+                SignIn::load(&self.home, origin).is_none_or(|s| s.token.expose() != token.expose())
+            })
+            .map(|(origin, _)| origin.clone())
             .collect();
         for origin in gone {
             st.tools.remove(&origin);
@@ -118,19 +122,28 @@ impl Hosted {
     }
 
     /// The tools of the hosted Clax `sign_in` is to, made by `make` on
-    /// first use.
+    /// first use, and again once the sign-in's token is another.
     pub fn tools(&self, sign_in: &SignIn, make: impl FnOnce() -> ClaxTools) -> ClaxTools {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if !st.tools.contains_key(&sign_in.origin) {
+        let held = st
+            .tools
+            .get(&sign_in.origin)
+            .is_some_and(|(token, _)| token.expose() == sign_in.token.expose());
+        if !held {
             st.tokens.push(sign_in.token.clone());
-            st.tools.insert(sign_in.origin.clone(), make());
+            let made = (sign_in.token.clone(), make());
+            st.tools.insert(sign_in.origin.clone(), made);
         }
-        st.tools[&sign_in.origin].clone()
+        st.tools[&sign_in.origin].1.clone()
     }
 
     /// The tools of every hosted Clax reached, by origin.
     pub fn reached(&self) -> Vec<ClaxTools> {
-        self.state().tools.values().cloned().collect()
+        self.state()
+            .tools
+            .values()
+            .map(|(_, t)| t.clone())
+            .collect()
     }
 
     /// Keeps `local`, the tools of the session's own Clax, for the tools
@@ -146,7 +159,7 @@ impl Hosted {
         let hosted = st.tools.iter().filter(|(o, _)| o.as_str() != origin);
         st.local
             .iter()
-            .chain(hosted.map(|(_, t)| t))
+            .chain(hosted.map(|(_, (_, t))| t))
             .cloned()
             .collect()
     }
@@ -293,5 +306,50 @@ mod tests {
         assert_eq!(hosted.heard_of("8r4m2nqy3c5v").as_deref(), Some(b));
         hosted.heard("not an id", b);
         assert_eq!(hosted.heard_of("not an id"), None);
+    }
+
+    #[test]
+    fn a_sign_in_replaced_with_another_token_gets_new_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path().join("home"));
+        let hosted = Hosted::new(home.clone());
+        let sign_in = |token: &str| SignIn {
+            origin: "https://clax.example".into(),
+            token: Secret::new(token.into()),
+            grant_id: "g1".into(),
+            person_id: None,
+            person_name: None,
+            signed_in_at: String::new(),
+        };
+        let made = std::cell::Cell::new(0);
+        let make = || {
+            made.set(made.get() + 1);
+            ClaxTools::new(
+                crate::client::DaemonClient::new("http://127.0.0.1:9".into(), String::new(), None),
+                "http://localhost:9".into(),
+                None,
+                std::path::PathBuf::new(),
+            )
+        };
+        let old = sign_in("cxa_old");
+        old.save(&home).unwrap();
+        hosted.tools(&old, make);
+        hosted.tools(&old, make);
+        assert_eq!(made.get(), 1);
+        assert_eq!(hosted.reached().len(), 1);
+
+        let new = sign_in("cxa_new");
+        new.save(&home).unwrap();
+        assert!(hosted.reached().is_empty());
+        hosted.tools(&new, make);
+        assert_eq!(made.get(), 2);
+        assert_eq!(hosted.reached().len(), 1);
+        let shown = hosted.redact(CallToolResult::success(vec![ContentBlock::text(
+            "cxa_old cxa_new",
+        )]));
+        assert_eq!(
+            shown.content[0].as_text().unwrap().text,
+            "[redacted] [redacted]"
+        );
     }
 }

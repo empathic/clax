@@ -2524,8 +2524,13 @@ async fn attempt_remote(
         let res = client.execute(attempt).await.map_err(|e| {
             let mut f = transport_error(e);
             if let ClientError::Unreachable(m) = &f.error {
+                let how = if signer.is_some() {
+                    " (connected with `clax connect`)"
+                } else {
+                    ""
+                };
                 f.error = ClientError::Unreachable(format!(
-                    "the remote Clax at {} (connected with `clax connect`): {m}",
+                    "the remote Clax at {}{how}: {m}",
                     remote.config.url
                 ));
             }
