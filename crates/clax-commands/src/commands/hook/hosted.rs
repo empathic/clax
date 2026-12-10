@@ -6,7 +6,7 @@
 //! unreachable never fails a turn or holds it up: it is left out, with a
 //! line in hooks.log.
 
-use super::{Agent, Event, HookDaemon, RemoteSession, VIA, request_timeout};
+use super::{Agent, CLIP_MARGIN, Event, HookDaemon, RemoteSession, VIA, request_timeout};
 use crate::client::Client;
 use clax_core::Home;
 use clax_core::hosted::SignIn;
@@ -57,12 +57,27 @@ pub(super) fn ask(
             let ledger = input.session_id.as_deref().and_then(|hsid| {
                 clax_core::hosted::stop_ledger(&home, &s.origin, agent.harness(), hsid)
             });
-            let answer = answer(remote, agent, event, &input, parent_pid, deadline, ledger)
-                .map(|a| a.map_err(|e| format!("{e:#}").replace(s.token.expose(), "[redacted]")));
+            let answer = answer(
+                remote,
+                agent,
+                event,
+                &input,
+                parent_pid,
+                own_deadline(deadline),
+                ledger,
+            )
+            .map(|a| a.map_err(|e| format!("{e:#}").replace(s.token.expose(), "[redacted]")));
             let _ = tx.send((s.origin, answer));
         });
     }
     Some(Asked { rx, waiting })
+}
+
+/// The deadline a hosted Clax's thread works to: [`CLIP_MARGIN`] ahead of
+/// the hook's, so what it takes is rendered and sent before
+/// [`Asked::gather`] stops waiting for it.
+fn own_deadline(deadline: Instant) -> Instant {
+    deadline.checked_sub(CLIP_MARGIN).unwrap_or(deadline)
 }
 
 /// What the hosted Clax `remote` answers `event`; `None` when this harness
@@ -263,6 +278,49 @@ mod tests {
             daemon.seen()[0].header("authorization"),
             Some("Bearer cxa_t")
         );
+    }
+
+    /// A hosted Clax's thread stops taking feedback and fetching clips a
+    /// whole margin before the hook stops waiting for it, so what it took
+    /// is rendered and sent in time, not marked delivered there and lost.
+    #[test]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "a hook's deadline is an Instant; the order of the two reads makes the check hold under any load"
+    )]
+    fn a_hosted_clax_is_done_a_margin_before_the_hook_stops_waiting() {
+        use clax_hooks::events::Daemon;
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path().join("ax"));
+        let sign_in = SignIn {
+            origin: "https://clax.example".into(),
+            token: clax_core::Secret::new("cxa_t".into()),
+            grant_id: "g1".into(),
+            person_id: None,
+            person_name: None,
+            signed_in_at: String::new(),
+        };
+        let client = Client::for_remote(Arc::new(sign_in.remote(&home)));
+        let input = HookInput::parse(r#"{"session_id":"c1"}"#);
+        let deadline = Instant::now() + Duration::from_secs(3600);
+        // As handle() asks gather(), then as the hosted thread asks.
+        let gather_waits = deadline
+            .saturating_duration_since(Instant::now())
+            .saturating_sub(CLIP_MARGIN);
+        let d = HookDaemon::new(
+            &client,
+            Event::Stop,
+            &input,
+            Agent::Claude,
+            1,
+            own_deadline(deadline),
+        );
+        let takes = d.time_left().unwrap();
+        assert!(
+            takes + CLIP_MARGIN <= gather_waits,
+            "{takes:?} {gather_waits:?}"
+        );
+        assert!(takes > Duration::ZERO);
     }
 
     /// One the session is not registered with says nothing and is not an
