@@ -271,11 +271,12 @@ fn the_watchdog_is_a_multiple_of_the_budget_with_a_floor() {
 
 #[test]
 fn the_job_carries_the_limits_the_driver_applies() {
+    let script = Script::new("my script", "return 1");
     let job: Value = serde_json::from_str(&job_json(
         &["echo".to_string()],
         &Limits::default(),
         "my script",
-        None,
+        &script,
     ))
     .unwrap();
     assert_eq!(job["ops"], json!(["echo"]));
@@ -285,15 +286,15 @@ fn the_job_carries_the_limits_the_driver_applies() {
     assert_eq!(job["truncated"], LOGS_TRUNCATED);
     assert_eq!(job["file"], "my script");
     assert!(job.get("nowMs").is_none() && job.get("seed").is_none());
-    let det = clax_bot_sandbox::Determinism {
-        now_ms: 1_700_000_000_000,
-        seed: 7,
-    };
+    assert!(job.get("claxError").is_none());
+    let script = script
+        .with_determinism(1_700_000_000_000, 7)
+        .with_clax_error();
     let job: Value =
-        serde_json::from_str(&job_json(&[], &Limits::default(), "s", Some(det))).unwrap();
+        serde_json::from_str(&job_json(&[], &Limits::default(), "s", &script)).unwrap();
     assert_eq!(
-        (&job["nowMs"], &job["seed"]),
-        (&json!(1_700_000_000_000i64), &json!(7))
+        (&job["nowMs"], &job["seed"], &job["claxError"]),
+        (&json!(1_700_000_000_000i64), &json!(7), &json!(true))
     );
 }
 

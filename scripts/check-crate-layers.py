@@ -71,9 +71,11 @@ ALLOWED = {
     "clax-http": REALTIME | SAMPLE | BOT,
     # The native sandbox, optional (`native-sandbox`).
     "clax-server": HTTP | MCP | {"clax-bot-js"},
-    # The commands read surface definitions themselves (`clax bot surface`),
-    # which needs no daemon: clax-surface depends on no workspace crate.
-    "clax-commands": STORE | MCP | HOOKS | {"clax-surface"},
+    # The commands read surface definitions themselves (`clax bot surface`)
+    # and check a clax's packs (`clax pack check`), which need no daemon:
+    # clax-surface depends on no workspace crate, clax-pack on the core
+    # and clax-surface.
+    "clax-commands": STORE | MCP | HOOKS | {"clax-surface", "clax-pack"},
     "clax-cli": SERVER | COMMANDS | {"clax-embedded"},
     # The core inside the Clax app's process, behind four C functions:
     # what `clax serve` runs, without its listener, and no command.
@@ -97,6 +99,10 @@ ALLOWED = {
     # ClaxBot surface definitions: the model, the .d.ts reader, the checks
     # and the printers, pure and for both targets.
     "clax-surface": set(),
+    # Packs of a clax (the Pack API): their model, static checks and hash,
+    # pure and for both targets, over the core's document paths and the
+    # surface definitions.
+    "clax-pack": CORE | {"clax-surface"},
     "clax-bot-js": {"clax-bot-sandbox", "clax-rquickjs-core"},
     # ClaxBot's run loop: the script API, prompts, the step state machine
     # and its driver, over the store, the Messages client and the sandbox

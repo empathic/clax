@@ -1254,3 +1254,100 @@ async fn a_pushed_clax_json_declares_the_version_as_a_publish_would() {
         Some(r#"{"capabilities": {}}"#)
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pushed_clax_json_may_name_packs_beside_or_without_capabilities() {
+    let f = fixture().await;
+    let caps = |n: u32| f.st.version_capabilities(f.id.as_str(), n).unwrap();
+    let reconcile = async || {
+        f.st.reconcile_pushes_async(DAEMON, &f.id, &Pusher::default())
+            .await
+            .unwrap()
+            .len()
+    };
+    let bot = r#"{"bot": {"packs": ["board"]}}"#;
+    f.write("clax.json", bot);
+    f.commit("Name a pack").await;
+    f.push_as(Pusher::default()).await;
+    assert_eq!(reconcile().await, 1);
+    assert_eq!(caps(2), serde_json::json!({}));
+    assert_eq!(f.read(2, "clax.json").await.as_deref(), Some(bot));
+    let both = r#"{"capabilities": {"db": {}}, "bot": {"packs": ["board", "notes"]}}"#;
+    f.write("clax.json", both);
+    f.commit("Declare db beside the packs").await;
+    f.push_as(Pusher::default()).await;
+    assert_eq!(reconcile().await, 1);
+    assert_eq!(caps(3), serde_json::json!({"db": {}}));
+    assert_eq!(f.read(3, "clax.json").await.as_deref(), Some(both));
+    // A publish's capabilities argument alone is written over the pushed
+    // file, keeping its packs.
+    let req: PublishRequest = serde_json::from_value(serde_json::json!({
+        "if_version": 3,
+        "capabilities": {},
+        "files": {"index.html": {"content": "<p>four</p>"}},
+    }))
+    .unwrap();
+    f.st.publish_version_async(DAEMON, &f.id, validate(req).unwrap(), None)
+        .await
+        .unwrap();
+    assert_eq!(caps(4), serde_json::json!({}));
+    let four = f.read(4, "clax.json").await.unwrap();
+    assert_eq!(
+        clax_core::manifest::read(four.as_bytes()).unwrap().bot,
+        Some(clax_core::manifest::Bot {
+            packs: vec!["board".into(), "notes".into()]
+        })
+    );
+    f.git
+        .text(&f.clone, &["pull", "-q", "origin", "main"])
+        .await;
+    // A bot member of the wrong shape is no manifest.
+    f.write("clax.json", r#"{"bot": {"packs": ["Board"]}}"#);
+    f.commit("Not a pack name").await;
+    f.push_as(Pusher::default()).await;
+    let bad = f.git.text(&f.clone, &["rev-parse", "HEAD"]).await;
+    assert_eq!(reconcile().await, 0);
+    assert_eq!(f.refusals(), [(bad, "invalid_manifest".to_string())]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pushed_change_of_the_packs_is_the_makers() {
+    let f = fixture().await;
+    let reconcile = async || {
+        f.st.reconcile_pushes_async(DAEMON, &f.id, &Pusher::default())
+            .await
+            .unwrap()
+            .len()
+    };
+    let board = r#"{"capabilities": {}, "bot": {"packs": ["board"]}}"#;
+    let rae = person(&f.st, "Rae");
+    may_publish(&f.st, &rae, &f.id);
+    // A first list, from one who does not administer the page, is no
+    // version.
+    f.write("clax.json", board);
+    f.commit("Rae names a pack").await;
+    f.push_as(as_person(&rae)).await;
+    let first = f.git.text(&f.clone, &["rev-parse", "HEAD"]).await;
+    assert_eq!(reconcile().await, 0);
+    assert_eq!(f.refusals(), [(first, "admin_only".to_string())]);
+    // The owner's is.
+    f.write("index.html", "<p>owner</p>");
+    f.commit("The owner names a pack").await;
+    f.push_as(Pusher::default()).await;
+    assert_eq!(reconcile().await, 1);
+    // Rae's commit that keeps the list is a version; one that changes it
+    // is not.
+    f.write("index.html", "<p>rae</p>");
+    f.commit("Rae's page").await;
+    f.push_as(as_person(&rae)).await;
+    assert_eq!(reconcile().await, 1);
+    f.write("clax.json", r#"{"bot": {"packs": ["board", "notes"]}}"#);
+    f.commit("Rae adds a pack").await;
+    f.push_as(as_person(&rae)).await;
+    let added = f.git.text(&f.clone, &["rev-parse", "HEAD"]).await;
+    assert_eq!(reconcile().await, 0);
+    assert_eq!(
+        f.refusals().last(),
+        Some(&(added, "admin_only".to_string()))
+    );
+}

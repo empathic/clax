@@ -1,0 +1,69 @@
+//! Packs: how a clax carries its own agents
+//! (`docs/superpowers/specs/2026-11-30-claxbot-packs/pack-api.md`, the
+//! Pack API reference, which this crate's documentation cites by
+//! section).
+//!
+//! A pack is a directory `packs/<name>/` of a clax: a manifest
+//! (`pack.json`), a surface (`surface.d.ts`), a library (`lib.js`), and
+//! its skills, agents and cases. This crate is what is a pure function of
+//! a clax's files:
+//!
+//! - [`check`] checks every pack of a clax, given its files in memory, by
+//!   path from its root, and the names a host's surface may not take
+//!   (`clax_surface::Reserved`, of Clax's own surface, which the caller
+//!   has), and answers a [`Report`]: each [`Refusal`], with its stable
+//!   [`Code`], its file, its [`Place`] and a message, in the order of
+//!   section 11, one at most for each file; each [`Pack`] as far as it
+//!   was read; and each [`ValidPack`], a pack that passed every check:
+//!   its [`Manifest`], its surface (a `clax_surface::Definition`), who
+//!   answers each operation ([`Answerers`]), its [`Library`], its
+//!   [`Skill`]s, [`Agent`]s and [`Case`]s, and its [`PackHash`]
+//!   (section 10), which only a valid pack has;
+//! - [`read_library`] reads `lib.js` as a module without running it
+//!   (section 8.3); [`Library::stripped`] is its text with the export
+//!   syntax blanked (S′ of section 8.4), and [`library_body`] the body
+//!   the sandbox runs for one call;
+//! - [`manifest::read`], [`read_skill`], [`read_agent`] and [`read_case`]
+//!   check one file each, and [`variant::check_write`] a write of a
+//!   variant (section 6.4);
+//! - [`CollectionPattern`] and [`covered`] are `needs.db`'s patterns and
+//!   whether they reach a collection (section 3);
+//! - [`pack_hash`] is the pack hash.
+//!
+//! It holds no file, clock or thread of its own, and builds for wasm32:
+//! reading a directory from disk is its caller's.
+
+mod check;
+pub mod collection;
+mod doc;
+mod entries;
+mod hash;
+mod library;
+pub mod manifest;
+mod refusal;
+mod settings;
+mod surface;
+pub mod text;
+pub mod variant;
+pub mod version;
+
+#[cfg(test)]
+#[warn(clippy::disallowed_methods)]
+mod tests;
+
+pub use check::{CLAX_JSON, PACKS_DIR, Pack, Report, ValidPack, check};
+pub use collection::{CollectionPattern, PatternError, covered};
+pub use entries::{
+    Agent, Case, Documents, Files, Limits, Outcome, Skill, Store, Text, read_agent, read_case,
+    read_skill,
+};
+pub use hash::{PackHash, pack_hash};
+pub use library::{
+    BODY_PREFIX, Export, Library, SHADOWED, library_body, read_library, strip_exports,
+};
+pub use manifest::Manifest;
+pub use refusal::{Code, Fail, Place, Refusal, Step};
+pub use settings::Settings;
+pub use surface::{Answerers, PASSED_ON, PackSurface, below, read_surface};
+pub use variant::{VARIANTS, Variant};
+pub use version::{SPOKEN, Version};

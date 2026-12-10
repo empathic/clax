@@ -2000,6 +2000,7 @@ async fn a_hosts_run_caps_are_held_within_the_instances(kept: Kept) {
         runs: Some(wire::RunSettings {
             max_steps: steps,
             max_run_minutes: minutes,
+            max_run_credits: None,
         }),
         ..Settings::default()
     };
@@ -2077,6 +2078,7 @@ async fn a_hosts_run_caps_do_not_cap_a_run_it_joined(kept: Kept) {
         runs: Some(wire::RunSettings {
             max_steps: Some(wire::Bound::At(2)),
             max_run_minutes: Some(wire::Bound::At(1)),
+            max_run_credits: None,
         }),
         ..Settings::default()
     };

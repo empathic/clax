@@ -1244,6 +1244,47 @@ pub fn url_host(url: &str) -> String {
     host.trim_end_matches('.').to_string()
 }
 
+/// A model tier, as `[bot.models]` names them: the model a ClaxBot run
+/// takes is the one its tier names. Ordered by how much a run may ask of
+/// its model: `quick < default < complex`.
+#[derive(
+    Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord, Hash,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum ModelTier {
+    Quick,
+    #[default]
+    Default,
+    Complex,
+}
+
+impl ModelTier {
+    /// Every tier, in order.
+    pub const ALL: [ModelTier; 3] = [ModelTier::Quick, ModelTier::Default, ModelTier::Complex];
+
+    /// `quick`, `default` or `complex`: the key under `[bot.models]`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ModelTier::Quick => "quick",
+            ModelTier::Default => "default",
+            ModelTier::Complex => "complex",
+        }
+    }
+
+    /// The tier named `s` ([`ModelTier::as_str`]).
+    #[must_use]
+    pub fn parse(s: &str) -> Option<ModelTier> {
+        ModelTier::ALL.into_iter().find(|t| t.as_str() == s)
+    }
+}
+
+impl std::fmt::Display for ModelTier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// `[bot.models]`: the model ID of each tier; none empty.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
@@ -1251,6 +1292,18 @@ pub struct BotModels {
     pub default: String,
     pub quick: String,
     pub complex: String,
+}
+
+impl BotModels {
+    /// The model ID `tier` names.
+    #[must_use]
+    pub fn of(&self, tier: ModelTier) -> &str {
+        match tier {
+            ModelTier::Quick => &self.quick,
+            ModelTier::Default => &self.default,
+            ModelTier::Complex => &self.complex,
+        }
+    }
 }
 
 impl Default for BotModels {
@@ -2397,6 +2450,24 @@ mod tests {
                 assert_eq!(c.serve_port().unwrap(), Some(7481), "{var}");
             }
         }
+    }
+
+    #[test]
+    fn model_tiers_are_ordered_and_parsed_by_their_names() {
+        use ModelTier::{Complex, Default, Quick};
+        assert!(Quick < Default && Default < Complex);
+        assert_eq!(ModelTier::default(), Default);
+        for t in ModelTier::ALL {
+            assert_eq!(ModelTier::parse(t.as_str()), Some(t));
+            assert_eq!(serde_json::to_value(t).unwrap(), t.as_str());
+        }
+        assert_eq!(ModelTier::parse("Quick"), None);
+        assert_eq!(ModelTier::parse("fast"), None);
+        let m = BotModels::default();
+        assert_eq!(
+            [m.of(Quick), m.of(Default), m.of(Complex)],
+            ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"]
+        );
     }
 
     #[test]
