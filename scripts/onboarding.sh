@@ -102,7 +102,7 @@ done
 show
 if [ -n "$as_clax_dev" ]; then
     # The port the stand-in took, which is the first free one without --port.
-    port="$(sed -n "s/^Starting clax.dev's Worker on :\([0-9]*\).*/\1/p" "$log" | head -n 1)"
+    port="$(sed -n -e "/^Starting clax.dev's Worker on :/{" -e "s/^Starting clax.dev's Worker on :\([0-9]*\).*/\1/p" -e q -e "}" "$log")"
     [ -n "$port" ] || { echo "clax onboarding: the stand-in's port is not in $log" >&2; exit 1; }
     echo "http://localhost:$port" >"$public"
 fi
