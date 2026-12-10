@@ -8,7 +8,7 @@
 //! [`events::tool_call_id`] from stdin as Claude Code writes it, and the
 //! calls it is matched against are made by the shim's own [`CallScope`].
 
-use clax_core::audit::ToolOutcome;
+use clax_core::audit::{ToolCallReport, ToolOutcome};
 use clax_core::working::ManualClock;
 use clax_hooks::events::{self, Daemon};
 use clax_hooks::input::HookInput;
@@ -98,11 +98,7 @@ async fn report_call(
 ) -> String {
     let args: Map<String, Value> = serde_json::from_str(args).unwrap();
     let scope = CallScope::begin(tool, Some(&args), None);
-    let mut report = scope.report(ToolOutcome::Ok);
-    let ended = ts.store.clock().now() - ended_ago;
-    let ms = chrono::SecondsFormat::Millis;
-    report.started_at = (ended - chrono::Duration::milliseconds(100)).to_rfc3339_opts(ms, true);
-    report.ended_at = ended.to_rfc3339_opts(ms, true);
+    let mut report = ended_on_the_clock(ts, scope.report(ToolOutcome::Ok), ended_ago);
     report.artifact_id = artifact.map(str::to_string);
     let res = ts
         .authed(
@@ -116,6 +112,20 @@ async fn report_call(
         .unwrap();
     assert_eq!(res.status(), 201);
     scope.header().call_id.clone()
+}
+
+/// `report` (a [`CallScope`]'s, whose times are the system clock's) as a
+/// call that ended `ended_ago` before now on the daemon's clock.
+fn ended_on_the_clock(
+    ts: &TestServer,
+    mut report: ToolCallReport,
+    ended_ago: Duration,
+) -> ToolCallReport {
+    let ended = ts.store.clock().now() - ended_ago;
+    let ms = chrono::SecondsFormat::Millis;
+    report.started_at = (ended - chrono::Duration::milliseconds(100)).to_rfc3339_opts(ms, true);
+    report.ended_at = ended.to_rfc3339_opts(ms, true);
+    report
 }
 
 /// [`report_call`] for a call that has just ended.
@@ -327,14 +337,14 @@ async fn a_call_that_ended_long_ago_or_has_a_harness_id_is_not_matched() {
     let args = r#"{"url_or_id":"k3m9q2w8x1ab"}"#;
     report_call(&ts, &sid, "read", args, Duration::from_secs(6), None).await;
     // A call that already carries a harness ID (as Pi's do).
-    let mut report = CallScope::begin(
+    let scope = CallScope::begin(
         "read",
         serde_json::from_str::<Map<String, Value>>(args)
             .ok()
             .as_ref(),
         None,
-    )
-    .report(ToolOutcome::Ok);
+    );
+    let mut report = ended_on_the_clock(&ts, scope.report(ToolOutcome::Ok), Duration::ZERO);
     report.harness_call_id = Some("toolu_known".into());
     let res = ts
         .authed(
@@ -486,7 +496,11 @@ async fn a_call_reported_while_the_hook_waits_is_matched() {
             ts.client
                 .post(format!("{}/api/sessions/{sid}/tool-calls", ts.base)),
         )
-        .json(&scope.report(ToolOutcome::Ok))
+        .json(&ended_on_the_clock(
+            &ts,
+            scope.report(ToolOutcome::Ok),
+            Duration::ZERO,
+        ))
         .send()
         .await
         .unwrap();
