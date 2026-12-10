@@ -199,8 +199,7 @@ export function onArtifactEvent(c: ArtifactController, e: ArtifactEvent): void {
   // An approval or a withdrawal, here or in another view: what is in force changed.
   if (e.type === "permissions") c.permissionsChanged();
   // A candidate's progress, and a version that may have been one.
-  if (e.type === "candidate") candidateEvent(c, e);
-  if (e.type === "version") loadCandidates(c);
+  if (e.type === "candidate" || e.type === "version") candidates(c, m => (e.type === "candidate" ? m.followCandidate(c, e) : m.loadCandidates(c)));
   if (e.type === "working") { c.workingAt = ++c.clock; c.set({ working: e.working }); }
   if (e.type === "drafts") { c.draftsAt = ++c.clock; c.draftsChanged(e.drafts); }
   // A name set in another view of this viewer (the owner's other browser,
@@ -217,7 +216,7 @@ export function onArtifactEvent(c: ArtifactController, e: ArtifactEvent): void {
   if (e.type === "resync" || e.type === "ready") {
     c.loadThreads();
     c.loadDrafts();
-    loadCandidates(c);
+    candidates(c, m => m.loadCandidates(c));
     c.reporter?.fetch();
     const t = ++c.clock;
     const tt = c.tagTicket();
@@ -234,46 +233,10 @@ export function onArtifactEvent(c: ArtifactController, e: ArtifactEvent): void {
   }
 }
 
-/** Each view's candidates reads: the ticket of its newest change (a read
- * started, or an event applied), and whether a read is in flight. */
-const candidateReads = new WeakMap<ArtifactController, { ticket: number; reading: boolean }>();
-function readsOf(c: ArtifactController): { ticket: number; reading: boolean } {
-  let r = candidateReads.get(c);
-  if (!r) candidateReads.set(c, (r = { ticket: 0, reading: false }));
-  return r;
-}
-
-/** Reads the artifact's candidates into the view; a refusal (a reader who
- * may not list them) leaves none, and the answer to a read older than the
- * view's newest change (another read, or an event applied since it
- * started) is dropped. */
-function loadCandidates(c: ArtifactController): void {
-  const r = readsOf(c);
-  const t = ++r.ticket;
-  r.reading = true;
-  import("./candidates-load").then(m => m.getCandidates(c.id)).then(list => {
-    if (t !== r.ticket) return;
-    r.reading = false;
-    if (!c.disposed) c.set({ candidates: list });
-  }, () => { if (t === r.ticket) r.reading = false; });
-}
-
-/** A candidate's progress: its line follows the event's state and counts
- * at once, and the list is read again as `onCandidateEvent` says (a
- * candidate that settled, one the view does not hold, or a read in flight
- * whose answer, which may predate the event, is dropped). */
-function candidateEvent(c: ArtifactController, e: Extract<ArtifactEvent, { type: "candidate" }>): void {
-  void import("./candidates-load").then(m => {
-    if (c.disposed) return;
-    const r = readsOf(c);
-    const { next, reread } = m.onCandidateEvent(c.state.get().candidates, e, r.reading);
-    if (next) {
-      r.ticket++;
-      r.reading = false;
-      c.set({ candidates: next });
-    }
-    if (reread) loadCandidates(c);
-  }, () => {});
+/** Runs `f` with the candidates' reads (`candidates-load.ts`), loaded on
+ * first use off the artifact entry. */
+function candidates(c: ArtifactController, f: (m: typeof import("./candidates-load")) => void): void {
+  void import("./candidates-load").then(m => { if (!c.disposed) f(m); }, () => {});
 }
 
 /** This viewer's name as `people` (a presence list) gives it, taken when it
