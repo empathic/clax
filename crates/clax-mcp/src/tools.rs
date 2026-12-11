@@ -1746,10 +1746,9 @@ impl ClaxTools {
         let made = hosted.tools(sign_in, || {
             let remote = std::sync::Arc::new(sign_in.remote(hosted.home()));
             let registration = self.client.registration().unwrap_or_default();
-            let mut client = DaemonClient::managed_remote(remote, registration);
-            if let Some(g) = &self.git {
-                client = client.with_git(g.clone());
-            }
+            // No git capture: a hosted Clax is not told this machine's
+            // repository ([`DaemonClient::sends_git`]).
+            let client = DaemonClient::managed_remote(remote, registration);
             ClaxTools {
                 client,
                 session: None,

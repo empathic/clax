@@ -492,6 +492,14 @@ impl DaemonClient {
         self.inner.remote.as_ref().is_some_and(|r| r.is_hosted())
     }
 
+    /// Whether this client's requests carry `x-clax-git`: never to a
+    /// hosted Clax, which is not told this machine's repository path,
+    /// remote or branch, as it is not told its working directory
+    /// ([`hosted_registration`]).
+    fn sends_git(&self) -> bool {
+        !self.is_hosted()
+    }
+
     /// For a remote daemon, the directory its clips are fetched into
     /// ([`DaemonClient::rewrite_clip_items`]); `None` otherwise.
     pub fn clip_cache(&self) -> Option<PathBuf> {
@@ -821,7 +829,7 @@ impl DaemonClient {
             Mode::DiscoverOnly => m.discover.clone(),
         };
         // The registration's git state, captured while the daemon is found.
-        let git = m.git.as_ref().map(|g| {
+        let git = m.git.as_ref().filter(|_| self.sends_git()).map(|g| {
             let cwd = Some(m.registration.cwd.as_str()).filter(|c| !c.is_empty());
             g.start(cwd)
         });
@@ -967,7 +975,11 @@ impl DaemonClient {
     /// every request but a `GET` waits for the capture, and a `GET` carries
     /// it once it is there, so reads made while it runs are not held up.
     async fn send_once(&self, req: reqwest::RequestBuilder) -> std::result::Result<Reply, Failure> {
-        let Some(call) = self.call.as_ref().filter(|c| c.has_git()) else {
+        let Some(call) = self
+            .call
+            .as_ref()
+            .filter(|c| c.has_git() && self.sends_git())
+        else {
             return self.attempt(req).await;
         };
         let (client, built) = req.build_split();
@@ -2909,7 +2921,23 @@ mod tests {
         let caller = own.as_caller(Some(http::HeaderValue::from_static("Bearer cxa_theirs")));
         assert_eq!(auth(&caller), ["Bearer cxa_theirs"]);
         let call = std::sync::Arc::new(crate::calls::CallScope::begin("list", None, None));
-        assert_eq!(auth(&caller.under(call)), ["Bearer cxa_theirs"]);
+        assert_eq!(auth(&caller.under(call.clone())), ["Bearer cxa_theirs"]);
+        // Git state goes to this machine's Clax and never to a hosted one.
+        assert!(own.sends_git() && own.under(call.clone()).sends_git());
+        let home = clax_core::Home::at(std::env::temp_dir().join("clax-sends-git"));
+        let hosted = clax_core::hosted::SignIn {
+            origin: "https://clax.example".into(),
+            token: clax_core::Secret::new("cxa_t".into()),
+            grant_id: "g1".into(),
+            person_id: None,
+            person_name: None,
+            signed_in_at: String::new(),
+        };
+        let there = super::DaemonClient::managed_remote(
+            std::sync::Arc::new(hosted.remote(&home)),
+            clax_core::RegisterSession::default(),
+        );
+        assert!(!there.sends_git() && !there.under(call).sends_git());
         assert!(auth(&own.as_caller(None)).is_empty());
         assert_eq!(auth(&own), ["Bearer own"]);
     }

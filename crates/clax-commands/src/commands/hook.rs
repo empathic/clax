@@ -598,7 +598,9 @@ impl<'a> HookDaemon<'a> {
         timeout: Option<Duration>,
         cred: Option<&SessionCredential>,
     ) -> anyhow::Result<serde_json::Value> {
-        let git = self.git.as_ref().and_then(|g| {
+        // A hosted Clax is not told this machine's repository.
+        let hosted = self.client.remote().is_some_and(|r| r.is_hosted());
+        let git = self.git.as_ref().filter(|_| !hosted).and_then(|g| {
             if method == reqwest::Method::GET {
                 g.now()
             } else {
