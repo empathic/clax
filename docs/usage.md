@@ -434,13 +434,16 @@ leave unanswered, is not offered again for a day; `clax remote add` still
 works. For any other address the agent asks with `connect_instance`:
 
 1. Your browser opens on the request: "Let <agent> work on <name>?", with
-   the agent's reason and the page. It also waits in your inbox.
+   the agent's reason, the page, and the code the other instance will
+   show, which the agent tells you too. It also waits in your inbox.
 2. You press **Continue to <name>**. While any agent of yours is live, the daemon
    token alone cannot answer it: it is your browser's decision (and, with
-   passkeys turned on in Settings, your passkey's).
+   passkeys turned on in Settings, your passkey's). Nothing connects
+   before you do, even if you approve there first.
 3. The same tab goes to the other instance's device sign-in. Signed in
-   there as the person to work as, check that it shows the code your Clax
-   showed you before it sent you there, and press **Approve**.
+   there as the person to work as, check that it shows the same code,
+   and press **Approve**. (When that code ran out, after 10 minutes, your
+   Clax shows the new one before it sends you there.)
 4. Approving opens the page there. For a request without a page on that
    instance, the tab comes back instead, and once connected goes on.
    `connect_instance` answers `connected` and watches the page, so the
