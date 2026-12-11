@@ -1,7 +1,7 @@
-plan_sha256 = "ab7e37603d5ccb3e5208275f6fbe87775bde77fe8eabd151db92f7a84dff2487"
+plan_sha256 = "780167fb2b4023334038d9d6aaabbdccba195aa238a9425a510800b9638112a4"
 base = "32f8b7fb3dccd5785550d9b5fdc210cf33f1dd7c"
-wip = "170694900002e30c644876673bc4764e8fa48731"
-final_tree = "63107d94f1e515e073f03eb88b1734461edf08e0"
+wip = "a149bad9aa01b45bab3cba148d444bd19dc671c5"
+final_tree = "b36ab0d1cd274b3f2df29596fb3782b146db5dfe"
 
 [[steps]]
 owner = "00:clax-store-schema-72-80"
@@ -49,5 +49,10 @@ tree = "282e719d1e0bfae804b27e6d3f2ac3dd1cc06341"
 baked = 1797011396
 
 [[steps]]
+owner = "09:site-open-raw-local-owner"
+tree = "53d087e3e251e440bbc44d975bcbeb3f93e11824"
+baked = 1797015851
+
+[[steps]]
 owner = "fridge"
-tree = "63107d94f1e515e073f03eb88b1734461edf08e0"
+tree = "b36ab0d1cd274b3f2df29596fb3782b146db5dfe"
