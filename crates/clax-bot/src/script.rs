@@ -35,8 +35,8 @@ use crate::run::Observed;
 use crate::run::{CANCELLED, Next, Tick, TickOutcome, Wait, compute_qty, step_usage, watched};
 use crate::surface::{
     Answer, Binding, Bound, CallNote, CallPlace, Claim, End, FieldClash, Fields, Progress, RunInfo,
-    StepCx, StepEnd, StepJoin, StepSession, SurfaceProvider, Unjournaled, dispatch, no_place,
-    route,
+    StepCompute, StepCx, StepEnd, StepJoin, StepSession, SurfaceProvider, Unjournaled, dispatch,
+    no_place, route,
 };
 use clax_bot_sandbox::{ErrorKind, Host, HostError, HostReply, Script, ScriptError, ScriptOutcome};
 use clax_core::audit::AuditRecord;
@@ -85,6 +85,9 @@ struct Calls {
     diverged: Option<(i64, String)>,
     /// The call the attempt waits on, when it waits on one.
     parked: Option<Waited>,
+    /// Why the attempt is abandoned, when a call took effect and its row
+    /// could not be written ([`Answer::abandoned`]).
+    abandoned: Option<String>,
 }
 
 /// The call a script's attempt waits on.
@@ -216,7 +219,7 @@ impl Host for StepHost<'_> {
             let mut calls = self.lock();
             // The attempt waits on a call: no call after it is placed
             // or reaches a session, whatever the sandbox sends.
-            if calls.parked.is_some() {
+            if calls.parked.is_some() || calls.abandoned.is_some() {
                 return HostReply::Waiting;
             }
             calls.next += 1;
@@ -260,6 +263,29 @@ impl Host for StepHost<'_> {
         } else {
             u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
         };
+        // A provider found the call differs from what the earlier attempt
+        // did at its place: the replay ends here, unjournaled, as above.
+        if answer.is_diverged() {
+            let why = match answer.result() {
+                Err(e) => e.message.clone(),
+                Ok(_) => String::new(),
+            };
+            self.lock().diverged = Some((seq, why.clone()));
+            let diverged = Answer::refused(HostError::new(CODE_REPLAY_DIVERGED, why));
+            return HostReply::Answer(self.told(seq, op, diverged, false, ms));
+        }
+        // The call took effect and its row could not be written: the
+        // script is not answered (an answer it caught could make it do
+        // the effect again under another key), the sandbox ends the
+        // attempt here, and the step is abandoned and executed again.
+        if answer.is_abandoned() {
+            let why = match answer.result() {
+                Err(e) => format!("{}: {}", e.code, e.message),
+                Ok(_) => String::new(),
+            };
+            self.lock().abandoned = Some(format!("call {seq} ({op}): {why}"));
+            return HostReply::Waiting;
+        }
         // The call's surface holds the call and has no answer yet
         // ([`Answer::waiting`]): nothing is journaled, and the call is
         // no call of the step's yet. The script is not answered: the
@@ -418,7 +444,12 @@ impl Tick<'_> {
         // write no script that fares better: the run ends `failed`,
         // before the step is begun.
         let mut ops = self.surfaces.operations().to_vec();
-        for entry in journal.values() {
+        // Of the script's own places: the rows above them are notices
+        // and a pack library's inner calls, none of them a script's.
+        for entry in journal
+            .values()
+            .filter(|e| e.seq() < crate::host::NOTICE_SEQ)
+        {
             if !ops.iter().any(|op| op == entry.op()) {
                 ops.push(entry.op().to_string());
             }
@@ -443,7 +474,17 @@ impl Tick<'_> {
         // The attempt's calls the journal could not be given, which the
         // limit on effects counts beside it.
         let unjournaled = Unjournaled::default();
-        let claim = Claim::new(self.store, self.driver, &self.run.id).counting(&unjournaled);
+        // The sandboxes the providers start (pack libraries) share the
+        // script's own CPU limit across the attempt (`StepCompute`).
+        let compute = StepCompute::new(self.limits.script.cpu_ms);
+        // The one library service the attempt's pack libraries run in,
+        // started by the first library call and closed when the script
+        // execution ends.
+        let services = crate::library::StepServices::default();
+        let claim = Claim::new(self.store, self.driver, &self.run.id)
+            .counting(&unjournaled)
+            .metering(&compute)
+            .serving(&services);
         let mut sessions: Vec<Box<dyn StepSession + '_>> = Vec::with_capacity(surfaces.len());
         for surface in &surfaces {
             let cx = StepCx::new(
@@ -476,6 +517,7 @@ impl Tick<'_> {
                 log: Vec::new(),
                 diverged: None,
                 parked: None,
+                abandoned: None,
             }),
         };
         let now_ms = chrono::DateTime::parse_from_rfc3339(&s.started_at)
@@ -498,6 +540,8 @@ impl Tick<'_> {
                 .run(&script, &host, &limits, &self.opts.cancel),
         )
         .await;
+        // The script execution has ended: so has its library service.
+        services.close();
         // A driver that lost its claim and a sandbox that could not take
         // the script drop the sessions: nothing of the attempt is kept.
         if lost.load(std::sync::atomic::Ordering::SeqCst) {
@@ -529,6 +573,30 @@ impl Tick<'_> {
             drop(host);
             drop(sessions);
             return self.ops_invalid(&e.message).await;
+        }
+        // A call took effect and could not be journaled: nothing of the
+        // attempt is kept, as for a lost claim, and the tick fails so the
+        // step is executed again and the call answered under its key.
+        // The attempt is counted against the step as a commit that
+        // failed, so a call whose row is never written ends the run
+        // `failed` at `max_commit_failures` and cannot hold it open.
+        let abandoned = host
+            .calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .abandoned
+            .clone();
+        if let Some(why) = abandoned {
+            drop(host);
+            drop(sessions);
+            let _ = self.store.note_commit_failure(&self.run.id, self.n);
+            return Err(CoreError::invalid(
+                "call_unjournaled",
+                format!(
+                    "step {} of run {} is executed again: {why}",
+                    self.n, self.run.id
+                ),
+            ));
         }
         // The attempt waits on a call: a cancel asked for by now wins
         // (below). Otherwise nothing of the attempt is kept or charged:
@@ -615,8 +683,8 @@ impl Tick<'_> {
             .log
             .iter()
             .map(|c| {
-                let mut v = json!({"op": c.op, "target": c.note.target(), "ok": c.ok,
-                                   "code": c.code, "ms": c.ms});
+                let mut v = json!({"seq": c.seq, "op": c.op, "target": c.note.target(),
+                                   "ok": c.ok, "code": c.code, "ms": c.ms});
                 c.note.add_to(&mut v);
                 v
             })
@@ -888,6 +956,7 @@ mod tests {
             log: Vec::new(),
             diverged: None,
             parked: None,
+            abandoned: None,
         };
         let told = Fields::from_iter([("published".to_string(), json!({"version": 2}))]);
         (outcome, calls, told)

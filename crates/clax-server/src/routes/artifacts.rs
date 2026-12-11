@@ -1451,9 +1451,13 @@ pub async fn delete(
     let working = s.working.clone();
     let live_ids = s.live_ids.clone();
     let drafts = s.drafts.clone();
+    let bot = s.bot.clone();
     s.store_call_async(move |st| async move {
         let st = &*st;
-        st.delete_artifact_async(&audit, &id).await?;
+        // Its ClaxBot runs it asked to stop: their drivers are told now.
+        for rid in st.delete_artifact_async(&audit, &id).await? {
+            bot.runs.cancelled(&rid);
+        }
         // Its drafts go with it; `artifact_deleted` tells the people.
         drafts.end_artifact(id.as_str());
         let gone = working.artifact_gone(id.as_str());

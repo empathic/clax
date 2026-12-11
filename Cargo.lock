@@ -492,6 +492,8 @@ dependencies = [
  "clax-bot-js",
  "clax-bot-sandbox",
  "clax-core",
+ "clax-pack",
+ "clax-pack-run",
  "clax-rt",
  "clax-sample",
  "clax-store",

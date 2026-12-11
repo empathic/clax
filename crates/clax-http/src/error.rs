@@ -266,6 +266,10 @@ impl From<CoreError> for ApiError {
                 message,
             } => ApiError::forbidden("draft", message),
             CoreError::Invalid { code, message } => ApiError::bad_request(code, message),
+            // A body over the size limit is one of a body's problems.
+            e @ CoreError::DocTooLarge { .. } => {
+                ApiError::bad_request("invalid_argument", e.to_string())
+            }
             // The rule broken rides beside the sentence (`docs/contract.md`).
             CoreError::InvalidIcon(p) => {
                 let mut err = ApiError::bad_request("invalid_icon", p.to_string());

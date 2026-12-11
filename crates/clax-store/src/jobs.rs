@@ -2133,6 +2133,7 @@ fn refused_for_good(e: &CoreError) -> bool {
             | CoreError::DocPinRequired { .. }
             | CoreError::DocWithheld { .. }
             | CoreError::DocNotFound { .. }
+            | CoreError::DocTooLarge { .. }
     )
 }
 

@@ -607,9 +607,7 @@ pub fn check_body(data: &Value, allow_markers: bool) -> Result<()> {
         .len()
         > MAX_DOC_BYTES
     {
-        return Err(invalid_argument(format!(
-            "a document is at most {MAX_DOC_BYTES} bytes as JSON"
-        )));
+        return Err(CoreError::DocTooLarge { max: MAX_DOC_BYTES });
     }
     Ok(())
 }

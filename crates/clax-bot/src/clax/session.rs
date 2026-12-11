@@ -56,6 +56,7 @@ const PARTS: &[(&str, Part)] = &[
     ("db.set", Part::Host),
     ("db.update", Part::Host),
     ("db.delete", Part::Host),
+    ("db.batch", Part::Host),
     ("threads.list", Part::Host),
     ("threads.read", Part::Host),
     ("threads.reply", Part::Host),

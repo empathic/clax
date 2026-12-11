@@ -161,7 +161,8 @@ pub(crate) fn set_row(env: &Env, run: &str, set: &str, second: &str, third: &str
     assert_eq!(changed, 1);
 }
 
-/// A step's `calls`, without how long each took.
+/// A step's `calls`, without how long each took or their places
+/// ([`places`]).
 fn calls(step: &Step) -> Vec<Value> {
     step.payload.as_ref().unwrap()["calls"]
         .as_array()
@@ -170,8 +171,19 @@ fn calls(step: &Step) -> Vec<Value> {
         .map(|c| {
             let mut c = c.clone();
             c.as_object_mut().unwrap().remove("ms");
+            c.as_object_mut().unwrap().remove("seq");
             c
         })
+        .collect()
+}
+
+/// The journal place of each of a step's `calls`.
+fn places(step: &Step) -> Vec<i64> {
+    step.payload.as_ref().unwrap()["calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["seq"].as_i64().unwrap())
         .collect()
 }
 
@@ -264,7 +276,8 @@ fn check_work(f: &Fake, run: &str, attempts: i64) {
     );
     // Each call that reached the run loop, with what the fake names as
     // its target; the call whose arguments the sandbox passed on and
-    // the surface's definition refused has none.
+    // the surface's definition refused has none. Each keeps its place.
+    assert_eq!(places(step), [0, 1, 2, 3, 4, 5, 6, 7]);
     assert_eq!(
         calls(step),
         json!([
@@ -1232,9 +1245,15 @@ async fn a_run_is_known_by_its_stored_kind_request_and_bindings() {
         (info.id.as_str(), info.person.as_str(), info.model.as_str()),
         (row.id.as_str(), row.person.as_str(), row.model.as_str())
     );
-    let [claxs] = info.bindings.as_slice() else {
-        panic!("one binding: {info:?}");
+    // Its one stored binding, and the core surface `skills` every run
+    // of Clax's own kind reads Clax's own guides through.
+    let [claxs, guides] = info.bindings.as_slice() else {
+        panic!("two bindings: {info:?}");
     };
+    assert_eq!(
+        (guides.surface.as_str(), guides.operations.as_slice()),
+        ("skills", &["skills.read".to_string()][..])
+    );
     assert_eq!(claxs.scope, json!({"artifact": row.artifact_id}));
     assert!(claxs.has("web.search") && !claxs.has("web.fetch") && claxs.has("files.read"));
 
@@ -1773,8 +1792,9 @@ async fn no_call_after_the_one_that_waits_reaches_a_session() {
 }
 
 /// A script's `clax` has the operations of its run's surfaces, whatever
-/// the sandbox was built with: for a run whose one binding is Clax's
-/// own, exactly the list a sandbox is built with today, and for a run
+/// the sandbox was built with: for a run whose one stored binding is
+/// Clax's own, the list a sandbox is built with today and
+/// `skills.read`, for Clax's own guides, and for a run
 /// of the fake alone the fake's file's, with nothing of Clax's.
 #[tokio::test]
 async fn a_runs_scripts_are_given_the_operations_of_its_surfaces() {
@@ -1782,7 +1802,9 @@ async fn a_runs_scripts_are_given_the_operations_of_its_surfaces() {
     let claxs = f.env.run_with_web("search");
     let (row, made) = f.env.run_as_made(&claxs);
     let bound = f.env.deps().providers.bind(&row, &made).unwrap();
-    assert_eq!(bound.operations(), clax_bot::api::op_names());
+    let mut expected = clax_bot::api::op_names();
+    expected.push("skills.read".to_string());
+    assert_eq!(bound.operations(), expected);
     let names: Vec<&str> = bound
         .definitions()
         .iter()
@@ -1791,7 +1813,7 @@ async fn a_runs_scripts_are_given_the_operations_of_its_surfaces() {
             d.name()
         })
         .collect();
-    assert_eq!(names, ["clax"]);
+    assert_eq!(names, ["clax", "skills"]);
 
     let run = f.run();
     let (row, made) = f.env.run_as_made(&run);

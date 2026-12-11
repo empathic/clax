@@ -15,22 +15,12 @@ const LIBRARY: &str = include_str!("../library.d.ts");
 #[test]
 fn the_reads_are_clax_s_own() {
     let clax = clax_surface::parse(CLAX, Author::Clax, &Limits::default()).unwrap();
-    // A library's reads take Clax's parameters and answer its results; a
-    // library may also fail `invalid` (a collection or an ID its `needs`
-    // or the store refuses), beside every code Clax's own read declares.
     for op in ["db.collections", "db.list", "db.get"] {
-        let (mine, theirs) = (
+        assert_eq!(
             library_definition().operation(op).unwrap().op,
             clax.operation(op).unwrap().op,
-        );
-        assert_eq!(
-            (&mine.name, &mine.params, &mine.result, mine.access),
-            (&theirs.name, &theirs.params, &theirs.result, theirs.access),
             "{op}"
         );
-        for code in &theirs.throws {
-            assert!(mine.throws.contains(code), "{op}: {code}");
-        }
     }
     // A library's query pages through every match, so it may fail
     // too_large and says so; its parameters and result are Clax's.

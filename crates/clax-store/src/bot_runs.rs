@@ -902,6 +902,10 @@ pub struct ClaxRequest {
 /// with as many runs that have not ended as it may have.
 pub const CODE_TOO_MANY_RUNS: &str = "too_many_runs";
 
+/// The refusal of [`Store::create_agent_run`] when the clax's current
+/// version no longer carries the run's pack at the hash it binds.
+pub const CODE_PACK_CHANGED: &str = "pack_changed";
+
 /// A run of a kind of a surface other than Clax's, to make
 /// ([`Store::create_run_of`]): it has no artifact, no base version, no
 /// threads and no web grant of its own.
@@ -926,6 +930,15 @@ pub struct NewRunOf {
     pub parent_run: Option<String>,
     /// The grant of the agent that asked for it ([`Run::agent_grant`]).
     pub agent_grant: Option<String>,
+}
+
+/// One call of a run's journal, as [`Store::bot_call_ops`] lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallOp {
+    pub step: i64,
+    pub seq: i64,
+    pub op: String,
+    pub args_hash: String,
 }
 
 impl NewRun {
@@ -1669,6 +1682,32 @@ impl Store {
         })
     }
 
+    /// The operation and arguments' hash of each call run `id`'s scripts
+    /// made, in the order they were made (by step, then place), with the
+    /// step and place of each: the journal's rows at a script's own
+    /// places, below `below` (a step's notices are at `NOTICE_SEQ` and
+    /// after, a library's inner calls at [`INNER_CALLS_SEQ`] and after).
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn bot_call_ops(&self, id: &str, below: i64) -> Result<Vec<CallOp>> {
+        self.with_read(|c| {
+            let mut q = c.prepare_cached(
+                "SELECT step_n, seq, op, args_hash FROM bot_calls
+                 WHERE run_id = ?1 AND seq < ?2 ORDER BY step_n, seq",
+            )?;
+            let rows = q.query_map(params![id, below.min(INNER_CALLS_SEQ)], |r| {
+                Ok(CallOp {
+                    step: r.get(0)?,
+                    seq: r.get(1)?,
+                    op: r.get(2)?,
+                    args_hash: r.get(3)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
     /// [`Store::create_run_of`], held to `max_live` runs that have not
     /// ended (queued, running, stopping or parked) of `new.started_by`:
     /// they are counted in the transaction that makes the run, so starts
@@ -2132,6 +2171,54 @@ impl Store {
         })
     }
 
+    /// Records the pieces run `id`'s prompt was made of (`pieces`, a JSON
+    /// array of `{name, sha256}`), while no turn of the run has committed:
+    /// each attempt of a first turn writes the pieces of what it is about
+    /// to send, the last one before its commit stands, and the first
+    /// committed turn's stored system blocks are what they describe. Once
+    /// a turn has committed, nothing changes them. Answers whether this
+    /// call wrote them.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn set_run_pieces(&self, id: &str, pieces: &serde_json::Value) -> Result<bool> {
+        let text = pieces.to_string();
+        self.with_tx(|tx| {
+            Ok(tx.execute(
+                "UPDATE bot_runs SET pieces_json = ?2 WHERE id = ?1 AND NOT EXISTS
+                   (SELECT 1 FROM bot_steps WHERE run_id = ?1 AND kind = 'turn'
+                      AND committed_at IS NOT NULL)",
+                params![id, text],
+            )? > 0)
+        })
+    }
+
+    /// The pieces run `id`'s prompt was made of, as
+    /// [`Store::set_run_pieces`] recorded them; `None` before they
+    /// are, or for no such run.
+    ///
+    /// # Errors
+    /// The database's; `Corrupt` for a stored value that is not JSON.
+    pub fn run_pieces(&self, id: &str) -> Result<Option<serde_json::Value>> {
+        let text: Option<String> = self.with_read(|c| {
+            Ok(c.query_row(
+                "SELECT pieces_json FROM bot_runs WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten())
+        })?;
+        text.map(|t| {
+            serde_json::from_str(&t).map_err(|_| CoreError::Corrupt {
+                artifact_id: String::new(),
+                column: "bot_runs.pieces_json",
+                version: None,
+            })
+        })
+        .transpose()
+    }
+
     /// Records when run `id` is next due (`None`: at once), as the driver
     /// that let it wait decided, so a driver that starts later (a restarted
     /// daemon, a new Durable Object incarnation) does not tick it early.
@@ -2577,31 +2664,66 @@ impl Store {
     /// # Errors
     /// `NotFound`; the store's.
     pub fn cancel_run(&self, ctx: &AuditCtx, id: &str) -> Result<Run> {
-        self.with_tx(|tx| {
-            let now = self.now();
-            // A parked run is queued again, unclaimed, before it is asked
-            // to stop.
-            unpark_in(tx, id, &now)?;
-            let changed = tx.execute(
-                "UPDATE bot_runs SET status = 'stopping', updated_at = ?2
-                  WHERE id = ?1 AND status IN ('queued', 'running')",
+        self.with_tx(|tx| Ok(self.cancel_run_in(tx, ctx, id)?.0))
+    }
+
+    /// [`Store::cancel_run`] in the transaction `tx`: the run after, and
+    /// whether this call asked it to stop.
+    pub(crate) fn cancel_run_in(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        ctx: &AuditCtx,
+        id: &str,
+    ) -> Result<(Run, bool)> {
+        let now = self.now();
+        // A parked run is queued again, unclaimed, before it is asked
+        // to stop.
+        unpark_in(tx, id, &now)?;
+        let changed = tx.execute(
+            "UPDATE bot_runs SET status = 'stopping', updated_at = ?2
+              WHERE id = ?1 AND status IN ('queued', 'running')",
+            params![id, now],
+        )?;
+        let run = run_in(tx, id)?.ok_or(CoreError::NotFound)?;
+        if changed > 0 {
+            tx.execute(
+                "UPDATE bot_pending_calls SET answered_at = ?2
+                  WHERE run_id = ?1 AND answered_at IS NULL",
                 params![id, now],
             )?;
-            let run = run_in(tx, id)?.ok_or(CoreError::NotFound)?;
-            if changed > 0 {
-                tx.execute(
-                    "UPDATE bot_pending_calls SET answered_at = ?2
-                      WHERE run_id = ?1 AND answered_at IS NULL",
-                    params![id, now],
-                )?;
-                let mut rec = AuditRecord::new(AuditKind::BotCancel, now)
-                    .with("run", id)
-                    .with("by", set_by(ctx));
-                rec.ids.artifact = run.artifact().map(str::to_string);
-                self.record_audit(tx, ctx, rec)?;
-            }
-            Ok(run)
-        })
+            let mut rec = AuditRecord::new(AuditKind::BotCancel, now)
+                .with("run", id)
+                .with("by", set_by(ctx));
+            rec.ids.artifact = run.artifact().map(str::to_string);
+            self.record_audit(tx, ctx, rec)?;
+        }
+        Ok((run, changed > 0))
+    }
+
+    /// Asks every run of artifact `artifact` that has not ended to stop,
+    /// in the transaction `tx`, as [`Store::cancel_run`] does, oldest
+    /// first. Returns their IDs, whose drivers the caller tells; a run
+    /// already stopping is among them and records nothing again.
+    ///
+    /// # Errors
+    /// The store's.
+    pub(crate) fn stop_runs_of_artifact_in(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        ctx: &AuditCtx,
+        artifact: &str,
+    ) -> Result<Vec<String>> {
+        let runs: Vec<String> = tx
+            .prepare_cached(&format!(
+                "SELECT id FROM bot_runs WHERE artifact_id = ?1 AND status IN {LIVE}
+                  ORDER BY created_at, id"
+            ))?
+            .query_map(params![artifact], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for rid in &runs {
+            self.cancel_run_in(tx, ctx, rid)?;
+        }
+        Ok(runs)
     }
 
     /// Records `entry` as what attempt `attempt` of run `id`'s open step
@@ -2685,6 +2807,38 @@ impl Store {
         })
     }
 
+    /// The rows pack libraries' calls left in run `id`'s step `n`, at the
+    /// places from [`INNER_CALLS_SEQ`], by `seq`: of each inner call its
+    /// operation, whether it succeeded and a failure's code, never its
+    /// result (a document it read is not read here); of each library
+    /// call's trace (a place whose low 32 bits are 0,
+    /// `clax_pack_run::trace_seq`) its result whole.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn bot_inner_rows(&self, id: &str, n: i64) -> Result<Vec<InnerCallRow>> {
+        self.with_read(|c| {
+            let mut q = c.prepare_cached(
+                "SELECT seq, op, ok,
+                        CASE WHEN ok = 0 AND json_type(result_json, '$.code') = 'text'
+                             THEN json_extract(result_json, '$.code') END,
+                        CASE WHEN (seq - ?3) % 4294967296 = 0 THEN result_json END
+                   FROM bot_calls WHERE run_id = ?1 AND step_n = ?2 AND seq >= ?3 ORDER BY seq",
+            )?;
+            let rows = q.query_map(params![id, n, INNER_CALLS_SEQ], |r| {
+                let trace: Option<String> = r.get(4)?;
+                Ok(InnerCallRow {
+                    seq: r.get(0)?,
+                    op: r.get(1)?,
+                    ok: r.get(2)?,
+                    code: r.get(3)?,
+                    trace: trace.and_then(|t| serde_json::from_str(&t).ok()),
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
     /// How many journal entries run `id` has, of any step, whose
     /// operation is one of `ops` and which are not a failure whose code
     /// is one of `not_done`: a success, or a failure under any other
@@ -2698,6 +2852,11 @@ impl Store {
     /// are those of the run, found by the primary key's `run_id` prefix
     /// (no index has `op`): at worst every journal row of the run, that
     /// is its steps times the calls and notices one step journals.
+    ///
+    /// The rows of a pack library's inner calls (`seq` from
+    /// [`INNER_CALLS_SEQ`]) are never counted: they are a library's own
+    /// calls, journaled under the script's call that ran it, which is
+    /// counted once as itself.
     ///
     /// # Errors
     /// The store's.
@@ -2721,7 +2880,7 @@ impl Store {
         };
         self.with_read(|c| {
             let mut q = c.prepare(&format!(
-                "SELECT COUNT(*) FROM bot_calls WHERE run_id = ?1 AND op IN ({}){not_done_sql}",
+                "SELECT COUNT(*) FROM bot_calls WHERE run_id = ?1 AND seq < {INNER_CALLS_SEQ} AND op IN ({}){not_done_sql}",
                 op_marks.join(", ")
             ))?;
             let args: Vec<&dyn rusqlite::ToSql> = std::iter::once(&id as &dyn rusqlite::ToSql)
@@ -2730,6 +2889,37 @@ impl Store {
                 .collect();
             let n: i64 = q.query_row(args.as_slice(), |r| r.get(0))?;
             Ok(u64::try_from(n).unwrap_or(0))
+        })
+    }
+
+    /// The journal's entry for call `seq` of step `n` of run `id`, when it
+    /// holds one, by the primary key alone.
+    ///
+    /// # Errors
+    /// The store's; `Conversion` for a result that does not read as JSON.
+    pub fn bot_call(&self, id: &str, n: i64, seq: i64) -> Result<Option<CallEntry>> {
+        self.with_read(|c| {
+            Ok(c.prepare_cached(&format!(
+                "SELECT {CALL_COLS} FROM bot_calls WHERE run_id = ?1 AND step_n = ?2 AND seq = ?3"
+            ))?
+            .query_row(params![id, n, seq], row_to_call)
+            .optional()?)
+        })
+    }
+
+    /// Whether the journal holds an entry of step `n` of run `id` at a
+    /// place from `lo` to `hi`, both included: whether a pack library's
+    /// call, whose inner calls take that range, was begun.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn has_bot_call_in(&self, id: &str, n: i64, lo: i64, hi: i64) -> Result<bool> {
+        self.with_read(|c| {
+            let mut q = c.prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM bot_calls WHERE run_id = ?1 AND step_n = ?2 \
+                 AND seq BETWEEN ?3 AND ?4)",
+            )?;
+            Ok(q.query_row(params![id, n, lo, hi], |r| r.get::<_, bool>(0))?)
         })
     }
 
@@ -2832,49 +3022,25 @@ impl Store {
         })
     }
 
-    /// The first half of a write to an artifact's own store journaled as
-    /// `entry` (ClaxBot's `db.set`, `db.update` and `db.delete`): the
-    /// journal's answer when it holds `entry`'s key (the caller writes
-    /// nothing), else `None` once `guard` passed in a transaction of its
-    /// own. The caller then writes under [`CallEntry::op_id`], which the
-    /// artifact's store keeps with the write, and journals it
-    /// ([`Store::journal_app_write`]). There is no transaction across the
-    /// two stores: a crash between the write and its entry leaves the
-    /// write, and the call made again writes nothing more and journals
-    /// what the write answered.
-    ///
-    /// # Errors
-    /// `key_reused`; a recorded failure; `guard`'s; the store's.
-    pub fn app_write_begin(
-        &self,
-        entry: &CallEntry,
-        guard: Guard<'_>,
-    ) -> Result<Option<Journaled>> {
-        if let Some(prev) = self.journaled(entry)? {
-            return Ok(Some(prev));
-        }
-        self.with_tx(|tx| guard(&Tx(tx)))?;
-        Ok(None)
-    }
-
-    /// The second half of [`Store::app_write_begin`]: journals `value`, the
-    /// answer of the write the artifact's store made under `entry`'s
-    /// operation ID, after `guard` passes again, in one transaction. A
-    /// person who lost the right between the write and this call is refused
-    /// here, and the write stands without its entry.
+    /// `guard`, the right of a write to an artifact's own store, decided in
+    /// a transaction of this store's: the guard step of
+    /// [`crate::landed::app_write`], before the write.
     ///
     /// # Errors
     /// `guard`'s; the store's.
-    pub fn journal_app_write(
-        &self,
-        entry: &CallEntry,
-        guard: Guard<'_>,
-        value: Value,
-    ) -> Result<Journaled> {
-        self.with_tx(|tx| {
-            guard(&Tx(tx))?;
-            self.journal_in(tx, entry, value)
-        })
+    pub fn app_write_guard(&self, guard: Guard<'_>) -> Result<()> {
+        self.with_tx(|tx| guard(&Tx(tx)))
+    }
+
+    /// Journals `value`, the answer of the write an artifact's own store
+    /// made under `entry`'s operation ID: the journal step of
+    /// [`crate::landed::app_write`]. It takes no guard: the write has
+    /// landed, and nothing may refuse its row.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn journal_app_write(&self, entry: &CallEntry, value: Value) -> Result<Journaled> {
+        self.with_tx(|tx| self.journal_in(tx, entry, value))
     }
 
     /// The journal's answer for `entry`'s key, when it holds one: what a
@@ -2882,7 +3048,7 @@ impl Store {
     ///
     /// # Errors
     /// `key_reused`; a recorded failure; the store's.
-    pub(crate) fn journaled(&self, entry: &CallEntry) -> Result<Option<Journaled>> {
+    pub fn journaled(&self, entry: &CallEntry) -> Result<Option<Journaled>> {
         let prev = self.with_read(|c| call_in(c, entry))?;
         prev.map(|p| answer_of(&p, entry).map(Journaled))
             .transpose()
@@ -3344,6 +3510,63 @@ impl Journaled {
 /// ([`Store::set_journal_fault`]).
 pub type JournalFault = std::sync::Arc<dyn Fn(&CallEntry) -> bool + Send + Sync>;
 
+/// The SHA-256 (hex) of `args` as canonical JSON (object keys sorted, no
+/// white space), the journal's check that a call made again is the one
+/// recorded at its place ([`CallEntry::args_hash`]): a run's script calls
+/// and a pack library's inner calls alike.
+#[must_use]
+pub fn args_hash(args: &Value) -> String {
+    fn canon(v: &Value, out: &mut String) {
+        match v {
+            Value::Object(o) => {
+                let mut keys: Vec<&String> = o.keys().collect();
+                keys.sort();
+                out.push('{');
+                for (i, k) in keys.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(&Value::String((*k).clone()).to_string());
+                    out.push(':');
+                    canon(&o[*k], out);
+                }
+                out.push('}');
+            }
+            Value::Array(a) => {
+                out.push('[');
+                for (i, x) in a.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    canon(x, out);
+                }
+                out.push(']');
+            }
+            other => out.push_str(&other.to_string()),
+        }
+    }
+    let mut s = String::new();
+    canon(args, &mut s);
+    clax_core::audit::sha256_hex(s.as_bytes())
+}
+
+/// The first journal place of a pack library's inner calls, 2^52
+/// (`clax_pack_run::INNER_SEQ`): above every script call's and notice's.
+pub const INNER_CALLS_SEQ: i64 = 1 << 52;
+
+/// A row of a library's call in a step's journal, as
+/// [`Store::bot_inner_rows`] reads it: its place; of an inner call its
+/// operation, whether it succeeded and a failure's code; of a library
+/// call's trace its result (`trace`, `None` for an inner call).
+#[derive(Clone, Debug, PartialEq)]
+pub struct InnerCallRow {
+    pub seq: i64,
+    pub op: String,
+    pub ok: bool,
+    pub code: Option<String>,
+    pub trace: Option<Value>,
+}
+
 /// One entry of a step's call journal: a script's call `seq` (from 0)
 /// made in attempt `attempt`, its op and the SHA-256 of its arguments, and
 /// what it answered.
@@ -3367,7 +3590,7 @@ impl CallEntry {
     }
 
     /// The operation ID a write to an artifact's own store carries for
-    /// this call ([`Store::app_write_begin`]): its place, the same on every
+    /// this call ([`crate::landed::app_write`]): its place, the same on every
     /// attempt of the step, and its op and arguments as the digest.
     #[must_use]
     pub fn op_id(&self) -> crate::app_data::OpId {
@@ -3591,46 +3814,6 @@ pub fn call_record(at: impl Into<String>, op: &str, target: Option<&str>, ok: bo
         .with("op", op)
         .with("target", target)
         .with("ok", ok)
-}
-
-/// The SHA-256 (hex) of `args` as canonical JSON (object keys sorted, no
-/// white space), the journal's check that a call made again is the one
-/// recorded at its place ([`CallEntry::args_hash`]): a run's script calls
-/// and a pack library's inner calls alike.
-#[must_use]
-pub fn args_hash(args: &Value) -> String {
-    fn canon(v: &Value, out: &mut String) {
-        match v {
-            Value::Object(o) => {
-                let mut keys: Vec<&String> = o.keys().collect();
-                keys.sort();
-                out.push('{');
-                for (i, k) in keys.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    out.push_str(&Value::String((*k).clone()).to_string());
-                    out.push(':');
-                    canon(&o[*k], out);
-                }
-                out.push('}');
-            }
-            Value::Array(a) => {
-                out.push('[');
-                for (i, x) in a.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    canon(x, out);
-                }
-                out.push(']');
-            }
-            other => out.push_str(&other.to_string()),
-        }
-    }
-    let mut s = String::new();
-    canon(args, &mut s);
-    clax_core::audit::sha256_hex(s.as_bytes())
 }
 
 #[cfg(test)]
@@ -4320,24 +4503,64 @@ mod tests {
         }
     }
 
-    /// A run keeps the artifact it was made on after the artifact is
-    /// deleted, and reads back; no new run is made on a deleted artifact.
+    /// Deleting an artifact asks every run on it that has not ended to
+    /// stop, in the delete's transaction, as cancelling one does
+    /// (`stopping`, a `bot.cancel` record), and answers their IDs for
+    /// their drivers to be told; a run on another artifact goes on. The
+    /// stopped run keeps the artifact it was made on and reads back, its
+    /// steps and bindings with it; no new run is made on a deleted
+    /// artifact.
     #[test]
-    fn a_run_reads_back_after_its_artifact_is_deleted() {
+    fn deleting_its_artifact_stops_a_run_which_still_reads_back() {
         let (_d, st) = store();
         let run = new_run(&st);
+        let other = new_run(&st);
+        let d = DriverId::named("d1");
+        st.claim_run(&run.id, &d, 60).unwrap().unwrap();
+        st.begin_step(&run.id, &d, 1, StepKind::Turn).unwrap();
+        st.commit_bot_step(
+            &bot(),
+            &run.id,
+            &d,
+            1,
+            StepCommit {
+                payload: json!({"messages": ["hi"]}),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let aid = clax_core::ArtifactId::parse(&run.artifact_id).unwrap();
-        st.delete_artifact(DAEMON, &aid).unwrap();
-        assert_eq!(st.run(&run.id).unwrap(), Some(run.clone()));
+        let stopped = st.block_on(st.delete_artifact_async(DAEMON, &aid)).unwrap();
+        assert_eq!(stopped, std::slice::from_ref(&run.id));
+        let after = st.run(&run.id).unwrap().unwrap();
+        assert_eq!(
+            (after.status, after.artifact_id.as_str()),
+            (RunStatus::Stopping, run.artifact_id.as_str())
+        );
+        assert_eq!(
+            st.run(&other.id).unwrap().unwrap().status,
+            RunStatus::Queued
+        );
         assert_eq!(
             st.runs_for_artifact(&run.artifact_id, 10).unwrap(),
-            std::slice::from_ref(&run)
+            std::slice::from_ref(&after)
         );
-        assert_eq!(st.live_runs().unwrap(), std::slice::from_ref(&run));
+        assert_eq!(st.run_with_steps(&run.id).unwrap().unwrap().1.len(), 1);
         assert_eq!(
             kept(&st, &run.id).1.bindings[0].scope,
             json!({"artifact": run.artifact_id})
         );
+        let cancels: Vec<(Option<String>, bool)> = st
+            .events_after(0, 1000)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind == "bot.cancel")
+            .map(|e| {
+                let names = e.body.contains(&format!("\"run\":\"{}\"", run.id));
+                (e.ids.artifact, names)
+            })
+            .collect();
+        assert_eq!(cancels, [(Some(run.artifact_id.clone()), true)]);
         let again = st.create_run(
             &bot(),
             NewRun {
@@ -5099,6 +5322,15 @@ mod tests {
                 json!({"code": "effect_limit"}),
             ),
             call(&other.id, 1, 0, "desk.notify", true, Value::Null),
+            // A pack library's inner call: never one of the run's own.
+            call(
+                &run.id,
+                1,
+                INNER_CALLS_SEQ,
+                "desk.notify",
+                true,
+                Value::Null,
+            ),
         ] {
             st.record_bot_call(&entry).unwrap();
         }

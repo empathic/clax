@@ -27,13 +27,19 @@ use clax_core::rights::RightType;
 use clax_http::auth::Caller;
 use clax_http::state::AppState;
 use clax_store::Store;
-use clax_store::app_data::{AppDataOp, WireCaller};
+use clax_store::app_data::{AppDataOp, WireCaller, WriteCtx};
 use clax_store::bot_runs::CallEntry;
 use clax_store::bot_runs::{RequestKind, Run};
 use clax_store::candidates::BotProposed;
+use clax_store::docs::Written;
+use clax_store::landed::WriteFailed;
 use clax_store::roles::OWNER;
 use serde_json::{Value, json};
 use std::sync::Arc;
+
+/// A run's pack calls: the library runtime's documents and reach
+/// (`clax_bot::library::LibraryEnv`).
+pub mod library;
 
 /// The sandbox of a build without one (`native-sandbox` off, Android and
 /// iOS, or the Worker until it installs its own): every script ends `unavailable`
@@ -169,6 +175,71 @@ fn bot_guard<'a>(
             RightType::Db,
             "write",
         )
+    }
+}
+
+/// Announces the documents `written` of `id` changed.
+fn announce(state: &AppState, id: &ArtifactId, written: &[Written]) {
+    for c in written.iter().filter_map(|w| w.change.clone()) {
+        state.events.publish(clax_core::Event::Doc {
+            artifact_id: id.as_str().to_string(),
+            path: c.path,
+            version: c.version,
+            private_to: c.private_to,
+            read_level: c.read_level,
+            self_read: c.self_read,
+        });
+    }
+}
+
+/// Runs `job`, a write to an artifact's own store through
+/// `clax_store::landed::app_write` and what follows it (its row, its
+/// announcement), on a task of its own: a run cancelled while the write is
+/// in the store stops waiting for it (the sandbox drops the host call),
+/// never the write, its row or its announcement. A task that ends without
+/// an outcome is `WriteFailed::Unknown`, its text `what` "stopped before
+/// its outcome was recorded".
+#[cfg(not(target_arch = "wasm32"))]
+async fn on_own_task<T, F>(what: &str, job: F) -> Result<T, WriteFailed>
+where
+    F: std::future::Future<Output = Result<T, WriteFailed>> + Send + 'static,
+    T: Send + 'static,
+{
+    own_task_outcome(what, clax_rt::spawn(job).await)
+}
+
+/// [`on_own_task`] on a Worker, where a task need not be `Send`.
+#[cfg(target_arch = "wasm32")]
+async fn on_own_task<T, F>(what: &str, job: F) -> Result<T, WriteFailed>
+where
+    F: std::future::Future<Output = Result<T, WriteFailed>> + 'static,
+    T: 'static,
+{
+    own_task_outcome(what, clax_rt::spawn(job).await)
+}
+
+fn own_task_outcome<T>(
+    what: &str,
+    out: Result<Result<T, WriteFailed>, clax_rt::JoinError>,
+) -> Result<T, WriteFailed> {
+    out.unwrap_or_else(|e| {
+        Err(WriteFailed::Unknown(clax_core::CoreError::InvalidContext(
+            format!("{what} stopped before its outcome was recorded: {e}"),
+        )))
+    })
+}
+
+/// A host's answer to a guard's check as the guard's store error:
+/// `forbidden` keeps its code, `not_found` is `NotFound`, a failure to
+/// decide now (`retryable`, the store's) stays one
+/// (`clax_bot::host::transient`: the script is told it may retry, and a
+/// commit is made again with its step), anything else `internal`.
+fn refusal(e: HostError) -> clax_core::CoreError {
+    match e.code.as_str() {
+        "forbidden" => clax_core::CoreError::invalid("forbidden", e.message),
+        "not_found" => clax_core::CoreError::NotFound,
+        _ if e.retryable => clax_core::CoreError::Io(std::io::Error::other(e.message)),
+        _ => clax_core::CoreError::invalid("internal", e.message),
     }
 }
 
@@ -620,6 +691,7 @@ impl ServerHost {
                         Ok(j)
                     })
                     .await
+                    .map_err(WriteFailed::Refused)
             }) as PlanFuture<'s>
         })
     }
@@ -791,27 +863,30 @@ impl BotHost for ServerHost {
                                 Ok(j)
                             })
                             .await
+                            .map_err(WriteFailed::Refused)
                     }) as PlanFuture<'s>
                 }))
             }
-            "db.set" | "db.update" | "db.delete" => {
-                let (me, r) = (self.me(), run.clone());
-                self.on_store(move |st| me.check_write(st, &r, RightType::Db, "write"))
-                    .await?;
-                let (state, ctx, op, args) = (
+            "db.set" | "db.update" | "db.delete" | "db.batch" => {
+                // A batch's writes, checked as every store checks them. The
+                // run's right is the plan's guard alone, decided after the
+                // store is asked whether an earlier attempt's write landed.
+                let batch = if op == "db.batch" {
+                    Some(clax_bot::host::batch_writes(args)?)
+                } else {
+                    None
+                };
+                let (me, state, ctx, op, args) = (
+                    self.me(),
                     self.state.clone(),
                     cx.audit.clone(),
                     op.to_string(),
                     args.to_vec(),
                 );
                 Ok(Box::new(move |entry: CallEntry| {
-                    Box::pin(async move {
-                        // The artifact's own store takes the document, so the
-                        // write and its journal entry are two: the journal's
-                        // answer or the guard first, the write under the
-                        // entry's operation ID, then the guard again and the
-                        // entry (`Store::app_write_begin`).
-                        let id = ArtifactId::parse(&run.artifact_id)?;
+                    Box::pin(on_own_task("the write", async move {
+                        let id =
+                            ArtifactId::parse(&run.artifact_id).map_err(WriteFailed::Refused)?;
                         let s = |i: usize| {
                             args.get(i)
                                 .and_then(Value::as_str)
@@ -819,73 +894,88 @@ impl BotHost for ServerHost {
                                 .to_string()
                         };
                         let path = format!("{}/{}", s(0), s(1));
-                        let (r, e, i) = (run.clone(), entry.clone(), id.clone());
                         let hosted = state.hosted.is_some();
-                        let begun = state
-                            .store
-                            .call(move |st| {
-                                let caller = db_caller(st, hosted, &r, "write").map_err(|e| {
-                                    clax_core::CoreError::invalid("forbidden", e.message)
-                                })?;
-                                let guard = bot_guard(st, &r);
-                                let prev = st.app_write_begin(&e, &guard)?;
-                                Ok((prev, caller, st.doc_capabilities(&i)?))
-                            })
-                            .await?;
-                        let (caller, caps) = match begun {
-                            (Some(prev), _, _) => return Ok(prev),
-                            (None, caller, caps) => (caller, caps),
-                        };
-                        let w = clax_store::app_data::WriteCtx::of(&ctx).with_op(entry.op_id());
-                        let caller = clax_store::app_data::WireCaller::from(&caller);
-                        let data_op = match op.as_str() {
-                            "db.set" => clax_store::app_data::AppDataOp::Set {
-                                ctx: w,
-                                caps,
-                                path: path.clone(),
-                                data: args.get(2).cloned().unwrap_or(Value::Null),
-                                pin: pin_of(args.get(3)),
-                                caller,
+                        let (data, op_id) = (&state.app_data, entry.op_id());
+                        let (id_ref, batch_ref, args, ctx) = (&id, &batch, &args, &ctx);
+                        let (e, r, i) = (entry.clone(), run.clone(), id.clone());
+                        let landed = clax_store::landed::app_write(
+                            state.store.call(move |st| st.journaled(&e)),
+                            async {
+                                let reply = data
+                                    .call(id_ref, AppDataOp::Applied { op: entry.op_id() })
+                                    .await?;
+                                Ok(match batch_ref {
+                                    Some(_) => reply.into_applied::<Vec<Written>>()?,
+                                    None => reply.into_applied::<Written>()?.map(|w| vec![w]),
+                                })
                             },
-                            "db.update" => clax_store::app_data::AppDataOp::Update {
-                                ctx: w,
-                                caps,
-                                path: path.clone(),
-                                patch: args.get(2).cloned().unwrap_or(Value::Null),
-                                pin: pin_of(args.get(3)),
-                                caller,
-                                view: None,
-                            },
-                            _ => clax_store::app_data::AppDataOp::Delete {
-                                ctx: w,
-                                caps,
-                                path: path.clone(),
-                                pin: pin_of(args.get(2)),
-                                caller,
-                            },
-                        };
-                        let written = state.app_data.call(&id, data_op).await?.into_written()?;
-                        let events = state.events.clone();
-                        let r = run.clone();
-                        state
-                            .store
-                            .call(move |st| {
-                                let guard = bot_guard(st, &r);
-                                let j = st.journal_app_write(&entry, &guard, written.doc_ref())?;
-                                if let Some(c) = written.change {
-                                    events.publish(clax_core::Event::Doc {
-                                        artifact_id: id.as_str().to_string(),
-                                        path: c.path,
-                                        version: c.version,
-                                        private_to: c.private_to,
-                                        read_level: c.read_level,
-                                        self_read: c.self_read,
-                                    });
+                            state.store.call(move |st| {
+                                me.check_write(st, &r, RightType::Db, "write")
+                                    .map_err(refusal)?;
+                                let caller = db_caller(st, hosted, &r, "write").map_err(refusal)?;
+                                st.app_write_guard(&bot_guard(st, &r))?;
+                                Ok((caller, st.doc_capabilities(&i)?))
+                            }),
+                            |(caller, caps)| async move {
+                                let w = WriteCtx::of(ctx).with_op(op_id);
+                                let caller = WireCaller::from(&caller);
+                                let data_op = match op.as_str() {
+                                    "db.batch" => AppDataOp::Batch {
+                                        ctx: w,
+                                        caps,
+                                        writes: batch_ref.clone().unwrap_or_default(),
+                                        lww: false,
+                                        caller,
+                                        view: None,
+                                    },
+                                    "db.set" => AppDataOp::Set {
+                                        ctx: w,
+                                        caps,
+                                        path,
+                                        data: args.get(2).cloned().unwrap_or(Value::Null),
+                                        pin: pin_of(args.get(3)),
+                                        caller,
+                                    },
+                                    "db.update" => AppDataOp::Update {
+                                        ctx: w,
+                                        caps,
+                                        path,
+                                        patch: args.get(2).cloned().unwrap_or(Value::Null),
+                                        pin: pin_of(args.get(3)),
+                                        caller,
+                                        view: None,
+                                    },
+                                    _ => AppDataOp::Delete {
+                                        ctx: w,
+                                        caps,
+                                        path,
+                                        pin: pin_of(args.get(2)),
+                                        caller,
+                                    },
+                                };
+                                let reply = data.call(id_ref, data_op).await?;
+                                match batch_ref {
+                                    Some(_) => reply.into_batch(),
+                                    None => reply.into_written().map(|w| vec![w]),
                                 }
-                                Ok(j)
-                            })
-                            .await
-                    }) as PlanFuture<'s>
+                            },
+                            |written: &Vec<Written>| {
+                                let answer = match batch_ref {
+                                    Some(writes) => clax_bot::host::batch_answer(writes, written),
+                                    None => written.first().map_or(Value::Null, Written::doc_ref),
+                                };
+                                let (store, e) = (state.store.clone(), entry.clone());
+                                async move {
+                                    store.call(move |st| st.journal_app_write(&e, answer)).await
+                                }
+                            },
+                        )
+                        .await?;
+                        if let Some(written) = &landed.written {
+                            announce(&state, &id, written);
+                        }
+                        Ok(landed.row)
+                    })) as PlanFuture<'s>
                 }))
             }
             "artifacts.create" => {
@@ -942,6 +1032,7 @@ impl BotHost for ServerHost {
                                     .await
                             })
                             .await
+                            .map_err(WriteFailed::Refused)
                     }) as PlanFuture<'s>
                 }))
             }
@@ -1305,11 +1396,18 @@ pub fn driver_with_web(
     // (`clax_http::bot_surfaces`).
     let mut deps = deps;
     let broker: Arc<dyn clax_bot::broker::CallBroker> = state.bot_surfaces.broker().clone();
+    let registrations: Arc<dyn clax_bot::Resolver> = Arc::new(
+        clax_bot::outside::Registrations::new(broker, deps.policy.clone()),
+    );
+    // A run bound to a clax's pack calls its library in the daemon's
+    // sandbox (`clax_bot::library`), its documents the run's artifact's
+    // as its person: on every native daemon, local or hosted.
+    let libraries = pack_libraries(&mut deps, state);
     deps.providers
-        .set_resolver(Arc::new(clax_bot::outside::Registrations::new(
-            broker,
-            deps.policy.clone(),
-        )));
+        .set_resolver(Arc::new(clax_bot::registry::Chain(vec![
+            libraries,
+            registrations,
+        ])));
     let driver = Arc::new(clax_bot::Driver::new(
         clax_store::bot_runs::DriverId::mint(),
         Arc::new(deps),
@@ -1349,8 +1447,37 @@ pub fn driver_with_web(
             let hub: Arc<dyn clax_http::bot_joins::JoinedSurfaces> = state.bot_surfaces.clone();
             hub
         }),
+        packs: true,
     });
     driver
+}
+
+/// Makes the runs `deps` drives on `state` bind the clax's packs
+/// (`clax_bot::library`), as the daemon's and the Worker's drivers do: a
+/// run bound to a pack calls its library in `deps.sandbox`, its documents
+/// the run's artifact's as its person ([`library::ServerLibraryEnv`]); the
+/// operations a pack's manifest gives the open page answer `unavailable`
+/// (no broker serves them here); and a run told of a pack's skills
+/// reads them through the core surface `skills`, from the texts kept by
+/// the hash it is bound to, behind the gate of its library calls (its
+/// provider registered here). Answers the resolver of pack bindings, for
+/// the caller to set alone or chained with its others.
+pub fn pack_libraries(deps: &mut clax_bot::Deps, state: &AppState) -> Arc<dyn clax_bot::Resolver> {
+    let env: Arc<dyn clax_bot::library::LibraryEnv> = Arc::new(library::ServerLibraryEnv::new(
+        ServerHost::new(state.clone()),
+    ));
+    let resolver = clax_bot::library::LibraryResolver::new(
+        state.store.clone(),
+        env.clone(),
+        deps.sandbox.clone(),
+    );
+    deps.providers.register(
+        clax_bot::skills::SKILLS_SURFACE,
+        Arc::new(clax_bot::skills::SkillsProvider::new(Arc::new(
+            clax_bot::skills::StoreSkills::new(state.store.clone(), env),
+        ))),
+    );
+    Arc::new(resolver)
 }
 
 /// Which of ClaxBot's web operations are configured on this host now:
@@ -1424,4 +1551,23 @@ pub fn start_driver(driver: &Arc<clax_bot::Driver>) -> clax_rt::JoinHandle<()> {
         }
     });
     driver.clone().spawn_forever()
+}
+
+#[cfg(test)]
+#[warn(clippy::disallowed_methods)]
+mod tests {
+    use super::*;
+
+    /// A guard's check that could not be decided now stays a failure to
+    /// decide now, which a script is told it may retry; a refusal stays
+    /// one.
+    #[test]
+    fn a_check_that_failed_for_now_stays_retryable() {
+        let failed = refusal(HostError::new("internal", "the store is busy").retryable());
+        assert!(clax_bot::host::transient(&failed), "{failed:?}");
+        assert!(clax_bot::host::host_error(&failed).retryable);
+        let refused = refusal(HostError::new("forbidden", "no"));
+        assert!(!clax_bot::host::transient(&refused), "{refused:?}");
+        assert_eq!(clax_bot::host::host_error(&refused).code, "forbidden");
+    }
 }

@@ -9517,10 +9517,25 @@ async fn claxbot_runs_of_the_owner_act_at_the_owners_reach_alone() {
         "forbidden"
     );
     assert_eq!(code(host.plan_publish(&cx, draft()).await), "forbidden");
-    assert_eq!(
-        code(host.plan_write(&cx, "db.set", &set).await),
-        "forbidden"
+    // A document write's right is its plan's guard, asked when it runs.
+    let plan = host
+        .plan_write(&cx, "db.set", &set)
+        .await
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let driver = clax_store::bot_runs::DriverId::mint();
+    st.claim_run(&rid, &driver, 60).unwrap().unwrap();
+    let entry = st
+        .call_entry(&rid, &driver, 900_000, 1, 0, "db.set", "h")
+        .unwrap();
+    let Err(e) = plan(entry).await else {
+        panic!("the owner's run wrote Mia's private page");
+    };
+    // Refused before its write, never a failure after one.
+    assert!(
+        matches!(e, clax_store::landed::WriteFailed::Refused(_)),
+        "{e:?}"
     );
+    assert_eq!(clax_bot::host::host_error(e.error()).code, "forbidden");
     // On her page shared with the owner as a commenter: it reads and
     // replies, as the share lets the owner, and publishes nothing.
     let rid = w.run(clax_store::roles::OWNER, &w.shared);

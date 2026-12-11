@@ -60,6 +60,7 @@
           "ms": "<measured>",
           "ok": true,
           "op": "web.search",
+          "seq": 0,
           "target": null,
           "web": {
             "query": "blue headings"
@@ -71,6 +72,7 @@
           "ms": "<measured>",
           "ok": true,
           "op": "web.fetch",
+          "seq": 1,
           "target": null,
           "web": {
             "source": "search #1",
@@ -83,6 +85,7 @@
           "ms": "<measured>",
           "ok": true,
           "op": "web.fetch",
+          "seq": 2,
           "target": null,
           "web": {
             "source": "comment",
@@ -95,6 +98,7 @@
           "ms": "<measured>",
           "ok": true,
           "op": "web.fetch",
+          "seq": 3,
           "target": null,
           "web": {
             "source": "page #2",
@@ -107,6 +111,7 @@
           "ms": "<measured>",
           "ok": true,
           "op": "web.fetch",
+          "seq": 4,
           "target": null,
           "web": {
             "source": "comment",
@@ -119,6 +124,7 @@
           "ms": "<measured>",
           "ok": false,
           "op": "web.fetch",
+          "seq": 5,
           "target": null,
           "web": {
             "url": "https://elsewhere.example/x"

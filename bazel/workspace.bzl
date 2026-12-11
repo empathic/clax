@@ -10,6 +10,8 @@ CRATES = {
         "deps": [
             "//crates/clax-bot-sandbox:clax_bot_sandbox",
             "//crates/clax-core:clax_core",
+            "//crates/clax-pack-run:clax_pack_run",
+            "//crates/clax-pack:clax_pack",
             "//crates/clax-rt:clax_rt",
             "//crates/clax-sample:clax_sample",
             "//crates/clax-store:clax_store",
@@ -42,6 +44,8 @@ CRATES = {
         "wasm_path_deps": [
             "//crates/clax-bot-sandbox:clax_bot_sandbox",
             "//crates/clax-core:clax_core",
+            "//crates/clax-pack-run:clax_pack_run",
+            "//crates/clax-pack:clax_pack",
             "//crates/clax-rt:clax_rt",
             "//crates/clax-sample:clax_sample",
             "//crates/clax-store:clax_store",

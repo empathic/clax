@@ -109,8 +109,13 @@ fn a_thread_run_desk_joined_is_sent_claxs_prompt_with_desk() {
         let bound: Vec<(&Binding, &Definition)> =
             vec![(&run.bindings[0], clax_def), (&run.bindings[1], &desk)];
         let system = system_of(&run, clax_def, &bound, None).unwrap();
+        // The desk's section, then the core surface `skills`'s, for
+        // Clax's own guides.
         assert!(
-            system.ends_with("\n\nA desk and what is on it. Ask before you move anything.\n"),
+            system.ends_with(&format!(
+                "\n\nA desk and what is on it. Ask before you move anything.\n{}",
+                super::tests::guides_section()
+            )),
             "{system}"
         );
         // The desk's section says first that its operations act outside

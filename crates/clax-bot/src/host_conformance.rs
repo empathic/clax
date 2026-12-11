@@ -15,11 +15,32 @@
 //! }
 //! ```
 
-use crate::host::{BotHost, OpCtx, PublishDraft, PublishFile, WritePlan, args_hash, run_plan};
+use crate::host::{BotHost, OpCtx, PublishDraft, PublishFile, WritePlan, args_hash, host_error};
 use clax_store::Store;
 use clax_store::bot_runs::{CallEntry, DriverId, Run};
+use clax_store::landed::WriteFailed;
 use serde_json::{Value, json};
 use std::sync::Arc;
+
+/// Runs `plan` with `entry`: its value, or how it failed, on which side
+/// of the write.
+async fn ran(plan: WritePlan<'_>, entry: CallEntry) -> Result<Value, WriteFailed> {
+    plan(entry).await.map(clax_store::Journaled::into_value)
+}
+
+/// That `failed` left nothing written ([`WriteFailed::Refused`]): its code
+/// and message. A refusal that may have come after the write is none.
+fn nothing_written(op: &str, failed: WriteFailed) -> Result<(String, String), String> {
+    match failed {
+        WriteFailed::Refused(e) => {
+            let h = host_error(&e);
+            Ok((h.code, h.message))
+        }
+        other => Err(format!(
+            "{op} failed after its write may have landed, not refused: {other:?}"
+        )),
+    }
+}
 
 /// Revokes a person's right to write on the fixture's artifact.
 pub type Revoke = Box<dyn Fn(&str) + Send + Sync>;
@@ -103,12 +124,17 @@ impl Cases<'_> {
                 .map_err(|e| e.code)?;
             return Ok(Box::new(move |entry: CallEntry| {
                 Box::pin(async move {
-                    match plan(entry).await? {
+                    match plan(entry)
+                        .await
+                        .map_err(clax_store::landed::WriteFailed::Refused)?
+                    {
                         crate::host::Publishing::Journaled(j) => Ok(j),
                         crate::host::Publishing::Waiting { .. } => {
-                            Err(clax_core::CoreError::invalid(
-                                "waiting",
-                                "the publish proposed a version that is still checking",
+                            Err(clax_store::landed::WriteFailed::Refused(
+                                clax_core::CoreError::invalid(
+                                    "waiting",
+                                    "the publish proposed a version that is still checking",
+                                ),
                             ))
                         }
                     }
@@ -124,9 +150,30 @@ impl Cases<'_> {
 
     async fn write(&self, run: &Run, seq: i64, op: &str, args: Value) -> Result<Value, String> {
         let plan = self.plan(run, seq, op, &args).await?;
-        run_plan(plan, self.entry(run, seq, op, &args)?)
+        ran(plan, self.entry(run, seq, op, &args)?)
             .await
-            .map_err(|e| e.code)
+            .map_err(|e| host_error(e.error()).code)
+    }
+
+    /// Write `op` at `seq` refused, planned or run: its code and message.
+    async fn refusal(
+        &self,
+        run: &Run,
+        seq: i64,
+        op: &str,
+        args: Value,
+    ) -> Result<(String, String), String> {
+        let audit = crate::run::bot_ctx(&run.person);
+        let cx = OpCtx::new(run, &audit, STEP, 1, seq);
+        let list = args.as_array().cloned().unwrap_or_default();
+        let plan = match self.f.host.plan_write(&cx, op, &list).await {
+            Ok(plan) => plan,
+            Err(e) => return Ok((e.code, e.message)),
+        };
+        match ran(plan, self.entry(run, seq, op, &args)?).await {
+            Ok(v) => Err(format!("{op} answered {v} instead of refusing")),
+            Err(e) => nothing_written(op, e),
+        }
     }
 
     /// Write `op` at `seq` crashes between the write and its journal
@@ -186,10 +233,22 @@ impl Cases<'_> {
             .set_journal_fault(Some(Arc::new(move |e: &CallEntry| {
                 e.step_n() == step && e.seq() == at
             })));
-        let crashed = self.write(run, seq, op, args.clone()).await;
+        let crashed = match self.plan(run, seq, op, &args).await {
+            Ok(plan) => ran(plan, self.entry(run, seq, op, &args)?).await,
+            Err(code) => return Err(format!("{op}: the write was refused at its plan: {code}")),
+        };
         self.f.store.set_journal_fault(None);
-        if crashed.is_ok() {
-            return Err(format!("{op}: the injected crash did not fail the write"));
+        // A write in the artifact's own store may stand: its failure is
+        // never a refusal. One made with its row rolls back with it.
+        match crashed {
+            Ok(_) => return Err(format!("{op}: the injected crash did not fail the write")),
+            Err(WriteFailed::Unknown(_)) if stands => {}
+            Err(WriteFailed::Refused(_)) if !stands => {}
+            Err(other) => {
+                return Err(format!(
+                    "{op}: the injected crash after the write answered {other:?}"
+                ));
+            }
         }
         let crashed = state().await?;
         if !stands && crashed != before {
@@ -254,6 +313,14 @@ fn refused(op: &str, r: Result<Value, String>) -> Result<(), String> {
     match r {
         Ok(v) => Err(format!("{op} answered {v} instead of refusing")),
         Err(_) => Ok(()),
+    }
+}
+
+/// That a refusal ([`Cases::refusal`]) is `forbidden`.
+fn forbidden(r: Result<(String, String), String>) -> Result<(), String> {
+    match r? {
+        (code, _) if code == "forbidden" => Ok(()),
+        (code, message) => Err(format!("refused {code}, not forbidden: {message}")),
     }
 }
 
@@ -463,6 +530,108 @@ pub async fn check_host(f: &HostFixture) -> Vec<(&'static str, Result<(), String
         .await,
     ));
     out.push((
+        "a_document_batch_lands_whole_or_not_at_all",
+        async {
+            const C: &str = "conformance-batch";
+            let get = |id: &'static str| {
+                let c = &c;
+                move || async move { c.read(run, "db.get", json!([C, id])).await }
+            };
+            let both = || async { Ok(json!([get("a")().await?, get("b")().await?])) };
+            let landed = c
+                .write(
+                    run,
+                    40,
+                    "db.batch",
+                    json!([[
+                        {"op": "set", "collection": C, "id": "a", "data": {"n": 1}},
+                        {"op": "set", "collection": C, "id": "b", "data": {"n": 2}},
+                    ]]),
+                )
+                .await
+                .map_err(|e| format!("the batch failed: {e}"))?;
+            let (a, b) = (get("a")().await?, get("b")().await?);
+            if landed != json!([{"id": "a", "version": a["version"]}, {"id": "b", "version": b["version"]}])
+                || a["data"] != json!({"n": 1})
+                || b["data"] != json!({"n": 2})
+            {
+                return Err(format!("the batch answered {landed}, and left {a} and {b}"));
+            }
+            let before = both().await?;
+            let stale = a["version"].as_u64().unwrap_or(0) + 1000;
+            let (code, message) = c
+                .refusal(
+                    run,
+                    41,
+                    "db.batch",
+                    json!([[
+                        {"op": "set", "collection": C, "id": "c", "data": {"n": 3}},
+                        {"op": "update", "collection": C, "id": "a", "data": {"n": 9}, "if_version": stale},
+                    ]]),
+                )
+                .await?;
+            if code != "conflict" || !message.starts_with(&format!("batch write 1 ({C}/a)")) {
+                return Err(format!("a stale pin in a batch answered {code}: {message}"));
+            }
+            if get("c")().await? != Value::Null || both().await? != before {
+                return Err("a refused batch wrote some of its writes".into());
+            }
+            let twice = json!({"op": "update", "collection": C, "id": "a", "data": {"n": 9}, "if_version": a["version"]});
+            let fifty_one: Vec<Value> = (0..51)
+                .map(|i| json!({"op": "set", "collection": C, "id": format!("n{i}"), "data": {"i": i}}))
+                .collect();
+            for (seq, what, writes, want) in [
+                (42, "a document named twice", json!([twice, twice]), "invalid"),
+                (43, "51 writes", json!(fifty_one), "invalid"),
+                (
+                    44,
+                    "an update without a pin",
+                    json!([{"op": "update", "collection": C, "id": "a", "data": {"n": 9}}]),
+                    "invalid",
+                ),
+                (
+                    45,
+                    "a delete pinned to a missing document",
+                    json!([{"op": "delete", "collection": C, "id": "gone", "if_version": 1}]),
+                    "conflict",
+                ),
+            ] {
+                let (code, message) = c.refusal(run, seq, "db.batch", json!([writes])).await?;
+                if code != want {
+                    return Err(format!("{what} answered {code}, not {want}: {message}"));
+                }
+                if both().await? != before {
+                    return Err(format!("{what} wrote"));
+                }
+            }
+            let deleted = c
+                .write(
+                    run,
+                    46,
+                    "db.batch",
+                    json!([[{"op": "delete", "collection": C, "id": "b", "if_version": b["version"]}]]),
+                )
+                .await
+                .map_err(|e| format!("the delete failed: {e}"))?;
+            if deleted != json!([{"id": "b", "version": b["version"]}]) {
+                return Err(format!("a batch's delete answered {deleted}"));
+            }
+            let a = get("a")().await?;
+            c.crash_stands(
+                run,
+                47,
+                "db.batch",
+                json!([[
+                    {"op": "update", "collection": C, "id": "a", "data": {"n": 5}, "if_version": a["version"]},
+                    {"op": "set", "collection": C, "id": "b", "data": {"n": 6}},
+                ]]),
+                both,
+            )
+            .await
+        }
+        .await,
+    ));
+    out.push((
         "a_person_revoked_between_plan_and_write_writes_nothing",
         async {
             let r = &f.revoked_run;
@@ -475,8 +644,11 @@ pub async fn check_host(f: &HostFixture) -> Vec<(&'static str, Result<(), String
                 .map_err(|e| format!("the reply was refused before the revoke: {e}"))?;
             (f.revoke)(&r.person);
             let entry = c.entry(r, 30, "threads.reply", &args)?;
-            if let Ok(v) = run_plan(plan, entry).await {
-                return Err(format!("the revoked person's reply answered {v}"));
+            match ran(plan, entry).await {
+                Ok(v) => return Err(format!("the revoked person's reply answered {v}")),
+                Err(e) => {
+                    nothing_written("threads.reply", e)?;
+                }
             }
             match comments_saying(f, &tid, body)? {
                 0 => Ok(()),
@@ -489,13 +661,114 @@ pub async fn check_host(f: &HostFixture) -> Vec<(&'static str, Result<(), String
         let thread = reader.thread_ids.first().cloned().unwrap_or_default();
         out.push((
             "a_write_without_rights_is_refused",
-            refused(
-                "threads.reply",
-                c.write(reader, 12, "threads.reply", json!([thread, "hi"]))
+            forbidden(
+                c.refusal(reader, 12, "threads.reply", json!([thread, "hi"]))
                     .await,
             ),
         ));
+        // Refused before its write ([`Cases::refusal`]), never a failure
+        // that may have come after it.
+        out.push((
+            "a_document_batch_without_rights_is_refused",
+            forbidden(
+                c.refusal(
+                    reader,
+                    13,
+                    "db.batch",
+                    json!([[{"op": "set", "collection": "conformance-batch", "id": "r", "data": {}}]]),
+                )
+                .await,
+            ),
+        ));
     }
+    out.push((
+        "a_document_write_is_refused_with_the_code_its_declaration_gives",
+        async {
+            const C: &str = "conformance-codes";
+            // Another person's private subtree, which the artifact's rules
+            // refuse every caller but that person.
+            const THEIRS: &str = "data/users/u_00000000000000000000bb";
+            let expect = |what: &str, got: (String, String), code: &str, starts: &str| {
+                if got.0 == code && got.1.starts_with(starts) {
+                    Ok(())
+                } else {
+                    Err(format!("{what} answered {}: {}", got.0, got.1))
+                }
+            };
+            let big = "x".repeat(clax_store::docs::MAX_DOC_BYTES);
+            expect(
+                "a body over the limit",
+                c.refusal(run, 60, "db.set", json!([C, "big", {"s": big}]))
+                    .await?,
+                "too_large",
+                "",
+            )?;
+            expect(
+                "a write the rules refuse",
+                c.refusal(run, 61, "db.set", json!([THEIRS, "n", {"n": 1}]))
+                    .await?,
+                "not_found",
+                "",
+            )?;
+            c.write(run, 62, "db.set", json!([C, "a", {"n": 1}]))
+                .await
+                .map_err(|e| format!("the first set failed: {e}"))?;
+            expect(
+                "an unpinned set of an existing document",
+                c.refusal(run, 63, "db.set", json!([C, "a", {"n": 2}]))
+                    .await?,
+                "conflict",
+                "",
+            )?;
+            expect(
+                "a batch one of whose writes the rules refuse",
+                c.refusal(
+                    run,
+                    64,
+                    "db.batch",
+                    json!([[
+                        {"op": "set", "collection": C, "id": "b", "data": {"n": 1}},
+                        {"op": "set", "collection": THEIRS, "id": "n", "data": {"n": 1}},
+                    ]]),
+                )
+                .await?,
+                "not_found",
+                &format!("batch write 1 ({THEIRS}/n)"),
+            )?;
+            if c.read(run, "db.get", json!([C, "b"])).await? != Value::Null {
+                return Err("the refused batch's first write landed".into());
+            }
+            // Fill the artifact's documents to the cap, 50 at a time.
+            let mut seq = 100;
+            let full = loop {
+                let writes: Vec<Value> = (0..50)
+                    .map(|i| json!({"op": "set", "collection": "conformance-full", "id": format!("f{seq}-{i}"), "data": {}}))
+                    .collect();
+                match c.write(run, seq, "db.batch", json!([writes])).await {
+                    Ok(_) if seq < 300 => seq += 1,
+                    Ok(_) => return Err("the artifact took 10,000 documents".into()),
+                    Err(code) => break code,
+                }
+            };
+            if full != "quota_exceeded" {
+                return Err(format!("a batch past the cap answered {full}"));
+            }
+            // The batch that did not fit left room for fewer than 50: one
+            // set at a time, until the cap refuses one.
+            for seq in 400..450 {
+                let id = format!("over{seq}");
+                if let Err(code) = c.write(run, seq, "db.set", json!([C, id, {"n": 1}])).await {
+                    return if code == "quota_exceeded" {
+                        Ok(())
+                    } else {
+                        Err(format!("a set past the cap answered {code}"))
+                    };
+                }
+            }
+            Err("50 sets after a batch past the cap all landed".into())
+        }
+        .await,
+    ));
     for r in [&f.run, &f.brief_run, &f.revoked_run]
         .into_iter()
         .chain(f.reader_run.as_ref())

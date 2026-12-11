@@ -236,7 +236,6 @@ fn set_refuses_markers_non_objects_deep_and_oversized_bodies() {
         json!("s"),
         json!({"a": {"__delete__": true}}),
         deep,
-        json!({"s": "x".repeat(MAX_DOC_BYTES)}),
     ] {
         assert!(matches!(
             st.doc_set(DAEMON, &id, "c/d", body, page(), &admin()),
@@ -246,6 +245,19 @@ fn set_refuses_markers_non_objects_deep_and_oversized_bodies() {
             })
         ));
     }
+    // A body over the limit has its own refusal, which a script is
+    // thrown as `too_large`.
+    assert!(matches!(
+        st.doc_set(
+            DAEMON,
+            &id,
+            "c/d",
+            json!({"s": "x".repeat(MAX_DOC_BYTES)}),
+            page(),
+            &admin()
+        ),
+        Err(CoreError::DocTooLarge { max: MAX_DOC_BYTES })
+    ));
     assert!(
         matches!(
             st.doc_set(DAEMON, &id, "c", json!({}), page(), &admin()),

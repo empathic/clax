@@ -4,13 +4,15 @@
   // A ClaxBot run's steps, as the run panel (RunPanel) and the Inspect page
   // (`inspect/`) show them: its narration, each script as a card (its
   // title, its code, every `clax` call it made with how it went and how
-  // long it took, its logs and its output), collapsed except the live one and
+  // long it took and, under a pack operation's call, what its library did
+  // (LibraryCalls), its logs and its output), collapsed except the live one and
   // any that failed; its end (Done with its summary and Sources, Gave up,
   // or Stopped with how a failed model call failed). Every string in it is
   // the model's, a script's or a page's: shown as text.
   import type { BotRun, BotStep } from "./api";
   import { callCost, openByDefault, tail, turnActivity, webSource } from "./model";
   import ModelError from "./ModelError.svelte";
+  import LibraryCalls from "./LibraryCalls.svelte";
 
   let { run, now, admin = false, empty = null }: {
     run: BotRun | null;
@@ -38,7 +40,7 @@
           {#if s.code}<pre class="code" aria-label="Code"><code>{s.code}</code></pre>{/if}
           {#if s.calls?.length}
             <ul class="calls" aria-label="Calls">
-              {#each s.calls as c, i (i)}<li class:bad={!c.ok}><span aria-label={c.ok ? "ok" : "failed"}>{c.ok ? "✓" : "✗"}</span> <code>{c.op}</code>{#if c.web?.query ?? c.web?.url ?? c.target}{" "}<span class="tg">{c.web?.query ?? c.web?.url ?? c.target}</span>{/if}{#if webSource(c.web?.source)}{" "}<span class="src">{webSource(c.web?.source)}</span>{/if}{#if callCost(c.cost_milli)}{" "}<span class="cc">{callCost(c.cost_milli)}</span>{/if}<span class="ms">{c.ms} ms</span>{#if c.error}<span class="ce">{c.error}</span>{/if}</li>{/each}
+              {#each s.calls as c, i (i)}<li class:bad={!c.ok}><span aria-label={c.ok ? "ok" : "failed"}>{c.ok ? "✓" : "✗"}</span> <code>{c.op}</code>{#if c.web?.query ?? c.web?.url ?? c.target}{" "}<span class="tg">{c.web?.query ?? c.web?.url ?? c.target}</span>{/if}{#if webSource(c.web?.source)}{" "}<span class="src">{webSource(c.web?.source)}</span>{/if}{#if callCost(c.cost_milli)}{" "}<span class="cc">{callCost(c.cost_milli)}</span>{/if}<span class="ms">{c.ms} ms</span>{#if c.error}<span class="ce">{c.error}</span>{/if}{#if c.library}<LibraryCalls library={c.library} />{/if}</li>{/each}
             </ul>
           {/if}
           {#if s.logs?.length}<pre class="out" aria-label="Logs">{s.logs.join("\n")}</pre>{/if}

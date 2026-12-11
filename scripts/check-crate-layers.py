@@ -45,8 +45,9 @@ SAMPLE = CORE | {"clax-sample"}
 # ClaxBot's run loop, its sandbox contract and its surface definitions
 # (clax-surface, which the run loop depends on), which the routes and the
 # daemon wire in. A crate that names a type of clax-surface depends on it
-# directly, not through clax-bot.
-BOT = STORE | SAMPLE | {"clax-bot", "clax-bot-sandbox", "clax-surface"}
+# directly, not through clax-bot. A run binds a clax's packs and runs
+# their libraries (clax-pack, clax-pack-run).
+BOT = STORE | SAMPLE | {"clax-bot", "clax-bot-sandbox", "clax-surface", "clax-pack", "clax-pack-run"}
 HTTP = REALTIME | SAMPLE | BOT | {"clax-http"}
 MCP = CORE | {"clax-mcp"}
 HOOKS = CORE | {"clax-hooks"}
@@ -118,8 +119,9 @@ ALLOWED = {
     "clax-bot-js": {"clax-bot-sandbox", "clax-rquickjs-core"},
     # ClaxBot's run loop: the script API, prompts, the step state machine
     # and its driver, over the store, the Messages client and the sandbox
-    # contract (never a sandbox implementation: the server wires one in).
-    "clax-bot": STORE | SAMPLE | {"clax-bot-sandbox", "clax-surface"},
+    # contract (never a sandbox implementation: the server wires one in),
+    # and a clax's packs, whose libraries a run calls.
+    "clax-bot": STORE | SAMPLE | {"clax-bot-sandbox", "clax-surface", "clax-pack", "clax-pack-run"},
     # Patched copies of third-party crates under names of their own
     # (third_party/, docs/bazel.md, "Patched third-party crates").
     "clax-rquickjs-sys": set(),

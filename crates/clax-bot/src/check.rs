@@ -21,8 +21,11 @@ pub struct Problem {
     pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<u64>,
-    /// `html_parse`, `script_syntax`, `missing_file`, `absolute_path`,
-    /// `title`, `viewport`, `tokens`, `dark_mode`, `body_background`.
+    /// `html_parse`, `script_syntax`, `script_unchecked`, `missing_file`,
+    /// `absolute_path`, `title`, `viewport`, `tokens`, `dark_mode`,
+    /// `body_background`. `script_unchecked` is a note, not a problem: an
+    /// inline script the system would not give the stack its parse needs
+    /// was not checked, and is not known to be wrong.
     pub rule: &'static str,
     pub message: String,
 }
@@ -30,6 +33,7 @@ pub struct Problem {
 /// What `draft.check` reports.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Report {
+    /// Whether nothing is wrong: no problem but `script_unchecked`.
     pub ok: bool,
     pub problems: Vec<Problem>,
 }
@@ -295,6 +299,37 @@ fn contract_problems(path: &str, s: &Scan, css: &str, out: &mut Vec<Problem>) {
 /// contract's engine-independent check ([`clax_bot_sandbox::check_body`]),
 /// as the body a script would be: it runs nothing.
 pub fn check(draft: &Draft) -> Report {
+    check_with(draft, &|code| clax_bot_sandbox::check_body(code))
+}
+
+/// [`check`] for an async caller: each inline script is checked with
+/// [`clax_bot_sandbox::check_body_async`], which waits for its turn at a
+/// large stack without blocking this thread.
+pub async fn check_async(draft: &Draft) -> Report {
+    let mut checked: std::collections::HashMap<String, Result<(), clax_bot_sandbox::BodyError>> =
+        std::collections::HashMap::new();
+    for (path, entry) in draft.files() {
+        if !(path.ends_with(".html") || path.ends_with(".htm")) {
+            continue;
+        }
+        let Ok(text) = std::str::from_utf8(&entry.content) else {
+            continue;
+        };
+        for (_, code) in scan(text).scripts {
+            if let std::collections::hash_map::Entry::Vacant(slot) = checked.entry(code) {
+                let result = clax_bot_sandbox::check_body_async(slot.key().clone()).await;
+                slot.insert(result);
+            }
+        }
+    }
+    check_with(draft, &|code| checked.get(code).cloned().unwrap_or(Ok(())))
+}
+
+/// [`check`], with `body` checking each inline script.
+fn check_with(
+    draft: &Draft,
+    body: &dyn Fn(&str) -> Result<(), clax_bot_sandbox::BodyError>,
+) -> Report {
     let mut problems = Vec::new();
     let files = draft.files();
     for (path, entry) in files {
@@ -346,13 +381,27 @@ pub fn check(draft: &Draft) -> Report {
             }
         }
         for (line, code) in &s.scripts {
-            if let Err(e) = clax_bot_sandbox::check_body(code) {
-                problems.push(Problem {
+            match body(code) {
+                Ok(()) => {}
+                // The system would not reserve the stack the parse needs:
+                // nothing is known of the script.
+                Err(e) if e.kind != clax_bot_sandbox::ErrorKind::Syntax => {
+                    problems.push(Problem {
+                        path: path.clone(),
+                        line: Some(*line),
+                        rule: UNCHECKED,
+                        message: format!(
+                            "this inline script was not checked, and is not known to be wrong: {}",
+                            e.message
+                        ),
+                    });
+                }
+                Err(e) => problems.push(Problem {
                     path: path.clone(),
                     line: Some(line + e.line.unwrap_or(1) - 1),
                     rule: "script_syntax",
                     message: e.message,
-                });
+                }),
             }
         }
         if path == clax_core::publish::INDEX {
@@ -369,10 +418,13 @@ pub fn check(draft: &Draft) -> Report {
         }
     }
     Report {
-        ok: problems.is_empty(),
+        ok: problems.iter().all(|p| p.rule == UNCHECKED),
         problems,
     }
 }
+
+/// The rule of an inline script that could not be checked.
+const UNCHECKED: &str = "script_unchecked";
 
 #[cfg(test)]
 #[warn(clippy::disallowed_methods)]
@@ -418,6 +470,32 @@ mod tests {
             })
             .collect();
         Draft::of(1, files)
+    }
+
+    /// A script whose stack the system would not reserve is reported
+    /// unchecked, not as a syntax problem, and leaves the report ok.
+    #[test]
+    fn a_script_that_could_not_be_checked_is_not_a_syntax_problem() {
+        // GOOD holds one inline script.
+        let page = GOOD.to_string();
+        let d = draft(&[
+            ("index.html", page.as_str()),
+            (
+                "style.css",
+                ":root[data-theme=\"dark\"] { --bg: #111; }\nbody { background: var(--bg); color: var(--fg); }",
+            ),
+            ("img/logo.png", "png"),
+        ]);
+        let r = check_with(&d, &|_| {
+            Err(clax_bot_sandbox::BodyError {
+                kind: clax_bot_sandbox::ErrorKind::Unavailable,
+                message: "the script could not be checked: no stack".into(),
+                line: None,
+            })
+        });
+        assert_eq!(rules(&r), ["script_unchecked"], "{r:?}");
+        assert!(r.ok, "{r:?}");
+        assert!(r.problems[0].message.contains("not known to be wrong"));
     }
 
     fn rules(r: &Report) -> Vec<&'static str> {

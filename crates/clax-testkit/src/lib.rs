@@ -10,6 +10,7 @@
 //! (`scripts/bazel-derive.py` refuses that).
 #![warn(clippy::disallowed_methods)]
 
+pub mod cancel_on_data;
 pub mod checks;
 mod client;
 pub mod clients;

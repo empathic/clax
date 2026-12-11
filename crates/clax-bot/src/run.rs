@@ -319,6 +319,7 @@ impl Deps {
     ) -> Deps {
         let mut providers = Providers::new();
         providers.register_clax(store.clone(), host, None, clock.clone());
+        providers.register_guides();
         Deps {
             store,
             client,
@@ -2099,11 +2100,19 @@ impl Tick<'_> {
             let request = request.and_then(|resolved| {
                 let bound = self.surfaces.definitions();
                 let system = prompt::system_of(info, kind.definition(), &bound, own)?;
+                let pieces = prompt::system_pieces_of(info, kind.definition(), &bound, own)?;
                 let message = prompt::request_of(info, kind.definition(), &resolved, own)?;
-                Ok((system, message))
+                Ok((system, prompt::recorded_pieces(&pieces), message))
             });
             match request {
-                Ok((system, request)) => (system, vec![Block::text(request)]),
+                Ok((system, pieces, request)) => {
+                    // What the prompt is made of (the pieces of Clax's own
+                    // guides and each bound pack's hash among them),
+                    // recorded by each attempt of the first turn until one
+                    // commits (Store::set_run_pieces).
+                    self.store.set_run_pieces(&self.run.id, &pieces)?;
+                    (system, vec![Block::text(request)])
+                }
                 Err(e) => {
                     tracing::warn!("clax-bot: run {} has no request context: {e}", self.run.id);
                     return self
