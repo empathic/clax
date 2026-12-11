@@ -239,6 +239,62 @@ describe("EventStream", () => {
     expect(connNoticeText()).toBeNull();
   });
 
+  it("leaves a shared worker that cannot reach Clax while the page can, and joins another hub at once", async () => {
+    const made: FakeLink[] = [];
+    const shared: LinkMaker = async (on, lost) => { const l = Object.assign(new FakeLink(on, lost), { shared: true }); made.push(l); return l; };
+    const asked: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      asked.push(url);
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });
+    }));
+    const t = new EventStream(window, shared);
+    t.watch(["gallery"], () => {});
+    await flush();
+    expect(made).toHaveLength(1);
+    // Every fetch of the worker's fails, so its hub says Clax cannot be
+    // reached; the page asks Clax itself, which answers.
+    made[0].on({ t: "status", up: false, why: "unreachable" });
+    await flush();
+    expect(asked).toContain("/healthz");
+    expect(made[0].closed).toBe(true);
+    await flush();
+    expect(made).toHaveLength(2);
+    expect(made[1].topics).toEqual(["gallery"]);
+    made[1].on({ t: "live", topics: ["gallery"] });
+    await vi.advanceTimersByTimeAsync(NOTICE_MS);
+    expect(connNoticeText()).toBeNull();
+    t.close();
+  });
+
+  it("keeps a shared worker whose hub was up, or that Clax does not answer the page either", async () => {
+    const made: FakeLink[] = [];
+    const shared: LinkMaker = async (on, lost) => { const l = Object.assign(new FakeLink(on, lost), { shared: true }); made.push(l); return l; };
+    let up = true;
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      if (!up) throw new TypeError("network");
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });
+    }));
+    const t = new EventStream(window, shared);
+    t.watch(["gallery"], () => {});
+    await flush();
+    // Up once: a later outage is the stream's, which the hub rides out.
+    made[0].on({ t: "live", topics: ["gallery"] });
+    made[0].on({ t: "status", up: false, why: "unreachable" });
+    await flush();
+    expect(made[0].closed).toBe(false);
+    t.close();
+    // Never up, and the page cannot reach Clax either: Clax is down.
+    up = false;
+    const u = new EventStream(window, shared);
+    u.watch(["gallery"], () => {});
+    await flush();
+    made[1].on({ t: "status", up: false, why: "unreachable" });
+    await flush();
+    expect(made[1].closed).toBe(false);
+    expect(made).toHaveLength(2);
+    u.close();
+  });
+
   it("says why the stream is down in the words a failed request would, when the hub can tell", async () => {
     s.watch(["gallery"], () => {});
     await flush();
