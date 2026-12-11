@@ -88,6 +88,56 @@ pub fn sandbox() -> Arc<dyn Sandbox> {
     }
 }
 
+/// The longest one script may keep [`sandbox`] busy before its watchdog
+/// stops it (`clax_bot_js::Watchdog` over the default limits' CPU time):
+/// what a pack's suite leaves for the case under way when its time runs
+/// out (`crate::pack_tests`). Zero for a build without a sandbox.
+#[must_use]
+pub fn sandbox_case_wall() -> std::time::Duration {
+    #[cfg(all(
+        feature = "native-sandbox",
+        not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
+    ))]
+    {
+        let w = clax_bot_js::Watchdog::default();
+        std::time::Duration::from_millis(Limits::default().cpu_ms)
+            .saturating_mul(w.factor)
+            .max(w.floor)
+    }
+    #[cfg(not(all(
+        feature = "native-sandbox",
+        not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
+    )))]
+    {
+        std::time::Duration::ZERO
+    }
+}
+
+/// The name of the engine this build runs scripts in, as a pack's test
+/// results name their build (`clax_pack_run::build_key`): `quickjs` for
+/// [`sandbox`]'s; on wasm32 [`WORKER_ENGINE`], the Worker's own sandbox
+/// (`crates/clax-worker`), which a build for wasm32 serves alone; `none`
+/// for a build without a sandbox.
+#[must_use]
+pub fn sandbox_engine() -> &'static str {
+    if cfg!(target_arch = "wasm32") {
+        WORKER_ENGINE
+    } else if cfg!(all(
+        feature = "native-sandbox",
+        not(any(target_os = "android", target_os = "ios"))
+    )) {
+        "quickjs"
+    } else {
+        "none"
+    }
+}
+
+/// The engine of the Worker's sandbox, a V8 isolate the Worker Loader
+/// loads for each script (`crates/clax-worker/src/sandbox`): a pack's
+/// test results kept on the Worker are never read by a QuickJS build, nor
+/// the other way round, as the two engines differ.
+pub const WORKER_ENGINE: &str = "workers-v8";
+
 /// The [`Caller`] the person a run acts for is: the owner (by hand), or
 /// the connected person by their row; `None` when they are no longer one.
 ///

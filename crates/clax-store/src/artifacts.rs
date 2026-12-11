@@ -2135,6 +2135,11 @@ impl Store {
         {
             return Err(CoreError::Conflict { current });
         }
+        // The packs it carries, checked before anything of it is written
+        // (`crate::packs`).
+        let packs = self
+            .version_packs_to_record(id, expected, p, &carried, prev)
+            .await?;
         self.clear_stray_locked(id, n, p.step.as_deref()).await?;
         // The step's mark as the store holds it now: a new one once its
         // own stray was removed.
@@ -2311,6 +2316,7 @@ impl Store {
                 p.note.as_deref(),
                 &self.now(),
             )?;
+            super::packs::record_in(tx, id, n, &packs, &self.now())?;
             if let VersionStep::Candidate { id: c, .. } = step {
                 super::candidates::publish_candidate_in(tx, id, c, n, &self.now())?;
             }
@@ -2503,14 +2509,18 @@ impl Store {
         let Some(root) = root else {
             return Ok(None);
         };
-        // The packs the file being rewritten names (`packs`) stay named.
+        // The packs the file being rewritten names (`packs`) stay named,
+        // and a file rendered from the `capabilities` argument alone keeps
+        // the packs the previous version's names.
         let (capabilities, packs) = match p.files.get(MANIFEST_PATH) {
             Some(FileChange::Put(f)) if p.rendered_manifest => {
                 let m = parse(&f.bytes)?;
-                if m.contract == Some(root) {
+                let kept = prev_manifest.and_then(|m| m.packs.clone());
+                if m.contract == Some(root) && (m.packs.is_some() || kept.is_none()) {
                     return Ok(None);
                 }
-                (m.capabilities, m.packs)
+                let packs = m.packs.or(kept);
+                (m.capabilities, packs)
             }
             Some(FileChange::Put(_)) => return Ok(None),
             _ if p.contract.is_none() => return Ok(None),

@@ -763,9 +763,12 @@ impl TestServer {
         state.lan_host = bind.is_unspecified().then_some(IpAddr::V4(LAN_LOCAL));
         state.test_daemon = true;
         f(&mut state);
-        // The checker of proposed versions, as `clax serve` installs it;
-        // no check is registered unless a test registers one
-        // (`Store::register_check`, `crate::checks`).
+        // The packs' version check and tests, and the checker of proposed
+        // versions, as `clax serve` installs them; the packs' tests are
+        // due only on a proposal that brings a pack, so no other check is
+        // registered unless a test registers one (`Store::register_check`,
+        // `crate::checks`).
+        clax_server::packs::install(&state);
         let _ = clax_server::candidates::install(&state);
         state.audit_wake.install(&state.store);
         state.stream.listen(&state.events);

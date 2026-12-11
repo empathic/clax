@@ -128,6 +128,8 @@ mod api_net;
 mod api_notices;
 #[cfg(any(not(clax_split), clax_split = "api_owner"))]
 mod api_owner;
+#[cfg(any(not(clax_split), clax_split = "api_pack_tests"))]
+mod api_pack_tests;
 #[cfg(any(not(clax_split), clax_split = "api_people"))]
 mod api_people;
 #[cfg(any(not(clax_split), clax_split = "api_perf"))]

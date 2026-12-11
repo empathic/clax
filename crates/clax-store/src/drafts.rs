@@ -173,6 +173,14 @@ impl Store {
                 Ok(())
             })?;
         }
+        // A draft whose `clax.json` lists packs holds them as the app's
+        // next version would: the app's `packs/` files it does not name
+        // are carried into it, so its version passes the version check
+        // (`crate::packs`).
+        let p = match of {
+            Some(of) => self.block_on(self.with_apps_packs(of, p))?,
+            None => p,
+        };
         let id = ArtifactId::generate();
         let now = self.now();
         let title = p
