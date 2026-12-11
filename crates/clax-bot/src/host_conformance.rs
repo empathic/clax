@@ -105,10 +105,12 @@ impl Cases<'_> {
                 Box::pin(async move {
                     match plan(entry).await? {
                         crate::host::Publishing::Journaled(j) => Ok(j),
-                        crate::host::Publishing::Waiting { .. } => Err(clax_core::CoreError::invalid(
-                            "waiting",
-                            "the publish proposed a version that is still checking",
-                        )),
+                        crate::host::Publishing::Waiting { .. } => {
+                            Err(clax_core::CoreError::invalid(
+                                "waiting",
+                                "the publish proposed a version that is still checking",
+                            ))
+                        }
                     }
                 }) as crate::host::PlanFuture<'s>
             }));
