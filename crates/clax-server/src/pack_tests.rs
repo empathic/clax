@@ -52,6 +52,11 @@
 //!   once, paid by whoever answers for the clax (on a hosted Clax its
 //!   maker, on a person's own the owner), and only when they can be
 //!   charged now.
+//! - **Run for the payer.** A suite's cases run for the person it is
+//!   charged to (the proposal's, or whoever answers for the clax), whose
+//!   share of a bounded sandbox's isolates (the hosted Worker's) they draw
+//!   on ([`clax_pack_run::run_cases_metered`]'s `person`,
+//!   `clax_bot_sandbox::Sandbox::serve_for`); natively nothing bounds it.
 
 use chrono::{DateTime, Utc};
 use clax_bot_sandbox::Sandbox;
@@ -123,12 +128,15 @@ pub trait PackTests: Send + Sync {
     /// `clax_pack_run::LibraryUsage::compute`): what the suite is charged.
     /// `packs` are the version's valid packs, those `pack` depends on
     /// among them (reference 8.10). A runner that measures nothing answers
-    /// 0.
+    /// 0. The cases run for `person`, by their person key (`None`: no
+    /// one): the person the suite is charged to, whose share of a bounded
+    /// sandbox's isolates they draw on.
     async fn run(
         &self,
         pack: &ValidPack,
         packs: &[ValidPack],
         names: &[String],
+        person: Option<&str>,
     ) -> (CaseResults, i64);
 }
 
@@ -227,11 +235,19 @@ impl PackTests for SandboxTests {
         pack: &ValidPack,
         packs: &[ValidPack],
         names: &[String],
+        person: Option<&str>,
     ) -> (CaseResults, i64) {
         let (sandbox, owned, picked) = (self.sandbox.clone(), pack.clone(), names.to_vec());
-        let deps = packs.to_vec();
+        let (deps, person) = (packs.to_vec(), person.map(str::to_string));
         let job = move || async move {
-            clax_pack_run::run_cases_metered(sandbox.as_ref(), &owned, &deps, &picked).await
+            clax_pack_run::run_cases_metered(
+                sandbox.as_ref(),
+                &owned,
+                &deps,
+                &picked,
+                person.as_deref(),
+            )
+            .await
         };
         // A Worker has one event loop and no blocking pool: the cases run
         // in the check's own future.
@@ -379,12 +395,13 @@ impl Tests {
 
     /// The library tests of `pack`, one at a time while the suite's budget
     /// lasts from `started`; those not started after it are undecided.
-    /// With the compute they used.
+    /// With the compute they used. Run for `person` ([`PackTests::run`]).
     async fn run_within(
         &self,
         pack: &ValidPack,
         packs: &[ValidPack],
         started: DateTime<Utc>,
+        person: Option<&str>,
     ) -> (CaseResults, i64) {
         let budget = self.budget();
         let names: Vec<String> = pack
@@ -407,7 +424,7 @@ impl Tests {
             }
             let (ran, used) = self
                 .runner
-                .run(pack, packs, std::slice::from_ref(name))
+                .run(pack, packs, std::slice::from_ref(name), person)
                 .await;
             out.extend(ran);
             compute = compute.saturating_add(used);
@@ -416,17 +433,18 @@ impl Tests {
     }
 
     /// Runs `pack`'s suite (its dependencies among `valid`) from
-    /// `started`, and keeps its result on this build: the result kept,
-    /// and the compute the run used.
+    /// `started` for `person` (who pays for it), and keeps its result on
+    /// this build: the result kept, and the compute the run used.
     async fn run_and_keep(
         &self,
         st: &Store,
         pack: &ValidPack,
         valid: &[ValidPack],
         started: DateTime<Utc>,
+        person: Option<&str>,
     ) -> Result<(clax_store::pack_tests::TestResult, i64)> {
         let build = self.runner.build();
-        let (results, compute) = self.run_within(pack, valid, started).await;
+        let (results, compute) = self.run_within(pack, valid, started, person).await;
         let (status, report) = report_of(pack, &build, &results);
         let kept = st.keep_pack_test_result(
             &pack.hash.to_string(),
@@ -567,7 +585,13 @@ impl Tests {
                     return Ok(false);
                 }
                 let (_, compute) = self
-                    .run_and_keep(&st, v, &report.valid, self.clock.now())
+                    .run_and_keep(
+                        &st,
+                        v,
+                        &report.valid,
+                        self.clock.now(),
+                        Some(payer.person()),
+                    )
                     .await?;
                 if compute > 0 {
                     let ks = st.key_source_of(payer.person())?;
@@ -706,7 +730,9 @@ impl Check for Tests {
                     format!("the pack {what} passed and could not be read again at {hash}"),
                 )
             })?;
-        let (kept, compute) = self.run_and_keep(&st, v, &report.valid, started).await?;
+        let (kept, compute) = self
+            .run_and_keep(&st, v, &report.valid, started, proposal.person)
+            .await?;
         let cost = if compute > 0 {
             vec![Cost {
                 line: clax_store::credits::tests_line(what),

@@ -218,6 +218,21 @@ pub struct Script {
     /// the JSON when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ops: Option<Vec<String>>,
+    /// Whether this script's host calls may start a library service
+    /// ([`Sandbox::serve`]): a script of a run that binds a clax's packs,
+    /// whose first library call starts the clax's one service. A sandbox
+    /// that bounds the isolates it has in flight at once (the Worker's)
+    /// reserves room for the script and that service before the script
+    /// starts; one that bounds none ignores it. Left out of the JSON when
+    /// false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub serves: bool,
+    /// The person the script runs for, by their person key: whose share
+    /// of a bounded sandbox's isolates it draws on. `None`: no one's,
+    /// drawing on one share kept for every such load. Left out of the
+    /// JSON when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<String>,
 }
 
 /// What a script's clock and random numbers are, so a script run again
@@ -242,6 +257,27 @@ impl Script {
             code: code.into(),
             determinism: None,
             ops: None,
+            serves: false,
+            person: None,
+        }
+    }
+
+    /// The same script, its host calls able to start a library service
+    /// ([`Script::serves`]).
+    #[must_use]
+    pub fn serving(self) -> Self {
+        Script {
+            serves: true,
+            ..self
+        }
+    }
+
+    /// The same script, run for `person` ([`Script::person`]).
+    #[must_use]
+    pub fn for_person(self, person: impl Into<String>) -> Self {
+        Script {
+            person: Some(person.into()),
+            ..self
         }
     }
 
@@ -683,6 +719,19 @@ pub trait Sandbox: MaybeSendSync {
         let _ = spec;
         Box::new(NoService)
     }
+
+    /// [`Sandbox::serve`], for a service no script's host call starts (a
+    /// pack's case, run as a check of a proposed version) run for
+    /// `person`, by their person key (`None`: no one): whose share of a
+    /// bounded sandbox's isolates its load draws on, as
+    /// [`Script::person`]'s. A service a script's host call starts is in
+    /// the script's room, made with [`Sandbox::serve`]. A sandbox that
+    /// bounds no isolates per person ignores `person`, as this default
+    /// does.
+    fn serve_for(&self, spec: ServiceSpec, person: Option<&str>) -> Box<dyn Service> {
+        let _ = person;
+        self.serve(spec)
+    }
 }
 
 /// One pack's library in a [`ServiceSpec`]: the module
@@ -1072,17 +1121,18 @@ impl BodyError {
 /// from the code ([`clax_stack::javascript`]) and cannot overflow; code
 /// whose stack the system will not reserve is refused
 /// [`ErrorKind::Unavailable`], and never parsed on the caller's stack. On
-/// wasm32 (the hosted Worker), which has no threads, it parses on the
-/// stack it is called on.
+/// wasm32 (the hosted Worker), which has no threads, the parse runs in the
+/// checker module, in an instance of its own ([`clax_stack::apart`]):
+/// code too deep for it is refused [`ErrorKind::Unavailable`] the same
+/// way, and the Worker's own module never parses it.
 pub fn check_body(code: &str) -> Result<(), BodyError> {
     #[cfg(not(target_arch = "wasm32"))]
-    return clax_stack::on_stack(body_stack(code), || check_body_here(code))
-        .unwrap_or_else(|refused| Err(unchecked(&refused)));
+    let answer = clax_stack::on_stack(body_stack(code), || check_body_here(code));
     #[cfg(target_arch = "wasm32")]
-    check_body_here(code)
+    let answer = clax_stack::apart("check_body", code).map(|json| body_answer_from_json(&json));
+    answer.unwrap_or_else(|refused| Err(unchecked(&refused)))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 /// The refusal of code whose parse was refused, or ended without an
 /// answer ([`clax_stack::Refused`]).
 fn unchecked(refused: &clax_stack::Refused) -> BodyError {
@@ -1091,6 +1141,25 @@ fn unchecked(refused: &clax_stack::Refused) -> BodyError {
         message: format!("the script could not be checked: {refused}"),
         line: None,
     }
+}
+
+/// [`check_body`]'s answer for `code` as JSON, parsed on the stack it is
+/// called on: the checker module's export (crates/clax-checker), which
+/// the Worker runs in an instance of its own.
+#[must_use]
+pub fn check_body_json(code: &str) -> String {
+    serde_json::to_string(&check_body_here(code)).unwrap_or_default()
+}
+
+/// The answer [`check_body_json`] wrote; text that is not one is the
+/// refusal of code that could not be checked.
+pub fn body_answer_from_json(json: &str) -> Result<(), BodyError> {
+    serde_json::from_str(json).unwrap_or_else(|e| {
+        Err(unchecked(&clax_stack::Refused {
+            stack: 0,
+            message: format!("the checker's answer does not read: {e}"),
+        }))
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -241,7 +241,15 @@ impl TreeRead for TreeFiles<'_, '_> {
 /// packs' tests ([`Tests::for_daemon`]), which it registers as a check of
 /// proposed versions (`clax_core::checks`).
 pub fn install(state: &clax_http::state::AppState) {
-    let tests = Tests::for_daemon(state);
+    install_tests(state, Tests::for_daemon(state));
+}
+
+/// Installs on `state`'s store [`PackCheck::for_daemon`] answering from
+/// `tests`, which it registers as a check of proposed versions: as
+/// [`install`] does, the cases run by `tests`' own runner (the hosted
+/// Worker's sandbox). Before the proposal checker is installed, so the
+/// checker sees the check.
+pub fn install_tests(state: &clax_http::state::AppState, tests: Tests) {
     state.store.register_check(Arc::new(tests.clone()));
     let check = PackCheck::for_daemon().with_tests(tests);
     state.store.set_version_check(Arc::new(check));
@@ -429,6 +437,82 @@ pub async fn check_version(st: &Store, id: &ArtifactId, n: u32) -> Result<Arc<Ch
         kept.push_back((key, checked.clone()));
     }
     Ok(checked)
+}
+
+/// A valid pack of a version as the clax's own page loads it (the Pack
+/// API reference, 8.11; `crate::routes::packs`): what its descriptor
+/// says and its library's page module.
+#[derive(Clone, Debug)]
+pub struct PagePack {
+    pub name: String,
+    /// The Pack API version it is written against.
+    pub clax_pack: String,
+    /// Its hash (the Pack API reference, section 10).
+    pub hash: String,
+    /// The version of the shape of what its library stores (9.4).
+    pub data: u32,
+    /// `pack.json`'s `needs`: `{db: {read, write}, packs}`.
+    pub needs: Value,
+    /// Its surface in the canonical manifest notation, as JSON.
+    pub surface: Value,
+    /// The operations its library answers, by name below the surface.
+    pub library: Vec<String>,
+    /// [`clax_pack::page_module`] of its library; `None` without one.
+    pub module: Option<String>,
+}
+
+impl PagePack {
+    fn of(p: &clax_pack::ValidPack) -> PagePack {
+        let patterns = |ps: &[clax_pack::CollectionPattern]| {
+            ps.iter().map(ToString::to_string).collect::<Vec<_>>()
+        };
+        PagePack {
+            name: p.name.clone(),
+            hash: p.hash.to_string(),
+            clax_pack: p.manifest.version.to_string(),
+            data: p.manifest.data,
+            needs: json!({
+                "db": {"read": patterns(&p.manifest.read), "write": patterns(&p.manifest.write)},
+                "packs": p.manifest.packs,
+            }),
+            surface: serde_json::from_str(&clax_surface::canonical_manifest(&p.surface))
+                .unwrap_or(Value::Null),
+            library: p
+                .library_functions()
+                .into_iter()
+                .map(|(op, _)| op.to_string())
+                .collect(),
+            module: p.page_module(),
+        }
+    }
+}
+
+/// The pack `name` version `n` of `id` carries, as its page loads it;
+/// `None` for a name that is no pack of that version. A version's packs
+/// passed the check before it was recorded, so each pack it carries is
+/// valid here. The check's report is [`check_version`]'s, made once for
+/// each set of pack files among the last [`cached`], so a page's loads
+/// read and check nothing again.
+///
+/// # Errors
+/// `NotFound` for a missing version; the content store's.
+pub async fn page_pack(
+    st: &Store,
+    id: &ArtifactId,
+    n: u32,
+    name: &str,
+) -> Result<Option<PagePack>> {
+    st.get_version(id, n)?.ok_or(CoreError::NotFound)?;
+    if !st.version_packs(id, n)?.iter().any(|p| p.name == name) {
+        return Ok(None);
+    }
+    let checked = check_version(st, id, n).await?;
+    Ok(checked
+        .0
+        .valid
+        .iter()
+        .find(|p| p.name == name)
+        .map(PagePack::of))
 }
 
 /// The texts of the pack `name` a run reads, from `files` (by path from

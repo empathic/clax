@@ -26,6 +26,7 @@ crates/clax-bot-js/Cargo.toml
 crates/clax-pack/Cargo.toml
 crates/clax-pack-run/Cargo.toml
 crates/clax-stack/Cargo.toml
+crates/clax-checker/Cargo.toml
 third_party/clax-rquickjs-sys/Cargo.toml
 third_party/clax-rquickjs-core/Cargo.toml
 crates/clax-embed/Cargo.toml

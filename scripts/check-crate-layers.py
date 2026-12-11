@@ -92,6 +92,9 @@ ALLOWED = {
     # database on the SQLite VFS over the object's storage (clax-do-vfs,
     # which depends on no workspace crate).
     "clax-do-vfs": set(),
+    # The Worker's parsing checks as a wasm module of their own: the body
+    # check and a pack library's read, which it exports.
+    "clax-checker": {"clax-bot-sandbox", "clax-pack"},
     "clax-worker": HTTP | {"clax-server", "clax-git", "clax-content-git", "clax-do-vfs"},
     # Clax across processes (the Kubernetes deployment's server): the
     # daemon's core per instance, on its pages VFS, with the web UI the

@@ -1182,6 +1182,12 @@ impl SurfaceProvider for LibraryProvider {
         &self.pack().surface
     }
 
+    /// A call of the pack starts the step's library service when its
+    /// tree has a library.
+    fn serves(&self) -> bool {
+        self.tree.packs.iter().any(|p| p.library.is_some())
+    }
+
     async fn begin<'s>(&'s self, cx: StepCx<'s>) -> clax_core::Result<Box<dyn StepSession + 's>> {
         // The library's clock is the step's, as the model's script's is:
         // the time its first attempt began.

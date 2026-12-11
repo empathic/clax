@@ -1,3 +1,4 @@
+load("@bazel_lib//lib:copy_to_bin.bzl", "copy_to_bin")
 load("//bazel:cargo.bzl", "cargo_package")
 
 # The Pack API reference's example clax (section 12) as files: a clax.json
@@ -7,6 +8,14 @@ filegroup(
     name = "board_fixture",
     srcs = glob(["fixtures/board/**"]),
     visibility = ["//visibility:public"],
+)
+
+# The same files in the output tree, for a JavaScript test's data
+# (crates/clax-worker's packs_test and bot_test publish the example clax).
+copy_to_bin(
+    name = "board_fixture_bin",
+    srcs = [":board_fixture"],
+    visibility = ["//crates/clax-worker:__pkg__"],
 )
 
 cargo_package(

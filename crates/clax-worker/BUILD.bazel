@@ -88,6 +88,7 @@ ENTRIES = [
     "test-bot.mjs",
     "test-deploy-config.mjs",
     "test-feedback.mjs",
+    "test-packs.mjs",
     "test-sandbox.mjs",
     "test-smoke-minted.mjs",
     "test-teardown.mjs",
@@ -123,7 +124,7 @@ filegroup(
 # Worker's database across a restart (test-wasm.mjs), ClaxBot's sandbox
 # conformance suite on the Worker Loader sandbox (test-sandbox.mjs), and a
 # ClaxBot run driven by the instance's alarm, across a restart
-# (test-bot.mjs).
+# (test-bot.mjs, which publishes the Pack API reference's board pack).
 [js_test(
     name = name + "_test",
     args = ["--no-build"],
@@ -131,6 +132,7 @@ filegroup(
         ":bundle",
         ":node_modules",
         ":scripts",
+        "//crates/clax-pack:board_fixture_bin",
         "//web:dist",
     ],
     entry_point = ":test-%s_mjs" % name,
@@ -158,6 +160,27 @@ js_test(
         "//web:dist",
     ],
     entry_point = ":test-smoke-minted_mjs",
+    env = {"CLAX_WORKER_BUNDLE": "$(rootpath :bundle)"},
+    patch_node_fs = False,
+    tags = ["cpu:2"],
+    timeout = "long",
+)
+
+# A clax's packs on a hosted Clax: a proposed version that brings a pack
+# waits on its library tests in the Worker Loader sandbox, and one still
+# checking when the Worker stops is settled by the next incarnation
+# (test-packs.mjs), from the Pack API reference's example clax.
+js_test(
+    name = "packs_test",
+    args = ["--no-build"],
+    data = [
+        ":bundle",
+        ":node_modules",
+        ":scripts",
+        "//crates/clax-pack:board_fixture_bin",
+        "//web:dist",
+    ],
+    entry_point = ":test-packs_mjs",
     env = {"CLAX_WORKER_BUNDLE": "$(rootpath :bundle)"},
     patch_node_fs = False,
     tags = ["cpu:2"],

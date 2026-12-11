@@ -1603,6 +1603,7 @@ impl clax_server::pack_tests::PackTests for NoCases {
         _: &clax_pack::ValidPack,
         _: &[clax_pack::ValidPack],
         _: &[String],
+        _: Option<&str>,
     ) -> (clax_server::pack_tests::CaseResults, i64) {
         (Vec::new(), 0)
     }

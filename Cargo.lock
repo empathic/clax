@@ -539,6 +539,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "clax-checker"
+version = "0.9.0"
+dependencies = [
+ "clax-bot-sandbox",
+ "clax-pack",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "clax-cli"
 version = "0.9.0"
 dependencies = [
@@ -1074,6 +1083,7 @@ dependencies = [
  "clax-do-vfs",
  "clax-git",
  "clax-http",
+ "clax-pack-run",
  "clax-realtime",
  "clax-rt",
  "clax-sample",
