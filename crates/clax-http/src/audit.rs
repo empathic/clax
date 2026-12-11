@@ -303,6 +303,23 @@ impl DeferredAudit {
         }
     }
 
+    /// The context of a queue's consumer `consumer_id` of `queue_id`, run
+    /// under member `person`'s credentials (their member key), or through
+    /// its token (`None`): through the channel the request names, else
+    /// `lan`, with the request's git state and tool call.
+    pub fn consumer(self, queue_id: &str, consumer_id: &str, person: Option<String>) -> AuditCtx {
+        AuditCtx {
+            actor: Actor::Consumer {
+                queue_id: queue_id.to_string(),
+                consumer_id: consumer_id.to_string(),
+                person,
+            },
+            via: self.named.unwrap_or(Via::Lan),
+            git: self.git,
+            call: self.call,
+        }
+    }
+
     /// The audit context: reads the session and viewer rows, and makes the
     /// viewer row of a first-time viewer or the owner as
     /// [`Identity::ensure_viewer`] does.
