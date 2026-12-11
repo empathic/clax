@@ -1022,6 +1022,7 @@ fn every_route() -> Vec<(String, String, bool)> {
             "questions" => include_str!("../src/routes/questions.rs"),
             "queues" => include_str!("../src/routes/queues.rs"),
             "queue_agent" => include_str!("../src/routes/queue_agent.rs"),
+            "queue_consumers" => include_str!("../src/routes/queue_consumers.rs"),
             "queue_requests" => include_str!("../src/routes/queue_requests.rs"),
             "room" => include_str!("../src/routes/room.rs"),
             "sample" => include_str!("../src/routes/sample.rs"),
@@ -1088,7 +1089,7 @@ fn every_route() -> Vec<(String, String, bool)> {
                     Some((md, f)) if !f.contains(':') => module(md).is_some_and(|src| {
                         let s = src.find(&format!("pub async fn {f}(")).unwrap();
                         let sig = &src[s..s + src[s..].find('{').unwrap()];
-                        sig.contains("Agent<")
+                        sig.contains("Agent<") || sig.contains("ConsumerCall<")
                     }),
                     _ => false,
                 };
