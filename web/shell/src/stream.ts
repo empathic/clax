@@ -91,8 +91,18 @@ let workerBroken = false;
 
 /** A link to the shared worker's hub. The worker welcomes the port when it
  * takes it, the first time and again after the browser started it anew: then
- * the page's `hello`, latest topics and focus go to it again. */
+ * the page's `hello`, latest topics and focus go to it again.
+ *
+ * The port opens only once nothing is left to wait for, in the task that
+ * hands the link to the page's stream: from then on a `pagehide` closes it
+ * (`EventStream.leave`), so no port of a page in the back/forward cache is
+ * open to the hub, and none hears its `welcome` there: Chromium evicts a
+ * cached page that a shared worker's message reaches (`MessagePort::Accept`,
+ * eviction reason `kSharedWorkerMessage`), a path that ends in a `CHECK` in
+ * the renderer. */
 export const workerLink: LinkMaker = async (on, lost) => {
+  const lock = `clax-tab:${newId()}`;
+  const release = await holdLock(lock);
   const w = new SharedWorker(new URL("./stream-worker.ts", import.meta.url), { name: "clax-stream" });
   const port = w.port;
   let closed = false;
@@ -121,8 +131,6 @@ export const workerLink: LinkMaker = async (on, lost) => {
     if (!closed) lost();
   });
   port.start();
-  const lock = `clax-tab:${newId()}`;
-  const release = await holdLock(lock);
   hello = helloOf(release ? lock : undefined);
   port.postMessage(hello);
   // A login in another tab wrote a new proof: the hub hears it.
@@ -469,6 +477,9 @@ export class EventStream {
     void (async () => {
       // The token request sets the events cookie the hub's requests carry.
       await Promise.race([getToken(), new Promise(r => setTimeout(r, TOKEN_WAIT_MS))]);
+      // The page left meanwhile: no hub to join (and no port to leave open
+      // in the back/forward cache).
+      if (this.linking !== ticket) return;
       let link: Link;
       try { link = await this.makeLink(on, lost); } catch { link = await localLink(on, lost); }
       box.link = link;
