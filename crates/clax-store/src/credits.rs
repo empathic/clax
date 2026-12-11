@@ -813,6 +813,15 @@ pub const LINE_HARNESS_FEE: &str = "harness.run";
 /// The web fetch line's ID.
 pub const LINE_WEB_FETCH: &str = "web.fetch";
 
+/// Script compute in the line's base, MiB·ms: CPU time at the configured
+/// memory limit, rounded up. A library call's compute is measured the
+/// same way.
+#[must_use]
+pub fn compute_qty(cpu_us: u64, memory_mib: u32) -> i64 {
+    let q = (u128::from(cpu_us) * u128::from(memory_mib)).div_ceil(1000);
+    i64::try_from(q).unwrap_or(i64::MAX)
+}
+
 /// The web search line of search provider `provider`.
 pub fn web_search_line(provider: &str) -> String {
     format!("web.search.{provider}")

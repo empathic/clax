@@ -348,6 +348,160 @@ impl Filter {
 pub use clax_core::db::check_body;
 use clax_core::db::is_delete_marker;
 
+/// The vocabulary a script sees for a document operation: the code and
+/// message it is thrown for the store's error `e`, `None` for an error
+/// that is no document operation's. A pack library's host
+/// (`clax_pack_run::LibraryHost`) throws its `db` calls' errors with it;
+/// it lives here, beside the errors it reads, so that any crate that
+/// gives scripts documents speaks the same table.
+///
+/// | Error | Code | Message |
+/// |---|---|---|
+/// | `DocConflict` | `conflict` | the path and its current version, or that it does not exist |
+/// | `DocPinRequired` | `conflict` | the path and its current version |
+/// | `DocNotFound` | `not_found` | the path |
+/// | `DocWithheld` | `forbidden` | the path |
+/// | `invalid_argument` (a path, a body, its size, a batch's shape) | `invalid` | the store's |
+/// | `quota_exceeded` ([`MAX_DOCS`]) | `quota_exceeded` | the store's |
+/// | `InBatch` | the inner error's | `batch write <index> (<path>): ` and the inner one's |
+///
+/// A write's `DocNotFound` is one the artifact's rules refuse the caller,
+/// whether or not the document exists: the rules are checked before the
+/// document is read, so the two cannot be told apart. A pinned write to
+/// a document that is missing is a `DocConflict` instead.
+/// `DocPinRequired` comes only from a write without `if_version` to a
+/// document that exists, which with `lww` off is a create: another
+/// writer created the document first, and what to do is a conflict's,
+/// read it and write again pinned to its version.
+#[must_use]
+pub fn script_failure(e: &CoreError) -> Option<(&'static str, String)> {
+    Some(match e {
+        CoreError::DocConflict {
+            path,
+            current: Some(n),
+        } => (
+            "conflict",
+            format!("document {path} is at version {n}; read it again and redo the write"),
+        ),
+        CoreError::DocConflict {
+            path,
+            current: None,
+        } => (
+            "conflict",
+            format!("document {path} does not exist; read it again and redo the write"),
+        ),
+        CoreError::DocPinRequired { path, current } => (
+            "conflict",
+            format!(
+                "document {path} exists at version {current}: another writer created it; read it and pass its version as if_version"
+            ),
+        ),
+        CoreError::DocNotFound { path } => (
+            "not_found",
+            format!("document {path} not found, or the artifact's rules do not let you reach it"),
+        ),
+        CoreError::DocWithheld { path, .. } => (
+            "forbidden",
+            format!("document {path} is withheld until your person approves its authors"),
+        ),
+        CoreError::Invalid {
+            code: "invalid_argument",
+            message,
+        } => ("invalid", message.clone()),
+        CoreError::Invalid {
+            code: "quota_exceeded",
+            message,
+        } => ("quota_exceeded", message.clone()),
+        CoreError::InBatch { op, path, error } => {
+            let (code, message) = script_failure(error)?;
+            (code, format!("batch write {op} ({path}): {message}"))
+        }
+        _ => return None,
+    })
+}
+
+/// The writes of a script's `db.batch` call (`args[0]`, an array of
+/// `{op, collection, id, data?, if_version?}` already checked against the
+/// operation's declaration) as the store takes them: each at
+/// `collection/id`, with its op and pin. Each update and delete pins
+/// `if_version`, and a set may; a set and an update carry `data`, a
+/// delete none. The checks of a batch that need no store
+/// ([`crate::app_data::check_batch`]: 1 to [`MAX_BATCH`] writes, each
+/// document once, each body one the store takes) are made here too, so a
+/// batch they refuse is refused before anything is written, as the store
+/// would refuse it. A pack library's `db.batch` takes its writes through
+/// this reading.
+///
+/// # Errors
+/// `invalid_argument`, in
+/// [`CoreError::InBatch`] naming the write by its index and path, as the
+/// store's batch fails ([`script_failure`] gives a script its code).
+pub fn batch_writes(args: &[Value]) -> Result<Vec<BatchWrite>> {
+    let list = args
+        .first()
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let mut writes = Vec::with_capacity(list.len());
+    for (i, w) in list.iter().enumerate() {
+        let s = |k: &str| w.get(k).and_then(Value::as_str).unwrap_or("");
+        let path = format!("{}/{}", s("collection"), s("id"));
+        let refuse = |m: String| CoreError::InBatch {
+            op: i,
+            path: path.clone(),
+            error: Box::new(invalid_argument(m)),
+        };
+        let if_version = w.get("if_version").and_then(Value::as_u64);
+        let op = match (s("op"), w.get("data").cloned()) {
+            ("set", Some(d)) => BatchOp::Set(d),
+            ("update", Some(d)) => BatchOp::Update(d),
+            ("delete", None) => BatchOp::Delete,
+            ("set" | "update", None) => {
+                return Err(refuse("a set or an update carries data".into()));
+            }
+            ("delete", Some(_)) => return Err(refuse("a delete carries no data".into())),
+            (other, _) => {
+                return Err(refuse(format!(
+                    "op is set, update or delete, not {other:?}"
+                )));
+            }
+        };
+        if if_version.is_none() && !matches!(op, BatchOp::Set(_)) {
+            return Err(refuse(
+                "an update or a delete pins if_version to the version you read".into(),
+            ));
+        }
+        writes.push(BatchWrite {
+            path,
+            op,
+            if_version,
+        });
+    }
+    crate::app_data::check_batch(&writes, true)?;
+    Ok(writes)
+}
+
+/// What a script's `db.batch` of `writes` answers once the store wrote
+/// them (`written`, in the same order): `{id, version}` for each write, a
+/// set's and an update's the version written, a delete's the version it
+/// deleted, which is its pin (a delete lands only at the version it
+/// pins).
+#[must_use]
+pub fn batch_answer(writes: &[BatchWrite], written: &[Written]) -> Value {
+    Value::Array(
+        writes
+            .iter()
+            .zip(written)
+            .map(|(w, d)| match &d.doc {
+                Some(doc) => serde_json::json!({"id": doc.id, "version": doc.version}),
+                None => serde_json::json!({
+                    "id": w.path.rsplit('/').next().unwrap_or_default(),
+                    "version": w.if_version,
+                }),
+            })
+            .collect(),
+    )
+}
+
 fn strip_markers(v: Value) -> Value {
     match v {
         Value::Object(m) => Value::Object(

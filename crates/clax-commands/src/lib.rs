@@ -48,7 +48,21 @@ pub struct Env {
     /// a host's surface may not take: `clax bot surface` reads a host's
     /// file beside it. The commands reach no ClaxBot crate themselves.
     pub bot_surface: fn() -> &'static clax_surface::Definition,
+    /// Runs and judges the cases of a valid pack named in the list (every
+    /// case when it is empty), in the sandbox the daemon runs scripts in
+    /// (`clax_pack_run::run_cases`), for `clax pack test`: by case name,
+    /// in name order. The commands reach no sandbox themselves.
+    pub pack_test: PackTest,
 }
+
+/// What [`Env::pack_test`] is.
+/// It takes the pack, the clax's valid packs (its dependencies among
+/// them) and the names.
+pub type PackTest = fn(
+    &clax_pack::ValidPack,
+    &[clax_pack::ValidPack],
+    &[String],
+) -> Vec<(String, clax_pack::Verdict, clax_pack::Observed)>;
 
 /// What `clax serve --foreground` asks of the daemon [`Env::serve`] runs.
 pub struct ServeArgs {
@@ -111,6 +125,18 @@ pub(crate) fn bot_surface() -> Option<&'static clax_surface::Definition> {
         None => None,
         #[cfg(not(test))]
         None => panic!("clax_commands::run sets ClaxBot's surface first"),
+    }
+}
+
+/// The runner of a pack's cases, which the binary hands the commands. A
+/// unit test, which runs no binary, has none.
+pub(crate) fn pack_test() -> Option<PackTest> {
+    match ENV.get() {
+        Some(env) => Some(env.pack_test),
+        #[cfg(test)]
+        None => None,
+        #[cfg(not(test))]
+        None => panic!("clax_commands::run sets the runner of pack cases first"),
     }
 }
 

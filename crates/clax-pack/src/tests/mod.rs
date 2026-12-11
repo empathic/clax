@@ -12,6 +12,7 @@ mod fixture;
 mod hardening;
 mod library;
 mod refusals;
+mod verdict;
 
 /// The Pack API reference, which holds the example pack.
 const REFERENCE: &str =

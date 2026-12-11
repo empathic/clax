@@ -9,6 +9,7 @@ description = "The contract between ClaxBot and a code-mode sandbox: scripts, li
 workspace = true
 
 [dependencies]
+clax-stack = { path = "../clax-stack" }
 async-trait = "0.1"
 # The engine-independent body check (`check_body`): oxc's parser, pure Rust
 # and built for wasm32 too, without its regular-expression parser.

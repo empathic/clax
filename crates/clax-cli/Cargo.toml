@@ -23,6 +23,8 @@ clax-realtime = { path = "../clax-realtime" }
 clax-embedded = { path = "../clax-embedded" }
 clax-http = { path = "../clax-http" }
 clax-bot = { path = "../clax-bot" }
+clax-pack = { path = "../clax-pack" }
+clax-pack-run = { path = "../clax-pack-run" }
 anyhow.workspace = true
 tokio = { workspace = true, features = ["full"] }
 tracing.workspace = true

@@ -527,6 +527,7 @@ name = "clax-bot-sandbox"
 version = "0.9.0"
 dependencies = [
  "async-trait",
+ "clax-stack",
  "oxc_allocator",
  "oxc_ast",
  "oxc_parser",
@@ -548,6 +549,8 @@ dependencies = [
  "clax-embedded",
  "clax-fake-exe",
  "clax-http",
+ "clax-pack",
+ "clax-pack-run",
  "clax-realtime",
  "clax-sample",
  "clax-server",
@@ -841,6 +844,21 @@ dependencies = [
  "oxc_span",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "clax-pack-run"
+version = "0.9.0"
+dependencies = [
+ "async-trait",
+ "clax-bot-js",
+ "clax-bot-sandbox",
+ "clax-core",
+ "clax-pack",
+ "clax-store",
+ "clax-surface",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

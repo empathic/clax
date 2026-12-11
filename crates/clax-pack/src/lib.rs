@@ -50,6 +50,7 @@ mod refusal;
 mod settings;
 mod surface;
 pub mod text;
+mod verdict;
 pub mod version;
 
 #[cfg(test)]
@@ -72,4 +73,7 @@ pub use manifest::{Manifest, PLACE_LEVELS};
 pub use refusal::{Code, Fail, Place, Refusal, Step};
 pub use settings::{SKILLS, Settings};
 pub use surface::{Answerers, PASSED_ON, PackSurface, below, read_surface};
+pub use verdict::{
+    Differ, DocsDiff, Observed, Status, Verdict, documents_diff, json_equal, judge_case,
+};
 pub use version::{SPOKEN, Version};

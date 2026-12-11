@@ -79,6 +79,10 @@ pub const CODE_PROMPT_TOO_LARGE: &str = "prompt_too_large";
 /// prompt from outside Clax, a pack's skills and agents' words included,
 /// is held to it.
 pub const PROMPT_BYTES: usize = 64 * 1024;
+/// The bytes, in UTF-8, kept of the message of an error a host answers;
+/// the rest is cut: 4 KiB. A message a library hands a script is held to
+/// it too.
+pub const MESSAGE_BYTES: usize = 4 * 1024;
 /// The prompt file is not one for the surface: the message says why
 /// (the format is `crates/clax-bot/src/prompt/file.rs`'s).
 pub const CODE_INVALID_PROMPT: &str = "invalid_prompt";

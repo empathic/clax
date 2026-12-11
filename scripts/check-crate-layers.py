@@ -76,7 +76,9 @@ ALLOWED = {
     # clax-surface depends on no workspace crate, clax-pack on the core,
     # clax-surface and clax-stack.
     "clax-commands": STORE | MCP | HOOKS | {"clax-surface", "clax-pack"},
-    "clax-cli": SERVER | COMMANDS | {"clax-embedded"},
+    # The binary hands the commands the runner of a pack's cases
+    # (`clax pack test`), over the daemon's sandbox (src/pack_test.rs).
+    "clax-cli": SERVER | COMMANDS | {"clax-embedded", "clax-pack", "clax-pack-run"},
     # The core inside the Clax app's process, behind four C functions:
     # what `clax serve` runs, without its listener, and no command.
     "clax-embed": SERVER | {"clax-embedded"},
@@ -95,7 +97,8 @@ ALLOWED = {
     # ClaxBot's code-mode sandbox: the contract (pure types, a trait and
     # the conformance suite, for both targets) and its native QuickJS
     # implementation over it.
-    "clax-bot-sandbox": set(),
+    # Its body check parses on a stack sized from the code (clax-stack).
+    "clax-bot-sandbox": {"clax-stack"},
     # ClaxBot surface definitions: the model, the .d.ts reader, the checks
     # and the printers, pure and for both targets.
     "clax-surface": set(),
@@ -105,6 +108,11 @@ ALLOWED = {
     # A clax's packs (the Pack API): their files' model, static checks and
     # hash, pure and for both targets.
     "clax-pack": CORE | {"clax-surface", "clax-stack"},
+    # A pack's library runtime (the Pack API's section 8): one call of a
+    # library in a sandbox, its host over the documents and the journal,
+    # and the cases run on a scratch store. Over the store's documents,
+    # the sandbox contract (never an implementation) and the packs.
+    "clax-pack-run": STORE | {"clax-pack", "clax-bot-sandbox", "clax-surface"},
     "clax-bot-js": {"clax-bot-sandbox", "clax-rquickjs-core"},
     # ClaxBot's run loop: the script API, prompts, the step state machine
     # and its driver, over the store, the Messages client and the sandbox

@@ -1,13 +1,18 @@
 //! `clax pack`: what the author of a clax's packs checks them with (the
 //! Pack API reference, `docs/superpowers/specs/2026-11-30-claxbot-packs/pack-api.md`).
 //! `check` reads a clax's directory and runs the static checks of the
-//! reference's section 11 over its `clax.json` and its `packs/`.
+//! reference's section 11 over its `clax.json` and its `packs/`; `test`
+//! then runs the packs' cases (section 7), through the runner the binary
+//! hands the commands (`crate::Env::pack_test`).
 //!
-//! `check` reads the files of one directory and writes text. It does not
-//! read or make the Clax home, start or reach a daemon, or use the
+//! `check` and `test` read the files of one directory and write text. They
+//! do not read or make the Clax home, start or reach a daemon, or use the
 //! network.
 
-use clax_pack::{Disk, Place, Refusal, Report, SPOKEN, Settings};
+use clax_pack::{
+    Disk, Observed, Outcome, Place, Refusal, Report, SPOKEN, Settings, Status, ValidPack, Verdict,
+};
+use clax_surface::json::quoted;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -44,6 +49,53 @@ pub enum Cmd {
     ///
     /// Reads no Clax home and starts no daemon.
     Check(CheckArgs),
+    /// Run the library tests (cases) of a clax's packs, as a publish runs
+    /// them.
+    ///
+    /// DIR is read and checked as `clax pack check` reads and checks it;
+    /// a clax it refuses is reported as `check` reports it, and the
+    /// command exits with 1. Then each case of each valid pack runs as
+    /// the Pack API reference's section 7.4 says: one call of its
+    /// operation on a scratch store in memory seeded from the case, as
+    /// its owner, in the sandbox the daemon runs scripts in, with the
+    /// clock at 0 and `Math.random` seeded with 0. A case that runs out
+    /// of CPU or memory is run once more, then said to be inconclusive.
+    ///
+    /// Stdout has a line for each case: `ok <pack>/<case>`, `FAIL
+    /// <pack>/<case>: expected …, got …` (or that the documents differ),
+    /// or `INCONCLUSIVE <pack>/<case>: <why>`; under a failing case, a
+    /// line for each document `missing <collection>/<id>`, `unexpected
+    /// <collection>/<id>` or `differs <collection>/<id>: expected …, got
+    /// …`; under any case, its `console.log` lines, each `log: <line>`;
+    /// `<pack>: no cases` for a pack that has none; and last, `<n> passed, <n> failed, <n> inconclusive`. Values and
+    /// messages are cut short and escaped. The command exits with 0 when
+    /// every case passed, else 1, an inconclusive case included.
+    ///
+    /// --case (repeatable) runs only the cases named, `<case>` or
+    /// `<pack>/<case>`; a name that is no case is an error naming the
+    /// cases there are.
+    ///
+    /// With --json, stdout has one object and stderr nothing: `{"ok",
+    /// "packs": [{"name", "hash", "cases": [{"name", "test", "status":
+    /// "passed" | "failed" | "inconclusive", "expected": {"result"} or
+    /// {"error"}, "got": {"result"} or {"error": {"code", "message"}},
+    /// "documents": {"missing", "unexpected", "differ": [{"path",
+    /// "expected", "got"}]}, "logs", "why" (inconclusive only)}]}],
+    /// "passed", "failed", "inconclusive"}`, or `check`'s object for a
+    /// clax it refuses, or `{"ok": false, "error"}`.
+    ///
+    /// Reads and creates no Clax home, and starts and reaches no daemon.
+    Test(TestArgs),
+}
+
+#[derive(clap::Args)]
+pub struct TestArgs {
+    /// The clax's directory, which holds its `clax.json`. Default: the
+    /// current directory.
+    pub dir: Option<PathBuf>,
+    /// Run only this case, `<case>` or `<pack>/<case>`; repeatable.
+    #[arg(long = "case", value_name = "NAME")]
+    pub case: Vec<String>,
 }
 
 #[derive(clap::Args)]
@@ -271,11 +323,298 @@ fn check(cli: &crate::Cli, a: &CheckArgs) -> bool {
     say_check(cli, &read_and_check(&dir))
 }
 
+/// Says that the command could not go on, as `check` says a directory it
+/// could not read.
+fn refuse(cli: &crate::Cli, e: &str) -> bool {
+    if cli.json {
+        println!("{}", serde_json::json!({"ok": false, "error": e}));
+    } else {
+        eprintln!("error: {e}");
+    }
+    false
+}
+
+/// Whether `name` is a library test of `pack`: what `clax pack test`
+/// runs.
+fn is_test(pack: &ValidPack, name: &str) -> bool {
+    pack.cases.get(name).is_some_and(|c| c.test().is_some())
+}
+
+/// The library tests `names` select of `packs`, by pack in the clax's
+/// order, each pack with the names of its tests to run (every test of
+/// every pack for no names).
+///
+/// # Errors
+/// The first name that is no library test, naming the ones there are.
+fn selected<'p>(
+    packs: &'p [ValidPack],
+    names: &[String],
+) -> Result<Vec<(&'p ValidPack, Vec<String>)>, String> {
+    if names.is_empty() {
+        return Ok(packs.iter().map(|p| (p, Vec::new())).collect());
+    }
+    let mut chosen: Vec<(&ValidPack, Vec<String>)> =
+        packs.iter().map(|p| (p, Vec::new())).collect();
+    for name in names {
+        let (pack, case) = match name.split_once('/') {
+            Some((p, c)) => (Some(p), c),
+            None => (None, name.as_str()),
+        };
+        let mut found = false;
+        for (p, picked) in &mut chosen {
+            if pack.is_none_or(|n| n == p.name) && is_test(p, case) {
+                found = true;
+                if !picked.iter().any(|c| c == case) {
+                    picked.push(case.to_string());
+                }
+            }
+        }
+        if !found {
+            let there: Vec<String> = packs
+                .iter()
+                .flat_map(|p| {
+                    p.cases
+                        .keys()
+                        .filter(|c| is_test(p, c))
+                        .map(move |c| format!("{}/{c}", p.name))
+                })
+                .collect();
+            return Err(if there.is_empty() {
+                format!(
+                    "no case `{}`: this clax's packs have no cases",
+                    quoted(name)
+                )
+            } else {
+                format!(
+                    "no case `{}`: the cases are {}",
+                    quoted(name),
+                    there.join(", ")
+                )
+            });
+        }
+    }
+    Ok(chosen
+        .into_iter()
+        .filter(|(_, picked)| !picked.is_empty())
+        .collect())
+}
+
+/// Whether a case's call ended as it expects: `expected` and `got` as
+/// [`case_json`] gives them.
+fn outcome_holds(expected: &serde_json::Value, got: &serde_json::Value) -> bool {
+    match (expected.get("result"), got.get("result")) {
+        (Some(want), Some(got)) => clax_pack::json_equal(want, got),
+        _ => match (expected.get("error"), got.get("error")) {
+            (Some(want), Some(got)) => Some(want) == got.get("code"),
+            _ => false,
+        },
+    }
+}
+
+/// The most characters of a value a line shows, as `quoted` shows a
+/// message's.
+const VALUE_CHARS: usize = 64;
+
+/// A JSON value as a line shows it: its JSON text as [`text`] shows it.
+fn value(v: &impl serde::Serialize) -> String {
+    text(&serde_json::to_string(v).unwrap_or_default())
+}
+
+/// Text that holds JSON as a line shows it: cut to [`VALUE_CHARS`]
+/// characters, then `…`, and each character that would not show or would
+/// break the line (a control or format character, which JSON text keeps
+/// outside its own escapes) written as `\u{…}`. A quote is itself.
+fn text(raw: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in raw.chars().enumerate() {
+        if i == VALUE_CHARS {
+            out.push('…');
+            break;
+        }
+        let hidden = c.is_control()
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}');
+        if hidden {
+            out.push_str(&format!("\\u{{{:x}}}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The lines `clax pack test` says of one case of `pack`, `c` as
+/// [`case_json`] gives it. Each string is written as `quoted` writes a
+/// message, but for why a case was inconclusive, which is written whole on
+/// its line.
+fn case_lines(pack: &str, c: &serde_json::Value) -> Vec<String> {
+    let s = |v: &serde_json::Value| quoted(v.as_str().unwrap_or_default());
+    let name = s(&c["name"]);
+    let pack = quoted(pack);
+    let (expected, got) = (&c["expected"], &c["got"]);
+    let mut out = vec![match c["status"].as_str().unwrap_or_default() {
+        "passed" => format!("ok {pack}/{name}"),
+        "inconclusive" => format!(
+            "INCONCLUSIVE {pack}/{name}: {}",
+            crate::term::clean_line(c["why"].as_str().unwrap_or_default())
+        ),
+        _ if outcome_holds(expected, got) => {
+            format!("FAIL {pack}/{name}: the documents differ from those expected")
+        }
+        _ => {
+            let expected = match expected.get("result") {
+                Some(r) => format!("result {}", value(r)),
+                None => format!("error {}", s(&expected["error"])),
+            };
+            let got = match got.get("result") {
+                Some(r) => format!("result {}", value(r)),
+                None => format!(
+                    "error {}: {}",
+                    s(&got["error"]["code"]),
+                    s(&got["error"]["message"])
+                ),
+            };
+            format!("FAIL {pack}/{name}: expected {expected}, got {got}")
+        }
+    }];
+    let each = |member: &str| {
+        c["documents"][member]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    };
+    out.extend(
+        each("missing")
+            .iter()
+            .map(|p| format!("  missing {}", s(p))),
+    );
+    out.extend(
+        each("unexpected")
+            .iter()
+            .map(|p| format!("  unexpected {}", s(p))),
+    );
+    out.extend(each("differ").iter().map(|d| {
+        format!(
+            "  differs {}: expected {}, got {}",
+            s(&d["path"]),
+            value(&d["expected"]),
+            value(&d["got"])
+        )
+    }));
+    out.extend(
+        c["logs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|l| format!("  log: {}", s(l))),
+    );
+    if let Some(n) = c["cut"].as_u64() {
+        out.push(format!("  ({n} more not shown)"));
+    }
+    out
+}
+
+/// One case as `--json` says it.
+fn case_json(pack: &ValidPack, name: &str, v: &Verdict, o: &Observed) -> serde_json::Value {
+    let mut c = serde_json::json!({
+        "name": name,
+        "test": pack.cases.get(name).and_then(clax_pack::Case::test).map(|c| c.test.as_str()),
+        "status": match v.status {
+            Status::Passed => "passed",
+            Status::Failed => "failed",
+            Status::Inconclusive => "inconclusive",
+        },
+        "expected": match &v.expected {
+            Outcome::Result(r) => serde_json::json!({"result": r}),
+            Outcome::Error(code) => serde_json::json!({"error": code}),
+        },
+        "got": match &v.got {
+            Ok(r) => serde_json::json!({"result": r}),
+            Err((code, message)) => serde_json::json!({"error": {"code": code, "message": message}}),
+        },
+        "documents": {
+            "missing": v.documents.missing,
+            "unexpected": v.documents.unexpected,
+            "differ": v.documents.differ.iter().map(|d| serde_json::json!({
+                "path": d.path, "expected": d.expected, "got": d.got,
+            })).collect::<Vec<_>>(),
+        },
+        "logs": o.logs,
+    });
+    if v.status == Status::Inconclusive {
+        c["why"] = serde_json::json!(v.why);
+    }
+    c
+}
+
+fn test(cli: &crate::Cli, a: &TestArgs) -> bool {
+    let dir = a.dir.clone().unwrap_or_else(|| PathBuf::from("."));
+    let checked = read_and_check(&dir);
+    let c = match &checked {
+        Ok(c) if c.ok() => c,
+        _ => {
+            say_check(cli, &checked);
+            return false;
+        }
+    };
+    let Some(run_cases) = crate::pack_test() else {
+        return refuse(cli, "this build runs no pack's cases");
+    };
+    let chosen = match selected(&c.report.valid, &a.case) {
+        Ok(chosen) => chosen,
+        Err(e) => return refuse(cli, &e),
+    };
+    let (mut passed, mut failed, mut inconclusive) = (0, 0, 0);
+    let mut packs = Vec::new();
+    for (pack, names) in chosen {
+        let results = run_cases(pack, &c.report.valid, &names);
+        let mut cases = Vec::new();
+        if results.is_empty() && !cli.json {
+            println!("{}: no cases", pack.name);
+        }
+        for (name, v, o) in &results {
+            match v.status {
+                Status::Passed => passed += 1,
+                Status::Failed => failed += 1,
+                Status::Inconclusive => inconclusive += 1,
+            }
+            let case = case_json(pack, name, v, o);
+            if !cli.json {
+                for l in case_lines(&pack.name, &case) {
+                    println!("{l}");
+                }
+            }
+            cases.push(case);
+        }
+        packs.push(serde_json::json!({
+            "name": pack.name,
+            "hash": pack.hash.to_string(),
+            "cases": cases,
+        }));
+    }
+    let ok = failed == 0 && inconclusive == 0;
+    if cli.json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "ok": ok,
+                "packs": packs,
+                "passed": passed,
+                "failed": failed,
+                "inconclusive": inconclusive,
+            })
+        );
+    } else {
+        println!("{passed} passed, {failed} failed, {inconclusive} inconclusive");
+    }
+    ok
+}
+
 /// Runs the command. One that refuses a pack says why and ends the
 /// process with 1.
 pub fn run(cli: &crate::Cli, cmd: &Cmd) -> anyhow::Result<()> {
     let ok = match cmd {
         Cmd::Check(a) => check(cli, a),
+        Cmd::Test(a) => test(cli, a),
     };
     if !ok {
         std::process::exit(1);
@@ -314,5 +653,17 @@ mod tests {
             refusal_json(&r(Place::Line(3))),
             serde_json::json!({"code": "missing_capability", "step": "C16", "file": "packs/board/pack.json", "line": 3, "message": "m"})
         );
+    }
+
+    #[test]
+    fn a_value_is_cut_short_and_hides_nothing() {
+        assert_eq!(value(&serde_json::json!({"a": 1})), r#"{"a":1}"#);
+        assert_eq!(
+            value(&serde_json::json!("a\u{202e}b\u{7f}")),
+            "\"a\\u{202e}b\\u{7f}\""
+        );
+        let long = value(&"x".repeat(100));
+        assert_eq!(long.chars().count(), VALUE_CHARS + 1);
+        assert!(long.ends_with('…'));
     }
 }
