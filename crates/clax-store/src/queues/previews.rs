@@ -70,6 +70,11 @@ impl Issuer {
                 session_id: None,
                 person: public_id.clone(),
             },
+            ReportWriter::Consumer(k) => Issuer {
+                name: k.name.clone(),
+                session_id: None,
+                person: None,
+            },
         }
     }
 }
