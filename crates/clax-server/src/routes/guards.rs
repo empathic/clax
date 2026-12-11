@@ -78,6 +78,7 @@ mod l10 {
     /// The handlers of the routes the path rule does not cover.
     const GUARDS: &[(&str, Guard)] = &[
         ("token::token", NoArtifact),
+        ("buy_return::get", NoArtifact),
         ("login::redeem", NoArtifact),
         ("get_page::apple_app_site_association", NoArtifact),
         ("get_page::assetlinks", NoArtifact),
@@ -127,6 +128,9 @@ mod l10 {
         ("bot::me_put", Bot),
         ("bot::key_put", Bot),
         ("bot::key_delete", Bot),
+        ("bot::purchase_start", Bot),
+        ("bot::purchase_confirm", Bot),
+        ("bot::stripe_webhook", NoArtifact),
         ("bot::usage", Bot),
         ("bot::me_flags", Bot),
         ("feedback_integration::token", NoArtifact),
@@ -428,6 +432,7 @@ mod l10 {
             "remote_artifacts" => include_str!("remote_artifacts.rs"),
             "room" => include_str!("room.rs"),
             "live_layers" => include_str!("live_layers.rs"),
+            "buy_return" => include_str!("buy_return.rs"),
             "login" => include_str!("login.rs"),
             "confirmations" => include_str!("confirmations.rs"),
             "passkeys" => include_str!("passkeys.rs"),
@@ -615,6 +620,14 @@ mod l10 {
     /// ([`AuditCtx`](clax_core::audit::AuditCtx) or
     /// [`DeferredAudit`](clax_http::audit::DeferredAudit)), and why.
     const UNAUDITED: &[(&str, &str)] = &[
+        (
+            "bot::purchase_start",
+            "writes an order and makes a checkout at the payment provider; nothing is granted until it is paid, recorded as credits.purchase",
+        ),
+        (
+            "bot::stripe_webhook",
+            "the payment provider's signed event, of no caller: the purchase is recorded as credits.purchase by system:daemon",
+        ),
         (
             "bot_surfaces::serve",
             "a host's long-poll: each answer it brings is journaled as its run's call",

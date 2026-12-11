@@ -512,7 +512,112 @@ fn local_bot(s: &AppState, catalog_url: Option<Option<String>>) -> clax_http::bo
             key: clax_core::secret::Secret::new(key.trim().to_string()),
         });
     }
+    if let Ok(b) = cfg.bot() {
+        (bot.payments, bot.packs) = payments_of(&b.payments, |var| std::env::var(var).ok());
+    }
     bot
+}
+
+/// The provider and packs `[bot.payments]` sets, its key read through `env`:
+/// none where it is off, or where Stripe's key is missing or not a
+/// test-mode key (logged, without the key).
+fn payments_of(
+    p: &clax_core::config::BotPayments,
+    env: impl Fn(&str) -> Option<String>,
+) -> (Option<clax_http::bot::Payments>, Vec<clax_http::bot::Pack>) {
+    use clax_core::config::PaymentsProvider;
+    use clax_http::payments::{FakePayments, ReqwestSend, Stripe};
+    let provider: Option<clax_http::bot::Payments> = match p.provider {
+        PaymentsProvider::Off => None,
+        PaymentsProvider::Fake => {
+            tracing::warn!("[bot.payments] provider = \"fake\": ClaxBot credits cost nothing here");
+            Some(std::sync::Arc::new(FakePayments::paying()))
+        }
+        PaymentsProvider::StripeTest => {
+            let key = env(&p.key_env).unwrap_or_default().trim().to_string();
+            match Stripe::test_mode(key, ReqwestSend::new()) {
+                Ok(s) => Some(std::sync::Arc::new(s)),
+                Err(e) => {
+                    tracing::warn!(error = %e, var = %p.key_env, "ClaxBot sells no credits");
+                    None
+                }
+            }
+        }
+    };
+    (provider, clax_http::bot::packs_of(p))
+}
+
+#[cfg(test)]
+#[warn(clippy::disallowed_methods)]
+mod payments_tests {
+    use super::payments_of;
+    use clax_core::config::{BotPayments, PaymentsProvider};
+
+    /// The provider's name for `provider` with `key` in the environment.
+    fn sells(provider: PaymentsProvider, key: Option<&str>) -> Option<&'static str> {
+        let p = BotPayments {
+            provider,
+            key_env: "MY_STRIPE_KEY".into(),
+            ..BotPayments::default()
+        };
+        payments_of(&p, |var| {
+            assert_eq!(var, "MY_STRIPE_KEY");
+            key.map(str::to_string)
+        })
+        .0
+        .map(|p| p.name())
+    }
+
+    #[test]
+    fn an_instance_sells_only_when_configured_and_only_with_a_test_mode_key() {
+        use PaymentsProvider::{Fake, Off, StripeTest};
+        let test_key = ["sk", "test", "x"].join("_");
+        assert_eq!(sells(Off, Some(&test_key)), None);
+        assert!(sells(Fake, None).is_some());
+        assert_eq!(sells(StripeTest, Some(&test_key)), Some("stripe"));
+        assert_eq!(sells(StripeTest, None), None);
+        assert_eq!(sells(StripeTest, Some(" ")), None);
+        let live_key = ["sk", "live", "x"].join("_");
+        assert_eq!(sells(StripeTest, Some(&live_key)), None);
+    }
+
+    #[test]
+    fn the_default_table_is_the_default_pack() {
+        let (_, packs) = payments_of(&BotPayments::default(), |_| None);
+        assert_eq!(packs, vec![clax_http::bot::Pack::default()]);
+    }
+
+    #[test]
+    fn listed_packs_keep_their_order_and_take_their_credits_as_id() {
+        use clax_core::config::BotPack;
+        let pack = |credits, label: &str| BotPack {
+            credits,
+            amount_minor: credits,
+            label: label.into(),
+        };
+        let p = BotPayments {
+            packs: vec![pack(1000, "a"), pack(5000, "b"), pack(10000, "c")],
+            ..BotPayments::default()
+        };
+        let (_, packs) = payments_of(&p, |_| None);
+        assert_eq!(
+            packs
+                .iter()
+                .map(|k| (
+                    k.id.as_str(),
+                    k.credits_milli,
+                    k.amount_minor,
+                    k.label.as_str()
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("1000", 1_000_000, 1000, "a"),
+                ("5000", 5_000_000, 5000, "b"),
+                ("10000", 10_000_000, 10000, "c")
+            ]
+        );
+        assert!(packs.iter().all(|k| k.currency == "usd"));
+    }
 }
 
 /// The settings `cfg`'s `[bot]` sets, `[bot.web]` included, as overrides

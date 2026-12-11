@@ -223,11 +223,37 @@ pub fn me_view(
         },
         "week": st.week_usage_now(person)?,
         "web": web_view(st, bot, person)?,
+        "purchase": purchase_view(bot),
     });
     if let Some(code) = refused {
         v["unavailable_reason"] = json!(unavailable(code));
     }
     Ok(v)
+}
+
+/// What the instance sells: `packs`, in order, each `{id, credits_milli,
+/// amount_minor, currency, label}`; the first pack's fields are repeated
+/// at the top for a page that knows one pack.
+fn purchase_view(bot: &clax_http::bot::Bot) -> Value {
+    let pack = |p: &clax_http::bot::Pack| {
+        json!({
+            "id": p.id,
+            "credits_milli": p.credits_milli,
+            "amount_minor": p.amount_minor,
+            "currency": p.currency,
+            "label": p.label,
+        })
+    };
+    let first = bot.packs.first().cloned().unwrap_or_default();
+    json!({
+        "available": bot.payments.is_some(),
+        "provider": bot.payments.as_ref().map(|p| p.name()),
+        "credits_milli": first.credits_milli,
+        "amount_minor": first.amount_minor,
+        "currency": first.currency,
+        "label": first.label,
+        "packs": bot.packs.iter().map(pack).collect::<Vec<_>>(),
+    })
 }
 
 /// The caller's person key on a `/api/me` route.
@@ -351,6 +377,294 @@ pub async fn key_put(
         })
         .await?;
     Ok(Json(v))
+}
+
+/// The provider this instance sells through, or 503
+/// `payments_not_configured`.
+fn payments(bot: &clax_http::bot::Bot) -> Result<clax_http::bot::Payments, ApiError> {
+    bot.payments.clone().ok_or_else(|| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "payments_not_configured",
+            "this instance does not sell ClaxBot credits",
+        )
+    })
+}
+
+fn payment_failed(e: clax_http::payments::PaymentError) -> ApiError {
+    tracing::warn!(error = %e, "payment provider call failed");
+    ApiError::new(
+        StatusCode::BAD_GATEWAY,
+        "payment_provider_error",
+        "the payment provider did not give a checkout",
+    )
+}
+
+/// `POST /api/me/bot/purchase {pack}` body: `pack` is the chosen pack's
+/// id ([`clax_http::bot::Pack::id`]), and may be left out only where one
+/// pack is sold.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PurchaseBody {
+    #[serde(default)]
+    pack: Option<String>,
+}
+
+/// The pack `id` names among `packs`, or the only one when `id` is `None`:
+/// 400 `pack_required` when several are sold and none is named, 400
+/// `unknown_pack` for an id none has. What is bought and granted is that
+/// pack's, never a number the client sent.
+fn chosen_pack<'a>(
+    packs: &'a [clax_http::bot::Pack],
+    id: Option<&str>,
+) -> Result<&'a clax_http::bot::Pack, ApiError> {
+    match (id, packs) {
+        (None, [only]) => Ok(only),
+        (None, _) => Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "pack_required",
+            "choose which pack to buy",
+        )),
+        (Some(id), _) => packs.iter().find(|p| p.id == id).ok_or_else(|| {
+            ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "unknown_pack",
+                "this instance sells no such pack",
+            )
+        }),
+    }
+}
+
+/// `POST /api/me/bot/purchase {pack}`: writes an order of the chosen pack for the caller
+/// ([`Store::order_for`]), makes a checkout for it and answers `{id, url}`; the browser goes to `url`, and comes
+/// back to Settings, Buy ClaxBot credits with `?purchase=<id>`, which it
+/// confirms, or with `?cancelled` when the person left without paying
+/// (on a local daemon by way of [`super::buy_return`]).
+pub async fn purchase_start(
+    State(s): State<AppState>,
+    d: DeniedToGrants,
+    _o: SameOrigin,
+    req: Result<Json<PurchaseBody>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    d.refuse_agents()?;
+    let (_caller, person) = me(&s, &d).await?;
+    let b = body(req)?;
+    let provider = payments(&s.bot)?;
+    let terms = chosen_pack(&s.bot.packs, b.pack.as_deref())?.clone();
+    let (success_url, cancel_url) =
+        super::buy_return::addresses(&s.browser_base, s.hosted.is_some());
+    let name = provider.name();
+    let order = s
+        .store_call(move |st| {
+            st.order_for(clax_store::orders::NewOrder {
+                person: &person,
+                provider: name,
+                credits_milli: terms.credits_milli,
+                amount_minor: terms.amount_minor,
+                currency: &terms.currency,
+                label: &terms.label,
+            })
+        })
+        .await?;
+    let new = clax_http::payments::NewCheckout {
+        person: order.person,
+        credits_milli: order.credits_milli,
+        amount_minor: order.amount_minor,
+        currency: order.currency,
+        label: order.label,
+        success_url,
+        cancel_url,
+        order: order.id.clone(),
+    };
+    let made = clax_rt::sendable(provider.create_checkout(&new)).await;
+    use clax_http::payments::PaymentError as E;
+    // No answer leaves the order as it is, to be asked for again under the
+    // same key, as do a 409 (another request under it is in progress) and
+    // a 429 (too many requests: this one was not taken).
+    let refused = match &made {
+        Err(
+            E::Transport(_)
+            | E::Refused {
+                status: 409 | 429, ..
+            },
+        )
+        | Ok(_) => false,
+        Err(_) => true,
+    };
+    let (id, at) = (order.id, made.as_ref().ok().map(|c| c.id.clone()));
+    s.store_call(move |st| match at {
+        Some(at) => st.order_opened(&id, &at),
+        None if refused => st.order_refused(&id),
+        None => Ok(()),
+    })
+    .await?;
+    let c = made.map_err(payment_failed)?;
+    let url = c.url.ok_or_else(|| {
+        ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "payment_provider_error",
+            "the payment provider gave no page for the checkout",
+        )
+    })?;
+    Ok(Json(json!({"id": c.id, "url": url})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfirmBody {
+    id: String,
+}
+
+/// `POST /api/me/bot/purchase/confirm {id}`: reads checkout `id` back
+/// from the provider and, if it is paid and was made for the caller,
+/// records the purchase against its order (once, however often this is
+/// called). Answers the
+/// `me` view with `recorded` (whether this call recorded it). 402
+/// `not_paid` while the provider holds no payment; 403 `not_yours` for
+/// another person's checkout; 400 `unknown_order` or `order_mismatch` for
+/// one that is not the order's. What is granted is what was ordered, never
+/// what the request says.
+pub async fn purchase_confirm(
+    State(s): State<AppState>,
+    d: DeniedToGrants,
+    who: Identity,
+    _o: SameOrigin,
+    audit: DeferredAudit,
+    req: Result<Json<ConfirmBody>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    d.refuse_agents()?;
+    let (caller, person) = me(&s, &d).await?;
+    let b = body(req)?;
+    let provider = payments(&s.bot)?;
+    let c = clax_rt::sendable(provider.checkout(&b.id))
+        .await
+        .map_err(payment_failed)?;
+    if c.person.as_deref() != Some(person.as_str()) {
+        return Err(ApiError::forbidden(
+            "not_yours",
+            "this checkout was not made for you",
+        ));
+    }
+    if !c.paid {
+        return Err(ApiError::new(
+            StatusCode::PAYMENT_REQUIRED,
+            "not_paid",
+            "the payment is not complete",
+        ));
+    }
+    let unreadable = || {
+        ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "payment_provider_error",
+            "the paid checkout does not say what it grants",
+        )
+    };
+    let order = c.order.clone().ok_or_else(unreadable)?;
+    let credits_milli = c.credits_milli.ok_or_else(unreadable)?;
+    let amount_minor = c.amount_minor.ok_or_else(unreadable)?;
+    let currency = c.currency.clone().ok_or_else(unreadable)?;
+    let (name, bot) = (provider.name(), s.bot.clone());
+    let v = s
+        .store_call(move |st| {
+            let ctx = audit.resolve(st)?;
+            let recorded = st.record_paid_order(
+                &ctx,
+                &order,
+                clax_store::credits::NewPurchase {
+                    person: &person,
+                    provider: name,
+                    provider_ref: &c.id,
+                    credits_milli,
+                    amount_minor,
+                    currency: &currency,
+                },
+            )?;
+            let mut v = me_view(st, &bot, &who, &caller, &person)?;
+            v["recorded"] = json!(recorded);
+            v["granted_milli"] = json!(credits_milli);
+            Ok(v)
+        })
+        .await?;
+    Ok(Json(v))
+}
+
+/// `POST /_clax/stripe/webhook`: the payment provider's signed event. Its
+/// signature is its only credential (it is open to the hosted gate like
+/// the other `/_clax/` paths), checked over the raw body against the
+/// secret in [`Bot::webhook_secret`] and the instance's clock. A paid
+/// `checkout.session.completed` records its purchase once, for the person
+/// and credits its order names, with the event's ID
+/// ([`Store::record_paid_event`]), so an event delivered again, or after
+/// the browser's own confirmation, grants nothing more. Any other event is
+/// acknowledged and ignored; an unsigned, mis-signed or stale one is 400
+/// `bad_signature` and changes nothing; no secret set is 503
+/// `payments_not_configured`.
+pub async fn stripe_webhook(
+    State(s): State<AppState>,
+    _d: DeniedToGrants,
+    headers: axum::http::HeaderMap,
+    body: String,
+) -> Result<Json<Value>, ApiError> {
+    use clax_http::stripe_webhook::{Event, read_event, read_event_ref, verify};
+    let Some(secret) = s.bot.webhook_secret.clone() else {
+        return Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "payments_not_configured",
+            "this instance does not sell ClaxBot credits",
+        ));
+    };
+    let header = headers
+        .get("stripe-signature")
+        .and_then(|v| v.to_str().ok());
+    let now = s.store_call(|st| Ok(st.now_utc().timestamp())).await?;
+    verify(&secret, header, &body, now).map_err(|e| {
+        tracing::warn!(error = %e, "payment webhook refused");
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_signature",
+            "the webhook's signature is not valid",
+        )
+    })?;
+    let bad = |m: &'static str| ApiError::new(StatusCode::BAD_REQUEST, "bad_event", m);
+    let c = match read_event(&body).map_err(|_| bad("the event is not a checkout session"))? {
+        Event::CheckoutCompleted(c) => c,
+        Event::Other(_) => return Ok(Json(json!({"recorded": false, "ignored": true}))),
+    };
+    if !c.paid {
+        // A delayed payment method: Stripe sends the event again once paid.
+        return Ok(Json(json!({"recorded": false, "ignored": true})));
+    }
+    let (Some(order), Some(person), Some(credits_milli), Some(amount_minor), Some(currency)) = (
+        c.order.clone(),
+        c.person.clone(),
+        c.credits_milli,
+        c.amount_minor,
+        c.currency.clone(),
+    ) else {
+        return Err(bad("the paid checkout does not say what it grants"));
+    };
+    let event = read_event_ref(&body).map_err(|_| bad("the event has no ID"))?;
+    let recorded = s
+        .store_call(move |st| {
+            st.record_paid_event(
+                &AuditCtx::system(clax_core::audit::SystemReason::Daemon),
+                &order,
+                clax_store::credits::NewPurchase {
+                    person: &person,
+                    provider: "stripe",
+                    provider_ref: &c.id,
+                    credits_milli,
+                    amount_minor,
+                    currency: &currency,
+                },
+                clax_store::orders::PaymentEvent {
+                    id: &event.id,
+                    kind: &event.kind,
+                },
+            )
+        })
+        .await?;
+    Ok(Json(json!({"recorded": recorded})))
 }
 
 /// `DELETE /api/me/bot/key`: clears the caller's own model key.

@@ -6,7 +6,9 @@
 # checks it under `wrangler dev --local`, test-sandbox.mjs, ClaxBot's
 # sandbox conformance suite on that build, test-bot.mjs, a ClaxBot run
 # driven by the instance's alarm against a scripted Messages API, across a
-# restart, and test-feedback.mjs, clax.dev's own feedback path over HTTP.
+# restart, fake-stripe.test.mjs, the stand-in for Stripe, test-payments.mjs,
+# credits bought through it,
+# and test-feedback.mjs, clax.dev's own feedback path over HTTP.
 #
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -16,4 +18,6 @@ node test-deploy-config.mjs
 node test-wasm.mjs
 node test-sandbox.mjs --no-build
 node test-bot.mjs --no-build
+node --test fake-stripe.test.mjs
+node test-payments.mjs --no-build
 node test-feedback.mjs --no-build

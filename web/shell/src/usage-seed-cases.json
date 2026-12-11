@@ -1,0 +1,714 @@
+{
+  "admin": {
+    "by_line": [
+      {
+        "cost_micro_usd": 140000,
+        "credits_milli": 19600,
+        "label": "Claude Sonnet 5.5 cached input tokens",
+        "line": "claude-sonnet-5-5.cached_input",
+        "qty": 700000,
+        "unit": "mtok_cached_input"
+      },
+      {
+        "cost_micro_usd": 36707010,
+        "credits_milli": 5139006,
+        "label": "Claude Sonnet 5.5 input tokens",
+        "line": "claude-sonnet-5-5.input",
+        "qty": 18353505,
+        "unit": "mtok_input"
+      },
+      {
+        "cost_micro_usd": 10712000,
+        "credits_milli": 1499680,
+        "label": "Claude Sonnet 5.5 output tokens",
+        "line": "claude-sonnet-5-5.output",
+        "qty": 1071200,
+        "unit": "mtok_output"
+      },
+      {
+        "cost_micro_usd": 0,
+        "credits_milli": 30000,
+        "label": "ClaxBot run",
+        "line": "harness.run",
+        "qty": 30,
+        "unit": "run"
+      },
+      {
+        "cost_micro_usd": 4250,
+        "credits_milli": 824,
+        "label": "Script compute",
+        "line": "script.compute",
+        "qty": 256000000,
+        "unit": "cpu_gb_s"
+      },
+      {
+        "cost_micro_usd": 31000,
+        "credits_milli": 5890,
+        "label": "Web fetch",
+        "line": "web.fetch",
+        "qty": 62,
+        "unit": "kreq"
+      }
+    ],
+    "by_person": [
+      {
+        "cost_micro_usd": 16431569,
+        "credits_milli": 2310000,
+        "free_milli": 2000000,
+        "name": "Mock Devon",
+        "person": "Mock Devon",
+        "runs": 9,
+        "tokens": 6926096
+      },
+      {
+        "cost_micro_usd": 14225402,
+        "credits_milli": 2000000,
+        "free_milli": 2000000,
+        "name": null,
+        "person": "*owner",
+        "runs": 8,
+        "tokens": 5997573
+      },
+      {
+        "cost_micro_usd": 12232626,
+        "credits_milli": 1720000,
+        "free_milli": 1720000,
+        "name": "Mock Casey",
+        "person": "Mock Casey",
+        "runs": 7,
+        "tokens": 5156187
+      },
+      {
+        "cost_micro_usd": 4704663,
+        "credits_milli": 665000,
+        "free_milli": 665000,
+        "name": "Mock Blake",
+        "person": "Mock Blake",
+        "runs": 6,
+        "tokens": 2044849
+      }
+    ],
+    "cost_micro_usd": 2198943,
+    "free_cost_micro_usd": 45395317,
+    "free_milli": 6385000,
+    "paid_milli": 310000,
+    "refused": 0,
+    "revenue_micro_usd": 3100000,
+    "runs": 30,
+    "week": {
+      "end": "2026-12-14T00:00:00Z",
+      "start": "2026-12-07T00:00:00Z"
+    }
+  },
+  "me": {
+    "enabled": true,
+    "purchase": {
+      "amount_minor": 1000,
+      "available": true,
+      "credits_milli": 1000000,
+      "currency": "usd",
+      "label": "1,000 ClaxBot tokens",
+      "packs": [
+        {
+          "amount_minor": 1000,
+          "credits_milli": 1000000,
+          "currency": "usd",
+          "id": "run_1",
+          "label": "1,000 ClaxBot tokens"
+        }
+      ],
+      "provider": "fake"
+    },
+    "unenforced": false,
+    "week": {
+      "end": "2026-12-14T00:00:00Z",
+      "exhausted": true,
+      "lift_milli": 0,
+      "purchased_milli": 0,
+      "purchased_spent_milli": 0,
+      "spent_milli": 2000000,
+      "start": "2026-12-07T00:00:00Z",
+      "warn": true,
+      "weekly_milli": 2000000
+    }
+  },
+  "usage": {
+    "runs": [
+      {
+        "artifact_id": "mockartifact",
+        "artifact_title": "Mock quarterly plan",
+        "cpu_gb_s": 5.0,
+        "credits_milli": 180000,
+        "id": "run_2",
+        "key_source": "instance",
+        "lines": [
+          {
+            "cost_micro_usd": 4000,
+            "credits_milli": 560,
+            "label": "Claude Sonnet 5.5 cached input tokens",
+            "line": "claude-sonnet-5-5.cached_input",
+            "qty": 20000,
+            "unit": "mtok_cached_input"
+          },
+          {
+            "cost_micro_usd": 985086,
+            "credits_milli": 137913,
+            "label": "Claude Sonnet 5.5 input tokens",
+            "line": "claude-sonnet-5-5.input",
+            "qty": 492543,
+            "unit": "mtok_input"
+          },
+          {
+            "cost_micro_usd": 288000,
+            "credits_milli": 40320,
+            "label": "Claude Sonnet 5.5 output tokens",
+            "line": "claude-sonnet-5-5.output",
+            "qty": 28800,
+            "unit": "mtok_output"
+          },
+          {
+            "cost_micro_usd": 0,
+            "credits_milli": 1000,
+            "label": "ClaxBot run",
+            "line": "harness.run",
+            "qty": 1,
+            "unit": "run"
+          },
+          {
+            "cost_micro_usd": 85,
+            "credits_milli": 17,
+            "label": "Script compute",
+            "line": "script.compute",
+            "qty": 5120000,
+            "unit": "cpu_gb_s"
+          },
+          {
+            "cost_micro_usd": 1000,
+            "credits_milli": 190,
+            "label": "Web fetch",
+            "line": "web.fetch",
+            "qty": 2,
+            "unit": "kreq"
+          }
+        ],
+        "scripts": 1,
+        "started_at": "2026-12-07T08:42:00.000Z",
+        "status": "finished",
+        "tokens": 541343
+      },
+      {
+        "artifact_id": "mockartifact",
+        "artifact_title": "Mock quarterly plan",
+        "cpu_gb_s": 6.0,
+        "credits_milli": 240000,
+        "id": "run_3",
+        "key_source": "instance",
+        "lines": [
+          {
+            "cost_micro_usd": 4200,
+            "credits_milli": 588,
+            "label": "Claude Sonnet 5.5 cached input tokens",
+            "line": "claude-sonnet-5-5.cached_input",
+            "qty": 21000,
+            "unit": "mtok_cached_input"
+          },
+          {
+            "cost_micro_usd": 1318794,
+            "credits_milli": 184632,
+            "label": "Claude Sonnet 5.5 input tokens",
+            "line": "claude-sonnet-5-5.input",
+            "qty": 659397,
+            "unit": "mtok_input"
+          },
+          {
+            "cost_micro_usd": 384000,
+            "credits_milli": 53760,
+            "label": "Claude Sonnet 5.5 output tokens",
+            "line": "claude-sonnet-5-5.output",
+            "qty": 38400,
+            "unit": "mtok_output"
+          },
+          {
+            "cost_micro_usd": 0,
+            "credits_milli": 1000,
+            "label": "ClaxBot run",
+            "line": "harness.run",
+            "qty": 1,
+            "unit": "run"
+          },
+          {
+            "cost_micro_usd": 102,
+            "credits_milli": 20,
+            "label": "Script compute",
+            "line": "script.compute",
+            "qty": 6144000,
+            "unit": "cpu_gb_s"
+          }
+        ],
+        "scripts": 1,
+        "started_at": "2026-12-07T17:24:00.000Z",
+        "status": "finished",
+        "tokens": 718797
+      },
+      {
+        "artifact_id": "mockartifact",
+        "artifact_title": "Mock quarterly plan",
+        "cpu_gb_s": 7.0,
+        "credits_milli": 95000,
+        "id": "run_4",
+        "key_source": "instance",
+        "lines": [
+          {
+            "cost_micro_usd": 4400,
+            "credits_milli": 616,
+            "label": "Claude Sonnet 5.5 cached input tokens",
+            "line": "claude-sonnet-5-5.cached_input",
+            "qty": 22000,
+            "unit": "mtok_cached_input"
+          },
+          {
+            "cost_micro_usd": 512144,
+            "credits_milli": 71701,
+            "label": "Claude Sonnet 5.5 input tokens",
+            "line": "claude-sonnet-5-5.input",
+            "qty": 256072,
+            "unit": "mtok_input"
+          },
+          {
+            "cost_micro_usd": 152000,
+            "credits_milli": 21280,
+            "label": "Claude Sonnet 5.5 output tokens",
+            "line": "claude-sonnet-5-5.output",
+            "qty": 15200,
+            "unit": "mtok_output"
+          },
+          {
+            "cost_micro_usd": 0,
+            "credits_milli": 1000,
+            "label": "ClaxBot run",
+            "line": "harness.run",
+            "qty": 1,
+            "unit": "run"
+          },
+          {
+            "cost_micro_usd": 119,
+            "credits_milli": 23,
+            "label": "Script compute",
+            "line": "script.compute",
+            "qty": 7168000,
+            "unit": "cpu_gb_s"
+          },
+          {
+            "cost_micro_usd": 2000,
+            "credits_milli": 380,
+            "label": "Web fetch",
+            "line": "web.fetch",
+            "qty": 4,
+            "unit": "kreq"
+          }
+        ],
+        "scripts": 1,
+        "started_at": "2026-12-08T02:06:00.000Z",
+        "status": "finished",
+        "tokens": 293272
+      },
+      {
+        "artifact_id": "mockartifact",
+        "artifact_title": "Mock quarterly plan",
+        "cpu_gb_s": 8.0,
+        "credits_milli": 310000,
+        "id": "run_5",
+        "key_source": "instance",
+        "lines": [
+          {
+            "cost_micro_usd": 4600,
+            "credits_milli": 644,
+            "label": "Claude Sonnet 5.5 cached input tokens",
+            "line": "claude-sonnet-5-5.cached_input",
+            "qty": 23000,
+            "unit": "mtok_cached_input"
+          },
+          {
+            "cost_micro_usd": 1706352,
+            "credits_milli": 238890,
+            "label": "Claude Sonnet 5.5 input tokens",
+            "line": "claude-sonnet-5-5.input",
+            "qty": 853176,
+            "unit": "mtok_input"
+          },
+          {
+            "cost_micro_usd": 496000,
+            "credits_milli": 69440,
+            "label": "Claude Sonnet 5.5 output tokens",
+            "line": "claude-sonnet-5-5.output",
+            "qty": 49600,
+            "unit": "mtok_output"
+          },
+          {
+            "cost_micro_usd": 0,
+            "credits_milli": 1000,
+            "label": "ClaxBot run",
+            "line": "harness.run",
+            "qty": 1,
+            "unit": "run"
+          },
+          {
+            "cost_micro_usd": 136,
+            "credits_milli": 26,
+            "label": "Script compute",
+            "line": "script.compute",
+            "qty": 8192000,
+            "unit": "cpu_gb_s"
+          }
+        ],
+        "scripts": 1,
+        "started_at": "2026-12-08T10:48:00.000Z",
+        "status": "finished",
+        "tokens": 925776
+      },
+      {
+        "artifact_id": "mockartifact",
+        "artifact_title": "Mock quarterly plan",
+        "cpu_gb_s": 9.0,
+        "credits_milli": 260000,
+        "id": "run_6",
+        "key_source": "instance",
+        "lines": [
+          {
+            "cost_micro_usd": 4800,
+            "credits_milli": 672,
+            "label": "Claude Sonnet 5.5 cached input tokens",
+            "line": "claude-sonnet-5-5.cached_input",
+            "qty": 24000,
+            "unit": "mtok_cached_input"
+          },
+          {
+            "cost_micro_usd": 1424908,
+            "credits_milli": 199488,
+            "label": "Claude Sonnet 5.5 input tokens",
+            "line": "claude-sonnet-5-5.input",
+            "qty": 712454,
+            "unit": "mtok_input"
+          },
+          {
+            "cost_micro_usd": 416000,
+            "credits_milli": 58240,
+            "label": "Claude Sonnet 5.5 output tokens",
+            "line": "claude-sonnet-5-5.output",
+            "qty": 41600,
+            "unit": "mtok_output"
+          },
+          {
+            "cost_micro_usd": 0,
+            "credits_milli": 1000,
+            "label": "ClaxBot run",
+            "line": "harness.run",
+            "qty": 1,
+            "unit": "run"
+          },
+          {
+            "cost_micro_usd": 153,
+            "credits_milli": 30,
+            "label": "Script compute",
+            "line": "script.compute",
+            "qty": 9216000,
+            "unit": "cpu_gb_s"
+          },
+          {
+            "cost_micro_usd": 3000,
+            "credits_milli": 570,
+            "label": "Web fetch",
+            "line": "web.fetch",
+            "qty": 6,
+            "unit": "kreq"
+          }
+        ],
+        "scripts": 1,
+        "started_at": "2026-12-08T19:30:00.000Z",
+        "status": "finished",
+        "tokens": 778054
+      },
+      {
+        "artifact_id": "mockartifact",
+        "artifact_title": "Mock quarterly plan",
+        "cpu_gb_s": 10.0,
+        "credits_milli": 205000,
+        "id": "run_7",
+        "key_source": "instance",
+        "lines": [
+          {
+            "cost_micro_usd": 5000,
+            "credits_milli": 700,
+            "label": "Claude Sonnet 5.5 cached input tokens",
+            "line": "claude-sonnet-5-5.cached_input",
+            "qty": 25000,
+            "unit": "mtok_cached_input"
+          },
+          {
+            "cost_micro_usd": 1123902,
+            "credits_milli": 157347,
+            "label": "Claude Sonnet 5.5 input tokens",
+            "line": "claude-sonnet-5-5.input",
+            "qty": 561951,
+            "unit": "mtok_input"
+          },
+          {
+            "cost_micro_usd": 328000,
+            "credits_milli": 45920,
+            "label": "Claude Sonnet 5.5 output tokens",
+            "line": "claude-sonnet-5-5.output",
+            "qty": 32800,
+            "unit": "mtok_output"
+          },
+          {
+            "cost_micro_usd": 0,
+            "credits_milli": 1000,
+            "label": "ClaxBot run",
+            "line": "harness.run",
+            "qty": 1,
+            "unit": "run"
+          },
+          {
+            "cost_micro_usd": 170,
+            "credits_milli": 33,
+            "label": "Script compute",
+            "line": "script.compute",
+            "qty": 10240000,
+            "unit": "cpu_gb_s"
+          }
+        ],
+        "scripts": 1,
+        "started_at": "2026-12-09T04:12:00.000Z",
+        "status": "finished",
+        "tokens": 619751
+      },
+      {
+        "artifact_id": "mockartifact",
+        "artifact_title": "Mock quarterly plan",
+        "cpu_gb_s": 11.0,
+        "credits_milli": 330000,
+        "id": "run_8",
+        "key_source": "instance",
+        "lines": [
+          {
+            "cost_micro_usd": 5200,
+            "credits_milli": 728,
+            "label": "Claude Sonnet 5.5 cached input tokens",
+            "line": "claude-sonnet-5-5.cached_input",
+            "qty": 26000,
+            "unit": "mtok_cached_input"
+          },
+          {
+            "cost_micro_usd": 1814502,
+            "credits_milli": 254031,
+            "label": "Claude Sonnet 5.5 input tokens",
+            "line": "claude-sonnet-5-5.input",
+            "qty": 907251,
+            "unit": "mtok_input"
+          },
+          {
+            "cost_micro_usd": 528000,
+            "credits_milli": 73920,
+            "label": "Claude Sonnet 5.5 output tokens",
+            "line": "claude-sonnet-5-5.output",
+            "qty": 52800,
+            "unit": "mtok_output"
+          },
+          {
+            "cost_micro_usd": 0,
+            "credits_milli": 1000,
+            "label": "ClaxBot run",
+            "line": "harness.run",
+            "qty": 1,
+            "unit": "run"
+          },
+          {
+            "cost_micro_usd": 187,
+            "credits_milli": 36,
+            "label": "Script compute",
+            "line": "script.compute",
+            "qty": 11264000,
+            "unit": "cpu_gb_s"
+          },
+          {
+            "cost_micro_usd": 1500,
+            "credits_milli": 285,
+            "label": "Web fetch",
+            "line": "web.fetch",
+            "qty": 3,
+            "unit": "kreq"
+          }
+        ],
+        "scripts": 1,
+        "started_at": "2026-12-09T12:54:00.000Z",
+        "status": "finished",
+        "tokens": 986051
+      },
+      {
+        "artifact_id": "mockartifact",
+        "artifact_title": "Mock quarterly plan",
+        "cpu_gb_s": 12.0,
+        "credits_milli": 380000,
+        "id": "run_9",
+        "key_source": "instance",
+        "lines": [
+          {
+            "cost_micro_usd": 5400,
+            "credits_milli": 756,
+            "label": "Claude Sonnet 5.5 cached input tokens",
+            "line": "claude-sonnet-5-5.cached_input",
+            "qty": 27000,
+            "unit": "mtok_cached_input"
+          },
+          {
+            "cost_micro_usd": 2093458,
+            "credits_milli": 293085,
+            "label": "Claude Sonnet 5.5 input tokens",
+            "line": "claude-sonnet-5-5.input",
+            "qty": 1046729,
+            "unit": "mtok_input"
+          },
+          {
+            "cost_micro_usd": 608000,
+            "credits_milli": 85120,
+            "label": "Claude Sonnet 5.5 output tokens",
+            "line": "claude-sonnet-5-5.output",
+            "qty": 60800,
+            "unit": "mtok_output"
+          },
+          {
+            "cost_micro_usd": 0,
+            "credits_milli": 1000,
+            "label": "ClaxBot run",
+            "line": "harness.run",
+            "qty": 1,
+            "unit": "run"
+          },
+          {
+            "cost_micro_usd": 204,
+            "credits_milli": 39,
+            "label": "Script compute",
+            "line": "script.compute",
+            "qty": 12288000,
+            "unit": "cpu_gb_s"
+          }
+        ],
+        "scripts": 1,
+        "started_at": "2026-12-09T21:36:00.000Z",
+        "status": "finished",
+        "tokens": 1134529
+      }
+    ],
+    "totals": [
+      {
+        "cost_micro_usd": 37600,
+        "credits_milli": 5264,
+        "label": "Claude Sonnet 5.5 cached input tokens",
+        "line": "claude-sonnet-5-5.cached_input",
+        "qty": 188000,
+        "unit": "mtok_cached_input"
+      },
+      {
+        "cost_micro_usd": 10979146,
+        "credits_milli": 1537087,
+        "label": "Claude Sonnet 5.5 input tokens",
+        "line": "claude-sonnet-5-5.input",
+        "qty": 5489573,
+        "unit": "mtok_input"
+      },
+      {
+        "cost_micro_usd": 3200000,
+        "credits_milli": 448000,
+        "label": "Claude Sonnet 5.5 output tokens",
+        "line": "claude-sonnet-5-5.output",
+        "qty": 320000,
+        "unit": "mtok_output"
+      },
+      {
+        "cost_micro_usd": 0,
+        "credits_milli": 8000,
+        "label": "ClaxBot run",
+        "line": "harness.run",
+        "qty": 8,
+        "unit": "run"
+      },
+      {
+        "cost_micro_usd": 1156,
+        "credits_milli": 224,
+        "label": "Script compute",
+        "line": "script.compute",
+        "qty": 69632000,
+        "unit": "cpu_gb_s"
+      },
+      {
+        "cost_micro_usd": 7500,
+        "credits_milli": 1425,
+        "label": "Web fetch",
+        "line": "web.fetch",
+        "qty": 15,
+        "unit": "kreq"
+      }
+    ],
+    "week": {
+      "end": "2026-12-14T00:00:00Z",
+      "start": "2026-12-07T00:00:00Z"
+    }
+  },
+  "weeks": {
+    "*owner": {
+      "end": "2026-12-14T00:00:00Z",
+      "exhausted": true,
+      "lift_milli": 0,
+      "purchased_milli": 0,
+      "purchased_spent_milli": 0,
+      "spent_milli": 2000000,
+      "start": "2026-12-07T00:00:00Z",
+      "warn": true,
+      "weekly_milli": 2000000
+    },
+    "Mock Avery": {
+      "end": "2026-12-14T00:00:00Z",
+      "exhausted": false,
+      "lift_milli": 0,
+      "purchased_milli": 0,
+      "purchased_spent_milli": 0,
+      "spent_milli": 0,
+      "start": "2026-12-07T00:00:00Z",
+      "warn": false,
+      "weekly_milli": 2000000
+    },
+    "Mock Blake": {
+      "end": "2026-12-14T00:00:00Z",
+      "exhausted": false,
+      "lift_milli": 0,
+      "purchased_milli": 0,
+      "purchased_spent_milli": 0,
+      "spent_milli": 665000,
+      "start": "2026-12-07T00:00:00Z",
+      "warn": false,
+      "weekly_milli": 2000000
+    },
+    "Mock Casey": {
+      "end": "2026-12-14T00:00:00Z",
+      "exhausted": false,
+      "lift_milli": 0,
+      "purchased_milli": 0,
+      "purchased_spent_milli": 0,
+      "spent_milli": 1720000,
+      "start": "2026-12-07T00:00:00Z",
+      "warn": true,
+      "weekly_milli": 2000000
+    },
+    "Mock Devon": {
+      "end": "2026-12-14T00:00:00Z",
+      "exhausted": false,
+      "lift_milli": 0,
+      "purchased_milli": 690000,
+      "purchased_spent_milli": 310000,
+      "spent_milli": 2000000,
+      "start": "2026-12-07T00:00:00Z",
+      "warn": false,
+      "weekly_milli": 2000000
+    }
+  }
+}

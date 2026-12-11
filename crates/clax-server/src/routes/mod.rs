@@ -18,6 +18,7 @@ pub mod bot_joins;
 pub mod bot_messages;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod bot_surfaces;
+pub mod buy_return;
 pub mod client_imports;
 pub mod confirmations;
 pub mod connect;
