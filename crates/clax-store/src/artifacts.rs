@@ -1772,9 +1772,7 @@ impl Store {
         session_id: Option<&str>,
         declaration: RestoreDeclaration,
     ) -> Result<(Artifact, Version)> {
-        let (p, unchanged, root) = self
-            .restore_publish(id, n, if_version, declaration)
-            .await?;
+        let (p, unchanged, root) = self.restore_publish(id, n, if_version, declaration).await?;
         self.write_version_step_async(
             ctx,
             id,
@@ -2180,9 +2178,7 @@ impl Store {
             // read or share with its own artifact.
             clax_core::db::ReadDecl::from_capabilities(caps, id.as_str())?;
         }
-        let contracted = self
-            .contract_of_step(id, expected, p, prev, step)
-            .await?;
+        let contracted = self.contract_of_step(id, expected, p, prev, step).await?;
         let p = contracted.publish.as_ref().unwrap_or(p);
         let stored_root = contracted.stored_root;
         let n = expected + 1;
@@ -2423,9 +2419,9 @@ impl Store {
         if result.is_err()
             && made
             && let Err(e) = match step {
-                VersionStep::Write | VersionStep::Restore { .. } | VersionStep::Candidate { .. } => {
-                    self.content.remove_version(id, n).await
-                }
+                VersionStep::Write
+                | VersionStep::Restore { .. }
+                | VersionStep::Candidate { .. } => self.content.remove_version(id, n).await,
                 VersionStep::Adopt(commit) => self.content.untag_pushed(id, n, commit).await,
             }
         {

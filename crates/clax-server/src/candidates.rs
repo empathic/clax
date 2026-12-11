@@ -94,10 +94,7 @@ pub fn install(state: &AppState) -> Checker {
 /// The `candidate` event of `cand`, its checks counted in `st`.
 pub fn event_of(st: &Store, cand: &Candidate) -> Event {
     let checks = st.candidate_checks(&cand.id).unwrap_or_default();
-    let done = checks
-        .iter()
-        .filter(|c| c.state.decided())
-        .count();
+    let done = checks.iter().filter(|c| c.state.decided()).count();
     Event::Candidate {
         artifact_id: cand.artifact_id.clone(),
         candidate_id: cand.id.clone(),
