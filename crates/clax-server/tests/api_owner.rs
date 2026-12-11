@@ -355,25 +355,13 @@ async fn the_owner_cookie_is_identity_not_the_token() {
     );
 }
 
-/// A non-loopback IPv4 address of this machine (connecting a UDP socket sends nothing).
-fn non_loopback_ipv4() -> Option<std::net::IpAddr> {
-    let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    sock.connect("10.255.255.255:1").ok()?;
-    let ip = sock.local_addr().ok()?.ip();
-    (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
-}
-
 /// A daemon on every interface, and this machine's LAN address.
 async fn lan_daemon() -> Option<(TestServer, std::net::IpAddr)> {
-    let Some(ip) = non_loopback_ipv4() else {
-        eprintln!("skipping: this machine has no non-loopback IPv4 address");
+    let Some(ip) = clax_testkit::real_lan_ipv4() else {
+        eprintln!("skipping: no LAN address to test from (Linux only)");
         return None;
     };
-    let ts = TestServer::spawn_on(
-        std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
-        |_| {},
-    )
-    .await;
+    let ts = TestServer::spawn_on_every_interface(|_| {}).await;
     Some((ts, ip))
 }
 

@@ -1,22 +1,12 @@
-use clax_testkit::TestServer;
-use std::net::{IpAddr, Ipv4Addr, UdpSocket};
-
-/// A non-loopback IPv4 address of this machine: the source address the OS would
-/// pick to reach a private-range destination. Connecting a UDP socket sends nothing.
-fn non_loopback_ipv4() -> Option<IpAddr> {
-    let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
-    sock.connect("10.255.255.255:1").ok()?;
-    let ip = sock.local_addr().ok()?.ip();
-    (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
-}
+use clax_testkit::{TestServer, real_lan_ipv4};
 
 #[tokio::test]
 async fn token_is_refused_to_non_loopback_peers() {
-    let Some(ip) = non_loopback_ipv4() else {
-        eprintln!("skipping: this machine has no non-loopback IPv4 address");
+    let Some(ip) = real_lan_ipv4() else {
+        eprintln!("skipping: no LAN address to test from (Linux only)");
         return;
     };
-    let ts = TestServer::spawn_on(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |_| {}).await;
+    let ts = TestServer::spawn_on_every_interface(|_| {}).await;
     // A local Host header isolates the peer-address check from the Host check.
     let res = ts
         .client

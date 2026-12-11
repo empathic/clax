@@ -1,18 +1,10 @@
 //! Every `/api` route answers only to a `Host` that names this machine
 //! literally, or to the address the daemon is bound to (DNS rebinding).
 use clax_core::working::ManualClock;
-use clax_testkit::TestServer;
+use clax_testkit::{TestServer, real_lan_ipv4};
 use serde_json::Value;
-use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
-
-/// A non-loopback IPv4 address of this machine (see `api_auth.rs`).
-fn non_loopback_ipv4() -> Option<IpAddr> {
-    let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
-    sock.connect("10.255.255.255:1").ok()?;
-    let ip = sock.local_addr().ok()?.ip();
-    (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
-}
 
 /// `GET <base><path>` naming `host`, from a browser of this machine's
 /// ([`TestServer::local_browser`]).
@@ -148,12 +140,16 @@ async fn content_and_the_shell_are_not_api_routes() {
 
 #[tokio::test]
 async fn a_daemon_bound_to_a_lan_address_admits_exactly_that_host() {
-    let Some(ip) = non_loopback_ipv4() else {
-        eprintln!("skipping: this machine has no non-loopback IPv4 address");
+    let Some(ip) = real_lan_ipv4() else {
+        eprintln!("skipping: no LAN address to test from (Linux only)");
         return;
     };
     for bind in [ip, IpAddr::V4(Ipv4Addr::UNSPECIFIED)] {
-        let ts = TestServer::spawn_on(bind, |_| {}).await;
+        let ts = if bind.is_unspecified() {
+            TestServer::spawn_on_every_interface(|_| {}).await
+        } else {
+            TestServer::spawn_on(bind, |_| {}).await
+        };
         let port = ts.addr.port();
         let lan = format!("http://{ip}:{port}");
         let (status, _) =
