@@ -155,8 +155,12 @@ async fn asks_and_the_owners_answer_are_audited() {
     let second = session(&ts, "codex", "h-join").await;
     let (s, v) = ask(&ts, Some(&second), json!({"url": public.origin})).await;
     assert_eq!((s, v["status"].as_str()), (200, Some("open")), "{v}");
+    let now = || ts.store.now();
+    assert!(ts.state.remote_drivers.premade_code(&id, &now()).is_some());
     let (s, v) = answer(&ts, &id, "not_now").await;
     assert_eq!(s, 200, "{v}");
+    // Not now drops the sign-in the ask started.
+    assert_eq!(ts.state.remote_drivers.premade_code(&id, &now()), None);
     let events: Vec<(String, Value, Value)> = ts
         .store
         .events_after(0, 1000)
@@ -267,7 +271,8 @@ async fn connect_runs_the_device_flow_and_wakes_the_waiting_agent() {
     assert_eq!(v["request"]["status"], "open");
     let uc = user_code(&v);
     // Once decided there, the approval page sends the person back to the
-    // request's own page here.
+    // request's own page here, at the daemon's browser address (the ask
+    // started the sign-in).
     assert_eq!(v["return_to_kept"], true, "{v}");
     let (_, peek) = public
         .browser(
@@ -278,7 +283,7 @@ async fn connect_runs_the_device_flow_and_wakes_the_waiting_agent() {
         .await;
     assert_eq!(
         peek["return_to"],
-        json!(format!("{}/inbox?connect={id}", ts.base)),
+        json!(format!("{}/inbox?connect={id}", ts.state.browser_base)),
         "{peek}"
     );
     let every = Duration::from_secs(v["interval"].as_u64().unwrap());
@@ -289,7 +294,8 @@ async fn connect_runs_the_device_flow_and_wakes_the_waiting_agent() {
     assert_eq!(again["return_to_kept"], false, "{again}");
     assert_eq!(ts.state.remote_drivers.count(), 1);
     assert_eq!(clock.waiting(every), 1);
-    // The agents never see the code or the approval page; the owner does.
+    // An agent's list of remotes shows no code or approval page; the
+    // owner's does.
     let (s, mine) = json_of(
         waiting_as(
             ts.client.get(format!("{}/api/remotes", ts.base)),
@@ -344,6 +350,114 @@ async fn connect_runs_the_device_flow_and_wakes_the_waiting_agent() {
     );
     let (s, v) = answer(&ts, &id, "never").await;
     assert_eq!((s, code(&v)), (409, "request_closed"), "{v}");
+}
+
+/// An ask starts the device sign-in, so the agent can tell the person its
+/// code: the asking agents, their polls and the owner's card name it, and
+/// the owner's Connect takes that sign-in, which nothing polled before.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ask_starts_the_sign_in_that_connect_takes() {
+    let (ts, clock) = clocked().await;
+    let public = Public::new().await;
+    let sid = session(&ts, "claude", "h-code").await;
+    let (s, v) = ask(&ts, Some(&sid), json!({"url": public.origin})).await;
+    assert_eq!(s, 201, "{v}");
+    let id = v["request"]["id"].as_str().unwrap().to_string();
+    let uc = v["user_code"].as_str().expect("a code").to_string();
+    let (_, w) = wait(&ts, &sid, &id, 0).await;
+    assert_eq!(w["user_code"], json!(uc), "{w}");
+    let second = session(&ts, "codex", "h-code-2").await;
+    let (_, j) = ask(&ts, Some(&second), json!({"url": public.origin})).await;
+    assert_eq!(j["user_code"], json!(uc), "one sign-in per request: {j}");
+    assert_eq!(
+        cards(&ts).await[0]["remote_request"]["user_code"],
+        json!(uc)
+    );
+    let (_, peek) = public
+        .browser(
+            reqwest::Method::GET,
+            &format!("/api/hosted/device/{uc}"),
+            json!(null),
+        )
+        .await;
+    assert_eq!(
+        peek["return_to"],
+        json!(format!("{}/inbox?connect={id}", ts.state.browser_base)),
+        "{peek}"
+    );
+    // No remote yet, and nothing polls the sign-in.
+    let (_, rs) = json_of(ts.get_authed("/api/remotes").await).await;
+    assert_eq!(rs["remotes"], json!([]), "{rs}");
+    assert_eq!(ts.state.remote_drivers.count(), 0);
+    let (s, c) = answer(&ts, &id, "connect").await;
+    assert_eq!((s, user_code(&c)), (200, uc.clone()), "{c}");
+    assert_eq!(c["return_to_kept"], true, "{c}");
+    let every = Duration::from_secs(c["interval"].as_u64().unwrap());
+    clock.wait_for(every, 1).await;
+    let v = approve_and_poll(&ts, &public, &clock, every, (&sid, &id, &uc)).await;
+    assert_eq!(v["status"], "connected", "{v}");
+    assert!(cards(&ts).await[0]["remote_request"]["user_code"].is_null());
+}
+
+/// Connect is the gate: the sign-in an ask started, approved on the remote
+/// before the owner's Connect, connects nothing, and a restarted daemon
+/// does not drive it. Its Connect then starts a new sign-in, as the ask's
+/// was kept in memory alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_before_connect_connects_nothing() {
+    let (ts, clock) = clocked().await;
+    let public = Public::new().await;
+    let sid = session(&ts, "claude", "h-gate").await;
+    let (s, v) = ask(&ts, Some(&sid), json!({"url": public.origin})).await;
+    assert_eq!(s, 201, "{v}");
+    let id = v["request"]["id"].as_str().unwrap().to_string();
+    let uc = v["user_code"].as_str().expect("a code").to_string();
+    let (s, v) = public
+        .browser(
+            reqwest::Method::POST,
+            &format!("/api/hosted/device/{uc}/approve"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    public.clock.advance(5);
+    assert_eq!(ts.state.remote_drivers.count(), 0);
+    let (_, w) = wait(&ts, &sid, &id, 0).await;
+    assert_eq!(w["status"], "open", "{w}");
+    // A request of another instance, Connected: the restart drives it, and
+    // once it does, it has chosen what to drive.
+    let other = Public::new().await;
+    let (s, v) = ask(&ts, Some(&sid), json!({"url": other.origin})).await;
+    assert_eq!(s, 201, "{v}");
+    let id2 = v["request"]["id"].as_str().unwrap().to_string();
+    let (s, c) = answer(&ts, &id2, "connect").await;
+    assert_eq!(s, 200, "{c}");
+    let every = Duration::from_secs(c["interval"].as_u64().unwrap());
+    clock.wait_for(every, 1).await;
+    let later = Arc::new(ManualSleeper::default());
+    let l = later.clone();
+    let again = ts.reopened_with(move |s| s.question_sleeper = l).await;
+    later.wait_for(every, 1).await;
+    assert!(again.state.remote_drivers.drives(&id2));
+    assert!(!again.state.remote_drivers.drives(&id));
+    assert_eq!(again.state.remote_drivers.count(), 1);
+    let (_, rs) = json_of(again.get_authed("/api/remotes").await).await;
+    let origins: Vec<&Value> = rs["remotes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| &r["origin"])
+        .collect();
+    assert_eq!(origins, vec![&json!(other.origin)], "{rs}");
+    let (_, w) = wait(&again, &sid, &id, 0).await;
+    assert_eq!(w["status"], "open", "{w}");
+    assert!(
+        w.get("user_code").is_none(),
+        "the ask's sign-in is gone: {w}"
+    );
+    let (s, c) = answer(&again, &id, "connect").await;
+    assert_eq!(s, 200, "{c}");
+    assert_ne!(user_code(&c), uc, "{c}");
 }
 
 /// Connects `id` and has the person act on the remote with `act`

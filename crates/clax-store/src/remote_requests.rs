@@ -577,6 +577,24 @@ impl Store {
         })
     }
 
+    /// Records on request `id`'s inbox item the user code of its newest
+    /// sign-in and when that sign-in expires, for the owner's views of it
+    /// (the item is announced again).
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn note_remote_request_code(&self, id: &str, code: &str, expires_at: &str) -> Result<()> {
+        self.with_tx(|tx| {
+            tx.execute(
+                "UPDATE inbox_items SET detail_json =
+                    json_set(COALESCE(detail_json, '{}'), '$.user_code', ?2, '$.code_expires_at', ?3)
+                 WHERE key = ?1",
+                params![inbox::remote_request_key(id), code, expires_at],
+            )?;
+            Ok(())
+        })
+    }
+
     /// The open request whose Connect started remote `rid`'s sign-in.
     ///
     /// # Errors

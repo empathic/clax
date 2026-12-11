@@ -490,6 +490,14 @@ fn render(
                     json!({"id": tid, "summary": text(json!(t.summary)), "status": t.status});
             }
             let r = st.peek_remote_request(&rid)?;
+            // The code of its sign-in, while the request is open and the
+            // sign-in lives, for the person to compare on the approval page.
+            let live = r
+                .as_ref()
+                .is_some_and(|r| r.status == clax_store::remote_requests::Status::Open)
+                && d["code_expires_at"]
+                    .as_str()
+                    .is_some_and(|t| t > st.now().as_str());
             v["remote_request"] = json!({
                 "id": rid,
                 "origin": d["origin"],
@@ -500,6 +508,7 @@ fn render(
                 "remote_id": r.as_ref().and_then(|r| r.remote_id.clone()),
                 "expires_at": r.as_ref().map(|r| r.expires_at.clone()),
                 "askers": r.as_ref().map_or(0, |r| r.askers.len()),
+                "user_code": if live { d["user_code"].clone() } else { Value::Null },
             });
             r.is_none()
         }

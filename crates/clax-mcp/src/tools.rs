@@ -694,6 +694,18 @@ fn approve_line(origin: &str, code: &str) -> String {
     format!("Approve on {host}: its page shows the code {code}.")
 }
 
+/// The line an agent writes in chat while its connection request is open:
+/// the request's page (`url`) and, when its sign-in has one, the code the
+/// instance `name`'s approval page will show, for the person to compare.
+fn connect_line(name: &str, code: Option<&str>, url: &str) -> String {
+    match code {
+        Some(c) => format!(
+            "Asked in Clax to connect {name}, whose approval page will show the code {c}: {url}"
+        ),
+        None => format!("Asked in Clax to connect {name}: {url}"),
+    }
+}
+
 /// What `ask`'s `approval` asks to see (spec §9.2).
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -4484,9 +4496,10 @@ impl ClaxTools {
         }
         if v["status"] == "open" {
             let url = format!("{}/inbox?connect={id}", self.browser_base());
-            out["tell_terminal"] = json!(format!(
-                "Asked in Clax to connect {}: {url}",
-                v["name"].as_str().unwrap_or("the instance")
+            out["tell_terminal"] = json!(connect_line(
+                v["name"].as_str().unwrap_or("the instance"),
+                v["user_code"].as_str(),
+                &url
             ));
             out["url"] = json!(url);
         } else {
@@ -5770,7 +5783,7 @@ impl ClaxTools {
     }
 
     #[tool(
-        description = "Ask the person to connect this Clax to another Clax instance, so you can work on a page there (a `url_or_id` another tool refused with `remote_sign_in_required`). Pass `url_or_origin` (the page's URL, or the instance's origin) and a short `reason`; the request opens in the person's browser (and shows in their inbox and in your thread), and they approve on the other instance, or answer Not now or Never. Waits for the answer (up to `timeout_s`): `status` is `connected` (with `remote`, and for an artifact's URL `watch`: you are watching it, so you show there and what is sent to you there reaches you; call the refused tool again), `dismissed`, `muted`, `not_now` (with `until`), `expired`, or `open` with `call_again` (call again with `request_id`; write the `tell_terminal` line in chat). When `open` has no `request_id`, the person is answering on the instance's own approval page and no card is shown here (clax.dev, where these tools reach it directly): its `tell_terminal` line names the code that page shows, for the person to compare; write it in chat, then call again with the same arguments. You never see a token.",
+        description = "Ask the person to connect this Clax to another Clax instance, so you can work on a page there (a `url_or_id` another tool refused with `remote_sign_in_required`). Pass `url_or_origin` (the page's URL, or the instance's origin) and a short `reason`; the request opens in the person's browser (and shows in their inbox and in your thread), and they approve on the other instance, or answer Not now or Never. Waits for the answer (up to `timeout_s`): `status` is `connected` (with `remote`, and for an artifact's URL `watch`: you are watching it, so you show there and what is sent to you there reaches you; call the refused tool again), `dismissed`, `muted`, `not_now` (with `until`), `expired`, or `open` with `call_again` (call again with `request_id`; write the `tell_terminal` line in chat: it links the request and names the code the instance's approval page will show, for the person to compare). When `open` has no `request_id`, the person is answering on the instance's own approval page and no card is shown here (clax.dev, where these tools reach it directly): its `tell_terminal` line names the code that page shows, for the person to compare; write it in chat, then call again with the same arguments. You never see a token.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,

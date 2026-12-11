@@ -5,31 +5,36 @@
 //! store keeps the rules ([`clax_store::remote_requests`]).
 //!
 //! - `POST /api/remotes/requests {url, reason?}` (an agent of the owner's
-//!   with a session registered here) → 201 `{status: "open", request}`
-//!   for a new request (the owner is told, once: the gallery's inbox, in
-//!   the asking agent's thread when it was working in one), 200 `{status:
-//!   "open", request}` for one it joined, 200 `{status: "connected",
-//!   remote}` (the remote's ID), 200 `{status: "muted"}`, 200 `{status:
-//!   "not_now", until}`. 403 `session_required` without a live session,
+//!   with a session registered here) → 201 `{status: "open", request,
+//!   user_code?}` for a new request (the owner is told, once: the
+//!   gallery's inbox, in the asking agent's thread when it was working in
+//!   one), 200 `{status: "open", request, user_code?}` for one it joined.
+//!   `user_code` is the code the instance's approval page will show, for
+//!   the agent to tell the person: an open request's ask starts the
+//!   device sign-in there when none lives ([`code_for_ask`]), which
+//!   nothing polls until the owner answers Connect. 200 `{status:
+//!   "connected", remote}` (the remote's ID), 200 `{status: "muted"}`, 200
+//!   `{status: "not_now", until}`. 403 `session_required` without a live session,
 //!   422 `not_a_clax` for an origin whose discovery names no Clax, 429
 //!   `too_many_requests` past three new requests of the session in a day.
 //! - `GET /api/remotes/requests/<id>?wait=<s>` (the owner or the owner's
-//!   agents) → `{request_id, status, origin, name, remote?, waited_s,
-//!   call_again}` as soon as the request is not open, or after `wait`
-//!   seconds (at most [`MAX_WAIT_SECS`]), or when the daemon stops. A poll
+//!   agents) → `{request_id, status, origin, name, remote?, user_code?,
+//!   waited_s, call_again}` as soon as the request is not open, or after
+//!   `wait` seconds (at most [`MAX_WAIT_SECS`]), or when the daemon stops. A poll
 //!   that finds as many polls waiting on the request as may answers at
 //!   once, with `retry_after_s`.
 //! - `POST /api/remotes/requests/<id>/answer {answer}` (the owner's
 //!   browser alone, M20): `connect` → `{request, verification_url,
 //!   user_code, expires_at, return_to_kept}`, the sign-in for the shell to
-//!   open, which the daemon then polls itself ([`drive`]) until it ends;
+//!   open (the one the ask started while it lives, else a new one), which
+//!   the daemon then polls itself ([`drive`]) until it ends;
 //!   `return_to_kept` says whether the approval page sends the person back
 //!   to the request's own page here (`/inbox?connect=<id>`); `not_now` and
 //!   `never` → `{request}`. 409 `request_closed` with `request` for one no
-//!   longer open. While an agent of the owner's is live and passkeys are
-//!   required, the answer waits for a confirmation made with a passkey
-//!   (202 `confirmation_pending`, [`clax_http::confirm`]), as every
-//!   decision that matters does.
+//!   longer open. Not now and Never drop the ask's sign-in. While an agent
+//!   of the owner's is live and passkeys are required, the answer waits
+//!   for a confirmation made with a passkey (202 `confirmation_pending`,
+//!   [`clax_http::confirm`]), as every decision that matters does.
 //! - `GET /api/remotes/mutes` (the owner) → `{mutes: [{origin, muted_at}]}`;
 //!   `DELETE /api/remotes/mutes/<origin>` (the owner's browser) →
 //!   `{origin, unmuted}`.
@@ -37,7 +42,9 @@
 //! A hosted daemon has no remotes: every route answers 404 there.
 
 use super::artifacts::{body, path};
-use super::remotes::{local_only, owner_only, return_address, sign_in_view, start_add};
+use super::remotes::{
+    keep_sign_in, local_only, owner_only, return_address, sign_in_view, start_add,
+};
 use crate::public::{self, SignIn};
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
@@ -51,6 +58,7 @@ use clax_http::auth::Caller;
 use clax_http::confirm::{Confirming, Decision, require_confirmation};
 use clax_http::error::ApiError;
 use clax_http::identity::Identity;
+use clax_http::remote_drivers::Premade;
 use clax_http::state::AppState;
 use clax_http::viewer::SameOrigin;
 use clax_rt::time::Instant;
@@ -165,7 +173,7 @@ pub async fn ask(
         .store_call(move |st| st.remote_ask_answer(&o, &id))
         .await?
     {
-        return asked(early);
+        return asked(early, None);
     }
     // The gate before the person hears anything: a Clax, by its discovery.
     let Some(instance) = clax_rt::sendable(crate::resolve::discover(&s, &origin)).await else {
@@ -193,20 +201,26 @@ pub async fn ask(
             )
         })
         .await?;
-    asked(asked_now)
+    let code = match &asked_now {
+        Asked::Opened(r) | Asked::Joined(r) => code_for_ask(&s, r).await?,
+        _ => None,
+    };
+    asked(asked_now, code)
 }
 
-/// The answer to an ask that the store answered `asked`.
-fn asked(asked: Asked) -> Result<Response, ApiError> {
-    Ok(match asked {
-        Asked::Opened(r) => (
-            StatusCode::CREATED,
-            Json(json!({"status": "open", "request": for_agent(&r)})),
-        )
-            .into_response(),
-        Asked::Joined(r) => {
-            Json(json!({"status": "open", "request": for_agent(&r)})).into_response()
+/// The answer to an ask that the store answered `asked`, with the code of
+/// an open request's sign-in.
+fn asked(asked: Asked, code: Option<String>) -> Result<Response, ApiError> {
+    let open = |r: &Request| {
+        let mut v = json!({"status": "open", "request": for_agent(r)});
+        if let Some(c) = &code {
+            v["user_code"] = json!(c);
         }
+        Json(v)
+    };
+    Ok(match asked {
+        Asked::Opened(r) => (StatusCode::CREATED, open(&r)).into_response(),
+        Asked::Joined(r) => open(&r).into_response(),
         Asked::Connected(remote) => {
             Json(json!({"status": "connected", "remote": remote})).into_response()
         }
@@ -227,6 +241,80 @@ fn asked(asked: Asked) -> Result<Response, ApiError> {
     })
 }
 
+/// The code of open request `r`'s sign-in, for the asking agent to tell
+/// the person: the live one, else one started at its origin now, which
+/// sends the person back to the request's own page here once they decide
+/// there. That sign-in waits unpolled for the request's Connect
+/// ([`connect`]): nothing connects before the owner answers Connect, even
+/// once it is approved there. `None` when the origin started none
+/// (Connect then starts one).
+async fn code_for_ask(s: &AppState, r: &Request) -> Result<Option<String>, ApiError> {
+    let lock = s.remote_drivers.connect_lock(&r.origin);
+    let _one = lock.lock().await;
+    if let Some(code) = live_code(s, r).await? {
+        return Ok(Some(code));
+    }
+    let back =
+        clax_http::loopback::loopback_return(&format!("{}/inbox?connect={}", s.browser_base, r.id));
+    let started = clax_rt::sendable(public::start_sign_in(
+        &r.origin,
+        &public::machine_name(),
+        None,
+        back.as_deref(),
+        s.remote_deadline,
+    ))
+    .await;
+    let (sign_in, return_to_kept) = match started {
+        Ok(x) => x,
+        Err(e) => {
+            tracing::warn!(
+                origin = r.origin.as_str(),
+                code = e.code,
+                "no sign-in started on an ask"
+            );
+            return Ok(None);
+        }
+    };
+    let (code, until) = (sign_in.user_code.clone(), code_until(s));
+    note_code(s, &r.id, &code, &until).await?;
+    s.remote_drivers.keep_premade(
+        &r.id,
+        Premade {
+            sign_in,
+            return_to_kept,
+            until,
+        },
+        &s.store.now(),
+    );
+    Ok(Some(code))
+}
+
+/// Until when a sign-in started now is shown and used, by this daemon's
+/// clock: a hosted Clax's device sign-in lasts
+/// [`DEVICE_TTL_SECS`](clax_store::device::DEVICE_TTL_SECS).
+fn code_until(s: &AppState) -> String {
+    clax_core::time::stamp(
+        s.store.now_utc() + chrono::Duration::seconds(clax_store::device::DEVICE_TTL_SECS),
+    )
+}
+
+/// The user code of open request `r`'s sign-in while it lives: its
+/// Connect's, else its ask's.
+async fn live_code(s: &AppState, r: &Request) -> Result<Option<String>, ApiError> {
+    if let Some(p) = pending_of(s, r).await? {
+        return Ok(p.user_code);
+    }
+    Ok(s.remote_drivers.premade_code(&r.id, &s.store.now()))
+}
+
+/// Records `code`, shown until `until`, as request `id`'s, for the owner's
+/// views of it.
+async fn note_code(s: &AppState, id: &str, code: &str, until: &str) -> Result<(), ApiError> {
+    let (id, code, at) = (id.to_string(), code.to_string(), until.to_string());
+    s.store_call(move |st| st.note_remote_request_code(&id, &code, &at))
+        .await
+}
+
 /// The page session `sid` works on (its newest working record's, else
 /// its artifact), which the request's place in Clax is weighed with.
 async fn working_page(s: &AppState, sid: &str) -> Result<Option<String>, ApiError> {
@@ -240,8 +328,9 @@ async fn working_page(s: &AppState, sid: &str) -> Result<Option<String>, ApiErro
     Ok(raw.filter(|a| clax_core::ArtifactId::parse(a).is_ok()))
 }
 
-/// What a waiting agent is told of request `r`.
-fn answer_view(r: &Request) -> Value {
+/// What a waiting agent is told of request `r`, with the code of its
+/// sign-in while it is open.
+async fn answer_view(s: &AppState, r: &Request) -> Result<Value, ApiError> {
     let mut v = json!({
         "request_id": r.id,
         "status": r.status,
@@ -252,7 +341,12 @@ fn answer_view(r: &Request) -> Value {
     if r.status == Status::Connected {
         v["remote"] = json!(r.remote_id);
     }
-    v
+    if r.status == Status::Open
+        && let Some(code) = live_code(s, r).await?
+    {
+        v["user_code"] = json!(code);
+    }
+    Ok(v)
 }
 
 /// `GET /api/remotes/requests/<id>?wait=<s>`, as the module comment says.
@@ -277,7 +371,7 @@ pub async fn poll(
         // this one answers how it stands now, and when to call again.
         let id1 = id.clone();
         let r = s.store_call(move |st| st.remote_request(&id1)).await?;
-        let mut v = answer_view(&r);
+        let mut v = answer_view(&s, &r).await?;
         v["waited_s"] = json!(0);
         if r.status == Status::Open {
             v["retry_after_s"] = json!(RETRY_AFTER_S);
@@ -292,7 +386,7 @@ pub async fn poll(
         }
     };
     let r = super::questions::long_poll(&s, &id, notify, wait, read).await?;
-    let mut v = answer_view(&r);
+    let mut v = answer_view(&s, &r).await?;
     v["waited_s"] = json!(started.elapsed().as_secs());
     Ok(Json(v))
 }
@@ -366,6 +460,7 @@ async fn decide(
     let r = s
         .store_call(move |st| st.answer_remote_request(&ctx, &id1, out))
         .await?;
+    s.remote_drivers.forget_premade(&id);
     s.questions.wake(&id);
     Ok(Json(json!({"request": json!(r)})).into_response())
 }
@@ -381,8 +476,9 @@ fn closed(r: &Request) -> ApiError {
     e
 }
 
-/// Connect, recorded as `ctx`: the owner's add for the request's origin, the daemon then
-/// polling its sign-in ([`drive`]). Connects take the origin's Connect
+/// Connect, recorded as `ctx`: the owner's add for the request's origin
+/// (the sign-in its ask started while it lives, else a new one), the
+/// daemon then polling its sign-in ([`drive`]). Connects take the origin's Connect
 /// lock ([`clax_http::remote_drivers::RemoteDrivers::connect_lock`]), so
 /// a second one, at once or later while the first's sign-in waits, answers that sign-in again (driving it when no task of this
 /// daemon does, as after a restart) rather than starting another.
@@ -404,7 +500,20 @@ async fn connect(
         drive(s.clone(), r.id.clone(), p.clone());
         return Ok(Json(connect_view(&r, &p, false)).into_response());
     }
-    let (remote, kept) = start_add(s, r.origin.clone(), None, None, None, back.as_deref()).await?;
+    let (remote, kept) = match s.remote_drivers.take_premade(&r.id, &s.store.now()) {
+        Some(p) => {
+            let name = public::default_name(&r.origin);
+            let remote = keep_sign_in(s, r.origin.clone(), name, None, p.sign_in).await?;
+            (remote, p.return_to_kept)
+        }
+        None => {
+            let (remote, kept) =
+                start_add(s, r.origin.clone(), None, None, None, back.as_deref()).await?;
+            let code = remote.user_code.clone().unwrap_or_default();
+            note_code(s, &r.id, &code, &code_until(s)).await?;
+            (remote, kept)
+        }
+    };
     let (id, rid) = (r.id.clone(), remote.id.clone());
     let r = s
         .store_call(move |st| st.answer_remote_request(&ctx, &id, Answer::Connecting(rid)))
@@ -429,7 +538,8 @@ async fn pending_of(s: &AppState, r: &Request) -> Result<Option<Remote>, ApiErro
 
 /// Drives again the sign-ins a Connect left waiting when this daemon last
 /// stopped: each open request whose remote still waits for its sign-in.
-/// Nothing on a hosted daemon.
+/// A sign-in an ask started is not among them: no Connect took it, and it
+/// was kept in memory alone. Nothing on a hosted daemon.
 pub fn resume(s: &AppState) {
     if s.hosted.is_some() {
         return;

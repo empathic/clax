@@ -292,20 +292,34 @@ pub(super) async fn start_add(
         s.remote_deadline,
     ))
     .await?;
+    let r = keep_sign_in(s, origin, name, kind, sign_in).await?;
+    Ok((r, return_to_kept))
+}
+
+/// Keeps `sign_in`, started at `origin` by a sign-in of `kind`, as the
+/// pending remote `name` waiting for it ([`start_add`]).
+///
+/// # Errors
+/// 400 `remote_exists` for an origin signed in to already, or a name taken.
+pub(super) async fn keep_sign_in(
+    s: &AppState,
+    origin: String,
+    name: String,
+    kind: Option<&str>,
+    sign_in: clax_store::remotes::PendingSignIn,
+) -> Result<Remote, ApiError> {
     // What the token will read threads as there: a device's unfiltered,
     // an agent token's filtered by the person's approvals.
     let kind = match kind {
         Some(clax_store::remotes::CLIENT_KIND_APP) => clax_store::remotes::CLIENT_KIND_APP,
         _ => clax_store::remotes::CLIENT_KIND_AGENT,
     };
-    let r = s
-        .store_call(move |st| {
-            let r = st.add_pending_remote(&origin, &name, &sign_in)?;
-            st.set_remote_client_kind(&r.id, kind)?;
-            Ok(r)
-        })
-        .await?;
-    Ok((r, return_to_kept))
+    s.store_call(move |st| {
+        let r = st.add_pending_remote(&origin, &name, &sign_in)?;
+        st.set_remote_client_kind(&r.id, kind)?;
+        Ok(r)
+    })
+    .await
 }
 
 /// The remote `key` names: its ID, name or origin.

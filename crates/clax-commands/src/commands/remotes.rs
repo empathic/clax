@@ -315,8 +315,12 @@ fn request(cli: &crate::Cli, c: &Client, a: &RequestArgs) -> anyhow::Result<()> 
         anyhow::bail!("the daemon answered no request ID");
     }
     if !cli.json {
+        let code = v["user_code"]
+            .as_str()
+            .map(|c| format!(", whose approval page will show the code {c}"))
+            .unwrap_or_default();
         eprintln!(
-            "Asked the person in Clax to connect {} ({}); waiting for the answer…",
+            "Asked the person in Clax to connect {} ({}){code}; waiting for the answer…",
             v["request"]["name"].as_str().unwrap_or_default(),
             v["request"]["origin"].as_str().unwrap_or_default()
         );
