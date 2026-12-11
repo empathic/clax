@@ -6094,6 +6094,148 @@ impl Site {
         }
         json_of(r.send().await.unwrap()).await
     }
+
+    /// The artifact agent token `token` publishes over REST, in a session
+    /// it registers, as another Clax's push does.
+    async fn published_by(&self, token: &str, title: &str) -> String {
+        let (s, v) = self
+            .bearer(
+                token,
+                reqwest::Method::POST,
+                "/api/sessions",
+                json!({"harness": "claude", "cwd": ""}),
+            )
+            .await;
+        assert!(s == 200 || s == 201, "{v}");
+        let r = self
+            .ts
+            .client
+            .post(self.url("/api/artifacts"))
+            .header(HOST, format!("localhost:{}", self.ts.addr.port()))
+            .bearer_auth(token)
+            .header("x-clax-session", v["session"]["id"].as_str().unwrap())
+            .header(
+                clax_core::remote::SESSION_SECRET_HEADER,
+                v["session_secret"].as_str().unwrap(),
+            )
+            .json(&json!({
+                "contract": "clax@1.0",
+                "title": title,
+                "files": {"index.html": {"content": "<h1>x</h1>", "encoding": "utf8"}}
+            }))
+            .send()
+            .await
+            .unwrap();
+        let (s, v) = json_of(r).await;
+        assert_eq!(s, 201, "{v}");
+        v["artifact"]["id"].as_str().unwrap().to_string()
+    }
+
+    /// The artifact agent token `token` publishes with the `publish` tool.
+    async fn published_over_mcp(&self, token: &str, title: &str) -> String {
+        let mut agent = TokenAgent {
+            site: self,
+            token: token.to_string(),
+            session: None,
+        };
+        assert_eq!(agent.initialize("claude-code").await, 200);
+        let (_, r) = agent
+            .call(
+                "publish",
+                json!({"contract": "clax@1.0", "html": "<h1>x</h1>", "title": title}),
+            )
+            .await;
+        assert_eq!(tool_code(&r), "", "{r}");
+        tool_json(&r)["artifact_id"].as_str().unwrap().to_string()
+    }
+
+    /// The status of `b`'s read of `aid`, of its page, and of its site
+    /// code (what opens its site).
+    async fn opens(&self, b: &Browser, aid: &str) -> (u16, u16, u16) {
+        let page = self
+            .req(b, reqwest::Method::GET, &format!("/a/{aid}"))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16();
+        (
+            self.get(b, &format!("/api/artifacts/{aid}")).await.0,
+            page,
+            self.post(
+                b,
+                &format!("/api/artifacts/{aid}/site-code"),
+                json!({"state": "st"}),
+            )
+            .await
+            .0,
+        )
+    }
+}
+
+#[tokio::test]
+async fn an_artifact_a_persons_agent_makes_is_theirs_alone_until_they_share_it() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    // Sam holds a new person's rights; Mia may read every artifact.
+    let sam = site.member(&owner, "Sam").await;
+    let mia = site.person(&owner, "Mia").await;
+    let mia_pid = site.pid(&mia).await;
+    let anon = Browser::default();
+    // A token Sam made in Settings, and one a machine's device sign-in
+    // received.
+    let settings = site.token_agent(&sam, "laptop").await.token;
+    let (device, _) = site.device_token(&sam, None).await;
+    let made = [
+        site.published_by(&settings, "Settings, REST").await,
+        site.published_over_mcp(&settings, "Settings, MCP").await,
+        site.published_by(&device, "Machine, REST").await,
+        site.published_over_mcp(&device, "Machine, MCP").await,
+    ];
+    for aid in &made {
+        assert_eq!(site.opens(&sam, aid).await, (200, 200, 200), "{aid}");
+        let (s, v) = site
+            .get(&sam, &format!("/api/hosted/artifacts/{aid}/sharing"))
+            .await;
+        assert_eq!(s, 200, "{v}");
+        assert_eq!(
+            (&v["general"], &v["link_access"], &v["people"]),
+            (&json!("restricted"), &Value::Null, &json!([])),
+            "{v}"
+        );
+        // Not the owner, not a person who reads every artifact, not a
+        // visitor: neither the artifact nor its site.
+        for b in [&owner, &mia] {
+            assert_eq!(site.opens(b, aid).await, (404, 404, 404), "{aid}");
+            let (_, v) = site.get(b, "/api/artifacts").await;
+            assert!(!listed(&v).contains(aid), "{v}");
+        }
+        assert_eq!(site.opens(&anon, aid).await, (404, 404, 404), "{aid}");
+        // Nor the daemon token, and its site is not open to the world.
+        assert!(site.ts.try_site_cookie(aid).await.is_none(), "{aid}");
+        let on_site = site
+            .ts
+            .client
+            .get(site.url("/"))
+            .header(HOST, site.ts.site_host(aid))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(on_site.status(), 401, "{aid}");
+    }
+    // Sam shares one with Mia: it opens to her, and to no one else.
+    let aid = &made[0];
+    let (s, v) = site
+        .put(
+            &sam,
+            &format!("/api/hosted/artifacts/{aid}/shares"),
+            json!({"person": mia_pid, "access": "viewer"}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(site.opens(&mia, aid).await, (200, 200, 200));
+    assert_eq!(site.opens(&owner, aid).await, (404, 404, 404));
+    assert_eq!(site.opens(&mia, &made[1]).await, (404, 404, 404));
 }
 
 /// The routes a person's device reaches on artifact `aid`, with a body

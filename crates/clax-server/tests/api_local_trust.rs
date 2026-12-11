@@ -927,6 +927,49 @@ async fn a_cold_browser_gets_the_open_from_your_terminal_page() {
 }
 
 #[tokio::test]
+async fn a_device_sign_ins_way_back_from_another_clax_is_served_to_the_owners_browser() {
+    let ts = TestServer::spawn().await;
+    // A browser's navigation: the cookie, never the proof.
+    let browser = reqwest::Client::new();
+    let load = |path: &str, site: &str, dest: &str| {
+        browser
+            .get(format!("{}{path}", ts.base))
+            .header("cookie", ts.owner_cookie())
+            .header("accept", "text/html,application/xhtml+xml")
+            .header("sec-fetch-site", site)
+            .header("sec-fetch-mode", "navigate")
+            .header("sec-fetch-dest", dest)
+    };
+    let cold = |page: &str| page.contains("Open Clax through your agent or terminal");
+    // Sent on by the approval page of a Clax on another port or site.
+    for site in ["same-site", "cross-site"] {
+        for back in ["approved", "denied"] {
+            let path = format!("/inbox?connect=01M90ZCS54B7B0PYVNRWN4V922&clax_signin={back}");
+            let res = load(&path, site, "document").send().await.unwrap();
+            assert_eq!(res.status(), 200, "{site} {path}");
+            assert!(!cold(&res.text().await.unwrap()), "{site} {path}");
+        }
+    }
+    // Any other page that site sends the browser to, framed, or not a
+    // sign-in's answer, is not.
+    for (path, dest) in [
+        ("/inbox?connect=01M90ZCS54B7B0PYVNRWN4V922", "document"),
+        ("/inbox?clax_signin=yes", "document"),
+        ("/inbox?clax_signin=approved", "iframe"),
+    ] {
+        let res = load(path, "cross-site", dest).send().await.unwrap();
+        assert_eq!(res.status(), 401, "{path} {dest}");
+        assert!(cold(&res.text().await.unwrap()), "{path} {dest}");
+    }
+    // An API request is never a page load.
+    let res = load("/api/token?clax_signin=approved", "cross-site", "document")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(code_of(res).await, (401, "no_credential".into()));
+}
+
+#[tokio::test]
 async fn the_daemons_own_mcp_open_hands_the_opener_a_login_link() {
     use clax_mcp::tools::{Opener, PublishArgs, TargetArgs};
     use rmcp::handler::server::wrapper::Parameters;

@@ -48,11 +48,13 @@ async fn connect_instance_asks_once_and_waits_for_the_answer() {
         "{v}"
     );
     let id = v["request_id"].as_str().unwrap().to_string();
+    // The line links the request and names the code the instance's
+    // approval page will show.
+    let code = v["user_code"].as_str().expect("the sign-in's code");
+    let line = v["tell_terminal"].as_str().unwrap();
     assert!(
-        v["tell_terminal"]
-            .as_str()
-            .unwrap()
-            .ends_with(&format!("/inbox?remote_request={id}")),
+        line.contains(&format!("will show the code {code}: "))
+            && line.ends_with(&format!("/inbox?connect={id}")),
         "{v}"
     );
     // The person says Never, in their browser.
@@ -157,7 +159,7 @@ async fn connect_instance_opens_its_card_in_a_signed_in_browser() {
         "{link}"
     );
     assert!(
-        link.ends_with(&format!("next=%2Finbox%3Fremote_request%3D{id}")),
+        link.ends_with(&format!("next=%2Finbox%3Fconnect%3D{id}")),
         "{link}"
     );
     // Waiting on the request again opens nothing more.

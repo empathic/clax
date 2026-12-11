@@ -85,6 +85,7 @@ RELEASE_FILES = [
     "//plugins:shared/skill/harness/clax/asking.md",
     "//plugins:shared/skill/harness/clax/intro.md",
     "//plugins:shared/skill/harness/pi/intro.md",
+    "//plugins:shared/skill/hosted.md",
     "//plugins:shared/skill/intro.md",
     "//plugins:shared/skill/not-yet-available.md",
     "//plugins:shared/skill/page-contract.md",

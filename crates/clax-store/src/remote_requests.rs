@@ -10,7 +10,7 @@
 //!   reason. Only an ask that opens a request puts it in front of the
 //!   owner (one inbox item, [`Kind::RemoteRequest`](crate::inbox::Kind)).
 //! - **Gates.** An origin connected already answers its remote; a muted
-//!   origin ("Never for this instance", until the owner unmutes it)
+//!   origin ("Never for this Clax", until the owner unmutes it)
 //!   answers muted. A new request (not a join) is refused for
 //!   [`NOT_NOW_S`] after a "Not now" or a sign-in denied on the remote,
 //!   and once its session opened [`MAX_NEW_PER_SESSION`] in
@@ -167,7 +167,7 @@ pub enum Answer {
     Connected(String),
     /// "Not now": dismissed, and new requests for the origin held off.
     NotNow,
-    /// "Never for this instance": the origin is muted.
+    /// "Never for this Clax": the origin is muted.
     Never,
     /// The sign-in ended without a connection: denied on the remote
     /// (`hold_off`, as a "Not now"), or expired.
@@ -574,6 +574,24 @@ impl Store {
                 }
             }
             read(tx, id)?.ok_or(CoreError::NotFound)
+        })
+    }
+
+    /// Records on request `id`'s inbox item the user code of its newest
+    /// sign-in and when that sign-in expires, for the owner's views of it
+    /// (the item is announced again).
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn note_remote_request_code(&self, id: &str, code: &str, expires_at: &str) -> Result<()> {
+        self.with_tx(|tx| {
+            tx.execute(
+                "UPDATE inbox_items SET detail_json =
+                    json_set(COALESCE(detail_json, '{}'), '$.user_code', ?2, '$.code_expires_at', ?3)
+                 WHERE key = ?1",
+                params![inbox::remote_request_key(id), code, expires_at],
+            )?;
+            Ok(())
         })
     }
 

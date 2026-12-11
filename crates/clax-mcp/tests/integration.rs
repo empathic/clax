@@ -22,6 +22,8 @@ mod connect_instance;
 mod content_security_policy;
 #[cfg(any(not(clax_split), clax_split = "db"))]
 mod db;
+#[cfg(any(not(clax_split), clax_split = "hosted"))]
+mod hosted;
 #[cfg(any(not(clax_split), clax_split = "live"))]
 mod live;
 #[cfg(any(not(clax_split), clax_split = "open"))]

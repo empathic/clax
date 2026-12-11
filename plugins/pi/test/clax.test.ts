@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { artifactRef, claxExtension, handedOver, handoverOf, htmlTitle, INJECT_RETRY_MS, isText, REMOTE_REQUEST_MAX_WAIT_S, RENEW_EVERY_MS, START_BUDGET_MS, target, textPrefix, ToolError, waitingLine } from "../src/clax.ts";
+import { artifactRef, claxExtension, connectLine, handedOver, handoverOf, htmlTitle, INJECT_RETRY_MS, isText, REMOTE_REQUEST_MAX_WAIT_S, RENEW_EVERY_MS, START_BUDGET_MS, target, textPrefix, ToolError, waitingLine } from "../src/clax.ts";
 import { CLIP_FETCHES_AT_ONCE } from "../src/remote.ts";
 import { ClientError, DaemonClient, END_TIMEOUT_MS, MAX_ACK_IDS } from "../src/client.ts";
 import { discover, endpointOf, ensure } from "../src/daemon.ts";
@@ -2158,6 +2158,14 @@ describe("handover", () => {
     expect(h.notes).toEqual([note]);
     expect(handedOver(h)).toBe(true);
     expect(handedOver(handoverOf({ feedback: [], answers: [], text: null }))).toBe(false);
+  });
+});
+
+describe("connectLine", () => {
+  it("links the request and names the code, as crates/clax-mcp's connect_line does", () => {
+    const url = "http://localhost:7480/inbox?connect=01K6AB3Q9X7N2M4P5R6S8T0V1W";
+    expect(connectLine("Acme Clax", "ABCD-1234", url)).toBe(`Asked in Clax to connect Acme Clax, whose approval page will show the code ABCD-1234: ${url}`);
+    expect(connectLine("Acme Clax", null, url)).toBe(`Asked in Clax to connect Acme Clax: ${url}`);
   });
 });
 

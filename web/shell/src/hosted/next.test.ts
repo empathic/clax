@@ -9,6 +9,9 @@ describe("safeNext", () => {
     expect(safeNext(back, origin)).toBe(back);
     expect(safeNext("/a/7q3k9mzx2b4t", origin)).toBe("/a/7q3k9mzx2b4t");
     expect(safeNext("/", origin)).toBe("/");
+    // The approval page's own way back through a sign-in, with the page it opens nested.
+    const device = `/device?code=WXYZ-4821&next=${encodeURIComponent("/a/7q3k9mzx2b4t?thread=t1#c2")}`;
+    expect(safeNext(device, origin)).toBe(device);
   });
 
   it("refuses every form that could leave the origin, and an absent one", () => {

@@ -83,6 +83,9 @@ published (or the person asks for an edit), publish a new version of the same
 artifact by passing its `id` or `url`. Tell the person the URL from the result;
 call `open` only when they want it shown in their browser.
 
+A page can also live on a hosted Clax the person is signed in to, such as
+clax.dev: pass its `url` (not its ID alone) and the tools work on it there.
+
 Write the page to a file in your scratch directory and publish it with
 `file_path`, not `html`. To change the page, edit that file and publish it
 again: writing a whole page out again for each change is slow.

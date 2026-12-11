@@ -251,6 +251,7 @@ impl Core {
         tracing::info!(provider = ?state.sample.provider_name(), "sample provider");
         let mut tasks = background_tasks(&state, cfg.reap_interval);
         tasks.extend(listeners);
+        crate::signins::sync(&state).await;
         tasks.push(crate::bot::start_driver(&bot_driver));
         // The registered surfaces' deadlines (`clax_http::bot_surfaces`).
         tasks.push(tokio::spawn(clax_http::bot_surfaces::run_timer(

@@ -159,6 +159,7 @@ pub mod routes;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod serve;
 pub mod shell;
+pub mod signins;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod web_source;
 

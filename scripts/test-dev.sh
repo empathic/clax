@@ -72,6 +72,24 @@ if ! CLAX_DEV_CHECKOUT="$T/wt-feature" watch_settings 2>"$T/err" && grep -q "no 
 else fail "no free worktree port ($(cat "$T/err"))"; fi
 rm -rf "$HOME/.clax-dev-other" "$HOME/.clax-dev-another"
 
+# `just onboarding` deletes only the checkout's own dev home.
+if fresh_home_ok "$HOME/.clax-dev" && CLAX_DEV_CHECKOUT="$T/wt-feature" fresh_home_ok "$HOME/.clax-dev-wt-feature"; then
+    pass "fresh_home_ok allows the checkout's own dev home"
+else fail "fresh_home_ok refused the checkout's own dev home"; fi
+refused=""
+for h in "$HOME/.clax" "$HOME/.clax-dev-wt-feature" "$T/elsewhere" "$HOME/.clax-dev/" "$HOME/.clax-dev-wt-feature/../.clax"; do
+    if fresh_home_ok "$h"; then refused="$refused $h"; fi
+done
+if CLAX_DEV_CHECKOUT="$T/wt-feature" fresh_home_ok "$HOME/.clax-dev"; then refused="$refused $HOME/.clax-dev(from wt-feature)"; fi
+mkdir -p "$T/not-a-checkout"
+if CLAX_DEV_CHECKOUT="$T/not-a-checkout" fresh_home_ok "$HOME/.clax-dev"; then refused="$refused $HOME/.clax-dev(from a directory git cannot name)"; fi
+ln -s "$HOME/.clax" "$HOME/.clax-dev"
+if fresh_home_ok "$HOME/.clax-dev"; then refused="$refused $HOME/.clax-dev(symlink)"; fi
+rm "$HOME/.clax-dev"
+if [ -z "$refused" ]; then
+    pass "fresh_home_ok refuses ~/.clax, another checkout's home, a home elsewhere, a symbolic link and a checkout git cannot name"
+else fail "fresh_home_ok allowed:$refused"; fi
+
 ensure_dev_home "$T/dh" 7481
 ensure_dev_home "$T/dh" 9999
 if [ "$(grep -c '^\[serve\]' "$T/dh/config.toml")" = 1 ] && grep -qx 'port = 7481' "$T/dh/config.toml" \

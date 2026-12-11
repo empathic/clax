@@ -274,6 +274,7 @@ async fn me(
     Ok(no_store(
         Json(json!({
             "origin": h.origin,
+            "public": h.public,
             "setup_open": open,
             "github": h.github.is_some(),
             "signed_in": r.session.is_some(),

@@ -384,13 +384,16 @@ pub fn stop(harness: &str, input: &HookInput, daemon: &dyn Daemon) -> anyhow::Re
 
 /// What the Stop hook remembers of one harness session between stops:
 /// the watch armings (`<artifact ID>@<created_at>`) it has blocked a stop
-/// about, and whether a comment could wake the session at a stop since.
+/// about, whether a comment could wake the session at a stop since, and,
+/// for a hosted Clax, what it blocked the last stop with (`blocked`).
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Nudged {
     #[serde(default)]
     pub armings: Vec<String>,
     #[serde(default)]
     pub woken: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked: Vec<String>,
 }
 
 /// Where the Stop hook keeps [`Nudged`]. A ledger that cannot be written
@@ -547,6 +550,7 @@ fn unwoken(
     w.ledger.save(&Nudged {
         armings: armings.clone(),
         woken: false,
+        ..Nudged::default()
     })?;
     let hs = info["session"]["harness_session_id"].as_str();
     let wake = clax_core::wake::block(harness, push, &w.bin, hs);
@@ -1601,6 +1605,7 @@ mod tests {
         let n = Nudged {
             armings: vec!["a1@t1".into()],
             woken: true,
+            blocked: vec!["c:01J9CAZZZZZZZZZZZZZZZZZZZZ".into()],
         };
         l.save(&n).unwrap();
         assert_eq!(FileLedger(l.0.clone()).load(), n);

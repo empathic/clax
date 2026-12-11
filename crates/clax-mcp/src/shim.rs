@@ -268,7 +268,8 @@ pub async fn run(
     }
     let mut tools = ClaxTools::new(client.clone(), String::new(), None, home.log_path())
         .with_plugin_version(plugin_version)
-        .with_git(git);
+        .with_git(git)
+        .with_hosted(crate::hosted::Hosted::new(home.clone()));
     if let Some(probe) = upgrade_hold {
         tools = tools.with_upgrade_hold(probe);
     }
@@ -290,21 +291,31 @@ pub async fn run(
         sweep_stamps(home, std::time::SystemTime::now());
         return served;
     }
-    let beating = tokio::spawn(beat(client.clone(), heartbeat));
+    let beating = tokio::spawn(beat(tools.clone(), heartbeat));
     let served = serve(tools.clone(), forward.then(|| client.clone())).await;
     beating.abort();
     end(&tools, END_TIMEOUT).await;
     served
 }
 
-/// Marks `client`'s session seen every `every`, from one `every` from now,
-/// logging when heartbeats start failing and when they recover. Never ends.
-pub(crate) async fn beat(client: DaemonClient, every: Duration) {
+/// Marks the session of `tools`' client seen every `every`, from one
+/// `every` from now, logging when heartbeats start failing and when they
+/// recover; and beside it the session on each hosted Clax the tools have
+/// reached. Never ends.
+pub(crate) async fn beat(tools: ClaxTools, every: Duration) {
+    let client = tools.client().clone();
     let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut healthy = client.session().is_some();
     loop {
         ticks.tick().await;
+        for t in tools.hosted_tools() {
+            tokio::spawn(async move {
+                if let Err(e) = t.client().heartbeat().await {
+                    tracing::debug!("heartbeat of a hosted Clax's session failed: {e}");
+                }
+            });
+        }
         match client.heartbeat().await {
             Ok(_) if !healthy => {
                 healthy = true;
@@ -320,8 +331,18 @@ pub(crate) async fn beat(client: DaemonClient, every: Duration) {
 }
 
 /// Sends the last reports of `tools`' calls, then ends their client's
-/// session, each within `within`.
+/// session, each within `within`; the same, beside it, for the session on
+/// each hosted Clax the tools reached.
 pub(crate) async fn end(tools: &ClaxTools, within: Duration) {
+    let mut hosted = tokio::task::JoinSet::new();
+    for t in tools.hosted_tools() {
+        hosted.spawn(async move { end_one(&t, within).await });
+    }
+    end_one(tools, within).await;
+    hosted.join_all().await;
+}
+
+async fn end_one(tools: &ClaxTools, within: Duration) {
     if tokio::time::timeout(within, tools.settle_reports())
         .await
         .is_err()

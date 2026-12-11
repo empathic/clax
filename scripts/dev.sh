@@ -91,6 +91,15 @@ export CLAX_BIN="$tmp/clax"
 export PATH="$tmp:$PATH"
 watch_settings
 export CLAX_HOME="$DEV_HOME"
+# `just onboarding --as-clax-dev` names its stand-in as the public Clax; a
+# file an ended run left behind is ignored, as that stand-in no longer says so.
+if [ -z "${CLAX_PUBLIC_ORIGIN:-}" ] && [ -s target/onboarding/public-origin ]; then
+    stand_in="$(cat target/onboarding/public-origin)"
+    if curl -fsS --max-time 3 "$stand_in/api/hosted/me" 2>/dev/null | grep '"public":true' >/dev/null; then
+        export CLAX_PUBLIC_ORIGIN="$stand_in"
+        echo "clax dev: $CLAX_PUBLIC_ORIGIN is the public Clax for this session (just onboarding --as-clax-dev)"
+    fi
+fi
 # A home with no database yet has no signed-in browser either.
 new_home=""
 [ -e "$CLAX_HOME/clax.db" ] || new_home=1

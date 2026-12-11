@@ -13,14 +13,17 @@
 //   (`CapEnv.commentMode`), only on the viewer's gesture in the page (the
 //   composer tier, judged when the call arrives: registry.ts); `unavailable`
 //   where the view cannot comment.
-// - `address()` resolves `{origin, url}`: the shell's own origin and the
-//   artifact's unpinned address in it (`<origin>/a/<aid>`), or `null` where
+// - `address()` resolves `{origin, url, hosted, public}`: the shell's own
+//   origin, the artifact's unpinned address in it (`<origin>/a/<aid>`),
+//   and whether the shell's Clax is a hosted one and the public one
+//   (`/api/hosted/me`), or `null` where
 //   no agent could open it: an origin that is not `http`/`https` (the Clax
 //   app's `clax://app` on Apple) or one on the reserved `.invalid` domain
 //   (its `https://app.clax.invalid` on Android). A framed page cannot read either itself: the site's
 //   `Referrer-Policy: no-referrer` leaves its `document.referrer` empty.
 // This module is a lazy chunk (registry.ts), loaded on the page's first call.
 import { shellPath } from "../route";
+import { hosted, publicClax } from "../bot/me";
 import { showCoachMark } from "../ui/coach-mark";
 import { SHELL_CONTROLS, type ShellControl, findControl, isShellControl, revealIfOutside } from "../ui/shell-controls";
 import { CapError } from "./errors";
@@ -29,7 +32,7 @@ import type { HandlerFactory } from "./host";
 
 /** Where the handler finds a shown control, how it rings one (returning its
  * dismiss, or `null` when nothing was drawn), and the shell's own origin. */
-export type ShellDeps = { find(c: ShellControl): HTMLElement | null; mark(el: HTMLElement): (() => void) | null; origin(): string };
+export type ShellDeps = { find(c: ShellControl): HTMLElement | null; mark(el: HTMLElement): (() => void) | null; origin(): string; hosted?(): Promise<boolean>; publicClax?(): Promise<boolean> };
 
 /** What `address()` resolves: the shell's origin and the artifact's address
  * in it, or `null` on an origin no agent can open (not `http`/`https`, or on
@@ -69,8 +72,10 @@ export function makeShellHandler(deps: ShellDeps): HandlerFactory {
             if (now === null) throw new CapError("unavailable", "comments cannot be made in this view");
             return now;
           }
-          case "address":
-            return shellAddress(deps.origin(), env.aid);
+          case "address": {
+            const a = shellAddress(deps.origin(), env.aid);
+            return a && { ...a, hosted: (await deps.hosted?.()) ?? false, public: (await deps.publicClax?.()) ?? false };
+          }
           default:
             throw new CapError("capability_removed", `shell.${String(method)} is not part of this runtime`);
         }
@@ -89,4 +94,6 @@ export const shellHandler: HandlerFactory = makeShellHandler({
     return showCoachMark(el);
   },
   origin: () => location.origin,
+  hosted,
+  publicClax,
 });

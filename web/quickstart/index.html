@@ -96,7 +96,7 @@
     return line.replace(/(&lt;.*?&gt;)|("[^"]*"|'[^']*')|(\S+)/g, (m, ph, q, w) => {
       if (ph) return span("ph", ph);
       if (q) return span("str", q);
-      if (w === "|") { prog = false; subs = 0; return span("op", w); }
+      if (w === "|" || w === "&amp;&amp;") { prog = false; subs = 0; return span("op", w); }
       const env = /^([A-Z_][A-Z0-9_]*=)(.*)$/.exec(w);
       if (env && !prog) return span("env", env[1]) + env[2];
       if (!prog) { prog = true; return span("prog", w); }
@@ -158,6 +158,8 @@
     if (!ok) say(btn.dataset.show === "send" ? "Open Threads first." : "Not on screen right now.");
   }
   const tip = (h, s) => `<div class="tip"><b>${h}</b>${s}</div>`;
+  /** A tip that stays folded until the reader opens it. */
+  const fold = (h, s) => `<details class="tip"><summary>${h}</summary>${s}</details>`;
 
   /** Whether this page is a hosted Clax's landing page (served at its
    * `/start/`, in the shell's landing chrome rather than as an artifact):
@@ -165,10 +167,35 @@
    * the chrome. */
   const LANDING = !window.clax && location.pathname.startsWith("/start/");
   const CLAXDEV = LANDING ? location.origin : "https://clax.dev";
+  /** The hosted Clax's host. */
+  const CLAXHOST = new URL(CLAXDEV).host;
+  /** Whether the hosted Clax is on a loopback address: clax.dev's stand-in on this machine. */
+  const LOOPBACK = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(new URL(CLAXDEV).hostname);
+  /** The hosted Clax's name in the page's text. A loopback one says it is a Clax, so it is not read as "this machine". */
+  const CLAXNAME = LOOPBACK ? `this Clax (${CLAXHOST})` : CLAXHOST;
+  /** Whether this copy of the page is served by a Clax on this machine (its `<ID>.localhost` site): its agent needs no sign-in. */
+  const HERE_LOCAL = /\.localhost$/.test(location.hostname);
+  /** Whether the shell says the Clax framing this page is a hosted one: its sites may be on `.localhost` too. */
+  let HOSTED_HERE = false;
+  /** Whether the hosted Clax this page speaks of is the public one, clax.dev: an agent signs in to it on its
+   * own approval page, and to any other through the reader's own Clax. The Clax says so itself (`public`:
+   * from `address()` for a copy, from `/api/hosted/me` for the landing page). Until it answers, a copy
+   * speaks of clax.dev and the landing page goes by its own address. */
+  let PUBLIC = !LANDING || location.origin === "https://clax.dev";
+  /** The landing page's Clax's Terms of Service and Privacy Policy (`legal` in `/api/hosted/me`), which signing in agrees to; null when it shows none. */
+  let LEGAL = null;
+  /** The hosted Clax this copy of the page is on, when the shell says so and it is not the public one: its origin, else null. */
+  const hereHosted = () => (HOSTED_HERE && SHELL && !PUBLIC ? SHELL : null);
+  /** The name of the hosted Clax the page speaks of when it is not the public one (a copy on it, or its landing page), else null. */
+  const otherClax = () => (hereHosted() ? nameOf(hereHosted()) : LANDING && !PUBLIC ? CLAXNAME : null);
+  /** Where the sign-in link goes: the hosted Clax here, else clax.dev. */
+  const signInAt = () => (HOSTED_HERE && SHELL) || CLAXDEV;
+  /** A hosted Clax's name in the page's text, as CLAXNAME is CLAXDEV's. */
+  const nameOf = (origin) => { const u = new URL(origin); return /^(localhost|127\.0\.0\.1|\[::1\])$/.test(u.hostname) ? `this Clax (${u.host})` : u.host; };
   /** How a link to CLAXDEV opens: in the top window on the landing page, else in a new tab. */
   const OUT = LANDING ? ' target="_top"' : ' target="_blank" rel="noopener"';
-  // The README's local setup: install.sh, then clax init.
-  const README_LOCAL = "https://github.com/empathic/clax#pi-grok-build-or-every-harness-at-once";
+  /** The sign-in's path: from the landing page it returns to the person's own copy of this page. */
+  const SIGNIN = LANDING ? "/auth/github?next=/start/" : "/auth/github";
   // This page's artifact ID: the first label of its own <ID>.localhost site.
   const ARTIFACT = (/^([a-z0-9]{8,})\./.exec(location.hostname) || [])[1] || "this page";
   /** The page's name in prompts: its <title>, else its heading. */
@@ -181,10 +208,11 @@
    * on a local Clax's `<ID>.localhost` site, from that host's port; else null. */
   let PAGE_URL = ARTIFACT !== "this page" && /\.localhost$/.test(location.hostname)
     ? `${location.protocol}//localhost${location.port ? ":" + location.port : ""}/a/${ARTIFACT}` : null;
-  /** Takes `address()`'s answer, `{origin, url}` or null; anything else is ignored. */
+  /** Takes `address()`'s answer, `{origin, url, hosted, public}` or null; anything else is ignored. */
   function placed(a) {
     if (!a || typeof a.origin !== "string" || typeof a.url !== "string") return;
-    SHELL = a.origin; PAGE_URL = a.url;
+    SHELL = a.origin; PAGE_URL = a.url; HOSTED_HERE = a.hosted === true;
+    if (HOSTED_HERE) PUBLIC = a.public === true;
   }
   const GH = '<svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>';
 
@@ -195,60 +223,94 @@
     codex:  { color: "#6366f1", mark: `<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M19.503 0H4.496A4.496 4.496 0 000 4.496v15.007A4.496 4.496 0 004.496 24h15.007A4.496 4.496 0 0024 19.503V4.496A4.496 4.496 0 0019.503 0z" fill="#fff"></path><path d="M9.064 3.344a4.578 4.578 0 012.285-.312c1 .115 1.891.54 2.673 1.275.01.01.024.017.037.021a.09.09 0 00.043 0 4.55 4.55 0 013.046.275l.047.022.116.057a4.581 4.581 0 012.188 2.399c.209.51.313 1.041.315 1.595a4.24 4.24 0 01-.134 1.223.123.123 0 00.03.115c.594.607.988 1.33 1.183 2.17.289 1.425-.007 2.71-.887 3.854l-.136.166a4.548 4.548 0 01-2.201 1.388.123.123 0 00-.081.076c-.191.551-.383 1.023-.74 1.494-.9 1.187-2.222 1.846-3.711 1.838-1.187-.006-2.239-.44-3.157-1.302a.107.107 0 00-.105-.024c-.388.125-.78.143-1.204.138a4.441 4.441 0 01-1.945-.466 4.544 4.544 0 01-1.61-1.335c-.152-.202-.303-.392-.414-.617a5.81 5.81 0 01-.37-.961 4.582 4.582 0 01-.014-2.298.124.124 0 00.006-.056.085.085 0 00-.027-.048 4.467 4.467 0 01-1.034-1.651 3.896 3.896 0 01-.251-1.192 5.189 5.189 0 01.141-1.6c.337-1.112.982-1.985 1.933-2.618.212-.141.413-.251.601-.33.215-.089.43-.164.646-.227a.098.098 0 00.065-.066 4.51 4.51 0 01.829-1.615 4.535 4.535 0 011.837-1.388zm3.482 10.565a.637.637 0 000 1.272h3.636a.637.637 0 100-1.272h-3.636zM8.462 9.23a.637.637 0 00-1.106.631l1.272 2.224-1.266 2.136a.636.636 0 101.095.649l1.454-2.455a.636.636 0 00.005-.64L8.462 9.23z" fill="url(#lobe-icons-codex-_R_0_)"></path><defs><linearGradient gradientUnits="userSpaceOnUse" id="lobe-icons-codex-_R_0_" x1="12" x2="12" y1="3" y2="21"><stop stop-color="#B1A7FF"></stop><stop offset=".5" stop-color="#7A9DFF"></stop><stop offset="1" stop-color="#3941FF"></stop></linearGradient></defs></svg>` },
     pi:     { color: "#4d9abf", mark: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 800"> <path fill="#F09082" d="M165.29 165.29H517.36V400H400V282.65H165.29Z"/> <path fill="#4D9ABF" d="M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z"/> <path fill="#F1BE58" d="M517.36 400H634.72V634.72H517.36Z"/> </svg>` },
     grok:   { color: "var(--fg)", mark: `<svg fill="currentColor" fill-rule="evenodd" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M9.27 15.29l7.978-5.897c.391-.29.95-.177 1.137.272.98 2.369.542 5.215-1.41 7.169-1.951 1.954-4.667 2.382-7.149 1.406l-2.711 1.257c3.889 2.661 8.611 2.003 11.562-.953 2.341-2.344 3.066-5.539 2.388-8.42l.006.007c-.983-4.232.242-5.924 2.75-9.383.06-.082.12-.164.179-.248l-3.301 3.305v-.01L9.267 15.292M7.623 16.723c-2.792-2.67-2.31-6.801.071-9.184 1.761-1.763 4.647-2.483 7.166-1.425l2.705-1.25a7.808 7.808 0 00-1.829-1A8.975 8.975 0 005.984 5.83c-2.533 2.536-3.33 6.436-1.962 9.764 1.022 2.487-.653 4.246-2.34 6.022-.599.63-1.199 1.259-1.682 1.925l7.62-6.815"></path></svg>` },
+    antigravity: { color: "var(--fg)", mark: `<svg fill="currentColor" fill-rule="evenodd" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z"></path></svg>` },
     all:    { color: "#c2410c", mark: `<svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="2" fill="currentColor"/><rect x="13" y="3" width="8" height="8" rx="2" fill="currentColor" opacity=".7"/><rect x="3" y="13" width="8" height="8" rx="2" fill="currentColor" opacity=".7"/><rect x="13" y="13" width="8" height="8" rx="2" fill="currentColor" opacity=".45"/></svg>` },
   };
 
   const AGENTS = {
-    claude: { label: "Claude Code", sub: "An agent token and one command" },
-    codex:  { label: "Codex", sub: "An agent token and a few lines of config" },
-    grok:   { label: "Grok Build", sub: "An agent token and one command" },
-    pi:     { label: "Pi", sub: "With a Clax on your machine" },
-    all:    { label: "All local agents / CLI", sub: "Running Clax yourself" },
+    claude: { label: "Claude Code" },
+    codex:  { label: "Codex" },
+    grok:   { label: "Grok Build" },
+    antigravity: { label: "Antigravity" },
+    pi:     { label: "Pi" },
+    all:    { label: "All local agents / CLI" },
   };
 
+  // The README's install for every harness at once: the clax command, then clax init.
+  const INSTALL_ALL = ["curl -fsSL https://github.com/empathic/clax/releases/latest/download/install.sh | bash", "clax init"];
+
   const NODES = {
-    signin: { kind: "terminal", kicker: "Start", title: "Sign in to clax.dev", sub: "Your account, with GitHub",
-      cta: `<a class="gh" href="${CLAXDEV}/auth/github"${OUT}>${GH}Sign in with GitHub</a>`,
-      body: `<p>Start with your clax.dev account. It's where your pages get public links, where you share them, and where comments come back from.</p>
-        <a class="gh wide" href="${CLAXDEV}/auth/github"${OUT}>${GH}Sign in with GitHub</a>
-        <p class="muted-note">Sign-in opens in a new tab; this one stays here. Come back when you're done.</p>
-        <p class="muted-note">Already signed in? Press its ✓ to mark it done.</p>` },
-    install: { kicker: "Bring your own agent", title: "Bring your own agent", sub: "Make a token, pick yours",
-      body: `<p>On clax.dev, Claude Code, Codex and Grok Build connect with an agent token from your People page. Pi works with a Clax on your own machine. Pick yours:</p>` },
+    // Getters: a copy on another hosted Clax names that Clax, known once the shell answers.
+    signin: { kind: "terminal", kicker: "Start", sub: "With your GitHub account",
+      get title() { return `Sign in to ${otherClax() || "clax.dev"}`; },
+      get cta() { return `<a class="gh" href="${signInAt()}${SIGNIN}"${OUT}>${GH}Sign in with GitHub</a>`; },
+      get body() { const h = otherClax(); return `<p>Start with your ${h ? `account on ${h}` : "clax.dev account"}. It's where your pages get public links, where you share them, and where comments come back from.</p>
+        <a class="gh wide" href="${signInAt()}${SIGNIN}"${OUT}>${GH}Sign in with GitHub</a>
+        ${LANDING && LEGAL ? `<p class="muted-note legal">By signing in, you agree to the <a href="${esc(LEGAL.terms_url)}" target="_blank" rel="noopener">Terms of Service</a> and the <a href="${esc(LEGAL.privacy_url)}" target="_blank" rel="noopener">Privacy Policy</a>.</p>` : ""}
+        ${LANDING ? `<p class="muted-note">You go to GitHub to sign in, then land on your own copy of this page.</p>` : `<p class="muted-note">Sign-in opens in a new tab; this one stays here. Come back when you're done.</p>`}
+        <p class="muted-note">Already signed in? Press its ✓ to mark it done.</p>`; } },
+    install: { kicker: "Bring your own agent", title: "Bring your own agent", sub: "Install the Clax plugin",
+      body: `<p>Install the Clax plugin in your agent. Pick yours:</p>` },
     agent: { kind: "decision", kicker: "Decision", title: "Which agent do you use?",
-      body: `<p>On clax.dev, Claude Code, Codex and Grok Build connect with an agent token from your People page. Pi works with a Clax on your own machine. Pick yours:</p>` },
-    "install-claude": { kind: "small", agent: "claude", kicker: "Connect · Claude Code", title: "Claude Code", sub: "A token, one command",
-      body: `<p>Claude Code reaches clax.dev through an agent token. The agent acts as you, with your rights, and you can revoke it on People.</p>
-        <ol><li>Open <a href="${CLAXDEV}/people"${OUT}>People</a>, find <b>Agent tokens</b>, name this machine and press <b>Create token</b>.</li>
-        <li>Copy the <code>claude mcp add</code> command it shows and run it in your terminal. The token is shown only once.</li>
-        <li>Start a new Claude Code session: the Clax tools are there.</li></ol>
-        ${tip("Fewer prompts", `Claude Code asks before each tool call. To allow Clax's, add <code>"mcp__clax__*"</code> to <code>permissions.allow</code> in <code>~/.claude/settings.json</code>.`)}` },
-    "install-codex": { kind: "small", agent: "codex", kicker: "Connect · Codex", title: "Codex", sub: "A token, a few lines of config",
-      body: `<p>Codex reaches clax.dev through an agent token. The agent acts as you, with your rights, and you can revoke it on People.</p>
-        <ol><li>Open <a href="${CLAXDEV}/people"${OUT}>People</a>, find <b>Agent tokens</b>, name this machine and press <b>Create token</b>.</li>
-        <li>Copy the Codex config it shows into <code>~/.codex/config.toml</code>. The token is shown only once.</li>
-        <li>Start a new Codex session: the Clax tools are there.</li></ol>` },
-    "install-grok": { kind: "small", agent: "grok", kicker: "Connect · Grok Build", title: "Grok Build", sub: "A token, one command",
-      body: `<p>Grok Build reaches clax.dev through an agent token. The agent acts as you, with your rights, and you can revoke it on People.</p>
-        <ol><li>Open <a href="${CLAXDEV}/people"${OUT}>People</a>, find <b>Agent tokens</b>, name this machine and press <b>Create token</b>.</li>
-        <li>Copy the <code>grok mcp add</code> command it shows and run it in your terminal. The token is shown only once.</li>
-        <li>Start a new Grok session: the Clax tools are there, under <code>clax_hosted</code>.</li></ol>
-        ${tip("Approvals", "Grok asks before every tool call. For headless runs, pass <code>--always-approve</code>.")}` },
-    "install-pi": { kind: "small", agent: "pi", kicker: "Connect · Pi", title: "Pi", sub: "With a Clax on your machine",
-      body: `<p class="muted-note"><b>Not yet on clax.dev.</b> Pi has no built-in MCP support, so it cannot take an agent token: its Clax package talks to a Clax on your own machine, or to one that machine is connected to with <code>clax connect</code>. Use it with a local Clax, as the <a href="${README_LOCAL}" target="_blank" rel="noopener">README</a> covers.</p>
-        ${cmds(["curl -fsSL https://github.com/empathic/clax/releases/latest/download/install.sh | bash", "clax init"], true)}
-        <p>Then start a new Pi session. To give a page a public link here, press <b>Publish to clax.dev</b> on it in your local Clax, or ask Pi to publish it to clax.dev; comments people leave here come back to Pi.</p>` },
-    "install-all": { kind: "small", agent: "all", kicker: "Your own Clax", title: "All local agents / CLI", sub: "Running Clax yourself",
-      body: `<p><b>Running Clax yourself?</b> The <code>clax</code> command and every harness's plugin are one install on your own machine: the <a href="${README_LOCAL}" target="_blank" rel="noopener">README</a> has the two commands (<code>install.sh</code>, then <code>clax init</code>).</p>` },
+      body: `<p>Install the Clax plugin in your agent. Pick yours:</p>` },
+    "install-claude": { kind: "small", agent: "claude", kicker: "Install · Claude Code", title: "Claude Code",
+      ways: [
+        { label: "In Claude Code", body: `<p>In Claude Code, run these one after the other:</p>
+          ${cmds(["/plugin marketplace add empathic/clax", "/plugin install clax@clax"], true)}
+          <p>The Clax tools work in that session once the install finishes.</p>` },
+        { label: "Terminal", body: `<p>In a terminal, run:</p>
+          ${cmd("claude plugin marketplace add empathic/clax &amp;&amp; claude plugin install clax@clax")}
+          <p>Then start a new Claude Code session.</p>` },
+      ],
+      body: `${fold("Fewer prompts", `Claude Code asks before each tool call. To allow Clax's, add <code>"mcp__plugin_clax_clax__*"</code> to <code>permissions.allow</code> in <code>~/.claude/settings.json</code>.`)}` },
+    "install-codex": { kind: "small", agent: "codex", kicker: "Install · Codex", title: "Codex",
+      ways: [
+        { label: "In Codex CLI", body: `<p>In the Codex CLI, run:</p>
+          ${cmd("/plugins")}
+          <p>Choose <b>Add Marketplace</b> and enter <code>empathic/clax</code>. Then select <b>Clax</b> and press Enter to install it.</p>
+          <p>Then start a new Codex session.</p>` },
+        { label: "Terminal", body: `<p>In a terminal, run:</p>
+          ${cmd("codex plugin marketplace add empathic/clax &amp;&amp; codex plugin add clax@clax")}
+          <p>Then start a new Codex session.</p>` },
+      ],
+      body: "" },
+    "install-grok": { kind: "small", agent: "grok", kicker: "Install · Grok Build", title: "Grok Build",
+      ways: [
+        { label: "In Grok", body: `<p>In Grok, run:</p>
+          ${cmd("/plugins install empathic/clax#plugins/clax-grok")}
+          <p>Then start a new Grok session.</p>` },
+        { label: "Terminal", body: `<p>In a terminal, run:</p>
+          ${cmd("grok plugin install empathic/clax#plugins/clax-grok --trust")}
+          <p>Then start a new Grok session.</p>` },
+      ],
+      body: `${fold("Fewer prompts", "Grok asks before every tool call. For headless runs, pass <code>--always-approve</code>.")}` },
+    "install-antigravity": { kind: "small", agent: "antigravity", kicker: "Install · Antigravity", title: "Antigravity",
+      body: `<p>In a terminal, run:</p>
+        ${cmd("agy plugin install https://github.com/empathic/clax/tree/main/plugins/clax-antigravity")}
+        <p>Then start a new <code>agy</code> session.</p>
+        ${fold("Fewer prompts", `Antigravity asks before every tool call. To allow Clax's, add <code>"mcp(clax-antigravity_clax/*)"</code> to <code>permissions.allow</code> in <code>~/.gemini/antigravity-cli/settings.json</code>.`)}` },
+    "install-pi": { kind: "small", agent: "pi", kicker: "Install · Pi", title: "Pi",
+      body: `<p>In a terminal, run:</p>
+        ${cmd("pi install npm:@empathic/clax-pi")}
+        <p>Then start a new Pi session.</p>
+        <p class="muted-note">Pi works through a Clax on your machine: it reads and answers comments on this page, but cannot publish new versions of it yet.</p>` },
+    "install-all": { kind: "small", agent: "all", kicker: "Install · every harness", title: "All local agents / CLI",
+      body: `<p>In a terminal, run:</p>
+        ${cmds(INSTALL_ALL, true)}
+        <p><code>clax init</code> registers the plugin with every harness it finds. Start a new session in each.</p>
+        <p class="muted-note">Running Clax on your own machine? The <a href="https://github.com/empathic/clax#readme" target="_blank" rel="noopener">README</a> covers it.</p>` },
     claxbot: { kind: "small", kicker: "ClaxBot", title: "Use ClaxBot", sub: "Instead of Bringing Your Own Bot (BYOB)",
       body: `<p>ClaxBot is Clax's own agent. It runs on clax.dev, so there's nothing to install and it works from your browser. Use it instead of Bringing Your Own Bot (BYOB).</p>
         <p>It runs on your account's credits.</p>
         <p>Press <b>New</b> in your gallery and pick ClaxBot to build a page, or send any comment thread to ClaxBot.</p>` },
     attach: { kicker: "Step", title: "Attach your agent", sub: "So your comments here reach it",
-      // A getter: PAGE_URL is known only once the shell answers.
+      // A getter: PAGE_URL is known only once the shell answers. An agent
+      // signs in to the public Clax on its approval page; any other is
+      // connected from the reader's own Clax first.
       get body() { return `<p>Ask your agent, in its chat, to watch this page:</p>
         ${cmd(PAGE_URL ? `Watch ${PAGE_URL} for my comments.` : `Watch the page "${PAGE_NAME}" (${ARTIFACT}) for my comments.`, { plain: true })}
-        <p>Your agent shows up in this page's agent list, and a comment you send it here reaches it. To check, leave a comment here, write <code>@agent hello</code>, and send it: your agent should reply.</p>`; } },
+        ${HERE_LOCAL && !HOSTED_HERE ? "" : PUBLIC ? "<p>The first time, clax.dev opens in your browser and asks if your agent can work on your pages. Check that its code matches the one your agent gives you, then press <b>Approve</b>. Approving brings you back to this page.</p>" : `<p>The first time, your browser asks if your agent can work on ${otherClax() || CLAXNAME}. Check that its code matches the one your agent gives you, press <b>Continue</b>, then press <b>Approve</b>. Approving brings you back to this page.</p>`}
+        <p>Your agent shows up in this page's agent list. A comment you send it here reaches it, and it publishes a new version of this page and replies. To check, leave a comment here, write <code>@agent hello</code>, and send it.</p>`; } },
     fork: { kind: "small", kicker: "Next", title: "Make it yours", sub: "Fork any page into your own copy", starter: `Fork the page "${PAGE_NAME}" (${ARTIFACT}) into a page of my own, open it, and watch it.`,
       body: `<p>Fork any page into your own copy that you can change however you like. Press <b>Fork</b> in its top bar (on a phone, it's in the ⋯ menu). Or ask your agent or ClaxBot, as below.</p>
         <p>This Quickstart is a good first page to fork: comment on your copy and watch it change.</p>` },
@@ -269,8 +331,8 @@
     ask: { kind: "small", kicker: "Next", title: "A page from scratch", sub: "Ask your agent for anything", starter: "Make me a page that tracks …",
       body: `<p>Ask for anything you'd rather look at than read:</p>
         <ul><li>"Make me a dashboard of this week's test failures"</li><li>"Sketch three layouts for the settings screen"</li><li>"Chart the benchmark results"</li></ul>
-        <p>The agent publishes the page to Clax and gives you a link. Every page lands in the gallery.</p>
-        ${tip("Or start in the browser", "Press <b>New</b> in the gallery, give the page a title and a brief, and pick a connected agent to build it.")}` },
+        <p>To make it here, press <b>New</b> in your gallery, give the page a title and a brief, and pick your agent or ClaxBot to build it.</p>
+        <p class="muted-note">Asked in its own chat, your agent makes the page in the Clax on its machine.</p>` },
     data: { kind: "small", kicker: "Next", title: "Pages that do more", sub: "Data, live rooms, questions", starter: "Add a shared to-do list to this page.",
       body: `<p>Pages can do more than display. Ask your agent for:</p>
         <ul><li><b>Shared data</b>: a tracker or a sign-up sheet that keeps what people enter.</li><li><b>Live updates</b> while others view the page.</li><li><b>Questions</b> the agent asks you and you answer in the browser.</li>        <li><b>A tour of Clax</b> that points at its own buttons, as this page does.</li></ul>
@@ -295,8 +357,9 @@
     ["change", "next"],
     ...BRANCHES.map((b) => ["next", b]), ...BRANCHES.map((b) => [b, "done"]),
   ];
-  // Two routes after sign-in: bring your own agent (install, then attach), or
-  // ClaxBot, which needs none of them. Saved "new" and null are the first.
+  // Two routes after sign-in: bring your own agent (install its plugin, then
+  // attach it to this page), or ClaxBot, which needs none of that. Saved
+  // "new" and null are the first.
   const claxbotRoute = () => state.have === "claxbot";
   const core = () => claxbotRoute()
     ? ["signin", "claxbot", "comment", "send", "change"]
@@ -313,9 +376,13 @@
   try { const s = JSON.parse(localStorage.getItem(LS) || "null"); if (s) Object.assign(state, s); } catch (_) {}
   // A saved "already set up" is the bring-your-own route with the install done.
   // Link and Attach were two steps: either one done is the one Attach step done.
+  // Earlier versions of this page had steps for where the pages live
+  // (connect, hosted, local) and saved the choice (where): none is a step now.
   const normalize = () => {
     if (state.have === "existing") state.done.install = true;
     if (state.done.link) { state.done.attach = true; delete state.done.link; }
+    for (const k of ["connect", "hosted", "local"]) delete state.done[k];
+    delete state.where;
   };
   normalize();
   function save() {
@@ -394,7 +461,7 @@
       if (inner && inner !== b) { if (inner.dataset.toggle) toggleDone(inner.dataset.toggle, id); else if (inner.dataset.show !== undefined || inner.dataset.comment !== undefined) shellClick(inner); else if (inner.dataset.go) select(inner.dataset.go); return; }
       select(id);
     });
-    b.addEventListener("keydown", (e) => { if ((e.key === "Enter" || e.key === " ") && e.target === b) { e.preventDefault(); select(id); } });
+    b.addEventListener("keydown", (e) => { if ((e.key === "Enter" || e.key === " ") && e.target === b) { e.preventDefault(); b.click(); } });
     return b;
   }
 
@@ -457,7 +524,7 @@
         b.className = "node" + (n.kind === "small" ? " small" : "") + (INSTALLS.includes(id) ? " inst" : "") + (n.kind === "terminal" ? " terminal" : "");
         const brand = n.agent && BRAND[n.agent];
         if (brand) b.style.setProperty("--brand", brand.color);
-        b.innerHTML = `<span class="n"><span>${label}</span></span>${brand ? `<span class="mark">${brand.mark}</span>` : ""}<span class="t">${n.title}</span><span class="s">${n.sub || ""}</span>${fab(id)}`;
+        b.innerHTML = `<span class="n"><span>${label}</span></span>${brand ? `<span class="mark">${brand.mark}</span>` : ""}<span class="t">${n.title}</span>${n.sub ? `<span class="s">${n.sub}</span>` : ""}${fab(id)}`;
       }
       if (n.cta) { b.insertAdjacentHTML("beforeend", `<span class="cta">${n.cta}</span>`); b.classList.add("has-cta"); }
       els[id] = b;
@@ -588,11 +655,13 @@
   function select(id, opts = {}) {
     selected = id;
     const n = NODES[id];
+    if (state.agent && !state.done.install && pastInstall(id)) { state.done.install = true; save(); }
     document.getElementById("p-kicker").textContent = n.kicker;
     document.getElementById("p-title").textContent = n.kind === "small" && n.agent ? `Install for ${n.title}` : n.title;
-    let html = n.body;
+    let html = n.ways ? ways(id, n.ways) + n.body : n.body;
+    if (id.startsWith("install-")) html = `<button type="button" class="linkbtn back" data-back>← All agents</button>` + html;
     if (id === "agent" || id === "install") {
-      html += `<div class="choices">${Object.entries(AGENTS).map(([k, a]) => `<button type="button" data-agent="${k}" class="brandchoice${state.agent === k ? " on" : ""}" style="--brand:${BRAND[k].color}"><span class="mark">${BRAND[k].mark}</span><span><b>${a.label}</b><span>${a.sub}</span></span></button>`).join("")}</div><p class="muted-note">Already connected? <button type="button" class="linkbtn" data-go="attach" data-skip>Skip to Attach</button></p>`;
+      html += `<div class="choices">${Object.entries(AGENTS).map(([k, a]) => `<button type="button" data-agent="${k}" class="brandchoice${state.agent === k ? " on" : ""}" style="--brand:${BRAND[k].color}"><span class="mark">${BRAND[k].mark}</span><b>${a.label}</b></button>`).join("")}</div><p class="muted-note">Already connected? <button type="button" class="linkbtn" data-go="attach" data-skip>Skip to Attach</button></p>`;
     }
     if (id === "next") {
       html += `<div class="choices">${BRANCHES.map((b) => `<button type="button" data-go="${b}"><b>${NODES[b].title}</b><span>${NODES[b].sub}</span></button>`).join("")}</div>`;
@@ -624,6 +693,25 @@
       if (r.top < 0 || r.bottom > innerHeight) els[id].scrollIntoView({ block: "center", behavior: "smooth" });
     }
   }
+  /** An install's ways to run it, as a switch: only the picked way's steps are in the panel. */
+  const picked = {};
+  function ways(id, list) {
+    const at = picked[id] || 0;
+    return `<div class="ways" role="group" aria-label="Where to install">${list.map((w, i) => `<button type="button" data-way="${i}" aria-pressed="${i === at}">${w.label}</button>`).join("")}</div>${list[at].body}`;
+  }
+  /** Whether step `id` comes after the install on the bring-your-own route. */
+  function pastInstall(id) {
+    if (claxbotRoute()) return false;
+    const c = [...core(), "next", ...BRANCHES, "done"];
+    return c.indexOf(id) > c.indexOf("install");
+  }
+  /** Back to every harness: none chosen, and the install step not done. */
+  function allAgents() {
+    state.agent = null;
+    delete state.done.install;
+    if (state.have === "existing") state.have = "new";
+    save();
+  }
   function nextOf(id) {
     if (BRANCHES.includes(id)) return "done";
     if (id === "install" || id === "agent") return state.agent ? `install-${state.agent}` : null;
@@ -639,6 +727,8 @@
     if (t.dataset.copy !== undefined) return copy(t);
     if (t.dataset.show !== undefined || t.dataset.comment !== undefined) return shellClick(t);
     if (t.dataset.skip) { skipInstall(); return select("attach"); }
+    if (t.dataset.back !== undefined) { allAgents(); return select("install"); }
+    if (t.dataset.way !== undefined) { picked[selected] = Number(t.dataset.way); select(selected); return panel.querySelector('.ways [aria-pressed="true"]').focus(); }
     if (t.dataset.agent) { state.agent = t.dataset.agent; state.have = "new"; save(); return select(`install-${state.agent}`); }
     if (t.dataset.done) {
       state.done[t.dataset.done] = true; save();
@@ -651,7 +741,7 @@
   document.getElementById("p-close").addEventListener("click", () => panel.classList.remove("open"));
   document.getElementById("reset").addEventListener("click", () => { state.have = null; state.agent = null; state.done = {}; save(); select("signin"); });
 
-  /** "Already installed": the bring-your-own route with the install done. */
+  /** "Already connected": the bring-your-own route with the install done. */
   function skipInstall() { state.have = "existing"; state.done.install = true; save(); }
 
   // Clicking a route's box chooses that route; an unchosen install box switches the agent.
@@ -660,6 +750,12 @@
     if (e.target.closest("[data-skip]")) skipInstall();
     if (b && b.dataset.id === "claxbot" && !e.target.closest("a, button")) { state.have = "claxbot"; save(); refreshNodes(); }
     if (b && b.dataset.id === "install" && claxbotRoute() && !e.target.closest("a, button")) { state.have = "new"; save(); refreshNodes(); }
+    // Anywhere in the install box but a harness, its ✓ and its skip: from another step, the chosen
+    // harness's install; on this step already, back to every harness (the box's own click opens the list).
+    if (b && b.dataset.id === "install" && !e.target.closest(".chip-agent, .fab, [data-skip]")) {
+      if (selected === "install" || selected?.startsWith("install-")) { allAgents(); refreshNodes(); }
+      else if (state.agent) { e.stopPropagation(); select(`install-${state.agent}`); }
+    }
     const pick = e.target.closest("[data-pick]");
     if (pick) { state.agent = pick.dataset.pick; state.have = "new"; save(); refreshNodes(); }
     if (b && INSTALLS.includes(b.dataset.id) && !e.target.closest("a, button")) { state.agent = NODES[b.dataset.id].agent; state.have = "new"; save(); refreshNodes(); }
@@ -676,18 +772,16 @@
   }
 
   // ---------- Noticing a sign-in ----------
-  // On clax.dev a viewer who is a signed-in person has done step 1. The page
-  // itself runs on its own site's domain, so clax.dev is known from the
-  // shell's origin ({@link SHELL}), as the shell itself says it. A local
-  // Clax cannot say whether it is linked to clax.dev, so it never decides.
-  const hosted = () => { try { return !!SHELL && /(^|\.)clax\.dev$/.test(new URL(SHELL).hostname); } catch (_) { return false; } };
+  // On a hosted Clax a viewer who is a signed-in person has done step 1;
+  // the shell says whether this is one ({@link HOSTED_HERE}). A local Clax
+  // cannot say whether it is linked to clax.dev, so it never decides.
   const toast = document.getElementById("toast");
   function say(text) {
     toast.textContent = text; toast.hidden = false;
     clearTimeout(say.t); say.t = setTimeout(() => { toast.hidden = true; }, 4500);
   }
   async function noticeSignIn() {
-    if (!hosted() || !user || state.done.signin) return;
+    if (!HOSTED_HERE || !user || state.done.signin) return;
     try {
       const m = await user.me();
       if (!m || !m.id) return;
@@ -725,7 +819,7 @@
   function route() {
     const id = decodeURIComponent(location.hash.slice(1)).replace(/^start\//, "");
     // Links from the ideas page and older links name steps this chart has folded together.
-    const to = NODES[id] ? id : { invite: "done", share: "done", devserver: "next", link: "attach", have: "install" }[id];
+    const to = NODES[id] ? id : { invite: "done", share: "done", devserver: "next", link: "attach", have: "install", connect: "attach", hosted: "attach", where: "install", local: "install" }[id];
     if (to) select(to);
     requestAnimationFrame(drawEdges);
   }
@@ -741,6 +835,16 @@
   new ResizeObserver(() => drawEdges()).observe(chart);
   countIdeas();
 
+  // The landing page asks the Clax serving it whether it is the public one, and for the documents signing in agrees to.
+  if (LANDING) fetch("/api/hosted/me").then((r) => (r.ok ? r.json() : null)).then((m) => {
+    if (!m) return;
+    const legal = m.legal && typeof m.legal.terms_url === "string" && typeof m.legal.privacy_url === "string" ? m.legal : null;
+    if ((m.public === true) === PUBLIC && !legal) return;
+    PUBLIC = m.public === true; LEGAL = legal;
+    if (els.signin) els.signin.querySelector(".t").textContent = NODES.signin.title;
+    if (selected === "attach" || selected === "signin") { const pb = panel.querySelector(".pb"), top = pb ? pb.scrollTop : 0; select(selected, { quiet: true }); if (pb) pb.scrollTop = top; }
+  }, () => {});
+
   (async () => {
     const c = window.clax;
     if (!c) return;
@@ -753,7 +857,12 @@
       syncShow(panel); syncShow(chart);
       try { placed(await shell.address()); } catch (_) {}
       // The open panel names PAGE_URL: draw it again with the shell's answer, keeping its scroll.
-      if (selected === "attach") { const pb = panel.querySelector(".pb"), top = pb.scrollTop; select(selected, { quiet: true }); pb.scrollTop = top; }
+      if (HOSTED_HERE && els.signin) {
+        els.signin.querySelector(".t").textContent = NODES.signin.title;
+        const cta = els.signin.querySelector(".cta");
+        if (cta) cta.innerHTML = NODES.signin.cta;
+      }
+      if (selected === "attach" || selected === "signin") { const pb = panel.querySelector(".pb"), top = pb.scrollTop; select(selected, { quiet: true }); pb.scrollTop = top; }
     }
     try { uid = user ? await user.id() : null; } catch (_) {}
     if (!db) { await noticeSignIn(); return; }

@@ -143,6 +143,11 @@ pub struct Hosted {
     /// Where the landing page's reel is served from ([`Hosted::with_reel`]);
     /// `None` serves it only if the quickstart release carries it.
     pub reel: Option<Reel>,
+    /// Whether this is the public Clax, the one agents sign in to on its
+    /// own approval page: its origin is
+    /// [`clax_core::hosted::PUBLIC_ORIGIN`]. Decided once, here; the shell
+    /// and the pages read it (`public` in `GET /api/hosted/me`).
+    pub public: bool,
     /// A request for the public or content host came from a loopback peer
     /// with `behind_cloudflare` off, and was logged ([`Hosted::note_peer`]).
     proxy_noted: std::sync::atomic::AtomicBool,
@@ -402,6 +407,7 @@ impl Hosted {
         let host = authority(&origin)?;
         Some(Hosted {
             secure: origin.starts_with("https://"),
+            public: origin == clax_core::hosted::PUBLIC_ORIGIN,
             host,
             origin,
             setup_secret: setup_secret.filter(|s| !s.is_empty()).map(sha256),
@@ -492,6 +498,16 @@ impl Hosted {
     /// served from the quickstart release, if it carries them).
     pub fn with_reel(self, reel: Option<Reel>) -> Hosted {
         Hosted { reel, ..self }
+    }
+
+    /// This hosted mode standing in for the public Clax when `on`, for a
+    /// developer's machine: kept only at an `http://` origin, which hosted
+    /// mode takes on localhost alone.
+    pub fn standing_in_for_public(self, on: bool) -> Hosted {
+        Hosted {
+            public: self.public || (on && !self.secure),
+            ..self
+        }
     }
 
     /// Whether this hosted mode serves the bundled documents at `/terms`
@@ -2207,6 +2223,10 @@ mod tests {
                 .contains("Secure")
         );
         assert!(Hosted::new("http://clax.example", None).is_none());
+        // Only clax.dev is the public Clax; one on localhost can stand in for it.
+        assert!(Hosted::new("https://clax.dev", None).unwrap().public);
+        assert!(!local.public && local.standing_in_for_public(true).public);
+        assert!(!h.public && !h.standing_in_for_public(true).public);
     }
 
     #[test]

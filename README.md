@@ -39,21 +39,25 @@ read-only tools if you'd rather allow just those.
 ### Claude Code
 
 ```sh
-/plugin marketplace add empathic/clax
-```
-
-```sh
-/plugin install clax@clax
+claude plugin marketplace add empathic/clax && claude plugin install clax@clax
 ```
 
 ### Codex
 
 ```sh
-codex plugin marketplace add empathic/clax
+codex plugin marketplace add empathic/clax && codex plugin add clax@clax
 ```
 
+### Grok Build
+
 ```sh
-codex plugin add clax@clax
+grok plugin install empathic/clax#plugins/clax-grok --trust
+```
+
+### Antigravity
+
+```sh
+agy plugin install https://github.com/empathic/clax/tree/main/plugins/clax-antigravity
 ```
 
 ### Pi

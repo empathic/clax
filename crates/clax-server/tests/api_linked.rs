@@ -2757,6 +2757,35 @@ async fn a_remote_signed_in_before_kinds_were_kept_is_asked_its_kind() {
                 [&rid],
             )
             .unwrap();
+        // A build that shared any kind but the app's wrote its token as the
+        // home's sign-in; one of an unknown kind is not written now.
+        let token = local.store.remote_token(&rid).unwrap().unwrap();
+        clax_core::hosted::SignIn::remove(&local.home, &public.origin);
+        let held = clax_core::hosted::SignIn {
+            origin: public.origin.clone(),
+            token: token.clone(),
+            grant_id: String::new(),
+            person_id: None,
+            person_name: None,
+            signed_in_at: String::new(),
+        };
+        if app {
+            held.save(&local.home).unwrap();
+        }
+        let (s, v) = clax_testkit::remotes::local_req(
+            &local,
+            reqwest::Method::GET,
+            "/api/remotes",
+            json!(null),
+            None,
+        )
+        .await;
+        assert_eq!(s, 200, "{v}");
+        assert_eq!(
+            clax_core::hosted::SignIn::load(&local.home, &public.origin).is_some(),
+            app,
+            "app {app}"
+        );
         let v = local.publish("Linked", &[("index.html", PAGE)]).await;
         let aid = v["artifact"]["id"].as_str().unwrap().to_string();
         let body = if app {
@@ -2769,5 +2798,12 @@ async fn a_remote_signed_in_before_kinds_were_kept_is_asked_its_kind() {
         sync_once(&sleeper).await;
         let r = local.store.find_remote(&rid).unwrap().unwrap();
         assert_eq!(r.client_kind.as_deref(), Some(kind), "app {app}");
+        // Once known: an agent token is the home's sign-in, the app's never.
+        let signed_in = clax_core::hosted::SignIn::load(&local.home, &public.origin);
+        assert_eq!(
+            signed_in.map(|i| i.token.expose() == token.expose()),
+            (!app).then_some(true),
+            "app {app}"
+        );
     }
 }

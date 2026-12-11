@@ -173,12 +173,28 @@ These come from the tool layer itself, not the daemon:
   artifacts**). Extra fields `origin`, `name`, `request` (the daemon's
   `{tool, command}`: how to ask the person to connect it) and `next`,
   which names the `connect_instance` tool.
+- `on_hosted` (MCP tools): `publish_public` on an artifact that is on a
+  hosted Clax already (**Hosted artifacts, directly**).
+- `sign_in_pending`, `sign_in_denied`, `sign_in_expired`,
+  `sign_in_held_off`, `sign_in_failed` (MCP tools): a call that needed
+  this machine signed in to the public Clax and started, or waited on,
+  its device sign-in (**Hosted artifacts, directly**). Extra fields
+  `origin` and `call_again` (true for `sign_in_pending`: the person has
+  not decided yet), `tell_terminal` for `sign_in_pending` once the
+  approval page was opened (the line naming the code it shows, for the
+  agent to write in chat), and `until` for `sign_in_held_off`. None names
+  the approval page's address or a token.
+- `invalid_token` (MCP tools): a hosted Clax refused this machine's
+  sign-in (revoked there). The message says to sign in again; the token is
+  not sent again.
 - `not_watching` (MCP tools and Pi): `wait_for_feedback` with a
   `url_or_id` naming an artifact on a connected remote that no session
   here watches (**Remote artifacts**): watch it first. Extra fields
   `origin`, `name` and `url`.
 - `not_on_remote` (MCP tools and Pi): a `url_or_id` naming an artifact on a
-  connected remote, which this tool does not change there (`publish` and
+  connected remote that the tools do not reach directly (Pi's always; the
+  MCP tools' when the remote is the Clax app's sign-in), which this tool
+  does not change there (`publish` and
   its updates, `publish_public`, the `db_*` tools, `delete`, `tag`, `pin`
   and `unpin`, `asset_upload`, `fork`, `git_remote`, `working`, `draft`,
   `ask`). Extra fields `origin`, `name` and `url`.
@@ -1268,8 +1284,14 @@ the same routes):
   client address a minute (429 `rate_limited`), and 1,000 waiting in all
   (400 `limit_reached`). `client_kind` is `clax-app` (the Clax app) or
   absent; any other is 400 `invalid_args`.
-- `GET /device[?code=<user code>]`: the approval page, the shell's; it
-  names the machine and its address, and the person it signs in as.
+- `GET /device[?code=<user code>][&next=<path>]`: the approval page, the
+  shell's; it names the machine and the person it signs in as. For a
+  sign-in asked from another address than the browser's it also names that
+  address, warns, and asks the person to check the code the machine shows.
+  One asked from the browser's own address is asked in fewer words, and
+  approving opens `next` when it is a path on this origin. Every sign-in
+  shows the code to compare: the terminal's, the one the agent says, or
+  the one the person's own Clax showed them before it sent them here.
 - `GET /api/hosted/device/<user code>` (a member's browser) →
   `{client_name, peer_ip, client_kind, scope, created_at, expires_at,
   same_address}` (`same_address`: the sign-in asked from this browser's
@@ -1310,6 +1332,11 @@ the same routes):
 - A session registered by an agent token may take the harness `clax`:
   another Clax publishing its person's own versions. What it publishes is
   recorded with no session, as the person's by hand.
+- An artifact an agent token creates (`POST /api/artifacts`, or `publish`
+  over `/mcp`) is its person's, as one they made in the browser: it and
+  its site open to that person alone until they share it. One the owner's
+  token creates is the owner's, which people reach by the rights the owner
+  gave them ("Security model").
 - A publish (`POST /api/artifacts`, `POST /api/artifacts/<id>/versions`)
   by an agent token may name an `Idempotency-Key` (at most 200 printable
   ASCII characters, else 400 `invalid_args`): the version it makes is kept
@@ -1379,6 +1406,74 @@ URL a page): `remote_sign_in_required` names an instance to connect
 (`origin`, `name`, and a `next` naming `connect_instance`); an artifact on a
 connected remote is read and commented on there (**Remote artifacts**),
 and the tools that would change it answer `not_on_remote`.
+
+**Hosted artifacts, directly.** The MCP tools of the stdio shim, the
+hooks and `clax feedback follow` reach a hosted Clax this machine is
+signed in to themselves, as the person's agent, with no request through
+the local daemon. Pi's tools do not: they use **Remote artifacts**, below.
+
+- *The sign-in.* `<home>/hosted/<host>[_<port>]/signin.json` (0600, its
+  directories 0700) holds the agent token a device sign-in handed this
+  machine, its origin and whose it is. The daemon writes it when one of
+  its remotes connects, removes it when the remote is removed or refuses
+  its token, and takes in one it holds no connected remote for (when it
+  starts, and before it resolves a URL or lists its remotes), so pushing
+  and direct work share one sign-in. The Clax app's sign-in (`kind:
+  clax-app`), a device's, is never written. An origin is `https`, or
+  `http` on a loopback name. The token is sent to that exact origin
+  (scheme, host and port) and nowhere else: no client follows a redirect,
+  and a URL with credentials in it is no hosted Clax's.
+- *Which calls.* A call whose `url_or_id` (`publish`'s `url` or `id`) is a
+  URL on a signed-in hosted Clax's origin is made to that Clax. A running
+  local daemon is asked first (`GET /api/resolve`): its `local` answer
+  (the public copy of an artifact it pushed) keeps the call local, and its
+  `remote` answer names the hosted Clax of a site address. An ID alone is
+  on the hosted Clax the session saw it on (a result or a comment from
+  there); else, when the local Clax does not hold it (this home has no
+  store, or its daemon answers 404), on the first signed-in hosted Clax
+  whose `GET /api/artifacts/<ID>` answers it; else local. A call that
+  names no artifact is local. `list` on a hosted Clax's tools carries
+  `on`, the origin. `publish_public` on a hosted artifact is
+  `on_hosted`.
+- *The session.* The first call to a hosted Clax registers the agent
+  session there (`POST /api/sessions`, the registration the local daemon
+  gets), and keeps its secret in `<home>/hosted/<host>/sessions/`, as a
+  connected machine's (**Sessions**). The shim heartbeats it and ends it
+  with the local one.
+- *Feedback.* A tool result carries, after its own Clax's feedback, what
+  every other Clax the session is registered with hands over, each asked
+  at once and waited for 3 s at most (a later answer goes with the next
+  result). `wait_for_feedback` with no `url_or_id` polls them all and
+  answers with the first that hands anything over. `clax hook stop`,
+  `prompt` and `tool` ask each hosted Clax the session holds a credential
+  for, beside the local daemon, each on a thread of its own within the
+  hook's deadline; one that fails or has not answered is left out, with a
+  `hook-left-out agent=… event=… clax=<origin> error="…"` line in
+  `hooks.log`. `clax feedback follow` follows the session on each too.
+- *Nothing a hosted Clax answers is trusted.* Of a feedback answer only
+  the items that read as comments with well-formed IDs are kept, each
+  item's `url` is set to `<origin>/a/<artifact ID>`, its clip is fetched
+  from that origin, and it names no path, live page, queue or other
+  instance; the prose is rendered by the client from those items, and the
+  hosted Clax's own `text`, `notes` and notice `lines` are dropped. No
+  result, hook output, follower line or `hooks.log` line repeats the
+  token. A hosted Clax's threads are read with the agent token, so what
+  it withholds from agents stays withheld.
+- *A refused token.* On 401 `invalid_token` the sign-in is marked refused
+  in its file and no client sends the token again; the daemon signs the
+  remote out when it next looks. A new sign-in replaces it.
+- *Signing in.* A call that needs the public Clax (`https://clax.dev`)
+  while this machine is not signed in there starts a device sign-in
+  (`POST /api/hosted/device/code {client_name}`), opens the approval page
+  in the person's browser, and answers `sign_in_pending` at once, with the
+  code to say. The sign-in that waits is kept in `pending.json` beside the
+  sign-in, so a later call polls the same code (`POST
+  /api/hosted/device/token`) for as long as `ask` waits, `sign_in_pending`
+  while the person has not decided, and opens no second page.
+  One that was denied, or never answered, holds new ones to that origin
+  off for 24 hours (`sign_in_held_off`). For any other address the tools
+  answer `remote_sign_in_required`, and `connect_instance` asks the
+  person in their own Clax (**Connection requests**).
 
 **Remote artifacts.** A local daemon reads and comments on a connected
 remote's artifacts through that remote's REST API, with the agent token
@@ -1531,12 +1626,21 @@ hosted one):
   an origin that is not `https`, nor `http` on loopback). An ask answered
   `connected`, `muted`, `not_now` or 429 is answered before discovery is
   fetched: nothing is asked of that origin. Answers:
-  - 201 `{status: "open", request}`: a new request. The person hears once:
-    a `remote_request` item in the gallery's inbox, placed in the asking
-    agent's thread when `where_to_ask` would place a question there.
-  - 200 `{status: "open", request}`: the origin's open request, which the
-    ask joined (one open request per origin; each asking session is kept
-    with the URL it wanted).
+  - 201 `{status: "open", request, user_code?}`: a new request. The
+    person hears once: a `remote_request` item in the gallery's inbox,
+    placed in the asking agent's thread when `where_to_ask` would place a
+    question there (the item's `remote_request` carries `user_code` while
+    the request is open and its sign-in lives).
+  - 200 `{status: "open", request, user_code?}`: the origin's open
+    request, which the ask joined (one open request per origin; each
+    asking session is kept with the URL it wanted).
+  - `user_code` is the code the instance's approval page will show, for
+    the agent to tell the person. An open request's ask starts the device
+    sign-in there when none of the request's lives (10 minutes by this
+    daemon's clock); nothing polls it before the person's Connect, so
+    nothing connects before Connect, even once it is approved there. It
+    is kept in the daemon's memory alone. Absent when the instance
+    started none.
   - 200 `{status: "connected", remote}`: connected already (`remote` its
     ID); 200 `{status: "muted"}`: the person answered Never for it; 200
     `{status: "not_now", until}`: within a day of a Not now, or of a
@@ -1549,8 +1653,9 @@ hosted one):
   `request` is `{id, origin, name, status, created_at, expires_at,
   answered_at, askers}` (`askers`: how many sessions asked).
 - `GET /api/remotes/requests/<id>?wait=<s>` (the owner or the owner's
-  agents) → `{request_id, status, origin, name, remote?, waited_s,
-  call_again}` as soon as the request is not `open`, or after `wait`
+  agents) → `{request_id, status, origin, name, remote?, user_code?,
+  waited_s, call_again}` (`user_code` while it is `open` and its sign-in
+  lives) as soon as the request is not `open`, or after `wait`
   seconds (at most 50), or when the daemon stops. A poll that finds four
   polls waiting on the request already answers at once, with
   `retry_after_s` (5), rather than 429. `status`: `open`,
@@ -1559,21 +1664,32 @@ hosted one):
   expires 24 hours after it opened).
 - `POST /api/remotes/requests/<id>/answer {answer}`: the owner's browser
   session alone (403 `browser_required` for the token, an agent, or a
-  browser on another origin). `connect` runs `POST /api/remotes`'s device
-  sign-in for the request's origin and answers `{request,
-  verification_url, user_code, expires_at, interval, remote,
-  return_to_kept}`: the shell opens `verification_url` in a new tab, where
-  the person approves as themselves, and the approval page then sends
-  them back to the card (`/inbox?remote_request=<id>` on the origin the
-  answer came to, as `POST /api/remotes`'s `return_to`). The daemon then polls the sign-in
+  browser on another origin). `connect` takes the sign-in the ask
+  started, while it lives, else runs `POST /api/remotes`'s device sign-in
+  for the request's origin, and answers `{request, verification_url,
+  user_code, expires_at, interval, remote, return_to_kept}`: the shell
+  takes the same tab to `verification_url`, where the person approves as
+  themselves (at once when `user_code` is the code it showed, else after
+  showing the new code). When the page the request
+  named is on the connected origin, the shell adds its path there as
+  `next`, and the approval page opens it after Approve. Otherwise, and on
+  Deny, the approval page sends them back to the request's own page
+  (`/inbox?connect=<id>` at the daemon's browser address for the ask's
+  sign-in, else on the origin the answer came to, as `POST
+  /api/remotes`'s `return_to`), which goes on to the page the request
+  named once it is connected, when that page is on the connected origin
+  (`return_to_kept` false: the shell links
+  the approval page and waits; false too for a Connect pressed again while
+  its sign-in waits). The daemon then polls the sign-in
   itself, every `interval`, and settles the request `connected` when it
   is approved, `dismissed` when it is denied (holding the origin off as a
   Not now) or expires; the waiting agents are woken. A Connect pressed
   again, at once or while its sign-in waits, answers that sign-in again
   (one sign-in per request; a daemon started again drives the sign-ins
-  its requests still wait on). `GET /api/remotes` shows an agent a waiting
+  a Connect left waiting, never the ask's, and Connect then starts a new
+  one). `GET /api/remotes` shows an agent a waiting
   remote without its `user_code` and `verification_url`. `not_now` and
-  `never` answer `{request}`. 409 `request_closed` (with `request`) for a
+  `never` answer `{request}` and drop the ask's sign-in. 409 `request_closed` (with `request`) for a
   request no longer open; 400 `invalid_args` for another answer.
   Every ask, answer and settling is recorded in the audit journal
   (`remote_request.ask`, `remote_request.answer`, `remote_request.close`).
@@ -1582,13 +1698,25 @@ hosted one):
   alone; the origin percent-encoded) → `{origin, unmuted}`. The shell's
   Settings lists them under Remotes, each with Unmute.
 
-The MCP tool `connect_instance {url_or_origin | request_id, reason?,
-timeout_s?}` posts the request and waits for its answer in polls of at
+For the public Clax, and a hosted Clax this machine is signed in to, the
+MCP tool `connect_instance` makes no connection request: the tools sign
+in themselves (**Hosted artifacts, directly**), and its result is
+`{origin, status, call_again}` with `status` `connected` (and `watch`, or
+`watch_error` when the page could not be watched), `open` (with `opened`,
+a `note`, and once the approval page was opened `tell_terminal`, the line
+naming the code it shows; call again with the same arguments),
+`dismissed`, `expired` or `not_now` (with `until`). A sign-in that could
+not be started or polled is the error `sign_in_failed`, with `origin`.
+
+For any other address, the MCP tool `connect_instance {url_or_origin |
+request_id, reason?, timeout_s?}` posts the request and
+waits for its answer in polls of at
 most 50 s (up to `timeout_s`: 600 by default, 50 under Codex), returning
 the route's answer with `waited_s` and `call_again`; while it is open,
-`url` (`/inbox?remote_request=<id>`, which focuses the card) and
-`tell_terminal`; with `retry_after_s` it returns at once to be called
-again. The call that posts the request also opens the card in the
+`url` (`/inbox?connect=<id>`, the request's own page) and
+`tell_terminal` (the line linking that page and naming `user_code`, the
+code the instance's approval page will show); with `retry_after_s` it returns at once to be called
+again. The call that posts the request also opens that page in the
 person's browser, as `open` opens an artifact (on a local daemon through a
 one-use login link, so a browser not yet the owner's becomes one, never
 named in the result), and says whether it did (`opened`), so they answer
@@ -8194,7 +8322,7 @@ A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `sh
   `"comment"`, `"threads"`, `"versions"`, `"publish"`, `"fork"` or
   `"send"`, for 6 s or until the viewer presses anywhere in Clax's own bar or panels or presses Escape there (a press in the page does not reach Clax: call `highlight` again to move the ring, or let it lapse), and resolves `false` when that control is not shown to them now
   (on a phone, versions, publish and fork are in a menu); `can(control)`
-  answers the same without drawing; `commentMode(on)` turns comment mode on or off, only from a click or key press in the page (while comment mode is on, a click in the page picks what to comment on and never reaches the page, so leave it from a key press; the viewer's Escape or Comment button also leaves it); `address()` resolves `{origin, url}`, the Clax that frames the page and the page's address there (`<origin>/a/<ID>`), or `null` in the Clax app: a page's site sends no referrer, so this is how a page learns them. Declare `{"shell": {}}`.
+  answers the same without drawing; `commentMode(on)` turns comment mode on or off, only from a click or key press in the page (while comment mode is on, a click in the page picks what to comment on and never reaches the page, so leave it from a key press; the viewer's Escape or Comment button also leaves it); `address()` resolves `{origin, url, hosted, public}`, the Clax that frames the page, the page's address there (`<origin>/a/<ID>`), and whether that Clax is a hosted one and the public one (clax.dev), or `null` in the Clax app: a page's site sends no referrer, so this is how a page learns them. Declare `{"shell": {}}`.
   Only the owner and editors get it: elsewhere `clax.shell.available` is
   `false`. Types: `shell/1.0/shell.d.ts`.
 - `notify`, `share`, `file`, `camera`, `location`: Clax's device
@@ -8838,11 +8966,14 @@ panel or a tab to reach a control.
   the Comment button does, and resolves whether comment mode is on
   afterwards: leaving keeps it on while the viewer's comment holds typed
   text. It needs the viewer's click or key press in the page, as `openComposer` does (see the viewer's gesture under "Runtime capabilities"); while comment mode is on, a click in the page picks what to comment on and never reaches the page, so leave it from a key press; the viewer's Escape or Comment button also leaves it.
-- `address()` resolves `{origin, url}`: `origin` is the origin of the Clax
-  shell that frames the page (`https://clax.dev`, `http://localhost:7480`),
-  and `url` the artifact's address there, `<origin>/a/<ID>`, which shows
-  its latest version (whatever version the frame shows) and is the address
-  to give an agent to watch. It resolves `null` where the shell is not on an
+- `address()` resolves `{origin, url, hosted, public}`: `origin` is the
+  origin of the Clax shell that frames the page (`https://clax.dev`,
+  `http://localhost:7480`), and `url` the artifact's address there,
+  `<origin>/a/<ID>`, which shows its latest version (whatever version the
+  frame shows) and is the address to give an agent to watch. `hosted` says
+  whether that Clax is a hosted one, and `public` whether it is the public
+  Clax (clax.dev), as it says itself in `GET /api/hosted/me`. It resolves
+  `null` where the shell is not on an
   `http` or `https` origin (the Clax app). The page cannot learn either
   itself: its site answers every request, redirects included, with
   `Referrer-Policy: no-referrer`, so its `document.referrer` is empty, and
@@ -10450,8 +10581,9 @@ with a session is `mcp` and one without is `cli`.
 
 **`x-clax-git`.** On each mutating tool call (and on registration, a hook
 join, hook questions and the Stop hook's working stop) the agent side
-captures the git state of its working directory and sends it as base64url
-JSON of at most 2 KiB:
+captures the git state of its working directory and sends it to this
+machine's Clax, or the daemon it is connected to with `clax connect`, never
+to a hosted Clax it reaches directly, as base64url JSON of at most 2 KiB:
 
 ```json
 {"repo_root": "/Users/alex/work/app", "remote": "origin",
@@ -12417,7 +12549,9 @@ was made; and a run's end, sent until it is acknowledged.
   flow, return to a `next` that is a path on the public origin, ASCII,
   starting with one `/` and holding no backslash or control character,
   and else to the gallery, and `/signin?next=` in a browser already signed
-  in goes on there), sends one without
+  in goes on there; `/auth/github?next=/start/`, the landing page's, returns
+  to the person's own quickstart, `/a/<ID>`, while it is a live artifact of
+  theirs, and else to the gallery), sends one without
   the right to the artifact's page, and else to the same address; a frame
   sent there gets a partitioned session, a hosted Clax's fallback only (a
   local daemon's owner cookie is not sent there). The cookie is

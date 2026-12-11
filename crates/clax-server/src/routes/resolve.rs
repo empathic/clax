@@ -40,6 +40,7 @@ pub async fn get(
     let Query(q) = q.map_err(|e| ApiError::bad_request("invalid_query", e.body_text()))?;
     let resolved = match a.caller {
         Caller::Owner { .. } | Caller::OwnerAgent { .. } => {
+            crate::signins::sync(&s).await;
             // A discovery request is a JavaScript fetch on the Worker.
             clax_rt::sendable(crate::resolve::resolve(&s, &q.url)).await?
         }

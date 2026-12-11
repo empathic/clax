@@ -53,16 +53,16 @@ AGY = "harness/clax-antigravity/"
 # a core in SKILL.md and the rest in references/.
 SKILLS = {
     "plugins/claude-code/skills/clax/SKILL.md": HEAD + [
-        "harness/claude-code/intro.md", "when-to-publish.md", "page-contract.md", "tools.md", "data.md",
+        "harness/claude-code/intro.md", "when-to-publish.md", "hosted.md", "page-contract.md", "tools.md", "data.md",
         "comment-loop.md", "where-to-ask.md", "asking.md", "harness/claude-code/asking.md",
         "harness/claude-code/waking.md", "working-beside-others.md", "runtime-capabilities.md",
         "not-yet-available.md"],
     "plugins/clax/skills/clax/SKILL.md": HEAD + [
-        "harness/clax/intro.md", "when-to-publish.md", "page-contract.md", "tools.md", "data.md",
+        "harness/clax/intro.md", "when-to-publish.md", "hosted.md", "page-contract.md", "tools.md", "data.md",
         "comment-loop.md", "where-to-ask.md", "asking.md", "harness/clax/asking.md",
         "working-beside-others.md", "runtime-capabilities.md", "not-yet-available.md"],
     "plugins/clax-grok/skills/clax/SKILL.md": HEAD + [
-        "harness/clax-grok/intro.md", "when-to-publish.md", "page-contract.md", "tools.md", "data.md",
+        "harness/clax-grok/intro.md", "when-to-publish.md", "hosted.md", "page-contract.md", "tools.md", "data.md",
         "comment-loop.md", "where-to-ask.md", "asking.md", "harness/clax-grok/asking.md",
         "harness/clax-grok/live-feedback.md", "working-beside-others.md", "runtime-capabilities.md",
         "not-yet-available.md"],
@@ -71,7 +71,7 @@ SKILLS = {
         "comment-loop.md", "where-to-ask.md", "asking.md", "working-beside-others.md",
         "runtime-capabilities.md", "not-yet-available.md"],
     "plugins/clax-antigravity/skills/clax/SKILL.md": HEAD + [
-        AGY + "intro.md", AGY + "reference-files.md", "when-to-publish.md", AGY + "publish-from-file.md",
+        AGY + "intro.md", AGY + "reference-files.md", "when-to-publish.md", "hosted.md", AGY + "publish-from-file.md",
         "page-contract.md", "comment-loop.md", AGY + "live-feedback.md"],
     "plugins/clax-antigravity/skills/clax/references/asking.md": [
         AGY + "references/asking.md", "where-to-ask.md", "asking.md"],

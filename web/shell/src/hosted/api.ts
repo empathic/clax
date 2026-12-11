@@ -18,7 +18,7 @@ export type HostedPerson = { public_id: string; display_name: string | null; own
  * no session). */
 export type HostedLegal = { terms_url: string; privacy_url: string; version: string; agreed: boolean | null };
 /** `GET /api/hosted/me`; `legal` is null on an instance that shows no documents. */
-export type HostedMe = { origin: string; setup_open: boolean; signed_in: boolean; person: HostedPerson | null; github?: boolean; legal?: HostedLegal | null };
+export type HostedMe = { origin: string; setup_open: boolean; signed_in: boolean; person: HostedPerson | null; github?: boolean; legal?: HostedLegal | null; public?: boolean };
 /** An agent token, without its token. */
 /** An agent token; `kind` is `device` for the person's own device (the Clax app's sign-in, which may manage the sharing of their artifacts), else `agent`. */
 export type AgentToken = { id: string; label: string; status: string; created_at: string; last_used_at: string | null; ended_at: string | null; kind?: "device" | "agent" };

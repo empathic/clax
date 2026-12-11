@@ -195,6 +195,69 @@ impl Public {
         json_of(r.send().await.unwrap()).await
     }
 
+    /// Signs a machine named `name` in here by device code, the browser's
+    /// person approving it: the agent token it receives and its grant's ID.
+    pub async fn sign_in_machine(&self, name: &str) -> (String, String) {
+        let machine = |path: &str, body: Value| {
+            self.ts
+                .client
+                .post(format!("{}{path}", self.ts.base))
+                .header(HOST, format!("localhost:{}", self.ts.addr.port()))
+                .json(&body)
+                .send()
+        };
+        let (s, start) = json_of(
+            machine(
+                clax_core::hosted::DEVICE_CODE_PATH,
+                json!({"client_name": name}),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(s, 200, "{start}");
+        let code = start["user_code"].as_str().unwrap();
+        let (s, v) = self
+            .browser(
+                reqwest::Method::POST,
+                &format!("/api/hosted/device/{code}/approve"),
+                json!({}),
+            )
+            .await;
+        assert_eq!(s, 200, "{v}");
+        let (s, issued) = json_of(
+            machine(
+                clax_core::hosted::DEVICE_TOKEN_PATH,
+                json!({"device_code": start["device_code"]}),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(s, 200, "{issued}");
+        (
+            issued["token"].as_str().unwrap().to_string(),
+            issued["grant_id"].as_str().unwrap().to_string(),
+        )
+    }
+
+    /// Signs the machine whose home is `home` in here
+    /// ([`Public::sign_in_machine`]) and keeps the sign-in there, as a
+    /// client that signed in itself does: the sign-in.
+    pub async fn sign_in_home(&self, home: &clax_core::Home) -> clax_core::hosted::SignIn {
+        let (token, grant_id) = self.sign_in_machine("test-machine").await;
+        let s = clax_core::hosted::SignIn {
+            origin: self.origin.clone(),
+            token: clax_core::Secret::new(token),
+            grant_id,
+            person_id: None,
+            person_name: Some("Ada".into()),
+            signed_in_at: "2026-10-12T10:00:00Z".into(),
+        };
+        s.save(home).unwrap();
+        s
+    }
+
     /// A thread at `anchor` on version 1 of `raid` here, from the browser
     /// whose session cookie is `cookie`: the thread.
     pub async fn browser_thread(
