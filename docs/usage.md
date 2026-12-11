@@ -439,8 +439,8 @@ works. For any other address the agent asks with `connect_instance`:
    token alone cannot answer it: it is your browser's decision (and, with
    passkeys turned on in Settings, your passkey's).
 3. The same tab goes to the other instance's device sign-in. Signed in
-   there as the person to work as, press **Approve**: your own Clax sent
-   you, so there is no code to compare.
+   there as the person to work as, check that it shows the code your Clax
+   showed you before it sent you there, and press **Approve**.
 4. Approving opens the page there. For a request without a page on that
    instance, the tab comes back instead, and once connected goes on.
    `connect_instance` answers `connected` and watches the page, so the

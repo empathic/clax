@@ -198,7 +198,7 @@ describe("the attach step names the page's address", () => {
     history.replaceState(null, "", "#attach");
     load(standIn(true), userOf(true));
     await settle();
-    expect(document.getElementById("p-body")!.textContent).toContain("work on this Clax (localhost:8788). Press Continue, then Approve.");
+    expect(document.getElementById("p-body")!.textContent).toContain("work on this Clax (localhost:8788). Press Continue, check that the code matches, then press Approve.");
     expect(document.querySelector('[data-id="signin"] .t')!.textContent).toBe("Sign in to this Clax (localhost:8788)");
     expect(document.querySelector<HTMLAnchorElement>('[data-id="signin"] a.gh')!.href).toBe("http://localhost:8788/auth/github");
     // Without the shell saying so, the page speaks of clax.dev.
@@ -398,7 +398,7 @@ describe("bringing your own agent", () => {
     loadBare();
     (document.querySelector('[data-id="attach"]') as HTMLElement).click();
     // Any Clax but clax.dev is connected in the reader's own Clax.
-    expect(panel()).toContain(`work on this Clax (${location.host}). Press Continue, then Approve.`);
+    expect(panel()).toContain(`work on this Clax (${location.host}). Press Continue, check that the code matches, then press Approve.`);
   });
 
   it("names_a_self_hosted_clax_serving_the_landing_page_by_its_host", () => {
@@ -407,7 +407,7 @@ describe("bringing your own agent", () => {
     try {
       loadBare();
       (document.querySelector('[data-id="attach"]') as HTMLElement).click();
-      expect(panel()).toContain("work on clax.example.com. Press Continue, then Approve.");
+      expect(panel()).toContain("work on clax.example.com. Press Continue, check that the code matches, then press Approve.");
     } finally { jsdom.reconfigure({ url: before }); }
   });
 
@@ -422,7 +422,7 @@ describe("bringing your own agent", () => {
       (document.querySelector('[data-id="attach"]') as HTMLElement).click();
       await settle();
       expect(asked).toEqual(["/api/hosted/me"]);
-      expect(panel()).toContain("Press Continue, then Approve.");
+      expect(panel()).toContain("Press Continue, check that the code matches, then press Approve.");
       expect(document.querySelector('[data-id="signin"] .t')!.textContent).toBe("Sign in to this Clax (localhost:8788)");
       me(true);
       loadBare();

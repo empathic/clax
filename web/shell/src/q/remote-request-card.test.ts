@@ -16,7 +16,7 @@ const now = new Date("2026-10-07T09:17:03.120Z");
 const ID = "01J9Q0000000000000000000RR";
 const HOSTILE = `<img src=x onerror="window.pwned=1">`;
 
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); document.body.replaceChildren(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); document.body.replaceChildren(); });
 
 describe("RemoteRequestCard", () => {
   it("says which agent wants to connect which instance to work on what, why, with the three answers", () => {
@@ -29,7 +29,8 @@ describe("RemoteRequestCard", () => {
     expect([...card.querySelectorAll(".acts button")].map(b => b.textContent!.trim())).toEqual(["Continue to Acme Clax", "Not now", "Never for this Clax"]);
   });
 
-  it("Connect starts the sign-in and takes this tab to the instance's approval page", async () => {
+  it("Continue starts the sign-in, shows its code, then takes this tab to the instance's approval page", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const calls = stubFetch({ [`POST /api/remotes/requests/${ID}/answer`]: () => ({ request: { status: "open" }, verification_url: "https://clax.example/device?code=ABCD-1234", user_code: "ABCD-1234", return_to_kept: true }) });
     const assign = vi.spyOn(nav, "assign").mockImplementation(() => {});
     const open = vi.spyOn(window, "open");
@@ -37,11 +38,15 @@ describe("RemoteRequestCard", () => {
     click(button(m.root, "Continue to Acme Clax")!);
     await settle();
     expect(calls).toEqual([{ url: `/api/remotes/requests/${ID}/answer`, method: "POST", body: { answer: "connect" } }]);
+    // The person is told the code first; the tab goes after the count.
+    expect(assign).not.toHaveBeenCalled();
+    expect(m.root.querySelector('[data-testid="connect-code"]')!.textContent).toBe("Acme Clax will show the code ABCD-1234. Check that it matches before you approve.");
+    expect(m.root.querySelector(".leaving p")!.textContent).toBe("Opening Acme Clax in 3…");
+    expect(m.root.querySelector(".acts")).toBeNull();
+    flush(() => { vi.advanceTimersByTime(3000); });
     // Approving there opens the page the agent asked for.
     expect(assign).toHaveBeenCalledWith("https://clax.example/device?code=ABCD-1234&next=%2Fa%2F7q3k9mzx2b4t");
     expect(open).not.toHaveBeenCalled();
-    expect(m.root.querySelector(".outcome")!.textContent).toContain("Opening Acme Clax to approve");
-    expect(m.root.querySelector(".acts")).toBeNull();
   });
 
   it("links the approval page when it would not send this tab back", async () => {
@@ -80,6 +85,7 @@ describe("RemoteRequestCard", () => {
   });
 
   it("a held answer says where to confirm, and answering again presents the confirmation", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const URL = "http://localhost:7480/inbox?confirm=cf_01";
     for (const [label, answer, done] of [["Continue to Acme Clax", "connect", { request: { status: "open" }, verification_url: "https://clax.example/device?code=ABCD-1234", return_to_kept: true }], ["Not now", "not_now", { request: { status: "dismissed" } }], ["Never for this Clax", "never", { request: { status: "muted" } }]] as const) {
       const sent: { body: unknown; confirm: string | null }[] = [];
@@ -104,7 +110,11 @@ describe("RemoteRequestCard", () => {
       expect(sent).toEqual([{ body: { answer }, confirm: null }, { body: { answer }, confirm: "cf_01" }]);
       expect(m.root.querySelector(".acts")).toBeNull();
       expect(m.root.querySelector(".held")).toBeNull();
-      if (answer === "connect") expect(assign).toHaveBeenCalledWith("https://clax.example/device?code=ABCD-1234&next=%2Fa%2F7q3k9mzx2b4t");
+      if (answer === "connect") {
+        expect(m.root.querySelector(".leaving")).not.toBeNull();
+        flush(() => { vi.advanceTimersByTime(3000); });
+        expect(assign).toHaveBeenCalledWith("https://clax.example/device?code=ABCD-1234&next=%2Fa%2F7q3k9mzx2b4t");
+      }
       document.body.replaceChildren();
       vi.restoreAllMocks();
     }

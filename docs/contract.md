@@ -1288,11 +1288,10 @@ the same routes):
   shell's; it names the machine and the person it signs in as. For a
   sign-in asked from another address than the browser's it also names that
   address, warns, and asks the person to check the code the machine shows.
-  One asked from the browser's own address is asked in fewer words, still
-  with the code to compare (the terminal's, or the one the agent says),
-  and approving opens `next` when it is a path on this origin. Only a
-  sign-in the person's own Clax sent the browser to, with a way back to
-  it, shows no code.
+  One asked from the browser's own address is asked in fewer words, and
+  approving opens `next` when it is a path on this origin. Every sign-in
+  shows the code to compare: the terminal's, the one the agent says, or
+  the one the person's own Clax showed them before it sent them here.
 - `GET /api/hosted/device/<user code>` (a member's browser) →
   `{client_name, peer_ip, client_kind, scope, created_at, expires_at,
   same_address}` (`same_address`: the sign-in asked from this browser's
@@ -10567,8 +10566,9 @@ with a session is `mcp` and one without is `cli`.
 
 **`x-clax-git`.** On each mutating tool call (and on registration, a hook
 join, hook questions and the Stop hook's working stop) the agent side
-captures the git state of its working directory and sends it as base64url
-JSON of at most 2 KiB:
+captures the git state of its working directory and sends it to this
+machine's Clax, or the daemon it is connected to with `clax connect`, never
+to a hosted Clax it reaches directly, as base64url JSON of at most 2 KiB:
 
 ```json
 {"repo_root": "/Users/alex/work/app", "remote": "origin",

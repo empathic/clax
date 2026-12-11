@@ -54,16 +54,20 @@ describe("ConnectPage", () => {
     expect(m.root.querySelector(".dlist, .rcard")).toBeNull();
   });
 
-  it("approving takes this tab to the approval page, with the page to open there as its next", async () => {
+  it("Continue shows the code, then takes this tab to the approval page, with the page to open there as its next", async () => {
     at(`?connect=${ID}`);
-    const calls = stubFetch({ [LIST]: listed(), [ANSWER]: { request: { status: "open" }, verification_url: "https://clax.example/device?code=ABCD-1234", return_to_kept: true } });
+    const calls = stubFetch({ [LIST]: listed(), [ANSWER]: { request: { status: "open" }, verification_url: "https://clax.example/device?code=ABCD-1234", user_code: "ABCD-1234", return_to_kept: true } });
     const m = mount(ConnectPage, {});
     await settle();
     click(button(m.root, "Continue to Acme Clax")!);
     await settle();
     expect(calls.at(-1)).toEqual({ url: `/api/remotes/requests/${ID}/answer`, method: "POST", body: { answer: "connect" } });
+    // The person is told the code the approval page will show before the tab goes there.
+    const l = await counting();
+    expect(m.root.querySelector('[data-testid="connect-code"]')!.textContent).toBe("Acme Clax will show the code ABCD-1234. Check that it matches before you approve.");
+    expect(l.querySelector("p")!.textContent).toBe("Opening Acme Clax in 3…");
+    countOut();
     expect(assign).toHaveBeenCalledWith("https://clax.example/device?code=ABCD-1234&next=%2Fa%2F7q3k9mzx2b4t");
-    expect(m.root.querySelector(".outcome")!.textContent).toBe("Taking you to Acme Clax to approve…");
   });
 
   it("sends the page's path, query and fragment as next", async () => {
@@ -72,7 +76,8 @@ describe("ConnectPage", () => {
     const m = mount(ConnectPage, {});
     await settle();
     click(button(m.root, "Continue to Acme Clax")!);
-    await settle();
+    await counting();
+    countOut();
     const sent = new URL(assign.mock.calls[0]![0] as string);
     expect(sent.searchParams.get("code")).toBe("ABCD-1234");
     expect(sent.searchParams.get("next")).toBe("/a/7q3k9mzx2b4t?thread=t1#c2");
@@ -86,7 +91,8 @@ describe("ConnectPage", () => {
       await settle();
       expect(m.root.querySelector(".muted")!.textContent).toBe("Acme Clax is at https://clax.example. You approve on Acme Clax as yourself, then come back here.");
       click(button(m.root, "Continue to Acme Clax")!);
-      await settle();
+      await vi.waitFor(() => { flush(); expect(document.querySelector(".leaving")).not.toBeNull(); });
+      countOut();
       expect(assign, String(url)).toHaveBeenLastCalledWith("https://clax.example/device?code=ABCD-1234");
       document.body.replaceChildren();
     }
@@ -215,8 +221,9 @@ describe("ConnectPage", () => {
     await vi.waitFor(() => { flush(); expect(m.root.querySelector(".held")?.textContent).toContain(`Confirm in your browser: ${CONFIRM_URL}`); });
     expect(assign).not.toHaveBeenCalled();
     click(button(m.root, "Continue to Acme Clax")!);
-    await settle();
+    await counting();
     expect(sent).toEqual([null, "cf_01"]);
+    countOut();
     expect(assign).toHaveBeenCalledWith("https://clax.example/device?code=ABCD-1234&next=%2Fa%2F7q3k9mzx2b4t");
   });
 
@@ -254,17 +261,16 @@ describe("pageOnOrigin", () => {
 describe("toApproval", () => {
   const answered = (verification_url: string, return_to_kept = true) => ({ request: { status: "open" as const }, verification_url, return_to_kept });
 
-  it("adds next only for a page on the approval page's own origin", () => {
-    expect(toApproval(answered("https://clax.example/device?code=A"), "https://clax.example/a/x?t=1")).toBeNull();
-    expect(assign).toHaveBeenLastCalledWith("https://clax.example/device?code=A&next=%2Fa%2Fx%3Ft%3D1");
-    toApproval(answered("https://clax.example/device?code=A"), "https://elsewhere.example/a/x");
-    expect(assign).toHaveBeenLastCalledWith("https://clax.example/device?code=A");
-    toApproval(answered("https://clax.example/device?code=A"), null);
-    expect(assign).toHaveBeenLastCalledWith("https://clax.example/device?code=A");
+  it("adds next only for a page on the approval page's own origin, and goes nowhere itself", () => {
+    expect(toApproval({ ...answered("https://clax.example/device?code=A"), user_code: "A" }, "https://clax.example/a/x?t=1"))
+      .toEqual({ url: "https://clax.example/device?code=A&next=%2Fa%2Fx%3Ft%3D1", code: "A", comes_back: true });
+    expect(toApproval(answered("https://clax.example/device?code=A"), "https://elsewhere.example/a/x")!.url).toBe("https://clax.example/device?code=A");
+    expect(toApproval(answered("https://clax.example/device?code=A"), null)).toEqual({ url: "https://clax.example/device?code=A", code: null, comes_back: true });
+    expect(toApproval({ request: { status: "open" } })).toBeNull();
+    expect(assign).not.toHaveBeenCalled();
   });
 
-  it("links the approval page as it is when it would not come back", () => {
-    expect(toApproval(answered("https://clax.example/device?code=A", false), "https://clax.example/a/x")).toBe("https://clax.example/device?code=A");
-    expect(assign).not.toHaveBeenCalled();
+  it("gives the approval page as it is when it would not come back", () => {
+    expect(toApproval(answered("https://clax.example/device?code=A", false), "https://clax.example/a/x")).toEqual({ url: "https://clax.example/device?code=A", code: null, comes_back: false });
   });
 });

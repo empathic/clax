@@ -6,7 +6,6 @@
 // throws it with `held`.
 import type { InboxItem, InboxRemoteRequest } from "../api";
 import { browserCall as call } from "../held";
-import { nav } from "../nav";
 
 /** The owner's answer to a request. */
 export type RemoteAnswer = "connect" | "not_now" | "never";
@@ -21,15 +20,20 @@ export type Answered = { request: { status: InboxRemoteRequest["status"] }; veri
 export const answerRemote = (id: string, answer: RemoteAnswer, confirm?: string) =>
   call<Answered>(`/api/remotes/requests/${encodeURIComponent(id)}/answer`, "POST", { answer }, confirm);
 
-/** Connect's next step: this tab goes to the approval page when that page
- * sends it back here, and `null` is returned; otherwise the page to link.
+/** Connect's next step: the approval page (`url`), the code it shows,
+ * which the person is told here first so they can compare, and whether
+ * that page sends this tab back to the request's own page (`comes_back`:
+ * this tab may then go to it; otherwise it is linked). */
+export type Approval = { url: string; code: string | null; comes_back: boolean };
+
+/** The approval an answered Connect leads to, or null when it named none.
  * `onward`, the request's page on the origin connected ([`pageOnOrigin`]),
  * goes along as the approval page's `next` (its path there), which that
  * page opens after Approve. */
-export function toApproval(a: Answered, onward: string | null = null): string | null {
-  const url = a.verification_url ?? null;
-  if (url && a.return_to_kept) { nav.assign(withNext(url, onward)); return null; }
-  return url;
+export function toApproval(a: Answered, onward: string | null = null): Approval | null {
+  if (!a.verification_url) return null;
+  const comes_back = a.return_to_kept === true;
+  return { url: comes_back ? withNext(a.verification_url, onward) : a.verification_url, code: a.user_code ?? null, comes_back };
 }
 
 function withNext(url: string, onward: string | null): string {

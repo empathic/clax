@@ -16,8 +16,8 @@
   // it, returning to `/device?code=<code>`, with its `next`); a plain
   // sign-in asked from this browser's own address is asked in fewer
   // words, and Approve opens `?next=` when that is a path on this origin;
-  // sent from the person's own Clax, with a way back to it, it shows no
-  // code, and Deny, or Approve without `next`, goes back there with
+  // with a way back to the person's own Clax, Deny, or Approve without
+  // `next`, goes back there with
   // `clax_signin=approved|denied`; when the sign-in names itself the Clax app (`client_kind`
   // `clax-app`), it says the app may also manage the sharing of their apps; when it asks only to
   // request a report queue (scope `queue.request`), it says that instead of
@@ -83,12 +83,9 @@
   const queueOnly = $derived(device ? !!device.scope?.includes("queue.request") : false);
   // Where the machine's Clax asked to be sent back to: its own loopback page.
   const back = $derived(device ? loopbackReturn(device.return_to) : null);
-  // The person's own Clax sent this browser here from its page: they were
-  // shown no code to check.
-  const own = $derived(!!(back && device && device.same_address));
   // A sign-in asked from this browser's own address (the person's own
   // Clax, their agent, or `clax remote add` here): asked in fewer words.
-  // All but the first gave the person the code to compare.
+  // Each gave the person the code, which the page always shows.
   const nearby = $derived(!!(device && device.same_address) && !isApp && !queueOnly);
   // The page Approve opens: `?next=`, held only for such a sign-in.
   const onward = $derived(nearby ? next : null);
@@ -236,18 +233,18 @@
       {:else if decided === "denied"}
         <p>Denied: that Clax is not signed in.{back ? "" : " You can close this tab."}</p>
       {:else if device && queueOnly}
-        <p><strong>{device.client_name}</strong>, from {device.peer_ip || "an unknown address"}, asks to request a report queue from you, <strong>{me.person.display_name ?? "you"}</strong>.{#if !own}{" "}Check that it shows the code <code>{deviceCode.trim().toUpperCase()}</code>.{/if}</p>
+        <p><strong>{device.client_name}</strong>, from {device.peer_ip || "an unknown address"}, asks to request a report queue from you, <strong>{me.person.display_name ?? "you"}</strong>. Check that it shows the code <code>{deviceCode.trim().toUpperCase()}</code>.</p>
         {#if !device.same_address}<p class="now" data-testid="other-address">It asked from another address than this browser's. Approve only if you started this yourself, just now, on that machine.</p>{/if}
         <p class="hint" data-testid="device-queue">It gets a token that can only ask you for a report queue: you approve or deny the queue itself in your inbox. The token ends once that request is decided, or after an hour, and shows on People, where you can revoke it.</p>
         <div class="acts"><button class="primary" type="button" disabled={busy} onclick={() => decide(true)}>Approve</button><button type="button" disabled={busy} onclick={() => decide(false)}>Deny</button></div>
         {#if back}<p class="hint" data-testid="device-return">Approving or denying takes you back to {new URL(back).host}.</p>{/if}
       {:else if device && nearby}
-        <p><strong>{device.client_name}</strong> wants to work on your pages here as you, <strong>{me.person.display_name ?? "you"}</strong>.{#if !own}{" "}Check that the code it gave you is <code>{deviceCode.trim().toUpperCase()}</code>.{/if}</p>
+        <p><strong>{device.client_name}</strong> wants to work on your pages here as you, <strong>{me.person.display_name ?? "you"}</strong>. Check that the code you were given is <code>{deviceCode.trim().toUpperCase()}</code>.</p>
         <p class="hint" data-testid="device-own">It can then publish pages and reply to comments for you. What it publishes stays private until you share it. You can disconnect it in Settings, under Agents &amp; machines.{#if legal}{" "}<span class="legal">What it does here is yours under the <a href={legal.terms_url} target="_blank" rel="noopener">Terms of Service</a>.</span>{/if}</p>
         <div class="acts"><button class="primary" type="button" disabled={busy} onclick={() => decide(true)}>Approve</button><button type="button" disabled={busy} onclick={() => decide(false)}>Deny</button></div>
         {#if onward || back}<p class="hint" data-testid="device-return">{onward ? "Approving opens the page." : ""}{onward && back ? " Denying takes" : back ? "Approving or denying takes" : ""}{back ? ` you back to ${new URL(back).host}.` : ""}</p>{/if}
       {:else if device}
-        <p><strong>{device.client_name}</strong>{isApp ? ", the Clax app," : ","} from {device.peer_ip || "an unknown address"}, asks to publish here as you, <strong>{me.person.display_name ?? "you"}</strong>.{#if !own}{" "}Check that it shows the code <code>{deviceCode.trim().toUpperCase()}</code>.{/if}</p>
+        <p><strong>{device.client_name}</strong>{isApp ? ", the Clax app," : ","} from {device.peer_ip || "an unknown address"}, asks to publish here as you, <strong>{me.person.display_name ?? "you"}</strong>. Check that it shows the code <code>{deviceCode.trim().toUpperCase()}</code>.</p>
         {#if !device.same_address}<p class="now" data-testid="other-address">It asked from another address than this browser's. Approve only if you started this sign-in yourself, just now, on that machine: anyone who sent you this link would publish as you.</p>{/if}
         <p class="hint" data-testid={isApp ? "device-app" : undefined}>It gets an agent token of yours: {isApp ? "what it publishes is yours, within your rights, and an app it publishes stays private until you share it." : "what it publishes is yours, within your rights, and stays private until you share it."}{#if isApp}{" "}As the Clax app, it may also change who can see or edit the pages you made{me.person.owner ? " and, as the owner, any page on this site" : ""}, and whether anyone may comment on them.{/if} It shows on People{isApp ? " among your devices" : ""}, where you can revoke it.{#if legal}{" "}<span class="legal">What it does here is yours under the <a href={legal.terms_url} target="_blank" rel="noopener">Terms of Service</a>.</span>{/if}</p>
         <div class="acts"><button class="primary" type="button" disabled={busy} onclick={() => decide(true)}>Approve</button><button type="button" disabled={busy} onclick={() => decide(false)}>Deny</button></div>

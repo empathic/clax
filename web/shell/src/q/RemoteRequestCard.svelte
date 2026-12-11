@@ -19,13 +19,16 @@
   import { type Held, Refused } from "../held";
   import { refusal } from "../people/refusal";
   import { remoteRequestTitle } from "./inbox-model";
-  import { type RemoteAnswer, answerRemote, pageOnOrigin, toApproval } from "./remote-api";
+  import Leaving from "../ui/Leaving.svelte";
+  import { type Approval, type RemoteAnswer, answerRemote, pageOnOrigin, toApproval } from "./remote-api";
 
   let { item, now }: { item: InboxItem; now?: Date } = $props();
   // The request as an answer made here left it, until the item says so.
   let made = $state<InboxRemoteRequest["status"] | "connecting" | null>(null);
+  // The approval a Continue led to: its code is shown here before the tab goes.
+  let approval = $state<Approval | null>(null);
   // The approval page, when it would not send this tab back here.
-  let page = $state<string | null>(null);
+  const page = $derived(approval && !approval.comes_back ? approval.url : null);
   let busy = $state(false);
   let err = $state<string | null>(null);
   // An answer held for the owner's confirmation, until it is made again.
@@ -43,12 +46,12 @@
 
   async function answer(a: RemoteAnswer) {
     if (!r || busy) return;
-    busy = true; err = null; page = null;
+    busy = true; err = null; approval = null;
     try {
       const res = await answerRemote(r.id, a, waiting?.answer === a ? waiting.held.id : undefined);
       waiting = null;
       if (a === "connect") {
-        page = toApproval(res, pageOnOrigin(r));
+        approval = toApproval(res, pageOnOrigin(r));
         made = "connecting";
       } else {
         made = res.request.status;
@@ -78,7 +81,12 @@
       <button type="button" class="ghost" disabled={busy} onclick={() => answer("never")}>Never for this Clax</button>
     </div>
   {:else}
-    <p class="outcome" role="status">{outcome}</p>
+    {#if status === "connecting" && approval?.code}<p class="meta" data-testid="connect-code">{r?.name ?? "The other Clax"} will show the code <code>{approval.code}</code>. Check that it matches before you approve.</p>{/if}
+    {#if status === "connecting" && approval?.comes_back}
+      <Leaving to={approval.url} what={`Opening ${r?.name ?? "the other Clax"}`} />
+    {:else}
+      <p class="outcome" role="status">{outcome}</p>
+    {/if}
     {#if page}<p class="meta">Open the approval page: <a href={page} target="_blank" rel="noopener noreferrer">{page}</a></p>{/if}
   {/if}
   {#if err}<p class="err" role="alert">{err}</p>{/if}

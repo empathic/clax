@@ -26,7 +26,7 @@
   import Leaving from "../ui/Leaving.svelte";
   import ThemeSwitch from "../ui/ThemeSwitch.svelte";
   import { remoteRequestWho } from "./inbox-model";
-  import { type RemoteAnswer, answerRemote, pageOnOrigin, remoteRequestItem, toApproval, waitRemote } from "./remote-api";
+  import { type Approval, type RemoteAnswer, answerRemote, pageOnOrigin, remoteRequestItem, toApproval, waitRemote } from "./remote-api";
 
   const asked = new URLSearchParams(location.search);
   const id = asked.get("connect") ?? "";
@@ -36,7 +36,8 @@
   // Undefined while it is read; null once it is not found.
   let item = $state<InboxItem | null | undefined>(undefined);
   let status = $state<InboxRemoteRequest["status"] | "connecting" | "approving" | null>(null);
-  let page = $state<string | null>(null);
+  // The approval a Continue led to: its code is shown here before the tab goes.
+  let approval = $state<Approval | null>(null);
   // The page this tab is about to go on to.
   let going = $state<string | null>(null);
   let busy = $state(false);
@@ -71,9 +72,9 @@
       const res = await answerRemote(r.id, a, waiting?.answer === a ? waiting.held.id : undefined);
       waiting = null;
       if (a === "connect") {
-        page = toApproval(res, onward);
-        status = page ? "approving" : "connecting";
-        if (page) void settle(true).catch(x => { err = refusal(x); });
+        approval = toApproval(res, onward);
+        status = approval && !approval.comes_back ? "approving" : "connecting";
+        if (status === "approving") void settle(true).catch(x => { err = refusal(x); });
       } else {
         status = res.request.status;
       }
@@ -100,6 +101,10 @@
   });
 </script>
 
+{#snippet code()}
+  {#if approval?.code}<p class="code" data-testid="connect-code">{name} will show the code <code>{approval.code}</code>. Check that it matches before you approve.</p>{/if}
+{/snippet}
+
 <header class="gbar">
   <a href="/" class="home" aria-label="Gallery"><span class="mark" data-size="bar" role="img" aria-label="Clax"><svg class="mk" viewBox="0 0 40 24" aria-hidden="true" focusable="false"><path class="l" d="M2 2.5a9.5 9.5 0 0 1 0 19" fill="none" stroke-width="4.2"/><path class="r" d="M38 2.5a9.5 9.5 0 0 0 0 19" fill="none" stroke-width="4.2"/><circle cx="20" cy="12" r="2.6"/></svg></span></a><h1>Clax</h1><span class="gsp"></span><ThemeSwitch />
 </header>
@@ -123,7 +128,11 @@
           <span class="others"><button type="button" class="ghost" disabled={busy} onclick={() => answer("not_now")}>Not now</button><button type="button" class="ghost" disabled={busy} onclick={() => answer("never")}>Never for this Clax</button></span>
         </div>
       {:else if status === "approving"}
-        <p class="outcome" role="status">Approve on {name}: <a href={page} target="_blank" rel="noopener noreferrer">open its approval page</a>. This page goes on once you do.</p>
+        {@render code()}
+        <p class="outcome" role="status">Approve on {name}: <a href={approval?.url} target="_blank" rel="noopener noreferrer">open its approval page</a>. This page goes on once you do.</p>
+      {:else if status === "connecting" && approval}
+        {@render code()}
+        <Leaving to={approval.url} what={`Opening ${name}`} />
       {:else if status === "connecting"}
         <p class="outcome" role="status">{came === "approved" ? `Connecting to ${name}…` : came === "denied" ? "Telling the agent…" : `Taking you to ${name} to approve…`}</p>
       {:else if status === "connected"}

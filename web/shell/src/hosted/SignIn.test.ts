@@ -86,10 +86,9 @@ describe("returning to the Clax that asked", () => {
     const assign = vi.spyOn(nav, "assign").mockImplementation(() => {});
     const m = await approvalPage(null, false, to);
     expect(m.root.textContent).toContain("Approving or denying takes you back to localhost:7480.");
-    // Sent here by the person's own Clax: plain words, no code to compare, no address.
-    expect(m.root.textContent).toContain("Clax on Pixel wants to work on your pages here as you, Sam.");
+    // Sent here by the person's own Clax, which showed them the code first: fewer words, the code, no address.
+    expect(m.root.textContent).toContain("Clax on Pixel wants to work on your pages here as you, Sam. Check that the code you were given is WXYZ-4821.");
     expect(m.root.querySelector('[data-testid="device-own"]')!.textContent).toContain("What it publishes stays private until you share it.");
-    expect(m.root.textContent).not.toContain("WXYZ-4821");
     expect(m.root.textContent).not.toContain("203.0.113.9");
     await press(m, "Approve");
     expect(assign).toHaveBeenCalledWith("http://localhost:7480/a/x?publish=1&clax_signin=approved");
@@ -106,7 +105,7 @@ describe("returning to the Clax that asked", () => {
     const assign = vi.spyOn(nav, "assign").mockImplementation(() => {});
     // The agent, or `clax remote add`, opened this page from this browser's address and gave the person the code.
     const m = await approvalPage(null, false, null);
-    expect(m.root.textContent).toContain("Clax on Pixel wants to work on your pages here as you, Sam. Check that the code it gave you is WXYZ-4821.");
+    expect(m.root.textContent).toContain("Clax on Pixel wants to work on your pages here as you, Sam. Check that the code you were given is WXYZ-4821.");
     expect(m.root.textContent).not.toContain("203.0.113.9");
     expect(m.root.querySelector('[data-testid="device-return"]')).toBeNull();
     await press(m, "Approve");
