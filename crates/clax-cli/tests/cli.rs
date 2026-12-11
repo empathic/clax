@@ -252,6 +252,8 @@ fn version_tags_are_published_edited_and_filtered_from_the_command_line() {
             "publish",
             "--port",
             "0",
+            "--contract",
+            "clax@1.0",
             "--version-tag",
             "v1.0",
             "--version-tag",

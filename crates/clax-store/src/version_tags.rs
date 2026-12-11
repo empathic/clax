@@ -384,6 +384,7 @@ mod tests {
         PublishRequest {
             title: title.map(str::to_string),
             files,
+            contract: Some("clax@1.0".into()),
             version_tags: tags.iter().map(|s| s.to_string()).collect(),
             ..Default::default()
         }
