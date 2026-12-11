@@ -456,13 +456,13 @@ describe("clax Pi extension", () => {
     });
   });
 
-  it("refuses a new artifact that declares no root contract, saying how to declare one", async () => {
+  it("says which root contract a new artifact that declares none was given", async () => {
     const { pi, ctx } = load(daemon.home, "pi-undeclared");
     const res = await pi.callTool("clax_publish", { html: "<title>Undeclared</title>" }, ctx);
-    expect(res.isError).toBe(true);
-    const { error } = json(res) as { error: { code: string; message: string } };
-    expect(error.code).toBe("contract_required");
-    expect(error.message).toContain(`"contract": "clax@1.0" in clax.json, or pass contract`);
+    expect(res.isError).toBeFalsy();
+    const { warnings } = json(res) as { warnings: string[] };
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain(`served under "clax@1.0"`);
   });
 
   it("registers a new session when its session was ended under it, and publishes", async () => {

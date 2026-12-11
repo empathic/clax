@@ -75,10 +75,11 @@ dark mode, and on a phone:
   `capability_disabled`: the app opens no WebSocket), so pages must handle
   `false` and errors and work without them. Declare no top-level `clax` of
   your own: it hides `window.clax`.
-- Every version declares the root contract its page is written against,
+- Every version names the root contract its page is written against,
   `clax@1.0`, as `"contract"` in its `clax.json` (a publish writes it from
-  its `contract` argument, and a later version carries the previous one's);
-  a version that would have none is refused `contract_required`.
+  its `contract` argument, and a later version carries the previous one's).
+  Name it: a new page that names none is given one, `clax@1.0`, or the
+  legacy `claude@0.3` (`window.claude`) when its text calls that.
 - Supporting files (stylesheets, scripts, images, data) are referenced with
   relative paths, for example `<link rel="stylesheet" href="style.css">`, and
   published under the same relative path in `files`. Do not use absolute
@@ -179,10 +180,11 @@ Arguments:
   "Runtime capabilities").
 - `contract` (string, optional): the root contract the page is written
   against, `clax@1.0`, written as `"contract"` in the version's `clax.json`.
-  A new artifact needs one, here or in a `clax.json` among `files`; an
-  update without one carries the previous version's, and an update of a
-  page published before root contracts must pass it, or the publish is
-  refused `contract_required`.
+  A new artifact names one, here or in a `clax.json` among `files`; an
+  update without one carries the previous version's. A page published
+  before root contracts stays on the legacy runtime (`claude@0.3`:
+  `window.claude`) until an update passes `clax@1.0`, with its calls
+  ported to `window.clax`.
 
 Returns `artifact_id`, `url` (for the person), `version` (the new version
 number), `title`, `files` (the published paths), `note`, `note_truncated`, and
@@ -631,12 +633,12 @@ Declare the contract the page is written against and what it uses in
 or pass `contract` and the inner object as `capabilities` on `publish` and
 Clax writes the file. The `capabilities` object is the full set: passing it
 replaces the stored one, omitting it (and any `clax.json`) keeps it, and
-`{}` clears it. Every new version declares the contract: a new page names
+`{}` clears it. Every new version names the contract: a new page names
 it (in `clax.json` or as `contract`), a later publish naming neither
-carries the previous version's `clax.json`, and a version left without one
-is refused (`contract_required`). A `capabilities`
-or `contract` argument that differs from the `clax.json` sent with it is
-refused (`manifest_mismatch`). A capability's config may name its
+carries the previous version's, and a version that would be left without
+one is given one (the publish's `warnings` say which). A `capabilities`
+or `contract` argument that differs from what the `clax.json` sent with it
+names is refused (`manifest_mismatch`). A capability's config may name its
 `version`, `"<major>.<minor>"`: written against that major, needing at
 least that minor, as `{"db": {"version": "1.0"}}`. Omitted, it is `1.0`,
 the capability's first version, never the latest: declare one only to opt

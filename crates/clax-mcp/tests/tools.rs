@@ -148,16 +148,15 @@ async fn publish_passes_the_root_contract() {
         }))
         .await);
     assert_eq!(e["error"]["code"], "contract_unsupported", "{e}");
-    // A new artifact that declares none is refused, saying how to declare.
-    let e = err(t
+    // A new artifact that declares none is given one, and told which.
+    let made = ok(t
         .publish(Parameters(PublishArgs {
             contract: None,
             ..html("Undeclared", "<p>1")
         }))
         .await);
-    assert_eq!(e["error"]["code"], "contract_required", "{e}");
-    let message = e["error"]["message"].as_str().unwrap();
-    assert!(message.contains("or pass contract"), "{message}");
+    let said = made["warnings"][0].as_str().expect("said which root");
+    assert!(said.contains("served under \"clax@1.0\""), "{said}");
 }
 
 #[tokio::test]

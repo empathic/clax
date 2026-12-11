@@ -31,7 +31,19 @@ impl Version {
     /// `1.0`: every capability's first version, and the version of a
     /// capability that declares none.
     pub const FIRST: Version = Version { major: 1, minor: 0 };
+
+    /// The legacy root, [`LEGACY_ROOT`]: the claude.ai contract as Clax
+    /// extended it (`web/contract/0.3.0/`), which the page runtime serves
+    /// as a mapping over the latest `clax@` one (`window.claude` beside
+    /// `window.clax`).
+    pub const LEGACY: Version = Version { major: 0, minor: 3 };
 }
+
+/// The wire form of the legacy root ([`Version::LEGACY`]): what a
+/// `clax.json` or a `contract` argument names to be served `window.claude`.
+/// A version that names no contract at all (every one published before
+/// root contracts) is served the same.
+pub const LEGACY_ROOT: &str = "claude@0.3";
 
 /// A version that is not `<major>.<minor>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,30 +85,78 @@ impl fmt::Display for Version {
     }
 }
 
-/// The root contract a wire value names: `clax@1.0` is `Some(1.0)`;
-/// anything else (a legacy stored value such as `0.3.0`, a malformed one)
-/// is `None`.
+/// The root contract a wire value names: `clax@1.0` is `Some(1.0)` and
+/// [`LEGACY_ROOT`] is `Some(Version::LEGACY)`; anything else (a legacy
+/// stored value such as `0.3.0`, a malformed one, `clax@0.3`) is `None`.
 #[must_use]
 pub fn parse_root(s: &str) -> Option<Version> {
-    s.strip_prefix(ROOT)?.strip_prefix('@')?.parse().ok()
+    if s == LEGACY_ROOT {
+        return Some(Version::LEGACY);
+    }
+    s.strip_prefix(ROOT)?
+        .strip_prefix('@')?
+        .parse()
+        .ok()
+        .filter(|v| *v != Version::LEGACY)
 }
 
-/// The wire form of root contract `v`: `clax@<v>`.
+/// The wire form of root contract `v`: `clax@<v>`, or [`LEGACY_ROOT`].
 #[must_use]
 pub fn root_wire(v: Version) -> String {
-    format!("{ROOT}@{v}")
+    if v == Version::LEGACY {
+        LEGACY_ROOT.to_string()
+    } else {
+        format!("{ROOT}@{v}")
+    }
+}
+
+/// `root` when it is a `clax@` root: `None` for the legacy one, named
+/// ([`Version::LEGACY`]) or not.
+#[must_use]
+pub fn clax_root(root: Option<Version>) -> Option<Version> {
+    root.filter(|v| *v != Version::LEGACY)
+}
+
+/// The root a write that declares none, to an artifact with no version to
+/// carry one from, is given: the legacy one when its page text calls the
+/// legacy runtime ([`legacy_calls_in`]), else `clax@1.0`, the root of a
+/// writer that knows of none.
+#[must_use]
+pub fn infer(files: &std::collections::BTreeMap<String, crate::publish::FileChange>) -> Version {
+    if legacy_calls_in(files).is_empty() {
+        Version::FIRST
+    } else {
+        Version::LEGACY
+    }
+}
+
+/// What a publish answers when its version's root was not declared but
+/// worked out, `root`: which one, why, and how to choose another.
+#[must_use]
+pub fn inferred_notice(root: Version) -> String {
+    if root == Version::LEGACY {
+        format!(
+            "no contract was declared, so this version is served under \"{LEGACY_ROOT}\" (written into clax.json): window.claude, as a mapping over window.clax. To move the page to \"{}\", pass contract; {PORT_LEGACY}",
+            root_wire(Version::FIRST)
+        )
+    } else {
+        format!(
+            "no contract was declared, so this version is served under \"{}\" (written into clax.json); pass contract, or name it in clax.json, to choose",
+            root_wire(root)
+        )
+    }
 }
 
 /// Whether a write declaring root `declared` changes the root an artifact
 /// stores, `stored` (its `contract_version`: `clax@<major>.<minor>`, or a
 /// legacy value such as `0.3.0`), in the sense `admin_only` gates: a move
-/// from one `clax@` root to another, a minor included. That is a change of
+/// from one `clax@` root to another, a minor included, or from a `clax@`
+/// root to the legacy one ([`LEGACY_ROOT`]). That is a change of
 /// the declaration, which the artifact's administrator alone makes, as for
 /// its capabilities. `None` declares no root (the previous version's is
 /// carried, or a restore brings a legacy version back): no change. A
-/// legacy artifact's first `clax@` root is no change either: every new
-/// version must name one (`contract_required`), so it is an editor's to
-/// name.
+/// legacy artifact's first `clax@` root is no change either: it is an
+/// editor's to name.
 #[must_use]
 pub fn changes_root(declared: Option<Version>, stored: &str) -> bool {
     match (declared, parse_root(stored)) {
@@ -106,14 +166,16 @@ pub fn changes_root(declared: Option<Version>, stored: &str) -> bool {
 }
 
 /// The bridge tag's `data-contract` for a version whose `clax.json`
-/// declares root `root` ([`crate::manifest::root_of`]): `clax@<root>`, or
-/// [`crate::model::LEGACY_CONTRACT`] for a version that declares none (no
-/// `clax.json`, or one naming no `contract`: every version published
-/// before root contracts among them). Each version is served under its
-/// own root, whatever the artifact's stored one is now.
+/// declares root `root` ([`crate::manifest::root_of`]), and what an
+/// artifact stores as the root of such a version: `clax@<root>`, or
+/// [`crate::model::LEGACY_CONTRACT`] for a version of the legacy root,
+/// named ([`LEGACY_ROOT`]) or not (no `clax.json`, or one naming no
+/// `contract`: every version published before root contracts among
+/// them). Each version is served under its own root, whatever the
+/// artifact's stored one is now.
 #[must_use]
 pub fn stamp(root: Option<Version>) -> String {
-    root.map_or_else(|| crate::model::LEGACY_CONTRACT.to_string(), root_wire)
+    clax_root(root).map_or_else(|| crate::model::LEGACY_CONTRACT.to_string(), root_wire)
 }
 
 /// The capability a declared name's versions are those of: `self` is the
@@ -225,33 +287,10 @@ fn unsupported(asked: &str, served: &Served, name: &str) -> CoreError {
     )
 }
 
-/// `contract_required`: a new version must declare its root contract, and
-/// this one would have none (no `clax.json`, or one naming no
-/// `contract`). `what` names the write (`this publish`, `pushed commit
-/// 1a2b3c4d5e6f`); the message says how to declare. When
-/// `legacy_page` (the previous version declares no root, or the write's
-/// files call the legacy runtime, [`legacy_calls`]), it also says that
-/// `clax@1.0` serves no `window.claude` and how to port the page's calls
-/// ([`PORT_LEGACY`]).
-#[must_use]
-pub fn required(what: &str, legacy_page: bool) -> CoreError {
-    let port = if legacy_page {
-        format!("; {PORT_LEGACY}")
-    } else {
-        String::new()
-    };
-    CoreError::invalid(
-        "contract_required",
-        format!(
-            "{what} would make a version with no root contract; every new version declares one: put \"contract\": \"{}\" in clax.json, or pass contract{port}",
-            root_wire(Version::FIRST)
-        ),
-    )
-}
-
 /// How a page written for the legacy runtime moves to `clax@1.0`, which
-/// serves no `window.claude`: the words of a `contract_required` refusal
-/// on such a page and of a publish's warning ([`legacy_warning`]).
+/// serves no `window.claude`: the words of a publish's warning
+/// ([`legacy_warning`]) and of its notice of a root worked out for it
+/// ([`inferred_notice`]).
 pub const PORT_LEGACY: &str = "clax@1.0 serves no window.claude, so port the page's calls to window.clax: `await window.claude.use(\"x\")` becomes `window.clax.x` once `await clax.x.available` is true, and `claude.assetUrl(id)` becomes `clax.assetUrl(id)`";
 
 /// Whether `line` calls the legacy runtime: `window.claude`,
@@ -342,9 +381,11 @@ pub fn legacy_warning(calls: &[String]) -> Option<String> {
 /// # Errors
 /// `contract_unsupported` naming the root or the capability, the version
 /// asked and the versions served; `invalid_manifest` when a capability
-/// declares a `version` with no root contract in force (capability
-/// versions belong to the root contract `clax@1.0` and later).
+/// declares a `version` with no `clax@` root in force (capability
+/// versions belong to the root contract `clax@1.0` and later; the legacy
+/// root, which is always served, has none).
 pub fn check(root: Option<Version>, caps: &Value, served: &Served) -> Result<()> {
+    let root = clax_root(root);
     if let Some(v) = root
         && served.satisfies(ROOT, v).is_none()
     {
@@ -365,7 +406,7 @@ pub fn check(root: Option<Version>, caps: &Value, served: &Served) -> Result<()>
             return Err(CoreError::invalid(
                 "invalid_manifest",
                 format!(
-                    "capabilities.{name}.version needs a root contract: declare \"contract\": \"{}\" in clax.json, or pass contract",
+                    "capabilities.{name}.version needs a clax@ root contract: declare \"contract\": \"{}\" in clax.json, or pass contract",
                     root_wire(Version::FIRST)
                 ),
             ));
@@ -543,41 +584,65 @@ mod tests {
     }
 
     #[test]
-    fn the_latest_root_is_the_highest_served_and_a_missing_one_names_how_to_declare() {
+    fn the_latest_root_is_the_highest_served() {
         let s = Served::from_json(r#"{"clax": ["2.1", "1.4"]}"#).unwrap();
         assert_eq!(s.latest_root(), v("2.1"));
-        let e = required("this publish", false);
-        assert!(
-            matches!(
-                e,
-                CoreError::Invalid {
-                    code: "contract_required",
-                    ..
-                }
-            ),
-            "{e:?}"
-        );
-        assert_eq!(
-            e.to_string(),
-            "this publish would make a version with no root contract; every new version declares one: put \"contract\": \"clax@1.0\" in clax.json, or pass contract"
-        );
     }
 
     #[test]
-    fn a_refusal_on_a_legacy_page_says_how_to_port_its_window_claude_calls() {
-        let e = required("this publish", true).to_string();
-        assert!(
-            e.contains("put \"contract\": \"clax@1.0\" in clax.json"),
-            "{e}"
+    fn the_legacy_root_has_a_name_and_is_served_as_unnamed_legacy_versions_are() {
+        assert_eq!(parse_root("claude@0.3"), Some(Version::LEGACY));
+        assert_eq!(root_wire(Version::LEGACY), "claude@0.3");
+        assert_eq!(parse_root("clax@0.3"), None);
+        assert_eq!(stamp(Some(Version::LEGACY)), "0.3.0");
+        assert_eq!(clax_root(Some(Version::LEGACY)), None);
+        assert_eq!(clax_root(Some(Version::FIRST)), Some(Version::FIRST));
+        // Always served, with no capability versions; naming it on a
+        // `clax@` page is a change of the root.
+        let s = Served::from_json(r#"{"clax": ["1.0"], "db": ["1.0"]}"#).unwrap();
+        assert_eq!(
+            code(check(Some(Version::LEGACY), &json!({"db": {}}), &s)),
+            None
         );
-        assert!(e.contains("clax@1.0 serves no window.claude"), "{e}");
-        assert!(
-            e.contains("`await window.claude.use(\"x\")` becomes `window.clax.x` once `await clax.x.available` is true"),
-            "{e}"
+        assert_eq!(
+            code(check(
+                Some(Version::LEGACY),
+                &json!({"db": {"version": "1.0"}}),
+                &s
+            )),
+            Some("invalid_manifest")
         );
+        assert!(changes_root(Some(Version::LEGACY), "clax@1.0"));
+        assert!(!changes_root(Some(Version::LEGACY), "0.3.0"));
+    }
+
+    #[test]
+    fn an_undeclared_root_is_worked_out_from_the_pages_calls() {
+        use crate::publish::{DecodedFile, FileChange};
+        let page = |html: &str| {
+            std::collections::BTreeMap::from([(
+                "index.html".to_string(),
+                FileChange::Put(DecodedFile {
+                    bytes: html.as_bytes().to_vec(),
+                    content_type: "text/html".into(),
+                }),
+            )])
+        };
+        assert_eq!(
+            infer(&page("<script>clax.db.available</script>")),
+            Version::FIRST
+        );
+        assert_eq!(
+            infer(&page("<script>await window.claude.use(\"db\")</script>")),
+            Version::LEGACY
+        );
+        let n = inferred_notice(Version::FIRST);
+        assert!(n.contains("served under \"clax@1.0\""), "{n}");
+        let n = inferred_notice(Version::LEGACY);
+        assert!(n.contains("served under \"claude@0.3\""), "{n}");
         assert!(
-            e.contains("`claude.assetUrl(id)` becomes `clax.assetUrl(id)`"),
-            "{e}"
+            n.contains("`claude.assetUrl(id)` becomes `clax.assetUrl(id)`"),
+            "{n}"
         );
     }
 

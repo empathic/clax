@@ -8,9 +8,8 @@
 //!   authors; its capabilities are the declaration the source version was
 //!   published under ([`Store::version_capabilities`]), and its root
 //!   contract is the source version's own ([`Store::version_root`]), not
-//!   the source artifact's stored one; a version that declares none
-//!   (legacy) is not forked (`contract_required`), as every new version
-//!   declares one. Its creator, and version 1's publisher, is the
+//!   the source artifact's stored one, the legacy root for a version
+//!   that names none. Its creator, and version 1's publisher, is the
 //!   forking person (`artifacts.person`, `versions.person`), and version 1
 //!   is the forking session's when an agent forks.
 //! - Its content comes from [`ContentStore::fork`]: a backend that keeps
@@ -153,16 +152,10 @@ impl Store {
             }
             files.insert(path.clone(), meta);
         }
-        // The root the source version is served under. A fork is a new
-        // artifact, whose version 1 must declare one as every new version
-        // does: a legacy version is not forked.
-        let Some(root) = self.version_root(from, n).await? else {
-            return Err(clax_core::contract::required(
-                &format!("version {n} declares no root contract, so forking it"),
-                false,
-            ));
-        };
-        let contract = clax_core::contract::root_wire(root);
+        // The root the source version is served under, which the fork's
+        // version 1, the same files, is served under too: the legacy one
+        // for a version that names none.
+        let contract = clax_core::contract::stamp(self.version_root(from, n).await?);
         let note = fork_note(from.as_str(), n);
         let meta = self.publisher_meta(person, session_id, None)?;
         let paths: Vec<&str> = files.keys().map(String::as_str).collect();
@@ -635,26 +628,13 @@ mod tests {
     }
 
     #[test]
-    fn a_legacy_version_is_not_forked_and_a_rooted_one_is() {
+    fn a_fork_is_served_under_its_source_versions_root_legacy_included() {
         let (_d, st) = store();
         let src = publish(&st, None, &[("index.html", "<p>one")]);
         publish(&st, Some(&src), &[("index.html", "<p>two")]);
         st.make_legacy_for_test(&src, 1);
-        let before = st.list_artifacts().unwrap().len();
-        let e = st
-            .fork_artifact(DAEMON, &src, Some(1), None, None)
-            .unwrap_err();
-        assert!(
-            matches!(
-                e,
-                clax_core::CoreError::Invalid {
-                    code: "contract_required",
-                    ..
-                }
-            ),
-            "{e:?}"
-        );
-        assert_eq!(st.list_artifacts().unwrap().len(), before, "nothing made");
+        let (fork, _) = st.fork_artifact(DAEMON, &src, Some(1), None, None).unwrap();
+        assert_eq!(fork.contract_version, clax_core::model::LEGACY_CONTRACT);
         let (fork, _) = st.fork_artifact(DAEMON, &src, Some(2), None, None).unwrap();
         assert_eq!(fork.contract_version, "clax@1.0");
     }

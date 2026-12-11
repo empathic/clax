@@ -1239,25 +1239,19 @@ async fn a_pushed_clax_json_declares_the_version_as_a_publish_would() {
     assert_eq!(reconcile().await, 0);
     assert_eq!(f.refusals(), [(bad, "invalid_manifest".to_string())]);
     // Removing it, or a manifest naming no root contract, leaves the
-    // version no root: no version.
+    // version no root: a version of the legacy root, as its tree is.
+    let root = || f.st.get_artifact(&f.id).unwrap().unwrap().contract_version;
     f.git.text(&f.clone, &["rm", "-q", "clax.json"]).await;
     f.commit("Remove the manifest").await;
     f.push_as(Pusher::default()).await;
-    let removed = f.git.text(&f.clone, &["rev-parse", "HEAD"]).await;
-    assert_eq!(reconcile().await, 0);
-    assert_eq!(
-        f.refusals().last(),
-        Some(&(removed, "contract_required".to_string()))
-    );
+    assert_eq!(reconcile().await, 1);
+    assert_eq!((caps(3), root().as_str()), (serde_json::json!({}), "0.3.0"));
     f.write("clax.json", r#"{"capabilities": {}}"#);
     f.commit("No root").await;
     f.push_as(Pusher::default()).await;
-    let rootless = f.git.text(&f.clone, &["rev-parse", "HEAD"]).await;
-    assert_eq!(reconcile().await, 0);
-    assert_eq!(
-        f.refusals().last(),
-        Some(&(rootless, "contract_required".to_string()))
-    );
+    assert_eq!(reconcile().await, 1);
+    assert_eq!(root(), "0.3.0");
+    assert_eq!(f.refusals().len(), 1, "neither is refused");
     // Declaring nothing is a manifest declaring no capabilities.
     f.write(
         "clax.json",
@@ -1266,7 +1260,10 @@ async fn a_pushed_clax_json_declares_the_version_as_a_publish_would() {
     f.commit("Declare nothing").await;
     f.push_as(Pusher::default()).await;
     assert_eq!(reconcile().await, 1);
-    assert_eq!(caps(3), serde_json::json!({}));
+    assert_eq!(
+        (caps(5), root().as_str()),
+        (serde_json::json!({}), "clax@1.0")
+    );
     // A person who did not make the page changes contents, not its
     // declaration.
     let rae = person(&f.st, "Rae");
@@ -1288,9 +1285,9 @@ async fn a_pushed_clax_json_declares_the_version_as_a_publish_would() {
     f.commit("Rae's page, declaring what is in force").await;
     f.push_as(as_person(&rae)).await;
     assert_eq!(reconcile().await, 1);
-    assert_eq!(caps(4), serde_json::json!({}));
+    assert_eq!(caps(6), serde_json::json!({}));
     assert_eq!(
-        f.read(4, "clax.json").await.as_deref(),
+        f.read(6, "clax.json").await.as_deref(),
         Some(r#"{"contract": "clax@1.0", "capabilities": {}}"#)
     );
 }
@@ -1410,16 +1407,15 @@ async fn a_push_refused_on_a_page_whose_capabilities_no_file_holds_names_them() 
         )
     };
     let keeps = r#"{"contract": "clax@1.0", "capabilities": {"db":{}}}"#;
-    // A clone with no clax.json: the commit names no root, and the
-    // refusal says which clax.json keeps the capabilities.
+    // A clone with no clax.json: the commit names no root, and is a
+    // version of the legacy root with the capabilities as they are.
     f.git.text(&f.clone, &["rm", "-q", "clax.json"]).await;
     f.write("index.html", "<p>rae</p>");
     f.commit("Rae's page, no manifest").await;
     f.push_as(as_person(&rae)).await;
-    assert_eq!(reconcile().await, 0);
-    let (reason, message) = last();
-    assert_eq!(reason, "contract_required");
-    assert!(message.contains(keeps), "{message}");
+    assert_eq!(reconcile().await, 1);
+    assert_eq!(stored().contract_version, "0.3.0");
+    assert_eq!(stored().capabilities, serde_json::json!({"db": {}}));
     // A clax.json naming clax@1.0 that drops db is the maker's: the
     // refusal names the capabilities too.
     f.write(
