@@ -192,7 +192,11 @@ async fn latest_names_the_current_version_and_is_revalidated() {
     assert_eq!(res.text().await.unwrap(), "c{}");
     assert_site_404(&ts, &id, "/_clax/v/latest/missing.css").await;
     // latest has one spelling.
-    for path in ["/_clax/v/Latest/", "/_clax/v/LATEST/", "/_clax/v/latest%20/"] {
+    for path in [
+        "/_clax/v/Latest/",
+        "/_clax/v/LATEST/",
+        "/_clax/v/latest%20/",
+    ] {
         assert_site_404(&ts, &id, path).await;
     }
 }

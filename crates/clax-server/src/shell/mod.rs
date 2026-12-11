@@ -595,7 +595,8 @@ const VERSIONED_CONTRACT_FILES: &[(&str, &str)] = &[
     (
         "user/1.0/user.d.ts",
         include_str!("../../../../web/contract/user/1.0/user.d.ts"),
-    ),    (
+    ),
+    (
         "webauthn/1.0/webauthn.d.ts",
         include_str!("../../../../web/contract/webauthn/1.0/webauthn.d.ts"),
     ),

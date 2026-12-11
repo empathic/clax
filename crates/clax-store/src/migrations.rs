@@ -6455,15 +6455,9 @@ mod tests {
             super::QUEUE_ACCESS_MIGRATION + 1
         );
         assert!(MIGRATIONS[first + 31].contains("CREATE TABLE credit_purchases ("));
-        assert_eq!(
-            super::ORDERS_MIGRATION,
-            super::PURCHASES_MIGRATION + 1
-        );
+        assert_eq!(super::ORDERS_MIGRATION, super::PURCHASES_MIGRATION + 1);
         assert!(MIGRATIONS[first + 32].contains("CREATE TABLE credit_orders ("));
-        assert_eq!(
-            super::PAYMENT_EVENTS_MIGRATION,
-            super::ORDERS_MIGRATION + 1
-        );
+        assert_eq!(super::PAYMENT_EVENTS_MIGRATION, super::ORDERS_MIGRATION + 1);
         assert!(MIGRATIONS[first + 33].contains("CREATE TABLE payment_events ("));
         assert_eq!(
             super::TAILSCALE_LOGIN_MIGRATION,
@@ -6480,16 +6474,13 @@ mod tests {
             super::REPORTER_VIEW_MIGRATION + 1
         );
         assert!(MIGRATIONS[first + 36].contains("CREATE TABLE installs ("));
-        assert_eq!(
-            super::RESPONDERS_MIGRATION,
-            super::INSTALLS_MIGRATION + 1
-        );
+        assert_eq!(super::RESPONDERS_MIGRATION, super::INSTALLS_MIGRATION + 1);
         assert!(MIGRATIONS[first + 37].contains("CREATE TABLE queue_responders ("));
-        assert_eq!(
-            super::GITHUB_ID_MIGRATION,
-            super::RESPONDERS_MIGRATION + 1
+        assert_eq!(super::GITHUB_ID_MIGRATION, super::RESPONDERS_MIGRATION + 1);
+        assert!(
+            MIGRATIONS[first + 38]
+                .contains("ALTER TABLE queue_member_invites ADD COLUMN github_id INTEGER")
         );
-        assert!(MIGRATIONS[first + 38].contains("ALTER TABLE queue_member_invites ADD COLUMN github_id INTEGER"));
         assert_eq!(MIGRATIONS.len() as u32, super::GITHUB_ID_MIGRATION);
     }
 
