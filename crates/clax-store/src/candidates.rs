@@ -1664,6 +1664,12 @@ impl Store {
         bot: Option<BotCall<'_>>,
         restore: Option<(u32, &[String], Option<clax_core::contract::Version>)>,
     ) -> Result<Made> {
+        // Refused as `record_version_locked` refuses it first, before its
+        // root contract is decided: a declaration may not read or share
+        // with its own artifact.
+        if let Some(caps) = &p.capabilities {
+            clax_core::db::ReadDecl::from_capabilities(caps, id.as_str())?;
+        }
         let current = self.get_artifact(id)?.ok_or(CoreError::NotFound)?;
         if restore.is_none() {
             for path in put_paths(&p) {
