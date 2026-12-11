@@ -13,6 +13,14 @@ beforeEach(() => { history.replaceState(null, "", "/queues/q1"); });
 afterEach(() => { vi.unstubAllGlobals(); document.body.replaceChildren(); });
 
 describe("QueueView", () => {
+  it("names the consumer a report is sent to", async () => {
+    stubFetch({ [`GET ${LIST}?state=active&order=newest`]: { reports: [report(2, { consumer: { id: "k1", name: "ci-fixer" } }), report(1)], next: null } });
+    const m = mount(QueueView, { qid: "q1", queue: QUEUE, nav: () => {} });
+    await settle();
+    expect(m.root.querySelector('[data-id="t2"] .to')!.textContent).toBe("Sent to ci-fixer");
+    expect(m.root.querySelector('[data-id="t1"] .to')).toBeNull();
+  });
+
   it("filters by state tab", async () => {
     const calls = stubFetch({
       [`GET ${LIST}?state=active&order=newest`]: { reports: [report(2), report(1, { state: "claimed" })], next: null },

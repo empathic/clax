@@ -10,6 +10,7 @@ const routes = (o: Record<string, unknown> = {}) => ({
   "GET /api/queues/q1/reports": { reports: [{ state: "open" }, { state: "open" }, { state: "claimed" }], next: null },
   "GET /api/queues/q1/members": { members: [{ public_id: "p1", name: "Alex", role: "admin", maker: true, owner: false }, { public_id: "p2", name: "Mia", role: "triage", maker: false, owner: false }] },
   "GET /api/queues/q1/service-grants": { grants: [] },
+  "GET /api/queues/q1/consumers": { consumers: [] },
   ...o,
 });
 const click = (el: Element | null | undefined) => flush(() => (el as HTMLElement).click());
@@ -66,6 +67,58 @@ describe("Queues", () => {
     click([...secret.querySelectorAll("button")].find(b => b.textContent === "Done"));
     expect(m.root.querySelector(".secret")).toBeNull();
     expect(m.root.textContent).not.toContain("cxq_secret");
+  });
+
+  it("lists the queue's consumers, adds one with its token shown once, changes a mode and deletes one", async () => {
+    const ci = { id: "k1", queue_id: "q1", name: "ci-fixer", mode: "manual", created_at: "2026-12-01T10:00:00Z" };
+    const made = { id: "k2", queue_id: "q1", name: "triager", mode: "auto", created_at: "2026-12-02T10:00:00Z" };
+    let consumers: unknown[] = [ci];
+    const calls = stubFetch(routes({
+      "GET /api/queues/q1/consumers": () => ({ consumers }),
+      "POST /api/queues/q1/consumers": () => { consumers = [ci, made]; return [201, { consumer: made, token: "cxk_secret" }]; },
+      "PATCH /api/queues/q1/consumers/k1": () => { consumers = [{ ...ci, mode: "auto" }, made]; return { consumer: consumers[0] }; },
+      "DELETE /api/queues/q1/consumers/k2": () => { consumers = [{ ...ci, mode: "auto" }]; return {}; },
+    }));
+    vi.stubGlobal("confirm", () => true);
+    const m = mount(Queues, {});
+    await settle();
+    click([...m.root.querySelectorAll("button")].find(b => b.textContent === "Manage"));
+    await settle();
+    const row = (id: string) => m.root.querySelector(`[data-consumer="${id}"]`)!;
+    expect(row("k1").querySelector(".who")!.textContent).toContain("ci-fixer");
+    expect(row("k1").querySelector("select")!.value).toBe("manual");
+    type(m.root.querySelector('input[name="consumer_name"]'), "triager");
+    click(m.root.querySelector('input[name="consumer_auto"]'));
+    click([...m.root.querySelectorAll("button")].find(b => b.textContent === "Add consumer"));
+    await settle();
+    expect(calls.find(c => c.method === "POST")).toMatchObject({ url: "/api/queues/q1/consumers", body: { name: "triager", mode: "auto" } });
+    const secret = m.root.querySelector('[aria-label="New consumer"]')!;
+    expect(secret.textContent).toContain("not shown again");
+    expect(secret.querySelector("code")!.textContent).toBe("cxk_secret");
+    expect(row("k2").querySelector("select")!.value).toBe("auto");
+    click([...secret.querySelectorAll("button")].find(b => b.textContent === "Done"));
+    expect(m.root.textContent).not.toContain("cxk_secret");
+    await flush(() => { const s = row("k1").querySelector("select")!; s.value = "auto"; s.dispatchEvent(new Event("change", { bubbles: true })); });
+    await settle();
+    expect(calls.find(c => c.method === "PATCH")).toMatchObject({ url: "/api/queues/q1/consumers/k1", body: { mode: "auto" } });
+    click([...row("k2").querySelectorAll("button")].find(b => b.textContent === "Delete"));
+    await settle();
+    expect(calls.some(c => c.method === "DELETE" && c.url === "/api/queues/q1/consumers/k2")).toBe(true);
+    expect(m.root.querySelector('[data-consumer="k2"]')).toBeNull();
+  });
+
+  it("says why a consumer's name is refused", async () => {
+    stubFetch(routes({ "POST /api/queues/q1/consumers": [409, { error: { code: "name_taken", message: "a consumer of this queue is named ci-fixer" } }] }));
+    const m = mount(Queues, {});
+    await settle();
+    click([...m.root.querySelectorAll("button")].find(b => b.textContent === "Manage"));
+    await settle();
+    expect(m.root.textContent).toContain("No consumers.");
+    type(m.root.querySelector('input[name="consumer_name"]'), "ci-fixer");
+    click([...m.root.querySelectorAll("button")].find(b => b.textContent === "Add consumer"));
+    await settle();
+    expect(m.root.querySelector('[aria-label="Consumers of Bugs"] .err')!.textContent).toBe("A consumer of this queue is named ci-fixer.");
+    expect(m.root.querySelector('[aria-label="New consumer"]')).toBeNull();
   });
 
   it("limits a new service grant to the queue's preview patterns, and names a limited grant's origins", async () => {

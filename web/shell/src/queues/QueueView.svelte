@@ -7,7 +7,7 @@
   // (`?state=`, which each row's link carries to the report's view). Each
   // row links to the report's view and shows its note,
   // its clip's thumbnail, who filed it, the release they ran, how long ago,
-  // its state and how many fixes it has had. Load more fetches the next
+  // the consumer it is sent to, its state and how many fixes it has had. Load more fetches the next
   // page from the listing's cursor. A tab's list is fetched again, as many
   // pages as it shows, whenever the queue's topic says a report changed and
   // when the stream comes back (one fetch at a time, one more after it when
@@ -158,6 +158,7 @@
                   <span class="who">{reporterName(r)}</span>
                   {#if r.context?.release?.version}<span class="rel">{r.context.release.version}</span>{/if}
                   <time datetime={r.created_at} title={r.created_at}>{relativeTime(r.created_at)}</time>
+                  {#if r.consumer}<span class="to">Sent to {r.consumer.name}</span>{/if}
                 </span>
               </span>
               <span class="side">
