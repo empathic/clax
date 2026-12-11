@@ -1622,6 +1622,10 @@ impl Run<'_> {
     /// or as a new one (`new_key`: its key) with `meta`. In app mode
     /// `new_key` is the key of either. The public artifact's ID and the
     /// version made.
+    ///
+    /// # Errors
+    /// 409 `remote_moved`; the remote's ([`RemoteFail`]), a refusal of the
+    /// version naming it (`version`: its number here).
     async fn send(
         &mut self,
         v: &Outgoing,
@@ -1637,7 +1641,7 @@ impl Run<'_> {
         });
         let res = match &self.target {
             None => {
-                for k in ["description", "icon", "capabilities"] {
+                for k in ["description", "icon"] {
                     if !meta[k].is_null() {
                         body[k] = meta[k].clone();
                     }
@@ -1672,7 +1676,7 @@ impl Run<'_> {
                 let l = self.last.clone().expect("checked");
                 return Err(moved(&l, there));
             }
-            Err(f) => return Err(f.into()),
+            Err(f) => return Err(version_refused(f, v.n, self.app)),
         };
         let tid = remote_id(&res, &self.remote.origin)?;
         // A public Clax that knows the Comments switch answers it on every
@@ -2123,9 +2127,34 @@ pub async fn revoke(remote: &Remote, token: Secret) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// A remote's failure to take local version `n` of a page (an app when
+/// `app`), as this daemon answers it: [`RemoteFail`]'s answer, a refusal
+/// (502 `remote_refused`) naming the version, with the remote's reason
+/// before its code and the version's number as `version`.
+fn version_refused(f: RemoteFail, n: u32, app: bool) -> ApiError {
+    let said = (f.status.is_some() && !f.token_refused()).then(|| {
+        format!(
+            "{} refused version {n} of this {}: {} ({})",
+            f.origin,
+            if app { "app" } else { "page" },
+            f.message,
+            f.code
+        )
+    });
+    let mut e = ApiError::from(f);
+    if let Some(said) = said {
+        e.message = said;
+        e.extra.insert("version".into(), json!(n));
+    }
+    e
+}
+
 /// The metadata a push sends: the artifact's, its text fit to the checks
 /// the public daemon makes (`clax_core::publish::fit_meta_text`), so that
 /// metadata stored before those checks does not refuse the push.
+/// The declaration is not among it: each version sent carries its own in
+/// its `clax.json` ([`rooted`]), which the public daemon reads, and the
+/// artifact's current one is not what an earlier version declared.
 fn outgoing_meta(artifact: &clax_core::model::Artifact) -> Value {
     use clax_core::publish::{
         MAX_DESCRIPTION_CHARS, MAX_ICON_CHARS, MAX_TITLE_CHARS, fit_meta_text,
@@ -2138,11 +2167,6 @@ fn outgoing_meta(artifact: &clax_core::model::Artifact) -> Value {
         "title": title,
         "description": fit(artifact.description.as_deref(), MAX_DESCRIPTION_CHARS),
         "icon": fit(artifact.icon.as_deref(), MAX_ICON_CHARS),
-        "capabilities": artifact
-            .capabilities
-            .as_object()
-            .filter(|m| !m.is_empty())
-            .map(|_| artifact.capabilities.clone()),
     })
 }
 
@@ -2185,6 +2209,30 @@ mod tests {
             assert_eq!(m["title"], "Untitled", "{blank:?}");
             clax_core::publish::require_title(m["title"].as_str()).unwrap();
         }
+    }
+
+    #[test]
+    fn a_refused_version_is_named_and_an_unreached_remote_is_not() {
+        let fail = |status| RemoteFail {
+            origin: "https://clax.invalid".into(),
+            status,
+            code: "file_too_large".into(),
+            message: "'a.bin' exceeds 10 bytes".into(),
+            body: Value::Null,
+        };
+        let e = version_refused(fail(Some(400)), 3, false);
+        assert_eq!((e.status.as_u16(), e.code), (502, "remote_refused"));
+        assert_eq!(
+            e.message,
+            "https://clax.invalid refused version 3 of this page: 'a.bin' exceeds 10 bytes (file_too_large)"
+        );
+        assert_eq!(e.extra["version"], 3);
+        assert_eq!(e.extra["remote_code"], "file_too_large");
+        let e = version_refused(fail(Some(400)), 1, true);
+        assert!(e.message.contains("version 1 of this app"), "{}", e.message);
+        let e = version_refused(fail(None), 3, false);
+        assert_eq!(e.code, "remote_unreachable");
+        assert!(!e.extra.contains_key("version"), "{:?}", e.extra);
     }
 
     /// A remote at a local port that answers every request 200 with a

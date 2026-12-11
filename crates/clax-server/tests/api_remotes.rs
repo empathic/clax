@@ -1433,3 +1433,106 @@ async fn a_push_of_only_legacy_versions_is_still_refused_when_the_public_copy_mo
     assert_eq!((s, code(&v)), (409, "remote_moved"), "{v}");
     assert_eq!(v["error"]["remote_version"].as_u64(), Some(2), "{v}");
 }
+
+/// A public copy is made from a version's own files, `clax.json` among
+/// them: the declaration each public version carries is its own, whatever
+/// the page declares now.
+#[tokio::test]
+async fn a_push_sends_each_version_under_its_own_declaration() {
+    let public = Public::new().await;
+    let local = TestServer::spawn().await;
+    connect(&local, &public).await;
+    let manifest = |caps: Value| json!({"contract": "clax@1.0", "capabilities": caps}).to_string();
+    let (one, two) = (
+        manifest(json!({"db": {}})),
+        manifest(json!({"db": {}, "user": {}})),
+    );
+    let aid = local
+        .publish(
+            "Plan",
+            &[("index.html", "<h1>v1</h1>"), ("clax.json", &one)],
+        )
+        .await["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    version(
+        &local,
+        &aid,
+        1,
+        json!({"files": files(&[("index.html", "<h1>v2</h1>"), ("clax.json", &two)])}),
+        None,
+    )
+    .await;
+    let push = format!("/api/artifacts/{aid}/push");
+    let (s, v) = owner_post(&local, &push, json!({})).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(
+        v["pushed"],
+        json!([{"n": 1, "remote_n": 1}, {"n": 2, "remote_n": 2}]),
+        "{v}"
+    );
+    let rid = v["link"]["remote_artifact_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(public_files(&public, &rid, 1)["clax.json"], one);
+    assert_eq!(public_files(&public, &rid, 2)["clax.json"], two);
+    let id = ArtifactId::parse(&rid).unwrap();
+    assert_eq!(
+        public.ts.store.version_capabilities(&rid, 1).unwrap(),
+        json!({"db": {}})
+    );
+    assert_eq!(
+        public
+            .ts
+            .store
+            .get_artifact(&id)
+            .unwrap()
+            .unwrap()
+            .capabilities,
+        json!({"db": {}, "user": {}})
+    );
+    // An app's public copy made from an earlier version declares that
+    // version's capabilities too.
+    let (s, v) = owner_post(&local, &push, json!({"mode": "new"})).await;
+    assert_eq!(s, 200, "{v}");
+    let other = TestServer::spawn().await;
+    connect(&other, &public).await;
+    let aid = other
+        .publish("App", &[("index.html", "<h1>v1</h1>"), ("clax.json", &one)])
+        .await["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    version(
+        &other,
+        &aid,
+        1,
+        json!({"files": files(&[("index.html", "<h1>v2</h1>"), ("clax.json", &two)])}),
+        None,
+    )
+    .await;
+    let (s, v) = owner_post(
+        &other,
+        &format!("/api/artifacts/{aid}/push"),
+        json!({"mode": "app", "version": 1}),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    let rid = v["link"]["remote_artifact_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let id = ArtifactId::parse(&rid).unwrap();
+    assert_eq!(
+        public
+            .ts
+            .store
+            .get_artifact(&id)
+            .unwrap()
+            .unwrap()
+            .capabilities,
+        json!({"db": {}})
+    );
+}

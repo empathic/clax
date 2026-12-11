@@ -672,6 +672,29 @@ fn contract_argument(argument: Option<&str>) -> Result<Option<crate::contract::V
         .transpose()
 }
 
+/// Where a `capabilities` argument and a `clax.json`'s capabilities
+/// differ, each capability by name: declared by one of them alone, or by
+/// both differently.
+fn apart(argument: &serde_json::Value, file: &serde_json::Value) -> String {
+    let empty = serde_json::Map::new();
+    let (a, f) = (
+        argument.as_object().unwrap_or(&empty),
+        file.as_object().unwrap_or(&empty),
+    );
+    let mut out: Vec<String> = Vec::new();
+    for (k, v) in a {
+        match f.get(k) {
+            None => out.push(format!("\"{k}\" is in the argument alone")),
+            Some(w) if w != v => out.push(format!("\"{k}\" differs")),
+            Some(_) => {}
+        }
+    }
+    for k in f.keys().filter(|k| !a.contains_key(*k)) {
+        out.push(format!("\"{k}\" is in clax.json alone"));
+    }
+    out.join(", ")
+}
+
 /// The declaration a publish makes, from its `capabilities` and `contract`
 /// arguments (`None` when omitted or `null`; the capabilities already
 /// validated) and its files, as a root contract and capabilities:
@@ -709,16 +732,27 @@ fn declaration(
         (Some(FileChange::Put(f)), argument) => {
             let m = parse(&f.bytes)?;
             crate::capabilities::validate(&m.capabilities)?;
-            if argument.is_some_and(|a| a != m.capabilities) {
+            if let Some(a) = argument.filter(|a| *a != m.capabilities) {
                 return Err(CoreError::invalid(
                     "manifest_mismatch",
-                    "capabilities differs from clax.json's; pass one of them, or the same declaration in both",
+                    format!(
+                        "the capabilities argument and the clax.json file sent with it declare different capabilities ({}): send clax.json alone, or the same declaration in both",
+                        apart(&a, &m.capabilities)
+                    ),
                 ));
             }
-            if contract.is_some_and(|c| Some(c) != m.contract) {
+            if let Some(c) = contract.filter(|c| Some(*c) != m.contract) {
+                use crate::contract::root_wire;
                 return Err(CoreError::invalid(
                     "manifest_mismatch",
-                    "contract differs from clax.json's; pass one of them, or the same contract in both",
+                    format!(
+                        "the contract argument is \"{}\" and the clax.json file sent with it {}: send clax.json alone, or the same contract in both",
+                        root_wire(c),
+                        match m.contract {
+                            Some(f) => format!("names \"{}\"", root_wire(f)),
+                            None => "names none".to_string(),
+                        }
+                    ),
                 ));
             }
             Ok((m.contract, Some(m.capabilities)))
@@ -993,6 +1027,30 @@ mod tests {
                 ..
             }
         ));
+        // The refusal names each capability the two differ in.
+        let mut r = manifest(r#"{"capabilities": {"db": {}, "user": {}}}"#);
+        r.capabilities = Some(json!({"user": {"scopes": ["profile"]}, "artifact": {}}));
+        let CoreError::Invalid { code, message, .. } = validate(r).unwrap_err() else {
+            panic!("not refused as invalid");
+        };
+        assert_eq!(code, "manifest_mismatch");
+        assert!(
+            message.contains(
+                r#"("artifact" is in the argument alone, "user" differs, "db" is in clax.json alone)"#
+            ),
+            "{message}"
+        );
+        let mut r = manifest(r#"{"contract": "clax@1.0", "capabilities": {}}"#);
+        r.contract = Some("clax@1.1".into());
+        let CoreError::Invalid { code, message, .. } = validate(r).unwrap_err() else {
+            panic!("not refused as invalid");
+        };
+        assert_eq!(code, "manifest_mismatch");
+        assert!(
+            message
+                .contains(r#"is "clax@1.1" and the clax.json file sent with it names "clax@1.0""#),
+            "{message}"
+        );
         // An argument writes the file, even over its removal.
         for removal in [false, true] {
             let mut r = if removal {
