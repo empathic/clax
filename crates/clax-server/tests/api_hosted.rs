@@ -10717,6 +10717,7 @@ async fn a_shared_admin_holds_the_full_admin_rule_except_removing_the_creator() 
             json!({
                 "html": "<h1>Mia</h1>",
                 "title": "Mia's Page",
+                "contract": "clax@1.0",
                 "capabilities": {
                     "db": {
                         "rules": [{"path": "secret", "read": "admin", "write": "admin"}]
@@ -10929,6 +10930,7 @@ async fn an_editor_with_full_stored_rights_stays_capped_at_interact_db_level_on_
             json!({
                 "html": "<h1>Mia</h1>",
                 "title": "Capped DB",
+                "contract": "clax@1.0",
                 "capabilities": {
                     "db": {
                         "rules": [
@@ -11018,6 +11020,7 @@ async fn owner_shared_as_admin_gets_admin_db_via_token_not_browser_or_owner_bypa
             json!({
                 "html": "<h1>Mia</h1>",
                 "title": "Owner Admin Share",
+                "contract": "clax@1.0",
                 "capabilities": {
                     "db": {
                         "rules": [{"path": "secret", "read": "admin", "write": "admin"}]
