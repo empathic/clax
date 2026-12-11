@@ -1778,11 +1778,17 @@ pub fn own_route(path: &str, serves_legal: bool) -> bool {
 /// Whether `method` `path` is a change the gate takes without the public
 /// `Origin`, as from no session: counting an app's install
 /// (`POST /api/artifacts/<id>/installs`), which the Clax app sends
-/// outside any browser. Without `Origin` its cookie is not read, so a
-/// page elsewhere cannot make it speak for a signed-in browser.
+/// outside any browser, and the payment provider's webhook (`POST
+/// /_clax/stripe/webhook`), whose signature is its credential. Without
+/// `Origin` its cookie is not read, so a page elsewhere cannot make it
+/// speak for a signed-in browser.
 pub fn anonymous_write(method: &Method, path: &str) -> bool {
     let segs: Vec<&str> = path.trim_start_matches('/').split('/').collect();
-    method == Method::POST && matches!(segs.as_slice(), ["api", "artifacts", _, "installs"])
+    method == Method::POST
+        && matches!(
+            segs.as_slice(),
+            ["api", "artifacts", _, "installs"] | ["_clax", "stripe", "webhook"]
+        )
 }
 
 /// The gate of a hosted daemon, before every route (see the module docs).
