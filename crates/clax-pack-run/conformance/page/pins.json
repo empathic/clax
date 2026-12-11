@@ -1,0 +1,4908 @@
+{
+  "about": "Pinned to the version read (8.6), and the store's checks of a batch: an unpinned set creates and is a conflict when the document exists. Run by crates/clax-pack-run/tests/conformance.rs and web/bridge/test/pack-conformance.test.ts.",
+  "packs": {
+    "t": {
+      "needs": {
+        "read": [
+          "cards"
+        ],
+        "write": [
+          "cards"
+        ]
+      },
+      "surface": "/** A pack for the page's conformance cases. */\ndeclare const t: {\n  /** Runs each step, one inner call each, and answers what each answered. @write */\n  run(steps: unknown[]): Promise<unknown[]>;\n  /** Runs each step, and does not catch the last one's error. @write @throws mine */\n  raw(steps: unknown[]): Promise<unknown>;\n};\n",
+      "lib": "// A library for the page's conformance cases: each step is one inner call.\n\nasync function attempt(f) {\n  try {\n    return { ok: await f() };\n  } catch (e) {\n    return { code: e.code ?? null, name: e.name };\n  }\n}\n\nfunction call(s) {\n  const [what, a, b] = s;\n  switch (what) {\n    case \"get\":\n      return clax.db.get(a, b);\n    case \"list\":\n      return clax.db.list(a, b);\n    case \"query\":\n      return clax.db.query(a, b);\n    case \"collections\":\n      return clax.db.collections();\n    case \"batch\":\n      return clax.db.batch(a);\n    case \"query_count\":\n      return clax.db.query(a, b).then((d) => d.length);\n    default:\n      return Promise.resolve({ unknown: what });\n  }\n}\n\nexport async function run(steps) {\n  const out = [];\n  for (const s of steps) out.push(await attempt(() => call(s)));\n  return out;\n}\n\nexport async function raw(steps) {\n  for (const s of steps.slice(0, -1)) await attempt(() => call(s));\n  return call(steps[steps.length - 1]);\n}\n",
+      "manifest": {
+        "clax_surface": 1,
+        "name": "t",
+        "operations": [
+          {
+            "access": "write",
+            "description": "Runs each step, one inner call each, and answers what each answered.",
+            "name": "run",
+            "params": [
+              {
+                "name": "steps",
+                "schema": {
+                  "items": {},
+                  "type": "array"
+                }
+              }
+            ],
+            "result": {
+              "items": {},
+              "type": "array"
+            }
+          },
+          {
+            "access": "write",
+            "description": "Runs each step, and does not catch the last one's error.",
+            "name": "raw",
+            "params": [
+              {
+                "name": "steps",
+                "schema": {
+                  "items": {},
+                  "type": "array"
+                }
+              }
+            ],
+            "result": {},
+            "throws": [
+              "mine"
+            ]
+          }
+        ],
+        "rules": "A pack for the page's conformance cases."
+      },
+      "module": "export default async function (clax) { // A library for the page's conformance cases: each step is one inner call.\n\nasync function attempt(f) {\n  try {\n    return { ok: await f() };\n  } catch (e) {\n    return { code: e.code ?? null, name: e.name };\n  }\n}\n\nfunction call(s) {\n  const [what, a, b] = s;\n  switch (what) {\n    case \"get\":\n      return clax.db.get(a, b);\n    case \"list\":\n      return clax.db.list(a, b);\n    case \"query\":\n      return clax.db.query(a, b);\n    case \"collections\":\n      return clax.db.collections();\n    case \"batch\":\n      return clax.db.batch(a);\n    case \"query_count\":\n      return clax.db.query(a, b).then((d) => d.length);\n    default:\n      return Promise.resolve({ unknown: what });\n  }\n}\n\n       async function run(steps) {\n  const out = [];\n  for (const s of steps) out.push(await attempt(() => call(s)));\n  return out;\n}\n\n       async function raw(steps) {\n  for (const s of steps.slice(0, -1)) await attempt(() => call(s));\n  return call(steps[steps.length - 1]);\n}\n\nswitch (arguments[1]) { case \"raw\": return await raw(...arguments[2]); case \"run\": return await run(...arguments[2]); }\nthrow new TypeError(\"no library operation \" + arguments[1]);\n}\n"
+    }
+  },
+  "cases": [
+    {
+      "name": "an update pinned to the version read lands",
+      "pack": "t",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "get",
+              "cards",
+              "c1"
+            ],
+            [
+              "batch",
+              [
+                {
+                  "op": "update",
+                  "collection": "cards",
+                  "id": "c1",
+                  "data": {
+                    "column": "Doing"
+                  },
+                  "if_version": 1
+                }
+              ]
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "ok": {
+              "id": "c1",
+              "version": 1,
+              "data": {
+                "title": "Spec",
+                "column": "Backlog"
+              }
+            }
+          },
+          {
+            "ok": [
+              {
+                "id": "c1",
+                "version": 2
+              }
+            ]
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.batch"
+        }
+      ],
+      "after": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Doing"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      }
+    },
+    {
+      "name": "a pin other than the version read is invalid",
+      "pack": "t",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "get",
+              "cards",
+              "c1"
+            ],
+            [
+              "batch",
+              [
+                {
+                  "op": "update",
+                  "collection": "cards",
+                  "id": "c1",
+                  "data": {
+                    "column": "Doing"
+                  },
+                  "if_version": 7
+                }
+              ]
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "ok": {
+              "id": "c1",
+              "version": 1,
+              "data": {
+                "title": "Spec",
+                "column": "Backlog"
+              }
+            }
+          },
+          {
+            "code": "invalid",
+            "name": "HostError"
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.batch",
+          "code": "invalid",
+          "index": 0,
+          "path": "cards/c1"
+        }
+      ]
+    },
+    {
+      "name": "a set of a document read and found pins its version",
+      "pack": "t",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "get",
+              "cards",
+              "c1"
+            ],
+            [
+              "batch",
+              [
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "c1",
+                  "data": {
+                    "title": "New"
+                  }
+                }
+              ]
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "ok": {
+              "id": "c1",
+              "version": 1,
+              "data": {
+                "title": "Spec",
+                "column": "Backlog"
+              }
+            }
+          },
+          {
+            "code": "invalid",
+            "name": "HostError"
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.batch",
+          "code": "invalid",
+          "index": 0,
+          "path": "cards/c1"
+        }
+      ]
+    },
+    {
+      "name": "a set of a document read and found, pinned, replaces it",
+      "pack": "t",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "get",
+              "cards",
+              "c1"
+            ],
+            [
+              "batch",
+              [
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "c1",
+                  "data": {
+                    "title": "New"
+                  },
+                  "if_version": 1
+                }
+              ]
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "ok": {
+              "id": "c1",
+              "version": 1,
+              "data": {
+                "title": "Spec",
+                "column": "Backlog"
+              }
+            }
+          },
+          {
+            "ok": [
+              {
+                "id": "c1",
+                "version": 2
+              }
+            ]
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.batch"
+        }
+      ],
+      "after": {
+        "cards": {
+          "c1": {
+            "title": "New"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      }
+    },
+    {
+      "name": "a set of a document not read creates it, and one that exists is a conflict",
+      "pack": "t",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "batch",
+              [
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "c9",
+                  "data": {
+                    "t": 1
+                  }
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "c1",
+                  "data": {
+                    "title": "New"
+                  }
+                }
+              ]
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "code": "conflict",
+            "name": "HostError"
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.batch",
+          "code": "conflict",
+          "index": 1,
+          "path": "cards/c1"
+        }
+      ]
+    },
+    {
+      "name": "a set of a document not read that does not exist creates it",
+      "pack": "t",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "batch",
+              [
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "c9",
+                  "data": {
+                    "t": 1
+                  }
+                }
+              ]
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "ok": [
+              {
+                "id": "c9",
+                "version": 2
+              }
+            ]
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.batch"
+        }
+      ],
+      "after": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          },
+          "c9": {
+            "t": 1
+          }
+        }
+      }
+    },
+    {
+      "name": "a document read as absent is set with no pin",
+      "pack": "t",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "get",
+              "cards",
+              "c9"
+            ],
+            [
+              "batch",
+              [
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "c9",
+                  "data": {},
+                  "if_version": 1
+                }
+              ]
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "ok": null
+          },
+          {
+            "code": "invalid",
+            "name": "HostError"
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.batch",
+          "code": "invalid",
+          "index": 0,
+          "path": "cards/c9"
+        }
+      ]
+    },
+    {
+      "name": "a document read as absent has no version to update",
+      "pack": "t",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "get",
+              "cards",
+              "c9"
+            ],
+            [
+              "batch",
+              [
+                {
+                  "op": "update",
+                  "collection": "cards",
+                  "id": "c9",
+                  "data": {
+                    "a": 1
+                  },
+                  "if_version": 1
+                }
+              ]
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "ok": null
+          },
+          {
+            "code": "invalid",
+            "name": "HostError"
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.get"
+        },
+        {
+          "op": "db.batch",
+          "code": "invalid",
+          "index": 0,
+          "path": "cards/c9"
+        }
+      ]
+    },
+    {
+      "name": "an update of a document not read keeps the pin it carries",
+      "pack": "t",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "batch",
+              [
+                {
+                  "op": "update",
+                  "collection": "cards",
+                  "id": "c1",
+                  "data": {
+                    "column": "Doing"
+                  },
+                  "if_version": 1
+                },
+                {
+                  "op": "update",
+                  "collection": "cards",
+                  "id": "c2",
+                  "data": {
+                    "column": "Done"
+                  },
+                  "if_version": 5
+                }
+              ]
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "code": "conflict",
+            "name": "HostError"
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.batch",
+          "code": "conflict",
+          "index": 1,
+          "path": "cards/c2"
+        }
+      ]
+    },
+    {
+      "name": "a delete of a document not read, pinned, answers the version it deleted",
+      "pack": "t",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "batch",
+              [
+                {
+                  "op": "delete",
+                  "collection": "cards",
+                  "id": "c1",
+                  "if_version": 1
+                }
+              ]
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "ok": [
+              {
+                "id": "c1",
+                "version": 1
+              }
+            ]
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.batch"
+        }
+      ],
+      "after": {
+        "cards": {
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      }
+    },
+    {
+      "name": "an update with no pin of a document not read is invalid",
+      "pack": "t",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "batch",
+              [
+                {
+                  "op": "update",
+                  "collection": "cards",
+                  "id": "c1",
+                  "data": {
+                    "a": 1
+                  }
+                }
+              ]
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "code": "invalid",
+            "name": "HostError"
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.batch",
+          "code": "invalid",
+          "index": 0,
+          "path": "cards/c1"
+        }
+      ]
+    },
+    {
+      "name": "a query's reads pin as a get's do",
+      "pack": "t",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "query",
+              "cards",
+              {
+                "column": "Doing"
+              }
+            ],
+            [
+              "batch",
+              [
+                {
+                  "op": "update",
+                  "collection": "cards",
+                  "id": "c2",
+                  "data": {
+                    "column": "Done"
+                  },
+                  "if_version": 1
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "c1",
+                  "data": {}
+                }
+              ]
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "ok": [
+              {
+                "id": "c2",
+                "version": 1,
+                "data": {
+                  "title": "Review",
+                  "column": "Doing"
+                }
+              }
+            ]
+          },
+          {
+            "code": "conflict",
+            "name": "HostError"
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.query"
+        },
+        {
+          "op": "db.batch",
+          "code": "conflict",
+          "index": 1,
+          "path": "cards/c1"
+        }
+      ]
+    },
+    {
+      "name": "a negative pin is refused for its arguments",
+      "pack": "t",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "batch",
+              [
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "c9",
+                  "data": {},
+                  "if_version": -1
+                }
+              ]
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "code": "invalid_args",
+            "name": "HostError"
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.batch",
+          "code": "invalid_args"
+        }
+      ]
+    },
+    {
+      "name": "a set without data is invalid, naming the entry",
+      "pack": "t",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "batch",
+              [
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "c9"
+                }
+              ]
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "code": "invalid",
+            "name": "HostError"
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.batch",
+          "code": "invalid",
+          "index": 0,
+          "path": "cards/c9"
+        }
+      ]
+    },
+    {
+      "name": "a document twice in a batch is invalid, naming the second",
+      "pack": "t",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "batch",
+              [
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "c9",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "c9",
+                  "data": {}
+                }
+              ]
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "code": "invalid",
+            "name": "HostError"
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.batch",
+          "code": "invalid",
+          "index": 1,
+          "path": "cards/c9"
+        }
+      ]
+    },
+    {
+      "name": "a batch of more writes than the store takes",
+      "pack": "t",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "batch",
+              [
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n0",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n1",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n2",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n3",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n4",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n5",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n6",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n7",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n8",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n9",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n10",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n11",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n12",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n13",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n14",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n15",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n16",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n17",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n18",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n19",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n20",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n21",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n22",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n23",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n24",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n25",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n26",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n27",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n28",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n29",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n30",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n31",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n32",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n33",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n34",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n35",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n36",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n37",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n38",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n39",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n40",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n41",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n42",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n43",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n44",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n45",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n46",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n47",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n48",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n49",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "n50",
+                  "data": {}
+                }
+              ]
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "code": "invalid",
+            "name": "HostError"
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.batch",
+          "code": "invalid"
+        }
+      ]
+    },
+    {
+      "name": "an ID that is no segment of a path",
+      "pack": "t",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "batch",
+              [
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "c9",
+                  "data": {}
+                },
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "a b",
+                  "data": {}
+                }
+              ]
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "code": "invalid",
+            "name": "HostError"
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.batch",
+          "code": "invalid",
+          "index": 1,
+          "path": "cards/a b"
+        }
+      ]
+    },
+    {
+      "name": "a path longer than the store takes",
+      "pack": "t",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "batch",
+              [
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "data": {}
+                }
+              ]
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "code": "invalid",
+            "name": "HostError"
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.batch",
+          "code": "invalid",
+          "index": 0,
+          "path": "cards/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      ]
+    },
+    {
+      "name": "a document deeper than the store takes",
+      "pack": "t",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "batch",
+              [
+                {
+                  "op": "set",
+                  "collection": "cards",
+                  "id": "c9",
+                  "data": {
+                    "d": {
+                      "d": {
+                        "d": {
+                          "d": {
+                            "d": {
+                              "d": {
+                                "d": {
+                                  "d": {
+                                    "d": {
+                                      "d": {
+                                        "d": {
+                                          "d": {
+                                            "d": {
+                                              "d": {
+                                                "d": {
+                                                  "d": {
+                                                    "d": {
+                                                      "d": {
+                                                        "d": {
+                                                          "d": {
+                                                            "d": {
+                                                              "d": {
+                                                                "d": {
+                                                                  "d": {
+                                                                    "d": {
+                                                                      "d": {
+                                                                        "d": {
+                                                                          "d": {
+                                                                            "d": {
+                                                                              "d": {
+                                                                                "d": {
+                                                                                  "d": {
+                                                                                    "d": {}
+                                                                                  }
+                                                                                }
+                                                                              }
+                                                                            }
+                                                                          }
+                                                                        }
+                                                                      }
+                                                                    }
+                                                                  }
+                                                                }
+                                                              }
+                                                            }
+                                                          }
+                                                        }
+                                                      }
+                                                    }
+                                                  }
+                                                }
+                                              }
+                                            }
+                                          }
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              ]
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "code": "invalid",
+            "name": "HostError"
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.batch",
+          "code": "invalid",
+          "index": 0,
+          "path": "cards/c9"
+        }
+      ]
+    },
+    {
+      "name": "an update of a document that is not there, pinned, is a conflict",
+      "pack": "t",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "batch",
+              [
+                {
+                  "op": "update",
+                  "collection": "cards",
+                  "id": "c9",
+                  "data": {
+                    "a": 1
+                  },
+                  "if_version": 1
+                }
+              ]
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "code": "conflict",
+            "name": "HostError"
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.batch",
+          "code": "conflict",
+          "index": 0,
+          "path": "cards/c9"
+        }
+      ]
+    },
+    {
+      "name": "a delete of a document that is not there, pinned, is a conflict",
+      "pack": "t",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "batch",
+              [
+                {
+                  "op": "delete",
+                  "collection": "cards",
+                  "id": "c9",
+                  "if_version": 3
+                }
+              ]
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "code": "conflict",
+            "name": "HostError"
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.batch",
+          "code": "conflict",
+          "index": 0,
+          "path": "cards/c9"
+        }
+      ]
+    },
+    {
+      "name": "a list pages by its limit and cursor",
+      "pack": "t",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "list",
+              "cards",
+              {
+                "limit": 1
+              }
+            ],
+            [
+              "list",
+              "cards",
+              {
+                "limit": 1,
+                "cursor": "c1"
+              }
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "ok": {
+              "docs": [
+                {
+                  "id": "c1",
+                  "version": 1,
+                  "data": {
+                    "title": "Spec",
+                    "column": "Backlog"
+                  }
+                }
+              ],
+              "next_cursor": "c1"
+            }
+          },
+          {
+            "ok": {
+              "docs": [
+                {
+                  "id": "c2",
+                  "version": 1,
+                  "data": {
+                    "title": "Review",
+                    "column": "Doing"
+                  }
+                }
+              ],
+              "next_cursor": null
+            }
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.list"
+        },
+        {
+          "op": "db.list"
+        }
+      ]
+    },
+    {
+      "name": "a list's negative limit is refused for its arguments",
+      "pack": "t",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "list",
+              "cards",
+              {
+                "limit": -1
+              }
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "code": "invalid_args",
+            "name": "HostError"
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.list",
+          "code": "invalid_args"
+        }
+      ]
+    },
+    {
+      "name": "a query answers every match past one page",
+      "pack": "t",
+      "documents": {
+        "cards": {
+          "m0000": {
+            "k": 1
+          },
+          "m0001": {
+            "k": 1
+          },
+          "m0002": {
+            "k": 1
+          },
+          "m0003": {
+            "k": 1
+          },
+          "m0004": {
+            "k": 1
+          },
+          "m0005": {
+            "k": 1
+          },
+          "m0006": {
+            "k": 1
+          },
+          "m0007": {
+            "k": 1
+          },
+          "m0008": {
+            "k": 1
+          },
+          "m0009": {
+            "k": 1
+          },
+          "m0010": {
+            "k": 1
+          },
+          "m0011": {
+            "k": 1
+          },
+          "m0012": {
+            "k": 1
+          },
+          "m0013": {
+            "k": 1
+          },
+          "m0014": {
+            "k": 1
+          },
+          "m0015": {
+            "k": 1
+          },
+          "m0016": {
+            "k": 1
+          },
+          "m0017": {
+            "k": 1
+          },
+          "m0018": {
+            "k": 1
+          },
+          "m0019": {
+            "k": 1
+          },
+          "m0020": {
+            "k": 1
+          },
+          "m0021": {
+            "k": 1
+          },
+          "m0022": {
+            "k": 1
+          },
+          "m0023": {
+            "k": 1
+          },
+          "m0024": {
+            "k": 1
+          },
+          "m0025": {
+            "k": 1
+          },
+          "m0026": {
+            "k": 1
+          },
+          "m0027": {
+            "k": 1
+          },
+          "m0028": {
+            "k": 1
+          },
+          "m0029": {
+            "k": 1
+          },
+          "m0030": {
+            "k": 1
+          },
+          "m0031": {
+            "k": 1
+          },
+          "m0032": {
+            "k": 1
+          },
+          "m0033": {
+            "k": 1
+          },
+          "m0034": {
+            "k": 1
+          },
+          "m0035": {
+            "k": 1
+          },
+          "m0036": {
+            "k": 1
+          },
+          "m0037": {
+            "k": 1
+          },
+          "m0038": {
+            "k": 1
+          },
+          "m0039": {
+            "k": 1
+          },
+          "m0040": {
+            "k": 1
+          },
+          "m0041": {
+            "k": 1
+          },
+          "m0042": {
+            "k": 1
+          },
+          "m0043": {
+            "k": 1
+          },
+          "m0044": {
+            "k": 1
+          },
+          "m0045": {
+            "k": 1
+          },
+          "m0046": {
+            "k": 1
+          },
+          "m0047": {
+            "k": 1
+          },
+          "m0048": {
+            "k": 1
+          },
+          "m0049": {
+            "k": 1
+          },
+          "m0050": {
+            "k": 1
+          },
+          "m0051": {
+            "k": 1
+          },
+          "m0052": {
+            "k": 1
+          },
+          "m0053": {
+            "k": 1
+          },
+          "m0054": {
+            "k": 1
+          },
+          "m0055": {
+            "k": 1
+          },
+          "m0056": {
+            "k": 1
+          },
+          "m0057": {
+            "k": 1
+          },
+          "m0058": {
+            "k": 1
+          },
+          "m0059": {
+            "k": 1
+          },
+          "m0060": {
+            "k": 1
+          },
+          "m0061": {
+            "k": 1
+          },
+          "m0062": {
+            "k": 1
+          },
+          "m0063": {
+            "k": 1
+          },
+          "m0064": {
+            "k": 1
+          },
+          "m0065": {
+            "k": 1
+          },
+          "m0066": {
+            "k": 1
+          },
+          "m0067": {
+            "k": 1
+          },
+          "m0068": {
+            "k": 1
+          },
+          "m0069": {
+            "k": 1
+          },
+          "m0070": {
+            "k": 1
+          },
+          "m0071": {
+            "k": 1
+          },
+          "m0072": {
+            "k": 1
+          },
+          "m0073": {
+            "k": 1
+          },
+          "m0074": {
+            "k": 1
+          },
+          "m0075": {
+            "k": 1
+          },
+          "m0076": {
+            "k": 1
+          },
+          "m0077": {
+            "k": 1
+          },
+          "m0078": {
+            "k": 1
+          },
+          "m0079": {
+            "k": 1
+          },
+          "m0080": {
+            "k": 1
+          },
+          "m0081": {
+            "k": 1
+          },
+          "m0082": {
+            "k": 1
+          },
+          "m0083": {
+            "k": 1
+          },
+          "m0084": {
+            "k": 1
+          },
+          "m0085": {
+            "k": 1
+          },
+          "m0086": {
+            "k": 1
+          },
+          "m0087": {
+            "k": 1
+          },
+          "m0088": {
+            "k": 1
+          },
+          "m0089": {
+            "k": 1
+          },
+          "m0090": {
+            "k": 1
+          },
+          "m0091": {
+            "k": 1
+          },
+          "m0092": {
+            "k": 1
+          },
+          "m0093": {
+            "k": 1
+          },
+          "m0094": {
+            "k": 1
+          },
+          "m0095": {
+            "k": 1
+          },
+          "m0096": {
+            "k": 1
+          },
+          "m0097": {
+            "k": 1
+          },
+          "m0098": {
+            "k": 1
+          },
+          "m0099": {
+            "k": 1
+          },
+          "m0100": {
+            "k": 1
+          },
+          "m0101": {
+            "k": 1
+          },
+          "m0102": {
+            "k": 1
+          },
+          "m0103": {
+            "k": 1
+          },
+          "m0104": {
+            "k": 1
+          },
+          "m0105": {
+            "k": 1
+          },
+          "m0106": {
+            "k": 1
+          },
+          "m0107": {
+            "k": 1
+          },
+          "m0108": {
+            "k": 1
+          },
+          "m0109": {
+            "k": 1
+          },
+          "m0110": {
+            "k": 1
+          },
+          "m0111": {
+            "k": 1
+          },
+          "m0112": {
+            "k": 1
+          },
+          "m0113": {
+            "k": 1
+          },
+          "m0114": {
+            "k": 1
+          },
+          "m0115": {
+            "k": 1
+          },
+          "m0116": {
+            "k": 1
+          },
+          "m0117": {
+            "k": 1
+          },
+          "m0118": {
+            "k": 1
+          },
+          "m0119": {
+            "k": 1
+          },
+          "m0120": {
+            "k": 1
+          },
+          "m0121": {
+            "k": 1
+          },
+          "m0122": {
+            "k": 1
+          },
+          "m0123": {
+            "k": 1
+          },
+          "m0124": {
+            "k": 1
+          },
+          "m0125": {
+            "k": 1
+          },
+          "m0126": {
+            "k": 1
+          },
+          "m0127": {
+            "k": 1
+          },
+          "m0128": {
+            "k": 1
+          },
+          "m0129": {
+            "k": 1
+          },
+          "m0130": {
+            "k": 1
+          },
+          "m0131": {
+            "k": 1
+          },
+          "m0132": {
+            "k": 1
+          },
+          "m0133": {
+            "k": 1
+          },
+          "m0134": {
+            "k": 1
+          },
+          "m0135": {
+            "k": 1
+          },
+          "m0136": {
+            "k": 1
+          },
+          "m0137": {
+            "k": 1
+          },
+          "m0138": {
+            "k": 1
+          },
+          "m0139": {
+            "k": 1
+          },
+          "m0140": {
+            "k": 1
+          },
+          "m0141": {
+            "k": 1
+          },
+          "m0142": {
+            "k": 1
+          },
+          "m0143": {
+            "k": 1
+          },
+          "m0144": {
+            "k": 1
+          },
+          "m0145": {
+            "k": 1
+          },
+          "m0146": {
+            "k": 1
+          },
+          "m0147": {
+            "k": 1
+          },
+          "m0148": {
+            "k": 1
+          },
+          "m0149": {
+            "k": 1
+          },
+          "m0150": {
+            "k": 1
+          },
+          "m0151": {
+            "k": 1
+          },
+          "m0152": {
+            "k": 1
+          },
+          "m0153": {
+            "k": 1
+          },
+          "m0154": {
+            "k": 1
+          },
+          "m0155": {
+            "k": 1
+          },
+          "m0156": {
+            "k": 1
+          },
+          "m0157": {
+            "k": 1
+          },
+          "m0158": {
+            "k": 1
+          },
+          "m0159": {
+            "k": 1
+          },
+          "m0160": {
+            "k": 1
+          },
+          "m0161": {
+            "k": 1
+          },
+          "m0162": {
+            "k": 1
+          },
+          "m0163": {
+            "k": 1
+          },
+          "m0164": {
+            "k": 1
+          },
+          "m0165": {
+            "k": 1
+          },
+          "m0166": {
+            "k": 1
+          },
+          "m0167": {
+            "k": 1
+          },
+          "m0168": {
+            "k": 1
+          },
+          "m0169": {
+            "k": 1
+          },
+          "m0170": {
+            "k": 1
+          },
+          "m0171": {
+            "k": 1
+          },
+          "m0172": {
+            "k": 1
+          },
+          "m0173": {
+            "k": 1
+          },
+          "m0174": {
+            "k": 1
+          },
+          "m0175": {
+            "k": 1
+          },
+          "m0176": {
+            "k": 1
+          },
+          "m0177": {
+            "k": 1
+          },
+          "m0178": {
+            "k": 1
+          },
+          "m0179": {
+            "k": 1
+          },
+          "m0180": {
+            "k": 1
+          },
+          "m0181": {
+            "k": 1
+          },
+          "m0182": {
+            "k": 1
+          },
+          "m0183": {
+            "k": 1
+          },
+          "m0184": {
+            "k": 1
+          },
+          "m0185": {
+            "k": 1
+          },
+          "m0186": {
+            "k": 1
+          },
+          "m0187": {
+            "k": 1
+          },
+          "m0188": {
+            "k": 1
+          },
+          "m0189": {
+            "k": 1
+          },
+          "m0190": {
+            "k": 1
+          },
+          "m0191": {
+            "k": 1
+          },
+          "m0192": {
+            "k": 1
+          },
+          "m0193": {
+            "k": 1
+          },
+          "m0194": {
+            "k": 1
+          },
+          "m0195": {
+            "k": 1
+          },
+          "m0196": {
+            "k": 1
+          },
+          "m0197": {
+            "k": 1
+          },
+          "m0198": {
+            "k": 1
+          },
+          "m0199": {
+            "k": 1
+          },
+          "m0200": {
+            "k": 1
+          },
+          "m0201": {
+            "k": 1
+          },
+          "m0202": {
+            "k": 1
+          },
+          "m0203": {
+            "k": 1
+          },
+          "m0204": {
+            "k": 1
+          },
+          "m0205": {
+            "k": 1
+          },
+          "m0206": {
+            "k": 1
+          },
+          "m0207": {
+            "k": 1
+          },
+          "m0208": {
+            "k": 1
+          },
+          "m0209": {
+            "k": 1
+          },
+          "m0210": {
+            "k": 1
+          },
+          "m0211": {
+            "k": 1
+          },
+          "m0212": {
+            "k": 1
+          },
+          "m0213": {
+            "k": 1
+          },
+          "m0214": {
+            "k": 1
+          },
+          "m0215": {
+            "k": 1
+          },
+          "m0216": {
+            "k": 1
+          },
+          "m0217": {
+            "k": 1
+          },
+          "m0218": {
+            "k": 1
+          },
+          "m0219": {
+            "k": 1
+          },
+          "m0220": {
+            "k": 1
+          },
+          "m0221": {
+            "k": 1
+          },
+          "m0222": {
+            "k": 1
+          },
+          "m0223": {
+            "k": 1
+          },
+          "m0224": {
+            "k": 1
+          },
+          "m0225": {
+            "k": 1
+          },
+          "m0226": {
+            "k": 1
+          },
+          "m0227": {
+            "k": 1
+          },
+          "m0228": {
+            "k": 1
+          },
+          "m0229": {
+            "k": 1
+          },
+          "m0230": {
+            "k": 1
+          },
+          "m0231": {
+            "k": 1
+          },
+          "m0232": {
+            "k": 1
+          },
+          "m0233": {
+            "k": 1
+          },
+          "m0234": {
+            "k": 1
+          },
+          "m0235": {
+            "k": 1
+          },
+          "m0236": {
+            "k": 1
+          },
+          "m0237": {
+            "k": 1
+          },
+          "m0238": {
+            "k": 1
+          },
+          "m0239": {
+            "k": 1
+          },
+          "m0240": {
+            "k": 1
+          },
+          "m0241": {
+            "k": 1
+          },
+          "m0242": {
+            "k": 1
+          },
+          "m0243": {
+            "k": 1
+          },
+          "m0244": {
+            "k": 1
+          },
+          "m0245": {
+            "k": 1
+          },
+          "m0246": {
+            "k": 1
+          },
+          "m0247": {
+            "k": 1
+          },
+          "m0248": {
+            "k": 1
+          },
+          "m0249": {
+            "k": 1
+          },
+          "m0250": {
+            "k": 1
+          },
+          "m0251": {
+            "k": 1
+          },
+          "m0252": {
+            "k": 1
+          },
+          "m0253": {
+            "k": 1
+          },
+          "m0254": {
+            "k": 1
+          },
+          "m0255": {
+            "k": 1
+          },
+          "m0256": {
+            "k": 1
+          },
+          "m0257": {
+            "k": 1
+          },
+          "m0258": {
+            "k": 1
+          },
+          "m0259": {
+            "k": 1
+          },
+          "m0260": {
+            "k": 1
+          },
+          "m0261": {
+            "k": 1
+          },
+          "m0262": {
+            "k": 1
+          },
+          "m0263": {
+            "k": 1
+          },
+          "m0264": {
+            "k": 1
+          },
+          "m0265": {
+            "k": 1
+          },
+          "m0266": {
+            "k": 1
+          },
+          "m0267": {
+            "k": 1
+          },
+          "m0268": {
+            "k": 1
+          },
+          "m0269": {
+            "k": 1
+          },
+          "m0270": {
+            "k": 1
+          },
+          "m0271": {
+            "k": 1
+          },
+          "m0272": {
+            "k": 1
+          },
+          "m0273": {
+            "k": 1
+          },
+          "m0274": {
+            "k": 1
+          },
+          "m0275": {
+            "k": 1
+          },
+          "m0276": {
+            "k": 1
+          },
+          "m0277": {
+            "k": 1
+          },
+          "m0278": {
+            "k": 1
+          },
+          "m0279": {
+            "k": 1
+          },
+          "m0280": {
+            "k": 1
+          },
+          "m0281": {
+            "k": 1
+          },
+          "m0282": {
+            "k": 1
+          },
+          "m0283": {
+            "k": 1
+          },
+          "m0284": {
+            "k": 1
+          },
+          "m0285": {
+            "k": 1
+          },
+          "m0286": {
+            "k": 1
+          },
+          "m0287": {
+            "k": 1
+          },
+          "m0288": {
+            "k": 1
+          },
+          "m0289": {
+            "k": 1
+          },
+          "m0290": {
+            "k": 1
+          },
+          "m0291": {
+            "k": 1
+          },
+          "m0292": {
+            "k": 1
+          },
+          "m0293": {
+            "k": 1
+          },
+          "m0294": {
+            "k": 1
+          },
+          "m0295": {
+            "k": 1
+          },
+          "m0296": {
+            "k": 1
+          },
+          "m0297": {
+            "k": 1
+          },
+          "m0298": {
+            "k": 1
+          },
+          "m0299": {
+            "k": 1
+          },
+          "m0300": {
+            "k": 1
+          },
+          "m0301": {
+            "k": 1
+          },
+          "m0302": {
+            "k": 1
+          },
+          "m0303": {
+            "k": 1
+          },
+          "m0304": {
+            "k": 1
+          },
+          "m0305": {
+            "k": 1
+          },
+          "m0306": {
+            "k": 1
+          },
+          "m0307": {
+            "k": 1
+          },
+          "m0308": {
+            "k": 1
+          },
+          "m0309": {
+            "k": 1
+          },
+          "m0310": {
+            "k": 1
+          },
+          "m0311": {
+            "k": 1
+          },
+          "m0312": {
+            "k": 1
+          },
+          "m0313": {
+            "k": 1
+          },
+          "m0314": {
+            "k": 1
+          },
+          "m0315": {
+            "k": 1
+          },
+          "m0316": {
+            "k": 1
+          },
+          "m0317": {
+            "k": 1
+          },
+          "m0318": {
+            "k": 1
+          },
+          "m0319": {
+            "k": 1
+          },
+          "m0320": {
+            "k": 1
+          },
+          "m0321": {
+            "k": 1
+          },
+          "m0322": {
+            "k": 1
+          },
+          "m0323": {
+            "k": 1
+          },
+          "m0324": {
+            "k": 1
+          },
+          "m0325": {
+            "k": 1
+          },
+          "m0326": {
+            "k": 1
+          },
+          "m0327": {
+            "k": 1
+          },
+          "m0328": {
+            "k": 1
+          },
+          "m0329": {
+            "k": 1
+          },
+          "m0330": {
+            "k": 1
+          },
+          "m0331": {
+            "k": 1
+          },
+          "m0332": {
+            "k": 1
+          },
+          "m0333": {
+            "k": 1
+          },
+          "m0334": {
+            "k": 1
+          },
+          "m0335": {
+            "k": 1
+          },
+          "m0336": {
+            "k": 1
+          },
+          "m0337": {
+            "k": 1
+          },
+          "m0338": {
+            "k": 1
+          },
+          "m0339": {
+            "k": 1
+          },
+          "m0340": {
+            "k": 1
+          },
+          "m0341": {
+            "k": 1
+          },
+          "m0342": {
+            "k": 1
+          },
+          "m0343": {
+            "k": 1
+          },
+          "m0344": {
+            "k": 1
+          },
+          "m0345": {
+            "k": 1
+          },
+          "m0346": {
+            "k": 1
+          },
+          "m0347": {
+            "k": 1
+          },
+          "m0348": {
+            "k": 1
+          },
+          "m0349": {
+            "k": 1
+          },
+          "m0350": {
+            "k": 1
+          },
+          "m0351": {
+            "k": 1
+          },
+          "m0352": {
+            "k": 1
+          },
+          "m0353": {
+            "k": 1
+          },
+          "m0354": {
+            "k": 1
+          },
+          "m0355": {
+            "k": 1
+          },
+          "m0356": {
+            "k": 1
+          },
+          "m0357": {
+            "k": 1
+          },
+          "m0358": {
+            "k": 1
+          },
+          "m0359": {
+            "k": 1
+          },
+          "m0360": {
+            "k": 1
+          },
+          "m0361": {
+            "k": 1
+          },
+          "m0362": {
+            "k": 1
+          },
+          "m0363": {
+            "k": 1
+          },
+          "m0364": {
+            "k": 1
+          },
+          "m0365": {
+            "k": 1
+          },
+          "m0366": {
+            "k": 1
+          },
+          "m0367": {
+            "k": 1
+          },
+          "m0368": {
+            "k": 1
+          },
+          "m0369": {
+            "k": 1
+          },
+          "m0370": {
+            "k": 1
+          },
+          "m0371": {
+            "k": 1
+          },
+          "m0372": {
+            "k": 1
+          },
+          "m0373": {
+            "k": 1
+          },
+          "m0374": {
+            "k": 1
+          },
+          "m0375": {
+            "k": 1
+          },
+          "m0376": {
+            "k": 1
+          },
+          "m0377": {
+            "k": 1
+          },
+          "m0378": {
+            "k": 1
+          },
+          "m0379": {
+            "k": 1
+          },
+          "m0380": {
+            "k": 1
+          },
+          "m0381": {
+            "k": 1
+          },
+          "m0382": {
+            "k": 1
+          },
+          "m0383": {
+            "k": 1
+          },
+          "m0384": {
+            "k": 1
+          },
+          "m0385": {
+            "k": 1
+          },
+          "m0386": {
+            "k": 1
+          },
+          "m0387": {
+            "k": 1
+          },
+          "m0388": {
+            "k": 1
+          },
+          "m0389": {
+            "k": 1
+          },
+          "m0390": {
+            "k": 1
+          },
+          "m0391": {
+            "k": 1
+          },
+          "m0392": {
+            "k": 1
+          },
+          "m0393": {
+            "k": 1
+          },
+          "m0394": {
+            "k": 1
+          },
+          "m0395": {
+            "k": 1
+          },
+          "m0396": {
+            "k": 1
+          },
+          "m0397": {
+            "k": 1
+          },
+          "m0398": {
+            "k": 1
+          },
+          "m0399": {
+            "k": 1
+          },
+          "m0400": {
+            "k": 1
+          },
+          "m0401": {
+            "k": 1
+          },
+          "m0402": {
+            "k": 1
+          },
+          "m0403": {
+            "k": 1
+          },
+          "m0404": {
+            "k": 1
+          },
+          "m0405": {
+            "k": 1
+          },
+          "m0406": {
+            "k": 1
+          },
+          "m0407": {
+            "k": 1
+          },
+          "m0408": {
+            "k": 1
+          },
+          "m0409": {
+            "k": 1
+          },
+          "m0410": {
+            "k": 1
+          },
+          "m0411": {
+            "k": 1
+          },
+          "m0412": {
+            "k": 1
+          },
+          "m0413": {
+            "k": 1
+          },
+          "m0414": {
+            "k": 1
+          },
+          "m0415": {
+            "k": 1
+          },
+          "m0416": {
+            "k": 1
+          },
+          "m0417": {
+            "k": 1
+          },
+          "m0418": {
+            "k": 1
+          },
+          "m0419": {
+            "k": 1
+          },
+          "m0420": {
+            "k": 1
+          },
+          "m0421": {
+            "k": 1
+          },
+          "m0422": {
+            "k": 1
+          },
+          "m0423": {
+            "k": 1
+          },
+          "m0424": {
+            "k": 1
+          },
+          "m0425": {
+            "k": 1
+          },
+          "m0426": {
+            "k": 1
+          },
+          "m0427": {
+            "k": 1
+          },
+          "m0428": {
+            "k": 1
+          },
+          "m0429": {
+            "k": 1
+          },
+          "m0430": {
+            "k": 1
+          },
+          "m0431": {
+            "k": 1
+          },
+          "m0432": {
+            "k": 1
+          },
+          "m0433": {
+            "k": 1
+          },
+          "m0434": {
+            "k": 1
+          },
+          "m0435": {
+            "k": 1
+          },
+          "m0436": {
+            "k": 1
+          },
+          "m0437": {
+            "k": 1
+          },
+          "m0438": {
+            "k": 1
+          },
+          "m0439": {
+            "k": 1
+          },
+          "m0440": {
+            "k": 1
+          },
+          "m0441": {
+            "k": 1
+          },
+          "m0442": {
+            "k": 1
+          },
+          "m0443": {
+            "k": 1
+          },
+          "m0444": {
+            "k": 1
+          },
+          "m0445": {
+            "k": 1
+          },
+          "m0446": {
+            "k": 1
+          },
+          "m0447": {
+            "k": 1
+          },
+          "m0448": {
+            "k": 1
+          },
+          "m0449": {
+            "k": 1
+          },
+          "m0450": {
+            "k": 1
+          },
+          "m0451": {
+            "k": 1
+          },
+          "m0452": {
+            "k": 1
+          },
+          "m0453": {
+            "k": 1
+          },
+          "m0454": {
+            "k": 1
+          },
+          "m0455": {
+            "k": 1
+          },
+          "m0456": {
+            "k": 1
+          },
+          "m0457": {
+            "k": 1
+          },
+          "m0458": {
+            "k": 1
+          },
+          "m0459": {
+            "k": 1
+          },
+          "m0460": {
+            "k": 1
+          },
+          "m0461": {
+            "k": 1
+          },
+          "m0462": {
+            "k": 1
+          },
+          "m0463": {
+            "k": 1
+          },
+          "m0464": {
+            "k": 1
+          },
+          "m0465": {
+            "k": 1
+          },
+          "m0466": {
+            "k": 1
+          },
+          "m0467": {
+            "k": 1
+          },
+          "m0468": {
+            "k": 1
+          },
+          "m0469": {
+            "k": 1
+          },
+          "m0470": {
+            "k": 1
+          },
+          "m0471": {
+            "k": 1
+          },
+          "m0472": {
+            "k": 1
+          },
+          "m0473": {
+            "k": 1
+          },
+          "m0474": {
+            "k": 1
+          },
+          "m0475": {
+            "k": 1
+          },
+          "m0476": {
+            "k": 1
+          },
+          "m0477": {
+            "k": 1
+          },
+          "m0478": {
+            "k": 1
+          },
+          "m0479": {
+            "k": 1
+          },
+          "m0480": {
+            "k": 1
+          },
+          "m0481": {
+            "k": 1
+          },
+          "m0482": {
+            "k": 1
+          },
+          "m0483": {
+            "k": 1
+          },
+          "m0484": {
+            "k": 1
+          },
+          "m0485": {
+            "k": 1
+          },
+          "m0486": {
+            "k": 1
+          },
+          "m0487": {
+            "k": 1
+          },
+          "m0488": {
+            "k": 1
+          },
+          "m0489": {
+            "k": 1
+          },
+          "m0490": {
+            "k": 1
+          },
+          "m0491": {
+            "k": 1
+          },
+          "m0492": {
+            "k": 1
+          },
+          "m0493": {
+            "k": 1
+          },
+          "m0494": {
+            "k": 1
+          },
+          "m0495": {
+            "k": 1
+          },
+          "m0496": {
+            "k": 1
+          },
+          "m0497": {
+            "k": 1
+          },
+          "m0498": {
+            "k": 1
+          },
+          "m0499": {
+            "k": 1
+          },
+          "m0500": {
+            "k": 1
+          },
+          "m0501": {
+            "k": 1
+          },
+          "m0502": {
+            "k": 1
+          },
+          "m0503": {
+            "k": 1
+          },
+          "m0504": {
+            "k": 1
+          },
+          "m0505": {
+            "k": 1
+          },
+          "m0506": {
+            "k": 1
+          },
+          "m0507": {
+            "k": 1
+          },
+          "m0508": {
+            "k": 1
+          },
+          "m0509": {
+            "k": 1
+          },
+          "m0510": {
+            "k": 1
+          },
+          "m0511": {
+            "k": 1
+          },
+          "m0512": {
+            "k": 1
+          },
+          "m0513": {
+            "k": 1
+          },
+          "m0514": {
+            "k": 1
+          },
+          "m0515": {
+            "k": 1
+          },
+          "m0516": {
+            "k": 1
+          },
+          "m0517": {
+            "k": 1
+          },
+          "m0518": {
+            "k": 1
+          },
+          "m0519": {
+            "k": 1
+          },
+          "m0520": {
+            "k": 1
+          },
+          "m0521": {
+            "k": 1
+          },
+          "m0522": {
+            "k": 1
+          },
+          "m0523": {
+            "k": 1
+          },
+          "m0524": {
+            "k": 1
+          },
+          "m0525": {
+            "k": 1
+          },
+          "m0526": {
+            "k": 1
+          },
+          "m0527": {
+            "k": 1
+          },
+          "m0528": {
+            "k": 1
+          },
+          "m0529": {
+            "k": 1
+          },
+          "m0530": {
+            "k": 1
+          },
+          "m0531": {
+            "k": 1
+          },
+          "m0532": {
+            "k": 1
+          },
+          "m0533": {
+            "k": 1
+          },
+          "m0534": {
+            "k": 1
+          },
+          "m0535": {
+            "k": 1
+          },
+          "m0536": {
+            "k": 1
+          },
+          "m0537": {
+            "k": 1
+          },
+          "m0538": {
+            "k": 1
+          },
+          "m0539": {
+            "k": 1
+          },
+          "m0540": {
+            "k": 1
+          },
+          "m0541": {
+            "k": 1
+          },
+          "m0542": {
+            "k": 1
+          },
+          "m0543": {
+            "k": 1
+          },
+          "m0544": {
+            "k": 1
+          },
+          "m0545": {
+            "k": 1
+          },
+          "m0546": {
+            "k": 1
+          },
+          "m0547": {
+            "k": 1
+          },
+          "m0548": {
+            "k": 1
+          },
+          "m0549": {
+            "k": 1
+          },
+          "m0550": {
+            "k": 1
+          },
+          "m0551": {
+            "k": 1
+          },
+          "m0552": {
+            "k": 1
+          },
+          "m0553": {
+            "k": 1
+          },
+          "m0554": {
+            "k": 1
+          },
+          "m0555": {
+            "k": 1
+          },
+          "m0556": {
+            "k": 1
+          },
+          "m0557": {
+            "k": 1
+          },
+          "m0558": {
+            "k": 1
+          },
+          "m0559": {
+            "k": 1
+          },
+          "m0560": {
+            "k": 1
+          },
+          "m0561": {
+            "k": 1
+          },
+          "m0562": {
+            "k": 1
+          },
+          "m0563": {
+            "k": 1
+          },
+          "m0564": {
+            "k": 1
+          },
+          "m0565": {
+            "k": 1
+          },
+          "m0566": {
+            "k": 1
+          },
+          "m0567": {
+            "k": 1
+          },
+          "m0568": {
+            "k": 1
+          },
+          "m0569": {
+            "k": 1
+          },
+          "m0570": {
+            "k": 1
+          },
+          "m0571": {
+            "k": 1
+          },
+          "m0572": {
+            "k": 1
+          },
+          "m0573": {
+            "k": 1
+          },
+          "m0574": {
+            "k": 1
+          },
+          "m0575": {
+            "k": 1
+          },
+          "m0576": {
+            "k": 1
+          },
+          "m0577": {
+            "k": 1
+          },
+          "m0578": {
+            "k": 1
+          },
+          "m0579": {
+            "k": 1
+          },
+          "m0580": {
+            "k": 1
+          },
+          "m0581": {
+            "k": 1
+          },
+          "m0582": {
+            "k": 1
+          },
+          "m0583": {
+            "k": 1
+          },
+          "m0584": {
+            "k": 1
+          },
+          "m0585": {
+            "k": 1
+          },
+          "m0586": {
+            "k": 1
+          },
+          "m0587": {
+            "k": 1
+          },
+          "m0588": {
+            "k": 1
+          },
+          "m0589": {
+            "k": 1
+          },
+          "m0590": {
+            "k": 1
+          },
+          "m0591": {
+            "k": 1
+          },
+          "m0592": {
+            "k": 1
+          },
+          "m0593": {
+            "k": 1
+          },
+          "m0594": {
+            "k": 1
+          },
+          "m0595": {
+            "k": 1
+          },
+          "m0596": {
+            "k": 1
+          },
+          "m0597": {
+            "k": 1
+          },
+          "m0598": {
+            "k": 1
+          },
+          "m0599": {
+            "k": 1
+          },
+          "m0600": {
+            "k": 1
+          },
+          "m0601": {
+            "k": 1
+          },
+          "m0602": {
+            "k": 1
+          },
+          "m0603": {
+            "k": 1
+          },
+          "m0604": {
+            "k": 1
+          },
+          "m0605": {
+            "k": 1
+          },
+          "m0606": {
+            "k": 1
+          },
+          "m0607": {
+            "k": 1
+          },
+          "m0608": {
+            "k": 1
+          },
+          "m0609": {
+            "k": 1
+          },
+          "m0610": {
+            "k": 1
+          },
+          "m0611": {
+            "k": 1
+          },
+          "m0612": {
+            "k": 1
+          },
+          "m0613": {
+            "k": 1
+          },
+          "m0614": {
+            "k": 1
+          },
+          "m0615": {
+            "k": 1
+          },
+          "m0616": {
+            "k": 1
+          },
+          "m0617": {
+            "k": 1
+          },
+          "m0618": {
+            "k": 1
+          },
+          "m0619": {
+            "k": 1
+          },
+          "m0620": {
+            "k": 1
+          },
+          "m0621": {
+            "k": 1
+          },
+          "m0622": {
+            "k": 1
+          },
+          "m0623": {
+            "k": 1
+          },
+          "m0624": {
+            "k": 1
+          },
+          "m0625": {
+            "k": 1
+          },
+          "m0626": {
+            "k": 1
+          },
+          "m0627": {
+            "k": 1
+          },
+          "m0628": {
+            "k": 1
+          },
+          "m0629": {
+            "k": 1
+          },
+          "m0630": {
+            "k": 1
+          },
+          "m0631": {
+            "k": 1
+          },
+          "m0632": {
+            "k": 1
+          },
+          "m0633": {
+            "k": 1
+          },
+          "m0634": {
+            "k": 1
+          },
+          "m0635": {
+            "k": 1
+          },
+          "m0636": {
+            "k": 1
+          },
+          "m0637": {
+            "k": 1
+          },
+          "m0638": {
+            "k": 1
+          },
+          "m0639": {
+            "k": 1
+          },
+          "m0640": {
+            "k": 1
+          },
+          "m0641": {
+            "k": 1
+          },
+          "m0642": {
+            "k": 1
+          },
+          "m0643": {
+            "k": 1
+          },
+          "m0644": {
+            "k": 1
+          },
+          "m0645": {
+            "k": 1
+          },
+          "m0646": {
+            "k": 1
+          },
+          "m0647": {
+            "k": 1
+          },
+          "m0648": {
+            "k": 1
+          },
+          "m0649": {
+            "k": 1
+          },
+          "m0650": {
+            "k": 1
+          },
+          "m0651": {
+            "k": 1
+          },
+          "m0652": {
+            "k": 1
+          },
+          "m0653": {
+            "k": 1
+          },
+          "m0654": {
+            "k": 1
+          },
+          "m0655": {
+            "k": 1
+          },
+          "m0656": {
+            "k": 1
+          },
+          "m0657": {
+            "k": 1
+          },
+          "m0658": {
+            "k": 1
+          },
+          "m0659": {
+            "k": 1
+          },
+          "m0660": {
+            "k": 1
+          },
+          "m0661": {
+            "k": 1
+          },
+          "m0662": {
+            "k": 1
+          },
+          "m0663": {
+            "k": 1
+          },
+          "m0664": {
+            "k": 1
+          },
+          "m0665": {
+            "k": 1
+          },
+          "m0666": {
+            "k": 1
+          },
+          "m0667": {
+            "k": 1
+          },
+          "m0668": {
+            "k": 1
+          },
+          "m0669": {
+            "k": 1
+          },
+          "m0670": {
+            "k": 1
+          },
+          "m0671": {
+            "k": 1
+          },
+          "m0672": {
+            "k": 1
+          },
+          "m0673": {
+            "k": 1
+          },
+          "m0674": {
+            "k": 1
+          },
+          "m0675": {
+            "k": 1
+          },
+          "m0676": {
+            "k": 1
+          },
+          "m0677": {
+            "k": 1
+          },
+          "m0678": {
+            "k": 1
+          },
+          "m0679": {
+            "k": 1
+          },
+          "m0680": {
+            "k": 1
+          },
+          "m0681": {
+            "k": 1
+          },
+          "m0682": {
+            "k": 1
+          },
+          "m0683": {
+            "k": 1
+          },
+          "m0684": {
+            "k": 1
+          },
+          "m0685": {
+            "k": 1
+          },
+          "m0686": {
+            "k": 1
+          },
+          "m0687": {
+            "k": 1
+          },
+          "m0688": {
+            "k": 1
+          },
+          "m0689": {
+            "k": 1
+          },
+          "m0690": {
+            "k": 1
+          },
+          "m0691": {
+            "k": 1
+          },
+          "m0692": {
+            "k": 1
+          },
+          "m0693": {
+            "k": 1
+          },
+          "m0694": {
+            "k": 1
+          },
+          "m0695": {
+            "k": 1
+          },
+          "m0696": {
+            "k": 1
+          },
+          "m0697": {
+            "k": 1
+          },
+          "m0698": {
+            "k": 1
+          },
+          "m0699": {
+            "k": 1
+          },
+          "m0700": {
+            "k": 1
+          },
+          "m0701": {
+            "k": 1
+          },
+          "m0702": {
+            "k": 1
+          },
+          "m0703": {
+            "k": 1
+          },
+          "m0704": {
+            "k": 1
+          },
+          "m0705": {
+            "k": 1
+          },
+          "m0706": {
+            "k": 1
+          },
+          "m0707": {
+            "k": 1
+          },
+          "m0708": {
+            "k": 1
+          },
+          "m0709": {
+            "k": 1
+          },
+          "m0710": {
+            "k": 1
+          },
+          "m0711": {
+            "k": 1
+          },
+          "m0712": {
+            "k": 1
+          },
+          "m0713": {
+            "k": 1
+          },
+          "m0714": {
+            "k": 1
+          },
+          "m0715": {
+            "k": 1
+          },
+          "m0716": {
+            "k": 1
+          },
+          "m0717": {
+            "k": 1
+          },
+          "m0718": {
+            "k": 1
+          },
+          "m0719": {
+            "k": 1
+          },
+          "m0720": {
+            "k": 1
+          },
+          "m0721": {
+            "k": 1
+          },
+          "m0722": {
+            "k": 1
+          },
+          "m0723": {
+            "k": 1
+          },
+          "m0724": {
+            "k": 1
+          },
+          "m0725": {
+            "k": 1
+          },
+          "m0726": {
+            "k": 1
+          },
+          "m0727": {
+            "k": 1
+          },
+          "m0728": {
+            "k": 1
+          },
+          "m0729": {
+            "k": 1
+          },
+          "m0730": {
+            "k": 1
+          },
+          "m0731": {
+            "k": 1
+          },
+          "m0732": {
+            "k": 1
+          },
+          "m0733": {
+            "k": 1
+          },
+          "m0734": {
+            "k": 1
+          },
+          "m0735": {
+            "k": 1
+          },
+          "m0736": {
+            "k": 1
+          },
+          "m0737": {
+            "k": 1
+          },
+          "m0738": {
+            "k": 1
+          },
+          "m0739": {
+            "k": 1
+          },
+          "m0740": {
+            "k": 1
+          },
+          "m0741": {
+            "k": 1
+          },
+          "m0742": {
+            "k": 1
+          },
+          "m0743": {
+            "k": 1
+          },
+          "m0744": {
+            "k": 1
+          },
+          "m0745": {
+            "k": 1
+          },
+          "m0746": {
+            "k": 1
+          },
+          "m0747": {
+            "k": 1
+          },
+          "m0748": {
+            "k": 1
+          },
+          "m0749": {
+            "k": 1
+          },
+          "m0750": {
+            "k": 1
+          },
+          "m0751": {
+            "k": 1
+          },
+          "m0752": {
+            "k": 1
+          },
+          "m0753": {
+            "k": 1
+          },
+          "m0754": {
+            "k": 1
+          },
+          "m0755": {
+            "k": 1
+          },
+          "m0756": {
+            "k": 1
+          },
+          "m0757": {
+            "k": 1
+          },
+          "m0758": {
+            "k": 1
+          },
+          "m0759": {
+            "k": 1
+          },
+          "m0760": {
+            "k": 1
+          },
+          "m0761": {
+            "k": 1
+          },
+          "m0762": {
+            "k": 1
+          },
+          "m0763": {
+            "k": 1
+          },
+          "m0764": {
+            "k": 1
+          },
+          "m0765": {
+            "k": 1
+          },
+          "m0766": {
+            "k": 1
+          },
+          "m0767": {
+            "k": 1
+          },
+          "m0768": {
+            "k": 1
+          },
+          "m0769": {
+            "k": 1
+          },
+          "m0770": {
+            "k": 1
+          },
+          "m0771": {
+            "k": 1
+          },
+          "m0772": {
+            "k": 1
+          },
+          "m0773": {
+            "k": 1
+          },
+          "m0774": {
+            "k": 1
+          },
+          "m0775": {
+            "k": 1
+          },
+          "m0776": {
+            "k": 1
+          },
+          "m0777": {
+            "k": 1
+          },
+          "m0778": {
+            "k": 1
+          },
+          "m0779": {
+            "k": 1
+          },
+          "m0780": {
+            "k": 1
+          },
+          "m0781": {
+            "k": 1
+          },
+          "m0782": {
+            "k": 1
+          },
+          "m0783": {
+            "k": 1
+          },
+          "m0784": {
+            "k": 1
+          },
+          "m0785": {
+            "k": 1
+          },
+          "m0786": {
+            "k": 1
+          },
+          "m0787": {
+            "k": 1
+          },
+          "m0788": {
+            "k": 1
+          },
+          "m0789": {
+            "k": 1
+          },
+          "m0790": {
+            "k": 1
+          },
+          "m0791": {
+            "k": 1
+          },
+          "m0792": {
+            "k": 1
+          },
+          "m0793": {
+            "k": 1
+          },
+          "m0794": {
+            "k": 1
+          },
+          "m0795": {
+            "k": 1
+          },
+          "m0796": {
+            "k": 1
+          },
+          "m0797": {
+            "k": 1
+          },
+          "m0798": {
+            "k": 1
+          },
+          "m0799": {
+            "k": 1
+          },
+          "m0800": {
+            "k": 1
+          },
+          "m0801": {
+            "k": 1
+          },
+          "m0802": {
+            "k": 1
+          },
+          "m0803": {
+            "k": 1
+          },
+          "m0804": {
+            "k": 1
+          },
+          "m0805": {
+            "k": 1
+          },
+          "m0806": {
+            "k": 1
+          },
+          "m0807": {
+            "k": 1
+          },
+          "m0808": {
+            "k": 1
+          },
+          "m0809": {
+            "k": 1
+          },
+          "m0810": {
+            "k": 1
+          },
+          "m0811": {
+            "k": 1
+          },
+          "m0812": {
+            "k": 1
+          },
+          "m0813": {
+            "k": 1
+          },
+          "m0814": {
+            "k": 1
+          },
+          "m0815": {
+            "k": 1
+          },
+          "m0816": {
+            "k": 1
+          },
+          "m0817": {
+            "k": 1
+          },
+          "m0818": {
+            "k": 1
+          },
+          "m0819": {
+            "k": 1
+          },
+          "m0820": {
+            "k": 1
+          },
+          "m0821": {
+            "k": 1
+          },
+          "m0822": {
+            "k": 1
+          },
+          "m0823": {
+            "k": 1
+          },
+          "m0824": {
+            "k": 1
+          },
+          "m0825": {
+            "k": 1
+          },
+          "m0826": {
+            "k": 1
+          },
+          "m0827": {
+            "k": 1
+          },
+          "m0828": {
+            "k": 1
+          },
+          "m0829": {
+            "k": 1
+          },
+          "m0830": {
+            "k": 1
+          },
+          "m0831": {
+            "k": 1
+          },
+          "m0832": {
+            "k": 1
+          },
+          "m0833": {
+            "k": 1
+          },
+          "m0834": {
+            "k": 1
+          },
+          "m0835": {
+            "k": 1
+          },
+          "m0836": {
+            "k": 1
+          },
+          "m0837": {
+            "k": 1
+          },
+          "m0838": {
+            "k": 1
+          },
+          "m0839": {
+            "k": 1
+          },
+          "m0840": {
+            "k": 1
+          },
+          "m0841": {
+            "k": 1
+          },
+          "m0842": {
+            "k": 1
+          },
+          "m0843": {
+            "k": 1
+          },
+          "m0844": {
+            "k": 1
+          },
+          "m0845": {
+            "k": 1
+          },
+          "m0846": {
+            "k": 1
+          },
+          "m0847": {
+            "k": 1
+          },
+          "m0848": {
+            "k": 1
+          },
+          "m0849": {
+            "k": 1
+          },
+          "m0850": {
+            "k": 1
+          },
+          "m0851": {
+            "k": 1
+          },
+          "m0852": {
+            "k": 1
+          },
+          "m0853": {
+            "k": 1
+          },
+          "m0854": {
+            "k": 1
+          },
+          "m0855": {
+            "k": 1
+          },
+          "m0856": {
+            "k": 1
+          },
+          "m0857": {
+            "k": 1
+          },
+          "m0858": {
+            "k": 1
+          },
+          "m0859": {
+            "k": 1
+          },
+          "m0860": {
+            "k": 1
+          },
+          "m0861": {
+            "k": 1
+          },
+          "m0862": {
+            "k": 1
+          },
+          "m0863": {
+            "k": 1
+          },
+          "m0864": {
+            "k": 1
+          },
+          "m0865": {
+            "k": 1
+          },
+          "m0866": {
+            "k": 1
+          },
+          "m0867": {
+            "k": 1
+          },
+          "m0868": {
+            "k": 1
+          },
+          "m0869": {
+            "k": 1
+          },
+          "m0870": {
+            "k": 1
+          },
+          "m0871": {
+            "k": 1
+          },
+          "m0872": {
+            "k": 1
+          },
+          "m0873": {
+            "k": 1
+          },
+          "m0874": {
+            "k": 1
+          },
+          "m0875": {
+            "k": 1
+          },
+          "m0876": {
+            "k": 1
+          },
+          "m0877": {
+            "k": 1
+          },
+          "m0878": {
+            "k": 1
+          },
+          "m0879": {
+            "k": 1
+          },
+          "m0880": {
+            "k": 1
+          },
+          "m0881": {
+            "k": 1
+          },
+          "m0882": {
+            "k": 1
+          },
+          "m0883": {
+            "k": 1
+          },
+          "m0884": {
+            "k": 1
+          },
+          "m0885": {
+            "k": 1
+          },
+          "m0886": {
+            "k": 1
+          },
+          "m0887": {
+            "k": 1
+          },
+          "m0888": {
+            "k": 1
+          },
+          "m0889": {
+            "k": 1
+          },
+          "m0890": {
+            "k": 1
+          },
+          "m0891": {
+            "k": 1
+          },
+          "m0892": {
+            "k": 1
+          },
+          "m0893": {
+            "k": 1
+          },
+          "m0894": {
+            "k": 1
+          },
+          "m0895": {
+            "k": 1
+          },
+          "m0896": {
+            "k": 1
+          },
+          "m0897": {
+            "k": 1
+          },
+          "m0898": {
+            "k": 1
+          },
+          "m0899": {
+            "k": 1
+          },
+          "m0900": {
+            "k": 1
+          },
+          "m0901": {
+            "k": 1
+          },
+          "m0902": {
+            "k": 1
+          },
+          "m0903": {
+            "k": 1
+          },
+          "m0904": {
+            "k": 1
+          },
+          "m0905": {
+            "k": 1
+          },
+          "m0906": {
+            "k": 1
+          },
+          "m0907": {
+            "k": 1
+          },
+          "m0908": {
+            "k": 1
+          },
+          "m0909": {
+            "k": 1
+          },
+          "m0910": {
+            "k": 1
+          },
+          "m0911": {
+            "k": 1
+          },
+          "m0912": {
+            "k": 1
+          },
+          "m0913": {
+            "k": 1
+          },
+          "m0914": {
+            "k": 1
+          },
+          "m0915": {
+            "k": 1
+          },
+          "m0916": {
+            "k": 1
+          },
+          "m0917": {
+            "k": 1
+          },
+          "m0918": {
+            "k": 1
+          },
+          "m0919": {
+            "k": 1
+          },
+          "m0920": {
+            "k": 1
+          },
+          "m0921": {
+            "k": 1
+          },
+          "m0922": {
+            "k": 1
+          },
+          "m0923": {
+            "k": 1
+          },
+          "m0924": {
+            "k": 1
+          },
+          "m0925": {
+            "k": 1
+          },
+          "m0926": {
+            "k": 1
+          },
+          "m0927": {
+            "k": 1
+          },
+          "m0928": {
+            "k": 1
+          },
+          "m0929": {
+            "k": 1
+          },
+          "m0930": {
+            "k": 1
+          },
+          "m0931": {
+            "k": 1
+          },
+          "m0932": {
+            "k": 1
+          },
+          "m0933": {
+            "k": 1
+          },
+          "m0934": {
+            "k": 1
+          },
+          "m0935": {
+            "k": 1
+          },
+          "m0936": {
+            "k": 1
+          },
+          "m0937": {
+            "k": 1
+          },
+          "m0938": {
+            "k": 1
+          },
+          "m0939": {
+            "k": 1
+          },
+          "m0940": {
+            "k": 1
+          },
+          "m0941": {
+            "k": 1
+          },
+          "m0942": {
+            "k": 1
+          },
+          "m0943": {
+            "k": 1
+          },
+          "m0944": {
+            "k": 1
+          },
+          "m0945": {
+            "k": 1
+          },
+          "m0946": {
+            "k": 1
+          },
+          "m0947": {
+            "k": 1
+          },
+          "m0948": {
+            "k": 1
+          },
+          "m0949": {
+            "k": 1
+          },
+          "m0950": {
+            "k": 1
+          },
+          "m0951": {
+            "k": 1
+          },
+          "m0952": {
+            "k": 1
+          },
+          "m0953": {
+            "k": 1
+          },
+          "m0954": {
+            "k": 1
+          },
+          "m0955": {
+            "k": 1
+          },
+          "m0956": {
+            "k": 1
+          },
+          "m0957": {
+            "k": 1
+          },
+          "m0958": {
+            "k": 1
+          },
+          "m0959": {
+            "k": 1
+          },
+          "m0960": {
+            "k": 1
+          },
+          "m0961": {
+            "k": 1
+          },
+          "m0962": {
+            "k": 1
+          },
+          "m0963": {
+            "k": 1
+          },
+          "m0964": {
+            "k": 1
+          },
+          "m0965": {
+            "k": 1
+          },
+          "m0966": {
+            "k": 1
+          },
+          "m0967": {
+            "k": 1
+          },
+          "m0968": {
+            "k": 1
+          },
+          "m0969": {
+            "k": 1
+          },
+          "m0970": {
+            "k": 1
+          },
+          "m0971": {
+            "k": 1
+          },
+          "m0972": {
+            "k": 1
+          },
+          "m0973": {
+            "k": 1
+          },
+          "m0974": {
+            "k": 1
+          },
+          "m0975": {
+            "k": 1
+          },
+          "m0976": {
+            "k": 1
+          },
+          "m0977": {
+            "k": 1
+          },
+          "m0978": {
+            "k": 1
+          },
+          "m0979": {
+            "k": 1
+          },
+          "m0980": {
+            "k": 1
+          },
+          "m0981": {
+            "k": 1
+          },
+          "m0982": {
+            "k": 1
+          },
+          "m0983": {
+            "k": 1
+          },
+          "m0984": {
+            "k": 1
+          },
+          "m0985": {
+            "k": 1
+          },
+          "m0986": {
+            "k": 1
+          },
+          "m0987": {
+            "k": 1
+          },
+          "m0988": {
+            "k": 1
+          },
+          "m0989": {
+            "k": 1
+          },
+          "m0990": {
+            "k": 1
+          },
+          "m0991": {
+            "k": 1
+          },
+          "m0992": {
+            "k": 1
+          },
+          "m0993": {
+            "k": 1
+          },
+          "m0994": {
+            "k": 1
+          },
+          "m0995": {
+            "k": 1
+          },
+          "m0996": {
+            "k": 1
+          },
+          "m0997": {
+            "k": 1
+          },
+          "m0998": {
+            "k": 1
+          },
+          "m0999": {
+            "k": 1
+          },
+          "m1000": {
+            "k": 1
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "query_count",
+              "cards",
+              {
+                "k": 1
+              }
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "ok": 1001
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.query"
+        }
+      ]
+    },
+    {
+      "name": "no batch of no writes",
+      "pack": "t",
+      "documents": {
+        "cards": {
+          "c1": {
+            "title": "Spec",
+            "column": "Backlog"
+          },
+          "c2": {
+            "title": "Review",
+            "column": "Doing"
+          }
+        }
+      },
+      "call": {
+        "op": "run",
+        "args": [
+          [
+            [
+              "batch",
+              []
+            ]
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          {
+            "code": "invalid",
+            "name": "HostError"
+          }
+        ]
+      },
+      "inner": [
+        {
+          "op": "db.batch",
+          "code": "invalid"
+        }
+      ]
+    }
+  ]
+}

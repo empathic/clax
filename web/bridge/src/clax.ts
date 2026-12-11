@@ -1,4 +1,4 @@
-// window.clax (web/contract/clax/1.0/clax.d.ts): one frozen namespace per
+// window.clax (web/contract/clax/1.1/clax.d.ts): one frozen namespace per
 // capability the bridge serves (`NAMESPACES`), built once and present from
 // the page's first synchronous run. A namespace does nothing until a member
 // is called or `available` is read. `available` then memoises what
@@ -29,8 +29,11 @@ import { CapabilityError } from "./rpc";
 
 /** What `resolve` grants a capability: its namespace, at the version in force, or null. */
 export type Grant = { ns: unknown; version: string } | null;
-/** The `clax` global: the root contract, `assetUrl`, and each capability's namespace by name. */
-export type Clax = Readonly<{ contract: string; assetUrl(id: unknown): string } & Record<string, unknown>>;
+/** `clax.pack(name)` (web/contract/clax/1.1/clax.d.ts): a pack of this
+ * clax's, as the page's version carries it, or null. */
+export type PackOf = (name: unknown) => Promise<unknown>;
+/** The `clax` global: the root contract, `assetUrl`, `pack`, and each capability's namespace by name. */
+export type Clax = Readonly<{ contract: string; assetUrl(id: unknown): string; pack: PackOf } & Record<string, unknown>>;
 
 type Fn = (...args: unknown[]) => unknown;
 type Step = readonly [member: string, args: unknown[]];
@@ -244,19 +247,42 @@ function capability(name: string, shapes: Readonly<Record<number, NamespaceShape
   return { ns: Object.freeze(ns), change };
 }
 
+/** `clax.pack` over `resolve`, which finds a pack by its name (bridge.ts:
+ * the `pack` part over the `origin` part's site client): one promise per
+ * name, settling no sooner than a later microtask and never rejecting; a
+ * name that is no string is looked up as "", which no pack has. */
+export function makePack(resolve: (name: string) => unknown): PackOf {
+  const promises = new Map<string, Promise<unknown>>();
+  return (name: unknown) => {
+    const key = typeof name === "string" ? name : "";
+    let p = promises.get(key);
+    if (!p) {
+      p = (async () => {
+        await Promise.resolve();
+        return (await resolve(key)) ?? null;
+      })().catch(() => null);
+      promises.set(key, p);
+    }
+    return p;
+  };
+}
+
 /** The `clax` global for a page served under root `contract`: each
  * capability's namespace at the majors `namespaces` serves, granted by
  * `resolve`; `onChange` registers the listener that hears the host report a
- * change of a capability's availability. */
+ * change of a capability's availability; `pack` is `clax.pack` (root
+ * 1.1). The root's members are the latest served minor's whatever minor
+ * the page declares, as minors only add. */
 export function makeClax(
   resolve: (name: string) => Grant | Promise<Grant>,
   onChange: (listener: (name: string, available: boolean) => void) => void,
   contract: string,
   namespaces: Namespaces = NAMESPACES,
+  pack: PackOf = makePack(() => null),
 ): Clax {
   const caps = new Map(Object.entries(namespaces).map(([name, shapes]) => [name, capability(name, shapes, resolve)]));
   onChange((name, available) => caps.get(name)?.change(available));
-  return Object.freeze({ contract, assetUrl, ...Object.fromEntries([...caps].map(([name, c]) => [name, c.ns])) }) as Clax;
+  return Object.freeze({ contract, assetUrl, pack, ...Object.fromEntries([...caps].map(([name, c]) => [name, c.ns])) }) as Clax;
 }
 
 /** Defines `clax` on `target` (the page's window), read-only and

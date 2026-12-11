@@ -1,7 +1,7 @@
 // The parts from source, for unit tests (vitest aliases clax-bridge-parts here).
 // `failParts` makes the named parts' loads fail, and `requests` lists every
 // load asked for, in order.
-import type { CapsPart, ClipPart, CommentPart, LivePart, OriginPart, Parts, RoomPart, SamplePart, TestPart } from "./parts/types";
+import type { CapsPart, ClipPart, CommentPart, LivePart, OriginPart, PackPart, Parts, RoomPart, SamplePart, TestPart } from "./parts/types";
 
 const loads: Promise<unknown>[] = [];
 export const requests: string[] = [];
@@ -30,6 +30,7 @@ export function loadParts(_bridgeSrc: string): Parts {
     sample: loader<SamplePart>("sample", () => import("./parts/sample")),
     live: loader<LivePart>("live", () => import("./parts/live")),
     test: loader<TestPart>("test", () => import("./parts/test")),
+    pack: loader<PackPart>("pack", () => import("./parts/pack")),
   };
 }
 

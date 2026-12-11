@@ -5,6 +5,7 @@
 mod board;
 mod call;
 mod common;
+mod conformance;
 mod interrupted;
 mod nested;
 mod rules;

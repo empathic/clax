@@ -1,0 +1,936 @@
+{
+  "about": "Arguments and results checked against the surface (Operation::check_args, check_result). Run by crates/clax-pack-run/tests/conformance.rs and web/bridge/test/pack-conformance.test.ts.",
+  "packs": {
+    "v": {
+      "needs": {},
+      "surface": "/** Values checked against the surface's types. */\ndeclare const v: {\n  /** Answers `x`. @read */\n  int(x?: unknown): Promise<Int>;\n  /** Answers `x`. @read */\n  num(x?: unknown): Promise<number>;\n  /** Answers `x`. @read */\n  lit(x?: unknown): Promise<\"a\" | \"b\" | true>;\n  /** Answers `x`. @read */\n  arr(x?: unknown): Promise<Int[]>;\n  /** Answers `x`. @read */\n  rec(x?: unknown): Promise<Record<string, string>>;\n  /** Answers `x`. @read */\n  obj(x?: unknown): Promise<Item>;\n  /** Answers `x`. @read */\n  either(x?: unknown): Promise<Item | Other | null>;\n  /** Answers its arguments. @read */\n  opt(a: string, b?: Int, c?: { k: \"x\" | \"y\" }): Promise<unknown>;\n  /** A value nested `n` objects deep. @read */\n  nest(n: Int): Promise<Nest>;\n  /** Answers `x`. @read */\n  one(x?: unknown): Promise<\"a\">;\n};\ninterface Item {\n  id: string;\n  n?: Int;\n  tags?: string[];\n}\ninterface Base {\n  id: string;\n}\ninterface Other extends Base {\n  kind: \"other\";\n  at: number;\n}\ninterface Nest {\n  n?: Nest;\n}\n",
+      "lib": "// Values checked against the surface's types.\nexport async function int(x) {\n  return x;\n}\nexport async function num(x) {\n  return x;\n}\nexport async function lit(x) {\n  return x;\n}\nexport async function arr(x) {\n  return x;\n}\nexport async function rec(x) {\n  return x;\n}\nexport async function obj(x) {\n  return x;\n}\nexport async function either(x) {\n  return x;\n}\nexport async function opt(a, b, c) {\n  return [a, b, c];\n}\nexport async function one(x) {\n  return x;\n}\nexport async function nest(n) {\n  let v = {};\n  for (let i = 1; i < n; i++) v = { n: v };\n  return v;\n}\n",
+      "manifest": {
+        "clax_surface": 1,
+        "interfaces": {
+          "Base": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "Item": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "n": {
+                "type": "integer"
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "Nest": {
+            "additionalProperties": false,
+            "properties": {
+              "n": {
+                "$ref": "#/interfaces/Nest"
+              }
+            },
+            "type": "object"
+          },
+          "Other": {
+            "additionalProperties": false,
+            "extends": [
+              "Base"
+            ],
+            "properties": {
+              "at": {
+                "type": "number"
+              },
+              "kind": {
+                "const": "other"
+              }
+            },
+            "required": [
+              "kind",
+              "at"
+            ],
+            "type": "object"
+          }
+        },
+        "name": "v",
+        "operations": [
+          {
+            "access": "read",
+            "description": "Answers `x`.",
+            "name": "int",
+            "params": [
+              {
+                "name": "x",
+                "optional": true,
+                "schema": {}
+              }
+            ],
+            "result": {
+              "type": "integer"
+            }
+          },
+          {
+            "access": "read",
+            "description": "Answers `x`.",
+            "name": "num",
+            "params": [
+              {
+                "name": "x",
+                "optional": true,
+                "schema": {}
+              }
+            ],
+            "result": {
+              "type": "number"
+            }
+          },
+          {
+            "access": "read",
+            "description": "Answers `x`.",
+            "name": "lit",
+            "params": [
+              {
+                "name": "x",
+                "optional": true,
+                "schema": {}
+              }
+            ],
+            "result": {
+              "enum": [
+                "a",
+                "b",
+                true
+              ]
+            }
+          },
+          {
+            "access": "read",
+            "description": "Answers `x`.",
+            "name": "arr",
+            "params": [
+              {
+                "name": "x",
+                "optional": true,
+                "schema": {}
+              }
+            ],
+            "result": {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "access": "read",
+            "description": "Answers `x`.",
+            "name": "rec",
+            "params": [
+              {
+                "name": "x",
+                "optional": true,
+                "schema": {}
+              }
+            ],
+            "result": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            }
+          },
+          {
+            "access": "read",
+            "description": "Answers `x`.",
+            "name": "obj",
+            "params": [
+              {
+                "name": "x",
+                "optional": true,
+                "schema": {}
+              }
+            ],
+            "result": {
+              "$ref": "#/interfaces/Item"
+            }
+          },
+          {
+            "access": "read",
+            "description": "Answers `x`.",
+            "name": "either",
+            "params": [
+              {
+                "name": "x",
+                "optional": true,
+                "schema": {}
+              }
+            ],
+            "result": {
+              "anyOf": [
+                {
+                  "$ref": "#/interfaces/Item"
+                },
+                {
+                  "$ref": "#/interfaces/Other"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "access": "read",
+            "description": "Answers its arguments.",
+            "name": "opt",
+            "params": [
+              {
+                "name": "a",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              {
+                "name": "b",
+                "optional": true,
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              {
+                "name": "c",
+                "optional": true,
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "k": {
+                      "enum": [
+                        "x",
+                        "y"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "k"
+                  ],
+                  "type": "object"
+                }
+              }
+            ],
+            "result": {}
+          },
+          {
+            "access": "read",
+            "description": "A value nested `n` objects deep.",
+            "name": "nest",
+            "params": [
+              {
+                "name": "n",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            ],
+            "result": {
+              "$ref": "#/interfaces/Nest"
+            }
+          },
+          {
+            "access": "read",
+            "description": "Answers `x`.",
+            "name": "one",
+            "params": [
+              {
+                "name": "x",
+                "optional": true,
+                "schema": {}
+              }
+            ],
+            "result": {
+              "const": "a"
+            }
+          }
+        ],
+        "rules": "Values checked against the surface's types."
+      },
+      "module": "export default async function (clax) { // Values checked against the surface's types.\n       async function int(x) {\n  return x;\n}\n       async function num(x) {\n  return x;\n}\n       async function lit(x) {\n  return x;\n}\n       async function arr(x) {\n  return x;\n}\n       async function rec(x) {\n  return x;\n}\n       async function obj(x) {\n  return x;\n}\n       async function either(x) {\n  return x;\n}\n       async function opt(a, b, c) {\n  return [a, b, c];\n}\n       async function one(x) {\n  return x;\n}\n       async function nest(n) {\n  let v = {};\n  for (let i = 1; i < n; i++) v = { n: v };\n  return v;\n}\n\nswitch (arguments[1]) { case \"arr\": return await arr(...arguments[2]); case \"either\": return await either(...arguments[2]); case \"int\": return await int(...arguments[2]); case \"lit\": return await lit(...arguments[2]); case \"nest\": return await nest(...arguments[2]); case \"num\": return await num(...arguments[2]); case \"obj\": return await obj(...arguments[2]); case \"one\": return await one(...arguments[2]); case \"opt\": return await opt(...arguments[2]); case \"rec\": return await rec(...arguments[2]); }\nthrow new TypeError(\"no library operation \" + arguments[1]);\n}\n"
+    }
+  },
+  "cases": [
+    {
+      "name": "an integer",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "int",
+        "args": [
+          3
+        ]
+      },
+      "expect": {
+        "value": 3
+      },
+      "inner": []
+    },
+    {
+      "name": "a negative integer",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "int",
+        "args": [
+          -3
+        ]
+      },
+      "expect": {
+        "value": -3
+      },
+      "inner": []
+    },
+    {
+      "name": "a fraction is no integer",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "int",
+        "args": [
+          1.5
+        ]
+      },
+      "expect": {
+        "code": "invalid_result"
+      },
+      "inner": []
+    },
+    {
+      "name": "an integer too large for its JSON to be whole",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "int",
+        "args": [
+          1e+21
+        ]
+      },
+      "expect": {
+        "code": "invalid_result"
+      },
+      "inner": []
+    },
+    {
+      "name": "a number",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "num",
+        "args": [
+          1.5
+        ]
+      },
+      "expect": {
+        "value": 1.5
+      },
+      "inner": []
+    },
+    {
+      "name": "a string is no number",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "num",
+        "args": [
+          "1"
+        ]
+      },
+      "expect": {
+        "code": "invalid_result"
+      },
+      "inner": []
+    },
+    {
+      "name": "a string literal",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "lit",
+        "args": [
+          "a"
+        ]
+      },
+      "expect": {
+        "value": "a"
+      },
+      "inner": []
+    },
+    {
+      "name": "another string",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "lit",
+        "args": [
+          "c"
+        ]
+      },
+      "expect": {
+        "code": "invalid_result"
+      },
+      "inner": []
+    },
+    {
+      "name": "true",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "lit",
+        "args": [
+          true
+        ]
+      },
+      "expect": {
+        "value": true
+      },
+      "inner": []
+    },
+    {
+      "name": "false",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "lit",
+        "args": [
+          false
+        ]
+      },
+      "expect": {
+        "code": "invalid_result"
+      },
+      "inner": []
+    },
+    {
+      "name": "an array of integers",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "arr",
+        "args": [
+          [
+            1,
+            2
+          ]
+        ]
+      },
+      "expect": {
+        "value": [
+          1,
+          2
+        ]
+      },
+      "inner": []
+    },
+    {
+      "name": "an array with a string",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "arr",
+        "args": [
+          [
+            1,
+            "x"
+          ]
+        ]
+      },
+      "expect": {
+        "code": "invalid_result"
+      },
+      "inner": []
+    },
+    {
+      "name": "an object is no array",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "arr",
+        "args": [
+          {
+            "0": 1
+          }
+        ]
+      },
+      "expect": {
+        "code": "invalid_result"
+      },
+      "inner": []
+    },
+    {
+      "name": "a record",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "rec",
+        "args": [
+          {
+            "a": "x",
+            "b": "y"
+          }
+        ]
+      },
+      "expect": {
+        "value": {
+          "a": "x",
+          "b": "y"
+        }
+      },
+      "inner": []
+    },
+    {
+      "name": "a record with a number",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "rec",
+        "args": [
+          {
+            "a": 1
+          }
+        ]
+      },
+      "expect": {
+        "code": "invalid_result"
+      },
+      "inner": []
+    },
+    {
+      "name": "an object",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "obj",
+        "args": [
+          {
+            "id": "i",
+            "n": 2,
+            "tags": [
+              "t"
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "value": {
+          "id": "i",
+          "n": 2,
+          "tags": [
+            "t"
+          ]
+        }
+      },
+      "inner": []
+    },
+    {
+      "name": "an optional field that is null",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "obj",
+        "args": [
+          {
+            "id": "i",
+            "n": null
+          }
+        ]
+      },
+      "expect": {
+        "value": {
+          "id": "i",
+          "n": null
+        }
+      },
+      "inner": []
+    },
+    {
+      "name": "a field the interface does not list",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "obj",
+        "args": [
+          {
+            "id": "i",
+            "extra": 1
+          }
+        ]
+      },
+      "expect": {
+        "code": "invalid_result"
+      },
+      "inner": []
+    },
+    {
+      "name": "a required field left out",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "obj",
+        "args": [
+          {}
+        ]
+      },
+      "expect": {
+        "code": "invalid_result"
+      },
+      "inner": []
+    },
+    {
+      "name": "a required field that is null",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "obj",
+        "args": [
+          {
+            "id": null
+          }
+        ]
+      },
+      "expect": {
+        "code": "invalid_result"
+      },
+      "inner": []
+    },
+    {
+      "name": "one alternative of a union",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "either",
+        "args": [
+          {
+            "id": "x"
+          }
+        ]
+      },
+      "expect": {
+        "value": {
+          "id": "x"
+        }
+      },
+      "inner": []
+    },
+    {
+      "name": "another, through extends",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "either",
+        "args": [
+          {
+            "id": "x",
+            "kind": "other",
+            "at": 2.5
+          }
+        ]
+      },
+      "expect": {
+        "value": {
+          "id": "x",
+          "kind": "other",
+          "at": 2.5
+        }
+      },
+      "inner": []
+    },
+    {
+      "name": "null in the union",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "either",
+        "args": [
+          null
+        ]
+      },
+      "expect": {
+        "value": null
+      },
+      "inner": []
+    },
+    {
+      "name": "none of the union",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "either",
+        "args": [
+          5
+        ]
+      },
+      "expect": {
+        "code": "invalid_result"
+      },
+      "inner": []
+    },
+    {
+      "name": "an object of none of the union",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "either",
+        "args": [
+          {
+            "id": "x",
+            "kind": "other"
+          }
+        ]
+      },
+      "expect": {
+        "code": "invalid_result"
+      },
+      "inner": []
+    },
+    {
+      "name": "arguments left out are null",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "opt",
+        "args": [
+          "a"
+        ]
+      },
+      "expect": {
+        "value": [
+          "a",
+          null,
+          null
+        ]
+      },
+      "inner": []
+    },
+    {
+      "name": "null is left out",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "opt",
+        "args": [
+          "a",
+          null,
+          {
+            "k": "y"
+          }
+        ]
+      },
+      "expect": {
+        "value": [
+          "a",
+          null,
+          {
+            "k": "y"
+          }
+        ]
+      },
+      "inner": []
+    },
+    {
+      "name": "trailing nulls are not passed",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "opt",
+        "args": [
+          "a",
+          1,
+          null,
+          null
+        ]
+      },
+      "expect": {
+        "value": [
+          "a",
+          1,
+          null
+        ]
+      },
+      "inner": []
+    },
+    {
+      "name": "a required argument missing",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "opt",
+        "args": []
+      },
+      "expect": {
+        "code": "invalid_args"
+      },
+      "inner": []
+    },
+    {
+      "name": "a required argument null",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "opt",
+        "args": [
+          null
+        ]
+      },
+      "expect": {
+        "code": "invalid_args"
+      },
+      "inner": []
+    },
+    {
+      "name": "an argument of the wrong type",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "opt",
+        "args": [
+          "a",
+          1.5
+        ]
+      },
+      "expect": {
+        "code": "invalid_args"
+      },
+      "inner": []
+    },
+    {
+      "name": "an inline object with a field it does not list",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "opt",
+        "args": [
+          "a",
+          1,
+          {
+            "k": "x",
+            "j": 1
+          }
+        ]
+      },
+      "expect": {
+        "code": "invalid_args"
+      },
+      "inner": []
+    },
+    {
+      "name": "too many arguments",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "opt",
+        "args": [
+          "a",
+          1,
+          {
+            "k": "x"
+          },
+          4
+        ]
+      },
+      "expect": {
+        "code": "invalid_args"
+      },
+      "inner": []
+    },
+    {
+      "name": "an integer whose JSON is past -2^63",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "int",
+        "args": [
+          -9223372036854775808
+        ]
+      },
+      "expect": {
+        "code": "invalid_result"
+      },
+      "inner": []
+    },
+    {
+      "name": "the one string a const takes",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "one",
+        "args": [
+          "a"
+        ]
+      },
+      "expect": {
+        "value": "a"
+      },
+      "inner": []
+    },
+    {
+      "name": "another string than a const",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "one",
+        "args": [
+          "b"
+        ]
+      },
+      "expect": {
+        "code": "invalid_result"
+      },
+      "inner": []
+    },
+    {
+      "name": "a result nested 127 objects deep",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "nest",
+        "args": [
+          127
+        ]
+      },
+      "expect": {
+        "nested": 127
+      },
+      "inner": []
+    },
+    {
+      "name": "a result nested 128 objects deep has no JSON a reader takes",
+      "pack": "v",
+      "documents": {},
+      "call": {
+        "op": "nest",
+        "args": [
+          128
+        ]
+      },
+      "expect": {
+        "code": "provider_error"
+      },
+      "inner": []
+    }
+  ]
+}

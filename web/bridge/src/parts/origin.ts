@@ -8,7 +8,7 @@ import { type Site, siteOf } from "../caps/origin";
 import { type SiteRelay, originClient } from "../caps/origin-client";
 import type { Rpc } from "../rpc";
 
-export { originUse } from "../caps/origin";
+export { originUse, pageSite } from "../caps/origin";
 
 let relayed: Site | null = null;
 
