@@ -33,7 +33,13 @@ fn open(home: &Home, clock: &Arc<ManualClock>) -> Store {
     Store::open_with_clock(home, clock.clone()).unwrap()
 }
 
-fn request(v: serde_json::Value) -> clax_core::publish::ValidatedPublish {
+/// A publish request; every version declares a root contract, so one is
+/// added when the request names none and carries no clax.json.
+fn request(mut v: serde_json::Value) -> clax_core::publish::ValidatedPublish {
+    let has_manifest = v.pointer("/files/clax.json").is_some();
+    if let Some(o) = v.as_object_mut().filter(|_| !has_manifest) {
+        o.entry("contract").or_insert_with(|| json!("clax@1.0"));
+    }
     let req: PublishRequest = serde_json::from_value(v).unwrap();
     validate(req).unwrap()
 }
@@ -566,7 +572,7 @@ fn a_version_hashed_with_its_clax_json_counted_moves() {
             DAEMON,
             request(json!({"title": "T", "files": {
                 "index.html": utf8("<p>1</p>"),
-                "clax.json": utf8(r#"{"capabilities": {"db": {}}}"#),
+                "clax.json": utf8(r#"{"contract": "clax@1.0", "capabilities": {"db": {}}}"#),
             }})),
             None,
         )
