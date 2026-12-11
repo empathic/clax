@@ -137,6 +137,7 @@ take = [
   "crates/clax-core/src/config.rs#584a36de6205",
   "crates/clax-core/src/config.rs#e920fc74854e",
   "crates/clax-http/src/lib.rs#3ece588f2226",
+  "docs/superpowers/specs/2026-10-21-claxbot-design.md",
 ]
 prose = """
 ## Why
@@ -145,6 +146,10 @@ prose = """
 ## What changes
 - `crates/clax-core/src/config.rs`: `[bot.payments]` (`BotPayments`, `BotPack`, `PaymentsProvider`), validated (`bot_payments_problem`).
 - `crates/clax-http/src/payments.rs` (new): the `PaymentProvider` trait, Stripe Checkout in test mode, and an in-process fake that pays every checkout at once (for development and tests).
+- `docs/superpowers/specs/2026-10-21-claxbot-design.md`: D9 said "v0: no Stripe". It now names buying credits through `[bot.payments]`, in Stripe's test mode only, and marks that as the owner's pending decision; live payments stay a later one.
+
+## Decision for the owner
+D9 is the owner's. This stack (slices 00-05) is ready to review only once the owner accepts the amended D9.
 """
 
 [[slice]]
