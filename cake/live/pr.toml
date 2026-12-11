@@ -496,6 +496,34 @@ A link to a page's latest version had to name its number (`/_clax/v/25/`), which
 Independent of the other slices: based on main. The same alias under a trusted host's `/_clax/frame/<id>/` (wip only) is tested in `api_trusted_frames.rs`, which stays in the fridge with that feature. Not compiled locally; CI is the proof.
 """
 
+[[slice]]
+id = "09:site-open-raw-local-owner"
+base = "main"
+draft = true
+title = "fix(site): Open raw on a local daemon signs the owner in at the site's own origin"
+take = [
+  "crates/clax-http/src/local_trust.rs#b6f58b16c0b3",
+  "crates/clax-http/src/local_trust.rs#bc6bbc3f6bdf",
+  "crates/clax-http/src/local_trust.rs#28b8d8df837b",
+  "crates/clax-http/src/local_trust.rs#26f97d9e7883",
+  "crates/clax-server/src/routes/site_signin.rs#98bcc80cf146",
+  "crates/clax-server/src/routes/site_signin.rs#3ba3cc7cf172",
+  "crates/clax-server/src/routes/site_signin.rs#85e6ae07cb47",
+  "crates/clax-server/tests/api_site_access.rs#d006e66f563d",
+]
+prose = """
+## Why
+On a local daemon, Open raw never opened: the owner landed back on `/a/<id>`. A top-level visit to an artifact's site goes to the public host's `/site-signin`, but a navigation carries the owner cookie and never its proof, and the redirect from `<id>.localhost` is same-site. The gate refused the visit (`session_counts`), and `/site-signin` named no holder, so it sent the browser to the artifact's page.
+
+## What changes
+- `crates/clax-http/src/local_trust.rs`: the gate lets one more request through, `site_signin_visit`: a page load of `/site-signin` with a live owner session's cookie and no proof, from this machine, naming no other origin.
+- `crates/clax-server/src/routes/site_signin.rs`: such a visit (top-level, local, no holder) gets `proof_page`. Its one script (nonce, `connect-src 'self'`, framed by nothing) presents the origin's kept proofs to `POST /api/artifacts/<id>/site-code` for a code bound to the visit's state, then goes on to the site's `/_clax/session`. With no proof or a refusal it goes back to `/a/<id>`.
+- `crates/clax-server/tests/api_site_access.rs`: `a_local_owners_top_level_visit_signs_in_through_the_proof_page` covers the site's 302, the cold refusal, a frame still sent to the artifact's page, the proof page and its headers, the script's fetch and the redemption to an unpartitioned session.
+
+## Note
+A code is bound to the state in the site host's HttpOnly state cookie, so a page that steers the browser to `/site-signin` with a state of its own gets no session it can use: the same terms as a hosted Clax's `/site-signin`. Independent of the other slices: based on main. Not compiled locally; CI is the proof.
+"""
+
 [fridge]
 take = ["**"]
 why = "not planned yet: the rest of the flattened wip/bdelanghe (tailnet identity, web app, queue pages, extension, inbox, invites), docs/contract.md and docs/usage.md's pay prose (fused with unrelated doc drift), the config.rs test hunk noted at the top of this file (fused with unrelated trusted_hosts/github/sign entries), the non-pay qualifier records in crates/clax-store/src/.qual, crates/clax-http/src/.qual and crates/clax-server/src/routes/.qual (kept as their own hunks, apart from the pay records), and `clax queue work` (offered to Ben Barber, not served)."
