@@ -290,7 +290,7 @@
       <p class="none">No consumers.</p>
     {/if}
     <form class="add" onsubmit={makeConsumer}>
-      <label class="field">Name <input name="consumer_name" autocomplete="off" maxlength="60" placeholder="ci-fixer" value={consumerName} oninput={e => { consumerName = e.currentTarget.value; }} /></label>
+      <label class="field">Consumer name <input name="consumer_name" autocomplete="off" maxlength="60" placeholder="ci-fixer" value={consumerName} oninput={e => { consumerName = e.currentTarget.value; }} /></label>
       <label class="hint"><input type="checkbox" name="consumer_auto" checked={consumerAuto} onchange={e => { consumerAuto = e.currentTarget.checked; }} /> Auto: also take reports sent to no one</label>
       <button type="submit" disabled={!consumerName.trim()}>Add consumer</button>
     </form>

@@ -17,9 +17,9 @@
   "extComposer": 28719,
   "extPanel": 66560,
   "people": 1048576,
-  "queues": 28800,
+  "queues": 30720,
   "partLive": 4616,
-  "overlay": 78874,
-  "sdkOverlay": 113154,
+  "overlay": 79104,
+  "sdkOverlay": 113408,
   "analytics": 7488
 }
