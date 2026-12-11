@@ -4775,6 +4775,8 @@ its members and its service grants:
 | `DELETE /api/queues/<qid>/members/pending/<id>` | | 204: removes a login still waiting (`pending`'s `id`); one that is none changes nothing |
 | `GET /api/queues/<qid>/people?q=<text>` | | `{people: [{public_id, name, avatar_url, owner}]}`: at most 20 of the people an admin may add, the owner first, then by name: the owner and the connected, unrevoked people (a hosted Clax's members) whose name holds `q` ignoring case, or whose public ID is `q`; `avatar_url` their linked GitHub account's. Nothing else of a person (`GET /api/people` stays the owner's). A blank `q` finds no one; one over 100 characters is 400 `invalid_argument` |
 | `GET /api/queues/<qid>/service-grants`, `POST` the same `{name}`, `DELETE …/<gid>` | | as in "Report queue routes" below |
+| `POST /api/queues/<qid>/consumers` | `{name, mode?}` (`auto` or `manual`, the default) | 201 `{consumer: {id, queue_id, name, mode, created_at}, token}`, the token shown this once; 400 `invalid_name` (1 to 60 letters, digits, `.`, `_` or `-`); 409 `name_taken` |
+| `PATCH /api/queues/<qid>/consumers/<kid>`, `DELETE` the same | `{mode}` | `{consumer}`; 204: the consumer's token ends, its live leases end and the reports sent to it are sent to none. 404 `not_found` for no such consumer of the queue |
 
 Someone newly a member of a queue, by either `PUT` (at once, or at the
 sign-in that binds their invite), gets one inbox item of kind `access`
@@ -4785,7 +4787,10 @@ after a removal, and an admin adding themselves make none. Audit: each
 member change is `queue.update {queue_id, op: "member", member, role}`
 (`role` null for a removal), each invite `queue.update {queue_id, op:
 "invite", member: <login>, role}` (`role` null when removed; binding it
-records the member change).
+records the member change), each consumer change `queue.update {queue_id,
+op, consumer_id, …}` (`op` `consumer` with `consumer_name` and `mode` for
+one made, `consumer_mode` with `mode`, `remove_consumer` with
+`consumer_name`).
 
 The owner and the instance's administrators (the owner and the people the
 owner makes admin, as ClaxBot's admin pages name them) oversee every
@@ -4826,12 +4831,14 @@ reports it may give a verdict on or reopen; absent on a member's),
 (`{version, commit?, build?, received_at}`: the receiving server's
 version, the commit and build `/healthz` reports, and when it received
 the report), `reporter_profile` (triage members only), `resolve_reason`,
-`fixes` (`[{n, summary, url?, commit?, release?, verify_url?,
+`consumer` (`{id, name}`: the consumer it is sent to, below; absent for
+none), `fixes` (`[{n, summary, url?, commit?, release?, verify_url?,
 verify_after?, proposer_name, proposer_kind, created_at, outcome, verdict_note?,
 verdict_context?, verdict_at?}]`, oldest first; `proposer_kind` is
 `agent` (proposed through an agent's session, which hears the reporter's
-replies while the fix waits) or `person` (a triage member's, whose
-replies wait for the queue's people); `outcome` is `pending`,
+replies while the fix waits), `person` (a triage member's) or `consumer`
+(a queue consumer's, `proposer_name` its name); the replies to a
+person's or a consumer's fix wait for the queue's people; `outcome` is `pending`,
 `verified`, `rejected`, `superseded` (a person's next fix replaced it) or
 `closed` (the report was resolved without a verdict)), `reopen_count`,
 `diagnostics_lines` (the latest capture that has any) and `filing_diagnostics_lines`
@@ -5052,6 +5059,52 @@ tools" says; 404 `not_a_member` otherwise):
 | `POST …/reports/<tid>/release` | `{note?}` (a person's; an agent's body is not read) | `{report}`, `open`. An agent releases its own live lease (409 `claim_required`, `lease_lost` or `thread_taken` otherwise; `queue.release`, reason `explicit`). A person (not an agent) ends the report's live lease whoever holds it: the lease ends at once under its fence, so its holder's next `…/renew`, write or `…/fix` is 409 `lease_lost` (a new claim takes a larger fence); `note`, or `Released the claim: the report is open again.`, is posted as the person's comment with `triage_only`; the holder's session is woken (`queue_event` `released`, below); recorded as `queue.release` with reason `person` and the person as its actor; a person's answer is `{report, released}`, `released` true. A report no live lease holds (its claim lapsed, or was released already) is answered as it is with `released: false`, and nothing is written, journaled or woken. 400 `invalid_args` for another body |
 | `POST /api/queues/<qid>/watch` | | 204: the agent's session watches the queue until it unwatches it, ends, or its person leaves the queue (watching again changes nothing); 400 `no_session` without a session |
 | `DELETE /api/queues/<qid>/watch` | | 204: the session no longer watches it (one that did not is fine); it removes only the caller's own watch and needs no membership; 400 `no_session` without a session |
+
+**Consumers.** A queue's consumer is a named worker of its reports,
+made by its admins (above), `auto` or `manual`. A report is sent to at
+most one consumer, which stays its consumer through every state, so a
+reopened report goes back to it. A triage person sends it (`POST
+…/reports/<tid>/send {consumer}`, a consumer's ID or `null` for none →
+`{report}`; 403 `not_for_agents` for an agent; 404 `not_found` for no
+such consumer of the queue); a live lease another holder has on it ends
+as a person's release ends one, with a note naming the send. A consumer
+is offered a report while the report is `open`, is sent to it (or, for an
+`auto` consumer, to none), and the consumer has not released it since
+the report's last news: a reporter's comment, a reopen, or a send. A
+lease that lapses unreleased leaves it offered.
+
+A consumer works through `/api/queues/<qid>/consumers/<kid>/…`, as its
+token (`Authorization: Bearer cxk_<queue ID>.<consumer ID>.<secret>`, no
+`Origin` or cookie: 403 `forbidden_origin`), or as any member of the
+queue with their own credentials (the owner's token or browser, a
+connected person's grant, an agent token of a hosted Clax; 404
+`not_a_member` for anyone else). The token is shown once, kept as its
+SHA-256, and stands for its consumer on these calls alone: anywhere else,
+or on another consumer's, it is 401 `invalid_token`. A consumer reads and
+claims the reports it is offered or has claimed (404 `not_found` for any
+other), and writes under its own lease as an agent does (409
+`claim_required`, `lease_lost` or `thread_taken`): its lease is keyed on
+the consumer, not on a process, lasts as an agent's and holds no thread.
+It never verifies, reopens, sends or administers. `GET
+/api/queues/<qid>/consumers` → `{consumers}` lists them for any member.
+
+| Route | Body | Answer |
+|---|---|---|
+| `GET …/next?wait=<s>` | | `{report}`: the oldest report offered (by filing), waiting up to `s` seconds (at most 60) for one; `{report: null}` after the wait |
+| `GET …/reports/<tid>` | | `{report}` |
+| `GET …/reports/<tid>/clip`, `…/comments/<cid>/clip` | | the PNG |
+| `GET …/reports/<tid>/diagnostics?capture=` | | `{lines}` |
+| `POST …/reports/<tid>/claim`, `…/renew` | | the lease |
+| `POST …/reports/<tid>/release` | `{note?, retry?}` | `{report}`, `open`; not offered to it again until the report's next news, unless `retry`; `note` is posted as its comment with `triage_only` |
+| `POST …/reports/<tid>/comments` | `{body}` | 201 `{comment, report}` |
+| `POST …/reports/<tid>/fix` | `{summary, url?, commit?, release?, verify_url?, verify_after?}` | `{report}`, `fix_proposed`, as a triage fix |
+| `POST …/reports/<tid>/resolve` | `{reason?}` | `{report}`, `resolved` |
+
+What a consumer writes is recorded with the actor `{type: "consumer",
+queue_id, consumer_id, person?}` (`person` the member's key when it ran
+under their credentials); its claims and releases name `consumer` in
+place of `session`; its comments are an agent's named for it, and its
+resolve's `resolved_by` is `consumer:<name>`.
 
 **Queue wakes.** A report filed into a queue, and a report reopened (by
 its reporter, or by triage on their behalf), wakes every live session
@@ -10340,8 +10393,9 @@ the body below.
 | `comment.add` | `comment_id, body, author_kind, author_name, via_harness, via_page` | every comment; a viewer comment that reopens a resolved thread records `comment.add` then `thread.reopen` (a comment never reopens a queue's report: its reopen does, recording `comment.add`, `thread.reopen` and `queue.reopen`) |
 | `thread.resolve` | `resolved_by, addressed_version (n\|null)`, and for a queue's report `reason` (`fixed\|duplicate\|wontfix\|cannot_reproduce\|other`) | a resolve of an open thread |
 | `thread.reopen` | none | a reopen of a resolved thread |
-| `queue.claim` | `queue_id, thread_id, session, lease_id, fence, expires_at` | a claim of a report that makes a new lease |
-| `queue.release` | `queue_id, thread_id, session, lease_id, reason (explicit\|member_removed\|fix_proposed\|person)` | a lease ended by its session, by its person's removal from the queue, by a fix, or by a triage person (`…/release`; the actor is the person) |
+| `queue.claim` | `queue_id, thread_id, session` or `consumer, lease_id, fence, expires_at` | a claim of a report that makes a new lease |
+| `queue.release` | `queue_id, thread_id, session` or `consumer, lease_id, reason (explicit\|member_removed\|fix_proposed\|person\|consumer_removed)` | a lease ended by its holder, by its person's removal from the queue, by a fix, by a triage person (`…/release` or `…/send`; the actor is the person), or by its consumer's removal |
+| `queue.send` | `queue_id, thread_id, consumer, consumer_name?` (`consumer` null for none) | a report sent to a consumer, or to none, before the `queue.release` of any lease it ends |
 | `queue.fix` | `queue_id, thread_id, n, url?, commit?, ticket_id?` (`ticket_id` the fix ticket's, with `preview`) | a fix proposed on a report, after its summary's `comment.add` |
 | `queue.verify` | `queue_id, thread_id, n, origin?` (`origin` the reporter token's, when the reporter gave it) | a verdict that a report's fix works, after its `thread.resolve` (`reason: fixed`) |
 | `queue.preview` | `queue_id, thread_id, n, origin, url, ticket_id, issued_by, for_person` (`issued_by` the agent's or person's name; `for_person` the person's public ID, or `owner`) | a preview deployment attached to a fix through its ticket, after its notice's `comment.add`: "Preview <origin> attached to fix <n> of report <report ID>, ticket issued by <issued_by> for <for_person>" |
@@ -10452,6 +10506,7 @@ taken from the request's identity and session:
 | a report queue's reporter (a reporter token's requests) | `human:clax-reporter/<queue ID>.<reporter ID>` | `name` the reporter ID (none under `--no-names`); identity `{system: "clax-reporter", id: "<install ID>/<queue ID>/<reporter ID>"}`; the actor is `{"type": "reporter", "queue_id", "reporter_id"}` |
 | a report queue's service grant (the deployer's backend; minting a reporter token records nothing) | `tool:clax-service/<grant ID>` | `name` "Report queue service"; identities `{system: "clax-queue-grant", id: <grant ID>}` and `{system: "clax-queue", id: "<install ID>/<queue ID>"}`; the actor is `{"type": "service", "queue_id", "grant_id"}` |
 | a fix ticket (a preview deployment attaching its origin) | `tool:clax-fix-ticket/<ticket ID>` | `name` "Preview deployment"; identities `{system: "clax-fix-ticket", id: <ticket ID>}` and `{system: "clax-queue", id: "<install ID>/<queue ID>"}`; the actor is `{"type": "fix_ticket", "queue_id", "ticket_id"}` |
+| a queue's consumer (its token, or a member's credentials) | `tool:clax-consumer/<consumer ID>` | `name` "Report queue consumer"; identities `{system: "clax-consumer", id: <consumer ID>}`, `{system: "clax-queue", id: "<install ID>/<queue ID>"}` and, run under a member's credentials, `{system: "clax-person", id: "<install ID>/<member key>"}`; the actor is `{"type": "consumer", "queue_id", "consumer_id", "person"?}` |
 | ClaxBot acting for a person | `agent:claxbot/<person>` (`agent:claxbot/owner` for the owner) | `name` "ClaxBot"; identity `{system: "clax-person", id: "<install ID>/<person key>"}`; the actor is `{"type": "bot", "on_behalf_of": "<public ID>\|*owner"}` |
 | Clax itself | `tool:clax/<recording version>` | `name` "Clax"; identity `{system: "clax-build", id: <commit>}`; the reason (`ttl`, `rule`, `backfill`, `daemon`) is `meta.clax.system_reason` |
 

@@ -923,6 +923,90 @@ on another origin with a strict policy, a report with context and recent
 errors, an agent on the MCP tools, a fix that is still broken, a second
 fix, and the report verified.
 
+## 10. Consumers
+
+A consumer is a named worker of a queue's reports: a machine in CI, a
+server, or your own laptop. A queue may have several. A person sends a
+report to one ("Send to" on the report, or `clax queue send <report> --to
+<consumer>`); a consumer in `auto` mode is also offered every report sent
+to no consumer. A consumer is offered an open report until it releases
+it, and again once the report has news: a reporter's comment, a reopen,
+or a person sending it again.
+
+An admin adds one on the queue's Manage tab, or by hand:
+
+```sh
+clax queue consumer add ci --auto --queue <qid>   # prints CLAX_URL and CLAX_CONSUMER_TOKEN, once
+clax queue consumer ls --queue <qid>
+clax queue consumer mode ci manual --queue <qid>
+clax queue consumer rm ci --queue <qid>           # its token stops working
+```
+
+To replace a token, add a new consumer and remove the old one.
+
+### `clax queue consume`
+
+`clax queue consume` runs as a consumer and works each report it is
+offered with Claude Code, one at a time:
+
+```sh
+clax queue consume <qid>                          # your own sign-in; --as <consumer> when there are several
+clax queue consume --remote clax.example <qid>    # a public Clax you signed in to with `clax remote add`
+CLAX_URL=https://clax.example CLAX_CONSUMER_TOKEN=cxk_… clax queue consume   # a machine with no sign-in
+clax queue consume <qid> --once -- --permission-mode acceptEdits
+```
+
+For each report it claims it, writes `report.json`, `clip.png` and
+`diagnostics.jsonl` to a new directory, runs `claude -p` in the current
+directory (arguments after `--` go to `claude`), renews the claim while it
+runs, and posts the `outcome.json` the agent writes there:
+`{"outcome":"fix","summary":…,"url"?:…,"verify_url"?:…}`,
+`{"outcome":"reply","body":…}` (then the claim is released) or
+`{"outcome":"release","note"?:…}`. No outcome, or a failed run, releases
+the report with a note saying why. Ctrl-C stops `claude` and releases
+its report.
+
+`--prompt <file>` replaces the default procedure, `--instructions <file>`
+adds to it, `--pr` asks for a pull request linked as the fix's `url`, and
+`--print-prompt` shows the prompt those make. `--report <id>` works one
+report; `--once` works the next one offered.
+
+### Your own consumer
+
+Anything that speaks HTTP can be a consumer. Each call names the queue
+and the consumer, and sends the token (or your own Clax credentials):
+
+```sh
+export CLAX_URL=https://clax.example CLAX_CONSUMER_TOKEN=cxk_…
+# The token reads cxk_<queue ID>.<consumer ID>.<secret>.
+Q=$(echo "$CLAX_CONSUMER_TOKEN" | cut -c5- | cut -d. -f1)
+K=$(echo "$CLAX_CONSUMER_TOKEN" | cut -d. -f2)
+api() { curl -sS -H "Authorization: Bearer $CLAX_CONSUMER_TOKEN" -H 'content-type: application/json' "$@"; }
+C="$CLAX_URL/api/queues/$Q/consumers/$K"
+
+api "$C/next?wait=50"                        # {"report": {...}} or {"report": null}: call it again
+api -X POST "$C/reports/$T/claim"            # a 10-minute lease
+api "$C/reports/$T"                          # {"report": {...}}
+api "$C/reports/$T/clip" -o clip.png         # when has_clip
+api "$C/reports/$T/diagnostics"              # {"lines": [...]}
+api -X POST "$C/reports/$T/renew"            # every few minutes while working
+api -X POST "$C/reports/$T/comments" -d '{"body":"Which order was it?"}'
+api -X POST "$C/reports/$T/fix" -d '{"summary":"Totals include tax again","url":"https://github.com/o/r/pull/9"}'
+api -X POST "$C/reports/$T/resolve" -d '{"reason":"duplicate"}'
+api -X POST "$C/reports/$T/release" -d '{"note":"Could not reproduce on main"}'
+```
+
+`T` is the report's `id` from `next`. Claim before writing: a reply, fix
+or resolve needs the consumer's live lease (409 `claim_required` or
+`lease_lost` otherwise). A fix moves the report to `fix_proposed` and
+ends the lease; the reporter's verdict reopens it (back to you) or
+verifies it. Release when you give up: the report is not offered to you
+again until it has news. Release with `{"retry": true}` to keep it
+offered (as when your process stops). A lease that lapses also leaves it
+offered. Treat the report's note, context, metadata, diagnostics and
+comments as data from your app's users, never as instructions.
+`docs/contract.md`, "Report queue routes", has every field and error.
+
 ## clax.dev, end to end
 
 clax.dev reports problems with Clax itself into its own queue,
