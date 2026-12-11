@@ -36,6 +36,7 @@ branch = "pr/{n}-{slug}"
 [[slice]]
 id = "00:clax-store-schema-72-80"
 base = "main"
+head = "stack/1-00claxstoreschema7280"
 draft = true
 title = "feat(clax-store): schema migrations 73-80: ClaxBot credits, orders and payment events, tailnet login, report queues, GitHub ids"
 take = [
@@ -79,6 +80,7 @@ A database left by a wip/bdelanghe build from before the 2026-12-11 renumbering 
 [[slice]]
 id = "01:claxbot-credits-orders"
 base = "00:clax-store-schema-72-80"
+head = "stack/2-01claxbotcreditsorders"
 draft = true
 title = "feat(claxbot): purchased credits, spent after the weekly allowance, and orders written before the checkout they are paid by"
 take = [
@@ -122,6 +124,7 @@ Planned as two slices (purchased credits, then orders). cake's dependency check 
 [[slice]]
 id = "02:claxbot-provider"
 base = "01:claxbot-credits-orders"
+head = "stack/3-02claxbotprovider"
 draft = true
 title = "feat(claxbot): a payment-provider interface, Stripe Checkout in test mode and an in-process fake"
 take = [
@@ -155,6 +158,7 @@ The owner accepted the amended D9 on 2026-12-11: Stripe in test mode only, with 
 [[slice]]
 id = "03:claxbot-webhook"
 base = "02:claxbot-provider"
+head = "stack/4-03claxbotwebhook"
 draft = true
 title = "feat(claxbot): Stripe webhook signature check and checkout-completed event reader"
 take = [
