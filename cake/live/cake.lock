@@ -1,7 +1,7 @@
-plan_sha256 = "d3ac5a30adb04752a76566c5a1c87c8eab71a520ba76147a69077b609aee3228"
+plan_sha256 = "0550efdefe012920435e2e0af4f6d1243fc644a6ec48496aa13ccc90b8cef944"
 base = "32f8b7fb3dccd5785550d9b5fdc210cf33f1dd7c"
-wip = "e44049311f41fcd42085d51508242fd11e487e2a"
-final_tree = "c5214dcfde299a9d6bc8ccbccee1461e6aa8ab10"
+wip = "0721640070e166261ebe6aeac215a894dc592f6c"
+final_tree = "0e4a444a8f38412c14fccad9ba3d6bfff8bb2ace"
 
 [[steps]]
 owner = "00:clax-store-schema-72-80"
@@ -15,49 +15,49 @@ baked = 1796841343
 
 [[steps]]
 owner = "02:claxbot-provider"
-tree = "8172e191905a987e523e9fa078fa8a3eef7182d8"
+tree = "58450389dc8150da4aa0e9ff5f7a9165027943f6"
 baked = 1796841343
 
 [[steps]]
 owner = "03:claxbot-webhook"
-tree = "6ff1fa44713a43f9ed76d3e11f7ca9540c44d3c0"
+tree = "77ced8c5fe0e75de92e6d2c20b9a736170bc8aee"
 baked = 1796841343
 
 [[steps]]
 owner = "04:claxbot-routes"
-tree = "c31894f98fef1f8c5ac9ff80572a0e9fe3d97321"
+tree = "4368fb2524c1b1d3bdc3af4c611774f66d4fa328"
 baked = 1796841343
 
 [[steps]]
 owner = "05:claxbot-buy-usage"
-tree = "97e3edf5c08a9859b2b5bf57b09a402b662c72d5"
+tree = "8b3a2e09e42f396c8887faa787b149a0adf11ae3"
 baked = 1796913539
 
 [[steps]]
 owner = "06:serve-canonical-origin"
-tree = "fa2c5e9697a4a1f95722b4f5c400ed0fbfbae172"
+tree = "6b37ebfcd9ea487e507524f32979971d62bdde23"
 baked = 1796880434
 
 [[steps]]
 owner = "07:testkit-loopback-lan"
-tree = "20606e98fbbd3a0f72a79e13552f103a225e4f9e"
+tree = "14252b455f3e0efe2555e156a14caf66206b6be9"
 baked = 1796926625
 
 [[steps]]
 owner = "08:site-version-latest"
-tree = "282e719d1e0bfae804b27e6d3f2ac3dd1cc06341"
+tree = "d560584afdea3842063a59f5bda3693ed75003f3"
 baked = 1797011396
 
 [[steps]]
 owner = "09:site-open-raw-local-owner"
-tree = "53d087e3e251e440bbc44d975bcbeb3f93e11824"
+tree = "433ae889651b06e565865f2dce95ddc3980c162f"
 baked = 1797015851
 
 [[steps]]
 owner = "10:stream-shared-worker-no-network"
-tree = "861e6e1fc5081d321b825eed8c4969f38f014487"
+tree = "ea2700a5e26b4ccb8a550ddb35d05416a9b4ebfd"
 baked = 1797016309
 
 [[steps]]
 owner = "fridge"
-tree = "c5214dcfde299a9d6bc8ccbccee1461e6aa8ab10"
+tree = "0e4a444a8f38412c14fccad9ba3d6bfff8bb2ace"
