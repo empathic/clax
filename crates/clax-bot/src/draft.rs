@@ -86,6 +86,7 @@ async fn version_files(
     {
         let seeded = clax_core::manifest::Manifest {
             contract: None,
+            packs: None,
             capabilities: match a.capabilities {
                 c @ Value::Object(_) => c,
                 _ => json!({}),

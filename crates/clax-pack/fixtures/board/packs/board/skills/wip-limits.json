@@ -1,0 +1,5 @@
+{
+  "description": "How to move cards without breaking a column's work-in-progress limit.",
+  "about": ["board.move", "board.cards"],
+  "text": { "file": "wip-limits.md" }
+}

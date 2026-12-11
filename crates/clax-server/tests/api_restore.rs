@@ -483,6 +483,7 @@ async fn a_restore_that_declares_writes_its_clax_json() {
         manifest.to_vec(),
         clax_core::manifest::render(&clax_core::manifest::Manifest {
             contract: Some(clax_core::contract::Version::FIRST),
+            packs: None,
             capabilities: json!({"user": {}}),
         }),
         "the file says what the version declares"
@@ -503,6 +504,7 @@ async fn a_restore_that_declares_writes_its_clax_json() {
             .to_vec(),
         clax_core::manifest::render(&clax_core::manifest::Manifest {
             contract: Some(clax_core::contract::Version::FIRST),
+            packs: None,
             capabilities: json!({"db": {}}),
         })
     );

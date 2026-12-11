@@ -1818,6 +1818,10 @@ impl Store {
         // one its `clax.json` names (none: legacy), which becomes the
         // stored root.
         let manifest = clax_core::manifest::MANIFEST_PATH;
+        let restored = match files.get(manifest) {
+            Some(FileChange::Put(f)) => clax_core::manifest::parse(&f.bytes).ok(),
+            _ => None,
+        };
         let root = match files.get(manifest) {
             Some(FileChange::Put(f)) => clax_core::manifest::root_of(&f.bytes),
             _ => None,
@@ -1832,6 +1836,8 @@ impl Store {
                     bytes: clax_core::manifest::render(&clax_core::manifest::Manifest {
                         contract: root,
                         capabilities: caps.clone(),
+                        // The packs the restored file names stay named.
+                        packs: restored.and_then(|m| m.packs),
                     }),
                     content_type: clax_core::publish::content_type_for(manifest),
                 }),
@@ -2497,29 +2503,35 @@ impl Store {
         let Some(root) = root else {
             return Ok(None);
         };
-        let capabilities = match p.files.get(MANIFEST_PATH) {
+        // The packs the file being rewritten names (`packs`) stay named.
+        let (capabilities, packs) = match p.files.get(MANIFEST_PATH) {
             Some(FileChange::Put(f)) if p.rendered_manifest => {
                 let m = parse(&f.bytes)?;
                 if m.contract == Some(root) {
                     return Ok(None);
                 }
-                m.capabilities
+                (m.capabilities, m.packs)
             }
             Some(FileChange::Put(_)) => return Ok(None),
             _ if p.contract.is_none() => return Ok(None),
-            Some(FileChange::Remove) => p
-                .capabilities
-                .clone()
-                .unwrap_or_else(|| serde_json::json!({})),
+            Some(FileChange::Remove) => (
+                p.capabilities
+                    .clone()
+                    .unwrap_or_else(|| serde_json::json!({})),
+                None,
+            ),
             None => match prev_manifest {
                 Some(m) if m.contract == Some(root) => return Ok(None),
-                Some(m) => m.capabilities.clone(),
-                None => match &p.capabilities {
-                    Some(c) => c.clone(),
-                    None => self
-                        .get_artifact(id)?
-                        .map_or_else(|| serde_json::json!({}), |a| a.capabilities),
-                },
+                Some(m) => (m.capabilities.clone(), m.packs.clone()),
+                None => (
+                    match &p.capabilities {
+                        Some(c) => c.clone(),
+                        None => self
+                            .get_artifact(id)?
+                            .map_or_else(|| serde_json::json!({}), |a| a.capabilities),
+                    },
+                    None,
+                ),
             },
         };
         let mut q = p.clone();
@@ -2529,6 +2541,7 @@ impl Store {
                 bytes: render(&Manifest {
                     contract: Some(root),
                     capabilities,
+                    packs,
                 }),
                 content_type: clax_core::publish::content_type_for(MANIFEST_PATH),
             }),

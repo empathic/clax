@@ -576,6 +576,7 @@ dependencies = [
  "clax-fake-exe",
  "clax-hooks",
  "clax-mcp",
+ "clax-pack",
  "clax-store",
  "clax-surface",
  "http",
@@ -827,6 +828,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "clax-pack"
+version = "0.9.0"
+dependencies = [
+ "clax-core",
+ "clax-stack",
+ "clax-surface",
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_ast_visit",
+ "oxc_parser",
+ "oxc_span",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "clax-realtime"
 version = "0.9.0"
 dependencies = [
@@ -949,6 +966,13 @@ dependencies = [
  "url",
  "web-time",
  "webpki-roots",
+]
+
+[[package]]
+name = "clax-stack"
+version = "0.9.0"
+dependencies = [
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -2335,6 +2359,18 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "oxc_ast_visit"
+version = "0.139.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a863e2696881b3ab85d606069b1b1e83c6f46f5d1c594c26baf7b01a57263af"
+dependencies = [
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_span",
+ "oxc_syntax",
 ]
 
 [[package]]

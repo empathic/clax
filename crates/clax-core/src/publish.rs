@@ -726,6 +726,7 @@ fn declaration(
         (_, Some(capabilities)) => {
             let m = Manifest {
                 contract,
+                packs: None,
                 capabilities,
             };
             files.insert(
@@ -1009,6 +1010,7 @@ mod tests {
                 f.bytes,
                 crate::manifest::render(&crate::manifest::Manifest {
                     contract: None,
+                    packs: None,
                     capabilities: json!({"user": {}}),
                 })
             );
@@ -1070,6 +1072,7 @@ mod tests {
             crate::manifest::parse(&f.bytes).unwrap(),
             crate::manifest::Manifest {
                 contract: Some(Version::FIRST),
+                packs: None,
                 capabilities: json!({"db": {"version": "1.0"}}),
             }
         );

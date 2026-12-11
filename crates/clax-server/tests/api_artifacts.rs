@@ -793,6 +793,7 @@ async fn publish_body(
 fn manifest(caps: serde_json::Value) -> clax_core::manifest::Manifest {
     clax_core::manifest::Manifest {
         contract: Some(clax_core::contract::Version::FIRST),
+        packs: None,
         capabilities: caps,
     }
 }
