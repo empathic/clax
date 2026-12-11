@@ -219,6 +219,7 @@ impl Site {
     ) -> (u16, Value) {
         let mut body = json!({
             "title": title,
+            "contract": "clax@1.0",
             "files": {"index.html": {"content": format!("<h1>{title}</h1>"), "encoding": "utf8"}}
         });
         if let Some(sp) = space_id {
