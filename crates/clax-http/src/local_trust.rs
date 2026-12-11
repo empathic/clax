@@ -635,6 +635,28 @@ pub fn session_cookies(host: &str, session: &Secret) -> Vec<HeaderValue> {
 /// The path a browser redeems a login code at: `GET /login?code=&next=`.
 pub const LOGIN_PATH: &str = "/login";
 
+/// The public host's site sign-in (`clax-server`'s `site_signin::page`),
+/// where an artifact's site sends a top-level visit with no site session
+/// ([`crate::site_access::signin_redirect`]).
+pub const SITE_SIGNIN_PATH: &str = "/site-signin";
+
+/// Whether a request is the owner's browser sent to [`SITE_SIGNIN_PATH`]
+/// by an artifact's site: a page load carrying a live session's cookie
+/// without its proof ([`UnprovenSession`]), from this machine, naming no
+/// other origin. [`session_counts`] refuses it, as the redirect came from
+/// the site's `<id>.localhost` (`Sec-Fetch-Site: same-site`); the page it
+/// reaches carries nothing of the artifact, and mints a code only for the
+/// proof its own script presents in a fetch of this origin.
+fn site_signin_visit(req: &Request) -> bool {
+    let h = req.headers();
+    req.uri().path() == SITE_SIGNIN_PATH
+        && req.extensions().get::<UnprovenSession>().is_some()
+        && page_load(req.method(), req.uri().path(), h)
+        && !crate::auth::is_grant_request(h)
+        && crate::identity::from_this_machine(h, crate::auth::conn_of(req.extensions()))
+        && from_own_origin(h)
+}
+
 /// The page a redeemed login answers with (200, beside the session's
 /// cookies). Its script:
 ///
@@ -695,7 +717,8 @@ pub fn login_page(proof: &str, key: &str, next: &str, nonce: &str) -> String {
 /// The one JavaScript statement of which proofs a page presents, which
 /// every page this daemon serves with an inline script of its own uses
 /// ([`login_page`]; the bare Get in Clax page,
-/// `clax-server`'s `shell::get_page`): a `function(s, skip, n)` answering
+/// `clax-server`'s `shell::get_page`; the site sign-in's page for a
+/// top-level visit, its `routes::site_signin`): a `function(s, skip, n)` answering
 /// the `[key, proof]` pairs `localStorage` `s` keeps under
 /// [`PROOF_STORAGE_KEY`] and the keys it begins, but `skip`, newest first
 /// (as text sorts [`proof_storage_key`]'s keys, last), with no value
@@ -850,7 +873,8 @@ fn refuse(method: &Method, path: &str, headers: &HeaderMap) -> Response {
 /// site host's routes. A credential is an owner browser session
 /// ([`OwnerSession`]) that counts for the request ([`session_counts`]);
 /// for a browser's page load alone ([`page_load`]), a live session's cookie
-/// without its proof ([`UnprovenSession`]) on the same terms; an
+/// without its proof ([`UnprovenSession`]) on the same terms, or sent from
+/// an artifact's site to its sign-in ([`site_signin_visit`]); an
 /// `Authorization` the later layers check (the token, an agent credential
 /// of another machine with its `Clax-Signature`, the extension's), the
 /// token as `?token=` where a route takes it ([`query_token`]), or a
@@ -870,6 +894,7 @@ pub async fn gate(State(s): State<AppState>, req: Request, next: Next) -> Respon
         || (req.extensions().get::<UnprovenSession>().is_some()
             && session_counts(req.headers(), req.extensions())
             && page_load(req.method(), req.uri().path(), req.headers()))
+        || site_signin_visit(&req)
     {
         return next.run(req).await;
     }
