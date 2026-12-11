@@ -4,14 +4,14 @@
 # main, stays in the fridge.
 #
 # Known entanglement (slice 00): crates/clax-store/src/migrations.rs's additions from
-# main's tip run contiguously from migration 72 through migration 80. Since the hand-split
-# of 2026-12-09 pay's three come first (72 credit_purchases, 73 credit_orders,
-# 74 payment_events) and the six already on wip/bdelanghe follow (75 tailnet login,
-# 76 queue reporters, 77 installs, 78 responders, 79 queue member invites, 80 GitHub ids).
-# cake moves whole hunks only and the nine are still one run of added lines, so slice 00
-# is an honest schema slice for all nine (72-80), titled as such.
+# main's tip run contiguously from migration 73 through migration 80. Main carries 72
+# (queue member invites, landed 2026-12-11), so the wip's renumber onto it: pay's three
+# come first (73 credit_purchases, 74 credit_orders, 75 payment_events) and the five
+# already on wip/bdelanghe follow (76 tailnet login, 77 queue reporters, 78 installs,
+# 79 responders, 80 GitHub ids). cake moves whole hunks only and the eight are still one
+# run of added lines, so slice 00 is an honest schema slice for all eight (73-80).
 #
-# Slice 01 ships purchased credits (migration 72's code) and orders together: planned as
+# Slice 01 ships purchased credits (migration 73's code) and orders together: planned as
 # two slices, but cake's dependency check finds a cycle between them (two doc links in
 # credits.rs to Store::record_paid_order; orders.rs's tests read WeekUsage.purchased_milli).
 # A doc-only change dropping those two links would let them be cut apart.
@@ -37,7 +37,7 @@ branch = "pr/{n}-{slug}"
 id = "00:clax-store-schema-72-80"
 base = "main"
 draft = true
-title = "feat(clax-store): schema migrations 72-80: ClaxBot credits, orders and payment events, tailnet login, report queues, GitHub ids"
+title = "feat(clax-store): schema migrations 73-80: ClaxBot credits, orders and payment events, tailnet login, report queues, GitHub ids"
 take = [
   "crates/clax-store/.qual",
   "crates/clax-store/src/migrations.rs",
@@ -51,30 +51,29 @@ take = [
 ]
 prose = """
 ## Why
-Main's schema ends at migration 71. wip/bdelanghe adds nine more, 72 through 80. ClaxBot's pay work (the slices above) writes to the first three: purchased credits (72), an order written before the checkout it is paid by (73), and a payment event recorded once, never changed or removed (74). The nine are one contiguous addition to `migrations.rs`, so they ship together here, named for what each is.
+Main's schema ends at migration 72. wip/bdelanghe adds eight more, 73 through 80. ClaxBot's pay work (the slices above) writes to the first three: purchased credits (73), an order written before the checkout it is paid by (74), and a payment event recorded once, never changed or removed (75). The eight are one contiguous addition to `migrations.rs`, so they ship together here, named for what each is.
 
 ## What changes
 - `crates/clax-store/src/migrations.rs`, one migration per feature:
-  - 72 `credit_purchases`, `usage_rows.purchased_milli`: ClaxBot purchased credits.
-  - 73 `credit_orders`: ClaxBot pay, orders of credits.
-  - 74 `payment_events`, and triggers keeping it and `credit_purchases` append-only and an order's terms fixed: ClaxBot pay, payment events.
-  - 75 `viewers.tailscale_login`: tailnet identity (a viewer named by its `tailscale serve` login).
-  - 76 `queue_reporters`, `queue_view_codes`, `queue_view_sessions`: report queues (reporters' names, a reporter's view of the queue).
-  - 77 `installs`: report queues (the sites that embed the overlay).
-  - 78 `queue_responders`: report queues (ordered responders).
-  - 79 `queue_member_invites`, the inbox's `access` kind: queue members invited by GitHub login.
+  - 73 `credit_purchases`, `usage_rows.purchased_milli`: ClaxBot purchased credits.
+  - 74 `credit_orders`: ClaxBot pay, orders of credits.
+  - 75 `payment_events`, and triggers keeping it and `credit_purchases` append-only and an order's terms fixed: ClaxBot pay, payment events.
+  - 76 `viewers.tailscale_login`: tailnet identity (a viewer named by its `tailscale serve` login).
+  - 77 `queue_reporters`, `queue_view_codes`, `queue_view_sessions`: report queues (reporters' names, a reporter's view of the queue).
+  - 78 `installs`: report queues (the sites that embed the overlay).
+  - 79 `queue_responders`: report queues (ordered responders).
   - 80 `github_id`, `github_login_shown` on `artifact_shares` and `queue_member_invites`: pending shares and invites bound by GitHub's numeric ID.
-  - their migration-number constants and `Mark`s (`MARKS_AFTER_APP` 22 to 31), the fixture and test updates, and `adopt_wip_tailscale` / `adopt_wip_queues`, which renumber a database left by an earlier wip/bdelanghe build onto main's numbering. They do nothing to a database that main's builds made.
+  - their migration-number constants and `Mark`s (`MARKS_AFTER_APP`), the fixture and test updates, and `adopt_wip_tailscale` / `adopt_wip_queues`, which renumber a database left by an earlier wip/bdelanghe build onto main's numbering. They do nothing to a database that main's builds made.
 - `crates/clax-store/src/lib.rs`: `migrate_steps` calls `adopt_wip_tailscale` and `adopt_wip_queues` before main's migrations, and `restore_wip_tailscale` once the migrations reach the current version, putting back the tailnet logins adoption kept.
-- `crates/clax-store/src/viewers.rs`: `is_tailscale_login` and `Store::tailscale_viewer` (75's feature).
-- `crates/clax-store/src/queues.rs`: `Store::responders` and its setter (78's feature).
-- `crates/clax-core/src/queue.rs`: `Responder` and `check_responders`, the type and check those store functions use (78's feature).
-- `crates/clax-store/src/queues/installs.rs` (new): a queue's installs (77's feature); its `mod installs;` line is not in this slice, so it is not compiled yet.
+- `crates/clax-store/src/viewers.rs`: `is_tailscale_login` and `Store::tailscale_viewer` (76's feature).
+- `crates/clax-store/src/queues.rs`: `Store::responders` and its setter (79's feature).
+- `crates/clax-core/src/queue.rs`: `Responder` and `check_responders`, the type and check those store functions use (79's feature).
+- `crates/clax-store/src/queues/installs.rs` (new): a queue's installs (78's feature); its `mod installs;` line is not in this slice, so it is not compiled yet.
 
 ## Note
-Migrations 75-80 ship schema ahead of their features' code: apart from the store and core code above, that code stays on wip/bdelanghe. cake's dependency check reads the table and column names in `migrations.rs` (`queue_responders`, `responders_json`) as uses of `Store::responders`, so it refuses this slice without the responders store code, which in turn needs `clax_core::queue::Responder`; `Store::responders`, its setter and `check_responders` have no caller or test in this slice. cake moves whole hunks only and cannot split `migrations.rs`'s one contiguous addition by line range, so 72-74 cannot ship without 75-80.
+Migrations 76-80 ship schema ahead of their features' code: apart from the store and core code above, that code stays on wip/bdelanghe. cake's dependency check reads the table and column names in `migrations.rs` (`queue_responders`, `responders_json`) as uses of `Store::responders`, so it refuses this slice without the responders store code, which in turn needs `clax_core::queue::Responder`; `Store::responders`, its setter and `check_responders` have no caller or test in this slice. cake moves whole hunks only and cannot split `migrations.rs`'s one contiguous addition by line range, so 73-75 cannot ship without 76-80.
 
-A database left by a wip/bdelanghe build from before the 2026-12-09 renumbering (its versions 72 to 79) is not adopted; only the layouts `adopt_wip_queues` names are.
+A database left by a wip/bdelanghe build from before the 2026-12-11 renumbering (its pay and queue migrations at 72 to 80) is not adopted; only the layouts `adopt_wip_queues` names are.
 """
 
 [[slice]]
@@ -108,9 +107,9 @@ prose = """
 A person's purchased balance is their purchases less what their usage drew from it; it does not reset with the week. A charge draws on it only once the week's allowance is spent, and a person is out of credits only when both are spent. A purchase is an order first: an order grants its credits once, whatever order its checkout, its refusal and its payment arrive in. The order's ID is the provider's idempotency key and travels on the checkout; a payment is recorded only against its order, once, as `credits.purchase`.
 
 ## What changes
-- `crates/clax-store/src/credits.rs`: purchased credits over migration 72's `credit_purchases`: `WeekUsage` gains `purchased_milli` and `purchased_spent_milli`, and `spent_milli` leaves out what was drawn from the balance; `Store::record_purchase_in` records a confirmed purchase in the caller's transaction (a test-only `record_purchase` wraps it), and a purchase reported again must match its person, credits, amount and currency.
-- `crates/clax-store/src/orders.rs` (new): orders of credits over migration 73's `credit_orders`, recording a paid order's purchase through `record_purchase_in` in the order's own transaction.
-- `crates/clax-store/src/orders.rs`: `Store::record_paid_event` and `PaymentEvent` write migration 74's `payment_events` in the same transaction as the purchase; an order's checkout is reused for ten minutes (`REUSE_MINUTES`).
+- `crates/clax-store/src/credits.rs`: purchased credits over migration 73's `credit_purchases`: `WeekUsage` gains `purchased_milli` and `purchased_spent_milli`, and `spent_milli` leaves out what was drawn from the balance; `Store::record_purchase_in` records a confirmed purchase in the caller's transaction (a test-only `record_purchase` wraps it), and a purchase reported again must match its person, credits, amount and currency.
+- `crates/clax-store/src/orders.rs` (new): orders of credits over migration 74's `credit_orders`, recording a paid order's purchase through `record_purchase_in` in the order's own transaction.
+- `crates/clax-store/src/orders.rs`: `Store::record_paid_event` and `PaymentEvent` write migration 75's `payment_events` in the same transaction as the purchase; an order's checkout is reused for ten minutes (`REUSE_MINUTES`).
 - `GET /api/me/bot` serializes `WeekUsage` whole, so its answer gains `purchased_milli` and `purchased_spent_milli` here; `warn` and `exhausted` now count the purchased balance too.
 - `crates/clax-store/src/lib.rs`: `pub mod orders;`.
 - `crates/clax-core/src/audit/mod.rs`: the `credits.purchase` audit kind, in the credits kind group; `crates/clax-store/src/audit_query.rs`: the credits group's query includes it.
@@ -312,7 +311,7 @@ take = [
   "web/shell/src/ui/Gallery.svelte#06644b122193",
   "web/shell/src/ui/Gallery.svelte#f200c55f14b9",
   "web/shell/src/ui/Gallery.svelte#d6f0bccdaded",
-  "web/shell/index.html#314eb2e7df0e",
+  "web/shell/index.html#151db5e68d30",
 ]
 prose = """
 ## Why
