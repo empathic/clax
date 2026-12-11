@@ -1,0 +1,707 @@
+//! `clax queue consume`: runs as one of a queue's consumers, working each
+//! report it is offered with Claude Code (`claude -p`) and posting the
+//! outcome the agent writes.
+//!
+//! It reaches the instance through the consumer's token and the instance's
+//! URL, with no daemon; or with the person's own credentials: the local
+//! daemon, a `clax connect` connection, or a `clax remote` sign-in.
+
+use super::consumers::{list, pick};
+use super::{QueueArg, check_id, queue_id};
+use crate::client::Client;
+use crate::remote::Refused;
+use crate::term;
+use anyhow::{Context, anyhow, bail};
+use clax_core::Home;
+use clax_core::queue::CONSUMER_TOKEN_PREFIX;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// The prompt: its fixed part, then from [`PROCEDURE`] the default
+/// procedure.
+const PROMPT: &str = include_str!("consume.prompt.md");
+/// Where the default procedure starts in [`PROMPT`].
+const PROCEDURE: &str = "## How to work it";
+/// What `--pr` adds after the procedure.
+const PR: &str =
+    "Push the branch, open a pull request for it, and give its link as the fix's `url`.";
+/// Seconds each `next` waits on the instance.
+const WAIT_SECS: u64 = 50;
+/// The largest clip read.
+const MAX_CLIP_BYTES: usize = 16 * 1024 * 1024;
+/// How often the claim is renewed while the agent works.
+const RENEW_EVERY: Duration = Duration::from_secs(120);
+
+#[derive(clap::Args)]
+pub struct ConsumeArgs {
+    /// The queue's ID (default: --queue, else CLAX_QUEUE).
+    #[arg(value_name = "QUEUE")]
+    pub queue_id: Option<String>,
+    #[command(flatten)]
+    pub queue: QueueArg,
+    /// The consumer to run, by name or ID (default: the queue's only one).
+    #[arg(long = "as", value_name = "CONSUMER")]
+    pub consumer: Option<String>,
+    /// The consumer's token, for a machine with no Clax sign-in (needs
+    /// --url).
+    #[arg(long, env = "CLAX_CONSUMER_TOKEN", hide_env_values = true)]
+    pub token: Option<String>,
+    /// The instance's URL, with --token.
+    #[arg(long, env = "CLAX_URL")]
+    pub url: Option<String>,
+    /// The public Clax the queue is on, signed in to with `clax remote
+    /// add` (its name or origin).
+    #[arg(long, value_name = "NAME", conflicts_with = "token")]
+    pub remote: Option<String>,
+    /// Work this report, then exit.
+    #[arg(long, value_name = "ID", conflicts_with = "once")]
+    pub report: Option<String>,
+    /// Work the next report offered, then exit.
+    #[arg(long)]
+    pub once: bool,
+    /// A file whose text replaces the default procedure.
+    #[arg(long, value_name = "FILE")]
+    pub prompt: Option<PathBuf>,
+    /// A file whose text is appended to the prompt.
+    #[arg(long, value_name = "FILE")]
+    pub instructions: Option<PathBuf>,
+    /// Ask the agent to push its branch, open a pull request and return
+    /// its link with the fix.
+    #[arg(long)]
+    pub pr: bool,
+    /// Print the prompt these flags make, and exit.
+    #[arg(long)]
+    pub print_prompt: bool,
+    /// Arguments for `claude`, after `--`.
+    #[arg(last = true, value_name = "CLAUDE_ARGS")]
+    pub claude_args: Vec<String>,
+}
+
+/// What the prompt is made of: the procedure (`None`: the default), the
+/// instructions appended, and whether to open a pull request.
+pub struct Plan {
+    pub procedure: Option<String>,
+    pub instructions: Option<String>,
+    pub pr: bool,
+}
+
+/// The prompt `plan` makes for report `report` of queue `queue`, whose
+/// files are in `dir`.
+pub fn prompt(plan: &Plan, queue: &str, report: &str, dir: &str) -> String {
+    let at = PROMPT.find(PROCEDURE).unwrap_or(PROMPT.len());
+    let (fixed, default) = PROMPT.split_at(at);
+    let fixed = fixed
+        .replace("{queue}", queue)
+        .replace("{report}", report)
+        .replace("{dir}", dir);
+    let mut out = fixed.trim_end().to_string();
+    out.push_str("\n\n");
+    let procedure = plan.procedure.as_deref().unwrap_or(default);
+    out.push_str(procedure.trim());
+    out.push('\n');
+    if plan.pr {
+        out.push('\n');
+        out.push_str(PR);
+        out.push('\n');
+    }
+    if let Some(i) = plan
+        .instructions
+        .as_deref()
+        .filter(|i| !i.trim().is_empty())
+    {
+        out.push('\n');
+        out.push_str(i.trim());
+        out.push('\n');
+    }
+    out
+}
+
+/// What the agent's `outcome.json` says.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "outcome", rename_all = "lowercase", deny_unknown_fields)]
+pub enum Outcome {
+    Fix {
+        summary: String,
+        #[serde(default)]
+        url: Option<String>,
+        #[serde(default)]
+        verify_url: Option<String>,
+    },
+    Reply {
+        body: String,
+    },
+    Release {
+        #[serde(default)]
+        note: Option<String>,
+    },
+}
+
+/// How a run ended: the agent's outcome, or why there is none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ended {
+    Outcome(Outcome),
+    Failed(String),
+}
+
+/// How a run that exited `status` ended, with its outcome file's text
+/// `file` (`None`: no file).
+pub fn ended(status: Result<ExitStatus, String>, file: Option<String>) -> Ended {
+    match status {
+        Err(e) => return Ended::Failed(format!("claude did not run: {e}")),
+        Ok(s) if !s.success() => return Ended::Failed(format!("claude {s}")),
+        Ok(_) => {}
+    }
+    let Some(text) = file else {
+        return Ended::Failed("claude wrote no outcome.json".into());
+    };
+    match serde_json::from_str::<Outcome>(&text) {
+        Ok(Outcome::Fix { summary, .. }) if summary.trim().is_empty() => {
+            Ended::Failed("outcome.json's fix has no summary".into())
+        }
+        Ok(Outcome::Reply { body }) if body.trim().is_empty() => {
+            Ended::Failed("outcome.json's reply has no body".into())
+        }
+        Ok(o) => Ended::Outcome(o),
+        Err(e) => Ended::Failed(format!("outcome.json is not an outcome: {e}")),
+    }
+}
+
+/// The consumer calls that post `e`, in order: each call's path below the
+/// report and its body. A reply is posted, then the claim released.
+pub fn calls(e: &Ended) -> Vec<(&'static str, Value)> {
+    match e {
+        Ended::Outcome(Outcome::Fix {
+            summary,
+            url,
+            verify_url,
+        }) => {
+            let mut b = json!({"summary": summary});
+            if let Some(u) = url {
+                b["url"] = json!(u);
+            }
+            if let Some(u) = verify_url {
+                b["verify_url"] = json!(u);
+            }
+            vec![("/fix", b)]
+        }
+        Ended::Outcome(Outcome::Reply { body }) => {
+            vec![
+                ("/comments", json!({"body": body})),
+                ("/release", json!({})),
+            ]
+        }
+        Ended::Outcome(Outcome::Release { note }) => match note {
+            Some(n) => vec![("/release", json!({"note": n}))],
+            None => vec![("/release", json!({}))],
+        },
+        Ended::Failed(why) => vec![(
+            "/release",
+            json!({"note": format!("clax queue consume: {why}")}),
+        )],
+    }
+}
+
+/// The word an outcome line starts with.
+fn label(e: &Ended) -> String {
+    match e {
+        Ended::Outcome(Outcome::Fix { .. }) => "fix proposed".into(),
+        Ended::Outcome(Outcome::Reply { .. }) => "replied".into(),
+        Ended::Outcome(Outcome::Release { .. }) => "released".into(),
+        Ended::Failed(why) => format!("released ({why})"),
+    }
+}
+
+/// The two IDs a consumer's token names: `cxk_<queue ID>.<consumer
+/// ID>.<secret>`.
+fn token_ids(token: &str) -> Option<(String, String)> {
+    let mut parts = token.strip_prefix(CONSUMER_TOKEN_PREFIX)?.splitn(3, '.');
+    let (q, k, _) = (parts.next()?, parts.next()?, parts.next()?);
+    (clax_core::is_ulid(q) && clax_core::is_ulid(k)).then(|| (q.to_string(), k.to_string()))
+}
+
+/// A `method` call of `path` on `c` with `body`, its JSON answer;
+/// `timeout` for this call alone.
+fn call(
+    c: &Client,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<&Value>,
+    timeout: Option<Duration>,
+) -> anyhow::Result<Value> {
+    c.request_with(method, path, body, timeout, &[])
+}
+
+/// The consumer this run is.
+struct Consumer {
+    queue: String,
+    id: String,
+}
+
+impl Consumer {
+    fn at(&self, tail: &str) -> String {
+        format!("/api/queues/{}/consumers/{}{tail}", self.queue, self.id)
+    }
+
+    fn report(&self, tid: &str, tail: &str) -> String {
+        self.at(&format!("/reports/{tid}{tail}"))
+    }
+}
+
+/// The client of the consumer's instance and the consumer `a` names.
+fn open(cli: &crate::Cli, home: &Home, a: &ConsumeArgs) -> anyhow::Result<(Client, Consumer)> {
+    let named_queue = match a.queue_id.as_deref().filter(|s| !s.is_empty()) {
+        Some(q) => Some(q.to_string()),
+        None => a.queue.queue.clone().filter(|s| !s.is_empty()),
+    };
+    if let Some(token) = a.token.as_deref().filter(|t| !t.is_empty()) {
+        let Some((queue, id)) = token_ids(token) else {
+            bail!("invalid_args: that is not a consumer's token (cxk_…)");
+        };
+        let Some(url) = a.url.as_deref().filter(|u| !u.is_empty()) else {
+            bail!("a consumer's token needs its instance's URL: pass --url or set CLAX_URL");
+        };
+        if named_queue.as_deref().is_some_and(|q| q != queue) {
+            bail!("that token is a consumer of queue {queue}, not of the queue named");
+        }
+        if a.consumer.as_deref().is_some_and(|k| k != id) {
+            bail!(
+                "--as names a consumer to run with your own credentials; a token is its own consumer's"
+            );
+        }
+        return Ok((Client::for_instance(url, token), Consumer { queue, id }));
+    }
+    let queue = queue_id(&QueueArg { queue: named_queue })?;
+    let conn = match &a.remote {
+        Some(name) => {
+            let st = clax_store::Store::open(home)?;
+            let r = st.find_remote(name)?.ok_or_else(|| {
+                anyhow!(
+                    "no public Clax named {}: `clax remote list` lists them",
+                    term::clean_line(name)
+                )
+            })?;
+            let token = st.remote_token(&r.id)?.ok_or_else(|| {
+                anyhow!(
+                    "this Clax is not signed in to {}: `clax remote add {}` signs it in",
+                    term::clean_line(&r.name),
+                    term::clean_line(&r.origin)
+                )
+            })?;
+            Client::for_instance(&r.origin, token.expose())
+        }
+        None => Client::connect(home, cli.port_for(home)?)?,
+    };
+    let all = list(|p| conn.get(p), &queue)?;
+    let k = pick(&all, a.consumer.as_deref())?;
+    let id = k["id"].as_str().unwrap_or_default().to_string();
+    Ok((conn, Consumer { queue, id }))
+}
+
+/// The `claude` run on `prompt` for the report whose files are in `dir`,
+/// with `extra` arguments: Claude Code in print mode in the current
+/// directory, with `dir` added to the directories it may use and named in
+/// `CLAX_REPORT_DIR`. `CLAX_CLAUDE_BIN` names another program.
+fn claude(prompt: &str, dir: &Path, extra: &[String]) -> Command {
+    let bin = std::env::var_os("CLAX_CLAUDE_BIN")
+        .filter(|b| !b.is_empty())
+        .unwrap_or_else(|| "claude".into());
+    let mut c = Command::new(bin);
+    c.arg("--add-dir")
+        .arg(dir)
+        .arg("-p")
+        .arg(prompt)
+        .args(extra)
+        .env("CLAX_REPORT_DIR", dir)
+        .stdin(Stdio::null());
+    c
+}
+
+/// What the run's wait hears: the agent's exit, or Ctrl-C.
+enum Heard {
+    Exited(std::io::Result<ExitStatus>),
+    Interrupted,
+}
+
+/// Where Ctrl-C goes while a report is worked: to the sender held there;
+/// with none, it ends the process.
+type Listening = Arc<Mutex<Option<Sender<Heard>>>>;
+
+/// Listens for Ctrl-C from now on, as [`Listening`] says.
+fn listen() -> Listening {
+    let to: Listening = Arc::new(Mutex::new(None));
+    let held = to.clone();
+    let (ready, listening) = mpsc::channel();
+    std::thread::spawn(move || {
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            let _ = ready.send(());
+            return;
+        };
+        let signal = {
+            let _g = rt.enter();
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+        };
+        let _ = ready.send(());
+        let Ok(mut s) = signal else {
+            return;
+        };
+        while rt.block_on(s.recv()).is_some() {
+            let sender = held.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            match sender {
+                Some(tx) => {
+                    let _ = tx.send(Heard::Interrupted);
+                }
+                None => std::process::exit(130),
+            }
+        }
+    });
+    let _ = listening.recv();
+    to
+}
+
+/// The run was interrupted: the agent was stopped and the claim released.
+#[derive(Debug)]
+struct Interrupted;
+
+impl std::fmt::Display for Interrupted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("interrupted: stopped claude and released the claim")
+    }
+}
+
+impl std::error::Error for Interrupted {}
+
+/// A new directory for report `tid`'s files.
+fn fresh_dir(tid: &str) -> anyhow::Result<PathBuf> {
+    let dir = std::env::temp_dir().join(format!(
+        "clax-report-{tid}-{}",
+        clax_core::new_ulid().to_lowercase()
+    ));
+    std::fs::create_dir(&dir).with_context(|| format!("making {}", dir.display()))?;
+    Ok(dir)
+}
+
+/// Writes report `r`'s files into `dir`: `report.json`, and `clip.png` and
+/// `diagnostics.jsonl` when it has them.
+fn write_files(c: &Client, k: &Consumer, r: &Value, dir: &Path) -> anyhow::Result<()> {
+    let tid = r["id"].as_str().unwrap_or_default();
+    std::fs::write(dir.join("report.json"), serde_json::to_vec_pretty(r)?)?;
+    if r["has_clip"] == true {
+        let (_, png) = c.get_bytes_with(&k.report(tid, "/clip"), &[], MAX_CLIP_BYTES)?;
+        std::fs::write(dir.join("clip.png"), png)?;
+    }
+    let lines = c.get(&k.report(tid, "/diagnostics"))?["lines"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    if !lines.is_empty() {
+        let mut out = String::new();
+        for l in &lines {
+            out.push_str(&serde_json::to_string(l)?);
+            out.push('\n');
+        }
+        std::fs::write(dir.join("diagnostics.jsonl"), out)?;
+    }
+    Ok(())
+}
+
+/// Works report `tid`: claims it, writes its files, runs `claude` on them
+/// while renewing the claim, and posts the outcome. Answers how it ended.
+///
+/// # Errors
+/// A refused call, a file that cannot be written, or [`Interrupted`].
+fn work(
+    c: &Client,
+    k: &Consumer,
+    tid: &str,
+    plan: &Plan,
+    extra: &[String],
+    ctrl_c: &Listening,
+) -> anyhow::Result<Ended> {
+    let lease = c.post(&k.report(tid, "/claim"), &json!({}))?;
+    let dir = fresh_dir(tid)?;
+    let worked = run_on(c, k, tid, &lease["report"], &dir, plan, extra, ctrl_c);
+    let _ = std::fs::remove_dir_all(&dir);
+    worked
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_on(
+    c: &Client,
+    k: &Consumer,
+    tid: &str,
+    report: &Value,
+    dir: &Path,
+    plan: &Plan,
+    extra: &[String],
+    ctrl_c: &Listening,
+) -> anyhow::Result<Ended> {
+    write_files(c, k, report, dir)?;
+    let text = prompt(plan, &k.queue, tid, &dir.to_string_lossy());
+    let mut cmd = claude(&text, dir, extra);
+    {
+        // Its own process group: a terminal's Ctrl-C reaches this process
+        // alone, which stops it by its PID.
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let (tx, heard) = mpsc::channel();
+    let status = match cmd.spawn() {
+        Err(e) => Err(e.to_string()),
+        Ok(mut child) => {
+            let pid = child.id();
+            let exited = tx.clone();
+            std::thread::spawn(move || {
+                let _ = exited.send(Heard::Exited(child.wait()));
+            });
+            *ctrl_c.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+            let status = loop {
+                match heard.recv_timeout(RENEW_EVERY) {
+                    Ok(Heard::Exited(s)) => break s.map_err(|e| e.to_string()),
+                    Ok(Heard::Interrupted) => {
+                        let _ = nix::sys::signal::kill(
+                            nix::unistd::Pid::from_raw(pid as i32),
+                            nix::sys::signal::Signal::SIGTERM,
+                        );
+                        while !matches!(heard.recv(), Ok(Heard::Exited(_)) | Err(_)) {}
+                        *ctrl_c.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                        let _ = c.post(&k.report(tid, "/release"), &json!({"retry": true}));
+                        return Err(Interrupted.into());
+                    }
+                    Err(RecvTimeoutError::Timeout) => {
+                        if let Err(e) = c.post(&k.report(tid, "/renew"), &json!({})) {
+                            eprintln!("clax queue consume: renewing the claim on {tid}: {e:#}");
+                        }
+                    }
+                    Err(RecvTimeoutError::Disconnected) => break Err("lost the run".into()),
+                }
+            };
+            *ctrl_c.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            status
+        }
+    };
+    let file = std::fs::read_to_string(dir.join("outcome.json")).ok();
+    let e = ended(status, file);
+    for (tail, body) in calls(&e) {
+        c.post(&k.report(tid, tail), &body)?;
+    }
+    Ok(e)
+}
+
+fn read_file(p: &Path) -> anyhow::Result<String> {
+    std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))
+}
+
+pub fn run(cli: &crate::Cli, home: &Home, a: &ConsumeArgs) -> anyhow::Result<()> {
+    let plan = Plan {
+        procedure: a.prompt.as_deref().map(read_file).transpose()?,
+        instructions: a.instructions.as_deref().map(read_file).transpose()?,
+        pr: a.pr,
+    };
+    if a.print_prompt {
+        print!(
+            "{}",
+            prompt(&plan, "<queue ID>", "<report ID>", "<report directory>")
+        );
+        return Ok(());
+    }
+    if let Some(r) = &a.report {
+        check_id(r, "report")?;
+    }
+    let (c, k) = open(cli, home, a)?;
+    let ctrl_c = listen();
+    loop {
+        let tid = match &a.report {
+            Some(r) => r.clone(),
+            None => match next(&c, &k)? {
+                Some(t) => t,
+                None => continue,
+            },
+        };
+        let e = match work(&c, &k, &tid, &plan, &a.claude_args, &ctrl_c) {
+            Ok(e) => e,
+            Err(err) if err.is::<Interrupted>() => {
+                eprintln!("clax queue consume: {err}");
+                std::process::exit(130);
+            }
+            Err(err) => return Err(err),
+        };
+        let url = c.browser_url(&format!("/queues/{}/{tid}", k.queue));
+        if cli.json {
+            let mut line = json!({"report": tid, "url": url});
+            match &e {
+                Ended::Outcome(o) => {
+                    line["outcome"] = json!(match o {
+                        Outcome::Fix { .. } => "fix",
+                        Outcome::Reply { .. } => "reply",
+                        Outcome::Release { .. } => "release",
+                    });
+                }
+                Ended::Failed(why) => {
+                    line["outcome"] = json!("release");
+                    line["failed"] = json!(why);
+                }
+            }
+            println!("{line}");
+        } else {
+            println!("{}: {}", label(&e), term::clean_line(&url));
+        }
+        if a.report.is_some() || a.once {
+            return Ok(());
+        }
+    }
+}
+
+/// The next report offered, after one wait on the instance (`None`: none
+/// came). A refusal ends the run; anything else is retried after a pause.
+fn next(c: &Client, k: &Consumer) -> anyhow::Result<Option<String>> {
+    let path = k.at(&format!("/next?wait={WAIT_SECS}"));
+    match call(
+        c,
+        reqwest::Method::GET,
+        &path,
+        None,
+        Some(Duration::from_secs(WAIT_SECS + 20)),
+    ) {
+        Ok(v) => Ok(v["report"]["id"].as_str().map(str::to_string)),
+        Err(e) if e.downcast_ref::<Refused>().is_some_and(|r| r.status < 500) => Err(e),
+        Err(e) => {
+            eprintln!("clax queue consume: {e:#}; trying again");
+            std::thread::sleep(Duration::from_secs(5));
+            Ok(None)
+        }
+    }
+}
+
+#[cfg(test)]
+#[warn(clippy::disallowed_methods)]
+mod tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+
+    fn ok() -> Result<ExitStatus, String> {
+        Ok(ExitStatus::from_raw(0))
+    }
+
+    #[test]
+    fn the_prompt_for_a_sample_report_is_its_golden() {
+        let plan = Plan {
+            procedure: None,
+            instructions: None,
+            pr: false,
+        };
+        let got = prompt(
+            &plan,
+            "01JBQQ00000000000000000001",
+            "01JB9T00000000000000000001",
+            "/tmp/clax-report-01JB9T00000000000000000001",
+        );
+        let golden = include_str!("consume.prompt.golden");
+        if std::env::var_os("CLAX_UPDATE_GOLDEN").is_some() {
+            std::fs::write(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("src/commands/queue/consume.prompt.golden"),
+                &got,
+            )
+            .unwrap();
+            return;
+        }
+        assert_eq!(got, golden, "CLAX_UPDATE_GOLDEN=1 rewrites the golden");
+    }
+
+    #[test]
+    fn a_procedure_replaces_the_default_and_the_rest_is_appended() {
+        let plan = Plan {
+            procedure: Some("Only triage it.\n".into()),
+            instructions: Some("Use pnpm.\n".into()),
+            pr: true,
+        };
+        let p = prompt(&plan, "q", "t", "/d");
+        assert!(p.contains("`/d/outcome.json`"), "{p}");
+        assert!(!p.contains(PROCEDURE), "{p}");
+        let tail = &p[p.find("Only triage it.").unwrap()..];
+        assert_eq!(tail, format!("Only triage it.\n\n{PR}\n\nUse pnpm.\n"));
+    }
+
+    #[test]
+    fn an_outcome_is_posted_and_anything_else_releases_saying_why() {
+        let fix = ended(
+            ok(),
+            Some(
+                r#"{"outcome":"fix","summary":"Rounds the total","url":"https://x/pull/1"}"#.into(),
+            ),
+        );
+        assert_eq!(
+            calls(&fix),
+            [(
+                "/fix",
+                json!({"summary": "Rounds the total", "url": "https://x/pull/1"})
+            )]
+        );
+        let reply = ended(
+            ok(),
+            Some(r#"{"outcome":"reply","body":"Which order?"}"#.into()),
+        );
+        assert_eq!(
+            calls(&reply),
+            [
+                ("/comments", json!({"body": "Which order?"})),
+                ("/release", json!({}))
+            ]
+        );
+        let release = ended(
+            ok(),
+            Some(r#"{"outcome":"release","note":"No repro"}"#.into()),
+        );
+        assert_eq!(calls(&release), [("/release", json!({"note": "No repro"}))]);
+
+        for (status, file, why) in [
+            (ok(), None, "claude wrote no outcome.json"),
+            (
+                ok(),
+                Some("{}".to_string()),
+                "outcome.json is not an outcome",
+            ),
+            (
+                ok(),
+                Some(r#"{"outcome":"fix","summary":" "}"#.to_string()),
+                "outcome.json's fix has no summary",
+            ),
+            (
+                Ok(ExitStatus::from_raw(256)),
+                Some(r#"{"outcome":"release"}"#.to_string()),
+                "claude exit status: 1",
+            ),
+            (Err("not found".to_string()), None, "claude did not run"),
+        ] {
+            let e = ended(status, file);
+            let Ended::Failed(got) = &e else {
+                panic!("{e:?}");
+            };
+            assert!(got.starts_with(why), "{got}");
+            let posted = calls(&e);
+            assert_eq!(posted.len(), 1);
+            assert_eq!(posted[0].0, "/release");
+            assert!(posted[0].1["note"].as_str().unwrap().contains(why));
+        }
+    }
+
+    #[test]
+    fn a_token_names_its_queue_and_consumer() {
+        let q = "01JBQQ00000000000000000001";
+        let k = "01JBQK00000000000000000001";
+        assert_eq!(
+            token_ids(&format!("cxk_{q}.{k}.s3cret")),
+            Some((q.to_string(), k.to_string()))
+        );
+        assert_eq!(token_ids(&format!("cxq_{q}.{k}.s")), None);
+        assert_eq!(token_ids("cxk_nope"), None);
+    }
+}
