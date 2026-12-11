@@ -6119,6 +6119,7 @@ impl Site {
                 v["session_secret"].as_str().unwrap(),
             )
             .json(&json!({
+                "contract": "clax@1.0",
                 "title": title,
                 "files": {"index.html": {"content": "<h1>x</h1>", "encoding": "utf8"}}
             }))
@@ -6139,7 +6140,10 @@ impl Site {
         };
         assert_eq!(agent.initialize("claude-code").await, 200);
         let (_, r) = agent
-            .call("publish", json!({"html": "<h1>x</h1>", "title": title}))
+            .call(
+                "publish",
+                json!({"contract": "clax@1.0", "html": "<h1>x</h1>", "title": title}),
+            )
             .await;
         assert_eq!(tool_code(&r), "", "{r}");
         tool_json(&r)["artifact_id"].as_str().unwrap().to_string()

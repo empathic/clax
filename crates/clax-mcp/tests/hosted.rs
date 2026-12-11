@@ -208,7 +208,7 @@ async fn a_pushed_copys_address_is_still_the_local_artifact() {
     let made = ok(
         &t,
         "publish",
-        json!({"html": "<title>Mine</title><h1>Mine</h1>"}),
+        json!({"contract": "clax@1.0", "html": "<title>Mine</title><h1>Mine</h1>"}),
     )
     .await;
     let id = made["artifact_id"].as_str().unwrap();
@@ -553,7 +553,7 @@ async fn an_id_alone_is_found_on_the_hosted_clax_that_holds_it() {
     let here = ok(
         &t,
         "publish",
-        json!({"html": "<title>Plan</title><h1>Plan</h1>"}),
+        json!({"contract": "clax@1.0", "html": "<title>Plan</title><h1>Plan</h1>"}),
     )
     .await;
     let mine = here["artifact_id"].as_str().unwrap();
@@ -631,7 +631,7 @@ async fn a_hosted_clax_cannot_take_an_id_held_here() {
     let here = ok(
         &t,
         "publish",
-        json!({"html": "<title>Mine</title><h1>Mine</h1>"}),
+        json!({"contract": "clax@1.0", "html": "<title>Mine</title><h1>Mine</h1>"}),
     )
     .await;
     let resumed = tools(&local, "cc-16");

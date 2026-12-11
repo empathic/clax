@@ -253,7 +253,7 @@ async function main() {
     check(!updated.isError && updated.data.version === 2 && updated.data.url === url, "publishes a new version there by its URL", updated.text.slice(0, 300));
     const again = await shim.call("read", { url_or_id: aid });
     check(!again.isError && again.text.includes("Direct, again"), "and reads that by its ID", again.text.slice(0, 300));
-    const local = await shim.call("publish", { title: "Mine", html: "<!doctype html><title>Mine</title><main><h1>Mine</h1></main>" });
+    const local = await shim.call("publish", { contract: "clax@1.0", title: "Mine", html: "<!doctype html><title>Mine</title><main><h1>Mine</h1></main>" });
     check(!local.isError && !String(local.data.url).startsWith(origin), "a page made with no address stays on this machine", local.text.slice(0, 300));
     const resumed = new Shim(agentEnv, project);
     await resumed.connect();
