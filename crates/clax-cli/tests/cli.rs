@@ -2392,6 +2392,7 @@ fn list_filters_by_dir_and_project_and_json_includes_description_and_owner_cwd()
         let sid = s["session"]["id"].as_str().unwrap();
         let mut body = serde_json::json!({
             "title": title,
+            "contract": "clax@1.0",
             "files": {"index.html": {"content": "<p>x</p>", "encoding": "utf8"}}
         });
         if let Some(d) = desc {

@@ -906,6 +906,7 @@ async fn dir_filter_matches_repo_worktrees_deleted_worktrees_and_enforces_owner_
             Some(sam_sid),
             Some(json!({
                 "title": "Sam App",
+                "contract": "clax@1.0",
                 "files": {"index.html": {"content": "<p>sam</p>", "encoding": "utf8"}}
             })),
         )

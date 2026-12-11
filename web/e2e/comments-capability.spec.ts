@@ -225,6 +225,7 @@ test(`comments.sendToClaude succeeds when an armed watching session replaces an 
     method: "POST", headers: { ...auth, "x-clax-session": s1 },
     body: JSON.stringify({
       title: "Handoff Page",
+      contract: CONTRACT,
       capabilities: { comments: {} },
       files: { "index.html": { content: BOARD, encoding: "utf8" } },
     }),
@@ -249,7 +250,7 @@ test(`comments.sendToClaude succeeds when an armed watching session replaces an 
   await expect(f.locator("#status")).not.toHaveText("waiting");
 
   // canSendToClaude resolves "available" even though owner_live is false.
-  const canSend = await f.evaluate(async () => (await (window as any).claude.use("comments")).canSendToClaude());
+  const canSend = await f.evaluate(async () => (window as any).clax.comments.canSendToClaude());
   expect(canSend).toBe("available");
 
   // Install a button that calls sendToClaude on viewer click, then approve the consent dialog.
@@ -261,7 +262,7 @@ test(`comments.sendToClaude succeeds when an armed watching session replaces an 
     b.textContent = "Send";
     b.style.cssText = "position:fixed;left:8px;top:8px;z-index:9";
     b.onclick = async () => {
-      const c = await w.claude.use("comments");
+      const c = w.clax.comments;
       const anchor = await c.anchorFor(document.querySelector("h2"));
       w.sendOut = await c.sendToClaude({ anchor, text: "From page to watcher" }).then(
         (v: unknown) => ({ ok: v }),
