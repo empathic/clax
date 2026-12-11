@@ -1,0 +1,503 @@
+# ClaxBot pay: cut 2026-12-06 from wip/bdelanghe (8d8d2f2f9, 28 signed pay commits on
+# bb3868d1f / 0.9.0). Six slices, stacked by real dependency, based on main. Everything
+# else on wip/bdelanghe, including the pre-existing non-pay drift between bb3868d1f and
+# main, stays in the fridge.
+#
+# Known entanglement (slice 00): crates/clax-store/src/migrations.rs's additions from
+# main's tip run contiguously from migration 72 through migration 80. Since the hand-split
+# of 2026-12-09 pay's three come first (72 credit_purchases, 73 credit_orders,
+# 74 payment_events) and the six already on wip/bdelanghe follow (75 tailnet login,
+# 76 queue reporters, 77 installs, 78 responders, 79 queue member invites, 80 GitHub ids).
+# cake moves whole hunks only and the nine are still one run of added lines, so slice 00
+# is an honest schema slice for all nine (72-80), titled as such.
+#
+# Slice 01 ships purchased credits (migration 72's code) and orders together: planned as
+# two slices, but cake's dependency check finds a cycle between them (two doc links in
+# credits.rs to Store::record_paid_order; orders.rs's tests read WeekUsage.purchased_milli).
+# A doc-only change dropping those two links would let them be cut apart.
+#
+# Dropped from scope: crates/clax-core/src/config.rs's test-cases array (hunk
+# ded0276843ec) is one hunk, by cake's hunk boundaries, textually fused with unrelated
+# pre-existing wip entries (trusted_hosts/github/sign config tests); leaving it in the
+# fridge drops two payments-config validation test cases. The UNAUDITED entries for the two
+# payment routes in crates/clax-server/src/routes/guards.rs are their own hunk
+# (e5e456f2f556) and ship in slice 04; the hunks after it (ecd9e5ad4bff web_push/sign,
+# f02e81e0a6ab remote_apps, 42f1c58bda93 the agents route table) are not pay and stay here.
+#
+# Also left in the fridge (not sliced here, follow-up): docs/contract.md and
+# docs/usage.md's pay-related prose updates are textually fused with large unrelated
+# prose drift in both files; left in the fridge rather than risk unrelated doc churn.
+
+[meta]
+base = "origin/main"
+trunk = "main"
+branch = "pr/{n}-{slug}"
+
+[[slice]]
+id = "00:clax-store-schema-72-80"
+base = "main"
+draft = true
+title = "feat(clax-store): schema migrations 72-80: ClaxBot credits, orders and payment events, tailnet login, report queues, GitHub ids"
+take = [
+  "crates/clax-store/.qual",
+  "crates/clax-store/src/migrations.rs",
+  "crates/clax-store/src/queues.rs#3a1f6ace26de",
+  "crates/clax-store/src/queues/installs.rs#9bf02e71f28b",
+  "crates/clax-store/src/viewers.rs#4359e91cd284",
+  "crates/clax-store/src/viewers.rs#3df4ba57e0f1",
+  "crates/clax-store/src/lib.rs#00876ab3173c",
+  "crates/clax-store/src/lib.rs#4ebcffc08d43",
+  "crates/clax-core/src/queue.rs#1514a31da2ea",
+]
+prose = """
+## Why
+Main's schema ends at migration 71. wip/bdelanghe adds nine more, 72 through 80. ClaxBot's pay work (the slices above) writes to the first three: purchased credits (72), an order written before the checkout it is paid by (73), and a payment event recorded once, never changed or removed (74). The nine are one contiguous addition to `migrations.rs`, so they ship together here, named for what each is.
+
+## What changes
+- `crates/clax-store/src/migrations.rs`, one migration per feature:
+  - 72 `credit_purchases`, `usage_rows.purchased_milli`: ClaxBot purchased credits.
+  - 73 `credit_orders`: ClaxBot pay, orders of credits.
+  - 74 `payment_events`, and triggers keeping it and `credit_purchases` append-only and an order's terms fixed: ClaxBot pay, payment events.
+  - 75 `viewers.tailscale_login`: tailnet identity (a viewer named by its `tailscale serve` login).
+  - 76 `queue_reporters`, `queue_view_codes`, `queue_view_sessions`: report queues (reporters' names, a reporter's view of the queue).
+  - 77 `installs`: report queues (the sites that embed the overlay).
+  - 78 `queue_responders`: report queues (ordered responders).
+  - 79 `queue_member_invites`, the inbox's `access` kind: queue members invited by GitHub login.
+  - 80 `github_id`, `github_login_shown` on `artifact_shares` and `queue_member_invites`: pending shares and invites bound by GitHub's numeric ID.
+  - their migration-number constants and `Mark`s (`MARKS_AFTER_APP` 22 to 31), the fixture and test updates, and `adopt_wip_tailscale` / `adopt_wip_queues`, which renumber a database left by an earlier wip/bdelanghe build onto main's numbering. They do nothing to a database that main's builds made.
+- `crates/clax-store/src/lib.rs`: `migrate_steps` calls `adopt_wip_tailscale` and `adopt_wip_queues` before main's migrations, and `restore_wip_tailscale` once the migrations reach the current version, putting back the tailnet logins adoption kept.
+- `crates/clax-store/src/viewers.rs`: `is_tailscale_login` and `Store::tailscale_viewer` (75's feature).
+- `crates/clax-store/src/queues.rs`: `Store::responders` and its setter (78's feature).
+- `crates/clax-core/src/queue.rs`: `Responder` and `check_responders`, the type and check those store functions use (78's feature).
+- `crates/clax-store/src/queues/installs.rs` (new): a queue's installs (77's feature); its `mod installs;` line is not in this slice, so it is not compiled yet.
+
+## Note
+Migrations 75-80 ship schema ahead of their features' code: apart from the store and core code above, that code stays on wip/bdelanghe. cake's dependency check reads the table and column names in `migrations.rs` (`queue_responders`, `responders_json`) as uses of `Store::responders`, so it refuses this slice without the responders store code, which in turn needs `clax_core::queue::Responder`; `Store::responders`, its setter and `check_responders` have no caller or test in this slice. cake moves whole hunks only and cannot split `migrations.rs`'s one contiguous addition by line range, so 72-74 cannot ship without 75-80.
+
+A database left by a wip/bdelanghe build from before the 2026-12-09 renumbering (its versions 72 to 79) is not adopted; only the layouts `adopt_wip_queues` names are.
+"""
+
+[[slice]]
+id = "01:claxbot-credits-orders"
+base = "00:clax-store-schema-72-80"
+draft = true
+title = "feat(claxbot): purchased credits, spent after the weekly allowance, and orders written before the checkout they are paid by"
+take = [
+  "crates/clax-core/src/audit/mod.rs",
+  "crates/clax-store/src/credits.rs",
+  "crates/clax-store/src/orders.rs",
+  "crates/clax-store/src/lib.rs#5df1c07f1c95",
+  "crates/clax-store/src/toolpath/mod.rs",
+  "crates/clax-store/src/toolpath/redact.rs",
+  "crates/clax-store/src/toolpath/tests.rs",
+  "crates/clax-store/src/audit_query.rs",
+  "crates/clax-core/tests/toolpath/history.json",
+  "crates/clax-core/tests/toolpath/expected/export.all.path.json",
+  "crates/clax-core/tests/toolpath/expected/export.journal.path.json",
+  "crates/clax-core/tests/toolpath/expected/export.no-names.path.json",
+  "crates/clax-core/tests/toolpath/expected/export.no-paths.path.json",
+  "crates/clax-core/tests/toolpath/expected/export.no-text.path.json",
+  "crates/clax-core/tests/toolpath/expected/export.none.path.json",
+  "crates/clax-core/tests/toolpath/expected/segment.path.jsonl",
+  "crates/clax-core/tests/toolpath/expected/segment.sealed.path.json",
+  "crates/clax-core/tests/toolpath/expected/steps.json",
+  "crates/clax-store/src/.qual#7044e0b086a1",
+]
+prose = """
+## Why
+A person's purchased balance is their purchases less what their usage drew from it; it does not reset with the week. A charge draws on it only once the week's allowance is spent, and a person is out of credits only when both are spent. A purchase is an order first: an order grants its credits once, whatever order its checkout, its refusal and its payment arrive in. The order's ID is the provider's idempotency key and travels on the checkout; a payment is recorded only against its order, once, as `credits.purchase`.
+
+## What changes
+- `crates/clax-store/src/credits.rs`: purchased credits over migration 72's `credit_purchases`: `WeekUsage` gains `purchased_milli` and `purchased_spent_milli`, and `spent_milli` leaves out what was drawn from the balance; `Store::record_purchase_in` records a confirmed purchase in the caller's transaction (a test-only `record_purchase` wraps it), and a purchase reported again must match its person, credits, amount and currency.
+- `crates/clax-store/src/orders.rs` (new): orders of credits over migration 73's `credit_orders`, recording a paid order's purchase through `record_purchase_in` in the order's own transaction.
+- `crates/clax-store/src/orders.rs`: `Store::record_paid_event` and `PaymentEvent` write migration 74's `payment_events` in the same transaction as the purchase; an order's checkout is reused for ten minutes (`REUSE_MINUTES`).
+- `GET /api/me/bot` serializes `WeekUsage` whole, so its answer gains `purchased_milli` and `purchased_spent_milli` here; `warn` and `exhausted` now count the purchased balance too.
+- `crates/clax-store/src/lib.rs`: `pub mod orders;`.
+- `crates/clax-core/src/audit/mod.rs`: the `credits.purchase` audit kind, in the credits kind group; `crates/clax-store/src/audit_query.rs`: the credits group's query includes it.
+- `crates/clax-store/src/toolpath/mod.rs`, `redact.rs`, `tests.rs` and the golden history and exports under `crates/clax-core/tests/toolpath/`: a purchase renders in the toolpath export, naming the provider's reference, never a card or a secret.
+
+## Note
+Planned as two slices (purchased credits, then orders). cake's dependency check refuses that cut: two doc comments in `credits.rs` link `Store::record_paid_order` (orders.rs), and the purchase recording that holds them is used by the balance code, while orders.rs's tests read the balance's `WeekUsage.purchased_milli`. Whole hunks cannot break that cycle; a doc-only change dropping the two links would let the two ship separately.
+"""
+
+[[slice]]
+id = "02:claxbot-provider"
+base = "01:claxbot-credits-orders"
+draft = true
+title = "feat(claxbot): a payment-provider interface, Stripe Checkout in test mode and an in-process fake"
+take = [
+  "crates/clax-http/src/payments.rs",
+  "crates/clax-http/src/payments/checkout.session.json",
+  "crates/clax-http/BUILD.bazel",
+  "crates/clax-http/.qual",
+  "crates/clax-http/src/.qual#bb82dd26a1dc",
+  "crates/clax-core/src/config.rs#b06581c644f3",
+  "crates/clax-core/src/config.rs#ec9beaea7220",
+  "crates/clax-core/src/config.rs#d47aa7a69a56",
+  "crates/clax-core/src/config.rs#1656a791b017",
+  "crates/clax-core/src/config.rs#584a36de6205",
+  "crates/clax-core/src/config.rs#e920fc74854e",
+  "crates/clax-http/src/lib.rs#3ece588f2226",
+]
+prose = """
+## Why
+`[bot.payments]` sets the provider, the pack (or packs) and the price; every Stripe request names one API version; a live key is refused; a failed call is logged with its Request-Id and never the key. The provider is reached through one trait with two calls, so no provider's type leaves the adapter.
+
+## What changes
+- `crates/clax-core/src/config.rs`: `[bot.payments]` (`BotPayments`, `BotPack`, `PaymentsProvider`), validated (`bot_payments_problem`).
+- `crates/clax-http/src/payments.rs` (new): the `PaymentProvider` trait, Stripe Checkout in test mode, and an in-process fake that pays every checkout at once (for development and tests).
+"""
+
+[[slice]]
+id = "03:claxbot-webhook"
+base = "02:claxbot-provider"
+draft = true
+title = "feat(claxbot): Stripe webhook signature check and checkout-completed event reader"
+take = [
+  "crates/clax-http/src/stripe_webhook.rs",
+  "crates/clax-http/src/.qual#9b138db08429",
+  "crates/clax-http/src/lib.rs#58544aed1e64",
+  "crates/clax-http/src/hosted.rs#410948ce167b",
+  "crates/clax-http/src/hosted.rs#0e30d537741b",
+]
+prose = """
+## Why
+`POST /_clax/stripe/webhook` records a paid checkout once, of no caller: its `Stripe-Signature` is its credential, checked against the webhook secret, and the checkout-completed event is read back from it.
+
+## What changes
+- `crates/clax-http/src/stripe_webhook.rs` (new): the `Stripe-Signature` check and the checkout-completed event reader.
+- `crates/clax-http/src/hosted.rs`: the webhook is let through the hosted gate without `Origin`, as the app-install route already is.
+"""
+
+[[slice]]
+id = "04:claxbot-routes"
+base = "03:claxbot-webhook"
+draft = true
+title = "feat(claxbot): routes to start a purchase and confirm it on return"
+take = [
+  "crates/clax-http/src/bot.rs",
+  "crates/clax-server/src/bot.rs#e873357df719",
+  "crates/clax-server/src/routes/bot.rs",
+  "crates/clax-server/src/routes/buy_return.rs",
+  "crates/clax-server/src/routes/settings.rs",
+  "crates/clax-server/tests/api_claxbot.rs",
+  "crates/clax-server/tests/api_claxbot_packs.rs",
+  "crates/clax-server/tests/api_claxbot_pay_states.rs",
+  "crates/clax-server/tests/api_claxbot_payment_contract.rs",
+  "crates/clax-server/tests/api_claxbot_purchase.rs",
+  "crates/clax-server/tests/api_claxbot_usage_seed.rs",
+  "crates/clax-server/tests/common/mod.rs",
+  "crates/clax-testkit/src/bin/claxbot_usage_seed.rs",
+  "crates/clax-testkit/src/claxbot_usage.rs",
+  "crates/clax-testkit/src/lib.rs#1a038f14443c",
+  "crates/clax-server/src/core.rs#70b3d5997607",
+  "crates/clax-server/src/core.rs#1073f4fcc97f",
+  "crates/clax-server/src/router.rs#e2f841db68ff",
+  "crates/clax-server/src/router.rs#efbd0b7d3601",
+  "crates/clax-server/src/router.rs#f6cffc1b9b0d",
+  "crates/clax-server/src/routes/guards.rs#63a8a96f50b2",
+  "crates/clax-server/src/routes/guards.rs#a36958855fe6",
+  "crates/clax-server/src/routes/guards.rs#7c7acc875b32",
+  "crates/clax-server/src/routes/guards.rs#e5e456f2f556",
+  "crates/clax-server/src/routes/mod.rs#7ced2a61c47f",
+  "crates/clax-server/tests/core_start.rs#1a6c8f29f54a",
+  "crates/clax-server/tests/core_start.rs#1fcc269f8771",
+  "crates/clax-server/tests/core_start.rs#921861afcbf4",
+  "crates/clax-server/tests/core_start.rs#921861afcbf4-2",
+  "crates/clax-server/tests/core_start.rs#921861afcbf4-3",
+  "crates/clax-server/tests/core_start.rs#921861afcbf4-4",
+  "crates/clax-server/tests/core_start.rs#921861afcbf4-5",
+  "crates/clax-server/tests/core_start.rs#921861afcbf4-6",
+  "crates/clax-server/tests/core_start.rs#921861afcbf4-7",
+  "crates/clax-server/tests/core_start.rs#921861afcbf4-8",
+  "crates/clax-server/tests/core_start.rs#921861afcbf4-9",
+  "crates/clax-server/tests/core_start.rs#921861afcbf4-10",
+  "crates/clax-server/tests/core_start.rs#921861afcbf4-11",
+  "crates/clax-server/tests/integration.rs#e3427a6c5770",
+  "crates/clax-server/tests/integration.rs#705b5fee8c24",
+  "crates/clax-server/tests/integration.rs#708be1404b83",
+  "bazel/workspace.bzl#d823a8f4f1d2",
+  "crates/clax-server/src/.qual",
+  "crates/clax-server/src/routes/.qual#f9fb6d5b233a",
+  "crates/clax-worker/src/payments.rs",
+  "crates/clax-worker/BUILD.bazel",
+  "crates/clax-worker/README.md",
+  "crates/clax-worker/fake-stripe.mjs",
+  "crates/clax-worker/fake-stripe.test.mjs",
+  "crates/clax-worker/package.json",
+  "crates/clax-worker/stripe-checkout-sessions.json",
+  "crates/clax-worker/test-payments.mjs",
+  "crates/clax-worker/wrangler.jsonc",
+  "crates/clax-worker/.qual",
+  "crates/clax-worker/src/instance.rs#62ddb17e2176",
+  "crates/clax-worker/src/instance.rs#c6ee9b4e451a",
+  "crates/clax-worker/src/lib.rs#7244aa25b279",
+  "scripts/worker-checks.sh",
+  "web/shell/src/purchase-states-cases.json",
+  "web/shell/src/usage-seed-cases.json",
+]
+prose = """
+## Why
+`POST /api/me/bot/purchase` starts a purchase (writes an order and makes a checkout at the payment provider); `POST /api/me/bot/purchase/confirm` confirms it on return. `GET /_clax/buy/return` clears the cross-site gate before the settings buy page. The Worker reads `CLAX_BOT_PAYMENTS` for `[bot.payments]` and `STRIPE_WEBHOOK_SECRET` for the webhook's signing secret, so a hosted Clax on Cloudflare sells credits the same way a local daemon does.
+
+## What changes
+- `crates/clax-server/src/routes/bot.rs` (new), `buy_return.rs` (new): the purchase routes and the return page's own route.
+- `crates/clax-server/src/router.rs`, `routes/guards.rs`, `routes/mod.rs`: wired in and guarded.
+- `crates/clax-server/src/core.rs`: `[bot.payments]` read into the running `Bot` state.
+- `crates/clax-server/tests/common/mod.rs` (new): what more than one integration-test module uses, a `Browser` that asks a router in process, and `cfg()` re-exported from `core_start.rs`. `core_start.rs` is now in every test target for that; its own tests are gated to its own target.
+- `bazel/workspace.bzl`: the testkit's `claxbot_usage_seed` binary, as `scripts/bazel-sync.sh` writes it.
+- `crates/clax-server/tests/api_claxbot_packs.rs`, `api_claxbot_pay_states.rs`, `api_claxbot_payment_contract.rs`, `api_claxbot_purchase.rs`, `api_claxbot_usage_seed.rs` (new): the purchase routes' contract, state machine and packs tests; the shared cases they read, `web/shell/src/purchase-states-cases.json` and `web/shell/src/usage-seed-cases.json` (new), ship here, and the shell's tests read the same files in the next slice.
+- `crates/clax-server/src/router.rs`: `use crate::routes::buy_return;` on its own line (the wip's refactor commit put it there so this slice takes it apart from the rest of the route list).
+- `crates/clax-testkit/src/claxbot_usage.rs`, `src/bin/claxbot_usage_seed.rs` (new): made-up ClaxBot usage for a throwaway demonstration home.
+- `crates/clax-worker/src/payments.rs` (new): `[bot.payments]` read from the `CLAX_BOT_PAYMENTS` var, and the provider built from the Worker's own secrets; `src/instance.rs`, `src/lib.rs` wired in.
+- `crates/clax-worker/fake-stripe.mjs` (new), `fake-stripe.test.mjs` (new), `test-payments.mjs` (new): a stand-in for Stripe's Checkout Sessions over HTTP, for the Worker's own JS-level tests.
+
+## Note
+The Worker's own Bot construction (`instance.rs`) is the only place that sets the three fields `crates/clax-http/src/bot.rs` adds (`payments`, `webhook_secret`, `packs`); cake's dependency check refused a plan that put the Worker in a slice above this one, since nothing earlier would compile against those fields otherwise. Routes and the Worker ship together here rather than as the originally planned separate PRs.
+"""
+
+[[slice]]
+id = "05:claxbot-buy-usage"
+base = "04:claxbot-routes"
+draft = true
+title = "feat(shell): a buy page and a usage page, and the header, banner and Send menu that follow a purchase"
+take = [
+  "web/shell/src/bot/.qual",
+  "web/shell/src/bot/BotPage.svelte",
+  "web/shell/src/bot/BuyPage.svelte",
+  "web/shell/src/bot/api.ts",
+  "web/shell/src/bot/me.ts",
+  "web/shell/src/bot/meter.ts",
+  "web/shell/src/bot/model.test.ts",
+  "web/shell/src/bot/model.ts#1e9af5b2ac65",
+  "web/shell/src/bot/model.ts#5c12db9b3036",
+  "web/shell/src/bot/model.ts#402397f72324",
+  "web/shell/src/bot/model.ts#aa6c3bdcd947",
+  "web/shell/src/purchase-states.test.ts",
+  "web/shell/src/settings/Settings.svelte#d027f50ddb8d",
+  "web/shell/src/settings/context.ts",
+  "web/shell/src/settings/screens.ts#d4e70c8ad256",
+  "web/shell/src/settings/screens.ts#c45c969aedb8",
+  "web/shell/src/settings/screens.ts#062e8cccb7e1",
+  "web/shell/src/settings/screens.ts#6076614f7879",
+  "web/e2e/claxbot-daemon.spec.ts",
+  "web/shell/src/bot/AdminPage.svelte",
+  "web/shell/src/bot/MePage.svelte",
+  "web/shell/src/bot/UsageBanner.svelte",
+  "web/shell/src/bot/admin.test.ts",
+  "web/shell/src/bot/model.ts#682b36d95a25",
+  "web/shell/src/bot/model.ts#38d83646e3f8",
+  "web/shell/src/bot/pages.test.ts",
+  "web/shell/src/bot/run-panel.test.ts",
+  "web/shell/src/bot/send.svelte.ts",
+  "web/shell/src/new-artifact.test.ts",
+  "web/shell/src/send-menu.test.ts",
+  "web/shell/src/settings/Settings.svelte#37e500c33df8",
+  "web/shell/src/settings/Settings.svelte#dc30d5901531",
+  "web/shell/src/settings/screens.test.ts",
+  "web/shell/src/settings/screens.ts#991069cce75b",
+  "web/shell/src/settings/screens.ts#179f691b3014",
+  "web/shell/src/settings/screens.ts#eb88daccc84d",
+  "web/shell/src/ui/BotMeter.svelte",
+  "web/shell/src/ui/SendMenu.svelte",
+  "web/shell/src/usage-seed.test.ts",
+  "web/shell/src/view/gallery-shape.test.ts",
+  "web/shell/src/view/send-menu.ts",
+  "web/shell/src/.qual",
+  "web/shell/src/api.ts#21d963e88325",
+  "web/shell/src/gallery.test.ts#b96ca972f436",
+  "web/shell/src/ui/Gallery.svelte#3ccdd8dfe7be",
+  "web/shell/src/ui/Gallery.svelte#76ea3f92b915",
+  "web/shell/src/ui/Gallery.svelte#9637b26ce98a",
+  "web/shell/src/ui/Gallery.svelte#06644b122193",
+  "web/shell/src/ui/Gallery.svelte#f200c55f14b9",
+  "web/shell/src/ui/Gallery.svelte#d6f0bccdaded",
+  "web/shell/index.html#314eb2e7df0e",
+]
+prose = """
+## Why
+A separate buy page takes Stripe's hosted checkout and comes back; multiple packs are chosen by id, card-only Checkout; weekly credits are used first, bought credits after, and do not reset. The usage page says where credits stand, and the header, banner and Send menu follow a purchase on the same load and link to the buy page where credits are what is lacking.
+
+## What changes
+- `web/shell/src/bot/BuyPage.svelte` (new): the buy page.
+- `web/shell/src/bot/model.ts`: `price`, `packsOf`, `packName`, `buyLink` (the packs a purchase sells, and what the buy page and its links call them); `ORDER_OF_USE`, `usageState` (where credits stand, weekly then bought); re-exports `buyEntry` from `meter.ts`.
+- `web/shell/src/bot/api.ts`: `MeBot.purchase`, `MePurchase`, `MePack`, `Week.purchased_milli` (the balance and packs a purchase answer carries); `startPurchase`, `confirmPurchase` (the calls the buy page makes).
+- `web/shell/src/bot/meter.ts`: `buyEntry`, the bought-balance's own banner and meter states.
+- `web/shell/src/bot/me.ts`: `refresh()` now dispatches `clax:bot-changed` with the fresh answer, so a later slice's header and banner can follow a purchase without a full reload.
+- `web/shell/src/bot/BotPage.svelte`: a `back` link above the heading, for the buy page's way back.
+- `web/shell/src/settings/context.ts`, `screens.ts`: a "buy" screen, shown only where `sells` (credits are sold here) and reached as a step of "Your ClaxBot", never listed on its own.
+- `web/shell/src/bot/MePage.svelte`: a Usage tab and a Key-and-web tab (the previous single page split in two); a bought-credits section.
+- `web/shell/src/bot/UsageBanner.svelte`, `web/shell/src/ui/SendMenu.svelte`, `view/send-menu.ts`, `send.svelte.ts`, `web/shell/src/ui/BotMeter.svelte`: a link to the buy page wherever the reason ClaxBot is unavailable is `no_credits`, and the meter's text over the new bought-balance states.
+- `web/shell/src/ui/Gallery.svelte`, `api.ts`: the header's bot banner follows a later `clax:bot-changed` event (a purchase confirmed, a key set) instead of only the page's first load; `AgentView.buy` carries where to buy.
+- `web/shell/src/bot/AdminPage.svelte`, `settings/screens.ts`: the admin "Usage" screen is retitled "Usage and margin" to read apart from the per-person Usage tab above.
+- `web/shell/src/settings/screens.ts`: "Your ClaxBot"'s items move the key and web items behind `?tab=key`, and add "Bought credits" at MePage's new `#me-buy` heading.
+- `web/shell/src/usage-seed.test.ts` (new): the demo seed's numbers, over `usage-seed-cases.json` from the routes slice.
+- `web/shell/src/purchase-states.test.ts` (new): the buy page, the banner and the usage page against `purchase-states-cases.json` from the routes slice.
+- `web/shell/index.html`: the inline `clax-shape` script follows `banner()`: no banner for a week with no weekly credits that is not exhausted.
+- `web/e2e/claxbot-daemon.spec.ts`: the daemon e2e over the new banner and buy link.
+
+## Note
+The buy page and the usage page ship together: the buy page's tests (`purchase-states.test.ts`, `model.test.ts`, `gallery-shape.test.ts`) read the banner, the usage page and the `?tab=key` links, which are the usage page's code.
+
+On a local daemon only the browser's return to the buy page records a payment (`known_gaps.c` in `purchase-states-cases.json`): someone who pays and never comes back is not credited until they do.
+"""
+
+[[slice]]
+id = "06:serve-canonical-origin"
+base = "main"
+draft = true
+title = "feat(serve): [serve] canonical_origin sends a browser on a loopback name to the canonical origin, and links for a person name it"
+take = [
+  "crates/clax-commands/src/client.rs#0c2d5821f485",
+  "crates/clax-commands/src/client.rs#13ef561e19f8",
+  "crates/clax-commands/src/client.rs#13ef561e19f8-2",
+  "crates/clax-commands/src/client.rs#2ab81ae2e5f1",
+  "crates/clax-commands/src/client.rs#421ef5bcc696",
+  "crates/clax-commands/src/client.rs#4e82ccc5e8a2",
+  "crates/clax-commands/src/client.rs#5d0775cd5bdd",
+  "crates/clax-commands/src/client.rs#6ccefe5b5430",
+  "crates/clax-commands/src/client.rs#81b0b595e1c8",
+  "crates/clax-commands/src/client.rs#867bbfae1cd6",
+  "crates/clax-commands/src/client.rs#b73a53731e49",
+  "crates/clax-commands/src/client.rs#b73a53731e49-2",
+  "crates/clax-commands/src/client.rs#ced681bd0677",
+  "crates/clax-commands/src/commands/comments.rs#07aad145c21f",
+  "crates/clax-commands/src/commands/hook.rs#76cb84d3f620",
+  "crates/clax-commands/src/commands/inbox.rs#3f9ad3cb64f3",
+  "crates/clax-commands/src/commands/inbox.rs#bf88821214df",
+  "crates/clax-commands/src/commands/mod.rs#8383f64be821",
+  "crates/clax-commands/src/commands/open.rs#6a881b3870d1",
+  "crates/clax-commands/src/commands/people.rs#12cbf20cd110",
+  "crates/clax-commands/src/commands/people.rs#3850ccc9db1f",
+  "crates/clax-commands/src/commands/status.rs#80db8833cc3f",
+  "crates/clax-commands/src/commands/tools.rs#f3e7914bddfd",
+  "crates/clax-commands/src/commands/versions.rs#3c60dc2f28f1",
+  "crates/clax-core/src/config.rs#47ffe268bcbd",
+  "crates/clax-core/src/config.rs#1eacb2d327d9",
+  "crates/clax-core/src/config.rs#0b3e521118e5",
+  "crates/clax-core/src/daemon.rs#1835afbb28f7",
+  "crates/clax-core/src/daemon.rs#72d7e52967e3",
+  "crates/clax-http/src/canonical.rs#492885335434",
+  "crates/clax-http/src/lib.rs#66b570fcd0cc",
+  "crates/clax-http/src/state.rs#26bd9767e566",
+  "crates/clax-http/src/state.rs#329ec1ae885a",
+  "crates/clax-http/src/state.rs#55274a48bf08",
+  "crates/clax-http/src/state.rs#91d710d472c5",
+  "crates/clax-mcp/src/shim.rs#4b336b8a9d02",
+  "crates/clax-mcp/src/tools.rs#4c960628101d",
+  "crates/clax-mcp/src/tools.rs#599e01cfa6c0",
+  "crates/clax-mcp/src/tools.rs#67582d596cee",
+  "crates/clax-mcp/src/tools.rs#81075368f68e",
+  "crates/clax-mcp/src/tools.rs#94943688f93f",
+  "crates/clax-mcp/src/tools.rs#ab4856ebb6ed",
+  "crates/clax-mcp/src/tools.rs#da398b39358a",
+  "crates/clax-mcp/src/tools.rs#e72c67e3050f",
+  "crates/clax-mcp/src/tools.rs#f719e7d0dbfc",
+  "crates/clax-server/src/bot.rs#703c55e6a175",
+  "crates/clax-server/src/core.rs#9d261874b620",
+  "crates/clax-server/src/resolve.rs#da8212c5382d",
+  "crates/clax-server/src/router.rs#da5ad689dcc3",
+  "crates/clax-server/src/router.rs#e88a6b3688d7",
+  "crates/clax-server/src/routes/feedback.rs#e064ba524d5d",
+  "crates/clax-server/src/routes/live.rs#64470a3e4cf9",
+  "crates/clax-server/src/routes/mcp_http.rs#86a109afaa5a",
+  "crates/clax-server/src/routes/mcp.rs#86a109afaa5a",
+  "crates/clax-server/src/routes/remotes.rs#0ad837c9eab0",
+  "crates/clax-server/src/routes/setting_change.rs#c7969a7dedc3",
+  "crates/clax-server/src/routes/toolpath.rs#9b9cf881c62d",
+]
+prose = """
+## Why
+A daemon that is also served on a stable https name (such as a `tailscale serve` name) still answers on `localhost:7480`, and every link it hands a person names that loopback address. A link opened on another device, or pasted to someone else, then goes nowhere, and the same artifact has two addresses in one browser's history. `[serve] canonical_origin` names the one address a person should see.
+
+## What changes
+- `crates/clax-core/src/config.rs`: `[serve] canonical_origin`, a bare `https://` origin (no path, query or userinfo; never `http://`). Unset, nothing changes. The key is known to the unknown-key warning through `HomeConfig::serve_key`.
+- `crates/clax-http/src/canonical.rs` (new): a page navigation (`GET`, `Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document`, no `Upgrade`) that arrives on a loopback `Host` is answered 307 to the same path on the canonical origin. The API, the sign-in and discovery paths, and every request on any other host are left alone. A no-op without the key, and on a hosted daemon.
+- `crates/clax-server/src/router.rs`: `build_router` and `build_router_with_shutdown` put that layer around `wrap`, outside every gate, so none answers the navigation (the 401 "Open Clax" page) before it is sent on.
+- `crates/clax-core/src/daemon.rs` (`public_base`), `crates/clax-http/src/state.rs`, `clax-commands`, `clax-mcp` and the `clax-server` bot, resolve and routes: a link made for a person (CLI output, MCP tool results, ClaxBot's replies) names the canonical origin when it is set.
+
+## The passkey confirmation link stays put
+`/inbox?confirm=<id>` is not redirected. That link is minted on the daemon's loopback address, and the passkey that confirms it is registered to that origin, so the ceremony would fail on the canonical name. The exemption is from the redirect only: the passkey is still required, exactly as before. `/inbox` without `confirm`, and any other path carrying `confirm=`, are still sent on; both sides have tests.
+
+## Note
+Independent of the pay slices: based on main, it shares no hunk with them. Not compiled locally; CI is the proof.
+"""
+
+[[slice]]
+id = "07:testkit-loopback-lan"
+base = "main"
+draft = true
+title = "test(testkit): test daemons on 0.0.0.0 listen on loopback; real LAN tests run on Linux only"
+take = [
+  "crates/clax-mcp/tests/shim.rs#ff35dc909232",
+  "crates/clax-server/tests/api_auth.rs#4a5231b92654",
+  "crates/clax-server/tests/api_auth.rs#7f6e8c5a4122",
+  "crates/clax-server/tests/api_auth.rs#a1533e2e782d",
+  "crates/clax-server/tests/api_host.rs#0688df0bf3a2",
+  "crates/clax-server/tests/api_host.rs#7762db8af944",
+  "crates/clax-server/tests/api_host.rs#a0e09fb2f5aa",
+  "crates/clax-server/tests/api_host.rs#a1533e2e782d",
+  "crates/clax-server/tests/api_host.rs#a92a469ee4e2",
+  "crates/clax-server/tests/api_mcp.rs#5d0f6ba02785",
+  "crates/clax-server/tests/api_mcp.rs#7f911aef8459",
+  "crates/clax-server/tests/api_mcp.rs#e57a735da80a",
+  "crates/clax-server/tests/api_owner.rs#1a62bedda060",
+  "crates/clax-server/tests/api_owner.rs#96d9753e079a",
+  "crates/clax-server/tests/api_owner.rs#e57a735da80a",
+  "crates/clax-testkit/src/server.rs#2417256a256f",
+  "crates/clax-testkit/src/server.rs#380b06f87f43",
+  "crates/clax-testkit/src/server.rs#4baecec896fa",
+  "crates/clax-testkit/src/server.rs#5684e5aa2dbb",
+  "crates/clax-testkit/src/server.rs#5be9e063f4d1",
+  "crates/clax-testkit/src/server.rs#663b45c77f7a",
+  "crates/clax-testkit/src/server.rs#ae6da64b92cf",
+]
+prose = """
+## Why
+Test daemons configured for `0.0.0.0` really listened on every interface. On macOS that raises the application firewall prompt on every run, and on a shared CI runner it opens a port to the network for no reason. The LAN behaviour those tests check is already faked in main by the testkit's `x-clax-test-lan` header, which rewrites the peer address, so the real listener can stay on loopback.
+
+## What changes
+- `crates/clax-testkit/src/server.rs`: a daemon configured for an unspecified address (`0.0.0.0` or `::`) still sees that bind in its state, so `lan_host` and the grants logic are unchanged, but listens on the matching loopback address. `TestServer::spawn_on_every_interface` is the one way to listen on every interface for real, and `real_lan_ipv4()` returns this machine's LAN address on Linux and `None` elsewhere.
+- `crates/clax-server/tests/api_auth.rs`, `api_host.rs`, `api_mcp.rs`, `api_owner.rs`: the four copies of a local `non_loopback_ipv4` helper are gone; the tests that need a real LAN peer use `real_lan_ipv4()` and `spawn_on_every_interface`, and skip with a message when there is no LAN address.
+- `crates/clax-mcp/tests/shim.rs`: `an_older_daemon_is_replaced_on_the_same_bind` runs on Linux only, since it must really bind every interface.
+
+## Note
+Independent of the other slices: based on main, test code only. Not compiled locally; CI is the proof.
+"""
+
+[[slice]]
+id = "08:site-version-latest"
+base = "main"
+draft = true
+title = "feat(site): /_clax/v/latest names the current version"
+take = [
+  "crates/clax-server/src/routes/site.rs#2cde7201a903",
+  "crates/clax-server/src/routes/site.rs#72cc1557e36c",
+  "crates/clax-server/src/routes/site.rs#4eaaa5a9cc20",
+  "crates/clax-server/src/routes/site.rs#b3e766203c42",
+  "crates/clax-server/src/routes/site.rs#2c6b7b18a3b3",
+  "crates/clax-server/src/routes/site.rs#c17065da602d",
+  "crates/clax-server/src/routes/site.rs#fded038868ac",
+  "crates/clax-server/src/routes/site.rs#134aeb736bff",
+  "crates/clax-server/src/routes/site.rs#7cf57ed786a1",
+  "crates/clax-server/tests/api_site.rs#49022457170f",
+]
+prose = """
+## Why
+A link to a page's latest version had to name its number (`/_clax/v/25/`), which goes stale with the next publish; only the site's root served the current version. Bobby asked for `…/_clax/v/latest` to work, so a framed page can be linked by "latest".
+
+## What changes
+- `crates/clax-server/src/routes/site.rs`: `latest` is a version segment naming the current version.
+  - `/_clax/v/latest/` and its files are served as `/` serves the current version: revalidated with an `ETag`, never immutable, since they change with the next version.
+  - `/_clax/v/latest` gains its slash, so a page's relative paths resolve under it.
+  - Numbered versions stay immutable. Any other spelling (`Latest`, `LATEST`) is 404.
+- `crates/clax-server/tests/api_site.rs`: `latest_names_the_current_version_and_is_revalidated` covers the redirect, the page, a relative file and its cache header, a numbered version staying immutable, latest following the next publish, and the refused spellings.
+
+## Note
+Independent of the other slices: based on main. The same alias under a trusted host's `/_clax/frame/<id>/` (wip only) is tested in `api_trusted_frames.rs`, which stays in the fridge with that feature. Not compiled locally; CI is the proof.
+"""
+
+[fridge]
+take = ["**"]
+why = "not planned yet: the rest of the flattened wip/bdelanghe (tailnet identity, web app, queue pages, extension, inbox, invites), docs/contract.md and docs/usage.md's pay prose (fused with unrelated doc drift), the config.rs test hunk noted at the top of this file (fused with unrelated trusted_hosts/github/sign entries), the non-pay qualifier records in crates/clax-store/src/.qual, crates/clax-http/src/.qual and crates/clax-server/src/routes/.qual (kept as their own hunks, apart from the pay records), and `clax queue work` (offered to Ben Barber, not served)."
+never = ["cake/live/**"]

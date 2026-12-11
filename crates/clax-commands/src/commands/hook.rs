@@ -682,7 +682,7 @@ impl Daemon for HookDaemon<'_> {
         )
     }
     fn browser_url(&self, path: &str) -> String {
-        self.client.browser_url(path)
+        self.client.public_url(path)
     }
     fn get(&self, path: &str) -> anyhow::Result<serde_json::Value> {
         self.send(reqwest::Method::GET, path, None, None)

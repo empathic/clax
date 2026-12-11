@@ -24,6 +24,8 @@ export const CAPABILITY_METHODS = {
   net: { 1: ["fetch"] },
   // Clax's own controls around the page.
   shell: { 1: ["highlight", "commentMode", "can", "address"] },
+  // The owner's passkey, for a service on the shell's origin.
+  webauthn: { 1: ["approve"] },
 } as const satisfies Record<string, Readonly<Record<number, readonly string[]>>>;
 
 export type CapabilityName = keyof typeof CAPABILITY_METHODS;
@@ -69,6 +71,7 @@ export const SYNC_MEMBERS: Readonly<Record<UsableName, Readonly<Record<number, r
   location: { 1: ["watch"] },
   net: { 1: [] },
   shell: { 1: [] },
+  webauthn: { 1: [] },
   room: { 1: ["on", "peers", "onPeers", "connected", "onConnection"] },
   sample: { 1: [] },
   home: { 1: ["on"] },

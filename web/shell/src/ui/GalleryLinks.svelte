@@ -29,7 +29,7 @@
 <span class="glinks">
   {#if p.bot?.enabled}<BotMeter me={p.bot} />{/if}
   {#if p.inbox}
-    <a class="inbox-link" href="/inbox" aria-current={p.current === "inbox" ? "page" : undefined} aria-label={p.unread ? `Inbox, ${p.unread} unread` : "Inbox"}>
+    <a class="inbox-link" href="/inbox" aria-current={p.current === "inbox" ? "page" : undefined} aria-label={p.unread ? `Inbox, ${p.unread} waiting on you` : "Inbox"}>
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 9.5l1.6-6h7.8l1.6 6v3.5h-11z" /><path d="M2.5 9.5h3.2l.8 1.5h3l.8-1.5h3.2" /></svg>
       <span class="word">Inbox</span>{#if p.unread}<span class="count">{p.unread}</span>{/if}
     </a>
@@ -38,6 +38,10 @@
     <a class="queues-link" href="/queues" aria-label="Queues" aria-current={p.current === "queues" ? "page" : undefined}>
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h7" /></svg>
       <span class="word">Queues</span>
+    </a>
+    <a class="queues-link" href="/reports" aria-label="Reports" aria-current={p.current === "reports" ? "page" : undefined}>
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h6l2.5 2.5v8.5h-8.5zM6 7.5h4.5M6 10h4.5" /></svg>
+      <span class="word">Reports</span>
     </a>
   {/if}
   {#if p.feedback}<span class="fb-slot">{#if p.Menu}<p.Menu />{/if}</span>{/if}

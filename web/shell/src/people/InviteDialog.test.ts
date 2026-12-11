@@ -47,6 +47,18 @@ describe("InviteDialog", () => {
     expect(m.root.querySelector('[role="switch"]')).toBeNull();
   });
 
+  it("shows no LAN warning beside an invite made under a trusted host, whose command is https", async () => {
+    const command = "clax connect https://box.example.ts.net/i/K7QF-M2XD-9PLA";
+    stubFetch({ "POST /api/people/invites": { invite: { ...made.invite, command, encrypted: true } } });
+    const m = mount(InviteDialog, { first: false, unconnected: { on: true, approval_id: "ap1" }, now, onMade: vi.fn(), onClose: vi.fn(), onSwitched: vi.fn() });
+    type(m.root.querySelector<HTMLInputElement>('input[name="name"]')!, "Sam");
+    submit(m.root);
+    await settle();
+    expect(m.root.querySelector("code")!.textContent).toBe(command);
+    expect(m.root.textContent).toContain("Expires in 24 h, one use");
+    expect(m.root.textContent).not.toContain("not encrypted");
+  });
+
   it("on a hosted daemon offers no rights and sends none: the person gets their own space", async () => {
     const calls = stubFetch({ "POST /api/people/invites": { invite: { ...made.invite, url: "https://clax.test/join/ABCD" } } });
     const m = mount(InviteDialog, { first: false, unconnected: { on: true, approval_id: "ap1" }, now, onMade: vi.fn(), onClose: vi.fn(), onSwitched: vi.fn(), hosted: true });

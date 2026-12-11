@@ -3,6 +3,13 @@ import { flush, mount } from "../test/svelte";
 import { settle, stubFetch } from "../people/fixtures";
 import { queueRequest } from "../q/fixtures";
 import Queues from "./Queues.svelte";
+import { after } from "../clock";
+
+vi.mock("../clock", async orig => {
+  const real = await orig<typeof import("../clock")>();
+  return { ...real, after: vi.fn(real.after) };
+});
+const lapseTimers = () => vi.mocked(after).mock.calls.filter(c => c[2] === "queues.lapse").length;
 
 const QUEUE = { id: "q1", name: "Bugs", origins: ["https://app.example"], reporters_see: "own", created_at: "2026-10-27T10:00:00Z", role: "admin" };
 const routes = (o: Record<string, unknown> = {}) => ({
@@ -10,6 +17,7 @@ const routes = (o: Record<string, unknown> = {}) => ({
   "GET /api/queues/q1/reports": { reports: [{ state: "open" }, { state: "open" }, { state: "claimed" }], next: null },
   "GET /api/queues/q1/members": { members: [{ public_id: "p1", name: "Alex", role: "admin", maker: true, owner: false }, { public_id: "p2", name: "Mia", role: "triage", maker: false, owner: false }] },
   "GET /api/queues/q1/service-grants": { grants: [] },
+  "GET /api/queues/q1/responders": { responders: [] },
   ...o,
 });
 const click = (el: Element | null | undefined) => flush(() => (el as HTMLElement).click());
@@ -25,8 +33,84 @@ describe("Queues", () => {
     const card = m.root.querySelector('[data-id="q1"]')!;
     expect(card.querySelector("h3")!.textContent).toBe("Bugs");
     expect(card.querySelector(".counts")!.textContent).toBe("2 open · 1 claimed · 0 fix proposed · 0 verified · 0 resolved");
+    const counts = [...card.querySelectorAll(".counts a")];
+    expect(counts.map(a => a.textContent)).toEqual(["2 open", "1 claimed", "0 fix proposed", "0 verified", "0 resolved"]);
+    expect(counts.map(a => a.getAttribute("href"))).toEqual(["open", "claimed", "fix_proposed", "verified", "resolved"].map(s => `/queues/q1?state=${s}`));
+    expect(counts[0].getAttribute("aria-label")).toBe("2 open reports in Bugs");
+    expect(counts[1].getAttribute("aria-label")).toBe("1 claimed report in Bugs");
     expect(card.querySelector(".origins")!.textContent).toContain("https://app.example");
     expect(document.title).toBe("Queues · Clax");
+  });
+
+  it("watches the queues topic, updates the counts in place at a ping and says what rose, moving no focus", async () => {
+    let reports = [{ state: "open" }, { state: "open" }, { state: "claimed" }];
+    const calls = stubFetch(routes({ "GET /api/queues/q1/reports": () => ({ reports, next: null }) }));
+    let hear: ((e: { type: string }) => void) | null = null;
+    const off = vi.fn();
+    const watch = vi.fn((_t: string[], on: (e: { type: string }) => void) => { hear = on; return off; });
+    const m = mount(Queues, { stream: { watch } as unknown as import("../stream").EventStream });
+    await settle();
+    expect(watch.mock.calls[0][0]).toEqual(["queues"]);
+    const card = m.root.querySelector('[data-id="q1"]')!;
+    const counts = card.querySelector(".counts")!;
+    expect(counts.textContent).toBe("2 open · 1 claimed · 0 fix proposed · 0 verified · 0 resolved");
+    const button = [...m.root.querySelectorAll("button")].find(b => b.textContent === "New queue")!;
+    button.focus();
+    // The agent claims one: the same element now counts it, and the status line says so.
+    reports = [{ state: "open" }, { state: "claimed" }, { state: "claimed" }];
+    hear!({ type: "queues" });
+    await settle();
+    expect(card.querySelector(".counts")).toBe(counts);
+    expect(counts.textContent).toBe("1 open · 2 claimed · 0 fix proposed · 0 verified · 0 resolved");
+    const heard = m.root.querySelector(".qheard")!;
+    expect(heard.getAttribute("role")).toBe("status");
+    expect(heard.textContent).toBe("1 report claimed in Bugs.");
+    expect(document.activeElement).toBe(button);
+    // A stream that comes back refetches and says nothing.
+    reports = [{ state: "open" }, { state: "claimed" }, { state: "resolved" }];
+    const before = calls.length;
+    hear!({ type: "ready" });
+    await settle();
+    expect(calls.length).toBeGreaterThan(before);
+    expect(counts.textContent).toBe("1 open · 1 claimed · 0 fix proposed · 0 verified · 1 resolved");
+    expect(heard.textContent).toBe("1 report claimed in Bugs.");
+    m.unmount();
+    expect(off).toHaveBeenCalled();
+  });
+
+  it("fetches again when the soonest lease shown lapses, and a page gone mid-fetch plants no timer", async () => {
+    const claimed = { state: "claimed", claim: { holder_name: "claude", expires_at: new Date(Date.now() + 60_000).toISOString() } };
+    stubFetch(routes({ "GET /api/queues/q1/reports": { reports: [claimed], next: null } }));
+    const n = lapseTimers();
+    const shown = mount(Queues, {});
+    await settle();
+    expect(lapseTimers()).toBe(n + 1);
+    shown.unmount();
+    const gone = mount(Queues, {});
+    gone.unmount();
+    await settle();
+    expect(lapseTimers()).toBe(n + 1);
+  });
+
+  it("puts Reports first among a card's actions, for triage as for admins, and a count opens its tab in place", async () => {
+    history.replaceState(null, "", "/queues");
+    stubFetch(routes({
+      "GET /api/queues": { queues: [QUEUE, { ...QUEUE, id: "q2", name: "Ideas", role: "triage" }] },
+      "GET /api/queues/q2/reports": { reports: [], next: null },
+      "GET /api/queues/q1/reports?state=open&order=newest": { reports: [], next: null },
+    }));
+    const m = mount(Queues, {});
+    await settle();
+    const acts = (id: string) => [...m.root.querySelectorAll(`[data-id="${id}"] .acts > *`)].map(a => a.textContent);
+    expect(acts("q1")).toEqual(["Reports", "Manage", "Edit", "Delete"]);
+    expect(acts("q2")).toEqual(["Reports"]);
+    const reports = m.root.querySelector<HTMLAnchorElement>('[data-id="q2"] .acts a')!;
+    expect([reports.getAttribute("href"), reports.getAttribute("aria-label")]).toEqual(["/queues/q2", "Reports in Ideas"]);
+    click(m.root.querySelector('[data-id="q1"] .counts a'));
+    await settle();
+    expect(`${location.pathname}${location.search}`).toBe("/queues/q1?state=open");
+    expect(m.root.querySelector('[role="tab"][aria-selected="true"]')!.getAttribute("data-tab")).toBe("open");
+    history.replaceState(null, "", "/queues");
   });
 
   it("makes a queue from the form, its origins one per line, and refuses a line that is not an origin", async () => {
@@ -82,7 +166,7 @@ describe("Queues", () => {
     click([...m.root.querySelectorAll("button")].find(b => b.textContent === "Manage"));
     await settle();
     expect(m.root.querySelector('[data-grant="sg1"]')!.textContent).not.toContain("previews:");
-    expect(m.root.querySelector('[data-grant="sg2"] .limit')!.textContent).toBe(`previews: ${PREVIEW}`);
+    expect(m.root.querySelector('[data-grant="sg2"] .limit')!.textContent).toBe(` · previews: ${PREVIEW}`);
     const only = m.root.querySelector<HTMLInputElement>('input[name="previews_only"]')!;
     expect(only.closest("label")!.textContent).toContain(`Previews only: mint only for ${PREVIEW}`);
     type(m.root.querySelector('input[name="grant_name"]'), "previews");
@@ -126,6 +210,119 @@ describe("Queues", () => {
     click(m.root.querySelector('[data-member="p2"] button'));
     await settle();
     expect(calls.some(c => c.method === "DELETE" && c.url === "/api/queues/q1/members/p2")).toBe(true);
+  });
+
+  it("speaks a member row's parts apart and names whom each Remove and Revoke acts on", async () => {
+    stubFetch(routes({
+      "GET /api/queues/q1/service-grants": { grants: [{ id: "g1", queue_id: "q1", name: "prod backend", public_key: "k", created_at: "2026-11-02T10:00:00Z" }] },
+    }));
+    const m = mount(Queues, {});
+    await settle();
+    click([...m.root.querySelectorAll("button")].find(b => b.textContent === "Manage"));
+    await settle();
+    const who = (pid: string) => m.root.querySelector(`[data-member="${pid}"] .who`)!.textContent;
+    expect(who("p1")).toBe("Alex · made this queue");
+    expect(who("p2")).toBe("Mia · p2");
+    expect(m.root.querySelector('[data-member="p2"] button')!.getAttribute("aria-label")).toBe("Remove Mia");
+    expect(m.root.querySelector('[data-member="p2"] select')!.getAttribute("aria-label")).toBe("Role of Mia");
+    expect(m.root.querySelector('[data-grant="g1"] .who')!.textContent).toBe("prod backend · made 2026-11-02");
+    expect(m.root.querySelector('[data-grant="g1"] button')!.getAttribute("aria-label")).toBe("Revoke prod backend");
+  });
+
+  it("says each member change in the status line, replacing the last, and warns of a member who cannot read reports", async () => {
+    let members = [
+      { public_id: "p1", name: "Alex", role: "admin", maker: true, owner: false, reads_reports: true },
+      { public_id: "p2", name: "Mia", role: "triage", maker: false, owner: false, reads_reports: true },
+    ];
+    stubFetch(routes({
+      "GET /api/queues/q1/members": () => ({ members }),
+      "GET /api/queues/q1/people?q=le": { people: [{ public_id: "p3", name: "Lee", avatar_url: null, owner: false }] },
+      "PUT /api/queues/q1/members/p3": () => { members = [...members, { public_id: "p3", name: "Lee", role: "triage", maker: false, owner: false, reads_reports: false }]; return {}; },
+      "PUT /api/queues/q1/members/p2": () => { members = members.map(x => (x.public_id === "p2" ? { ...x, role: "admin" } : x)); return {}; },
+      "DELETE /api/queues/q1/members/p2": () => { members = members.filter(x => x.public_id !== "p2"); return {}; },
+    }));
+    vi.stubGlobal("confirm", () => true);
+    const m = mount(Queues, {});
+    await settle();
+    click([...m.root.querySelectorAll("button")].find(b => b.textContent === "Manage"));
+    await settle();
+    const status = () => m.root.querySelector(".part [role=status].hint")!.textContent;
+    const find = m.root.querySelector<HTMLInputElement>('input[name="person"]')!;
+    type(find, "le");
+    await settle();
+    click(m.root.querySelector('[data-found="p3"] button'));
+    click([...m.root.querySelectorAll("button")].find(b => b.textContent === "Add member"));
+    await settle();
+    const cant = "Lee cannot read this queue's reports until the owner lets them read comments, in Settings › People.";
+    expect(status()).toBe(`Added Lee. ${cant}`);
+    expect(m.root.querySelector('[data-member="p3"] .cant')!.textContent).toBe(cant);
+    expect(m.root.querySelector('[data-member="p2"] .cant')).toBeNull();
+    // The next search empties it: nothing stale is left.
+    type(find, "x");
+    expect(status()).toBe("");
+    type(find, "");
+    await settle();
+    await flush(() => { const s = m.root.querySelector<HTMLSelectElement>('[data-member="p2"] select')!; s.value = "admin"; s.dispatchEvent(new Event("change", { bubbles: true })); });
+    await settle();
+    expect(status()).toBe("Mia is now Admin.");
+    // A removal says so, and focus, gone with the row, goes to Add a person.
+    const remove = m.root.querySelector<HTMLButtonElement>('[aria-label="Remove Mia"]')!;
+    remove.focus();
+    click(remove);
+    await settle();
+    expect(m.root.querySelector('[data-member="p2"]')).toBeNull();
+    expect(status()).toBe("Removed Mia.");
+    expect(document.activeElement).toBe(find);
+  });
+
+  it("says a waiting login's removal and puts focus on Add a person", async () => {
+    let pending = [{ id: "i1", github_login: "octo-cat", role: "triage", created_at: "2026-11-25T10:00:00Z" }];
+    stubFetch(routes({
+      "GET /api/queues/q1/members": () => ({ members: [], pending, github_logins: true }),
+      "DELETE /api/queues/q1/members/pending/i1": () => { pending = []; return {}; },
+    }));
+    vi.stubGlobal("confirm", () => true);
+    const m = mount(Queues, {});
+    await settle();
+    click([...m.root.querySelectorAll("button")].find(b => b.textContent === "Manage"));
+    await settle();
+    const remove = m.root.querySelector<HTMLButtonElement>('[aria-label="Remove @octo-cat"]')!;
+    remove.focus();
+    click(remove);
+    await settle();
+    expect(m.root.querySelector(".part [role=status].hint")!.textContent).toBe("Removed @octo-cat.");
+    expect(document.activeElement).toBe(m.root.querySelector('input[name="person"]'));
+  });
+
+  it("names who answers the queue, in order: adds an agent through a grant, moves one up, removes one", async () => {
+    let saved: unknown[] = [];
+    const calls = stubFetch(routes({
+      "GET /api/queues/q1/service-grants": { grants: [{ id: "g1", queue_id: "q1", name: "changelist-clax-queue", public_key: "k", created_at: "2026-11-02T10:00:00Z" }] },
+      "GET /api/queues/q1/responders": { responders: [{ kind: "bot", profile: { instructions: "", tier: "quick", tools: [] } }] },
+      "PUT /api/queues/q1/responders": (b: { responders: unknown[] }) => { saved = b.responders; return { responders: saved }; },
+    }));
+    const m = mount(Queues, {});
+    await settle();
+    click([...m.root.querySelectorAll("button")].find(b => b.textContent === "Manage"));
+    await settle();
+    const list = () => [...m.root.querySelectorAll("[data-responder] .who")].map(e => e.textContent);
+    expect(list()).toEqual(["First: ClaxBot (quick)"]);
+    type(m.root.querySelector('input[name="agent_name"]'), "work-changeling-queue-agent");
+    await flush(() => { const s = m.root.querySelector<HTMLSelectElement>('select[name="agent_grant"]')!; s.value = "g1"; s.dispatchEvent(new Event("change", { bubbles: true })); });
+    type(m.root.querySelector('input[name="agent_escalate"]'), "30");
+    click([...m.root.querySelectorAll("button")].find(b => b.textContent === "Add agent"));
+    await settle();
+    expect(calls.find(c => c.method === "PUT")?.body).toEqual({ responders: [
+      { kind: "bot", profile: { instructions: "", tier: "quick", tools: [] } },
+      { kind: "agent", name: "work-changeling-queue-agent", service_grant_id: "g1", escalate_after_secs: 1800 },
+    ] });
+    expect(list()).toEqual(["ClaxBot (quick)", "work-changeling-queue-agent · through changelist-clax-queue · next asked after 30 min"].map((t, i) => (i === 0 ? `First: ${t}` : t)));
+    click(m.root.querySelector('[aria-label="Move work-changeling-queue-agent up"]'));
+    await settle();
+    expect((saved[0] as { name: string }).name).toBe("work-changeling-queue-agent");
+    click(m.root.querySelector('[aria-label="Remove ClaxBot (quick)"]'));
+    await settle();
+    expect(saved).toHaveLength(1);
   });
 
   it("shows no Requests section without pending requests, or when the daemon has no such route", async () => {
@@ -220,8 +417,9 @@ describe("Queues", () => {
     const members = [{ public_id: "p1", name: "Alex", role: "admin", maker: true, owner: false }];
     const calls = stubFetch(routes({
       "GET /api/queues/q1/members": () => ({ members, pending, github_logins: true }),
+      // The daemon answers with the login as GitHub spells it.
       "PUT /api/queues/q1/members": (b: { github_login: string; role: string }) => {
-        pending = [{ id: "i1", github_login: b.github_login, role: b.role, created_at: "2026-11-25T10:00:00Z" }];
+        pending = [{ id: "i1", github_login: b.github_login === "octo-cat" ? "Octo-Cat" : b.github_login, role: b.role, created_at: "2026-11-25T10:00:00Z", legacy: false }];
         return [201, { invite: pending[0] }];
       },
       "DELETE /api/queues/q1/members/pending/i1": () => { pending = []; return {}; },
@@ -242,15 +440,15 @@ describe("Queues", () => {
     click(add);
     await settle();
     expect(calls.find(c => c.method === "PUT")).toMatchObject({ url: "/api/queues/q1/members", body: { github_login: "octo-cat", role: "admin" } });
-    const row = m.root.querySelector('[data-pending="octo-cat"]')!;
-    expect(row.querySelector(".who")!.textContent).toBe("@octo-cat · waiting for their GitHub sign-in");
+    const row = m.root.querySelector('[data-pending="Octo-Cat"]')!;
+    expect(row.querySelector(".who")!.textContent).toBe("@Octo-Cat · waiting for their GitHub sign-in");
     expect(row.querySelector(".fixed")!.textContent).toBe("Admin");
-    expect(m.root.querySelector(".part [role=status].hint")!.textContent).toBe("@octo-cat becomes a member when they first sign in here with GitHub.");
+    expect(m.root.querySelector(".part [role=status].hint")!.textContent).toBe("@Octo-Cat becomes a member when that GitHub account first signs in here, even under a new login.");
     const field = m.root.querySelector('input[name="person"]') as HTMLInputElement;
     expect(field.value).toBe("");
     // The add disabled the focused button: the keyboard is back in the field.
     expect(document.activeElement).toBe(field);
-    const remove = row.querySelector<HTMLButtonElement>('[aria-label="Remove @octo-cat"]')!;
+    const remove = row.querySelector<HTMLButtonElement>('[aria-label="Remove @Octo-Cat"]')!;
     remove.focus();
     click(remove);
     await settle();
@@ -260,7 +458,26 @@ describe("Queues", () => {
     // panel's one status line says what happened, replacing the add's.
     expect(document.activeElement).toBe(field);
     expect(m.root.querySelectorAll(".part [role=status].hint")).toHaveLength(1);
-    expect(m.root.querySelector(".part [role=status].hint")!.textContent).toBe("Removed @octo-cat.");
+    expect(m.root.querySelector(".part [role=status].hint")!.textContent).toBe("Removed @Octo-Cat.");
+  });
+
+  it("says in words that a legacy invite goes by login alone, and announces a login GitHub does not know", async () => {
+    const pending = [{ id: "i9", github_login: "octo", role: "triage", created_at: "2026-11-20T10:00:00Z", legacy: true }];
+    stubFetch(routes({
+      "GET /api/queues/q1/members": { members: [], pending, github_logins: true },
+      "PUT /api/queues/q1/members": [400, { error: { code: "unknown_github_login", message: "no GitHub account has the login nobody-x: check its spelling" } }],
+    }));
+    const m = mount(Queues, {});
+    await settle();
+    click([...m.root.querySelectorAll("button")].find(b => b.textContent === "Manage"));
+    await settle();
+    expect(m.root.querySelector('[data-pending="octo"] .who')!.textContent).toBe(
+      "@octo · waiting for their GitHub sign-in · added by login alone, so it goes to whoever signs in as @octo: add @octo again to tie it to their GitHub account");
+    type(m.root.querySelector('input[name="person"]'), "@nobody-x");
+    await settle();
+    click([...m.root.querySelectorAll("button")].find(b => b.textContent === "Add @nobody-x"));
+    await settle();
+    expect(m.root.querySelector("p.err[role=alert]")!.textContent).toBe("No GitHub account has the login nobody-x: check its spelling.");
   });
 
   it("offers no add for text that is no GitHub login, and adds one signed in here as a member at once", async () => {

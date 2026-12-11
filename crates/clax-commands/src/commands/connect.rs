@@ -39,9 +39,11 @@ const WAIT_LIMIT: Duration = Duration::from_secs(600);
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// An invite (`http://<IP>:<port>/i/<code>`, as the owner's People page
-    /// shows it), or the owner's daemon (`http://<IP>:<port>`) to ask the
-    /// owner, who approves the request with the code this prints.
+    /// An invite (`http://<IP>:<port>/i/<code>` or `https://<name>/i/<code>`,
+    /// as the owner's People page shows it), or the owner's daemon
+    /// (`http://<IP>:<port>`, or `https://<name>` when it is served under
+    /// one) to ask the owner, who approves the request with the code this
+    /// prints.
     #[arg(value_name = "URL")]
     pub target: Option<String>,
     /// Show the connection: the daemon, the person, the key, whether it

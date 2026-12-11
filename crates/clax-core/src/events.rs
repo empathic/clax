@@ -156,12 +156,16 @@ pub enum Event {
     },
     /// An inbox item was made, or its read state or its source changed
     /// (spec 2026-10-06-agent-questions-and-inbox §8.2); `item` is its view
-    /// and `unread` its recipient's unread count after the change. Only the
+    /// and `unread` its recipient's unread count after the change, `waiting`
+    /// how many of their items wait on them then (an open question, an
+    /// undecided approval request, an agent's reply that is its open
+    /// thread's last word). Only the
     /// `inbox` stream topic of `recipient` carries it; `/api/events` never
     /// does.
     InboxItem {
         item: serde_json::Value,
         unread: u32,
+        waiting: u32,
         /// The item's recipient (`None`: the owner); never serialised.
         #[serde(skip)]
         recipient: Option<String>,
@@ -170,11 +174,13 @@ pub enum Event {
     /// more items than the inbox listener announces one by one): clients
     /// refetch what they show. `ids` is always `None` (serialised `null`,
     /// "refetch"); `read` is always `true`, even after a bulk unread mark;
-    /// `unread` is the count after. Only the `inbox` topic carries it.
+    /// `unread` is the count after, `waiting` as an `inbox_item` gives it.
+    /// Only the `inbox` topic carries it.
     InboxRead {
         ids: Option<Vec<String>>,
         read: bool,
         unread: u32,
+        waiting: u32,
         /// Whose items changed (`None`: the owner's); never serialised.
         #[serde(skip)]
         recipient: Option<String>,
@@ -282,6 +288,13 @@ pub enum Event {
         #[serde(skip)]
         carriers: Vec<String>,
     },
+    /// A queue's reports changed (spec 2026-10-27-clax-sdk-design §7.3,
+    /// §7.4): one was filed, claimed, released, replied to, commented on by
+    /// its reporter or resolved. Clients refetch `GET /api/queues` and the
+    /// reports, which say only what the reader's membership shows. It
+    /// names no queue or report. Only the `queues` stream topic carries it;
+    /// `/api/events` never does.
+    Queues,
 }
 
 impl Event {
@@ -312,7 +325,8 @@ impl Event {
             | Event::Confirmation { .. }
             | Event::Agents { .. }
             | Event::Job { .. }
-            | Event::JobsOwner { .. } => "",
+            | Event::JobsOwner { .. }
+            | Event::Queues => "",
             // A report's artifact is its queue maker's: the event goes to
             // the queue's topic alone.
             Event::Report { .. } => "",
@@ -354,6 +368,7 @@ impl Event {
             Event::Comments { .. } => "comments",
             Event::Permissions { .. } => "permissions",
             Event::Tags { .. } => "tags",
+            Event::Queues => "queues",
         }
     }
 }
@@ -372,6 +387,21 @@ pub type Tap = Box<dyn Fn(&Event) + Send + Sync>;
 pub struct Stamped {
     pub id: u64,
     pub event: Event,
+    /// The id of the request the event was published because of
+    /// ([`crate::cause`]); `None` when it was published outside any.
+    pub cause: Option<Arc<str>>,
+}
+
+impl Stamped {
+    /// The event as its `/api/events` JSON, with `cause` beside its fields
+    /// when it has one.
+    pub fn json(&self) -> String {
+        let mut v = serde_json::to_value(&self.event).expect("events serialise");
+        if let (Some(cause), Some(o)) = (&self.cause, v.as_object_mut()) {
+            o.insert("cause".into(), serde_json::Value::String(cause.to_string()));
+        }
+        v.to_string()
+    }
 }
 
 /// What a subscriber resuming after event `after` gets: the retained events
@@ -437,6 +467,7 @@ impl EventBus {
         let stamped = Stamped {
             id: ring.last,
             event,
+            cause: crate::cause::current(),
         };
         if ring.recent.len() == EVENT_BUS_CAPACITY {
             ring.recent.pop_front();
@@ -549,6 +580,19 @@ mod tests {
     }
 
     #[test]
+    fn events_carry_the_cause_they_were_published_under() {
+        let bus = EventBus::new();
+        let del = || Event::ArtifactDeleted {
+            artifact_id: "a".into(),
+        };
+        crate::cause::with("req-1".into(), || bus.publish(del()));
+        bus.publish(del());
+        let r = bus.resume(Some(0));
+        let causes: Vec<_> = r.replay.iter().map(|s| s.cause.as_deref()).collect();
+        assert_eq!(causes, vec![Some("req-1"), None]);
+    }
+
+    #[test]
     fn names_match_the_serialised_type() {
         let s = crate::feedback::FeedbackState {
             thread_id: "t".into(),
@@ -614,12 +658,14 @@ mod tests {
             Event::InboxItem {
                 item: serde_json::json!({"id": "i"}),
                 unread: 1,
+                waiting: 0,
                 recipient: None,
             },
             Event::InboxRead {
                 ids: None,
                 read: true,
                 unread: 0,
+                waiting: 0,
                 recipient: None,
             },
             Event::ApprovalRequest {

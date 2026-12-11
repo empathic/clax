@@ -131,6 +131,73 @@ async fn an_older_version_is_served_under_clax_v() {
 }
 
 #[tokio::test]
+async fn latest_names_the_current_version_and_is_revalidated() {
+    let ts = TestServer::spawn().await;
+    let id = id_of(
+        &ts.publish("S", &[("index.html", "<p>one"), ("a.css", "p{}")])
+            .await,
+    );
+    let res = republish(
+        &ts,
+        &id,
+        1,
+        json!({"index.html": {"content": "<p>two", "encoding": "utf8"}, "a.css": {"content": "b{}", "encoding": "utf8"}}),
+    )
+    .await;
+    assert_eq!(res.status(), 201);
+    // The bare form gains its slash, so the page's relative paths resolve
+    // under latest/.
+    let res = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+        .get(format!("{}/_clax/v/latest", ts.base))
+        .header("host", ts.site_host(&id))
+        .header("cookie", ts.site_cookie(&id).await)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 308);
+    assert_eq!(res.headers()["location"], "latest/");
+    // The current version's page, as the root serves it.
+    let res = ts.site_get(&id, "/_clax/v/latest/").await;
+    assert_eq!(res.status(), 200);
+    assert_eq!(res.headers()["cache-control"], "private, no-cache");
+    let html = res.text().await.unwrap();
+    assert!(html.contains("<p>two"), "{html}");
+    assert!(html.contains("data-version=\"2\""), "{html}");
+    // A relative file under latest/ is the current version's, revalidated
+    // (it changes with the next version), never immutable.
+    let res = ts.site_get(&id, "/_clax/v/latest/a.css").await;
+    assert_eq!(res.status(), 200);
+    assert_eq!(res.headers()["cache-control"], "private, no-cache");
+    assert!(res.headers().contains_key("etag"));
+    assert_eq!(res.text().await.unwrap(), "b{}");
+    // A numbered version stays immutable.
+    let res = ts.site_get(&id, "/_clax/v/2/a.css").await;
+    assert_eq!(
+        res.headers()["cache-control"],
+        "private, max-age=31536000, immutable"
+    );
+    // The next version is what latest serves from then on.
+    let res = republish(
+        &ts,
+        &id,
+        2,
+        json!({"index.html": {"content": "<p>three", "encoding": "utf8"}, "a.css": {"content": "c{}", "encoding": "utf8"}}),
+    )
+    .await;
+    assert_eq!(res.status(), 201);
+    let res = ts.site_get(&id, "/_clax/v/latest/a.css").await;
+    assert_eq!(res.text().await.unwrap(), "c{}");
+    assert_site_404(&ts, &id, "/_clax/v/latest/missing.css").await;
+    // latest has one spelling.
+    for path in ["/_clax/v/Latest/", "/_clax/v/LATEST/", "/_clax/v/latest%20/"] {
+        assert_site_404(&ts, &id, path).await;
+    }
+}
+
+#[tokio::test]
 async fn a_published_path_under_clax_is_refused() {
     let ts = TestServer::spawn().await;
     for path in ["_clax/x.js", "_clax"] {

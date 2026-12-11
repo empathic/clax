@@ -75,6 +75,7 @@ lane_scripts() {
     run "stable bin"            scripts/test-stable-bin.sh &&
     run "checkout lock"         scripts/test-checkout-lock.sh &&
     run "fake exe"              scripts/test-fake-exe.sh &&
+    run "planar test"           scripts/test-planar-test.sh &&
     run "build app clax"        bash scripts/test-build-app-clax.sh
 }
 lane_installer() {

@@ -59,7 +59,7 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &Args) -> anyhow::Result<()> {
     versions.sort_by_key(|v| std::cmp::Reverse(v["n"].as_u64()));
     let out = json!({
         "artifact_id": id,
-        "url": c.browser_url(&format!("/a/{id}")),
+        "url": c.public_url(&format!("/a/{id}")),
         "title": art["artifact"]["title"],
         "current_version": art["artifact"]["current_version"],
         "versions": versions,

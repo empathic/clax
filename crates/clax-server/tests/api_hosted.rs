@@ -112,6 +112,30 @@ impl Site {
         Site { ts, clock, origin }
     }
 
+    /// [`Site::new`] with GitHub sign-in through the testkit's fake GitHub,
+    /// which holds `logins` (accounts 101, 102, …): what a share by login
+    /// is asked of.
+    async fn with_github(logins: &[&str]) -> Site {
+        let fake = clax_testkit::github::FakeGitHub::start("the-client", "the-secret").await;
+        for (n, l) in logins.iter().enumerate() {
+            fake.account(101 + n as i64, l, None);
+        }
+        let app = fake.hosted_app(None);
+        let clock = Arc::new(ManualClock::at("2026-10-12T10:00:00Z"));
+        let ts = TestServer::spawn_hosted_with(clock.clone(), Some(SECRET), |s| {
+            s.hosted = s.hosted.take().map(|h| {
+                Arc::new(
+                    Arc::try_unwrap(h)
+                        .expect("hosted is not shared yet")
+                        .with_github(Some(app), clax_core::config::DEFAULT_MAX_ARTIFACTS),
+                )
+            });
+        })
+        .await;
+        let origin = format!("http://localhost:{}", ts.addr.port());
+        Site { ts, clock, origin }
+    }
+
     /// [`Site::new`] showing `legal`'s Terms of Service and Privacy Policy.
     async fn with_legal(legal: clax_core::config::Legal) -> Site {
         let clock = Arc::new(ManualClock::at("2026-10-12T10:00:00Z"));
@@ -6234,7 +6258,7 @@ async fn device_kind_token_manages_sharing_of_own_artifact() {
 
 #[tokio::test]
 async fn device_kind_token_refused_on_others_artifact() {
-    let site = Site::new().await;
+    let site = Site::with_github(&["keep"]).await;
     let owner = site.owner().await;
     let plan = site.titled("Plan").await;
     // Sam reads every artifact in his reach; Mia only her own.
@@ -6935,7 +6959,7 @@ impl Site {
 
 #[tokio::test]
 async fn an_artifact_shared_with_a_person_opens_to_them_at_its_access_alone() {
-    let site = Site::new().await;
+    let site = Site::with_github(&["octo"]).await;
     let owner = site.owner().await;
     let plan = site.titled("Plan").await;
     let budget = site.titled("Budget").await;
@@ -10407,6 +10431,87 @@ async fn a_queue_wake_reaches_a_members_agent_whole_only_when_it_reads_reports()
         t.contains(&third) && !t.contains("The third total is wrong"),
         "{t}"
     );
+}
+
+/// A triage member whose rights here do not read comments is refused the
+/// queue's reports in their browser (403 `not_permitted`), and the members
+/// listing says so (`reads_reports: false`) so the admin can tell; once the
+/// owner gives them comment reading, the listing says `true` and they list
+/// the reports. Membership is not the right: a person who reads comments
+/// but is no member is still 404 `not_a_member`.
+#[tokio::test]
+async fn a_member_whose_rights_do_not_read_comments_is_listed_as_not_reading_reports() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let (lee, lee_pid) = site.person_with(&owner, "Lee", json!([])).await;
+    let reads =
+        json!([{"type": "clax-comments", "actions": ["read", "reply"], "locations": ["*"]}]);
+    let (sam, _) = site.person_with(&owner, "Sam", reads.clone()).await;
+    let (s, v) = site
+        .post(
+            &owner,
+            "/api/queues",
+            json!({"name": "App reports", "origins": ["https://app.example.com"], "reporters_see": "own"}),
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    let qid = v["queue"]["id"].as_str().unwrap().to_string();
+    let (s, v) = site
+        .send(
+            &owner,
+            reqwest::Method::PUT,
+            &format!("/api/queues/{qid}/members/{lee_pid}"),
+            json!({"role": "triage"}),
+        )
+        .await;
+    assert!(s < 300, "{s} {v}");
+    let listed = |v: &Value, pid: &str| {
+        v["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["public_id"] == pid)
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    let members = format!("/api/queues/{qid}/members");
+    let reports = format!("/api/queues/{qid}/reports");
+
+    let (s, v) = site.get(&owner, &members).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(listed(&v, &lee_pid)["reads_reports"], false, "{v}");
+    assert_eq!(v["members"][0]["owner"], true, "{v}");
+    assert_eq!(v["members"][0]["reads_reports"], true, "{v}");
+    let (s, v) = site.get(&lee, &reports).await;
+    assert_eq!(
+        (s, v["error"]["code"].as_str()),
+        (403, Some("not_permitted")),
+        "{v}"
+    );
+
+    // A person who reads comments but is no member reads none of it.
+    let (s, v) = site.get(&sam, &reports).await;
+    assert_eq!(
+        (s, v["error"]["code"].as_str()),
+        (404, Some("not_a_member")),
+        "{v}"
+    );
+
+    let (s, v) = site
+        .send(
+            &owner,
+            reqwest::Method::PUT,
+            &format!("/api/people/{lee_pid}/rights"),
+            json!({"rights": reads}),
+        )
+        .await;
+    assert!(s < 300, "{s} {v}");
+    let (s, v) = site.get(&owner, &members).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(listed(&v, &lee_pid)["reads_reports"], true, "{v}");
+    let (s, v) = site.get(&lee, &reports).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["reports"], json!([]), "{v}");
 }
 
 // Queue requests on a hosted Clax (`routes::queue_requests`): a scoped

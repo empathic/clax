@@ -341,7 +341,7 @@ pub async fn export(
             "another export is running; try again when it ends",
         )
     })?;
-    let (view_base, version) = (s.browser_base.clone(), s.version);
+    let (view_base, version) = (s.public_base(), s.version);
     let store = s.store.clone();
     let (hosted, live) = (s.hosted.is_some(), s.live_ids.clone());
     stream_export(content_type, &s.exports, move |mut w| {

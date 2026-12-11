@@ -3,7 +3,7 @@
 <script lang="ts">
   // Settings' screens for admins (spec 2026-10-21-claxbot §5, §11.5), one
   // at a time by `tab`: Roles & ClaxBot access (`people`), Model provider,
-  // Web access, Pricing and Usage. Anyone else is told the screen is for
+  // Web access, Pricing and Usage and margin. Anyone else is told the screen is for
   // admins and fetches nothing more. The owner alone changes roles (other
   // admins see them read-only).
   import { onMount, type Component } from "svelte";
@@ -19,7 +19,7 @@
     provider: { title: "Model provider", lede: "The API ClaxBot calls, its key and models, and the caps on a run.", load: () => import("./AdminProvider.svelte") },
     web: { title: "Web access", lede: "Whether ClaxBot may search the web and fetch pages, and how.", load: () => import("./AdminWeb.svelte") },
     pricing: { title: "Pricing", lede: "What a credit costs, the free credits each week, and what each model costs.", load: () => import("./AdminPricing.svelte") },
-    usage: { title: "Usage", lede: "What a week cost, by person and by cost line.", load: () => import("./AdminUsage.svelte") },
+    usage: { title: "Usage and margin", lede: "What a week cost, by person and by cost line.", load: () => import("./AdminUsage.svelte") },
   };
   // The screen is mounted afresh for another tab, so the first is the one shown.
   // svelte-ignore state_referenced_locally

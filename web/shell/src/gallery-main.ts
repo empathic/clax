@@ -2,6 +2,7 @@ import "./owner-proof-install";
 import { mount } from "svelte";
 import { bootFeedback } from "./feedback/boot";
 import Gallery from "./ui/Gallery.svelte";
+import { registerServiceWorker } from "./pwa";
 import { answered, readGalleryBoot } from "./view/gallery-boot";
 import { replaceFrame } from "./view/gallery-frame";
 import { LANDING_PATH, SIGN_IN_PATH } from "./view/gallery-start";
@@ -15,6 +16,8 @@ const target = document.getElementById("app")!;
 const bare = () => { target.replaceChildren(); delete document.documentElement.dataset.page; };
 if (SIGN_IN_PATH.test(location.pathname)) { bare(); void import("./hosted/SignIn.svelte").then(m => mount(m.default, { target })); }
 else if (location.pathname === LANDING_PATH) { bare(); void import("./hosted/Landing.svelte").then(m => mount(m.default, { target })); }
+// A reporter's view of its queue (`/reporter/<qid>[/<tid>]`) is its own chunk too: a reporter has no session of the gallery.
+else if (/^\/reporter\//.test(location.pathname)) { bare(); void import("./queues/ReporterRoute.svelte").then(m => mount(m.default, { target })); }
 else {
   const boot = readGalleryBoot();
   // Reporting a problem with Clax (`feedback/`), asked first so the
@@ -25,3 +28,4 @@ else {
   // frame painted with it is the frame's layout.
   replaceFrame(target, anchor => { mount(Gallery, { target, anchor, props: { boot } }); });
 }
+registerServiceWorker();

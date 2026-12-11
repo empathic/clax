@@ -4,17 +4,20 @@
 //! testkit's delay middleware are here too.
 
 use crate::integrations::feedback as feedback_integration;
+use crate::routes::buy_return;
 use crate::routes::{
     admin, analytics, app_bundles, app_drafts, approvals, artifacts, assets, audit_trail, bot,
-    client_imports, confirmations, connect, content, discovery, docs, drafts, extension, feedback,
-    git_token, grants, health, inbox, jobs, live, live_layers, login, mcp_http, passkeys, people,
-    perf, permissions, questions, queue_agent, queue_reporter, queue_requests, queues, remote_apps,
-    remote_artifacts, remote_requests, remotes, resolve, room, sample, sessions, settings,
-    site_signin, sites, snapshot, stream, surface, tags, threads, token, toolpath, viewers,
-    watches, working,
+    client_imports, confirmations, connect, containers, content, discovery, docs, drafts,
+    extension, feedback, git_token, grants, health, inbox, installs, jobs, live, live_layers,
+    login, mcp_http, passkeys, people, perf, permissions, questions, queue_agent, queue_reporter,
+    queue_requests, queues, remote_apps, remote_artifacts, remote_requests, remotes, resolve, room,
+    sample, sessions, settings, site_signin, sites, snapshot, stream, surface, tags, threads,
+    token, toolpath, viewers, watches, working,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use crate::routes::{bot_content, bot_joins, bot_messages, bot_surfaces, events, mcp, net};
+use crate::routes::{
+    bot_content, bot_joins, bot_messages, bot_surfaces, events, mcp, net, sign, web_push,
+};
 use crate::shell;
 use crate::shell::get_page;
 use axum::{
@@ -167,6 +170,10 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
             get(queues::policy).put(queues::set_policy),
         )
         .route(
+            "/api/queues/{qid}/responders",
+            get(queues::responders).put(queues::put_responders),
+        )
+        .route(
             "/api/queues/{qid}/members/{public_id}",
             put(queues::put_member).delete(queues::delete_member),
         )
@@ -181,6 +188,16 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
         .route(
             "/api/queues/{qid}/service-grants/{gid}",
             delete(queues::revoke_grant),
+        )
+        // A queue's installs; their public config is with the reporter
+        // routes, in front of the credential layers.
+        .route(
+            "/api/queues/{qid}/installs",
+            get(installs::list).post(installs::create),
+        )
+        .route(
+            "/api/queues/{qid}/installs/{iid}",
+            patch(installs::patch).delete(installs::delete),
         )
         // Queue requests: an agent asks, its person answers
         // (`routes::queue_requests`); its read waits below, outside the
@@ -263,6 +280,10 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
         .route(
             "/api/artifacts/{aid}/threads/{tid}",
             get(threads::get).delete(threads::delete),
+        )
+        .route(
+            "/api/artifacts/{aid}/threads/{tid}/annotation",
+            get(threads::annotation),
         )
         .route(
             "/api/artifacts/{aid}/threads/{tid}/clip",
@@ -726,6 +747,10 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
             post(remote_artifacts::handoff),
         )
         .route(
+            "/api/remotes/{id}/artifacts/{raid}/git-token",
+            post(remote_apps::git_token),
+        )
+        .route(
             "/api/remotes/{id}/artifacts/{raid}/head",
             get(remote_apps::head),
         )
@@ -827,8 +852,10 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
         .route("/inbox", get(shell::gallery_page))
         .route("/people", get(shell::gallery_page))
         .route("/queues", get(shell::gallery_page))
+        // A queue's own page and a report's own page; the shell reads the IDs from the path.
         .route("/queues/{qid}", get(shell::gallery_page))
         .route("/queues/{qid}/{tid}", get(shell::gallery_page))
+        .route("/reports", get(shell::gallery_page))
         .route("/tags", get(shell::gallery_page))
         .route("/admin", get(shell::gallery_page))
         .route("/settings", get(shell::gallery_page))
@@ -854,7 +881,10 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
         .route("/.well-known/clax", get(discovery::get))
         // `/a/<id>[/v/<n>]/<file>`: the shell reads the version and page from the path.
         .route("/a/{aid}/{*rest}", get(shell::artifact_page))
+        // A site's container, read by the one-tag install and the extension.
+        .route("/_clax/containers/{id}/{file}", get(containers::config))
         .route("/_clax/{*path}", get(shell::static_file))
+        .route("/sw.js", get(shell::service_worker))
         // The gallery pages ask their routes for their first-load data
         // through the instance's own router (`shell::gallery`).
         .layer(axum::Extension(feedback_instance))
@@ -890,6 +920,7 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
         .route("/_clax/blob/{asset_id}", get(assets::blob))
         .route("/connect/b/{code}", get(connect::browser_link))
         .route("/login", get(login::redeem))
+        .route("/_clax/buy/return", get(buy_return::get))
         .route("/_blob/{aid}/{asset_id}", get(assets::scoped_blob))
         .route("/site-signin", get(site_signin::page))
         .route(
@@ -925,6 +956,20 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
             .route("/api/artifacts/{aid}/live", get(live_layers::live))
             .merge(mcp)
     };
+    // The owner's devices' push subscriptions: a daemon sends pushes, a
+    // Worker none.
+    #[cfg(not(target_arch = "wasm32"))]
+    let r = r.route("/api/web-push", get(web_push::status)).route(
+        "/api/web-push/subscriptions",
+        post(web_push::subscribe).delete(web_push::unsubscribe),
+    );
+    // Queuing a message for the owner to sign with a passkey runs chitin:
+    // a daemon's alone.
+    #[cfg(not(target_arch = "wasm32"))]
+    let r = r
+        .route("/sign", get(sign::page))
+        .route("/api/sign", get(sign::pending))
+        .route("/api/sign/queue", post(sign::queue));
     // The stream's, the room's and the live layers' WebSockets, which the
     // Durable Object upgrades and holds.
     #[cfg(target_arch = "wasm32")]
@@ -987,6 +1032,13 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
     };
     // A ClaxBot run's events, for as long as the run and its reader last.
     let r = r.route("/api/bot/runs/{id}/events", get(bot::events));
+    // Buying credits: a checkout at the payment provider, and its
+    // confirmation on return.
+    let r = r
+        .route("/api/me/bot/purchase", post(bot::purchase_start))
+        .route("/api/me/bot/purchase/confirm", post(bot::purchase_confirm));
+    // The payment provider's signed webhook; on the Worker too.
+    let r = r.route("/_clax/stripe/webhook", post(bot::stripe_webhook));
     // A hosted server sends ClaxBot's instance key only to a public https
     // host (a hosted mode set after the state was assembled, as the
     // testkit's, is caught here; a test's own looser policy is kept).
@@ -998,11 +1050,12 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
             .set_base_url_policy(clax_store::bot_settings::BaseUrlPolicy::Hosted);
     }
     // A hosted daemon's sign-in, sharing and agent-token routes, under the
-    // layers below as every route is.
+    // layers below as every route is; a local daemon's GitHub sign-in
+    // (404 while `[github]` is off).
     let mut r = if state.hosted.is_some() {
         r.merge(crate::hosted::router())
     } else {
-        r
+        r.merge(crate::github::local_router())
     };
     if let Some(tx) = shutdown {
         let tx = std::sync::Arc::new(tx);
@@ -1220,7 +1273,19 @@ async fn test_slow_publish(
 
 /// The daemon's router.
 pub fn build_router(state: AppState) -> axum::Router {
-    wrap(state.clone(), routes(state, None))
+    canonical_first(state.clone(), wrap(state.clone(), routes(state, None)))
+}
+
+/// `r` behind the `[serve] canonical_origin` redirect
+/// ([`clax_http::canonical::layer`]): outside every gate of [`wrap`], so
+/// none answers a page navigation on a loopback name (the 401 "Open Clax"
+/// page) before it is sent on. A no-op without `[serve] canonical_origin`,
+/// and on a hosted daemon.
+fn canonical_first(state: AppState, r: axum::Router) -> axum::Router {
+    r.layer(axum::middleware::from_fn_with_state(
+        state,
+        clax_http::canonical::layer,
+    ))
 }
 
 /// `instance` (the public host's routes, [`routes`]) beside the site routes
@@ -1261,7 +1326,8 @@ pub fn build_router_with_shutdown(
     state: AppState,
     shutdown: tokio::sync::watch::Sender<bool>,
 ) -> axum::Router {
-    wrap(state.clone(), routes(state, Some(shutdown)))
+    let r = wrap(state.clone(), routes(state.clone(), Some(shutdown)));
+    canonical_first(state, r)
 }
 
 // `Router::layer` runs after route matching, so the site host lookup
@@ -1308,17 +1374,22 @@ fn wrap(state: AppState, inner: axum::Router) -> axum::Router {
             get_page::refusals,
         ))
     } else {
-        r.layer(axum::middleware::from_fn(auth::require_api_host))
-            .layer(axum::middleware::from_fn_with_state(
-                state.clone(),
-                clax_http::identity::local_peers,
-            ))
-            // Outermost: every layer and route after it sees whether the
-            // request carries an owner browser session.
-            .layer(axum::middleware::from_fn_with_state(
-                state.clone(),
-                clax_http::local_trust::sessions,
-            ))
+        // The `/api` host check takes the state: it reads the home's
+        // `[serve]` trusted hosts and tailnet identity.
+        r.layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            auth::require_api_host,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            clax_http::identity::local_peers,
+        ))
+        // Outermost: every layer and route after it sees whether the
+        // request carries an owner browser session.
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            clax_http::local_trust::sessions,
+        ))
     };
     // A queue's reporter and service routes carry their own credentials
     // and answer other origins: on the instance's host they are matched in
@@ -1362,6 +1433,9 @@ fn wrap(state: AppState, inner: axum::Router) -> axum::Router {
         state,
         host::site_layer,
     ))
+    // Outermost of all: every request is named before anything answers it,
+    // and whatever it publishes carries that name as its cause.
+    .layer(axum::middleware::from_fn(clax_http::request_id::layer))
 }
 
 #[cfg(test)]

@@ -29,6 +29,7 @@
 
 use super::Store;
 use super::external::{EXTERNAL_SELECT, NewExternal, row_to_external};
+use super::github::{BINDS_TO, GitHubAccount, GitHubUser};
 use super::threads::{
     AUTHOR_AGENT, AUTHOR_VIEWER, NewComment, NewThread, check_body, check_not_taken_in,
     clip_problem,
@@ -120,18 +121,24 @@ pub struct ServiceGrant {
 /// The most invites ([`QueueInvite`]) one queue holds at once.
 pub const MAX_QUEUE_INVITES: usize = 100;
 
-/// A queue member added by GitHub login, waiting for that account's first
-/// sign-in here ([`Store::add_member_by_login`]).
+/// A queue member added by GitHub login, waiting for the GitHub account
+/// the login named then to sign in here ([`Store::add_member_by_login`]).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct QueueInvite {
     pub id: String,
-    /// Lowercased.
+    /// As GitHub spelled it; lowercased for a legacy invite.
     pub github_login: String,
     pub role: Role,
     pub created_at: String,
+    /// An invite from before migration 80: by login alone, with no GitHub
+    /// account ID, so it binds to whoever first signs in with that login.
+    /// Adding the login again ties it to the account.
+    pub legacy: bool,
 }
 
-const INVITE_SELECT: &str = "SELECT id, github_login, role, created_at FROM queue_member_invites";
+const INVITE_SELECT: &str = "SELECT id, COALESCE(github_login_shown, github_login), role,
+        created_at, github_id IS NULL
+    FROM queue_member_invites";
 
 fn invite_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<QueueInvite> {
     let role: String = r.get(2)?;
@@ -140,6 +147,7 @@ fn invite_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<QueueInvite> {
         github_login: r.get(1)?,
         role: Role::parse(&role).unwrap_or(Role::Triage),
         created_at: r.get(3)?,
+        legacy: r.get(4)?,
     })
 }
 
@@ -442,7 +450,12 @@ pub(crate) fn normalize_origins(origins: &[String]) -> Result<Vec<String>> {
     }
     let mut out = Vec::with_capacity(origins.len());
     for o in origins {
-        let n = OriginPattern::parse(o)?.to_string();
+        // `app:<designator>`: every origin of a declared app
+        // (`clax_core::apps`), resolved at each check.
+        let n = match clax_core::apps::app_ref(o) {
+            Some(d) => format!("{}{d}", clax_core::apps::APP_REF),
+            None => OriginPattern::parse(o)?.to_string(),
+        };
         if !out.contains(&n) {
             out.push(n);
         }
@@ -472,14 +485,20 @@ struct Current {
     expires_at: String,
     live: bool,
     holder_name: String,
+    /// The display name of the person the claiming session is an agent of
+    /// (`sessions.person`); `None` for the owner's agents and a person
+    /// with no name.
+    person_name: Option<String>,
 }
 
 fn current_in(c: &Connection, tid: &str, now: &str) -> Result<Option<Current>> {
     Ok(c.query_row(
         "SELECT c.session_id, c.lease_id, c.fence, c.expires_at,
             c.expires_at > ?2 AND s.ended_at IS NULL AND s.id IS NOT NULL AND NOT c.released,
-            COALESCE(s.name, s.harness, 'an agent')
+            COALESCE(s.name, s.harness, 'an agent'),
+            NULLIF(TRIM(v.display_name), '')
          FROM queue_claims c LEFT JOIN sessions s ON s.id = c.session_id
+         LEFT JOIN viewers v ON s.person IS NOT NULL AND v.public_id = s.person
          WHERE c.thread_id = ?1 ORDER BY c.fence DESC LIMIT 1",
         params![tid, now],
         |r| {
@@ -490,6 +509,7 @@ fn current_in(c: &Connection, tid: &str, now: &str) -> Result<Option<Current>> {
                 expires_at: r.get(3)?,
                 live: r.get(4)?,
                 holder_name: r.get(5)?,
+                person_name: r.get(6)?,
             })
         },
     )
@@ -777,7 +797,7 @@ fn reports_of(
                 let reporter: Option<String> = r.get(5)?;
                 Ok(ReportComment {
                     id: r.get(0)?,
-                    author_kind: match reporter {
+                    author_kind: match &reporter {
                         Some(_) => AUTHOR_REPORTER.to_string(),
                         None => r.get(1)?,
                     },
@@ -788,6 +808,7 @@ fn reports_of(
                     has_clip: r.get(7)?,
                     diagnostics_lines: r.get::<_, Option<u32>>(8)?.unwrap_or(0),
                     triage_only: r.get(9)?,
+                    reporter_id: reporter,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -796,6 +817,8 @@ fn reports_of(
             .map(|cur| Claim {
                 holder_name: cur.holder_name,
                 expires_at: cur.expires_at,
+                // Whose agent holds it is the members' to know alone.
+                person_name: cur.person_name.filter(|_| with_profile),
             });
         let state = state_of(&row.status, row.phase.as_deref(), claim.is_some());
         let mut fixes = fixes_in(c, &artifact.artifact_id, &row.id)?;
@@ -1020,6 +1043,22 @@ fn reporter_filter<'a>(q: &QueueRow, vis: Visibility<'a>) -> (&'static str, Opti
 }
 
 impl Store {
+    /// Sets the apps home declares, which every later check of a queue's or
+    /// an install's origins expands them by ([`clax_core::apps::Apps::expand`]).
+    pub fn set_apps(&self, apps: clax_core::apps::Apps) {
+        *self.apps.write().unwrap_or_else(|e| e.into_inner()) = std::sync::Arc::new(apps);
+    }
+
+    /// The apps home declares ([`Store::set_apps`]); none until set.
+    pub fn apps(&self) -> std::sync::Arc<clax_core::apps::Apps> {
+        self.apps.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The origins origin list `listed` admits, by the declared apps.
+    pub fn admitted_origins(&self, listed: &[String]) -> Vec<String> {
+        self.apps().expand(listed)
+    }
+
     /// Makes a queue of `person` (`None`: the owner), who is its admin,
     /// recorded as `queue.create {queue_id, name, origins, reporters_see}`
     /// under `ctx`.
@@ -1211,6 +1250,7 @@ impl Store {
                 "DELETE FROM queue_member_invites WHERE queue_id = ?1",
                 params![qid],
             )?;
+            reporter_view::forget_in(tx, "queue_id", qid)?;
             let rec = queue_record(AuditKind::QueueUpdate, &now, qid).with("op", "delete");
             self.record_audit(tx, ctx, rec)?;
             Ok(())
@@ -1343,16 +1383,20 @@ impl Store {
         Ok(new)
     }
 
-    /// Adds GitHub login `login` (an optional `@` dropped, lowercased:
-    /// [`crate::shares::github_login`]) to queue `qid` at `role`, on behalf
-    /// of the member keyed `by`. A login a GitHub account here has signed
-    /// in with names that account's person (the owner's as
-    /// [`OWNER_MEMBER`]), added at once as [`Store::add_member`] does;
-    /// any other waits as an invite, one per queue and login (an invite
-    /// already there takes `role`), until that account's first GitHub
-    /// sign-in makes it a membership ([`Store::bind_queue_invites`]). An
+    /// Adds the GitHub account `account` (GitHub's answer for a login, its
+    /// login checked by [`crate::shares::github_login`]) to queue `qid` at
+    /// `role`, on behalf of the member keyed `by`. An account that has
+    /// signed in here (matched by its ID, never its login) names its
+    /// person (the owner's as [`OWNER_MEMBER`]), added at once as
+    /// [`Store::add_member`] does; any other waits as an invite, one per
+    /// queue and account (an invite already there takes `role`, and one
+    /// waiting under the same login, a legacy one included, is taken over
+    /// for the account: [`crate::shares::pending_row_for`]), until that
+    /// account's first GitHub sign-in makes it a membership
+    /// ([`Store::bind_queue_invites`]), whatever its login is by then. An
     /// invite is recorded as `queue.update {queue_id, op: "invite", member:
-    /// <login>, role}`; one already at `role` records nothing.
+    /// <login>, role}`; one already at `role` for the account records
+    /// nothing.
     ///
     /// # Errors
     /// `invalid_login`; [`CoreError::NotAMember`] for no such queue;
@@ -1363,11 +1407,12 @@ impl Store {
         &self,
         ctx: &AuditCtx,
         qid: &str,
-        login: &str,
+        account: &GitHubAccount,
         role: Role,
         by: &str,
     ) -> Result<AddedByLogin> {
-        let login = super::shares::github_login(login)?;
+        let login = super::shares::github_login(&account.login)?;
+        let shown = account.login.trim().trim_start_matches('@').to_string();
         let now = self.now();
         self.with_tx(|tx| {
             queue_in(tx, qid)?.ok_or(CoreError::NotAMember)?;
@@ -1376,8 +1421,8 @@ impl Store {
                     "SELECT v.owner, v.person,
                             v.person_revoked_at IS NOT NULL OR gi.blocked_at IS NOT NULL, v.public_id
                        FROM github_identities gi JOIN viewers v ON v.id = gi.viewer_id
-                      WHERE lower(gi.login) = ?1 ORDER BY gi.signed_in_at DESC LIMIT 1",
-                    params![login],
+                      WHERE gi.github_id = ?1",
+                    params![account.id],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()?;
@@ -1391,13 +1436,25 @@ impl Store {
                 self.add_member_in(tx, ctx, qid, &key, role, by, &now)?;
                 return Ok(AddedByLogin::Member(key, role));
             }
-            let held: Option<String> = tx
-                .query_row(
-                    "SELECT role FROM queue_member_invites WHERE queue_id = ?1 AND github_login = ?2",
-                    params![qid, login],
-                    |r| r.get(0),
-                )
-                .optional()?;
+            let row = super::shares::pending_row_for(
+                tx,
+                ("queue_member_invites", "queue_id", "1"),
+                qid,
+                account,
+                &login,
+            )?;
+            // The row's role, and whether it is already this account's
+            // under this login.
+            let held: Option<(String, bool)> = match &row {
+                Some(id) => Some(tx.query_row(
+                    "SELECT role, github_id IS ?2 AND github_login = ?3
+                            AND github_login_shown IS ?4
+                       FROM queue_member_invites WHERE id = ?1",
+                    params![id, account.id, login, shown],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?),
+                None => None,
+            };
             if held.is_none() {
                 let n: i64 = tx.query_row(
                     "SELECT COUNT(*) FROM queue_member_invites WHERE queue_id = ?1",
@@ -1413,13 +1470,28 @@ impl Store {
                     ));
                 }
             }
-            if held.as_deref() != Some(role.as_str()) {
-                tx.execute(
-                    "INSERT INTO queue_member_invites (id, queue_id, github_login, role, invited_by, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                     ON CONFLICT(queue_id, github_login) DO UPDATE SET role = excluded.role",
-                    params![new_ulid(), qid, login, role.as_str(), by, now],
-                )?;
+            let same = held
+                .as_ref()
+                .is_some_and(|(r, theirs)| *theirs && r == role.as_str());
+            let id = match &row {
+                Some(id) => id.clone(),
+                None => new_ulid(),
+            };
+            if !same {
+                match &row {
+                    Some(id) => tx.execute(
+                        "UPDATE queue_member_invites SET role = ?2, github_login = ?3,
+                                github_id = ?4, github_login_shown = ?5
+                          WHERE id = ?1",
+                        params![id, role.as_str(), login, account.id, shown],
+                    )?,
+                    None => tx.execute(
+                        "INSERT INTO queue_member_invites (id, queue_id, github_login, role,
+                             invited_by, created_at, github_id, github_login_shown)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                        params![id, qid, login, role.as_str(), by, now, account.id, shown],
+                    )?,
+                };
                 let rec = queue_record(AuditKind::QueueUpdate, &now, qid)
                     .with("op", "invite")
                     .with("member", login.as_str())
@@ -1427,8 +1499,8 @@ impl Store {
                 self.record_audit(tx, ctx, rec)?;
             }
             let invite = tx.query_row(
-                &format!("{INVITE_SELECT} WHERE queue_id = ?1 AND github_login = ?2"),
-                params![qid, login],
+                &format!("{INVITE_SELECT} WHERE id = ?1"),
+                params![id],
                 invite_row,
             )?;
             Ok(AddedByLogin::Invite(invite))
@@ -1479,13 +1551,14 @@ impl Store {
         })
     }
 
-    /// At a GitHub sign-in of login `login` as the person keyed `member`
-    /// ([`member_key`]), in `tx`: each invite waiting for the login
-    /// becomes their membership, as [`Store::add_member`] adds one from
-    /// the invite's adder (so they get its `access` item), and is gone.
-    /// An invite of a deleted queue, of the queue's maker, or of a queue
-    /// they are already a member of (whose role stays as it is) is just
-    /// gone. Returns how many became memberships.
+    /// At a GitHub sign-in of account `user` as the person keyed `member`
+    /// ([`member_key`]), in `tx`: each invite waiting for the account
+    /// ([`BINDS_TO`]: given to its ID, or before migration 80 to the login
+    /// it signs in with) becomes their membership, as [`Store::add_member`]
+    /// adds one from the invite's adder (so they get its `access` item),
+    /// and is gone. An invite of a deleted queue, of the queue's maker, or
+    /// of a queue they are already a member of (whose role stays as it is)
+    /// is just gone. Returns how many became memberships.
     ///
     /// # Errors
     /// Database errors.
@@ -1493,24 +1566,26 @@ impl Store {
         &self,
         tx: &Transaction<'_>,
         ctx: &AuditCtx,
-        login: &str,
+        user: &GitHubUser,
         member: &str,
     ) -> Result<usize> {
-        let login = login.to_ascii_lowercase();
+        let login = user.login.to_ascii_lowercase();
         let now = self.now();
         let waiting: Vec<(String, String, Option<String>)> = tx
-            .prepare(
+            .prepare(&format!(
                 "SELECT queue_id, role, invited_by FROM queue_member_invites
-                  WHERE github_login = ?1 ORDER BY created_at, id",
-            )?
-            .query_map(params![login], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                  WHERE {BINDS_TO} ORDER BY created_at, id"
+            ))?
+            .query_map(params![user.id, login], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
             .collect::<rusqlite::Result<_>>()?;
         if waiting.is_empty() {
             return Ok(0);
         }
         tx.execute(
-            "DELETE FROM queue_member_invites WHERE github_login = ?1",
-            params![login],
+            &format!("DELETE FROM queue_member_invites WHERE {BINDS_TO}"),
+            params![user.id, login],
         )?;
         let mut bound = 0;
         for (qid, role, by) in waiting {
@@ -1830,6 +1905,66 @@ impl Store {
         })
     }
 
+    /// Queue `qid`'s responders, first responder first (none set: empty).
+    ///
+    /// # Errors
+    /// [`CoreError::NotAMember`] for no such queue; database errors.
+    pub fn responders(&self, qid: &str) -> Result<Vec<clax_core::queue::Responder>> {
+        self.with_read(|c| {
+            queue_in(c, qid)?.ok_or(CoreError::NotAMember)?;
+            let raw: Option<String> = c
+                .query_row(
+                    "SELECT responders_json FROM queue_responders WHERE queue_id = ?1",
+                    params![qid],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(match raw {
+                Some(j) => serde_json::from_str(&j).map_err(|_| CoreError::Corrupt {
+                    artifact_id: qid.to_string(),
+                    column: "queue_responders.responders_json",
+                    version: None,
+                })?,
+                None => Vec::new(),
+            })
+        })
+    }
+
+    /// Replaces queue `qid`'s responders with `rs`, in order, after
+    /// [`clax_core::queue::check_responders`] against its live service
+    /// grants; recorded as `queue.update {op: "responders", count}`.
+    ///
+    /// # Errors
+    /// [`CoreError::NotAMember`] for no such queue; `invalid_responders`.
+    pub fn set_responders(
+        &self,
+        ctx: &AuditCtx,
+        qid: &str,
+        rs: &[clax_core::queue::Responder],
+    ) -> Result<()> {
+        let grants: Vec<String> = self
+            .service_grants(qid)?
+            .into_iter()
+            .map(|g| g.id)
+            .collect();
+        clax_core::queue::check_responders(rs, &grants)?;
+        let now = self.now();
+        let json = serde_json::to_string(rs).expect("responders serialise");
+        self.with_tx(|tx| {
+            queue_in(tx, qid)?.ok_or(CoreError::NotAMember)?;
+            tx.execute(
+                "INSERT INTO queue_responders (queue_id, responders_json, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(queue_id) DO UPDATE SET responders_json = excluded.responders_json, updated_at = excluded.updated_at",
+                params![qid, json, now],
+            )?;
+            let rec = queue_record(AuditKind::QueueUpdate, &now, qid)
+                .with("op", "responders")
+                .with("count", rs.len());
+            self.record_audit(tx, ctx, rec)?;
+            Ok(())
+        })
+    }
+
     /// Queue `qid`'s service grants that are not revoked, oldest first.
     ///
     /// # Errors
@@ -1884,6 +2019,7 @@ impl Store {
                 "DELETE FROM queue_reporter_tokens WHERE service_grant_id = ?1",
                 params![gid],
             )?;
+            reporter_view::forget_in(tx, "service_grant_id", gid)?;
             let rec = queue_record(AuditKind::QueueUpdate, &now, qid)
                 .with("op", "revoke_grant")
                 .with("grant_id", gid);
@@ -1918,7 +2054,29 @@ impl Store {
         public_key: &str,
         profile: Option<&ReporterProfile>,
     ) -> Result<(Secret, String)> {
+        self.mint_named_reporter_token(grant, reporter_id, None, origin, public_key, profile)
+    }
+
+    /// [`Store::mint_reporter_token`], keeping `reporter_name` (when given)
+    /// as the name the queue's other reporters see for `reporter_id`
+    /// (`queue_reporters`; the latest given stands).
+    ///
+    /// # Errors
+    /// [`Store::mint_reporter_token`]'s; `invalid_reporter_name` for a bad
+    /// name.
+    pub fn mint_named_reporter_token(
+        &self,
+        grant: &ServiceGrant,
+        reporter_id: &str,
+        reporter_name: Option<&str>,
+        origin: &str,
+        public_key: &str,
+        profile: Option<&ReporterProfile>,
+    ) -> Result<(Secret, String)> {
         check_reporter_id(reporter_id)?;
+        let reporter_name = reporter_name
+            .map(clax_core::queue::reporter_name)
+            .transpose()?;
         let origin = normalize_origin(origin)?;
         clax_core::sig::decode_public(public_key)
             .map_err(|_| CoreError::invalid("invalid_key", "public_key is not an Ed25519 key"))?;
@@ -1944,7 +2102,7 @@ impl Store {
                 return Err(CoreError::NotFound);
             };
             let limit = grant_origins(limit);
-            if !queue_allows_origin(&q.origins, &origin)
+            if !self.apps().admits(&q.origins, &origin)
                 || limit.is_some_and(|l| !queue_allows_origin(&l, &origin))
             {
                 return Err(CoreError::WrongOrigin);
@@ -1968,6 +2126,13 @@ impl Store {
                     profile_json
                 ],
             )?;
+            if let Some(name) = &reporter_name {
+                tx.execute(
+                    "INSERT INTO queue_reporters (queue_id, reporter_id, name) VALUES (?1, ?2, ?3)
+                     ON CONFLICT (queue_id, reporter_id) DO UPDATE SET name = excluded.name",
+                    params![grant.queue_id, reporter_id, name],
+                )?;
+            }
             Ok(())
         })?;
         Ok((token, expires_at))
@@ -3821,8 +3986,12 @@ fn live_session_in(c: &Connection, sid: &str, message: &'static str) -> Result<(
     }
 }
 
+mod installs;
 mod previews;
+mod reporter_view;
+pub use installs::{InstallPatch, NewInstall};
 pub use previews::{Attached, FixTicket, IssuedTicket};
+pub use reporter_view::ViewSession;
 
 #[cfg(test)]
 #[warn(clippy::disallowed_methods)]

@@ -589,6 +589,9 @@ async fn a_session_ended_under_the_shim_is_replaced_on_the_next_publish() {
     shim.finish().await;
 }
 
+// Linux only: a daemon listening on every interface raises the macOS
+// firewall's dialog for each rebuilt binary.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn an_older_daemon_is_replaced_on_the_same_bind() {
     let dir = tempfile::tempdir().unwrap();

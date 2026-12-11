@@ -88,6 +88,7 @@ const METHOD_LISTS = [
   ["location", () => members(contract("location"), "interface Location {")],
   ["net", () => members(contract("net"), "interface Net {")],
   ["shell", () => members(contract("shell"), "interface Shell {")],
+  ["webauthn", () => members(contract("webauthn"), "interface WebAuthn {")],
 ] as const;
 
 describe("the namespace method lists match the 1.0 contracts", () => {
@@ -136,6 +137,7 @@ const SIGNATURES: [string, Sigs][] = [
   ["location", () => signatures(contract("location"), "interface Location {")],
   ["net", () => signatures(contract("net"), "interface Net {")],
   ["shell", () => signatures(contract("shell"), "interface Shell {")],
+  ["webauthn", () => signatures(contract("webauthn"), "interface WebAuthn {")],
   ["home", () => signatures(contract("home"), "interface Home {")],
 ];
 

@@ -1,0 +1,53 @@
+plan_sha256 = "bce4915e0626d46e0e206dfe400c931e4c0c14f5611a5b064f3661799145093b"
+base = "0c0ad53c408d21abb2f3ba2cea165021db230607"
+wip = "40c498caaf59990b6d80acea4f711f1038221062"
+final_tree = "85475924f1313ac5cbe335d56be3a428eca00045"
+
+[[steps]]
+owner = "00:clax-store-schema-72-80"
+tree = "4dd70c71ca3367f98acd8f0e7ededb9a4dedca81"
+baked = 1796841343
+
+[[steps]]
+owner = "01:claxbot-credits-orders"
+tree = "9bc02fb4c0bc92ed0dd4117e6eab91d3d38047b2"
+baked = 1796841343
+
+[[steps]]
+owner = "02:claxbot-provider"
+tree = "0072d41cb3b1317e9fc803294c63f15da54c52d0"
+baked = 1796841343
+
+[[steps]]
+owner = "03:claxbot-webhook"
+tree = "53afe898a7af462038220c0f7b545cedea788e6c"
+baked = 1796841343
+
+[[steps]]
+owner = "04:claxbot-routes"
+tree = "5c15193014d7d5893318c4f9dd3e7b47582456b9"
+baked = 1796841343
+
+[[steps]]
+owner = "05:claxbot-buy-usage"
+tree = "68f3709bbc229d1040ee8c5373bcad3bb3437080"
+baked = 1796913539
+
+[[steps]]
+owner = "06:serve-canonical-origin"
+tree = "925ec5e40974332b530c5f58d8935d6831bb28ff"
+baked = 1796880434
+
+[[steps]]
+owner = "07:testkit-loopback-lan"
+tree = "7636a67abb6d64142096dd1d728d36683f95f00e"
+baked = 1796926625
+
+[[steps]]
+owner = "08:site-version-latest"
+tree = "16bfcb66a305ec610dcfbd6a3878c901e708cfa0"
+baked = 1797011396
+
+[[steps]]
+owner = "fridge"
+tree = "85475924f1313ac5cbe335d56be3a428eca00045"

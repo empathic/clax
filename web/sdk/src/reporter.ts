@@ -1,7 +1,7 @@
 // A reporter's client (spec 2026-10-27 §5.3): a deployer's page files
 // reports into a queue and reads the replies, with a reporter token its own
 // backend mints for a key that never leaves the page.
-import type { Badge, DiagLine, Report, ReportContext, ReportPage, ReporterToken } from "./types";
+import type { Badge, DiagLine, Report, ReportContext, ReportPage, ReporterToken, ViewLink } from "./types";
 import { checkInstance, ClaxError, errorCode, failure, multipart, queuePath, readJson, sendSigned, Timing, type Fetch, type Part } from "./client";
 import { encodeDiagnostics } from "./diagnostics";
 import { wellFormed } from "./scrub";
@@ -20,8 +20,15 @@ const RENEW_ON = new Set(["token_expired", "invalid_token"]);
 /** Gets a reporter token for the key `publicKey` (unpadded base64url): the
  * deployer's own call to its backend, which knows the reporter from its
  * own session and calls `POST /api/queues/<queue>/reporter-tokens` with the
- * queue's service grant (`ServiceClient.mintReporterToken`). */
-export type ReporterAuth = (publicKey: string) => Promise<ReporterToken>;
+ * queue's service grant (`ServiceClient.mintReporterToken`). `trace` is the
+ * report attempt this token is for (see `ReporterClient`): send its
+ * `traceparent` to the backend to join its trace, or ignore it. */
+export type ReporterAuth = (publicKey: string, trace?: { traceparent: string }) => Promise<ReporterToken>;
+
+/** `n` random bytes in lower-case hex. */
+function randomHex(n: number): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(n)), b => b.toString(16).padStart(2, "0")).join("");
+}
 
 export interface ReporterOptions {
   /** The instance's origin, such as `https://clax.corp.example`: Clax is
@@ -148,7 +155,13 @@ async function captureParts(c: { clip?: Blob | Uint8Array; context?: ReportConte
  * across page loads (`ReporterOptions.user`). Each request is retried as
  * `docs/contract.md` ("Signed requests") says: once on 401 `stale_request`
  * with the instance's clock, which the client keeps, and up to three times
- * on 429 `limit_reached` and 503 `busy`, after 1, 2 and 4 seconds. */
+ * on 429 `limit_reached` and 503 `busy`, after 1, 2 and 4 seconds.
+ *
+ * Each report attempt has a W3C trace of its own, sent as `traceparent`: on
+ * the call filing or reopening the report, and on every `auth` call since the
+ * attempt before it, since the token a report is sent with is usually minted
+ * ahead of it, for the badge. An attempt on a token minted for an earlier one
+ * has no mint in its trace. */
 export class ReporterClient {
   private readonly fetch: Fetch;
   private readonly timing: Timing;
@@ -161,6 +174,8 @@ export class ReporterClient {
   private kept: Kept | undefined;
   /** A refused key was replaced since the last successful mint. */
   private rekeyed = false;
+  /** The trace ID of the next report attempt. */
+  private attemptTrace = randomHex(16);
 
   constructor(private readonly opts: ReporterOptions) {
     checkInstance(opts.instance, "ReporterClient");
@@ -290,8 +305,30 @@ export class ReporterClient {
   private async sendMultipart(path: string, parts: [string, Part][]): Promise<Report> {
     const boundary = `clax-${base64url(crypto.getRandomValues(new Uint8Array(18)))}`;
     const { body, contentType } = multipart(parts, boundary);
-    const { report } = await readJson<{ report: Report }>(await this.send("POST", path, body, contentType));
-    return report;
+    try {
+      const { report } = await readJson<{ report: Report }>(await this.send("POST", path, body, contentType, true));
+      return report;
+    } finally {
+      this.attemptTrace = randomHex(16);
+    }
+  }
+
+  /** A `traceparent` in this attempt's trace, sampled: the browser has no
+   * spans of its own, so its parent span ID is named here and exported by no one. */
+  private traceparent(): string {
+    return `00-${this.attemptTrace}-${randomHex(8)}-01`;
+  }
+
+  /** The URL of this reporter's view of the queue in Clax (on report
+   * `reportId` when given): `POST …/reporter/view-link`. It carries a
+   * single-use code that lasts a minute, so ask for it when the link is
+   * followed, not when it is drawn. */
+  async viewLink(reportId?: string): Promise<string> {
+    const bytes = new TextEncoder().encode(JSON.stringify(reportId === undefined ? {} : { report_id: reportId }));
+    const { path, url } = await readJson<ViewLink>(
+      await this.send("POST", queuePath(this.opts.queue, "reporter", "view-link"), bytes, "application/json"));
+    if (typeof url === "string" && /^https?:\/\//.test(url)) return new URL(url).toString();
+    return new URL(path, this.opts.instance.replace(/\/?$/, "/")).toString();
   }
 
   /** The reporter's public key in unpadded base64url. */
@@ -364,10 +401,11 @@ export class ReporterClient {
     }
   }
 
-  private async send(method: string, path: string, body?: Uint8Array, contentType?: string): Promise<Response> {
+  private async send(method: string, path: string, body?: Uint8Array, contentType?: string, traced = false): Promise<Response> {
     const once = async (token: string) => sendSigned({
       method, instance: this.opts.instance, path, body, contentType, fetch: this.fetch,
       credential: { scheme: "Clax-Reporter", token, signer: await this.key() },
+      traceparent: traced ? this.traceparent() : undefined,
     }, this.timing);
     const first = await once((await this.current()).token);
     if (first.status !== 401 || !RENEW_ON.has(await errorCode(first))) return first;
@@ -386,14 +424,14 @@ export class ReporterClient {
       try {
         let got: ReporterToken;
         try {
-          got = await this.opts.auth(key.publicKey);
+          got = await this.opts.auth(key.publicKey, { traceparent: this.traceparent() });
         } catch (e) {
           // The backend refused this key for good: forget it, and ask
           // once with a fresh one.
           if (this.rekeyed || (e as { code?: unknown } | null)?.code !== "invalid_key") throw e;
           this.rekeyed = true;
           await this.dropKey();
-          got = await this.opts.auth((await this.key()).publicKey);
+          got = await this.opts.auth((await this.key()).publicKey, { traceparent: this.traceparent() });
         }
         const expiresAt = Date.parse(got.expires_at);
         if (!got.token || Number.isNaN(expiresAt)) throw new Error("auth gave no reporter token");
@@ -408,4 +446,25 @@ export class ReporterClient {
     })();
     return this.pending;
   }
+}
+
+/** What a reporter lifecycle (the overlay's, or a host's own) calls of
+ * `ReporterClient`: moved out here (from the overlay's own model) so
+ * `sdk/src/lifecycle.ts`'s headless `ReporterLifecycle` can take either a
+ * real `ReporterClient` or a fake of tests without depending on the
+ * overlay. */
+export interface ReporterApi {
+  fileReport(r: NewReport): Promise<Report>;
+  myReports(cursor?: string): Promise<ReportPage>;
+  comment(reportId: string, body: string): Promise<Report>;
+  verify(reportId: string, v?: Verification): Promise<Report>;
+  reopen(reportId: string, r: Reopening): Promise<Report>;
+  badge(): Promise<Badge>;
+  seen(reportId: string): Promise<void>;
+  /** The URL of the reporter's view of the queue (a single-use link). */
+  viewLink?(reportId?: string): Promise<string>;
+  /** An object URL of report `reportId`'s clip, for an `<img>`; the caller
+   * revokes it. Absent on a host that never fetches it (the Full view's
+   * clip then goes unshown, same as a report with no clip at all). */
+  clipUrl?(reportId: string): Promise<string>;
 }

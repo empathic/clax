@@ -231,6 +231,23 @@ describe("InboxFeed", () => {
     expect(counts).toEqual([3, 0, 2]);
   });
 
+  it("keeps the count of what waits on the caller from the summary and from every event, apart from the unread count", async () => {
+    stubFetch(() => [200, { ...SUMMARY, unread: 9, waiting: 1 }]);
+    const feed = new InboxFeed({ after: fakeClock().after });
+    const stream = await live(feed);
+    expect([feed.unread, feed.forYou]).toEqual([9, 1]);
+    const asked: number[] = [];
+    feed.onForYou(n => asked.push(n));
+    // A version: unread grows and nothing new waits.
+    stream.emit("inbox_item", { item: item("version", { id: "I8", seq: 8 }), unread: 10, waiting: 1 });
+    expect([feed.unread, feed.forYou]).toEqual([10, 1]);
+    // A question waits; then the person replies on a thread, which changes no read mark.
+    stream.emit("inbox_item", { item: item("question", { id: "I9", seq: 9 }), unread: 11, waiting: 2 });
+    stream.emit("inbox_item", { item: item("reply", { id: "I3", seq: 3, read: true }), unread: 11, waiting: 1 });
+    expect([feed.unread, feed.forYou]).toEqual([11, 1]);
+    expect(asked).toEqual([2, 1]);
+  });
+
   it("keeps the count of an event heard while a request was in flight, whose answer was read before that event's change", async () => {
     // Each request waits until the test answers it, with the count as the daemon read it.
     const pending: ((unread: number) => void)[] = [];

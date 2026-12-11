@@ -736,12 +736,16 @@ pub fn local_path(next: &str) -> bool {
 
 /// The paths a local daemon serves a request with no credential on its
 /// own host: [`crate::auth::open_without_credential`]'s, the login route
-/// ([`LOGIN_PATH`]), and the invite and connect flows, which carry codes
+/// ([`LOGIN_PATH`]), the invite and connect flows, which carry codes
 /// and signatures of their own: `/connect/…`, `/join/…`, and
-/// `/api/grants…`.
+/// `/api/grants…`, and GitHub sign-in (`/auth/github` and
+/// [`crate::github::CALLBACK_PATH`], which answer 404 without `[github]`
+/// and check their own `state`).
 pub fn open_to_anyone(path: &str) -> bool {
     crate::auth::open_without_credential(path)
         || path == LOGIN_PATH
+        || path == "/auth/github"
+        || path == crate::github::CALLBACK_PATH
         || path.starts_with("/connect/")
         || path.starts_with("/join/")
         || path == "/api/grants"
@@ -837,12 +841,34 @@ fn refuse(method: &Method, path: &str, headers: &HeaderMap) -> Response {
         )
             .into_response();
     }
-    ApiError::new(
-        StatusCode::UNAUTHORIZED,
-        "no_credential",
-        "this needs a credential: ask your agent to open Clax, or run `clax open` (`clax login` for a link)",
-    )
-    .into_response()
+    let message = if from_browser(headers) {
+        NO_CREDENTIAL_FOR_PEOPLE
+    } else {
+        NO_CREDENTIAL_FOR_PROGRAMS
+    };
+    ApiError::new(StatusCode::UNAUTHORIZED, "no_credential", message).into_response()
+}
+
+/// `no_credential`'s message to a browser's request (a page's `fetch`):
+/// its reader is a person, who has an agent or a terminal.
+pub const NO_CREDENTIAL_FOR_PEOPLE: &str = "this needs a credential: ask your agent to open Clax, or run `clax open` (`clax login` for a link)";
+
+/// `no_credential`'s message to any other caller: most often an agent's
+/// `curl`, which is told what reaches the daemon from this machine. It
+/// names nothing of this daemon's (what the caller reached is the port).
+pub const NO_CREDENTIAL_FOR_PROGRAMS: &str = "this needs a credential, which the `clax` CLI on this machine carries: \
+     use the CLI rather than calling the API directly (`clax --help`; `clax status` says what it reaches; \
+     `clax queue create --help` asks your person for a report queue). \
+     Without a credential, GET /.well-known/clax says what this is, /healthz whether it runs, \
+     and /_clax/overlay.js, /_clax/overlay.mjs and /_clax/overlay.d.ts are the report overlay and its types";
+
+/// Whether `headers` are a browser's: it sends `Sec-Fetch-*` metadata on
+/// every request it makes (fetch, XHR, navigation), which programs such as
+/// `curl` and the CLI do not.
+fn from_browser(headers: &HeaderMap) -> bool {
+    ["sec-fetch-mode", "sec-fetch-site", "sec-fetch-dest"]
+        .iter()
+        .any(|h| headers.contains_key(*h))
 }
 
 /// Middleware of a local daemon, before every route: a request that
@@ -853,7 +879,8 @@ fn refuse(method: &Method, path: &str, headers: &HeaderMap) -> Response {
 /// without its proof ([`UnprovenSession`]) on the same terms; an
 /// `Authorization` the later layers check (the token, an agent credential
 /// of another machine with its `Clax-Signature`, the extension's), the
-/// token as `?token=` where a route takes it ([`query_token`]), or a
+/// token as `?token=` where a route takes it ([`query_token`]), a tailnet
+/// user `tailscale serve` named ([`crate::auth::TailscaleUser`]), or a
 /// `clax_viewer` cookie
 /// naming a viewer the daemon minted (a connected person's among them). A
 /// request from the extension's origin passes to the extension gateway,
@@ -865,6 +892,11 @@ pub async fn gate(State(s): State<AppState>, req: Request, next: Next) -> Respon
     if s.hosted.is_some()
         || req.extensions().get::<crate::host::SiteRequest>().is_some()
         || open_to_anyone(req.uri().path())
+        // A tailnet user `tailscale serve` named on a trusted host
+        // (`[serve] tailscale_identity`; `crate::auth::require_api_host`
+        // sets it): the viewer its login names, or the owner's tailnet browser.
+        || (req.extensions().get::<crate::auth::TailscaleUser>().is_some()
+            && !crate::auth::is_grant_request(req.headers()))
         || (req.extensions().get::<OwnerSession>().is_some()
             && session_counts(req.headers(), req.extensions()))
         || (req.extensions().get::<UnprovenSession>().is_some()
@@ -1377,6 +1409,8 @@ mod tests {
             "/join/abc",
             "/api/grants",
             "/api/grants/g1/continue",
+            "/auth/github",
+            "/auth/github/callback",
         ] {
             assert!(open_to_anyone(p), "{p}");
         }
@@ -1388,6 +1422,8 @@ mod tests {
             "/api/grantsx",
             "/login/x",
             "/mcp",
+            "/auth/githubx",
+            "/auth/github/other",
         ] {
             assert!(!open_to_anyone(p), "{p}");
         }

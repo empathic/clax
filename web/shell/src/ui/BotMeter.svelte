@@ -8,7 +8,7 @@
   // filled to the share used, beside that share ("16%"). Its accessible name
   // is the whole sentence at every width. It links to Settings' Your ClaxBot.
   import type { MeBot } from "../bot/api";
-  import { credits, meter, meterWords } from "../bot/meter";
+  import { meter, meterText, meterWords } from "../bot/meter";
 
   const p: { me: MeBot } = $props();
   const m = $derived(meter(p.me.week));
@@ -17,6 +17,6 @@
 </script>
 
 <a class={m.exhausted ? "bot-meter out" : m.warn ? "bot-meter warn" : "bot-meter"} href="/settings/claxbot" aria-current={location.pathname === "/settings/claxbot" ? "page" : undefined} aria-label={words.label} title={words.title}>
-  <span class="long" aria-hidden="true">{words.own ? "ClaxBot · your key · " : "ClaxBot · "}{credits(m.spent)} of {credits(m.total)} credits</span>
+  <span class="long" aria-hidden="true">{words.own ? "ClaxBot · your key · " : "ClaxBot · "}{meterText(p.me)}</span>
   <span class="short" aria-hidden="true"><span class="ring" style:--used={used}></span>{used}</span>
 </a>

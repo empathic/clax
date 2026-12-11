@@ -36,7 +36,10 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &Args) -> anyhow::Result<()> {
         }
         None => "/".to_string(),
     };
-    let url = c.browser_url(&path);
+    // The printed address is the shareable one; the browser opens through a
+    // login link minted for this machine's origin (`login_url`), and the
+    // daemon sends the signed-in page on to the canonical origin.
+    let url = c.public_url(&path);
     if !cli.json && !clax_mcp::tools::open_in_browser(&c.login_url(&path)?) {
         anyhow::bail!("could not open a browser; run `clax login {path}` for a link to open");
     }

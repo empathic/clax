@@ -9,14 +9,15 @@
   // page, fields, and the error and status lines.
   import { onMount, type Snippet } from "svelte";
 
-  let { title, lede, tabs, current, actions, children }: {
-    title: string; lede?: string; tabs?: { id: string; label: string; href: string }[]; current?: string; actions?: Snippet; children: Snippet;
+  let { title, lede, back, tabs, current, actions, children }: {
+    title: string; lede?: string; /** The page this one is a step of, linked to before the heading. */ back?: { label: string; href: string }; tabs?: { id: string; label: string; href: string }[]; current?: string; actions?: Snippet; children: Snippet;
   } = $props();
   let head: HTMLElement | undefined = $state();
   onMount(() => head?.focus({ preventScroll: true }));
 </script>
 
 <div class="bpg">
+  {#if back}<p class="note bpg-back"><a href={back.href}>{back.label}</a></p>{/if}
   <div class="bpg-head">
     <h2 tabindex="-1" bind:this={head}>{title}</h2>
     <span class="sp"></span>
@@ -48,6 +49,7 @@
     .bpg .bcard > p { margin: 0 0 10px; font-size: 13px; color: var(--muted); line-height: 1.5; }
     .bpg .err { margin: 0; color: var(--danger); font-size: 13px; }
     .bpg .note { margin: 0; color: var(--muted); font-size: 13px; }
+    .bpg .note a { text-decoration: underline; text-underline-offset: 2px; }
     .bpg .ok { margin: 0; color: var(--accent-ink); font-size: 13px; }
     .bpg .stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
     .bpg .stat { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px; min-width: 0; }

@@ -29,6 +29,8 @@ export type Live = {
   /** The dev server on `siteDir`. It watches no files: a test that edits
    * one emits `change` on its `watcher` with the file's path. */
   site: ViteDevServer;
+  /** The browser's endpoint, with `gesture` or `devtools` (its DevToolsActivePort): `http://127.0.0.1:<port>`. */
+  cdp(): string;
   /** The extension's ID the daemon admits (`GET /api/extension`). */
   daemonExtId: string;
   /** Stops the daemon and starts another on the same home and a new port. */
@@ -56,10 +58,11 @@ export async function freePort(): Promise<number> {
  * over CDP): the extensions domain, on a browser-wide endpoint of its own. */
 const GESTURE_ARGS = ["--enable-unsafe-extension-debugging", "--remote-debugging-port=0"];
 
-async function launch(profile: string, extDir: string, gesture: boolean): Promise<{ ctx: BrowserContext; sw: Worker }> {
+async function launch(profile: string, extDir: string, gesture: boolean, devtools = false): Promise<{ ctx: BrowserContext; sw: Worker }> {
   const ctx = await chromium.launchPersistentContext(profile, {
     channel: "chromium",
-    args: [`--disable-extensions-except=${extDir}`, `--load-extension=${extDir}`, ...(gesture ? GESTURE_ARGS : [])],
+    // `devtools`: each tab opens with DevTools, whose frontend the browser endpoint lists (the Clax DevTools panel's tests).
+    args: [`--disable-extensions-except=${extDir}`, `--load-extension=${extDir}`, ...(gesture || devtools ? GESTURE_ARGS : []), ...(devtools ? ["--auto-open-devtools-for-tabs"] : [])],
   });
   const sw = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent("serviceworker"));
   // The browser is the owner's on the daemons the worker runs.
@@ -154,7 +157,7 @@ export const ISOLATED_HEADERS: Record<string, string> = {
   "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; object-src 'none'; connect-src 'none'",
 };
 
-export const test = base.extend<{ live: Live; variant: Variant; gesture: boolean; bind: string; siteHeaders: Record<string, string> | null }, { warm: void }>({
+export const test = base.extend<{ live: Live; variant: Variant; gesture: boolean; devtools: boolean; bind: string; siteHeaders: Record<string, string> | null }, { warm: void }>({
   // Once per worker, before any daemon starts: the binary's first run, so
   // the first-exec scan is not paid inside a daemon's start. Bounded only
   // by the worker fixture's timeout (the suite's hang guard).
@@ -167,6 +170,8 @@ export const test = base.extend<{ live: Live; variant: Variant; gesture: boolean
   variant: ["all-urls", { option: true }],
   /** Chromium takes real toolbar clicks over CDP (`iconClick`). */
   gesture: [false, { option: true }],
+  /** Every tab opens with DevTools (the Clax DevTools panel's tests). */
+  devtools: [false, { option: true }],
   /** The address the daemon listens on: every interface for a test that invites a person on the LAN. */
   bind: ["127.0.0.1", { option: true }],
   /** Response headers of every dev server response (`ISOLATED_HEADERS`);
@@ -174,7 +179,7 @@ export const test = base.extend<{ live: Live; variant: Variant; gesture: boolean
   siteHeaders: [null, { option: true }],
   // Its daemon's start, the host's warm-up and the browser's launch count
   // against the test's timeout, the only bound on each.
-  live: async ({ variant, gesture, bind, siteHeaders }, use) => {
+  live: async ({ variant, gesture, devtools, bind, siteHeaders }, use) => {
     if (!existsSync(join(EXT_DIR, "manifest.json"))) throw new Error("web/dist-extension-test is missing: run `pnpm run build` in web/");
     // The native host's wrapper runs the `bin` setting's clax: this run's.
     const config = `bin = ${JSON.stringify(process.env.CLAX_E2E_BIN)}\n${NO_KEY_CONFIG}`;
@@ -222,9 +227,10 @@ export const test = base.extend<{ live: Live; variant: Variant; gesture: boolean
     }
     const status = await fetch(`${daemon.base}/api/extension`, { headers: { authorization: `Bearer ${daemon.token}` } }).then(r => r.json());
     const daemonExtId: string = status.extension_id;
-    const first = await launch(profile, extDir, gesture);
+    const first = await launch(profile, extDir, gesture, devtools);
     const l: Live = {
       daemon, ctx: first.ctx, sw: first.sw, extId: new URL(first.sw.url()).host, site, siteDir, siteUrl, daemonExtId,
+      cdp: () => `http://127.0.0.1:${readFileSync(join(profile, "DevToolsActivePort"), "utf8").trim().split("\n")[0]}`,
       async restartDaemon() {
         await l.daemon.stop({ keepHome: true });
         // A daemon that exits fails the start at once; one still starting is
@@ -233,7 +239,7 @@ export const test = base.extend<{ live: Live; variant: Variant; gesture: boolean
       },
       async restartBrowser() {
         await l.ctx.close();
-        const next = await launch(profile, extDir, gesture);
+        const next = await launch(profile, extDir, gesture, devtools);
         l.ctx = next.ctx;
         l.sw = next.sw;
       },

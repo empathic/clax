@@ -6,22 +6,36 @@
 // verdict; the "Your reports" poll, which runs only while the panel is open;
 // and the badge poll, which runs while the page is visible.
 import type { Anchor } from "../../bridge/src/protocol";
+import { anchorText, browserOf, stateTone, timeIn, viewportText } from "../../bridge/src/report-text";
 import type { Recorder } from "../../sdk/src/diagnostics";
 import { environment } from "../../sdk/src/environment";
-import { type NewReport, type Reopening, type Verification, contextJson } from "../../sdk/src/reporter";
+import { type NewReport, type Reopening, type ReporterApi as SdkReporterApi, contextJson } from "../../sdk/src/reporter";
 import { scrub, wellFormed } from "../../sdk/src/scrub";
-import type { Badge, CaptureInfo, DiagLine, FixAttempt, FixOutcome, FlagValue, Release, Report, ReportComment, ReportContext, ReportPage, ResolveReason } from "../../sdk/src/types";
+import type { CaptureInfo, DiagLine, FixAttempt, FixOutcome, FlagValue, Release, Report, ReportComment, ReportContext, ResolveReason } from "../../sdk/src/types";
 import { type Placement, type Shape, remapShapes } from "./annotate";
 import type { Captured } from "./capture";
-import { CONTEXT_TIMEOUT_MS, type Given, type HostContext } from "./options";
+import { CONTEXT_TIMEOUT_MS, type Given, type HostContext, type ReportsMode } from "./options";
 
-export type { Given, HostContext, OverlayOptions } from "./options";
+export type { Given, HostContext, OverlayOptions, ReportsMode } from "./options";
 export { CONTEXT_TIMEOUT_MS };
+/** The Context card's rows and the state pill's tone, shared with the
+ * shell's own queue pages (bridge/src/report-text): the words around them
+ * (and the state's own label, `stateLabel` below) are each page's own. */
+export { anchorText, browserOf, stateTone, timeIn, viewportText };
 
-/** How often "Your reports" asks for new replies while it is open. */
-export const POLL_MS = 15_000;
-/** How often the badge is asked for while the page is visible. */
-export const BADGE_POLL_MS = 60_000;
+/** The `<meta name>` a page sets `OverlayOptions.reports` with. */
+export const REPORTS_META = "clax-reports";
+
+/** The overlay's "Your reports" mode: `given`, else `<meta
+ * name="clax-reports">`'s content, else `"button"`. A value that is neither
+ * mode is refused, so a typo never hides the reports unasked. */
+export function reportsModeOf(doc: Document, given?: unknown): ReportsMode {
+  const v = given ?? doc.querySelector<HTMLMetaElement>(`meta[name="${REPORTS_META}"]`)?.content.trim();
+  if (v === undefined || v === "") return "button";
+  if (v === "button" || v === "off") return v;
+  throw new TypeError(`Clax.overlay: reports must be "button" or "off", not ${JSON.stringify(v)}`);
+}
+
 /** The largest context Clax takes, as compact JSON. */
 export const MAX_CONTEXT_BYTES = 16 * 1024;
 /** The longest title a report carries (the page's title, cut). */
@@ -223,6 +237,8 @@ export interface Draft {
   sending: boolean;
   /** Why the last send failed; the text stays for another try. */
   error: string | null;
+  /** The page (`pageUrl`) the capture and pick were taken on; null before either. */
+  page: string | null;
 }
 
 /** A new draft at `anchor` (none for the whole page), for `purpose`: a new
@@ -230,7 +246,7 @@ export interface Draft {
 export function newDraft(anchor: Anchor | null, purpose: Purpose = { kind: "new" }, includeDiagnostics = false): Draft {
   return {
     purpose, anchor, clip: purpose.kind === "new" ? { state: "taking" } : { state: "none" }, capture: null, shapes: [], marksNote: null, body: "",
-    includeClip: true, includeDiagnostics, diagnostics: [], context: null, metadata: undefined, sending: false, error: null,
+    includeClip: true, includeDiagnostics, diagnostics: [], context: null, metadata: undefined, sending: false, error: null, page: null,
   };
 }
 
@@ -361,7 +377,7 @@ export function contextPreview(ctx: ReportContext): string {
 /** A failure as the reporter reads it. */
 export function failureText(e: unknown): string {
   const code = (e as { code?: unknown } | null)?.code;
-  if (code === "network") return "Clax could not be reached. Try again.";
+  if (code === "network") return "The feedback service could not be reached. Try again.";
   if (code === "wrong_origin") return "This page may not report into this queue.";
   if (code === "not_a_member") return "The queue was not found.";
   if (code === "not_fix_proposed") return "No fix is waiting for your check any more.";
@@ -373,6 +389,16 @@ export function failureText(e: unknown): string {
 /** The replies on a report: every comment after the report's own first one. */
 export function repliesOf(r: Report): ReportComment[] {
   return r.comments.slice(1);
+}
+
+/** Who filed `r`, as the reporter reads it: "you" for the reporter's own
+ * (no `submitter`, which is only served under `reporters_see: "all"`, or
+ * `submitter.you`), else the name `submitter` gives, or "someone" absent
+ * one. Never `reporter_profile` or `reporter_id`, which are triage's
+ * alone and never served to a reporter. */
+export function filedByText(r: Pick<Report, "submitter">): string {
+  if (!r.submitter || r.submitter.you) return "you";
+  return r.submitter.name?.trim() || "someone";
 }
 
 /** What "Your reports" shows a report by: its first comment's text, cut. */
@@ -460,156 +486,19 @@ export function safeLink(url: string | undefined): string | null {
   }
 }
 
-/** Timers the polls run on; injected in tests. */
-export interface Timers {
-  set(fn: () => void, ms: number): unknown;
-  clear(handle: unknown): void;
-}
-export const realTimers: Timers = {
-  set: (fn, ms) => setTimeout(fn, ms),
-  clear: h => clearTimeout(h as ReturnType<typeof setTimeout>),
-};
+// Timers, Poll, Visibility, BadgeHooks and BadgeWatch moved to the SDK's
+// headless reporter lifecycle (sdk/src/lifecycle.ts), which now owns "Your
+// reports" polling and the badge watch; re-exported here so this module's
+// own callers (Overlay.svelte, model.test.ts) are unchanged. ReporterApi
+// moved next to ReporterClient in sdk/src/reporter.ts, which it describes.
+export { BADGE_POLL_MS, BadgeWatch, POLL_BACKOFF_MAX, POLL_MS, Poll, realTimers } from "../../sdk/src/lifecycle";
+export type { BadgeHooks, Timers, Visibility } from "../../sdk/src/lifecycle";
 
-/** How many times its wait the poll waits at most after failed loads. */
-export const POLL_BACKOFF_MAX = 8;
-
-/** Calls `load` at once and then `ms` after each call settles, until
- * `stop`: never two at once, and none after `stop`. A failed load is
- * `onError`'s and the poll keeps going, the wait doubling after each
- * failure in a row (to `POLL_BACKOFF_MAX` times `ms`) and back to `ms`
- * after a load that succeeds. */
-export class Poll {
-  private timer: unknown = null;
-  private live = false;
-  private failures = 0;
-
-  constructor(private readonly load: () => Promise<void>, private readonly timers: Timers = realTimers, private readonly ms = POLL_MS, private readonly onError: (e: unknown) => void = () => {}) {}
-
-  start(): void {
-    if (this.live) return;
-    this.live = true;
-    void this.tick();
-  }
-
-  /** Loads now (a reply was just sent), and restarts the wait. */
-  now(): void {
-    if (!this.live) return;
-    this.timers.clear(this.timer);
-    this.timer = null;
-    void this.tick();
-  }
-
-  stop(): void {
-    this.live = false;
-    this.timers.clear(this.timer);
-    this.timer = null;
-  }
-
-  private running = false;
-  private again = false;
-
-  private async tick(): Promise<void> {
-    if (this.running) { this.again = true; return; }
-    this.running = true;
-    try {
-      await this.load();
-      this.failures = 0;
-    } catch (e) {
-      this.failures++;
-      if (this.live) this.onError(e);
-    } finally {
-      this.running = false;
-    }
-    if (!this.live) return;
-    if (this.again) { this.again = false; void this.tick(); return; }
-    this.timer = this.timers.set(() => { this.timer = null; void this.tick(); }, this.ms * Math.min(2 ** this.failures, POLL_BACKOFF_MAX));
-  }
-}
-
-/** What the badge poll watches: whether the page is visible, and its
- * `focus` and `visibilitychange`. */
-export interface Visibility {
-  document: { visibilityState: DocumentVisibilityState; addEventListener(t: "visibilitychange", fn: () => void): void; removeEventListener(t: "visibilitychange", fn: () => void): void };
-  addEventListener(t: "focus", fn: () => void): void;
-  removeEventListener(t: "focus", fn: () => void): void;
-}
-
-/** What the badge poll tells: the count when it changed (the first count
- * too), and `rose` with the reports newly waiting when it rose since the
- * last count. */
-export interface BadgeHooks {
-  changed(n: number): void;
-  rose(newly: string[]): void;
-}
-
-/** The badge, asked for every `BADGE_POLL_MS` while the page is visible,
- * at once when it becomes visible or gets focus, and on `now`; a failed ask
- * is dropped and the next one tried. */
-export class BadgeWatch {
-  private last: Badge | null = null;
-  private readonly poll: Poll;
-  private live = false;
-
-  constructor(load: () => Promise<Badge>, private readonly win: Visibility, private readonly hooks: BadgeHooks, timers: Timers = realTimers, ms = BADGE_POLL_MS) {
-    this.poll = new Poll(async () => {
-      const b = await load();
-      if (!this.live) return;
-      this.seen(b);
-      if (this.win.document.visibilityState !== "visible") this.poll.stop();
-    }, timers, ms);
-  }
-
-  /** The last count, or null before the first. */
-  get count(): number | null {
-    return this.last?.waiting ?? null;
-  }
-
-  start(): void {
-    if (this.live) return;
-    this.live = true;
-    this.win.document.addEventListener("visibilitychange", this.wake);
-    this.win.addEventListener("focus", this.wake);
-    if (this.win.document.visibilityState === "visible") this.poll.start();
-  }
-
-  /** Asks now (the reporter just read or gave a verdict on a report). */
-  now(): void {
-    if (!this.live) return;
-    this.poll.stop();
-    this.poll.start();
-  }
-
-  stop(): void {
-    this.live = false;
-    this.poll.stop();
-    this.win.document.removeEventListener("visibilitychange", this.wake);
-    this.win.removeEventListener("focus", this.wake);
-  }
-
-  private readonly wake = () => {
-    if (this.win.document.visibilityState === "visible") this.now();
-    else this.poll.stop();
-  };
-
-  private seen(b: Badge): void {
-    const before = this.last;
-    this.last = b;
-    if (before?.waiting === b.waiting) return;
-    this.hooks.changed(b.waiting);
-    if (before && b.waiting > before.waiting) this.hooks.rose(b.report_ids.filter(id => !before.report_ids.includes(id)));
-  }
-}
-
-/** What the overlay calls of the SDK's `ReporterClient`. */
-export interface ReporterApi {
-  fileReport(r: NewReport): Promise<Report>;
-  myReports(cursor?: string): Promise<ReportPage>;
+/** What the overlay calls of the SDK's `ReporterClient`: the lifecycle's
+ * calls (sdk/src/reporter.ts), and the two only the overlay makes. */
+export interface ReporterApi extends SdkReporterApi {
+  /** One report by its ID, for a link to it (`takeReportLink`). */
   report(reportId: string): Promise<Report>;
-  comment(reportId: string, body: string): Promise<Report>;
-  verify(reportId: string, v?: Verification): Promise<Report>;
-  reopen(reportId: string, r: Reopening): Promise<Report>;
-  badge(): Promise<Badge>;
-  seen(reportId: string): Promise<void>;
   /** The reporter's reports whose fix waits for its verdict on this page's
    * origin: a preview deployment's. */
   previews(): Promise<Report[]>;

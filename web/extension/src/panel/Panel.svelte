@@ -17,7 +17,7 @@
   // For the owner (the daemon takes the extension as the owner), two tabs
   // (spec 2026-10-06-agent-questions-and-inbox §9.6): **Page**, with the open
   // questions about the live page above its threads, and **Inbox** with the
-  // unread count.
+  // count of what waits on the person.
   import Sidebar from "../../../shell/src/ui/Sidebar.svelte";
   import type { Thread } from "../../../shell/src/threads";
   import { agentName } from "../../../shell/src/view/history-model";
@@ -230,7 +230,8 @@
   $effect(() => { if (!asked && s?.page && link.questions?.byArtifact(s.page.artifact_id).length) asked = true; });
   let tab = $state<"page" | "inbox">("page");
   const inboxTab = $derived(owner && tab === "inbox");
-  const unreadCount = $derived(link.inbox?.unread ?? 0);
+  // The tab counts what waits on the person; what is merely unread is listed inside.
+  const waitingCount = $derived(link.inbox?.waiting ?? 0);
   // Arrows move between the tabs, as a tab list's do.
   function tabKey(e: KeyboardEvent): void {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight" && e.key !== "Home" && e.key !== "End") return;
@@ -262,7 +263,7 @@
         <button type="button" role="tab" id="ptab-page" aria-selected={!inboxTab} aria-controls="ptab-page-panel" tabindex={inboxTab ? -1 : 0}
           onclick={() => (tab = "page")} onkeydown={tabKey}>Page</button>
         <button type="button" role="tab" id="ptab-inbox" aria-selected={inboxTab} aria-controls="ptab-inbox-panel" tabindex={inboxTab ? 0 : -1}
-          aria-label={unreadCount ? `Inbox, ${unreadCount} unread` : "Inbox"} onclick={() => (tab = "inbox")} onkeydown={tabKey}>Inbox{#if unreadCount}<span class="count" aria-hidden="true">{unreadCount}</span>{/if}</button>
+          aria-label={waitingCount ? `Inbox, ${waitingCount} waiting on you` : "Inbox"} onclick={() => (tab = "inbox")} onkeydown={tabKey}>Inbox{#if waitingCount}<span class="count" aria-hidden="true">{waitingCount}</span>{/if}</button>
       </div>
     {/if}
     {#if link.up === false}

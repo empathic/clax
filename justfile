@@ -85,6 +85,10 @@ doctor:
 clax *ARGS:
     . scripts/dev-home.sh && watch_settings && CLAX_HOME="$DEV_HOME" ./scripts/run.sh clax "$@"
 
+# Open the MCP Inspector (a local web page, no account) on this checkout's clax MCP server against the dev home, to call Clax's MCP tools by hand (docs/tracing.md); needs node (npx)
+mcp-inspector AGENT="claude":
+    . scripts/dev-home.sh && watch_settings && CLAX_HOME="$DEV_HOME" npx -y @modelcontextprotocol/inspector ./scripts/run.sh clax exec mcp --agent "{{AGENT}}"
+
 # Set up the instance's own feedback queue on the running dev daemon (~/.clax-dev, or $CLAX_HOME): queue clax-feedback-dev, its service grant and [feedback] in config.toml; restart the daemon after (docs/prod.md)
 dev-feedback:
     ./scripts/dev-feedback.sh
@@ -274,6 +278,10 @@ perf-native:
 # Run the ClaxBot surfaces protocol on demand (no check runs it) between a real `clax serve` and fake_host processes, across a restart of the daemon, with a scripted model (scripts/smoke-bot-surfaces.sh; about a minute)
 smoke-bot-surfaces:
     ./scripts/smoke-bot-surfaces.sh
+
+# Build and test one commit on a one-shot Planar box, deleted when the run ends, on demand (no check runs it): the no-model smokes and the Playwright queue tests by default (scripts/planar-test.sh; PLANAR_SSH names the ssh host; args: --rev <commit>, --size, --timeout, --keep-on-failure, --dry-run, stages smoke queues rust scripts crates:<a>,<b> bazel:<target>; the last line of stdout is `planar-test: PASS <commit>` or `planar-test: FAIL <commit> <what failed>`; about 8 minutes for the default)
+planar-test *ARGS:
+    ./scripts/planar-test.sh "$@"
 
 # Regenerate what Bazel derives from Cargo (after any Cargo.toml or Cargo.lock change); commit the result
 bazel-sync:

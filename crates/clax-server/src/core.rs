@@ -68,6 +68,22 @@ pub struct CoreConfig {
     pub web: Arc<dyn clax_core::embedded::FileTree>,
     /// Hosted mode ([`clax_http::hosted`]), or `None` for the local daemon.
     pub hosted: Option<Arc<clax_http::hosted::Hosted>>,
+    /// The DNS names the API answers to beside this machine's own (the
+    /// home's `[serve] trusted_hosts`, which `clax serve` reads); empty for
+    /// none.
+    pub trusted_hosts: Vec<String>,
+    /// Whether a request through `tailscale serve` on one of
+    /// `trusted_hosts` is the viewer its tailnet login names (the home's
+    /// `[serve] tailscale_identity`).
+    pub tailscale_identity: bool,
+    /// The tailnet login whose browser, through `tailscale serve` on one of
+    /// `trusted_hosts`, is the owner's (the home's `[serve]
+    /// owner_tailscale_login`); `None` for none.
+    pub owner_tailscale_login: Option<String>,
+    /// Whether a shell on one of `trusted_hosts` frames each artifact from
+    /// a path of that host, sandboxed (the home's `[serve]
+    /// trusted_host_frames`).
+    pub trusted_host_frames: bool,
     /// Serve nothing but `/healthz`, static files and content by ID without
     /// a credential ([`AppState::require_credential`]).
     pub require_credential: bool,
@@ -198,11 +214,29 @@ impl Core {
             terminal_after_s,
             bind: cfg.bind,
             port,
+            trusted_hosts: cfg.trusted_hosts,
+            tailscale_identity: cfg.tailscale_identity,
+            owner_tailscale_login: cfg.owner_tailscale_login,
+            trusted_host_frames: cfg.trusted_host_frames,
             hosted: cfg.hosted,
             web: cfg.web,
             embed: cfg.embed,
         })?;
         state.clax_app = Arc::new(clax_app);
+        // A convenience, not a gate: a bad value is logged and the daemon
+        // serves its loopback names as before.
+        if state.hosted.is_none() {
+            // (an unreadable config.toml was logged above)
+            if let Ok(c) = &config {
+                state.canonical_origin = c
+                    .serve_canonical_origin()
+                    .unwrap_or_else(|e| {
+                        tracing::warn!(error = %e, "[serve] canonical_origin not used");
+                        None
+                    })
+                    .map(Arc::from);
+            }
+        }
         state.feedback = match config.as_ref() {
             Ok(c) => feedback_of(c, &state),
             Err(_) => clax_http::state::InstanceFeedback::Off,
@@ -210,6 +244,61 @@ impl Core {
         if cfg.quickstart {
             state.quickstart = clax_core::quickstart::Release::from_tree(&*state.web).map(Arc::new);
         }
+        state.owner_devices = owner_devices(&state.owner_tailscale_login, &config)?;
+        // `[serve] routed_artifacts`: a bad list stops the daemon. Their
+        // threads' owners are released here, once per start.
+        if let (None, Ok(c)) = (&state.hosted, &config) {
+            let routed = c.serve_routed_artifacts()?;
+            if !routed.is_empty() {
+                let touched = state
+                    .store
+                    .set_routed_artifacts(&clax_core::audit::AuditCtx::DAEMON, &routed)?;
+                let artifacts = match &routed {
+                    clax_core::config::RoutedArtifacts::All => vec!["*"],
+                    clax_core::config::RoutedArtifacts::Listed(ids) => {
+                        ids.iter().map(|a| a.as_str()).collect()
+                    }
+                };
+                tracing::info!(artifacts = ?artifacts, released = touched.threads.len(), "comments of these artifacts go to no agent session");
+            }
+        }
+        // `[serve] apps_file`: the apps home declares, which queue and
+        // install origins and Clax's own origin follow. A bad file stops the
+        // daemon rather than admit by a table it cannot read.
+        if let (None, Ok(c)) = (&state.hosted, &config) {
+            let apps = c.serve_apps()?;
+            if !apps.is_empty() {
+                tracing::info!(own = ?apps.service_origin(clax_core::apps::SELF), "queue origins follow the apps home declares");
+            }
+            state.store.set_apps(apps);
+        }
+        // `[sign]`: a bad table stops the daemon, as `[serve]`'s owner keys do.
+        state.sign = match (&state.hosted, &config) {
+            (None, Ok(c)) => c.sign()?.map(Arc::new),
+            _ => None,
+        };
+        // `[github]`: GitHub sign-in on a local daemon, its client secret
+        // read from the variable it names. A bad table stops the daemon; a
+        // secret that is unset leaves sign-in off, logged.
+        state.local_github = match (&state.hosted, &config) {
+            (None, Ok(c)) => match c.github()? {
+                Some(g) => {
+                    let l = clax_http::github::LocalGitHub::from_config(&g, port, &|var| {
+                        std::env::var(var).ok()
+                    });
+                    match &l {
+                        Some(l) => tracing::info!(origins = ?l.origins, "GitHub sign-in is on"),
+                        None => tracing::warn!(
+                            variable = %g.client_secret_env,
+                            "[github] is set but its client secret variable is unset or empty: GitHub sign-in stays off"
+                        ),
+                    }
+                    l.map(Arc::new)
+                }
+                None => None,
+            },
+            _ => None,
+        };
         // The core's `net` keeps a shared disk cache in the home.
         state.net = Arc::new(clax_http::net_cache::daemon_net(cfg.home.root()));
         state.bot = Arc::new(local_bot(&state, cfg.catalog_url));
@@ -512,7 +601,112 @@ fn local_bot(s: &AppState, catalog_url: Option<Option<String>>) -> clax_http::bo
             key: clax_core::secret::Secret::new(key.trim().to_string()),
         });
     }
+    if let Ok(b) = cfg.bot() {
+        (bot.payments, bot.packs) = payments_of(&b.payments, |var| std::env::var(var).ok());
+    }
     bot
+}
+
+/// The provider and packs `[bot.payments]` sets, its key read through `env`:
+/// none where it is off, or where Stripe's key is missing or not a
+/// test-mode key (logged, without the key).
+fn payments_of(
+    p: &clax_core::config::BotPayments,
+    env: impl Fn(&str) -> Option<String>,
+) -> (Option<clax_http::bot::Payments>, Vec<clax_http::bot::Pack>) {
+    use clax_core::config::PaymentsProvider;
+    use clax_http::payments::{FakePayments, ReqwestSend, Stripe};
+    let provider: Option<clax_http::bot::Payments> = match p.provider {
+        PaymentsProvider::Off => None,
+        PaymentsProvider::Fake => {
+            tracing::warn!("[bot.payments] provider = \"fake\": ClaxBot credits cost nothing here");
+            Some(std::sync::Arc::new(FakePayments::paying()))
+        }
+        PaymentsProvider::StripeTest => {
+            let key = env(&p.key_env).unwrap_or_default().trim().to_string();
+            match Stripe::test_mode(key, ReqwestSend::new()) {
+                Ok(s) => Some(std::sync::Arc::new(s)),
+                Err(e) => {
+                    tracing::warn!(error = %e, var = %p.key_env, "ClaxBot sells no credits");
+                    None
+                }
+            }
+        }
+    };
+    (provider, clax_http::bot::packs_of(p))
+}
+
+#[cfg(test)]
+#[warn(clippy::disallowed_methods)]
+mod payments_tests {
+    use super::payments_of;
+    use clax_core::config::{BotPayments, PaymentsProvider};
+
+    /// The provider's name for `provider` with `key` in the environment.
+    fn sells(provider: PaymentsProvider, key: Option<&str>) -> Option<&'static str> {
+        let p = BotPayments {
+            provider,
+            key_env: "MY_STRIPE_KEY".into(),
+            ..BotPayments::default()
+        };
+        payments_of(&p, |var| {
+            assert_eq!(var, "MY_STRIPE_KEY");
+            key.map(str::to_string)
+        })
+        .0
+        .map(|p| p.name())
+    }
+
+    #[test]
+    fn an_instance_sells_only_when_configured_and_only_with_a_test_mode_key() {
+        use PaymentsProvider::{Fake, Off, StripeTest};
+        let test_key = ["sk", "test", "x"].join("_");
+        assert_eq!(sells(Off, Some(&test_key)), None);
+        assert!(sells(Fake, None).is_some());
+        assert_eq!(sells(StripeTest, Some(&test_key)), Some("stripe"));
+        assert_eq!(sells(StripeTest, None), None);
+        assert_eq!(sells(StripeTest, Some(" ")), None);
+        let live_key = ["sk", "live", "x"].join("_");
+        assert_eq!(sells(StripeTest, Some(&live_key)), None);
+    }
+
+    #[test]
+    fn the_default_table_is_the_default_pack() {
+        let (_, packs) = payments_of(&BotPayments::default(), |_| None);
+        assert_eq!(packs, vec![clax_http::bot::Pack::default()]);
+    }
+
+    #[test]
+    fn listed_packs_keep_their_order_and_take_their_credits_as_id() {
+        use clax_core::config::BotPack;
+        let pack = |credits, label: &str| BotPack {
+            credits,
+            amount_minor: credits,
+            label: label.into(),
+        };
+        let p = BotPayments {
+            packs: vec![pack(1000, "a"), pack(5000, "b"), pack(10000, "c")],
+            ..BotPayments::default()
+        };
+        let (_, packs) = payments_of(&p, |_| None);
+        assert_eq!(
+            packs
+                .iter()
+                .map(|k| (
+                    k.id.as_str(),
+                    k.credits_milli,
+                    k.amount_minor,
+                    k.label.as_str()
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("1000", 1_000_000, 1000, "a"),
+                ("5000", 5_000_000, 5000, "b"),
+                ("10000", 10_000_000, 10000, "c")
+            ]
+        );
+        assert!(packs.iter().all(|k| k.currency == "usd"));
+    }
 }
 
 /// The settings `cfg`'s `[bot]` sets, `[bot.web]` included, as overrides
@@ -772,6 +966,35 @@ fn background_tasks(state: &AppState, reap_interval: Duration) -> Vec<tokio::tas
         sweeper,
         catalog,
     ]
+}
+
+/// The owner's tailnet devices (`[serve] owner_tailscale_nodes`), named by
+/// the home's `tailscale` CLI, when the home has an owner tailnet login and
+/// lists them; `None` otherwise (an embedded core has no login, and a home
+/// whose config does not load keeps the login on any device, as `clax serve`
+/// refuses to start on one).
+///
+/// # Errors
+/// When the list or the CLI is invalid: the daemon does not start.
+fn owner_devices(
+    login: &Option<Arc<str>>,
+    config: &clax_core::Result<clax_core::config::HomeConfig>,
+) -> anyhow::Result<Option<Arc<clax_http::tailnet::OwnerDevices>>> {
+    let (Some(login), Ok(config)) = (login, config) else {
+        return Ok(None);
+    };
+    let Some(d) = config.serve_owner_tailscale_devices()? else {
+        return Ok(None);
+    };
+    tracing::info!(login = %login, nodes = ?d.nodes, tailscale = %d.tailscale, "the owner's tailnet login is the owner only from these devices");
+    Ok(Some(Arc::new(clax_http::tailnet::OwnerDevices::new(
+        d.nodes,
+        Arc::new(clax_http::tailnet::CliWhois {
+            tailscale: d.tailscale.into(),
+            timeout: Duration::from_secs(2),
+        }),
+        Arc::new(clax_core::working::SystemClock),
+    ))))
 }
 
 #[cfg(test)]

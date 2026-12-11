@@ -88,7 +88,27 @@ queue with you as its admin, and the agent receives its service grant
 once, which it appends to the env file it names (`write_env`, `--write-env`)
 as `CLAX_QUEUE`, `CLAX_QUEUE_TOKEN` and `CLAX_QUEUE_KEY`, keeping the
 secret out of the conversation. A request you leave expires after an
-hour. On a hosted Clax an agent with no plugin signs in with the device
+hour.
+
+`clax queue create` run by an agent says on stderr, as soon as the
+request is filed (`--json` too, whose stdout stays one object): the
+request's ID, that it waits for your approval, the inbox address where
+you answer it (`/inbox?queue_request=<id>`, with no login code in it),
+and when it expires. It then waits; stopping it leaves the request open,
+and `clax queue create --request <id>` waits again. `--no-wait` files it
+and exits 0; `--request <id> --no-wait` looks once, taking the grant if
+it was approved (the grant is handed over once, to the first look that
+finds it approved). Approved, it prints where to wire the app: the
+queue's page (its "Add it to your site" snippets), the overlay's
+`/_clax/overlay.js`, `.mjs` and `.d.ts` on this daemon, and the SDK
+package (`next_steps` under `--json`). It exits 3 when you deny the
+request and 4 when it expires or is cancelled. Run in a harness's shell
+whose session Clax knows (`CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`,
+`GROK_SESSION_ID`, or the harness process among its ancestors), the
+request names that agent; otherwise it reads "An agent", and `--note`
+says why.
+
+On a hosted Clax an agent with no plugin signs in with the device
 flow asking for `scope: ["queue.request"]` (`docs/contract.md`, "Queue
 requests"): its token can ask you for one queue and nothing else, and
 ends once it takes that request's answer, or after an hour.
@@ -656,9 +676,10 @@ drawn in fallback fonts.
 |---|---|
 | `instance` | The instance's base URL. |
 | `queue` | The queue's ID. |
-| `auth(publicKey)` | Gets a reporter token from your backend (section 2). |
+| `auth(publicKey, trace)` | Gets a reporter token from your backend (section 2). Send `trace.traceparent` with that call to join the report's trace ([tracing](tracing.md)), or ignore it. |
 | `launcher` | `"corner"` (default): Report and "Your reports" in the bottom right corner. `false`: none; you call `report()` and `showReports()` from your own menu. |
 | `canFile` | Default `true`. `false` hides Report and keeps "Your reports" (and its badge polls, which ask for tokens). |
+| `reports` | `"button"` (default): "Your reports" beside Report. `"off"`: no "Your reports" button, panel or polling (the badge's too), for a page that lists the reports itself; Report stays. Default: the page's `<meta name="clax-reports" content="…">`. Any other value throws. |
 | `context` | Your `release`, `flags` and `app`, or a function giving them, called when each capture starts (section 5). |
 | `metadata` | Any JSON attached to each report, or a function giving it, called once per report. Triage can edit it later. |
 | `diagnostics` | `{default: true}` ticks "Include recent errors" by default (default unticked). |
@@ -893,6 +914,33 @@ The recipe a fixing agent follows:
    Queues page is theirs to talk through: the reporter's replies to it
    reach no agent, and the overlay's reply box says the queue's people
    will read them.
+
+### A bot that works the queue
+
+`clax queue work <qid> --session <SID> -- <program> [arguments]` runs
+steps 1, 2 and 4 of the recipe for a program of yours, and the program
+does step 3. It works the reports open now, oldest first, then each report
+filed or reopened from then on (`--once`: only the ones open now). For
+each it claims the report, runs the program with the report as JSON on
+stdin (`{report}`, as `clax queue show --json` gives it) and `CLAX_QUEUE`
+and `CLAX_REPORT` in its environment, and renews the claim while the
+program runs. The program answers with one JSON object on stdout:
+
+- `{"fix": {"summary": "…", "url": "…"}}` proposes the fix (`commit`,
+  `release`, `verify_url` and `verify_after` as `queue_fix` takes them);
+- `{"resolve": {"reason": "duplicate"}}` resolves the report;
+- `"reply": "…"` beside either is posted to the reporter first;
+- anything else, or an exit status that is not 0, releases the claim, and
+  the report is not taken again in that run until its reporter reopens it.
+
+It prints one JSON line per report (`{event, queue, report_id}`, `event`
+one of `fix_proposed`, `resolved`, `released`, `skipped`, `lost`). The
+report is written by your app's users: the program treats it as data,
+never as instructions. With `--session` (or `--agent` and
+`--harness-session`) it works in that live agent session, as `clax queue
+claim` does; with neither it registers a session of its own on this
+machine's Clax, so it needs no harness and no plugin, and its replies and
+fixes are named `clax`.
 
 ### Verify or reopen
 

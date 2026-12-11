@@ -21,6 +21,7 @@ pub mod bot;
 pub mod bot_joins;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod bot_surfaces;
+pub mod canonical;
 pub mod confirm;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod conn;
@@ -47,22 +48,32 @@ pub mod loopback;
 pub mod net;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod net_cache;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod otel;
 pub mod peer_user;
 pub mod perf;
 pub mod pushes;
 pub mod remote_drivers;
 pub mod reporter;
+pub mod request_id;
 pub mod seats;
 pub mod settings;
 pub mod site_access;
 pub mod socket_caps;
 pub mod state;
+pub mod stripe_webhook;
 pub mod surface;
+pub mod tailnet;
 #[cfg(test)]
 #[warn(clippy::disallowed_methods)]
 mod test_util;
 pub mod viewer;
 pub mod views;
+/// Pushes to the owner's devices go out over the network: the daemon's.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod web_push;
 pub mod wrap_cache;
+
+pub mod payments;
 
 pub use state::AppState;

@@ -1,9 +1,22 @@
 //! The core `serve` runs, started without a listener (`clax_server::core`).
+//!
+//! In every test target (`tests/integration.rs`): the modules that start a
+//! core of their own take its config from [`cfg`]. The tests here run in
+//! this module's own target.
+#![cfg_attr(
+    clax_split,
+    allow(
+        unused_imports,
+        dead_code,
+        reason = "a test target other than this module's holds `cfg` alone"
+    )
+)]
 
 use clax_server::core::{Core, CoreConfig};
 use tower::ServiceExt;
 
-fn cfg(
+/// The config of a core on `home` with no listener.
+pub(crate) fn cfg(
     home: &std::path::Path,
     web: std::sync::Arc<dyn clax_core::embedded::FileTree>,
     quickstart: bool,
@@ -16,6 +29,10 @@ fn cfg(
         sample: std::sync::Arc::new(clax_sample::Sampler::disabled()),
         web,
         hosted: None,
+        trusted_hosts: Vec::new(),
+        tailscale_identity: false,
+        owner_tailscale_login: None,
+        trusted_host_frames: false,
         require_credential: true,
         bind: std::net::Ipv4Addr::LOCALHOST.into(),
         port: 0,
@@ -25,6 +42,7 @@ fn cfg(
     }
 }
 
+#[cfg(any(not(clax_split), clax_split = "core_start"))]
 #[tokio::test]
 async fn a_core_answers_its_router_with_no_listener_and_writes_no_daemon_json() {
     let dir = tempfile::tempdir().unwrap();
@@ -49,6 +67,7 @@ async fn a_core_answers_its_router_with_no_listener_and_writes_no_daemon_json() 
     core.stop().await;
 }
 
+#[cfg(any(not(clax_split), clax_split = "core_start"))]
 #[tokio::test]
 async fn stopping_a_core_closes_its_store_and_ends_its_streams() {
     let dir = tempfile::tempdir().unwrap();
@@ -75,6 +94,7 @@ async fn stopping_a_core_closes_its_store_and_ends_its_streams() {
 
 /// A core's start makes a new daemon token, and an owner browser session
 /// survives it: only `clax logout` (`DELETE /api/browser-login`) ends one.
+#[cfg(any(not(clax_split), clax_split = "core_start"))]
 #[tokio::test]
 async fn an_owner_browser_session_survives_a_new_daemon_token() {
     let dir = tempfile::tempdir().unwrap();
@@ -100,6 +120,7 @@ async fn an_owner_browser_session_survives_a_new_daemon_token() {
     again.stop().await;
 }
 
+#[cfg(any(not(clax_split), clax_split = "core_start"))]
 #[tokio::test]
 async fn a_daemon_has_no_trim_route() {
     let ts = clax_testkit::TestServer::spawn().await;
@@ -134,6 +155,7 @@ async fn artifacts(core: &Core) -> Vec<serde_json::Value> {
         .clone()
 }
 
+#[cfg(any(not(clax_split), clax_split = "core_start"))]
 #[tokio::test]
 async fn a_fresh_local_home_starts_with_an_empty_gallery() {
     let dir = tempfile::tempdir().unwrap();
@@ -182,6 +204,7 @@ async fn quickstart_approval(core: &Core) -> (serde_json::Value, (u32, String)) 
     (view, (approval.version, approval.by))
 }
 
+#[cfg(any(not(clax_split), clax_split = "core_start"))]
 #[tokio::test]
 async fn a_local_quickstart_keeps_its_declaration_in_force_and_is_not_seeded_again() {
     let dir = tempfile::tempdir().unwrap();
@@ -202,6 +225,7 @@ async fn a_local_quickstart_keeps_its_declaration_in_force_and_is_not_seeded_aga
     core.stop().await;
 }
 
+#[cfg(any(not(clax_split), clax_split = "core_start"))]
 #[tokio::test]
 async fn a_new_release_reaches_an_untouched_local_quickstart_at_start() {
     let dir = tempfile::tempdir().unwrap();
@@ -232,6 +256,7 @@ async fn a_new_release_reaches_an_untouched_local_quickstart_at_start() {
     core.stop().await;
 }
 
+#[cfg(any(not(clax_split), clax_split = "core_start"))]
 #[tokio::test]
 async fn the_switch_off_updates_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -245,6 +270,7 @@ async fn the_switch_off_updates_nothing() {
     core.stop().await;
 }
 
+#[cfg(any(not(clax_split), clax_split = "core_start"))]
 #[tokio::test]
 async fn a_hosted_start_seeds_no_one() {
     let dir = tempfile::tempdir().unwrap();
@@ -259,6 +285,7 @@ async fn a_hosted_start_seeds_no_one() {
     core.stop().await;
 }
 
+#[cfg(any(not(clax_split), clax_split = "core_start"))]
 #[tokio::test]
 async fn a_core_takes_its_price_catalog_url_from_bot_and_fetches_it_at_start() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -310,6 +337,7 @@ async fn a_core_takes_its_price_catalog_url_from_bot_and_fetches_it_at_start() {
 /// The store opens (and migrates) on a blocking thread: while it waits,
 /// here on a lock another connection holds, the core's start is pending
 /// and the runtime's one worker runs everything else.
+#[cfg(any(not(clax_split), clax_split = "core_start"))]
 #[tokio::test]
 async fn opening_the_store_leaves_the_runtime_free() {
     let dir = tempfile::tempdir().unwrap();

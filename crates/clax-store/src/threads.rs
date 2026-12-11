@@ -346,6 +346,11 @@ pub(crate) fn take_in(
     else {
         return Err(CoreError::NotFound);
     };
+    // A routed artifact's threads have no agent owner
+    // ([`Store::set_routed_artifacts`]).
+    if st.routed(&aid) {
+        return Ok(false);
+    }
     tx.execute(
         "UPDATE threads SET target_session_id = ?2 WHERE id = ?1",
         params![tid, sid],
@@ -1571,6 +1576,8 @@ impl Store {
             self.record_audit(tx, ctx, comment_record(&t.artifact_id, &comment))?;
             if comment.author_kind == AUTHOR_VIEWER {
                 insert_mentions(tx, &comment.id, &comment.body)?;
+                // An agent's reply here is no longer the thread's last word.
+                super::inbox::waiting_changed(tx, thread_id)?;
             }
             // A queue's report is reopened by its reopen alone
             // (`Store::reopen_report`), never by a comment.
@@ -2019,6 +2026,9 @@ impl Store {
                 params![thread_id],
             )?;
             let linked = then(tx, &t)?;
+            // Nothing on it waits on anyone now: its replies are read.
+            super::inbox::read_by_resolve(tx, thread_id, &now)?;
+            super::inbox::waiting_changed(tx, thread_id)?;
             if t.status != "resolved" {
                 let mut rec = resolve_record(&now, &t.artifact_id, thread_id, Some(by), linked);
                 if let Some(r) = reason {
@@ -2084,6 +2094,8 @@ impl Store {
             params![thread_id],
         )?;
         if t.status == "resolved" {
+            // An agent's reply that is its last word waits on its people again.
+            super::inbox::waiting_changed(tx, thread_id)?;
             let rec = thread_record(
                 AuditKind::ThreadReopen,
                 &self.now(),
@@ -2207,6 +2219,9 @@ impl Store {
             tx.execute("DELETE FROM comments WHERE thread_id = ?1", params![thread_id])?;
             tx.execute("DELETE FROM bot_follow_ups WHERE thread_id = ?1", params![thread_id])?;
             self.thread_going_tx(tx, thread_id)?;
+            // An agent's reply that was this thread's last word waited on its
+            // people: it waits on no one now, so they hear the new count.
+            super::inbox::waiting_changed(tx, thread_id)?;
             tx.execute("DELETE FROM threads WHERE id = ?1", params![thread_id])?;
             let now = self.now();
             tx.execute(

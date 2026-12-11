@@ -38,8 +38,8 @@ describe("Admin", () => {
     stubFetch({ "GET /api/me/bot": meBot({ role: "admin" }), "GET /api/admin/usage": usage() });
     const m = mount(AdminPage, { tab: "usage" });
     await vi.waitFor(() => expect(m.root.textContent).toContain("Credits spent (paid)"));
-    expect(m.root.querySelector("h2")!.textContent).toBe("Usage");
-    expect(document.title).toBe("Usage · Settings · Clax");
+    expect(m.root.querySelector("h2")!.textContent).toBe("Usage and margin");
+    expect(document.title).toBe("Usage and margin · Settings · Clax");
     expect(m.root.querySelector(".bpg-tabs")).toBeNull();
   });
 });

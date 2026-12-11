@@ -111,6 +111,7 @@ pub mod bot;
 pub mod diag;
 mod instance;
 mod log;
+pub mod payments;
 pub mod repos;
 pub mod sandbox;
 mod store;
@@ -599,7 +600,7 @@ fn shell_page(path: &str) -> bool {
     let segs: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     matches!(
         segs.as_slice(),
-        [""] | ["inbox" | "people" | "tags" | "admin" | "settings" | "me" | "audit"]
+        [""] | ["inbox" | "people" | "tags" | "reports" | "admin" | "settings" | "me" | "audit"]
             | ["settings", _]
             | ["queues"]
             | ["queues", _]
@@ -1019,6 +1020,7 @@ mod tests {
             "/",
             "/inbox",
             "/audit",
+            "/reports",
             "/settings/people",
             "/queues",
             "/queues/01J0000000000000000000000A",

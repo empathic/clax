@@ -31,7 +31,15 @@
 //! (`Sec-Fetch-Site`, `Origin`, `Host`, `X-Clax-Channel`) makes it the owner's.
 //!
 //! Anyone else is the viewer the `clax_viewer` cookie names (a LAN viewer),
-//! or no one.
+//! or no one. With the home's `[serve] tailscale_identity` on, a request that
+//! came through `tailscale serve` with a tailnet user's headers is instead
+//! the viewer that user's login names ([`crate::auth::TailscaleUser`]): a
+//! viewer like any other, never the owner, whatever its login, except the
+//! one login the home's `[serve] owner_tailscale_login` names, matched
+//! exactly ([`crate::auth::TailscaleOwner`]), and, with `[serve]
+//! owner_tailscale_nodes`, only from one of the devices it lists
+//! ([`crate::tailnet`]): that request is a browser of the owner's
+//! ([`Identity::tailnet_owner`]), as one on this machine is.
 //!
 //! A hosted daemon ([`crate::hosted`]) serves the internet, so no request is
 //! from this machine: the owner and events cookies and the `clax_viewer`
@@ -185,6 +193,12 @@ pub enum Browser {
     Extension,
     /// A hosted daemon's session of the owner's row ([`crate::hosted`]).
     HostedOwner,
+    /// The owner's tailnet login through `tailscale serve` (the home's
+    /// `[serve] owner_tailscale_login`; [`crate::auth::TailscaleOwner`]): a
+    /// browser of the owner's on another device that answers no
+    /// confirmation, since a process of this machine can forge the headers
+    /// that name it.
+    TailnetOwner,
 }
 
 impl Browser {
@@ -248,6 +262,19 @@ pub struct Identity {
     /// ([`crate::agent::PersonDevice`]): the request is that person's, as
     /// their browser's would be.
     pub device: Option<clax_store::hosted::SessionViewer>,
+    /// The tailnet user `tailscale serve` names
+    /// ([`crate::auth::TailscaleUser`], set only on a request it trusts):
+    /// the viewer its login names stands where a `clax_viewer` cookie's
+    /// would ([`cookie`] is `None` there). A viewer's identity only: the
+    /// token rules, and so what the request may do, are unchanged.
+    ///
+    /// [`cookie`]: Identity::cookie
+    pub tailscale: Option<crate::auth::TailscaleUser>,
+    /// The request's tailnet user is the owner's login (the home's `[serve]
+    /// owner_tailscale_login`; [`crate::auth::TailscaleOwner`]): a browser
+    /// of the owner's, as one on this machine is, and its owner and events
+    /// cookies count as they do here. Never set without that marker.
+    pub tailnet_owner: bool,
 }
 
 use crate::headers::SESSION_HEADER;
@@ -282,6 +309,8 @@ impl Identity {
                 .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"agent")),
             hosted_viewer: None,
             device: None,
+            tailscale: None,
+            tailnet_owner: false,
         }
     }
 
@@ -298,9 +327,24 @@ impl Identity {
         let session = extensions
             .get::<crate::local_trust::OwnerSession>()
             .filter(|_| crate::local_trust::session_counts(headers, extensions));
+        // A tailnet user is the viewer its login names, whatever viewer
+        // cookie the browser also holds.
+        let tailscale = extensions
+            .get::<crate::auth::TailscaleUser>()
+            .filter(|_| !id.grant_header)
+            .cloned();
+        // The owner's tailnet login is a browser of the owner's, not a
+        // viewer (one that answers no confirmation: [`Browser::TailnetOwner`]),
+        // on a request no other origin made.
+        let tailnet_owner = !id.grant_header
+            && tailscale.is_some()
+            && extensions.get::<crate::auth::TailscaleOwner>().is_some()
+            && !crate::viewer::fetched_from_elsewhere(headers);
+        let tailscale = tailscale.filter(|_| !tailnet_owner);
         let browser = match session {
             Some(m) if m.session.is_some() => Browser::Session,
             Some(_) => Browser::InProcess,
+            None if tailnet_owner => Browser::TailnetOwner,
             None if !id.grant_header
                 && extensions.get::<crate::extension::ViaExtension>().is_some() =>
             {
@@ -310,13 +354,23 @@ impl Identity {
         };
         let id = Identity {
             local,
+            tailnet_owner,
             owner_cookie: session.is_some_and(|m| m.owner),
-            events_cookie: session.is_some_and(|m| m.events),
+            // The owner's tailnet browser holds no owner browser session
+            // (a login code opens one only on this machine), so it reads
+            // the event streams as one would.
+            events_cookie: session.is_some_and(|m| m.events) || tailnet_owner,
             browser,
             grant: extensions.get::<crate::agent::VerifiedGrant>().cloned(),
             device: extensions
                 .get::<crate::agent::PersonDevice>()
                 .map(|d| d.who.clone()),
+            cookie: if tailscale.is_some() || tailnet_owner {
+                None
+            } else {
+                id.cookie
+            },
+            tailscale,
             ..id
         };
         match extensions.get::<crate::hosted::HostedRequest>() {
@@ -349,16 +403,21 @@ impl Identity {
     }
 
     /// Whether the request names a viewer of its own: a `clax_viewer`
-    /// cookie, or a hosted session's viewer.
+    /// cookie, a hosted session's viewer, or a tailnet user.
     pub fn names_viewer(&self) -> bool {
-        self.cookie.is_some() || self.hosted_viewer.is_some()
+        self.cookie.is_some() || self.hosted_viewer.is_some() || self.tailscale.is_some()
     }
 
     /// The viewer the request's own credential names: a hosted session's,
-    /// else the `clax_viewer` cookie's when it has a row.
+    /// a tailnet user's (made on first use, its name Tailscale's:
+    /// [`Store::tailscale_viewer`]), else the `clax_viewer` cookie's when
+    /// it has a row.
     pub fn cookie_viewer(&self, st: &Store) -> clax_core::Result<Option<Viewer>> {
         if let Some(v) = &self.hosted_viewer {
             return Ok(Some(v.clone()));
+        }
+        if let Some(u) = &self.tailscale {
+            return st.tailscale_viewer(&u.login, u.name.as_deref()).map(Some);
         }
         match &self.cookie {
             Some(c) => st.get_viewer(c),

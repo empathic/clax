@@ -434,7 +434,7 @@ fn show(cli: &crate::Cli, c: &Client, id: &str) -> anyhow::Result<()> {
         out.push(field("gone", "its source no longer exists".into()));
     }
     let url = i["url"].as_str().unwrap_or("/");
-    out.push(field("url", term::clean_line(&c.browser_url(url))));
+    out.push(field("url", term::clean_line(&c.public_url(url))));
     out.push(String::new());
     match i["kind"].as_str().unwrap_or_default() {
         "question" => {
@@ -467,7 +467,7 @@ fn show(cli: &crate::Cli, c: &Client, id: &str) -> anyhow::Result<()> {
             if q["status"] == "open" {
                 out.push(format!(
                     "answer it at {}",
-                    term::clean_line(&c.browser_url(url))
+                    term::clean_line(&c.public_url(url))
                 ));
             }
         }

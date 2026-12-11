@@ -268,7 +268,12 @@ pub async fn run(
     }
     let mut tools = ClaxTools::new(client.clone(), String::new(), None, home.log_path())
         .with_plugin_version(plugin_version)
-        .with_git(git);
+        .with_git(git)
+        .with_public_base(
+            clax_core::config::HomeConfig::load(home.root())
+                .ok()
+                .and_then(|c| c.serve_canonical_origin().ok().flatten()),
+        );
     if let Some(probe) = upgrade_hold {
         tools = tools.with_upgrade_hold(probe);
     }

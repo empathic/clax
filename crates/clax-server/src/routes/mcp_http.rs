@@ -154,7 +154,8 @@ pub fn tools(state: &AppState) -> ClaxTools {
         state.browser_base.clone(),
         None,
         state.home.log_path(),
-    );
+    )
+    .with_public_base(state.canonical_origin.as_deref().map(str::to_string));
     if cfg!(target_arch = "wasm32") {
         tools.with_opener(clax_mcp::tools::Opener::Off)
     } else {

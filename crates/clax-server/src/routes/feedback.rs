@@ -247,7 +247,7 @@ fn agent_base(s: &AppState, grant: bool, headers: &HeaderMap) -> String {
         .filter(|h| !h.is_empty());
     match host {
         Some(h) if grant => format!("http://{h}"),
-        _ => s.browser_base.clone(),
+        _ => s.public_base(),
     }
 }
 

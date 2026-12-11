@@ -141,6 +141,7 @@ pub mod linked;
 pub mod live;
 pub mod migrations;
 pub mod net_grants;
+pub mod orders;
 pub mod passkeys;
 pub mod people;
 #[cfg(test)]
@@ -272,6 +273,12 @@ pub struct Store {
     resumed_at: Mutex<String>,
     /// Each GitHub member's caps ([`Store::set_member_caps`]).
     member_caps: RwLock<Option<github::MemberCaps>>,
+    /// The artifacts whose comments an outside route carries
+    /// ([`Store::set_routed_artifacts`]): sent to no agent session.
+    routed: RwLock<clax_core::config::RoutedArtifacts>,
+    /// The apps home declares ([`Store::set_apps`]): what a queue's and an
+    /// install's origins expand to.
+    apps: RwLock<Arc<clax_core::apps::Apps>>,
     /// ClaxBot's settings the daemon's configuration sets, laid over the
     /// stored ones on every read ([`Store::set_bot_overrides`]).
     bot_overrides: RwLock<Arc<bot_settings::Overrides>>,
@@ -461,6 +468,8 @@ impl Store {
             pushed_listener: RwLock::new(None),
             resumed_at: Mutex::new(stamp(clock.now())),
             member_caps: RwLock::new(None),
+            routed: RwLock::new(clax_core::config::RoutedArtifacts::Listed(Vec::new())),
+            apps: RwLock::default(),
             bot_overrides: RwLock::default(),
             base_url_policy: RwLock::default(),
             #[cfg(test)]
@@ -928,6 +937,26 @@ fn migrate_steps(
     }
     {
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if migrations::adopt_wip_tailscale(&tx)? {
+            tx.commit()?;
+            tracing::warn!(
+                "renumbered a database from a wip/bdelanghe build (tailnet logins at 40, 55 or 60)"
+            );
+        }
+    }
+    {
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some((from, to)) = migrations::adopt_wip_queues(&tx)? {
+            tx.commit()?;
+            tracing::warn!(
+                from,
+                to,
+                "renumbered a database from a wip/bdelanghe build (queue migrations at 63 to 66)"
+            );
+        }
+    }
+    {
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if let Some((from, to)) = migrations::adopt_earlier_flutter_app(&tx, numbering)? {
             tx.commit()?;
             tracing::warn!(
@@ -944,7 +973,8 @@ fn migrate_steps(
         let version: u32 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         check(version)?;
         if version == known {
-            return Ok(());
+            drop(tx);
+            return migrations::restore_wip_tailscale(conn);
         }
         report(&backfill::Progress {
             phase: backfill::Phase::Migrating,

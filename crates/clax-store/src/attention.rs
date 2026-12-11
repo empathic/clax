@@ -14,6 +14,11 @@ pub struct Person {
     pub display_name: Option<String>,
     /// The latest version this person viewed at the artifact's latest URL. Public (spec §14).
     pub seen: Option<u32>,
+    /// The tailnet login that names this viewer, whose name is then
+    /// Tailscale's, not typed ([`clax_core::model::Viewer::tailscale_login`]);
+    /// left out for every other viewer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tailscale_login: Option<String>,
 }
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct AgentView {
@@ -24,6 +29,11 @@ pub struct AgentView {
     /// agent's name (and `harness` its harness).
     pub name: Option<String>,
     pub live: bool,
+    /// When it last acted on the artifact: the newest of its versions of it,
+    /// its replies on its threads and its watch of it, else when its session
+    /// started. A browser keeps an ended agent that replied a moment ago
+    /// among the active ones by it.
+    pub active_at: String,
     /// Whose agent it is (§10, §11 "Display"): names are not filtered (§21.9).
     pub person: AgentPerson,
     /// For a session of another Clax (signed in by device code), whose
@@ -143,7 +153,7 @@ macro_rules! people_sql {
             "WITH arts(id, owner) AS (",
             $arts,
             ")
-            SELECT x.aid, v.public_id, v.display_name, s.seen_n
+            SELECT x.aid, v.public_id, v.display_name, s.seen_n, v.tailscale_login
               FROM (SELECT DISTINCT a.id AS aid, c.author_public_id AS p
                       FROM arts a
                      CROSS JOIN threads t ON t.artifact_id = a.id
@@ -156,8 +166,9 @@ macro_rules! people_sql {
     };
 }
 
-/// Agents of `arts`: its owner, its watchers and the sessions that published
-/// a version of it, at most `:limit` per artifact. `relay`: a session of
+/// Agents of `arts`: its owner, its watchers, the sessions that published
+/// a version of it and the sessions that replied on its threads (an agent
+/// reply carries its session), at most `:limit` per artifact. `relay`: a session of
 /// another Clax (its grant is a device sign-in's), whose watch may name the
 /// local agent it relays for (`relay_name`, `relay_harness`). `live`: a send can reach
 /// it (live, and the owner or a watcher), as `live_agent` checks. Activity:
@@ -173,7 +184,11 @@ macro_rules! agents_sql {
                 SELECT a.id, a.owner, a.owner FROM arts a WHERE a.owner IS NOT NULL
                 UNION SELECT a.id, a.owner, w.session_id FROM arts a CROSS JOIN watches w ON w.artifact_id = a.id
                 UNION SELECT a.id, a.owner, v.session_id FROM arts a CROSS JOIN versions v ON v.artifact_id = a.id
-                       WHERE v.session_id IS NOT NULL),
+                       WHERE v.session_id IS NOT NULL
+                UNION SELECT a.id, a.owner, c.via_session_id FROM arts a
+                       CROSS JOIN threads t ON t.artifact_id = a.id
+                       CROSS JOIN comments c ON c.thread_id = t.id
+                       WHERE c.via_session_id IS NOT NULL),
             ranked AS (
                 SELECT k.aid, s.id, s.agent_handle, s.harness, s.name, s.person,
                        (SELECT w.relay_name FROM watches w WHERE w.session_id = s.id AND w.artifact_id = k.aid) AS relay_name,
@@ -188,8 +203,8 @@ macro_rules! agents_sql {
                            COALESCE((SELECT w.created_at FROM watches w WHERE w.session_id = s.id AND w.artifact_id = k.aid), ''),
                            s.started_at) AS active_at
                   FROM rel k CROSS JOIN sessions s ON s.id = k.sid)
-            SELECT aid, agent_handle, harness, live, name, person, relay_name, relay_harness, relay, id, hsk, gr FROM
-              (SELECT aid, agent_handle, harness, live, name, person, relay_name, relay_harness, relay, id, hsk, gr,
+            SELECT aid, agent_handle, harness, live, name, person, relay_name, relay_harness, relay, id, hsk, gr, active_at FROM
+              (SELECT aid, agent_handle, harness, live, name, person, relay_name, relay_harness, relay, id, hsk, gr, active_at,
                       ROW_NUMBER() OVER (PARTITION BY aid ORDER BY live DESC, active_at DESC, id) AS rn
                  FROM ranked)
              WHERE rn <= :limit ORDER BY aid, rn"
@@ -433,6 +448,7 @@ fn participants_in(c: &Connection, aid: Option<&str>) -> Result<BTreeMap<String,
             public_id: r.get(1)?,
             display_name: r.get(2)?,
             seen: r.get(3)?,
+            tailscale_login: r.get(4)?,
         });
     }
     drop(rows);
@@ -460,6 +476,7 @@ fn participants_in(c: &Connection, aid: Option<&str>) -> Result<BTreeMap<String,
             harness: relay_harness.unwrap_or(r.get(2)?),
             name: relay_name.or(r.get(4)?),
             live: r.get(3)?,
+            active_at: r.get(12)?,
             person,
             via,
             wakes: None,

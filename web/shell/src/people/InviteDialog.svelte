@@ -6,8 +6,10 @@
   // a new person by name, or another machine of the owner's (**Me**), at a
   // preset (Collaborator by default). Made, it shows the `clax connect`
   // command (its code is shown this once), "expires in 24 h, one use", the
-  // LAN warning and, beside the first invite, the `*unconnected` switch
-  // (§9.6). A daemon listening on loopback only answers `not_on_lan`, whose
+  // LAN warning (unless the invite is `encrypted`: made under a trusted
+  // host, its command names `https`) and, beside the first invite, the
+  // `*unconnected` switch (§9.6). A daemon listening on loopback only,
+  // asked under no trusted host, answers `not_on_lan`, whose
   // message says how to restart it; no invite is made then. Opened, the
   // keyboard's focus is on Name; made, on Copy. A hosted daemon's invite is
   // a link to send, which the person opens in their browser, with no LAN
@@ -68,7 +70,7 @@
     <p class="lead">On {made.person.display_name ? `${made.person.display_name}'s` : "your other"} machine, run:</p>
     <div class="cmd"><code>{made.command}</code><button type="button" onclick={copy}>{copied ? "Copied" : "Copy"}</button></div>
     <p class="meta">Expires in {expiresIn(made.expires_at, now ?? new Date())}, one use. The code is shown this once.</p>
-    <p class="warn">Use a trusted LAN: Clax traffic is not encrypted.</p>
+    {#if !made.encrypted}<p class="warn">Use a trusted LAN: Clax traffic is not encrypted.</p>{/if}
     {#if first}<UnconnectedSwitch sw={unconnected} onChanged={onSwitched} />{/if}
   {:else}
     <form onsubmit={create}>

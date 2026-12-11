@@ -27,6 +27,8 @@
     hint?: string;
     /** Listed under its page's heading: its title leaves the page out. */
     grouped?: boolean;
+    /** Listed under "Waiting on you": the row says in a word what it asks (Answer, Decide, Reply). */
+    asks?: boolean;
   };
   const p: Props = $props();
   // A reply's or a question's text shows its Markdown syntax taken away once the module is here.
@@ -36,6 +38,8 @@
   // An approval request stays unread until it is decided (spec 2026-10-08 §9.5).
   const undecided = $derived(!p.item.read && approvalOf(p.item)?.status === "open");
   const mark = $derived(undecided ? "Unread until decided" : p.item.read ? "Mark unread" : "Mark read");
+  const ASK_WORDS: Partial<Record<InboxItem["kind"], string>> = { question: "Answer", approval: "Decide", reply: "Reply" };
+  const ask = $derived(p.asks ? ASK_WORDS[p.item.kind] : undefined);
   const released = $derived(p.item.kind === "ended" ? p.item.ended?.threads ?? [] : []);
   const KIND_NAMES = { reply: "Reply", version: "Version", published: "Published", question: "Question", finished: "Finished", approval: "Approval", connection: "Connection", ended: "Ended", push: "Push", remote_request: "Connect a Clax", queue_request: "Queue request", access: "Added to a queue" } as const;
   // One path per kind (an SVG fragment would need the runtime's SVG templates).
@@ -62,6 +66,7 @@
       <span class="sr">{KIND_NAMES[p.item.kind]}:</span>
     </span>
     <span class="main">
+      {#if ask}<span class="ask">{ask}<span class="sr">:</span></span>{/if}
       <span class="title" id={`irow-${p.item.id}`}>{title}{#if p.item.linked}{" "}<span class="link-tag" data-unlinked={p.item.linked.unlinked ? "" : undefined} title={p.item.linked.unlinked ? `From ${p.item.linked.remote}; no longer linked` : `Linked to ${p.item.linked.remote}`}>{p.item.linked.remote}{p.item.linked.unlinked ? " · unlinked" : ""}</span>{/if}</span>
       {#if text}<span class="text" data-gone={p.item.gone ? "" : undefined} data-wrap={p.item.kind === "ended" ? "" : undefined}>{text}</span>{/if}
       {#if p.hint}<span class="hint">{p.hint}</span>{/if}
@@ -87,6 +92,7 @@
     .irow[data-unread] .ico { color: var(--agent-ink); }
     .irow .main { display: grid; gap: 1px; min-width: 0; }
     .irow .title { overflow-wrap: anywhere; color: var(--muted); }
+    .irow .ask { justify-self: start; padding: 0 7px; border-radius: 999px; font: 600 11px/17px var(--font); color: var(--agent-ink); border: 1px solid var(--border); white-space: nowrap; }
     .irow .link-tag { display: inline-block; margin-left: 2px; padding: 0 7px; border-radius: 999px; font: 600 11px/17px var(--font); color: var(--muted); background: var(--hover); border: 1px solid var(--border); white-space: nowrap; vertical-align: 1px; }
     .irow .link-tag[data-unlinked] { font-weight: 500; font-style: italic; }
     .irow[data-unread] .title { color: var(--fg); font-weight: 600; }

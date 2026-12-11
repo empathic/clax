@@ -1770,6 +1770,34 @@ app's versions with the bundle each carries.
   /api/hosted/apps`. Who may change an artifact's sharing is as in a
   browser: its owner, or the person who made it; editors publish but do
   not share.
+- **Grants by GitHub login.** A share (`PUT …/shares {github_login,
+  access}`) and a queue invite (`PUT /api/queues/<qid>/members
+  {github_login, role}`) go to the GitHub account the login names when
+  they are made, never to the login: the daemon asks GitHub (`GET
+  /users/<login>` at the GitHub OAuth App's API base, with its client ID
+  and secret, and again without them when GitHub refuses them: the
+  endpoint is public) before it keeps anything, and keeps the account's
+  numeric ID. `PUT …/shares {id, access}` changes the access of the share
+  with that ID alone (404 for none) and asks GitHub nothing, so a
+  waiting share keeps the account, or legacy login, it was given to; the
+  sharing dialog changes access this way. An account that has signed in here (matched by that ID) is given
+  the access at once; any other's waits, and binds at that account's
+  first GitHub sign-in under whatever login it has by then. A login
+  renamed and taken by someone else carries nothing to them. The login is
+  shown as GitHub spells it (`github_login`). Only whoever may make the
+  grant causes a lookup, and only for a well-formed login (400
+  `invalid_login` asks nothing); a hosted daemon allows each person 20
+  lookups at once and one more every 30 seconds (429 `rate_limited`).
+  400 `unknown_github_login` for a login no GitHub user holds (or an
+  organization's); 503 `github_unavailable` when GitHub does not answer;
+  409 `github_sign_in_off` where no one signs in with GitHub; 400
+  `github_login_moved` when a grant already waits under the login for the
+  account that held it before (remove it first). Every error keeps
+  nothing. A share or invite waiting from before this (schema 77) names
+  no account: it still binds to whoever first signs in with its login,
+  and is listed with `legacy: true` (sharing or adding the login again
+  ties it to the account GitHub names then). `GET …/sharing`'s `people`
+  carry `legacy` too.
 - **Reads from a device.** On `GET /api/artifacts/<id>/head`, `GET
   …/versions/<n>`, `GET …/versions/<n>/bundle`, `GET
   …/versions/<n>/files/<path>`, `GET …/threads` (`since` included), `GET
@@ -2601,6 +2629,16 @@ led by its author, its first three lines until **Show all**; as everywhere,
 a reading that would leave out a word shows the comment as its text, so
 nothing withheld is hidden from the approver.
 
+**Auto-send.** The threads panel's **Send new comments to <agent>** box,
+off by default, is this viewer's choice per artifact, remembered in the
+browser (`clax.autoSend.<artifact ID>`, as the chosen target is). While it is
+on, a thread the viewer creates (on a spot or on the whole artifact) is sent
+as soon as it is posted, as a press of Send would send it: to the chosen
+target, else to the viewer's own most recently active live agent, which
+becomes the target. With no agent to name the thread stays plain: an
+auto-send never goes out without naming an agent. It is the shell's: the
+daemon sees an ordinary send.
+
 A drag in comment mode that starts where no text is under the pointer (empty
 space, padding, an image, a canvas, an inline SVG), or any drag with Shift
 held, draws a rectangle instead of selecting text; a drag that starts over
@@ -2937,6 +2975,27 @@ artifact's Send reaches an agent once it watches. Every way out of the
 dialog once the artifact is made opens it, a Close while Create is in
 flight included, once Create answers.
 
+### Threads as Web Annotations
+
+`GET /api/artifacts/<aid>/threads/<tid>/annotation` serves the thread as
+W3C Web Annotations (<https://www.w3.org/TR/annotation-model/>), read-only,
+as `application/ld+json; profile="http://www.w3.org/ns/anno.jsonld"`. It is
+made from the thread's view as `GET …/threads/<tid>` serves it to the same
+reader, so it withholds what that view withholds. The thread is an
+`AnnotationPage` (`id` `/a/<aid>?thread=<tid>`); each comment is an item,
+oldest first, with `id` the page's and `#<comment ID>`, a `TextualBody`
+(none for a withheld comment), a `creator` (`Person` for a viewer,
+`Software` for an agent, by `author_name`) and `created`. The first is
+`commenting` on the anchor; each later one is `replying`, its `target` the
+first's `id`. The anchor's `target` is the anchored version's URL
+(`/a/<aid>/v/<n>`), which never changes, narrowed when the anchor names a
+place: a `CssSelector` of its `selector`, refined by a `TextQuoteSelector`
+of its `quote`, `prefix` and `suffix` when it quotes text, or by a
+media-fragment `FragmentSelector` (`xywh=percent:`) of a drawn `area`; a
+`FragmentSelector` of a custom anchor's `custom_name`. A page other than
+the version's `index.html` is named by `clax:file`. A whole-artifact anchor,
+or one whose selector is withheld, targets the version URL itself.
+
 ### Reopening and deleting threads
 
 `POST /api/artifacts/<aid>/threads/<tid>/reopen` sets a thread back to open
@@ -3036,6 +3095,34 @@ trusted: the request names no viewer. An owner credential decides who a
 request speaks for, not what it may do: the owner cookie alone has a
 viewer's level (`interact` once the owner has a name), and only the token
 raises it (see "Security model").
+
+A tailnet user is named by Tailscale instead, when the home's `[serve]
+tailscale_identity` is on (see `[serve]` under "`config.toml`"). `tailscale
+serve` adds `Tailscale-User-Login` (such as `alex@github`) and
+`Tailscale-User-Name` to each request of a tailnet user, and removes any
+copy a client sends. Those headers count only on a request whose peer is a
+loopback address (the proxy on this machine) and whose `Host` is a name in
+`[serve] trusted_hosts` (it came through the proxy), and only when the
+request carries one login header that is 1 to 256 bytes with no whitespace
+or control character; a value `tailscale serve` sends RFC 2047 encoded
+(`=?utf-8?q?...?=`, for text that is not ASCII) is decoded. On any other
+request, a LAN client's or a local process's naming another host, they are
+ignored, as they are with the setting off. Such a request is the viewer its
+login names, whatever `clax_viewer` cookie it also carries: one viewer per
+login, made on first use with a public ID of its own that it keeps, never
+the owner and never a connected person, however its login reads. Its
+display name is Tailscale's: `Tailscale-User-Name` when a viewer may take it
+(a name that does not look like the owner's, a connected person's or a live
+agent's; see "Names"), else the login, else none, updated whenever
+Tailscale's changes. No viewer cookie is minted for it, `PUT
+/api/viewers/me` is 409 `name_from_tailscale` (a typed name never replaces
+Tailscale's), and every view of it (`GET /api/viewers/me`, `GET
+/api/viewers?ids=`, `participants.people`) carries `tailscale_login`, the
+login, so the shell can show the name as Tailscale's. Its comments carry its
+public ID in `author_public_id` and its name in `author_name`. It is an
+identity, not a credential: the token rules are unchanged, so a tailnet
+user is a viewer as a named viewer cookie's is (`interact`), is never served
+the token or the owner cookie, and cannot publish.
 
 The owner's public ID is stable across browsers and the CLI; its display
 name is the one `PUT /api/viewers/me` sets from any of them (the shell's
@@ -3369,7 +3456,8 @@ batches from before senders were recorded) reads the same way, whoever
 wrote it.
 
 Comments name their author: a comment view carries `author_public_id`, the
-viewer's public ID when a viewer cookie wrote it, `null` for agent comments,
+viewer's public ID when a viewer cookie or a tailnet user (above) wrote it,
+`null` for agent comments,
 for comments written without a viewer, and for comments written before
 authors were recorded. A viewer comment mentions a viewer by `@` and that
 viewer's whole display name, in any case, not preceded by a letter or digit
@@ -3409,14 +3497,16 @@ hold yet fetches that card, with `?artifact=<aid>` on both routes.
 
 ```json
 {
-  "people": [{"public_id": "u_…", "display_name": "Alex", "seen": 3}],
+  "people": [{"public_id": "u_…", "display_name": "Alex", "seen": 3,
+              "tailscale_login": "alex@github"}],
   "agents": [{"handle": "a_…", "harness": "claude", "live": true, "name": "clax-claude",
               "person": {"public_id": null, "name": "Alex", "owner": true}}]
 }
 ```
 
 `people` are the viewers who wrote a comment on the artifact, oldest viewer
-first, each with its public seen mark (`null` for none). `agents` are the
+first, each with its public seen mark (`null` for none), and, for a viewer
+a tailnet login names, `tailscale_login` (left out for every other viewer). `agents` are the
 artifact's owner session, its watchers and the sessions that published its
 versions, at most 10. Each is named by its agent handle (`a_` and 22
 lowercase hex digits, assigned once per session), never by session ID.
@@ -4769,9 +4859,9 @@ its members and its service grants:
 | `GET /api/queues` | | `{queues: [{id, name, origins, reporters_see, created_at, role, member}]}`, oldest first: the queues the caller made or is a member of; for the owner and the instance's administrators, every live queue, `role` `admin` and `member` false where they are no member (an agent's `queue_list` reads its person's queues alone, without `member`) |
 | `POST /api/queues` | `{name, origins?, reporters_see?}` | 201 `{queue}`: the caller is its maker, listed first among its members as `admin`; a connected person who administers nothing makes one only while `queues.members_create` is on (below), else 403 `queues_admin_only` |
 | `PATCH /api/queues/<qid>`, `DELETE /api/queues/<qid>` | `{name?, origins?, reporters_see?}` | `{queue}`; 204 |
-| `GET /api/queues/<qid>/members` | | `{members: [{public_id, name, role, maker, owner}], pending: [{id, github_login, role, created_at}], github_logins}`: the maker first (`maker` true, always `admin`), then in the order they were added; `owner` marks the owner, whose `public_id` is their viewer's (`*owner` before they have one). `pending`: the GitHub logins added who have not signed in here yet, oldest first; `github_logins` (`true` on a hosted Clax, where people sign in with GitHub) says whether adding by login is offered |
+| `GET /api/queues/<qid>/members` | | `{members: [{public_id, name, role, maker, owner, reads_reports}], pending: [{id, github_login, role, created_at, legacy}]}`: the maker first (`maker` true, always `admin`), then in the order they were added; `owner` marks the owner, whose `public_id` is their viewer's (`*owner` before they have one). `reads_reports` is `false` for a member whose rights here hold no Comments `read` on a hosted Clax: the triage routes refuse them (403 `not_permitted`) until the owner gives them that right, since a person's rights, not their queue role, bound what they read; `true` for the owner and on a local Clax. `pending`: the GitHub logins added who have not signed in here yet, oldest first, each as GitHub spells it; `legacy` marks one added before invites named the GitHub account (it binds to whoever first signs in with the login; adding the login again ties it to the account); `github_logins` (`true` where people sign in with GitHub: a hosted Clax with GitHub sign-in, or a local one with `[github]`) says whether adding by login is offered |
 | `PUT /api/queues/<qid>/members/<public_id>`, `DELETE` the same | `{role}` (`admin` or `triage`) | 204: adds a connected, unrevoked person, or the owner (`*owner` or the owner's public ID), or changes their role; removes one. 404 `not_found` for anyone else; 400 `queue_maker` for the maker, who stays its admin |
-| `PUT /api/queues/<qid>/members` | `{github_login, role}` | 201 `{member}` (as `members` lists one) when a GitHub account with that login (a leading `@` dropped, any case) has signed in here: its person, or the owner, is a member at once at `role`, or takes it; else 201 `{invite: {id, github_login, role, created_at}}` (as `pending` lists one), which that account's first GitHub sign-in here makes a membership (adding it again changes its role). 400 `invalid_login`, `queue_maker` (the maker's login); 429 `limit_reached` (100 waiting); 404 `not_found` for a blocked account's or a revoked person's; 409 `github_sign_in_off` where no one signs in with GitHub (a local Clax, or a hosted one without GitHub sign-in; `github_logins` false), keeping nothing. An invite is to the login, not to the account: whichever account holds that login when it signs in becomes the member, and an invite waits until it is removed |
+| `PUT /api/queues/<qid>/members` | `{github_login, role}` | The login (a leading `@` dropped, any case) is first asked of GitHub ("Grants by GitHub login"), and the grant is the account it names now. 201 `{member}` (as `members` lists one) when that account (by its numeric ID) has signed in here: its person, or the owner, is a member at once at `role`, or takes it; else 201 `{invite: {id, github_login, role, created_at, legacy}}` (as `pending` lists one), which that account's first GitHub sign-in here makes a membership, under whatever login it has then (adding it again changes its role). 400 `invalid_login`, `unknown_github_login`, `github_login_moved`, `queue_maker` (the maker's login), `limit_reached` (100 waiting); 404 `not_found` for a blocked account's or a revoked person's; 409 `github_sign_in_off` where no one signs in with GitHub (as `github_logins` says); 429 `rate_limited`; 503 `github_unavailable`. Every error keeps nothing |
 | `DELETE /api/queues/<qid>/members/pending/<id>` | | 204: removes a login still waiting (`pending`'s `id`); one that is none changes nothing |
 | `GET /api/queues/<qid>/people?q=<text>` | | `{people: [{public_id, name, avatar_url, owner}]}`: at most 20 of the people an admin may add, the owner first, then by name: the owner and the connected, unrevoked people (a hosted Clax's members) whose name holds `q` ignoring case, or whose public ID is `q`; `avatar_url` their linked GitHub account's. Nothing else of a person (`GET /api/people` stays the owner's). A blank `q` finds no one; one over 100 characters is 400 `invalid_argument` |
 | `GET /api/queues/<qid>/service-grants`, `POST` the same `{name}`, `DELETE …/<gid>` | | as in "Report queue routes" below |
@@ -5041,7 +5131,7 @@ tools" says; 404 `not_a_member` otherwise):
 
 | Route | Body | Answer |
 |---|---|---|
-| `GET /api/queues/<qid>/reports?state=&order=&cursor=` | | `{reports, next}`; `state` one of the five states or `active`; 400 `invalid_state` for another; `order` `oldest` (the default: in order of arrival) or `newest` (the latest filed first, each page after `cursor` holding the ones filed before it); 400 `invalid_query` for another |
+| `GET /api/queues/<qid>/reports?state=&order=&cursor=` | | `{reports, next}`; `state` one of the five states or `active`; 400 `invalid_state` for another; `order` `oldest` (the default: in order of arrival) or `newest` (the latest filed first, each page after `cursor` holding the ones filed before it); 400 `invalid_query` for another. A report's `claim`, while a live lease holds it, is `{holder_name, expires_at, person_name?}`: `holder_name` the claiming session's name (or harness), and on a member's read, when that session is a person's agent, `person_name`, the display name of the person it acts for; a reporter's read never carries `person_name` |
 | `POST …/reports/<tid>/fix` | `{summary, url?, commit?, release?, verify_url?, verify_after?, fence?, preview?}` | `{report}`, and with `preview: true` its `ticket` (above; 400 `no_preview_origins` when the queue lists no pattern), `fix_proposed`: the summary is posted as the writer's comment, the lease ends (`queue.release`, reason `fix_proposed`); an agent needs its live lease, a person none; 400 `invalid_fix` (blank summary, summary over 4 KiB, a `url` or `verify_url` not http(s) or over 2048 bytes, `commit`, `release` or `verify_after` over 256 bytes); 409 `not_claimable` for a `verified` or `resolved` report |
 | `POST …/reports/<tid>/verify` | `{note?}` | `{report}`, `verified`, on the reporter's behalf and recorded as the person's; a person's alone (403 `not_for_agents`); 409 `not_fix_proposed` |
 | `POST …/reports/<tid>/reopen` | `{body}` | `{report}`, `open`, as the reporter's reopen; a person's alone (403 `not_for_agents`); 409 `not_fix_proposed` |
@@ -5146,7 +5236,7 @@ owner and each connected person who is not revoked; agents 403
 A report is read and written through its queue alone. The thread listings
 (`GET /api/artifacts/<id>/threads`, `GET /api/threads`, `comments_read`
 without `thread_id`) leave reports out, and every route of one thread
-(`GET`, `DELETE`, `/clip`, `/comments`, `/resolve`, `/reopen`, `/send`,
+(`GET`, `DELETE`, `/annotation`, `/clip`, `/comments`, `/resolve`, `/reopen`, `/send`,
 `/handoff`, and so `comments_read` with its `thread_id`, `comments_reply`
 and `comments_resolve`) answers 409 `queue_report` for a report, its `error`
 naming the report's `queue_id`. A comment on a report that is delivered to
@@ -5720,6 +5810,23 @@ The line:
 
 The title is put on one line, double quotes become single quotes, and it is
 cut to 80 characters.
+
+### Chitin doorbells
+
+A local daemon started with `CLAX_CHITIN_AS` set to a chitin title (a
+declared daemon, e.g. `clax`) publishes each thread change as a content-free
+topic event, `chitin publish --as <title> [--dataref <ref>] <topic> <type>
+<subject>`. `chitin` comes from `CLAX_CHITIN_BIN` when that is set, else from
+the daemon's `PATH`. The topic is `clax.thread.<artifact id>` and the subject
+is `t-<thread id>`. The type is `comment` for a new thread, `reply` for a
+later comment and `resolved` for a resolve. The dataref of a comment or reply
+is `c:` plus the first 24 hex digits of the SHA-256 of the comment's ID; a
+resolve has none. No body, author or anchor is published: a seat woken by the
+event reads the thread through the routes above, with its own rights. After a
+restart, the daemon may announce a later change to a thread that still has
+one comment as `comment` again. Unset or empty `CLAX_CHITIN_AS`, a hosted
+daemon, or no `chitin` publishes nothing. A publish that fails or runs past
+5 s is logged and dropped; the delivery tiers above are unchanged.
 
 ### What the person sees
 
@@ -6454,9 +6561,14 @@ cursor or body) and 404 `not_found`.
   included), `working_withheld` counts the records it leaves out, and
   `unread` counts only the caller's items about artifacts in reach. A LAN
   viewer or no credential: 403.
-- **`GET /api/inbox/summary`** → `{unread, questions, latest}`: the
-  unread count, the open questions' views oldest first, and the five newest
-  unread items other than questions (connection requests among them).
+- **`GET /api/inbox/summary`** → `{unread, waiting, questions, latest}`: the
+  unread count, how many items wait on the caller (an open question, an
+  undecided approval request, an agent's reply that is its open thread's
+  newest comment, as `GET /api/inbox?waiting=1` lists them), the open
+  questions' views oldest first, and the five newest unread items other
+  than questions (connection requests among them). `waiting` is the count
+  Inbox shows in the header and the tab shows in its title; `unread` is
+  shown on the inbox page.
 - **`GET /api/inbox/<id>`** → `{item}`.
 - **`POST /api/inbox/<id>/read`** → `{item, unread}`.
 - **`POST /api/inbox/<id>/unread`** → `{item, unread}`.
@@ -6472,6 +6584,49 @@ cursor or body) and 404 `not_found`.
 
 `/inbox` serves the gallery page, which shows the inbox.
 
+### Web Push
+
+A local daemon pushes what waits on the owner to the owner's subscribed
+devices, Clax open or not: an item made in the owner's inbox for an
+agent's question, an approval request, an agent's reply on a thread, or a
+machine asking to connect (not one that connected with an invite). Each
+device gets one Web Push message (RFC 8030) per item, its payload
+encrypted for that device (RFC 8291, `aes128gcm`) and signed with the
+daemon's VAPID key (RFC 8292): `{title, url, tag}`, a one-line title
+naming the agent and what it wants (`clax-claude asked you a question`),
+the item's shell path (its `url`), and `clax-inbox-<question, else page,
+else item ID>`, the tag the in-tab notifications use. No page, comment or
+question text is sent. A push service answering 404 or 410 has the device
+forgotten. The key is `push/vapid.key` (PKCS#8) and the subscriptions
+`push/subscriptions.json` under the home, each 0600 in a 0700 directory;
+at most 20 devices are kept, the oldest dropped. A hosted daemon sends
+none and has none of these routes.
+
+Only the owner's browser reaches the routes (one holding the owner
+cookie, or the extension): 403 `forbidden` for anyone else (a tailnet or
+LAN viewer, a connected person), 403 `browser_required` for the owner's token
+alone, 403 `not_for_agents` for agents.
+
+- **`GET /api/web-push`** → `{public_key, devices}`: the VAPID public key
+  (base64url, uncompressed P-256; made on first use), which a browser
+  subscribes with as `applicationServerKey`, and the number of devices.
+- **`POST /api/web-push/subscriptions`** `{endpoint, keys: {p256dh,
+  auth}}` (a `PushSubscription.toJSON()`) → 201 `{devices}`. The endpoint
+  must be `https` (or `http` to a loopback host) with no credentials, and
+  the keys a P-256 point and a 16-byte secret, else 400
+  `invalid_subscription`. The device is sent "Clax notifications are on for
+  this device" at once.
+- **`DELETE /api/web-push/subscriptions`** `{endpoint}` → `{removed,
+  devices}`.
+
+The inbox's **Notify me on this device** (the owner's browser, where the
+browser has Web Push) asks for permission from that click, subscribes the
+shell's service worker and posts the subscription; **Turn off
+notifications** deletes it. An iPhone or iPad gets Web Push only in the
+Home Screen app (iOS 16.4 and later); in a Safari tab the inbox says to
+add Clax to the Home Screen. The service worker shows each push and opens
+its `url` on a tap, in an open Clax window or a new one.
+
 ### The `inbox` topic
 
 `inbox` is a topic of `GET /api/stream`. A stream carries the `inbox` and
@@ -6483,11 +6638,16 @@ person's surface for their agents' mirrored questions. A person's streams
 end when the person is revoked. `/api/events` never carries either
 event.
 
-- **`inbox_item`**, `{topic: "inbox", item: <view>, unread}`, is sent when
-  an item is made, or its read state or its source changes. `unread` is the
-  count after the change. The daemon sends one event per item, even for a
-  bulk mark of 50 items or fewer.
-- **`inbox_read`**, `{topic: "inbox", ids: null, read: true, unread}`, is
+- **`inbox_item`**, `{topic: "inbox", item: <view>, unread, waiting}`, is
+  sent when an item is made, or its read state or its source changes.
+  `unread` is the count after the change, and `waiting` how many items wait
+  on the recipient then (as the summary counts them). It is also sent, for
+  each recipient's newest `reply` item on a thread, with the item as it
+  was, when a person comments on the thread or the thread is resolved or
+  reopened: what waits on them may have changed though no item did. The
+  daemon sends one event per item, even for a bulk mark of 50 items or
+  fewer.
+- **`inbox_read`**, `{topic: "inbox", ids: null, read: true, unread, waiting}`, is
   sent instead when one transaction changed more than 50 items. It means
   "refetch what you show". `ids` is always null, and `read` is always true,
   even after a bulk unread mark.
@@ -6563,11 +6723,15 @@ A person's machine connects in one of two ways:
   {id, command, expires_at, person}}`. `name` makes a new person, `viewer`
   makes an existing LAN viewer (by public ID) a person, and `me` invites a
   machine of the owner's own. `command` is `clax connect
-  http://<LAN address>:<port>/i/<code>`, the code twelve Crockford base32
+  http://<LAN address>:<port>/i/<code>`, or, when the owner's request
+  arrived under one of the home's `[serve] trusted_hosts` names, `clax
+  connect https://<that name>/i/<code>` (`encrypted` says which: `true`
+  for `https`), the code twelve Crockford base32
   characters in three groups, shown this once; an invite works once,
   within 24 hours, and at most 20 are live. 409 `not_on_lan` while the
-  daemon listens on loopback only (restart it with `clax serve --bind
-  0.0.0.0`). `GET /api/people/invites` lists them without codes; `DELETE
+  daemon listens on loopback only and the request named no trusted host
+  (restart it with `clax serve --bind 0.0.0.0`, or invite from Clax opened
+  under a trusted name). `GET /api/people/invites` lists them without codes; `DELETE
   /api/people/invites/<id>` revokes one. On a hosted Clax an invite makes
   a new person only, so no link the owner holds signs anyone in as a
   person, revoked person or guest who already exists: `viewer` is 403
@@ -6920,6 +7084,7 @@ router), and a test fails when it differs:
 | `GET /api/artifacts/{aid}/threads` | Filtered | `clax-comments` `read` | 2 MiB | yes |
 | `POST /api/artifacts/{aid}/threads` | Filtered | `clax-comments` `write` | 16 MiB | yes |
 | `GET /api/artifacts/{aid}/threads/{tid}` | Filtered | `clax-comments` `read` | 2 MiB | yes |
+| `GET /api/artifacts/{aid}/threads/{tid}/annotation` | Filtered | `clax-comments` `read` | 2 MiB | yes |
 | `DELETE /api/artifacts/{aid}/threads/{tid}` | Own | `clax-comments` `resolve` | 2 MiB | yes |
 | `GET /api/artifacts/{aid}/threads/{tid}/clip` | Filtered | `clax-comments` `read` | 2 MiB | yes |
 | `POST /api/artifacts/{aid}/threads/{tid}/comments` | Filtered | `clax-comments` `reply` | 2 MiB | yes |
@@ -6996,6 +7161,9 @@ router), and a test fails when it differs:
 | `GET /_blob/{aid}/{asset_id}` | Denied | yes: 403 `not_for_agents` |
 | `GET /_blob/{asset_id}` | Denied | yes: 403 `not_for_agents` |
 | `GET /_clax/blob/{asset_id}` | Denied | yes: 403 `not_for_agents` |
+| `GET /_clax/buy/return` | Denied | no |
+| `GET /_clax/containers/{id}/{file}` | Denied | no |
+| `POST /_clax/stripe/webhook` | Denied | no |
 | `GET /_clax/{*path}` | Denied | no |
 | `GET /a/{aid}` | Denied | yes: 403 `not_for_agents` |
 | `GET /a/{aid}/` | Denied | yes: 403 `not_for_agents` |
@@ -7153,6 +7321,8 @@ router), and a test fails when it differs:
 | `PUT /api/me/bot` | Denied | yes: 403 `not_for_agents` |
 | `DELETE /api/me/bot/key` | Denied | yes: 403 `not_for_agents` |
 | `PUT /api/me/bot/key` | Denied | yes: 403 `not_for_agents` |
+| `POST /api/me/bot/purchase` | Denied | yes: 403 `not_for_agents` |
+| `POST /api/me/bot/purchase/confirm` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/me/flags` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/me/usage` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/passkeys` | Denied | yes: 403 `not_for_agents` |
@@ -7183,6 +7353,10 @@ router), and a test fails when it differs:
 | `POST /api/queues` | Denied | yes: 403 `not_for_agents` |
 | `DELETE /api/queues/{qid}` | Denied | yes: 403 `not_for_agents` |
 | `PATCH /api/queues/{qid}` | Denied | yes: 403 `not_for_agents` |
+| `GET /api/queues/{qid}/installs` | Denied | yes: 403 `not_for_agents` |
+| `POST /api/queues/{qid}/installs` | Denied | yes: 403 `not_for_agents` |
+| `DELETE /api/queues/{qid}/installs/{iid}` | Denied | yes: 403 `not_for_agents` |
+| `PATCH /api/queues/{qid}/installs/{iid}` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/queues/{qid}/members` | Denied | yes: 403 `not_for_agents` |
 | `PUT /api/queues/{qid}/members` | Denied | yes: 403 `not_for_agents` |
 | `DELETE /api/queues/{qid}/members/pending/{id}` | Denied | yes: 403 `not_for_agents` |
@@ -7191,6 +7365,8 @@ router), and a test fails when it differs:
 | `GET /api/queues/{qid}/people` | Denied | yes: 403 `not_for_agents` |
 | `POST /api/queues/{qid}/reports/{tid}/reopen` | Denied | yes: 403 `not_for_agents` |
 | `POST /api/queues/{qid}/reports/{tid}/verify` | Denied | yes: 403 `not_for_agents` |
+| `GET /api/queues/{qid}/responders` | Denied | yes: 403 `not_for_agents` |
+| `PUT /api/queues/{qid}/responders` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/queues/{qid}/service-grants` | Denied | yes: 403 `not_for_agents` |
 | `POST /api/queues/{qid}/service-grants` | Denied | yes: 403 `not_for_agents` |
 | `DELETE /api/queues/{qid}/service-grants/{gid}` | Denied | yes: 403 `not_for_agents` |
@@ -7206,6 +7382,7 @@ router), and a test fails when it differs:
 | `DELETE /api/remotes/{id}/artifacts/{raid}` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/remotes/{id}/artifacts/{raid}` | Denied | no |
 | `POST /api/remotes/{id}/artifacts/{raid}/comments` | Denied | yes: 403 `not_for_agents` |
+| `POST /api/remotes/{id}/artifacts/{raid}/git-token` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/remotes/{id}/artifacts/{raid}/head` | Denied | yes: 403 `not_for_agents` |
 | `POST /api/remotes/{id}/artifacts/{raid}/installs` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/remotes/{id}/artifacts/{raid}/sharing` | Denied | yes: 403 `not_for_agents` |
@@ -7233,6 +7410,8 @@ router), and a test fails when it differs:
 | `PUT /api/sessions/{id}/remote-watches` | Denied | no |
 | `GET /api/settings` | Denied | yes: 403 `not_for_agents` |
 | `PUT /api/settings` | Denied | yes: 403 `not_for_agents` |
+| `GET /api/sign` | Denied | yes: 403 `not_for_agents` |
+| `POST /api/sign/queue` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/stream` | Denied | yes: 403 `not_for_agents` |
 | `POST /api/stream/{id}` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/token` | Denied | no |
@@ -7247,6 +7426,9 @@ router), and a test fails when it differs:
 | `PUT /api/viewers/me/presence` | Denied | no |
 | `GET /api/viewers/me/seen` | Denied | no |
 | `PUT /api/viewers/me/seen` | Denied | no |
+| `GET /api/web-push` | Denied | yes: 403 `not_for_agents` |
+| `DELETE /api/web-push/subscriptions` | Denied | yes: 403 `not_for_agents` |
+| `POST /api/web-push/subscriptions` | Denied | yes: 403 `not_for_agents` |
 | `GET /audit` | Denied | no |
 | `GET /connect/b/{code}` | Denied | no |
 | `GET /healthz` | Denied | no |
@@ -7260,9 +7442,12 @@ router), and a test fails when it differs:
 | `GET /queues` | Denied | no |
 | `GET /queues/{qid}` | Denied | no |
 | `GET /queues/{qid}/{tid}` | Denied | no |
+| `GET /reports` | Denied | no |
 | `GET /settings` | Denied | no |
 | `GET /settings/{screen}` | Denied | no |
+| `GET /sign` | Denied | no |
 | `GET /site-signin` | Denied | yes: 403 `not_for_agents` |
+| `GET /sw.js` | Denied | no |
 | `GET /tags` | Denied | no |
 <!-- route-table:end -->
 
@@ -8860,6 +9045,41 @@ for any other member. The namespace says only whether a named control is
 shown now and where the page is shown; it names no agent, harness, session
 or person.
 
+### The owner's passkey (`webauthn`)
+
+A page framed without an origin of its own cannot run WebAuthn, and the
+owner's passkeys belong to the shell's origin (for a trusted host, its
+name: `phobos.tail556f5b.ts.net`). `webauthn` lets a page ask the owner's
+passkey for a service on that origin while the shell, not the page, runs
+the ceremony.
+
+**Declaring.** `{"webauthn": {"paths": ["/approve/v1/"]}}`: 1 to 8 distinct
+path prefixes, each starting and ending with `/`, of unreserved URL
+characters with no `.` or `..` segment, and never under Clax's own
+`/api/`, `/a/`, `/_clax/` or `/_blob/`; anything else is refused
+`invalid_capabilities` at publish.
+
+**In the page.** `const w = await window.claude.use("webauthn")` resolves
+in the owner's views when declared, and `null` elsewhere.
+`w.approve({challenge, assertion})` takes two paths on the shell's origin,
+each under a declared prefix (resolved first, so `..` cannot leave one;
+else `not_declared`, before any request). The shell reads `GET challenge`,
+which answers `{ok: true, publicKey: {challenge, rpId?, allowCredentials?,
+timeout?}, intent?: {to, text}}` with binary fields in base64url (an
+answer without `ok: true` rejects `refused` with its `reason`). It then
+shows its own dialog, "Approve with your passkey?", whose text is the
+service's `intent` ("“A” asks you to approve sending this to <to>:" and
+the text) or, without one, the origin it asks on, never the page's words.
+Only on Approve does it call `navigator.credentials.get` (user
+verification required, the click on Approve being the gesture), post the
+assertion to `assertion` as JSON (`{id, rawId, type, response:
+{clientDataJSON, authenticatorData, signature, userHandle}}`, base64url),
+and resolve with the service's JSON answer. Every call asks; nothing is
+kept. Rejections: `cancelled` (Cancel, or the passkey prompt cancelled or
+timed out), `refused`, `unsupported` (no passkeys in this browser),
+`invalid_argument`, `unavailable`. The types are `ClaxExtensions.WebAuthn`
+in `clax-extensions.d.ts`.
+
 ## Room protocol
 
 A page's `room` is its site's: the bridge opens `/_clax/api/room?peer=<label>`
@@ -9095,6 +9315,7 @@ except as noted:
 | `docs:<aid>` | Its `doc` events the caller may see, and `artifact_deleted`; needs `db` declared, or the token. |
 | `docs:<B>?reader=<A>` | B's `doc` events that `view` with no viewer may read, each only while app A may read B (checked as it is dispatched); subscribing needs A to exist and to be allowed to read B then (403 `not_granted` or `not_declared`). See "Reading another app's documents". |
 | `agents` | `agents` (`{topic}`, naming nothing) whenever the agents roster may have changed: an agent started, ended, was renamed or got watches back, a thread's owner changed, or a working record, question or approval request changed. Refetch `GET /api/agents`. Only the owner's and connected people's streams take it (403 `forbidden` otherwise). |
+| `queues` | `queues` (`{topic}`, naming nothing) whenever a queue's reports may have changed: a report filed, claimed, released, replied to or commented on (by a member or its reporter) or resolved. A renew, a metadata write and a lease that lapses send none. Refetch `GET /api/queues` and the reports, which show only the subscriber's own queues. Only the owner's and connected people's streams take it (403 `forbidden` otherwise); `/api/events` never carries it. |
 | `queue:<qid>` | `report` whenever a report of report queue `<qid>` is filed, claimed, renewed, released (by its agent, or ended by a person), given a fix, verified, reopened, resolved, commented on, or given new metadata (its own or its page artifact's), and when its claim lapses (the daemon's sweep, every 5 s, or a hosted instance's alarm, set for the earliest lease's expiry, publishes it, so the event can come up to a sweep after the expiry). Only a member of the queue takes it (404 `not_a_member` otherwise, as its triage routes answer, and 400 `invalid_topic` for a `<qid>` that is not a queue ID); each event reaches only the streams of the queue's members at the change, so a member removed hears no more though their stream still holds the topic. |
 | `site:<origin>` | What `artifact:<aid>` carries, for every live page of the origin's site (every origin joined to it, those joined later too: see "Joined sites"), those made later included, and `site` when an origin joins the site or is split off. `<origin>` is written as the daemon normalizes it (`http://localhost:5173`: scheme, lowercased host, port unless the scheme's default, no path), else 400 `invalid_topic`. Only a stream that may see live pages takes it (404 `not_found` otherwise, as for a live page's topic), and only an owner's (403 `forbidden` otherwise). The `thread_deleted` a move sends for older clients is not on it. |
 
@@ -9715,8 +9936,62 @@ browser that resolves `localhost` to `[::1]` would reach it), and a port
 whose bind fails as in use; it binds the first other one. `daemon.json`,
 and so `status`'s `daemon_url` and every URL Clax returns, carry the port
 it took. The probe opens and closes one connection per address and sends
-nothing. Port 0 lets the system choose and is not probed. Other keys
-in `[serve]` are logged and ignored. `just watch` and `just dev` write
+nothing. Port 0 lets the system choose and is not probed.
+`trusted_hosts` lists the DNS names, beside this machine's own, that the
+`/api` host rule admits: a reverse proxy's on this machine that keeps its
+name in `Host`, such as `tailscale serve`'s
+(`trusted_hosts = ["phobos.tail556f5b.ts.net"]`). Each entry is a bare DNS
+name, matched exactly ignoring case; a scheme, port, path, trailing dot,
+wildcard, IP address, `localhost` or `*.localhost`, or a value that is not
+an array of strings, is `bad_config` naming the file, and the daemon does
+not start. A browser on such a name is a viewer: it reads and comments
+(the comment routes accept `https://` or `http://` with that name as its
+origin), it is never served the token (but see `owner_tailscale_login`
+below), and its loopback peer (the proxy)
+earns it nothing a loopback peer alone is trusted with (live pages, the
+extension's gateway). Artifact sites stay `<id>.localhost`, so the pages
+themselves open on this machine alone. `tailscale_identity = true`
+(default `false`) names a viewer on such a name by its tailnet login: a
+request through `tailscale serve` (a loopback peer naming a trusted host)
+with a `Tailscale-User-Login` header is the viewer that login names, with
+Tailscale's name (see "The owner and other viewers"); the headers are
+ignored on every other request. It grants nothing. A value that is not a
+boolean, or `true` with no `trusted_hosts`, is `bad_config` naming the
+file, and the daemon does not start; `clax doctor`'s `config` line shows
+it when on. `owner_tailscale_login` (a string, unset by default)
+names one tailnet login, matched exactly, whose browser is the owner's on a
+request `tailscale_identity` trusts (as above): such a request counts as an
+owner browser (`GET /api/token` serves it the token and the owner and
+events cookies, as it does on this machine's literal local host); any other
+login, host or peer, and a request whose `Sec-Fetch-Site` is `same-site` or
+`cross-site`, is never the owner. Set without `tailscale_identity =
+true`, or to anything but one login with no whitespace, control character
+or `*`, it is `bad_config` and the daemon does not start; `clax doctor`'s
+`config` line shows it. `owner_tailscale_nodes` (a list of 1 to 64 node
+stable IDs or MagicDNS names, unset by default; needs
+`owner_tailscale_login`) keeps that login the owner only on a request whose
+one `X-Forwarded-For` address `tailscale_cli` (default `tailscale`) `whois
+--json` names as a listed node (`Node.StableID`, or `Node.Name` without case
+or trailing dot) of that login; any other request of the login is the
+tailnet viewer it names. `trusted_host_frames = true` (default `false`;
+`true` without `trusted_hosts` is `bad_config`) frames each artifact, for a
+shell on a trusted host, from `/_clax/frame/<id>/…` of that host (a site
+request of `<id>` with the path that follows), in a sandbox without
+`allow-same-origin` (the `<iframe>`'s, and a `sandbox` policy on every
+response there), its bridge relaying every site API call through the
+shell (`data-api="frame"`, `site.fetch`); the bootstrap's and `GET
+/api/artifacts/<id>`'s `site` then carry `path: "/_clax/frame/"`. Only the
+owner reads there (see docs/usage.md). `routed_artifacts` (a list of at
+most 256 artifact IDs, or `["*"]` for every artifact, live pages and
+later ones included; unset by default; anything else is `bad_config`)
+names artifacts whose comments another daemon reads and answers: a send
+on one goes to no agent session (its rows stay untargeted, and neither a
+watch nor a publish picks them up), no agent takes its threads by a
+delivery or a reply, a send or `@name` naming an agent is
+`unknown_agent`, and a handoff to one is `routed_artifact`; agents may
+still reply. At each start the daemon releases every owned thread of
+those artifacts (`thread.release`, reason `routed`) and untargets their
+undelivered rows. Other keys in `[serve]` are logged and ignored. `just watch` and `just dev` write
 `port = 7481` (or `CLAX_DEV_PORT`'s value) into `~/.clax-dev/config.toml`
 when it has no `[serve]` table, so every daemon for that home, whoever
 starts it, listens there. Outside `--shared`, both first stop a daemon of
@@ -9807,7 +10082,22 @@ complex = "claude-opus-5-5"
 cpu_ms = 2000                   # 1 to 600,000
 memory_mib = 64                 # 1 to 4,096
 max_calls = 200                 # 1 to 100,000
+
+[bot.payments]
+provider = "off"                # or "stripe_test", or "fake" (development: credits cost nothing)
+key_env = "STRIPE_TEST_KEY"     # the variable that holds the provider's key
+pack_credits = 1000             # what one purchase grants; 1 to 1,000,000,000
+amount_minor = 1000             # its price in the currency's minor unit; 1 to 99,999,999
+currency = "usd"                # ISO 4217, three lowercase letters
+label = "1,000 ClaxBot tokens"  # the line the provider's page shows
 ```
+
+`[bot.payments]` sells credits ("ClaxBot routes", `POST
+/api/me/bot/purchase`). `stripe_test` takes a Stripe test-mode key only
+(use a restricted one, with Checkout Sessions write); with none, or another,
+the instance sells nothing. Every request to Stripe names the API version `2026-09-30.endive`. A Worker reads the same
+table as JSON from its `CLAX_BOT_PAYMENTS` var and the key from the secret
+`key_env` names, and refuses `fake`.
 
 `api` names the wire API the provider at `base_url` speaks, and the key's
 header: `anthropic`, the Messages API (`POST {base_url}/v1/messages`,
@@ -9875,7 +10165,7 @@ answers 404, as it has no `config.toml` to show.
 
 An admin who is not the owner gets every field but may set only `bot.*`
 and `questions.*`; the rest (`bin`, every `*_env` field, `serve.*`,
-`sample.*`, `hosted.*`, `toolpath.*`) reads `editable: false` for them and
+`sample.*`, `hosted.*`, `toolpath.*`, `bot.payments.*`) reads `editable: false` for them and
 a `PUT` naming one is 403 `owner_only`, nothing written; `bot.base_url`
 is among them, as the environment's instance key goes to a configured
 base URL. A `PUT` that
@@ -10133,6 +10423,14 @@ ID>`. An artifact URL whose `#` fragment is neither is the artifact.
   `clax serve --foreground --require-credential` answers only callers that
   hold the token or a cookie carrying it (see "Security model"); the Clax
   app's embedded core runs so.
+- `clax serve --foreground --listen-stdin` serves the listening TCP socket
+  on standard input instead of binding one: what launchd hands a job whose
+  plist declares `Sockets` with `inetdCompatibility` `Wait`. The socket
+  must be on `--bind` (else the daemon refuses to start), its port is the
+  daemon's, and standard input becomes `/dev/null`. launchd holds the
+  socket across the job's restarts (`launchctl kickstart -k`, a crash,
+  `KeepAlive`), so a request made while one daemon stops and the next
+  starts waits for the next instead of being refused.
 - `scripts/perf-clients.sh` (a quality gate) opens 1,000 `/api/stream`
   clients on a scratch release daemon, writes versions and comments at a
   steady rate, and judges delivery latency, cheap requests under that load,
@@ -10384,6 +10682,7 @@ the body below.
 | `admin.role` | `person, role (admin), op (grant\|remove)` | the owner granted or removed admin |
 | `admin.flag` | `person, flag (claxbot\|claxbot_unenforced), value` | a flag changed |
 | `admin.credits` | `person, lift_from, lift_to, reason` | a person's weekly lift changed |
+| `credits.purchase` | `person, provider, provider_ref, credits_milli, amount_minor, currency` | a person's purchase of credits was recorded |
 | `admin.provider` | `fields[]` (the setting keys that changed), `values{key: value}` (their new values; none is a secret) | ClaxBot's provider, models or caps changed |
 | `admin.key` | `scope (instance\|own), op (set\|clear\|use_own), last4, person?` (an own key's person), `value` (with `use_own`: whether the key is now in use) | a model key set or cleared, or an own key put in or out of use; never the key |
 | `admin.cost_line` | `line, op (create\|update\|delete), fields{label?, unit?, cost_micro_usd?, margin_bp?, fixed_credits_milli?, applies?, source?, model?}`; `line` `*instance` with `fields{credit_price_micro_usd?, free_weekly_milli?}` for the price and free tier | a cost line or the instance's pricing changed |
@@ -10400,7 +10699,7 @@ and read marks, and daemon start and stop are not recorded.
 
 The audit view reads these events through kind groups: `views`
 (`view.*`), `bot` (`bot.*`), `admin` (`admin.*`), `credits`
-(`admin.credits`, `admin.cost_line`) and `changes` (every other kind).
+(`admin.credits`, `admin.cost_line`, `credits.purchase`) and `changes` (every other kind).
 An admin (the owner included) reads every event; anyone else reads the
 events they acted in (as themselves, through their agents, or through
 ClaxBot acting for them), the events on artifacts they made, the events
@@ -10537,7 +10836,12 @@ the next start truncates before appending every row past the file's last
 `clax toolpath status [--json]` and owner-only `GET /api/toolpath/status`
 report `{journal, dir, segment, cursor, newest_seq, lag_ms, last_error,
 warning}`. `clax doctor`'s `journal` line warns on an error, a warning, or a
-lag over 10 s.
+lag over 10 s. Its `journal_segments` line, read from the files with or
+without a daemon, warns naming the `.damaged` segments (how many, the newest
+and its day) and any fork among the newest 64 segments (two that begin at the
+same event or continue the same segment, from their first lines): left by two
+daemons writing one journal, which `serve.lock` now prevents. Neither loses an
+event, so neither fails the check.
 
 ### Export
 
@@ -10805,7 +11109,14 @@ lines that apply always (compute, requests, storage, the fee) charge on
 either key. A week runs from Monday 00:00 UTC to the next; a person's
 weekly credits are `free_weekly_milli` plus their lift (`credit_lifts`,
 set by admins, recorded as `admin.credits`); a row's `free_milli` is the
-part of it that fell within them, the rest being paid. A row marked
+part of it that fell within them, the rest being paid. A purchase a
+payment provider confirmed (`credit_purchases`, one row per provider and
+its reference for the purchase, recorded once however often it is
+reported, as `credits.purchase`) adds to the person's purchased balance,
+which does not reset with the week: a charge draws on it only once the
+week's allowance is spent, a row's `purchased_milli` being the part drawn
+from it, and a person is out of credits only when the allowance and the
+balance are both spent. A row marked
 `absorbed` keeps its cost and charges no credits: a model call a step made
 again (after a crash, a lost claim or a cut stream), whose cost the
 instance bears; the usage report sums them as `absorbed_micro_usd`. Such a
@@ -10905,6 +11216,9 @@ handle, `*system` as "Clax".
 | Route | Who | Records |
 |---|---|---|
 | `GET /api/me/bot`, `PUT /api/me/bot {use_own?, web?}`, `PUT`/`DELETE /api/me/bot/key` | the owner and connected people, their own; the answer's `web` is `{on, offered, operations, why_off, prices}`: `on` the person's own choice (default true), `offered` when the admin turned on search or fetch and the host's source can perform it (a daemon fetches without a Cloudflare account and searches only with one), `operations` `{search, fetch}` which, `why_off` `admin_off`, `person_off`, `not_configured` or `null` (web use is on), `prices` `{search_milli, fetch_milli}` the milli-credits one request costs them at their key source, a search on the active provider's `web.search.<provider>` line (each `null` for a line that does not exist); `PUT /api/me/bot` with neither field is 400 `empty_request`, and a request any field of which is refused (`use_own` without an own key: 404) changes nothing; `web` is recorded as `me.web {person, value}` | `admin.key` (scope `own`) |
+| `POST /api/me/bot/purchase` | the same, for themselves; writes an order of one pack (`[bot.payments]`), makes a checkout for it at the payment provider and answers `{id, url}`: the browser goes to `url` and comes back to `/settings/buy?purchase=<id>`, or to `/settings/buy?cancelled` when the person leaves without paying (on a local daemon by way of `GET /_clax/buy/return`, a page that holds no data and goes on to `/settings/buy`, since a page load another site makes carries no owner session). 503 `payments_not_configured` while the instance sells none (`purchase.available` in `GET /api/me/bot` is false); 502 `payment_provider_error`. Asked again within ten minutes, before that order is paid or refused, it is the same order and checkout | — |
+| `POST /api/me/bot/purchase/confirm {id}` | the same; reads checkout `id` back from the provider and, once paid, records the purchase against its order (the same person, provider, credits, amount and currency), once however often it is asked; answers the `GET /api/me/bot` view with `recorded` and `granted_milli`, the credits its order grants (added now, or before when `recorded` is false). 402 `not_paid`, 403 `not_yours` (another person's checkout), 400 `unknown_order`, `order_mismatch` (a checkout that is not its order's), 502 `payment_provider_error` | `credits.purchase` |
+| `POST /_clax/stripe/webhook` | the payment provider, by its signature over the raw body (`Stripe-Signature`, at most five minutes old); a paid `checkout.session.completed` or `checkout.session.async_payment_succeeded` records its purchase against its order once, with the event's ID, and answers `{recorded}`, `false` for an event delivered again or a second one about the same payment; an event that is refused is not kept, so it is read anew when delivered again; any other event is acknowledged. The event's `api_version` is not checked: an event is read by its fields, and one without them grants nothing. 400 `bad_signature`, `bad_event` (an event that cannot be read, or has no ID), `unknown_order`, `order_mismatch`, `event_mismatch` (an event recorded about another checkout or as another kind), 503 `payments_not_configured` without a signing secret | `credits.purchase` |
 | `GET /api/me/usage?week=` | the same; on a hosted Clax a run's `artifact_title` is `null` once its artifact is out of the caller's reach (its cost rows stay) | `view.usage` |
 | `GET /api/me/flags` → `{flags: {claxbot, claxbot_unenforced}}` (each person's defaults filled in) | the same, their own; agents 403 `not_for_agents` | — |
 | `GET /api/agents` | as before; ClaxBot is listed first (`handle: "claxbot"`, `builtin: true`, `live`, or `unavailable: no_flag\|no_credits\|not_configured\|model_not_priced`) where the caller may send | — |
@@ -12120,8 +12434,15 @@ was made; and a run's end, sent until it is acknowledged.
 - Every `/api/**` route answers only when the `Host` header is literally
   `localhost`, `127.0.0.1` or `[::1]` (port optional), or exactly the IP and
   port the connection arrived on (the port may be left out only when it is
-  80); anything else, including every other DNS name, gets 403
-  `forbidden_host`, which defeats DNS rebinding. Under a LAN bind (including
+  80), or a name the home's `[serve] trusted_hosts` lists (matched exactly,
+  ignoring case and any port; empty by default); anything else, including
+  every other DNS name, gets 403 `forbidden_host`, which defeats DNS
+  rebinding. A request on a trusted name never gets the token
+  (`/api/token` stays 403 `not_loopback`) and never sees live pages, even
+  though its peer, the proxy, is a loopback address. With `[serve]
+  tailscale_identity` on, such a request names its viewer by the
+  `Tailscale-User-Login` header the proxy sets; that header is ignored on
+  every other request, and it never raises what the request may do. Under a LAN bind (including
   `0.0.0.0` or `::`) a viewer reaches the API on `http://<the interface's
   IP>:<port>`; another IP or port, or a name for it, is refused. The shell,
   content, blob, and `/healthz` paths are not subject to this check.
@@ -12291,7 +12612,14 @@ was made; and a run's end, sent until it is acknowledged.
   artifact sites, whose access decides each request), the login route
   (`GET /login`), and the invite and connect flows (`/connect/...`,
   `/join/...`, `/api/grants...`), which carry codes and signatures of their
-  own. Anything else answers 401 `no_credential`; a browser's page load
+  own. Anything else answers 401 `no_credential`, whose message is for
+  its reader: to a browser's request (one with `Sec-Fetch-*` headers)
+  "ask your agent to open Clax, or run `clax open` (`clax login` for a
+  link)"; to any other caller (an agent's `curl`) that the `clax` CLI on
+  this machine carries a credential (`clax --help`, `clax status`, `clax
+  queue create --help`), and which paths answer without one
+  (`/.well-known/clax`, `/healthz`, `/_clax/overlay.js`, `.mjs`, `.d.ts`),
+  naming nothing of the daemon's own. A browser's page load
   (`GET` accepting `text/html`) gets a page instead: "Open Clax through your
   agent or terminal: ask your agent to open Clax, or run `clax open`
   (`clax login` for a link)". So reaching the port
@@ -12954,6 +13282,18 @@ was made; and a run's end, sent until it is acknowledged.
   `web/contract/clax-extensions.d.ts`), are served as
   `text/plain; charset=utf-8` with `Cache-Control: no-cache`; any other name
   under that path is a 404.
+- The shell installs as a web app (Add to Home Screen opens it
+  standalone). Both shell entries link `/_clax/app.webmanifest`
+  (`application/manifest+json`: name Clax, `start_url` and `scope` `/`,
+  `display: standalone`, the light theme's background as its colours) and
+  `/_clax/app/apple-touch-icon.png` (180×180); the manifest lists
+  `/_clax/app/icon-192.png` and `/_clax/app/icon-512.png`. The icons are
+  the Clax mark on an opaque background, drawn by the web build. The
+  shell registers its service worker, `GET /sw.js` (`text/javascript`,
+  `no-cache` with an `ETag`, `nosniff`), at scope `/`. The worker caches
+  nothing and handles no fetch. None of these files needs a credential or
+  carries any data, and they are served on a `[serve] trusted_hosts` name
+  as on this machine's.
 
 ## Known limitations
 

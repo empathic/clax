@@ -180,8 +180,10 @@ pub async fn answer(
                 };
                 confirm::check_assertion(&st, db, &format!("confirm:{id}"), a)?;
             }
+            // The one answer every path makes (`confirm::answer`'s store
+            // call), then what only the browser's does.
             let ctx = audit.resolve(db)?;
-            let c = db.answer_confirmation(&ctx, &id, b.approve)?;
+            let c = db.answer_confirmation_with(&ctx, &id, b.approve, &[])?;
             // A held passkey registration takes effect as it is approved.
             if c.status == "approved" {
                 crate::routes::passkeys::add_held(db, &ctx, &c)?;
