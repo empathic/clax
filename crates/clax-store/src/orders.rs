@@ -1,4 +1,4 @@
-//! Orders of credits (migration 73): what a person asked to buy, written
+//! Orders of credits (migration 74): what a person asked to buy, written
 //! before a payment provider is asked for a checkout, so that what is
 //! granted is what this store agreed to sell. A payment is recorded only
 //! against its order ([`Store::record_paid_order`]), which it must match in
@@ -10,7 +10,7 @@
 //! idempotency key of the request to the provider, so an order asked for
 //! again makes one checkout.
 //!
-//! What a payment did is append-only (migration 74): the database refuses
+//! What a payment did is append-only (migration 75): the database refuses
 //! to change, remove or replace a purchase or a provider's event
 //! ([`Store::record_paid_event`]), and an order keeps its terms, its
 //! checkout and its payment.
