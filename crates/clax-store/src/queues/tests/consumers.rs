@@ -295,7 +295,7 @@ fn deleting_a_consumer_ends_its_lease_and_unsends_its_reports() {
     send(&st, &qid, &tid, Some(&k.id));
     st.claim_as_consumer(DAEMON, &k, &tid).unwrap();
     let changed = st.delete_consumer(DAEMON, &qid, &k.id).unwrap();
-    assert_eq!(changed, [tid.clone()]);
+    assert_eq!(changed, std::slice::from_ref(&tid));
     let r = st.report(&qid, &tid, Visibility::All).unwrap().unwrap();
     assert_eq!((r.state, r.consumer), (State::Open, None));
     assert_eq!(next(&st, &auto).as_deref(), Some(tid.as_str()));

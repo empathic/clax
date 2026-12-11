@@ -6,6 +6,9 @@
 //! themselves, in the agent session the command names, so no result
 //! carries (and so consumes) the session's waiting feedback.
 
+mod consume;
+mod consumers;
+
 use super::feedback::{self, Pace, Ready, SessionArgs, Target};
 use super::tools::{self, InSession};
 use crate::client::Client;
@@ -93,6 +96,30 @@ pub enum Cmd {
     /// sent to the session is passed over: it still arrives through its
     /// delivery tiers.
     Follow(FollowArgs),
+    /// Manage the queue's consumers: the named workers its reports are
+    /// sent to (admins add, remove and set their mode).
+    #[command(subcommand)]
+    Consumer(consumers::ConsumerCmd),
+    /// Send a report to one of the queue's consumers, or with --nobody to
+    /// none. A claim another holder has on it ends.
+    Send(consumers::SendArgs),
+    /// Run as one of the queue's consumers: work each report it is offered
+    /// with Claude Code (`claude -p`), one at a time, until interrupted.
+    ///
+    /// For each report it claims it, writes report.json (with clip.png and
+    /// diagnostics.jsonl when present) to a new directory, runs `claude -p`
+    /// in the current directory with any arguments after `--`, renews the
+    /// claim while it runs, and posts the outcome.json the agent writes
+    /// there: a fix, a reply (then a release) or a release. No outcome, or
+    /// a failed run, releases the report. Prints one line per report: its
+    /// outcome and its address.
+    ///
+    /// Runs with your own credentials (the local daemon, a `clax connect`
+    /// connection, or with --remote a `clax remote` sign-in), as any
+    /// consumer of a queue you are a member of; or with the consumer's
+    /// token (--token or CLAX_CONSUMER_TOKEN, with --url or CLAX_URL) and
+    /// no daemon. Ctrl-C stops the agent and releases its report.
+    Consume(consume::ConsumeArgs),
 }
 
 #[derive(clap::Args, Clone, Debug)]
@@ -320,6 +347,9 @@ pub fn run(cli: &crate::Cli, home: &Home, cmd: &Cmd) -> anyhow::Result<()> {
     if let Cmd::Follow(a) = cmd {
         return follow(home, a);
     }
+    if let Cmd::Consume(a) = cmd {
+        return consume::run(cli, home, a);
+    }
     let c = Client::connect(home, cli.port_for(home)?)?;
     match cmd {
         Cmd::Create(a) => create(cli, home, &c, a),
@@ -365,7 +395,9 @@ pub fn run(cli: &crate::Cli, home: &Home, cmd: &Cmd) -> anyhow::Result<()> {
             };
             act(cli, &c, &a.act, "resolve", body)
         }
-        Cmd::Follow(_) => unreachable!("handled above"),
+        Cmd::Consumer(k) => consumers::run(cli, &c, k),
+        Cmd::Send(a) => consumers::send(cli, &c, a),
+        Cmd::Follow(_) | Cmd::Consume(_) => unreachable!("handled above"),
     }
 }
 

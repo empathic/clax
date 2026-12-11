@@ -590,9 +590,18 @@ pub fn open_env_file(path: &Path) -> std::io::Result<std::fs::File> {
 /// # Errors
 /// The file system's.
 pub fn append_env(path: &Path, queue: &str, token: &str, key: &str) -> std::io::Result<()> {
+    let [q, t, k] = QUEUE_ENV_NAMES;
+    append_env_lines(path, &[(q, queue), (t, token), (k, key)])
+}
+
+/// Appends `NAME=value` lines to `path`, on a line of their own.
+///
+/// # Errors
+/// The file system's.
+pub fn append_env_lines(path: &Path, lines: &[(&str, &str)]) -> std::io::Result<()> {
     use std::io::{Read as _, Seek as _, Write as _};
     let mut f = open_env_file(path)?;
-    let mut lead = String::new();
+    let mut out = String::new();
     let len = f.metadata()?.len();
     if len > 0 {
         let mut r = std::fs::File::open(path)?;
@@ -600,11 +609,13 @@ pub fn append_env(path: &Path, queue: &str, token: &str, key: &str) -> std::io::
         let mut last = [0u8; 1];
         r.read_exact(&mut last)?;
         if last[0] != b'\n' {
-            lead.push('\n');
+            out.push('\n');
         }
     }
-    let [q, t, k] = QUEUE_ENV_NAMES;
-    write!(f, "{lead}{q}={queue}\n{t}={token}\n{k}={key}\n")?;
+    for (name, value) in lines {
+        out.push_str(&format!("{name}={value}\n"));
+    }
+    f.write_all(out.as_bytes())?;
     f.flush()
 }
 
