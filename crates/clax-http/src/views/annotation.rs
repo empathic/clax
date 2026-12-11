@@ -141,6 +141,7 @@ fn round2(v: f64) -> String {
 }
 
 #[cfg(test)]
+#[warn(clippy::disallowed_methods)]
 mod tests {
     use super::*;
     use clax_core::model::Thread;

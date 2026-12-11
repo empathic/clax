@@ -108,6 +108,7 @@ pub async fn layer(mut req: Request, next: Next) -> Response {
 }
 
 #[cfg(test)]
+#[warn(clippy::disallowed_methods)]
 mod tests {
     use super::*;
     use axum::{Router, body::Body, routing::get};

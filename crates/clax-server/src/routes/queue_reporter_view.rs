@@ -339,6 +339,7 @@ pub async fn clip(
 }
 
 #[cfg(test)]
+#[warn(clippy::disallowed_methods)]
 mod tests {
     /// These routes run before every credential layer of the daemon, so
     /// each handler but the pages and the code's trade takes the view

@@ -111,6 +111,7 @@ impl Extractor for Headers<'_> {
 }
 
 #[cfg(test)]
+#[warn(clippy::disallowed_methods)]
 mod tests {
     use super::*;
     use opentelemetry_sdk::error::OTelSdkResult;

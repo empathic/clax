@@ -135,6 +135,7 @@ pub fn check_install_config(c: InstallConfig) -> Result<InstallConfig> {
 }
 
 #[cfg(test)]
+#[warn(clippy::disallowed_methods)]
 mod tests {
     use super::*;
 
