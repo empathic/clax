@@ -124,6 +124,12 @@ pub struct PublishArgs {
     /// published. Only the owner makes tags: an unknown one fails before
     /// anything is published, listing the tags there are.
     pub tags: Option<Vec<String>>,
+    /// Whether an update that checks are due on answers at once with its
+    /// candidate (`Prefer: respond-async`) instead of waiting for
+    /// its checks: `clax publish --no-wait`'s. Not a tool argument.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub respond_async: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
@@ -947,6 +953,18 @@ pub fn withheld_note(n: u64, name: &str) -> Option<Value> {
             ),
         })
     })
+}
+
+/// The line a publish's result says of the candidate it came from, whose
+/// checks are `checks`: `checked: <passed> of <total> checks passed`;
+/// `None` when it had none.
+fn checked_line(checks: &Value) -> Option<String> {
+    let checks = checks.as_array().filter(|c| !c.is_empty())?;
+    let passed = checks.iter().filter(|c| c["state"] == "passed").count();
+    Some(format!(
+        "checked: {passed} of {} checks passed",
+        checks.len()
+    ))
 }
 
 /// The line a publish result carries when the answer's
@@ -2167,9 +2185,23 @@ impl ClaxTools {
                     }
                 };
                 body["if_version"] = json!(current);
-                match self.client.publish_version(&id, &body).await {
+                let sent = if a.respond_async {
+                    self.client.propose_version(&id, &body).await
+                } else {
+                    self.client.publish_version(&id, &body).await
+                };
+                match sent {
                     Err(e @ ClientError::Api { status: 409, .. }) => {
                         return Err(self.conflict(&id, e).await);
+                    }
+                    // Proposed, not yet published: its candidate, which
+                    // settles after (and whose tags are not applied).
+                    Ok(r) if r.get("version").is_none() && r["candidate"].is_object() => {
+                        return Ok(json!({
+                            "artifact_id": id,
+                            "url": self.artifact_url(&id),
+                            "candidate": r["candidate"],
+                        }));
                     }
                     r => r,
                 }
@@ -2199,6 +2231,15 @@ impl ClaxTools {
         // text still calling the legacy runtime its version is not served.
         if res["warnings"].as_array().is_some_and(|w| !w.is_empty()) {
             out["warnings"] = res["warnings"].clone();
+        }
+        // A version that came from a candidate: what its checks ran.
+        if let Some(url) = res["candidate"]["url"].as_str()
+            && let Ok(cand) = self.client.get(url).await
+        {
+            out["candidate"] = res["candidate"].clone();
+            if let Some(line) = checked_line(&cand["candidate"]["checks"]) {
+                out["checked"] = json!(line);
+            }
         }
         // The version is published whatever the tags' fate: a refusal is
         // reported beside it, never as the publish's failure.

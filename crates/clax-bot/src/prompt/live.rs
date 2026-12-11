@@ -659,16 +659,22 @@ fn a_hosts_run_is_told_how_a_call_fails_and_how_a_long_one_is_awaited() {
     }
     assert_eq!(with_ask.matches(waits).count(), 1, "{with_ask}");
     assert!(!without.contains("(may take long)"), "{without}");
-    // Clax's own head is the core's with Clax's words, and no run of
-    // Clax's has an operation that waits.
+    // Clax's own head is the core's with Clax's words, and its one
+    // operation that waits is draft.publish (a version checks are due on).
     assert!(
         crate::api::dts(WebShape::default()).starts_with(&standard::declaration_head(
             " files.* and draft.* change only the run's draft,\n// which the artifact gets on \
              draft.publish; db.* and threads.* writes\n// take effect at once.",
-            false
+            true
         ))
     );
-    assert!(!crate::api::definition().operations().any(|o| o.op.waits));
+    assert!(
+        crate::api::definition()
+            .operations()
+            .filter(|o| o.op.waits)
+            .map(|o| o.name)
+            .eq(["draft.publish"])
+    );
 }
 
 /// A host's run whose surface bounds its effects is told, in its

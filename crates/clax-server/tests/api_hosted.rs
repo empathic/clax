@@ -9484,10 +9484,12 @@ async fn claxbot_runs_of_the_owner_act_at_the_owners_reach_alone() {
     let st = &w.site.ts.store;
     let host = clax_server::bot::ServerHost::new(w.site.ts.state.clone());
     let audit = clax_bot::run::bot_ctx(clax_store::roles::OWNER);
-    let code = |r: Result<clax_bot::host::WritePlan<'_>, clax_bot_sandbox::HostError>| match r {
-        Ok(_) => "planned".to_string(),
-        Err(e) => e.code,
-    };
+    fn code<T>(r: Result<T, clax_bot_sandbox::HostError>) -> String {
+        match r {
+            Ok(_) => "planned".to_string(),
+            Err(e) => e.code,
+        }
+    }
     let draft = || clax_bot::host::PublishDraft {
         files: vec![clax_bot::host::PublishFile {
             path: "index.html".into(),

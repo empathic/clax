@@ -64,6 +64,12 @@ pub struct Args {
     /// `clax tags`). An unknown tag fails before anything is published.
     #[arg(long, value_delimiter = ',')]
     pub tags: Vec<String>,
+    /// An update that checks are due on: print its candidate at once
+    /// instead of waiting for its checks (it is published, or refused,
+    /// after; `GET` its URL). A version with nothing to check publishes at
+    /// once as without it.
+    #[arg(long)]
+    pub no_wait: bool,
 }
 
 /// Printed after the URL when no agent session owns the published artifact.
@@ -197,6 +203,7 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &Args) -> anyhow::Result<()> {
         note: a.note.clone(),
         addresses: (!a.addresses.is_empty()).then(|| a.addresses.clone()),
         tags: (!a.tags.is_empty()).then(|| a.tags.clone()),
+        respond_async: a.no_wait,
         ..Default::default()
     };
     let res = super::tools::call_on(&c, home, move |t: clax_mcp::ClaxTools| async move {
@@ -207,6 +214,23 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &Args) -> anyhow::Result<()> {
         .context("the publish result lacks artifact_id")?
         .to_string();
     let url = res["url"].as_str().unwrap_or_default().to_string();
+    if res.get("version").is_none() && res["candidate"].is_object() {
+        super::print(
+            cli,
+            serde_json::json!({"id": id, "url": url, "candidate": res["candidate"]}),
+            |j| {
+                let c = &j["candidate"];
+                format!(
+                    "proposed on v{}, {}: {}\nits checks: {}",
+                    c["base"],
+                    c["state"].as_str().unwrap_or_default(),
+                    j["url"].as_str().unwrap_or_default(),
+                    c["url"].as_str().unwrap_or_default()
+                )
+            },
+        );
+        return Ok(());
+    }
     // The session comments go to: the one this version is attributed to, else
     // the artifact's owner. The CLI attributes none of its own. The publish
     // has landed: when this read fails, the session is unknown (`None`),
@@ -226,6 +250,8 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &Args) -> anyhow::Result<()> {
             "addressed": res["addressed"],
             "tags": res["tags"],
             "tags_error": res.get("tags_error"),
+            "candidate": res.get("candidate"),
+            "checked": res.get("checked"),
         }),
         |j| {
             let mut text = format!(
@@ -245,6 +271,10 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &Args) -> anyhow::Result<()> {
             if let Some(tags) = j["tags"].as_array().filter(|t| !t.is_empty()) {
                 let names: Vec<&str> = tags.iter().filter_map(|t| t.as_str()).collect();
                 text.push_str(&format!("\ntags: {}", names.join(", ")));
+            }
+            if let Some(checked) = j["checked"].as_str() {
+                text.push('\n');
+                text.push_str(checked);
             }
             text
         },

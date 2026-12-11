@@ -114,6 +114,7 @@ pub mod bot_surfaces;
 pub mod bot_web;
 pub mod briefs;
 pub mod browser_login;
+pub mod candidates;
 pub mod capability_approvals;
 pub mod changelog;
 pub mod confirmations;
@@ -283,6 +284,12 @@ pub struct Store {
     /// Fails a journal row the core writes ([`Store::set_record_fault`]),
     /// for tests of a store that cannot write.
     record_fault: RwLock<Option<bot_runs::JournalFault>>,
+    /// What settles a candidate proposed here ([`Store::set_candidate_runner`]);
+    /// with none, a candidate is settled in the call that proposed it.
+    candidate_runner: RwLock<Option<candidates::Runner>>,
+    /// The checks registered with the store, which decide its proposed
+    /// versions ([`Store::register_check`]).
+    checks: RwLock<Vec<Arc<dyn clax_core::checks::Check>>>,
     /// The hidden artifacts (drafts), for event routing.
     hidden: drafts::HiddenIds,
     /// The jobs the write transaction under way changed, recorded by the
@@ -467,6 +474,8 @@ impl Store {
             test_points: Mutex::new(Vec::new()),
             journal_fault: RwLock::new(None),
             record_fault: RwLock::new(None),
+            candidate_runner: RwLock::new(None),
+            checks: RwLock::new(Vec::new()),
             clock,
             hidden,
             jobs,

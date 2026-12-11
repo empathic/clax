@@ -12,6 +12,7 @@ pub mod audit;
 pub mod brief;
 pub mod capabilities;
 pub mod changelog;
+pub mod checks;
 pub mod clips;
 pub mod config;
 pub mod confirm;

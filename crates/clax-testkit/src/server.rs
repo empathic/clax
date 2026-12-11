@@ -763,6 +763,10 @@ impl TestServer {
         state.lan_host = bind.is_unspecified().then_some(IpAddr::V4(LAN_LOCAL));
         state.test_daemon = true;
         f(&mut state);
+        // The checker of proposed versions, as `clax serve` installs it;
+        // no check is registered unless a test registers one
+        // (`Store::register_check`, `crate::checks`).
+        let _ = clax_server::candidates::install(&state);
         state.audit_wake.install(&state.store);
         state.stream.listen(&state.events);
         clax_http::seats::install(&state);

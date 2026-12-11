@@ -15,8 +15,8 @@
 
 use crate::routes::bot::reads_artifact;
 use clax_bot::host::{
-    ArtifactMeta, CommentMeta, PlanFuture, PublishDraft, RequestContext, ThreadMeta, WritePlan,
-    host_error,
+    ArtifactMeta, CommentMeta, PlanFuture, PublishDraft, PublishFuture, PublishPlan, Publishing,
+    RequestContext, ThreadMeta, WritePlan, host_error,
 };
 use clax_bot::{BotHost, OpCtx};
 use clax_bot_sandbox::{
@@ -30,6 +30,7 @@ use clax_store::Store;
 use clax_store::app_data::{AppDataOp, WireCaller};
 use clax_store::bot_runs::CallEntry;
 use clax_store::bot_runs::{RequestKind, Run};
+use clax_store::candidates::BotProposed;
 use clax_store::roles::OWNER;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -905,7 +906,7 @@ impl BotHost for ServerHost {
         &'s self,
         cx: &OpCtx<'_>,
         draft: PublishDraft,
-    ) -> Result<WritePlan<'s>, HostError> {
+    ) -> Result<PublishPlan<'s>, HostError> {
         let (me, run) = (self.me(), cx.run.clone());
         let r = run.clone();
         let current = self
@@ -995,10 +996,10 @@ impl BotHost for ServerHost {
             .await?;
         }
         let (state, ctx) = (self.state.clone(), cx.audit.clone());
+        let publish_timeout = self.state.publish_timeout;
         Ok(Box::new(move |entry: CallEntry| {
             Box::pin(async move {
                 let events = state.events.clone();
-                let base = state.browser_base.clone();
                 state
                     .store
                     .call_async(move |st| async move {
@@ -1019,9 +1020,27 @@ impl BotHost for ServerHost {
                                 "update",
                             )
                         };
-                        let j = st
-                            .publish_version_journaled(&ctx, &id, p, None, &entry, &guard)
-                            .await?;
+                        let j = match st
+                            .propose_version_journaled(&ctx, &id, p, None, &entry, &guard)
+                            .await?
+                        {
+                            BotProposed::Journaled(j) => j,
+                            // Proposed: the call waits on the candidate, which
+                            // the checker settles and whose settling answers
+                            // it. Its wait ends with the publish's deadline;
+                            // past that, when the candidate answers it.
+                            BotProposed::Checking(cand) => {
+                                events.publish(crate::candidates::event_of(&st, &cand));
+                                let until = chrono::DateTime::parse_from_rfc3339(&cand.created_at)
+                                    .ok()
+                                    .and_then(|t| {
+                                        let d = chrono::Duration::from_std(publish_timeout).ok()?;
+                                        Some(t.with_timezone(&chrono::Utc) + d)
+                                    })
+                                    .filter(|until| *until > st.now_utc());
+                                return Ok(Publishing::Waiting { until });
+                            }
+                        };
                         if let Some(a) = st.get_artifact(&id)? {
                             events.publish(clax_core::Event::Version {
                                 artifact_id: a.id.clone(),
@@ -1031,11 +1050,10 @@ impl BotHost for ServerHost {
                                 at: Some(a.updated_at.clone()),
                             });
                         }
-                        let _ = base;
-                        Ok(j)
+                        Ok(Publishing::Journaled(j))
                     })
                     .await
-            }) as PlanFuture<'s>
+            }) as PublishFuture<'s>
         }))
     }
 
