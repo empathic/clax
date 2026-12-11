@@ -92,6 +92,8 @@ export type ForkedFrom = { artifact_id: string; version: number; title: string |
 export type Participants = { people: { public_id: string; display_name: string | null; seen: number | null }[]; agents: { handle: string; harness: string; live: boolean; name?: string | null; person?: CardPerson;
   /** Another Clax's session (signed in by device code): whose Clax it relays from, "Alex's Clax". */
   via?: string; wakes?: boolean | "unsure";
+  /** Set by the shell: where to buy the credits ClaxBot lacks. */
+  buy?: { text: string; href: string };
   /** Clax's own agent, ClaxBot (spec 2026-10-21-claxbot §6.4), which the
    * Send menu lists first, live or not, under `line`: its availability;
    * `unavailable` says why it is not live. */

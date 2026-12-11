@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { WEB_LINES, errorDetail as detail, meBot, run, week } from "./fixtures";
-import { OWN_KEY_SPEND, actorLabel, after, applyEvent, availability, banner, callCost, credits, errorDetail, instanceProblemWords, stepLine, stopWords, fromText, margins, meter, meterWords, money, parseEvent, perUnitMilli, percent, rangeFrom, resetDay, runCost, runStatus, sections, tail, tokens, turnActivity, unavailableFix, unavailableText, webPrices, webSource } from "./model";
+import { OWN_KEY_SPEND, actorLabel, after, applyEvent, availability, banner, buyEntry, callCost, credits, errorDetail, instanceProblemWords, stepLine, stopWords, fromText, margins, meter, meterWords, money, parseEvent, perUnitMilli, percent, price, rangeFrom, resetDay, runCost, runStatus, sections, tail, tokens, turnActivity, unavailableFix, unavailableText, usageState, webPrices, webSource } from "./model";
 
 describe("ClaxBot's numbers", () => {
   it("shows milli-credits as credits, micro-USD as dollars and basis points as percentages", () => {
@@ -42,6 +42,22 @@ describe("the week's meter", () => {
     expect(meter(week({ exhausted: true, spent_milli: 10 })).exhausted).toBe(true);
   });
 
+  it("counts bought credits as left, and while there are any neither warns, pauses nor shows a banner", () => {
+    const w = week({ spent_milli: 2_000_000, purchased_milli: 1_000_000 });
+    expect(meter(w)).toMatchObject({ left: 1_000_000, warn: false, exhausted: false });
+    expect(meter(week({ spent_milli: 1_800_000, purchased_milli: 1_000 }))).toMatchObject({ left: 201_000, warn: false });
+    expect(banner(meBot({ week: w }))).toBeNull();
+    expect(availability(true, null, meBot({ week: w }))).toBe("Runs in Clax · instance key · 1,000 credits left");
+  });
+
+  it("offers buying only where the instance sells credits, its price in the currency's own minor unit", () => {
+    const sells = { available: true, credits_milli: 1_000_000, amount_minor: 1_000, currency: "usd", label: "1,000 ClaxBot credits" };
+    expect(buyEntry(meBot({ purchase: sells }))).toEqual({ text: "Buy credits",href: "/settings/buy" });
+    expect([buyEntry(null), buyEntry(meBot()), buyEntry(meBot({ purchase: { ...sells, available: false } }))]).toEqual([null, null, null]);
+    expect(price(sells)).toBe("$10.00");
+    expect(price({ amount_minor: 1_000, currency: "jpy" })).toBe("¥1,000");
+  });
+
   it("resets on the week's end, a Monday in UTC", () => {
     expect(resetDay("2026-10-26T00:00:00Z")).toBe("Monday, Oct 26");
   });
@@ -55,6 +71,36 @@ describe("the week's meter", () => {
     expect(out.detail).toContain("paused until Monday, Oct 26");
     // Unenforced: the numbers, never the pause.
     expect(banner(meBot({ unenforced: true, week: week({ spent_milli: 2_100_000 }) }))!.kind).toBe("warn");
+  });
+
+  it("says what to do where the week gives no credits, unless ClaxBot runs on bought ones or is not stopped", () => {
+    const none = week({ weekly_milli: 0, spent_milli: 0, exhausted: true });
+    const sells = { available: true, credits_milli: 1_000_000, amount_minor: 1_000, currency: "usd", label: "x" };
+    const b = banner(meBot({ week: none }))!;
+    expect([b.kind, b.text]).toEqual(["exhausted", "This Clax gives no weekly credits."]);
+    expect(b.detail).toContain("paused until an admin raises your weekly credits.");
+    expect(banner(meBot({ week: none, purchase: sells }))!.detail).toContain("paused until you buy credits.");
+    expect(banner(meBot({ unenforced: true, week: none }))).toBeNull();
+    expect(banner(meBot({ week: { ...none, exhausted: false, purchased_milli: 5_000 } }))).toBeNull();
+  });
+
+  it("leads Usage with where the credits stand, one sentence for each state", () => {
+    const purchase = { available: true, credits_milli: 1_000_000, amount_minor: 1_000, currency: "usd", label: "x" };
+    const say = (w: Parameters<typeof week>[0], o: Parameters<typeof meBot>[0] = {}) => usageState(meBot({ week: week(w), ...o }));
+    const resets = "They reset Monday, Oct 26.";
+    expect(say({}, { enabled: false })).toBe("ClaxBot is not turned on for you. An admin can turn it on.");
+    expect(say({ spent_milli: 0 })).toBe(`You have used none of your 2,000 weekly credits. ${resets}`);
+    expect(say({})).toBe(`You have used 310 of 2,000 weekly credits. ${resets}`);
+    expect(say({ spent_milli: 1_760_000, warn: true })).toBe(`You have used 1,760 of 2,000 weekly credits. ${resets} ClaxBot keeps working until you reach 2,000.`);
+    const out = { spent_milli: 2_000_000, exhausted: true };
+    expect(say(out, { purchase })).toBe("ClaxBot is paused: this week's credits are used and you have no bought credits. Weekly credits reset Monday, Oct 26.");
+    expect(say(out)).toBe("ClaxBot is paused: this week's credits are used. Weekly credits reset Monday, Oct 26. An admin can raise your weekly credits.");
+    expect(say({ spent_milli: 2_000_000, purchased_milli: 990_000 }, { purchase })).toBe("This week's 2,000 credits are used. ClaxBot is now using your 990 bought credits.");
+    expect(say({ spent_milli: 2_100_000 }, { unenforced: true })).toBe(`You have used 2,100 of 2,000 weekly credits. ${resets} Your limit is not enforced.`);
+    const zero = { weekly_milli: 0, spent_milli: 0, exhausted: true };
+    expect(say(zero)).toBe("This Clax gives no weekly credits. ClaxBot is paused. An admin can raise your weekly credits.");
+    expect(say(zero, { purchase })).toBe("This Clax gives no weekly credits. ClaxBot runs on bought credits. ClaxBot is paused.");
+    expect(say({ weekly_milli: 0, spent_milli: 12_000, purchased_milli: 988_000 }, { purchase })).toBe("This Clax gives no weekly credits. ClaxBot runs on bought credits. You have used 12 credits this week.");
   });
 
   // On their own key, tokens charge no credits but the lines charged on
@@ -92,7 +138,7 @@ describe("the Send menu's ClaxBot line", () => {
 
   it("sends an admin to the Admin tab that fixes why it cannot run, anyone else to what is theirs", () => {
     expect(unavailableFix("not_configured", true)).toEqual({ text: "Set a model key under Settings → Model provider", href: "/settings/provider" });
-    expect(unavailableFix("not_configured", false)).toEqual({ text: "Use your own Anthropic key under Settings → Your ClaxBot", href: "/settings/claxbot#me-k" });
+    expect(unavailableFix("not_configured", false)).toEqual({ text: "Use your own Anthropic key under Settings → Your ClaxBot", href: "/settings/claxbot?tab=key#me-k" });
     expect(unavailableFix("model_not_priced", true)?.href).toBe("/settings/pricing");
     expect(unavailableFix("no_flag", true)?.href).toBe("/settings/roles");
     expect(unavailableFix("no_credits", true)?.href).toBe("/settings/roles");
@@ -308,7 +354,7 @@ describe("why a run stopped", () => {
     for (const c of ["auth", "api", "redirected", "bad_base_url", "protocol", "unknown_event"]) expect(errorDetail(detail({ class: c }), true).next!.href, c).toBe("/settings/provider");
     // On the person's own key, admin or not, they check it where they set it; what passes with time still just passes.
     for (const admin of [false, true]) {
-      for (const c of ["auth", "invalid_request", "api", "redirected", "protocol"]) expect(errorDetail(detail({ class: c }), admin, "own").next, c).toEqual({ text: "Check your key under Settings → Your ClaxBot.", href: "/settings/claxbot#me-k" });
+      for (const c of ["auth", "invalid_request", "api", "redirected", "protocol"]) expect(errorDetail(detail({ class: c }), admin, "own").next, c).toEqual({ text: "Check your key under Settings → Your ClaxBot.", href: "/settings/claxbot?tab=key#me-k" });
       expect(errorDetail(detail({ class: "rate_limited" }), admin, "own").next).toEqual({ text: "Try again in a little while." });
       expect(errorDetail(detail({ class: "auth" }), admin, "instance").next).toEqual(errorDetail(detail({ class: "auth" }), admin).next);
     }

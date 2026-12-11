@@ -6,20 +6,66 @@
 // before and after the free tier; a run's state as its events arrive; the
 // audit's time ranges; and the settings' sections. Pure: no clock but the
 // one passed in.
-import type { AdminUsage, BotCall, BotRun, BotStep, CostLine, ErrorDetail, KeySource, MeBot, PriceSummary, RateSource, RunEvent, RunStatus, SettingField, Source, TokenUnit, Unavailable, Unit, Week } from "./api";
-import { credits, meter, ownKey, resetDay } from "./meter";
+import type { AdminUsage, BotCall, BotRun, BotStep, CostLine, ErrorDetail, KeySource, MeBot, MePack, MePurchase, PriceSummary, RateSource, RunEvent, RunStatus, SettingField, Source, TokenUnit, Unavailable, Unit, Week } from "./api";
+import { OWN_KEY_SPEND, credits, meter, ownKey, resetDay } from "./meter";
 
-export { type Banner, type Meter, OWN_KEY_SPEND, banner, credits, meter, meterWords, ownKey, resetDay } from "./meter";
+export { type Banner, type Meter, OWN_KEY_SPEND, banner, buyEntry, credits, meter, meterWords, ownKey, resetDay } from "./meter";
 
 /** A setting as its section lists it: its dotted name and the rest of it after the section. */
 export type Setting = SettingField & { key: string; label: string };
 
+
+/** Which credits go first, wherever both amounts are shown. */
+export const ORDER_OF_USE = "Weekly credits are used first. Bought credits are used after that and do not reset.";
+
+/** Where this person's credits stand, as Your ClaxBot's Usage leads with it. */
+export function usageState(me: MeBot): string {
+  if (!me.enabled) return "ClaxBot is not turned on for you. An admin can turn it on.";
+  const m = meter(me.week);
+  const bought = Math.max(0, me.week.purchased_milli ?? 0);
+  const sells = !!me.purchase?.available;
+  const reset = resetDay(me.week.end);
+  const say = (...parts: (string | false)[]) => parts.filter(Boolean).join(" ");
+  const own = ownKey(me) && `On your key, credits pay for ${OWN_KEY_SPEND}, not tokens.`;
+  const raise = !sells && "An admin can raise your weekly credits.";
+  const unenforced = me.unenforced && "Your limit is not enforced.";
+  if (!m.total) {
+    const runsOn = (sells || bought > 0) && "ClaxBot runs on bought credits.";
+    const spent = m.spent > 0 && `You have used ${credits(m.spent)} credits this week.`;
+    return say("This Clax gives no weekly credits.", runsOn, spent, me.unenforced ? unenforced : !bought && "ClaxBot is paused.", !me.unenforced && !bought && raise, own);
+  }
+  const used = `You have used ${m.spent ? credits(m.spent) : "none"} of ${m.spent ? "" : "your "}${credits(m.total)} weekly credits. They reset ${reset}.`;
+  if (me.unenforced) return say(used, unenforced, own);
+  if (bought && m.spent >= m.total) return say(`This week's ${credits(m.total)} credits are used. ClaxBot is now using your ${credits(bought)} bought credits.`, own);
+  if (m.exhausted) return say(`ClaxBot is paused: this week's credits are used${sells ? " and you have no bought credits" : ""}. Weekly credits reset ${reset}.`, raise, own);
+  return say(used, m.warn && `ClaxBot keeps working until you reach ${credits(m.total)}.`, own);
+}
 
 /** Micro-USD as dollars: cents ("$34.10"), and four places under a cent ("$0.0040"). */
 export function money(micro: number): string {
   const v = micro / 1e6;
   const small = v !== 0 && Math.abs(v) < 0.01;
   return `${v < 0 ? "-" : ""}$${new Intl.NumberFormat("en-US", { minimumFractionDigits: small ? 4 : 2, maximumFractionDigits: small ? 4 : 2 }).format(Math.abs(v))}`;
+}
+
+/** A price in a currency's minor unit ("$10.00"; "¥1,000", which has none). */
+export function price(p: { amount_minor: number; currency: string }): string {
+  const f = new Intl.NumberFormat("en-US", { style: "currency", currency: p.currency.toUpperCase() });
+  return f.format(p.amount_minor / 10 ** (f.resolvedOptions().maximumFractionDigits ?? 2));
+}
+
+/** The packs `p` sells, in order: its `packs`, or from an older answer without them, the one its own fields name (no `id`: bought without naming it). */
+export function packsOf(p: MePurchase): (Omit<MePack, "id"> & { id?: string })[] {
+  return p.packs?.length ? p.packs : [{ credits_milli: p.credits_milli, amount_minor: p.amount_minor, currency: p.currency, label: p.label }];
+}
+
+/** What one pack is called on the buy page: "5,000 ClaxBot credits for $50.00". */
+export const packName = (k: { credits_milli: number; amount_minor: number; currency: string }) => `${credits(k.credits_milli)} ClaxBot credits for ${price(k)}`;
+
+/** The link to the buy page: the pack and its price when one is sold, else what is sold. */
+export function buyLink(p: MePurchase): string {
+  const ks = packsOf(p);
+  return ks.length === 1 ? `Buy ${credits(ks[0].credits_milli)} credits for ${price(ks[0])}` : "Buy ClaxBot credits";
 }
 
 /** Basis points as a percentage ("40%", "12.5%"). */
@@ -49,7 +95,7 @@ export function unavailableText(reason: Unavailable | null | undefined, week?: W
  * when only an admin can help. */
 export function unavailableFix(reason: Unavailable | null | undefined, admin: boolean): { text: string; href: string } | null {
   switch (reason) {
-    case "not_configured": return admin ? { text: "Set a model key under Settings → Model provider", href: "/settings/provider" } : { text: "Use your own Anthropic key under Settings → Your ClaxBot", href: "/settings/claxbot#me-k" };
+    case "not_configured": return admin ? { text: "Set a model key under Settings → Model provider", href: "/settings/provider" } : { text: "Use your own Anthropic key under Settings → Your ClaxBot", href: "/settings/claxbot?tab=key#me-k" };
     case "model_not_priced": return admin ? { text: "Price it under Settings → Pricing", href: "/settings/pricing" } : null;
     case "no_flag": return admin ? { text: "Turn it on under Settings → Roles & ClaxBot access", href: "/settings/roles" } : null;
     case "no_credits": return admin ? { text: "Give a lift under Settings → Roles & ClaxBot access", href: "/settings/roles" } : { text: "See your usage under Settings → Your ClaxBot", href: "/settings/claxbot" };
@@ -228,7 +274,7 @@ export function errorDetail(d: ErrorDetail, admin: boolean, keySource?: KeySourc
   const said = !msg ? null : OWN_WORDS.has(cls) ? `Details: ${msg}` : `The provider said: “${msg}”`;
   const meta = [d.status !== null && d.status !== undefined ? `HTTP ${d.status}` : "", d.type ?? "", d.request_id ? `request ${d.request_id}` : ""].filter(Boolean).join(" · ");
   const next = PASSING.has(cls) ? { text: "Try again in a little while." }
-    : keySource === "own" ? { text: "Check your key under Settings → Your ClaxBot.", href: "/settings/claxbot#me-k" }
+    : keySource === "own" ? { text: "Check your key under Settings → Your ClaxBot.", href: "/settings/claxbot?tab=key#me-k" }
     : admin ? { text: "Check the key and the model under Settings → Model provider.", href: "/settings/provider" }
     : { text: "An admin can check the key and the model under Settings → Model provider." };
   return { lead, said, meta, next };

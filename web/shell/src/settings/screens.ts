@@ -15,6 +15,8 @@ export type Ctx = {
   admin: boolean;
   /** ClaxBot is on this Clax. */
   bot: boolean;
+  /** ClaxBot credits are sold here (`GET /api/me/bot`'s `purchase`). */
+  sells?: boolean;
   /** A member of a report queue. */
   queues: boolean;
   /** May make a report queue. */
@@ -41,6 +43,8 @@ export type Screen = {
   instead?: string;
   /** A page outside Settings, which the search lists and the navigation does not. */
   href?: string;
+  /** A step of another screen, which links to it: neither the navigation nor the search lists it. */
+  step?: boolean;
   items: Item[];
 };
 
@@ -75,14 +79,19 @@ export const SCREENS: Screen[] = [
     ],
   },
   {
-    id: "claxbot", group: "You", title: "Your ClaxBot", line: "Your credits this week, your own model key, web access, and your runs.", when: c => c.bot,
+    id: "claxbot", group: "You", title: "Your ClaxBot", line: "Your credits and what used them, your own model key, and web access.", when: c => c.bot,
     items: [
       { title: "Credits this week", at: "#me-w", words: "usage meter limit resets" },
-      { title: "Use my own Anthropic key", at: "#me-k", words: "model key api key byok" },
-      { title: "Your key's last failed request", at: "#me-k", words: "model key error failure refused provider said" },
-      { title: "Let ClaxBot search and read the web", at: "#me-web", words: "web search fetch" },
+      { title: "Bought credits", at: "#me-buy", words: "buy balance purchase pay payment price pack", when: c => !!c.sells },
+      { title: "Use my own Anthropic key", at: "?tab=key#me-k", words: "model key api key byok" },
+      { title: "Your key's last failed request", at: "?tab=key#me-k", words: "model key error failure refused provider said" },
+      { title: "Let ClaxBot search and read the web", at: "?tab=key#me-web", words: "web search fetch" },
       { title: "Your runs", at: "#me-r", words: "history" },
     ],
+  },
+  {
+    id: "buy", group: "You", title: "Buy ClaxBot credits", line: "What a pack costs, and paying for one.", when: c => c.bot && !!c.sells, instead: "claxbot", step: true,
+    items: [],
   },
   {
     id: "confirmations", group: "You", title: "Confirmations", line: "Whether confirming a decision takes a passkey, and your passkeys.", when: c => local(c) && c.owner,
@@ -146,7 +155,7 @@ export const SCREENS: Screen[] = [
     ],
   },
   {
-    id: "usage", group: "ClaxBot", title: "Usage", line: "What each week cost: credits spent, runs, and margin, by person and by cost line.", when: c => c.admin,
+    id: "usage", group: "ClaxBot", title: "Usage and margin", line: "What each week cost: credits spent, runs, and margin, by person and by cost line.", when: c => c.admin,
     items: [
       { title: "Usage by person", at: "#us-p", words: "credits spent runs week" },
       { title: "Usage by cost line", at: "#us-l", words: "cost margin week" },
@@ -197,8 +206,8 @@ export const SCREENS: Screen[] = [
 /** The address of a screen, or of one of its items. */
 export const hrefOf = (s: Screen, at = ""): string => (s.href ?? `/settings/${s.id}`) + (s.href ? "" : at);
 
-/** The screens this browser sees, in order. */
-export const screensFor = (c: Ctx): Screen[] => SCREENS.filter(s => s.when(c));
+/** The screens this browser is listed, in order. */
+export const screensFor = (c: Ctx): Screen[] => SCREENS.filter(s => s.when(c) && !s.step);
 
 /** Settings' own screens for this browser, grouped as the navigation lists them. */
 export function groupsFor(c: Ctx): { name: string; screens: Screen[] }[] {

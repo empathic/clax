@@ -26,6 +26,7 @@ export function context(): Promise<Ctx> {
       member: owner || !!hosted?.person || (!!v?.person && !v.person_revoked_at),
       admin: isAdmin(await myRole(bot)),
       bot: !!bot,
+      sells: !!bot?.purchase?.available,
       queues: (me?.queues?.member ?? 0) > 0,
       mayMakeQueues: owner || me?.queues?.may_make === true,
     };
