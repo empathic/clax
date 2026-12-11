@@ -104,6 +104,31 @@ CRATES = {
             "@crates_wasm//:async-trait-0.1.92"
         ]
     },
+    "crates/clax-checker": {
+        "bins": {},
+        "default_features": [],
+        "deps": [
+            "//crates/clax-bot-sandbox:clax_bot_sandbox",
+            "//crates/clax-pack:clax_pack"
+        ],
+        "dev_deps": [],
+        "edition": "2024",
+        "features": [],
+        "has_build_script": False,
+        "lib": "clax_checker",
+        "lib_root": "src/lib.rs",
+        "name": "clax-checker",
+        "tests": {},
+        "version": "0.9.0",
+        "wasm_deps": [
+            "@crates_wasm//:wasm-bindgen-0.2.129"
+        ],
+        "wasm_path_deps": [
+            "//crates/clax-bot-sandbox:clax_bot_sandbox",
+            "//crates/clax-pack:clax_pack"
+        ],
+        "wasm_proc_macro_deps": []
+    },
     "crates/clax-cli": {
         "bins": {
             "clax": "src/main.rs"
@@ -844,6 +869,7 @@ CRATES = {
             "//crates/clax-core:clax_core",
             "//crates/clax-git:clax_git",
             "//crates/clax-http:clax_http",
+            "//crates/clax-pack-run:clax_pack_run",
             "//crates/clax-realtime:clax_realtime",
             "//crates/clax-rt:clax_rt",
             "//crates/clax-sample:clax_sample",
@@ -892,6 +918,7 @@ CRATES = {
             "//crates/clax-core:clax_core",
             "//crates/clax-git:clax_git",
             "//crates/clax-http:clax_http",
+            "//crates/clax-pack-run:clax_pack_run",
             "//crates/clax-realtime:clax_realtime",
             "//crates/clax-rt:clax_rt",
             "//crates/clax-sample:clax_sample",

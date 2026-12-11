@@ -554,6 +554,10 @@ async fn a_run_cancelled_during_a_library_call_writes_nothing_and_is_made_again(
     );
 }
 
+/// A script's title, whether it may start a library service, and the
+/// person it runs for, as a [`Metered`] sandbox saw them.
+type ScriptSeen = (String, bool, Option<String>);
+
 /// A sandbox over the tests' own that keeps, for each script it is given,
 /// its title and the CPU limit it was given, and for each library call
 /// its service is invoked with, `<pack>/lib.js` and its CPU limit,
@@ -566,6 +570,9 @@ struct Metered {
     library_cpu_us: u64,
     seen: Arc<std::sync::Mutex<Vec<(String, u64)>>>,
     services: Arc<std::sync::atomic::AtomicU32>,
+    /// Each script's title, whether it may start a library service and
+    /// the person it runs for (`Script::serves`, `Script::person`).
+    scripts: Arc<std::sync::Mutex<Vec<ScriptSeen>>>,
 }
 
 impl Metered {
@@ -575,6 +582,7 @@ impl Metered {
             library_cpu_us,
             seen: Arc::default(),
             services: Arc::default(),
+            scripts: Arc::default(),
         }
     }
 }
@@ -592,6 +600,11 @@ impl Sandbox for Metered {
             .lock()
             .unwrap()
             .push((script.title.clone(), limits.cpu_ms));
+        self.scripts.lock().unwrap().push((
+            script.title.clone(),
+            script.serves,
+            script.person.clone(),
+        ));
         let roomy = clax_bot_sandbox::Limits {
             cpu_ms: 60_000,
             ..*limits
@@ -817,5 +830,15 @@ async fn a_step_script_s_library_calls_share_one_service() {
         sandbox.services.load(std::sync::atomic::Ordering::SeqCst),
         1,
         "no service for a script that binds no pack"
+    );
+    // The step's script of the bound run may start the service, and the
+    // plain run's may not; each runs for its run's person.
+    let person = |id: &str| Some(env.store.run(id).unwrap().unwrap().person);
+    assert_eq!(
+        *sandbox.scripts.lock().unwrap(),
+        [
+            ("Script".to_string(), true, person(&run)),
+            ("Plain".to_string(), false, person(&plain)),
+        ]
     );
 }

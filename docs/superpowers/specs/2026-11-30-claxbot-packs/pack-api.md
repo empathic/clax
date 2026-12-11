@@ -2184,17 +2184,27 @@ checked call, never an import: 8.3 still refuses every `import`.
 ### 8.11 A library called by the clax's own page
 
 The clax's own page may call a pack's library directly, so a function the
-page and a run both need is written once.
+page and a run both need is written once. It does so through
+`clax.pack(name)`, a member of the page runtime's root contract `clax@1.1`
+(`web/contract/clax/1.1/clax.d.ts`: `Clax.pack`, `Pack`,
+`PackErrorCode`), which is root `clax@1.0` with `pack` added. A page that
+calls it declares `"contract": "clax@1.1"` in its `clax.json`, so a Clax
+that serves only root 1.0 refuses the publish (`contract_unsupported`)
+rather than serving a page with no `pack`. Minors only add: a page
+declaring `clax@1.0` is served root 1.1 too and finds `clax.pack` there,
+and no publish is refused or warned for calling it under 1.0. A page
+published before root contracts (its `claude` global, contract 0.3.0) has
+no `claude.pack`.
 
 ```js
-const board = (await claude.pack?.("board")) ?? null; // null where packs are not available
+const board = await clax.pack("board"); // null where the page cannot have it
 if (board) {
   const card = await board.move("c1", "Doing");
   const columns = await board["columns.list"]();
 }
 ```
 
-- **What `claude.pack(name)` gives.** An object with one async function per
+- **What `clax.pack(name)` gives.** An object with one async function per
   library operation of the pack, under its name below the surface (8.1); a
   pack whose library answers nothing gives an object with no functions.
   Clax serves the library to the page as a module whose default export
@@ -2205,9 +2215,10 @@ if (board) {
   names the SHA-256 of its text. It resolves `null` for a name that is not
   a pack of that version, where the page cannot load the module or the
   module of a pack it depends on (8.10), and where
-  the page's host does not offer packs (a Clax whose bridge has no
-  `claude.pack`: hence `claude.pack?.(name)`). A draft preview has no
-  bridge, so no `claude.pack`.
+  the page's host does not offer packs. It never rejects, and is memoised
+  per name for the page's life. A pack is part of the clax's source:
+  nothing is approved, and every viewer of the page gets it. A draft
+  preview has no bridge, so no `clax.pack`.
 - **The same `clax`.** The library sees the `clax` of 8.5: the four reads,
   `db.batch` and `clax.error`. Reads carry versions, and a batch is pinned
   to the versions read and all-or-nothing, as in a run: an unpinned `set`
@@ -2216,8 +2227,12 @@ if (board) {
   them: counted, their arguments' JSON measured in UTF-8, sent one at a
   time once the library waits, and never once its body has settled.
   Arguments and results are checked against the surface as in a run, and a
-  failure rejects with an `Error` whose `code` is the code of 8.8 (and, for
-  a batch entry, `op` and `path`). `db.collections()` lists the collections
+  failure rejects the root contract's `HostError` (`name` `"HostError"`,
+  `code`, `retryable`) whose `code` is the code of 8.8 (and, for a batch
+  entry, `op` and `path`). `retryable` is `true` for `conflict` (calling
+  again reads afresh) and `unavailable` (nothing that may have been
+  written was sent), and `false` for every other code, `unknown_outcome`
+  included: its batch may have landed. `db.collections()` lists the collections
   the viewer may read that `needs` covers. A dependency's
   `clax.<pack>.<operation>` (8.10) is answered by that pack's library from
   the version the page is (it runs the hashes that version carries, never
@@ -2245,13 +2260,16 @@ if (board) {
   await its `clax` calls and promises settled in the same task, and once
   it has run all it can with no `clax` call queued or out, the call ends
   `provider_error` ("the script awaited a promise that never settles"),
-  so awaiting `fetch`, a timer or an event fails. Whether its tests passed on this build (9.1) is not checked: the
+  so awaiting `fetch`, a timer or an event fails. Its compute is the
+  viewer's own browser's, and its reads and writes are the viewer's own
+  requests to the clax's site, as the page's `db` calls are: no run is
+  made, so no `library.compute` line is charged. Whether its tests passed on this build (9.1) is not checked: the
   page runs the pack its own version carries. A page whose pack is another
   hash than the one the clax's current version carries, whose `data` is
   lower, gets `forbidden`, reason `pack_data_changed`, for its batch: the
   rule of 9.4 a run's write is held to. The site only computes it, as the
   pack's `pack_data_changed` the page reads when it loads the pack, once
-  per page load (`claude.pack` is memoised): a version published after the
+  per page load (`clax.pack` is memoised): a version published after the
   page loaded is not seen until it reloads. The page's runtime refuses the
   batch, and the site's document routes do not apply the rule. While the
   current version has no pack of that name, 9.4 names no newer shape, so a
@@ -3489,8 +3507,8 @@ Each item is the choice this document made, then the alternative.
     change to a pack changes its dependents' hashes, and their test results
     are kept under the new hashes. Alternative: a dependent's hash covers
     only its own files.
-30. **The page reaches a library through `claude.pack(name)`** (8.11), which
-    loads the file and supplies its `clax`. Alternative: the page imports
+30. **The page reaches a library through `clax.pack(name)`** (8.11, root
+    contract `clax@1.1`), which loads the file and supplies its `clax`. Alternative: the page imports
     `lib.js` itself and Clax supplies a global `clax`.
 31. **In the page, `needs` and the one-write rule are checks, not walls**
     (8.11), since the page's own `db` reaches the same collections.

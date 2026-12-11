@@ -471,10 +471,14 @@ mod tests {
     }
 
     #[test]
-    fn this_build_serves_every_contract_at_1_0() {
+    fn this_build_serves_root_1_1_and_every_capability_at_1_0() {
         let s = Served::get();
-        assert_eq!(s.latest_root(), Version::FIRST);
-        for name in ["clax", "db", "room", "net", "artifact", "self"] {
+        assert_eq!(s.latest_root(), v("1.1"));
+        // A page written against root 1.0 is served 1.1: minors only add.
+        assert_eq!(s.satisfies("clax", Version::FIRST), Some(v("1.1")));
+        assert_eq!(s.satisfies("clax", v("1.1")), Some(v("1.1")));
+        assert_eq!(s.satisfies("clax", v("1.2")), None);
+        for name in ["db", "room", "net", "artifact", "self"] {
             assert_eq!(
                 s.satisfies(name, Version::FIRST),
                 Some(Version::FIRST),

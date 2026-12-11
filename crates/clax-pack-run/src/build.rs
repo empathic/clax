@@ -13,7 +13,10 @@
 /// JavaScript (`clax_bot_sandbox::SERVICE`), of `src/library.d.ts` and of
 /// the sources of settlement, the library host, the scratch documents, a
 /// call and its dependencies' calls (`src/settle.rs`, `src/host.rs`,
-/// `src/docs.rs`, `src/call.rs`, `src/deps.rs`) against this number, so a
+/// `src/docs.rs`, `src/call.rs`, `src/deps.rs`) against this number, and
+/// the Worker's crate pins against it its library service's driver and
+/// the job it writes for each call (`crates/clax-worker/src/sandbox/tests.rs`,
+/// `the_service_driver_and_its_job_pin_the_library_runtime`), so a
 /// change to any of them fails until this is raised (or the change is
 /// judged not to alter what a library observes) and the digests are
 /// pinned again.

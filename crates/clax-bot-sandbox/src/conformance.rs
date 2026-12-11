@@ -109,6 +109,8 @@ impl Case {
             code: self.code.into(),
             determinism: self.determinism,
             ops: self.ops.clone(),
+            serves: false,
+            person: None,
         }
     }
 }

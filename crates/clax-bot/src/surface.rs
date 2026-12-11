@@ -2552,6 +2552,16 @@ pub trait SurfaceProvider: MaybeSendSync {
         SurfaceLimits::default()
     }
 
+    /// Whether a call of this surface may start the step's library
+    /// service (a pack's library): false, unless the provider says
+    /// otherwise. A step's script any of whose bindings serves is marked
+    /// so (`clax_bot_sandbox::Script::serves`), so a sandbox that bounds
+    /// the isolates it has in flight reserves room for the service before
+    /// the script starts.
+    fn serves(&self) -> bool {
+        false
+    }
+
     /// The provider a tick of the run whose row is `row` holds in this
     /// one's place for the run's binding `binding`, as the row keeps
     /// it: for a provider that wants the row as the tick read it (for

@@ -189,3 +189,30 @@ fn a_body_is_charged_as_the_source_it_parses() {
         );
     }
 }
+
+/// The checker module's answer (`check_body_json`, which the Worker reads
+/// back with `body_answer_from_json`) is `check_body`'s: taken, refused
+/// with its line, refused for a module's use; and text that is not an
+/// answer reads as code that could not be checked.
+#[test]
+fn the_checkers_answer_reads_back_as_check_bodys() {
+    for code in [
+        "return 1",
+        "return (",
+        "const a = 1;\nconst b = import(\"x\");",
+        "}); (async function () {",
+    ] {
+        assert_eq!(
+            super::body_answer_from_json(&super::check_body_json(code)),
+            check_body(code),
+            "{code}"
+        );
+    }
+    let garbage = super::body_answer_from_json("not an answer").unwrap_err();
+    assert_eq!(garbage.kind, super::ErrorKind::Unavailable);
+    assert!(
+        garbage
+            .message
+            .starts_with("the script could not be checked: ")
+    );
+}

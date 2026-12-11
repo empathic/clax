@@ -1,6 +1,8 @@
 //! The JavaScript side of a run, wasm32 only: the dynamic Worker loaded,
 //! its `run` called with the instance's `host` function, and the loop that
-//! answers its messages (see the module docs of [`super`]).
+//! answers its messages (see the module docs of [`super`]); and a library
+//! service's: its dynamic Worker loaded once, each invocation one request
+//! to it, answered by the same loop.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -17,14 +19,17 @@ use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
+use super::budget::Admission;
 use super::{
     COMPATIBILITY_DATE, DRIVER_MODULE, End, PRELUDE_MODULE, RunState, STOP_REPLY, Step,
     driver_module, job_json, module_name, ms_to_us, prelude_module, script_module,
+    service_code_json,
 };
+use clax_bot_sandbox::ServiceSpec;
 
 /// What the `host` function shares with the run's loop.
 #[derive(Default)]
-struct Inbox {
+pub(super) struct Inbox {
     /// Messages from the isolate, each with its answer's `resolve`.
     queue: VecDeque<(String, Function)>,
     waker: Option<Waker>,
@@ -47,7 +52,7 @@ fn set(o: &Object, key: &str, value: &JsValue) -> Result<(), String> {
 
 /// Calls `o[method](...args)` through `Reflect.apply`: `o` may be an RPC
 /// stub, on which every property of a method is another remote call.
-fn call(o: &JsValue, method: &str, args: &[JsValue]) -> Result<JsValue, String> {
+pub(super) fn call(o: &JsValue, method: &str, args: &[JsValue]) -> Result<JsValue, String> {
     let f: Function = Reflect::get(o, &JsValue::from_str(method))
         .map_err(|e| message(&e))?
         .dyn_into()
@@ -79,6 +84,16 @@ fn worker_code(script: &Script, limits: &Limits, name: &str) -> Result<Object, S
     Ok(code)
 }
 
+/// The `WorkerCode` of a library service over `spec`
+/// ([`service_code_json`], which pins what a library observes of it).
+pub(super) fn service_code(spec: &ServiceSpec, tokens: &[String]) -> Result<Object, String> {
+    let text = service_code_json(spec, tokens).to_string();
+    js_sys::JSON::parse(&text)
+        .map_err(|e| format!("the service's code could not be read: {e:?}"))?
+        .dyn_into::<Object>()
+        .map_err(|_| "the service's code is not an object".to_string())
+}
+
 /// How long a run whose isolate failed waits for the driver's last
 /// message, in milliseconds.
 const FINAL_GRACE_MS: f64 = 50.0;
@@ -90,6 +105,29 @@ enum Event {
     Returned(Result<JsValue, JsValue>),
 }
 
+/// The `host` function an isolate's request calls, over `inbox`.
+pub(super) fn host_function(inbox: &Rc<RefCell<Inbox>>) -> JsValue {
+    let inbox = inbox.clone();
+    Closure::<dyn FnMut(JsValue) -> Promise>::new(move |text: JsValue| {
+        let text = text.as_string().unwrap_or_default();
+        let inbox = inbox.clone();
+        Promise::new(&mut |resolve: Function, _reject: Function| {
+            let mut inbox = inbox.borrow_mut();
+            if inbox.closed {
+                let _ = resolve.call1(&JsValue::NULL, &JsValue::from_str(STOP_REPLY));
+                return;
+            }
+            inbox.queue.push_back((text.clone(), resolve));
+            if let Some(waker) = inbox.waker.take() {
+                waker.wake();
+            }
+        })
+    })
+    // Freed by the JavaScript GC once the isolate lets go of it: an
+    // abandoned isolate may still call it, and is answered a stop.
+    .into_js_value()
+}
+
 /// Runs `script` in a fresh dynamic Worker from `binding` (see the module
 /// docs of [`super`]).
 #[allow(clippy::too_many_arguments)]
@@ -98,36 +136,16 @@ pub(super) async fn run(
     script: &Script,
     ops: &[String],
     limits: &Limits,
-    mut state: RunState,
+    state: RunState,
     host: &dyn Host,
+    admission: &Admission,
     cancel: &CancelToken,
     deadline_ms: u64,
     started: f64,
 ) -> ScriptOutcome {
-    let wall = || ms_to_us(js_sys::Date::now() - started);
     let name = module_name(&script.title);
     let inbox = Rc::new(RefCell::new(Inbox::default()));
-    let host_fn = {
-        let inbox = inbox.clone();
-        Closure::<dyn FnMut(JsValue) -> Promise>::new(move |text: JsValue| {
-            let text = text.as_string().unwrap_or_default();
-            let inbox = inbox.clone();
-            Promise::new(&mut |resolve: Function, _reject: Function| {
-                let mut inbox = inbox.borrow_mut();
-                if inbox.closed {
-                    let _ = resolve.call1(&JsValue::NULL, &JsValue::from_str(STOP_REPLY));
-                    return;
-                }
-                inbox.queue.push_back((text.clone(), resolve));
-                if let Some(waker) = inbox.waker.take() {
-                    waker.wake();
-                }
-            })
-        })
-        // Freed by the JavaScript GC once the isolate lets go of it: an
-        // abandoned isolate may still call it, and is answered a stop.
-        .into_js_value()
-    };
+    let host_fn = host_function(&inbox);
     let returned = worker_code(script, limits, &name).and_then(|code| {
         let stub = call(binding, "load", &[code.into()])?;
         let entrypoint = call(&stub, "getEntrypoint", &[JsValue::from_str("Run")])?;
@@ -138,6 +156,35 @@ pub(super) async fn run(
             &[JsValue::from_str(&job), host_fn.clone()],
         )
     });
+    drive(
+        returned,
+        &inbox,
+        state,
+        host,
+        Some(admission),
+        cancel,
+        deadline_ms,
+        started,
+    )
+    .await
+}
+
+/// Answers the messages of one request to an isolate, `returned` its
+/// promise (or why it was not made), until it ends: a run's, its host
+/// calls polled within `admission`'s chain when given; or an invocation
+/// of a service's.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn drive(
+    returned: Result<JsValue, String>,
+    inbox: &Rc<RefCell<Inbox>>,
+    mut state: RunState,
+    host: &dyn Host,
+    admission: Option<&Admission>,
+    cancel: &CancelToken,
+    deadline_ms: u64,
+    started: f64,
+) -> ScriptOutcome {
+    let wall = || ms_to_us(js_sys::Date::now() - started);
     let returned = match returned {
         Ok(r) => r,
         Err(e) => {
@@ -224,13 +271,23 @@ pub(super) async fn run(
                     args_bytes,
                 } => {
                     let t = js_sys::Date::now();
-                    let result =
-                        match select(Box::pin(host.ask(&op, args)), Box::pin(cancel.cancelled()))
-                            .await
-                        {
+                    // A service the host starts for this call is in this
+                    // run's chain (see the module docs of `budget`).
+                    let asked = Box::pin(host.ask(&op, args));
+                    let result = match admission {
+                        Some(admission) => {
+                            match select(admission.within(asked), Box::pin(cancel.cancelled()))
+                                .await
+                            {
+                                Either::Left((r, _)) => Some(r),
+                                Either::Right(((), _)) => None,
+                            }
+                        }
+                        None => match select(asked, Box::pin(cancel.cancelled())).await {
                             Either::Left((r, _)) => Some(r),
                             Either::Right(((), _)) => None,
-                        };
+                        },
+                    };
                     let us = ms_to_us(js_sys::Date::now() - t);
                     let Some(result) = result else {
                         state.interrupted(op, args_bytes, us);

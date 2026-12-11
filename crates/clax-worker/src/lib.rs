@@ -114,6 +114,7 @@ mod log;
 pub mod repos;
 pub mod sandbox;
 mod store;
+mod test_packs;
 mod web;
 pub mod web_source;
 

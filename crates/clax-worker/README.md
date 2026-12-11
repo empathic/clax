@@ -32,6 +32,12 @@ changes), then
 - `node test-feedback.mjs`: clax.dev's own feedback path over HTTP on a
   hosted instance, from the config and token routes to the overlay's
   same-origin reporter reads (`docs/feedback.md`, "What is clax.dev's own");
+- `node test-packs.mjs`: a clax's packs on a hosted instance: a proposed
+  version that brings a pack is published once its library tests pass in
+  the Worker Loader sandbox, refused `check_failed` naming `packs:<pack>`
+  for a failing case, its cases' compute charged to the proposer; a
+  proposal still checking when the Worker stops is settled by the next
+  incarnation;
 - `node test-repos.mjs`: the repository hosts (`CLAX_TEST_JJ` names a `jj`
   for the jj clone check);
 - `node e2e.mjs`: the instance in two browsers with the owner token;
@@ -87,12 +93,40 @@ prelude and conformance suite as the daemon's QuickJS sandbox
 (`crates/clax-bot-sandbox`). The module docs of `src/sandbox/mod.rs` say
 how a run goes and what bounds it.
 
+Cloudflare lets one Durable Object have ten dynamic Workers in flight, and
+a script's host call may load the clax's library service inside it (its
+first pack library call; every later call, a dependency's among them, is
+a request to that one isolate). `src/sandbox/budget.rs` admits each load
+so that no script can wait on a load that cannot start: an outermost load
+(a script, or a pack's case run outside any script, as a check of a
+proposed version) reserves its chain's whole room before it loads,
+waiting its turn first come first served: one slot for itself and one
+more for a script that may start a library service (`Script::serves`),
+two at most. The service, started inside the script's host call, takes
+the other slot. A script's host calls run no pack's case: its
+`draft.publish` proposes a version, whose checks run later as outermost
+loads, outside the clax's content lock. Each person has a share of the
+ten (2 for each run `per_person_concurrency` lets them have at once): a
+load its person's share holds back waits without holding back anyone
+else's. A pack's cases draw on the share of the person who pays for
+them (`Sandbox::serve_for`). Its module docs state the invariant and why
+nothing deadlocks.
+
 `test-sandbox.mjs` runs the conformance suite under `wrangler dev
---local`. Two cases end otherwise here, by how V8 differs from QuickJS
-(`PLATFORM_DIFFERENCES`), and are checked to end as documented; eight need
-the CPU or memory limit only Cloudflare puts on a dynamic Worker
-(`PLATFORM_ONLY`): workerd enforces neither, so there a script that never
-yields holds the whole runtime, and they are listed, not run.
+--local`, the library services' cases (`service_conformance`) among
+them. Two cases end otherwise here, by how V8 differs from QuickJS
+(`PLATFORM_DIFFERENCES`), and are checked to end as documented; nine (a
+library service's memory stop among them) need the CPU or memory limit
+only Cloudflare puts on a dynamic Worker (`PLATFORM_ONLY`): workerd
+enforces neither, so there a script that never yields holds the whole
+runtime, and they are listed, not run. A library service's CPU stops are
+run: their library yields to the host between busy turns, and the
+watchdog ends them.
+The Worker's own cases (`src/sandbox/checks.rs`) include the budget's: a
+script and its one library service take two isolates; six scripts, each
+with its service, on a budget of ten, five at once and one waiting its turn;
+a script that reserved no room for a service has its first library call end
+unavailable; and a run cancelled while it waits for room loads nothing.
 
 ### ClaxBot's runs
 
@@ -572,7 +606,7 @@ its steps. Not yet run against a deployed Worker:
 - ClaxBot's sandbox on real dynamic Workers: the `cpuMs` limit and the
   isolate's memory limit (and the error messages `src/sandbox/mod.rs`
   `platform_error` reads them by), `abortIsolate` after a script's last
-  message, and the eight conformance cases `test-sandbox.mjs` cannot run
+  message, and the nine conformance cases `test-sandbox.mjs` cannot run
   locally.
 - ClaxBot's runs on a real Durable Object: an alarm driving for minutes
   (the 15-minute wall limit, and the 30 s of CPU an invocation has by

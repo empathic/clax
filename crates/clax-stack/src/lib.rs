@@ -47,9 +47,19 @@
 //!
 //! # On wasm32
 //!
-//! The hosted Worker has no threads, so nothing here makes one there:
-//! a caller on wasm32 parses on its own stack, as `check_body` does.
-//! A text deep enough to overflow that stack traps the Worker's call.
+//! The hosted Worker has no threads, and a parse there runs on two stacks
+//! it cannot size from the text: the module's own, fixed when it is
+//! linked, and the runtime's machine stack, which holds the module's
+//! frames and which the module can neither size nor read. A deep text
+//! overflows one or the other, and either ends the module's call in
+//! progress with its state half written. So on wasm32 nothing here runs a
+//! parse: [`apart`] hands the text to the checker module (crates/clax-checker),
+//! a wasm module of its own that holds only the parsing checks, run in an
+//! instance of its own by the Worker's glue (bazel/wasm/checker_glue.mjs).
+//! An overflow there, of either stack, ends that instance's call only; the
+//! glue makes a fresh instance for the next text and the text is refused
+//! ([`Refused`]). It needs no bound of its own: whatever stack the checker
+//! has, a text too deep for it is refused instead of trapping the Worker.
 
 /// How many times over the measured costs a byte is charged: the margin
 /// for frames the measurements did not meet (another oxc release, another
@@ -95,13 +105,50 @@ pub fn charge(text: &str) -> usize {
 }
 
 /// Why a parse did not run, or did not end: natively, the system would
-/// not make a thread with the stack asked for.
+/// not make a thread with the stack asked for; on wasm32, the checker
+/// module's call ended without an answer ([`apart`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refused {
     /// The bytes of stack asked for; 0 when none was.
     pub stack: usize,
     /// What the system said.
     pub message: String,
+}
+
+/// Runs the checker module's check `check` (`check_body`,
+/// `read_library`) on `text` in an instance of its own, and answers the
+/// check's answer as it serialised it (crates/clax-checker). Nothing of
+/// the parse is on this module's stacks.
+///
+/// # Errors
+/// The checker's call ended without an answer: its instance trapped (its
+/// own stack overflowed, or the parse panicked) or the runtime's machine
+/// stack ran out under it. That instance is dropped; the next call gets a
+/// fresh one.
+#[cfg(target_arch = "wasm32")]
+pub fn apart(check: &str, text: &str) -> Result<String, Refused> {
+    glue::clax_check(check, text).map_err(|e| Refused {
+        stack: 0,
+        message: format!(
+            "the parse ran out of stack or failed ({})",
+            e.as_string().unwrap_or_default()
+        ),
+    })
+}
+
+/// The Worker's glue (bazel/wasm/checker_glue.mjs), which the bundle
+/// resolves `clax-checker` to.
+#[cfg(target_arch = "wasm32")]
+mod glue {
+    use wasm_bindgen::prelude::*;
+
+    #[wasm_bindgen(module = "clax-checker")]
+    extern "C" {
+        /// The answer of the checker's `check` for `text`; a thrown
+        /// string says why there is none.
+        #[wasm_bindgen(catch)]
+        pub fn clax_check(check: &str, text: &str) -> Result<String, JsValue>;
+    }
 }
 
 impl std::fmt::Display for Refused {

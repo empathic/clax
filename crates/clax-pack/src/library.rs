@@ -400,7 +400,10 @@ fn export_name(name: &ModuleExportName<'_>) -> String {
 /// ([`clax_stack::javascript`]) and cannot overflow; a text whose stack
 /// the system will not reserve is refused `too_large` at step `E5`, and
 /// never read on the caller's stack. On wasm32 (the hosted Worker), which
-/// has no threads, they run on the caller's stack, as `check_body` does.
+/// has no threads, they run in the checker module, in an instance of its
+/// own ([`clax_stack::apart`]): a text too deep for it is refused
+/// `too_large` at `E5` the same way, and the Worker's own module never
+/// parses it.
 ///
 /// # Errors
 /// The refusal, at its line.
@@ -408,7 +411,8 @@ pub fn read_library(text: &str) -> Result<Library, Fail> {
     #[cfg(not(target_arch = "wasm32"))]
     let answer = clax_stack::on_stack(clax_stack::javascript(text), || read_library_here(text));
     #[cfg(target_arch = "wasm32")]
-    let answer: Result<_, clax_stack::Refused> = Ok(read_library_here(text));
+    let answer =
+        clax_stack::apart("read_library", text).map(|json| library_answer_from_json(&json));
     answer.unwrap_or_else(|refused| Err(unread(&refused)))
 }
 

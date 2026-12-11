@@ -101,11 +101,17 @@ struct Counting<T> {
     inner: T,
     runs: AtomicUsize,
     compute: Option<i64>,
+    /// The person each suite was run for.
+    persons: std::sync::Mutex<Vec<Option<String>>>,
 }
 
 impl<T> Counting<T> {
     fn runs(&self) -> usize {
         self.runs.load(Ordering::SeqCst)
+    }
+
+    fn persons(&self) -> Vec<Option<String>> {
+        self.persons.lock().unwrap().clone()
     }
 }
 
@@ -120,12 +126,17 @@ impl<T: PackTests> PackTests for Counting<T> {
         pack: &ValidPack,
         packs: &[ValidPack],
         names: &[String],
+        person: Option<&str>,
     ) -> (CaseResults, i64) {
         let first = pack.cases.iter().find(|(_, c)| c.test().is_some());
         if first.is_some_and(|(n, _)| names.first() == Some(n)) {
             self.runs.fetch_add(1, Ordering::SeqCst);
+            self.persons
+                .lock()
+                .unwrap()
+                .push(person.map(str::to_string));
         }
-        let (out, used) = self.inner.run(pack, packs, names).await;
+        let (out, used) = self.inner.run(pack, packs, names, person).await;
         match self.compute {
             Some(c) => {
                 let n = i64::try_from(out.len()).unwrap();
@@ -151,6 +162,7 @@ fn install<T: PackTests + 'static>(
         inner: runner,
         runs: AtomicUsize::new(0),
         compute,
+        persons: std::sync::Mutex::new(Vec::new()),
     });
     let tests = Tests::new(counting.clone(), &ts.store, on, PUBLISH_TIMEOUT);
     ts.store.register_check(Arc::new(tests.clone()));
@@ -321,6 +333,8 @@ async fn a_suite_is_charged_to_its_publisher_once() {
             .collect()
     };
     assert_eq!(rows(&ts), [("*owner".to_string(), 2 * COMPUTE)]);
+    // Its cases ran for the person it is charged to.
+    assert_eq!(suites.persons(), [Some("*owner".to_string())]);
     let check = &ts
         .store
         .candidate_checks(&candidates(&ts, &aid)[0].id)
@@ -348,6 +362,7 @@ impl PackTests for FailsOn {
         pack: &ValidPack,
         _packs: &[ValidPack],
         names: &[String],
+        _person: Option<&str>,
     ) -> (CaseResults, i64) {
         let out = pack
             .cases

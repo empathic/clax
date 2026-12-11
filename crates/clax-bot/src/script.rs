@@ -525,7 +525,17 @@ impl Tick<'_> {
             .unwrap_or(0);
         let script = Script::new(title, code)
             .with_ops(ops.iter().cloned())
-            .with_determinism(now_ms, seed_of(&self.run.id, self.n));
+            .with_determinism(now_ms, seed_of(&self.run.id, self.n))
+            .for_person(self.run.person.clone());
+        // Room for the library service its calls may start, when one of
+        // its bindings may (`SurfaceProvider::serves`): a sandbox that
+        // bounds the isolates in flight reserves it, in the share of the
+        // run's person, before the script starts.
+        let script = if surfaces.iter().any(|s| s.provider.serves()) {
+            script.serving()
+        } else {
+            script
+        };
         let limits = self.limits.script;
         let lost = AtomicBool::new(false);
         let mut outcome = watched(

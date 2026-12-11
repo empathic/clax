@@ -316,6 +316,19 @@ version, the daemon does not serve (a major it does not serve, or a minor
 above the one it serves) is 400 `contract_unsupported`, whose message names
 what was asked and the versions served.
 
+This Clax serves root `clax@1.1`: root 1.0 with `clax.pack(name)` added
+(a pack's library in the page, "Runtime capabilities"). Root 1.0's type
+definitions stay served, unchanged, at `/_clax/contract/clax/1.0/clax.d.ts`
+beside 1.1's. A page declaring `clax@1.0` is served the same root, so
+`clax.pack` is there on it too; a page that calls it declares `clax@1.1`,
+so a Clax that serves only root 1.0 refuses its publish
+(`contract_unsupported`) instead of serving a page that finds no `pack`.
+No publish is refused or warned for calling `clax.pack` under `clax@1.0`.
+The versions the daemon writes of its own (a ClaxBot brief's placeholder,
+an external artifact's link page) declare the latest root it serves,
+`clax@1.1`; `contract_required` still names `clax@1.0` as the root to
+declare.
+
 Every new version declares its root contract: its `clax.json` names a
 `contract`, sent with it, written by the daemon from the `contract`
 argument, or carried forward from the previous version. A write that would
@@ -8223,13 +8236,15 @@ every call of a capability whose `available` is `false` rejects it, and a
 capability may refuse one call with it while `available` stays `true` (a
 viewer who declined consent). `retryable` is `true` when the same call may
 succeed if made again. Treat a code the page does not know as a failure of
-that call. `clax.assetUrl(id)` is the one member outside the capabilities.
+that call. `clax.assetUrl(id)` and `clax.pack(name)` (below) are the
+members outside the capabilities.
 
 The type definitions are the contract. Before writing a page, fetch the
 ones you use from your daemon, where `daemon_url` comes from the `status`
-tool: the root, `<daemon_url>/_clax/contract/clax/1.0/clax.d.ts` (the
+tool: the root, `<daemon_url>/_clax/contract/clax/1.1/clax.d.ts` (the
 `clax` global, `HostError`, `available`, `onAvailable`, `version`,
-`assetUrl`), and each capability's,
+`assetUrl`, `pack`; root 1.0's, without `pack`, stays served at
+`<daemon_url>/_clax/contract/clax/1.0/clax.d.ts`), and each capability's,
 `<daemon_url>/_clax/contract/<name>/<version>/<name>.d.ts` (names:
 `permissions`, `artifact`, `db`, `downloads`, `user`, `comments`,
 `assets`, `room`, `sample`, `net`, `shell`, `notify`, `share`, `file`,
@@ -8239,7 +8254,8 @@ Declare the contract the page is written against and what it uses in
 `clax.json` at its root,
 `{"contract": "clax@1.0", "capabilities": {"db": {}, "user": {"scopes": ["profile"]}}}`,
 or pass `contract` and the inner object as `capabilities` on `publish` and
-Clax writes the file. The `capabilities` object is the full set: passing it
+Clax writes the file; a page that calls `clax.pack` declares `clax@1.1`.
+The `capabilities` object is the full set: passing it
 replaces the stored one, omitting it (and any `clax.json`) keeps it, and
 `{}` clears it. Every new version declares the contract: a new page names
 it (in `clax.json` or as `contract`), a later publish naming neither
@@ -8268,7 +8284,8 @@ A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `sh
   to it. Only the person's own browser can publish; other views reject
   `not_writer`.
 - `db`: shared JSON documents at paths such as `tasks/t1`, live through
-  `onSnapshot`; page writes are last-writer-wins. `data/users/<id>/` is
+  `onSnapshot`; page writes are last-writer-wins (a pack's library writes
+  pinned instead: `clax.pack` below). `data/users/<id>/` is
   private to the viewer whose `user.id()` is `<id>`. Levels: agents and
   scripts with the token are `owner`, the person's browser is `admin`, a
   viewer on another machine who entered a name is `interact`, one who did
@@ -8341,6 +8358,28 @@ A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `sh
   See "The home screen's capability" below.
 - `permissions`: `state()` and `request()`; the only prompt is the consent
   to the first page-written comment.
+
+A clax that carries packs (`packs/<name>/`, listed in `clax.json`'s
+`packs`) lets its page call a pack's library, the same `lib.js` a ClaxBot
+run calls: `const board = await clax.pack("board")` (root `clax@1.1`)
+resolves an object with one async function per library operation (by its
+name below the surface: `board.move(id, to)`, `board["columns.list"]()`),
+loaded from the version the page is, or `null` (no such pack, a page that
+cannot load it); it never rejects. The library runs in the page as the
+viewer, at the viewer's level under the clax's db rules, through the page's
+own site: its reads carry versions, and its one `db` batch a call is pinned
+to the versions it read and all-or-nothing, so a second tab's move of the
+same card rejects `conflict` (never last-writer-wins). Arguments and
+results are checked against the pack's surface as in a run, and a failure
+rejects a `HostError` whose `code` is the run's (`PackErrorCode` in the
+root's file): `conflict` and `unavailable` are `retryable`,
+`unknown_outcome` (its batch was sent and may have landed) is not. A pack
+is part of the clax's source: nothing is approved, and every viewer gets
+it. Its compute is the viewer's own browser's (no ClaxBot run is made, so
+no `library.compute` line is charged), and its reads and writes are the
+viewer's own requests to the site, as their `db` calls are.
+`needs` and the one write are checks on the library's author, not walls:
+the page's own `db` reaches the same collections.
 
 The viewer's gesture: `openComposer` and `compose` open the composer only
 within about five seconds of the viewer's input in the page, with focus in
@@ -8420,6 +8459,52 @@ plan for:
   their `available` is `false` at once in a page that is not framed, and
   after 10 seconds in a frame that is not the Clax viewer. A call the shell
   never answers stays pending; it does not reject `upstream_error`.
+- `clax.pack(name)` (root 1.1, `Clax.pack` in `clax/1.1/clax.d.ts`): the
+  page's version's pack, from its site
+  (`GET /_clax/api/packs/<name>?version=<n>`, the pack's descriptor, and
+  `…/lib.mjs?version=<n>&sha256=<hex>`, its library as a module), the
+  module imported from the page's own origin as a script (a page whose
+  content policy refuses `'self'` scripts gets `null`, with a console
+  warning). It is loaded on the page's first `clax.pack` call, by a part
+  of the bridge of its own, and memoised per name for the page's life: a
+  version published while the page is open is seen on reload. Each call
+  runs the module's function anew with a `clax` of its own (the four `db`
+  reads, one `db.batch`, `clax.error`), whose inner calls are made one at
+  a time as a run's engine makes them, and settles as a run's call does,
+  as a `HostError`: `conflict` (`retryable`) and `forbidden` passed on, a
+  code the operation declares, `invalid_args`, `invalid_result`,
+  `provider_error`, `unavailable` (`retryable`: the site did not answer,
+  nothing that may have been written was sent) and `unknown_outcome`
+  (not `retryable`: the batch was sent and not answered). A batch
+  rejection carries `op` (the entry's index) and `path`. The library's
+  `db.batch` is one request to the site's `docs:batch`, as the viewer,
+  without last-writer-wins: an entry without `if_version` creates its
+  document and is a `conflict` where it exists. A page whose pack is
+  another hash than the one the clax's current version carries, with a
+  lower `data`, gets `forbidden` with a message starting
+  `pack_data_changed` for its batch, as a run bound to it would: reload.
+  A library's calls of another pack's (`clax.<pack>.<op>`, declared in its
+  `needs.packs`) are answered by that pack's library as the same version
+  of the clax carries it, loaded with it, in a call of its own with its
+  own `needs` and one write; a call of an operation not tagged `@read` is
+  the caller's one write, and a chain is at most four deep. While an
+  operation tagged `@read` runs, nothing it calls writes: a `db.batch`, or
+  a call of an operation not tagged `@read`, by it or below it, is
+  `forbidden`. The `data` rule holds for every pack of the chain. The
+  calls of the whole chain count toward the one limit of a call's inner
+  calls. What differs from a run: the library shares the page's globals
+  (state may outlive a call; `fetch`, `document`, `window` exist), the
+  clock and `Math.random` are the browser's, nothing is journaled, and a
+  run's CPU, memory and log limits are not kept (its call, argument and
+  result limits are). A library may await its `clax` calls and promises
+  settled in the same task (a chain of promises, `queueMicrotask`); one
+  the page settles in a later task (`fetch`, a timer, an event) is not
+  waited for: once the library has run all it can with no `clax` call
+  queued or out, the call ends `provider_error` ("the script awaited a
+  promise that never settles"), so a library must not await one. The
+  same cases run through the page's runtime and the server's library
+  runtime (`crates/clax-pack-run/conformance/page/`), so a library behaves
+  alike called by a run and by a person's click.
 - The viewer's gesture is judged by the Clax window from its own events (see
   "The viewer's gesture" under "The `comments` capability" for the exact
   rules). Without it, `create`, `reply`, `resolve`, and `delete` reject

@@ -48,12 +48,18 @@ fn with_case(mut files: Files, name: &str, seed: &str, to: &str, expect: &str) -
 /// up: what a suite is charged; the verdicts are run_cases's.
 #[tokio::test]
 async fn the_board_s_cases_measure_their_compute() {
-    let (results, compute) = clax_pack_run::run_cases_metered(&sandbox(), &board(), &[], &[]).await;
+    let (results, compute) =
+        clax_pack_run::run_cases_metered(&sandbox(), &board(), &[], &[], None).await;
     assert_eq!(verdicts(&results).len(), 2, "{results:#?}");
     assert!(compute > 0, "{compute}");
-    let one =
-        clax_pack_run::run_cases_metered(&sandbox(), &board(), &[], &["move-to-doing".to_string()])
-            .await;
+    let one = clax_pack_run::run_cases_metered(
+        &sandbox(),
+        &board(),
+        &[],
+        &["move-to-doing".to_string()],
+        None,
+    )
+    .await;
     assert_eq!(one.0.len(), 1);
     assert!(one.1 > 0, "{}", one.1);
 }
@@ -69,6 +75,22 @@ async fn the_board_s_cases_pass() {
         ],
         "{results:#?}"
     );
+}
+
+/// Each case's service is run for the person who pays for the suite, and
+/// for no one when none is named.
+#[tokio::test]
+async fn each_case_s_service_is_run_for_the_suite_s_person() {
+    let sandbox = Counting::new();
+    let results = clax_pack_run::run_cases_for(&sandbox, &board(), &[], &[], Some("p:ann")).await;
+    assert_eq!(verdicts(&results).len(), 2, "{results:#?}");
+    assert_eq!(
+        sandbox.served_for(),
+        [Some("p:ann".to_string()), Some("p:ann".to_string())]
+    );
+    let sandbox = Counting::new();
+    run_cases(&sandbox, &board(), &[], &["move-to-doing".to_string()]).await;
+    assert_eq!(sandbox.served_for(), [None]);
 }
 
 #[tokio::test]

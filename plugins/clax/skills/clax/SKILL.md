@@ -613,13 +613,15 @@ every call of a capability whose `available` is `false` rejects it, and a
 capability may refuse one call with it while `available` stays `true` (a
 viewer who declined consent). `retryable` is `true` when the same call may
 succeed if made again. Treat a code the page does not know as a failure of
-that call. `clax.assetUrl(id)` is the one member outside the capabilities.
+that call. `clax.assetUrl(id)` and `clax.pack(name)` (below) are the
+members outside the capabilities.
 
 The type definitions are the contract. Before writing a page, fetch the
 ones you use from your daemon, where `daemon_url` comes from the `status`
-tool: the root, `<daemon_url>/_clax/contract/clax/1.0/clax.d.ts` (the
+tool: the root, `<daemon_url>/_clax/contract/clax/1.1/clax.d.ts` (the
 `clax` global, `HostError`, `available`, `onAvailable`, `version`,
-`assetUrl`), and each capability's,
+`assetUrl`, `pack`; root 1.0's, without `pack`, stays served at
+`<daemon_url>/_clax/contract/clax/1.0/clax.d.ts`), and each capability's,
 `<daemon_url>/_clax/contract/<name>/<version>/<name>.d.ts` (names:
 `permissions`, `artifact`, `db`, `downloads`, `user`, `comments`,
 `assets`, `room`, `sample`, `net`, `shell`, `notify`, `share`, `file`,
@@ -629,7 +631,8 @@ Declare the contract the page is written against and what it uses in
 `clax.json` at its root,
 `{"contract": "clax@1.0", "capabilities": {"db": {}, "user": {"scopes": ["profile"]}}}`,
 or pass `contract` and the inner object as `capabilities` on `publish` and
-Clax writes the file. The `capabilities` object is the full set: passing it
+Clax writes the file; a page that calls `clax.pack` declares `clax@1.1`.
+The `capabilities` object is the full set: passing it
 replaces the stored one, omitting it (and any `clax.json`) keeps it, and
 `{}` clears it. Every new version declares the contract: a new page names
 it (in `clax.json` or as `contract`), a later publish naming neither
@@ -658,7 +661,8 @@ A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `sh
   to it. Only the person's own browser can publish; other views reject
   `not_writer`.
 - `db`: shared JSON documents at paths such as `tasks/t1`, live through
-  `onSnapshot`; page writes are last-writer-wins. `data/users/<id>/` is
+  `onSnapshot`; page writes are last-writer-wins (a pack's library writes
+  pinned instead: `clax.pack` below). `data/users/<id>/` is
   private to the viewer whose `user.id()` is `<id>`. Levels: agents and
   scripts with the token are `owner`, the person's browser is `admin`, a
   viewer on another machine who entered a name is `interact`, one who did
@@ -731,6 +735,28 @@ A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `sh
   See "The home screen's capability" below.
 - `permissions`: `state()` and `request()`; the only prompt is the consent
   to the first page-written comment.
+
+A clax that carries packs (`packs/<name>/`, listed in `clax.json`'s
+`packs`) lets its page call a pack's library, the same `lib.js` a ClaxBot
+run calls: `const board = await clax.pack("board")` (root `clax@1.1`)
+resolves an object with one async function per library operation (by its
+name below the surface: `board.move(id, to)`, `board["columns.list"]()`),
+loaded from the version the page is, or `null` (no such pack, a page that
+cannot load it); it never rejects. The library runs in the page as the
+viewer, at the viewer's level under the clax's db rules, through the page's
+own site: its reads carry versions, and its one `db` batch a call is pinned
+to the versions it read and all-or-nothing, so a second tab's move of the
+same card rejects `conflict` (never last-writer-wins). Arguments and
+results are checked against the pack's surface as in a run, and a failure
+rejects a `HostError` whose `code` is the run's (`PackErrorCode` in the
+root's file): `conflict` and `unavailable` are `retryable`,
+`unknown_outcome` (its batch was sent and may have landed) is not. A pack
+is part of the clax's source: nothing is approved, and every viewer gets
+it. Its compute is the viewer's own browser's (no ClaxBot run is made, so
+no `library.compute` line is charged), and its reads and writes are the
+viewer's own requests to the site, as their `db` calls are.
+`needs` and the one write are checks on the library's author, not walls:
+the page's own `db` reaches the same collections.
 
 The viewer's gesture: `openComposer` and `compose` open the composer only
 within about five seconds of the viewer's input in the page, with focus in

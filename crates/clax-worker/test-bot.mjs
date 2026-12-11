@@ -49,13 +49,29 @@
 //    HTML fetch answer web_unavailable, charged nothing;
 // 9. a Worker that is not hosted, with a PUBLIC_ORIGIN that names no host:
 //    the admin's view reports that reason (no source, so no check of the
-//    binding replaces it).
+//    binding replaces it);
+// 10. a thread run on a clax binds the packs of its current version: the
+//    Pack API reference's board pack and a sprints pack whose library
+//    calls board.move, published as a version of a page (board's cases run
+//    on the Worker as the proposal's check), each bringing the run every
+//    operation its library defines. A run on a clax without packs first
+//    reserves one isolate for its script; the pack run's script reserves
+//    two (its script and the clax's one library service, which serves
+//    sprints and board, read back from `GET /_worker/packs`); it reads
+//    board.cards and calls sprints.start, whose nested board.move writes
+//    the card; then its script's web fetch is held (the fixtures' `hold`)
+//    and wrangler is killed, after the library's batch landed and before
+//    the step committed. Restarted on the same state, the alarm resumes
+//    the step, which replays both pack calls from the journal; released,
+//    the run finishes, its steps show the pack calls, the card was written
+//    exactly once, and each outer library call is charged on its pack's
+//    line.
 // (deploy.mjs's CLAX_KEK plan is deploy-lib.test.mjs's.)
 //
 // Prints one line per check and a JSON summary; exits non-zero on the first
 // failure. `node test-bot.mjs --no-build` skips the build.
 
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
@@ -235,6 +251,39 @@ for (const f of [() => clax.web.search("tide tables today"), () => clax.web.fetc
 return out;
 `;
 
+/** The pack run's script (10.): a library read, a library call whose
+ * dependency writes, and a web fetch the fixtures hold. */
+const PACK_SCRIPT = `
+const before = (await clax.board.cards()).map((c) => c.column);
+const moved = await clax.sprints.start("c1");
+let held;
+try { held = (await clax.web.fetch("https://hold.example/")).text; } catch (e) { held = e.code; }
+return { before, moved, held };
+`;
+
+/** The run on a clax without packs (10.). */
+const PLAIN_SCRIPT = `return 1;`;
+
+/** The sprints pack (10.): its library starts a card through board.move. */
+const SPRINTS = {
+  "packs/sprints/pack.json": `{"clax_pack": "1.0", "needs": {"db": {"read": ["cards"], "write": []}, "packs": {"board": ["move"]}}}`,
+  "packs/sprints/surface.d.ts": "/** Sprints over the board. */\ndeclare const sprints: {\n  /** Starts a card: moves it to Doing. @write @throws not_found @throws wip_limit */\n  start(id: string): Promise<unknown>;\n};\n",
+  "packs/sprints/lib.js": "export async function start(id) {\n  const card = await clax.board.move(id, \"Doing\");\n  return [card.column, (await clax.db.get(\"cards\", id)).data.column];\n}\n",
+};
+
+/** The board pack's files as the Pack API reference's example has them
+ * (crates/clax-pack/fixtures/board), by path in the clax. */
+function boardFiles() {
+  const root = join(HERE, "..", "clax-pack", "fixtures", "board");
+  const out = {};
+  for (const rel of readdirSync(join(root, "packs", "board"), { recursive: true })) {
+    const path = join(root, "packs", "board", rel);
+    if (!statSync(path).isFile()) continue;
+    out[`packs/board/${rel}`] = readFileSync(path, "utf8");
+  }
+  return out;
+}
+
 /** Opens the local binding run's first turn (8.), once the test has seen
  * the binding's check answer. */
 let openLocal;
@@ -249,6 +298,8 @@ function plan(body) {
     return { ...scriptThenFinish("local", turns, LOCAL_SCRIPT, "The web is unavailable here."), gate: turns === 0 ? localGate : undefined };
   }
   if (text.includes("Hold this one")) return { marker: "cancel", hold: true, usage: { input: 900 } };
+  if (text.includes("Start the sprint")) return scriptThenFinish("packs", turns, PACK_SCRIPT, "Started the sprint.");
+  if (text.includes("Nothing packed")) return scriptThenFinish("plain", turns, PLAIN_SCRIPT, "Done.");
   // The loop's thread is on the web run's artifact, after it: asked first.
   if (text.includes("Check the looping page")) return scriptThenFinish("loop", turns, LOOP_SCRIPT, "The page redirects to itself.");
   if (text.includes("Look up today's tides")) return scriptThenFinish("web", turns, WEB_SCRIPT, "High water is at 06:15 today.");
@@ -333,11 +384,11 @@ const after = (a, b) => {
 
 // ---------------------------------------------------------------------------
 
-async function thread(base, aid, text) {
+async function thread(base, aid, text, version = 1) {
   const form = new FormData();
   form.set("anchor", JSON.stringify({ kind: "element", selector: "body > main > p", quote: "High water", prefix: "", suffix: "", html_hash: "sha256:00", rect: null, custom_name: null }));
   form.set("body", text);
-  form.set("version", "1");
+  form.set("version", String(version));
   return (await ok(base, "POST", `/api/artifacts/${aid}/threads`, form)).thread.id;
 }
 
@@ -624,6 +675,104 @@ async function main() {
     const oview = await ok(base, "GET", "/api/admin/web");
     check(oview.configured?.search === false && oview.configured?.fetch === false && oview.checking === false && (oview.unavailable ?? "").includes('"not an origin"')
       && !/run remotely/.test(oview.unavailable), "a bad PUBLIC_ORIGIN turns web off, and the admin's view gives that reason", oview);
+    await w.stop();
+
+    // 10. Runs bind a clax's packs on the Worker.
+    const pdir = join(dir, "packs");
+    mkdirSync(pdir, { recursive: true });
+    const pconfig = writeConfig(pdir, { ...vars, CLAX_KEK: KEK, CLAX_TEST_LOOPBACK_PROVIDER: "1" });
+    w = await start(pdir, pconfig, 11);
+    base = w.base;
+    await ok(base, "PUT", "/api/admin/provider", { base_url: fake.base });
+    await ok(base, "PUT", "/api/admin/provider/key", { key: KEY });
+    const HELD = "https://hold.example/";
+    const heldPage = { status: 200, content_type: "text/markdown", text: "Held, then answered." };
+    await ok(base, "POST", "/_worker/web-fixtures", { pages: { [HELD]: heldPage }, hold: [HELD] });
+    await ok(base, "PUT", "/api/admin/web", { search: { enabled: true }, fetch: { enabled: true } });
+    await ok(base, "PUT", "/api/me/bot", { web: true });
+    // A run on a clax without packs: its script alone is reserved.
+    const nid = (await ok(base, "POST", "/api/artifacts", {
+      contract: "clax@1.0",
+      title: "No packs", files: { "index.html": { content: page, encoding: "utf8" } },
+    })).artifact.id;
+    const nr = (await ok(base, "POST", "/api/bot/runs", { thread_ids: [await thread(base, nid, "Nothing packed here")], artifact_id: nid })).run.id;
+    const ndone = await until("the run without packs ends", async () => {
+      const x = await run(base, nr);
+      return ENDED.includes(x.status) ? x : undefined;
+    });
+    check(ndone.status === "finished" && ndone.steps.find((s) => s.kind === "script")?.value === 1, "a run on a clax without packs runs as before", ndone);
+    const nbudget = (await ok(base, "GET", "/_worker/packs")).budget;
+    check(nbudget.peak_reserved === 1 && nbudget.peak_in_flight === 1 && nbudget.reserved === 0, "and its script reserved one isolate, its own, loaded it, and returned it at its end", nbudget);
+    // The clax: a page, then board and sprints as its version 2, a
+    // proposal whose check runs board's cases on the Worker; card c1 in
+    // Backlog.
+    const pid = (await ok(base, "POST", "/api/artifacts", {
+      contract: "clax@1.0",
+      title: "Sprints", files: { "index.html": { content: page, encoding: "utf8" } },
+    })).artifact.id;
+    const files = { "index.html": { content: page, encoding: "utf8" } };
+    const texts = {
+      ...boardFiles(),
+      ...SPRINTS,
+      "clax.json": `{"contract": "clax@1.0", "capabilities": {"db": {}}, "packs": ["board", "sprints"]}`,
+    };
+    for (const [path, content] of Object.entries(texts)) files[path] = { content, encoding: "utf8" };
+    const v2 = await ok(base, "POST", `/api/artifacts/${pid}/versions`, { if_version: 1, files });
+    check(v2.candidate?.state === "published" && v2.artifact?.current_version === 2, "the packs are published as version 2 once board's cases pass on the Worker", v2);
+    for (const [path, data] of [
+      ["cards/c1", { title: "Spec", column: "Backlog" }],
+      ["cards/c2", { title: "Review", column: "Backlog" }],
+      ["columns/Backlog", { position: 0 }],
+      ["columns/Doing", { position: 1 }],
+    ]) await ok(base, "PUT", `/api/artifacts/${pid}/docs/${path}`, { data });
+    // Published with the version that carries them, the packs bring a
+    // thread run every operation their libraries define (sprints.start
+    // among them).
+    const card = async () => (await ok(base, "GET", `/api/artifacts/${pid}/docs/cards/c1`)).doc;
+    const seeded = await card();
+    const pr = (await ok(base, "POST", "/api/bot/runs", { thread_ids: [await thread(base, pid, `Start the sprint, then read ${HELD}`, 2)], artifact_id: pid })).run.id;
+    const fetched = () => ok(base, "GET", "/_worker/web-fixtures").then(({ calls }) => calls.some(([op, u]) => op === "held" && u === HELD));
+    // Until then, the run as it stands is what a stuck wait reports.
+    const reached = async () => {
+      if (await fetched()) return true;
+      const x = await run(base, pr);
+      throw new Error(JSON.stringify({ status: x.status, reason: x.reason, error: x.error, steps: x.steps }).slice(0, 3000));
+    };
+    await until("the pack run's script reaches the held fetch", reached);
+    const moved = await card();
+    check(moved.data.column === "Doing" && moved.version > seeded.version, "the nested board.move's batch landed before the step committed", { seeded, moved });
+    const pbudget = (await ok(base, "GET", "/_worker/packs")).budget;
+    check(pbudget.peak_reserved === 2 && pbudget.peak_in_flight === 2,
+      "the pack run's script reserved two isolates, its own and the clax's one library service (sprints and board in it), and the service ran in it", pbudget);
+    const mid10 = await run(base, pr);
+    check(mid10.status === "running" && !mid10.steps.some((s) => s.kind === "script" && s.status === "done"),
+      "the script step is not committed while the fetch is held", mid10.steps.map((s) => [s.kind, s.status]));
+    // Killed after the library's batch landed, before the step committed.
+    await w.stop();
+    w = await start(pdir, pconfig, 12);
+    base = w.base;
+    // The kept fixtures hold the fetch again: the alarm alone resumes the
+    // step, which replays both pack calls and reaches it.
+    await until("the resumed step reaches the held fetch", reached);
+    const replayed = await card();
+    check(replayed.version === moved.version && replayed.data.column === "Doing", "the resumed step wrote nothing again", replayed);
+    await ok(base, "POST", "/_worker/web-fixtures", { pages: { [HELD]: heldPage } });
+    const pdone = await until("the pack run ends", async () => {
+      const x = await run(base, pr);
+      return ENDED.includes(x.status) ? x : undefined;
+    });
+    check(pdone.status === "finished", "the pack run resumed in the new incarnation and finished", { status: pdone.status, reason: pdone.reason });
+    check(JSON.stringify(pdone.steps.map((s) => s.kind)) === JSON.stringify(["turn", "script", "turn", "finish"]), "its steps are each committed once", pdone.steps.map((s) => s.kind));
+    const pstep = pdone.steps.find((s) => s.kind === "script");
+    check(JSON.stringify([pstep.value?.before, pstep.value?.moved, pstep.value?.held]) === JSON.stringify([["Backlog", "Backlog"], ["Doing", "Doing"], heldPage.text]),
+      "the script read the board through its library and started the card through sprints and board", pstep.value);
+    check(JSON.stringify(pstep.calls?.map((x) => [x.op, x.ok])) === JSON.stringify([["board.cards", true], ["sprints.start", true], ["web.fetch", true]]),
+      "the step shows the pack operations it called", pstep.calls);
+    const last10 = await card();
+    check(last10.version === moved.version && last10.data.column === "Doing", "the card was written exactly once across the restart", last10);
+    const lines = (await ok(base, "GET", "/api/me/usage")).totals.map((t) => t.line);
+    check(lines.includes("library.compute.board") && lines.includes("library.compute.sprints"),
+      "each outer library call is charged on its pack's line", lines);
   } finally {
     await stop();
     await fake.close();

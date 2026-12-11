@@ -466,13 +466,19 @@ const CLAX_CONTRACT_FILES: &[(&str, &str)] = &[
 ];
 
 /// Clax's own contract, versioned apart: the root (`clax`) and each
-/// capability, one entry per version `web/contract/versions.json` names,
-/// served at `/_clax/contract/<name>/<major>.<minor>/<name>.d.ts`. Keys are
-/// the path under `contract/`.
+/// capability, served at `/_clax/contract/<name>/<major>.<minor>/<name>.d.ts`.
+/// `web/contract/versions.json` names the latest minor of each served
+/// major; every earlier minor of that major is served too, its file
+/// unchanged, as a page written against it reads it. Keys are the path
+/// under `contract/`.
 const VERSIONED_CONTRACT_FILES: &[(&str, &str)] = &[
     (
         "clax/1.0/clax.d.ts",
         include_str!("../../../../web/contract/clax/1.0/clax.d.ts"),
+    ),
+    (
+        "clax/1.1/clax.d.ts",
+        include_str!("../../../../web/contract/clax/1.1/clax.d.ts"),
     ),
     (
         "artifact/1.0/artifact.d.ts",
@@ -773,7 +779,8 @@ mod tests {
     }
 
     /// The versioned contract files served are exactly what
-    /// `web/contract/versions.json` names.
+    /// `web/contract/versions.json` names: each listed `<major>.<minor>`
+    /// and every earlier minor of that major.
     #[test]
     fn the_versioned_contract_files_are_what_versions_json_names() {
         let json = include_str!("../../../../web/contract/versions.json");
@@ -782,7 +789,10 @@ mod tests {
         let mut named = Vec::new();
         for (name, list) in &versions {
             for v in list {
-                named.push(format!("{name}/{v}/{name}.d.ts"));
+                let (major, minor) = v.split_once('.').unwrap();
+                for m in 0..=minor.parse::<u32>().unwrap() {
+                    named.push(format!("{name}/{major}.{m}/{name}.d.ts"));
+                }
             }
         }
         named.sort();
@@ -865,6 +875,28 @@ mod tests {
             .collect();
         assert_eq!(got, want);
         assert!(EXTENSIONS.contains("shell_input_recent"));
+    }
+
+    /// A served minor's file never changes once a later minor is served:
+    /// root 1.0's bytes are those it shipped with, and `clax.pack` is root
+    /// 1.1's alone.
+    #[test]
+    fn root_1_0_is_served_as_it_shipped() {
+        use sha2::Digest;
+        let text = VERSIONED_CONTRACT_FILES
+            .iter()
+            .find(|(n, _)| *n == "clax/1.0/clax.d.ts")
+            .map(|(_, t)| *t)
+            .unwrap();
+        let hex: String = sha2::Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|x| format!("{x:02x}"))
+            .collect();
+        assert_eq!(
+            hex,
+            "2ca66a6f847b585d6bbea2b69d00b1db375f89525496f6ab896496afcbaebd38"
+        );
+        assert!(!text.contains("pack("));
     }
 
     #[test]

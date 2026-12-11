@@ -44,6 +44,8 @@ pub mod mcp;
 pub mod mcp_http;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod net;
+/// A clax's packs as its page loads them, served on its site alone.
+pub mod packs;
 pub mod passkeys;
 pub mod people;
 pub mod perf;

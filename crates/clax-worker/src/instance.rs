@@ -722,7 +722,12 @@ fn worker_bot(
             None
         }
     };
-    let sandbox = crate::bot::sandbox(env).map_err(|e| {
+    // The instance setting a person's share of the isolates in flight is
+    // made of, kept current by each read of the run settings.
+    let per_person = Arc::new(std::sync::atomic::AtomicU32::new(
+        clax_bot::RunSettings::default().per_person_concurrency,
+    ));
+    let sandbox = crate::bot::sandbox(env, per_person.clone()).map_err(|e| {
         worker::console_error!("ClaxBot is off: its sandbox could not be made: {e}");
     });
     let enabled = sandbox.is_ok();
@@ -745,6 +750,8 @@ fn worker_bot(
         events: events.clone(),
         web: web.clone(),
         resume_after: resume_after(env),
+        packs: Some(app.clone()),
+        per_person,
     });
     // A run's end may start a follow-up: it goes to the driver as the
     // routes' wakes do, and wants the alarm.
@@ -769,11 +776,45 @@ fn worker_bot(
                 as Arc<dyn clax_http::bot::AdminWebCheck>
         }),
         joins: None,
-        // The Worker's runs bind no pack yet: its driver has no library
-        // resolver.
-        packs: false,
+        // Runs bind the packs of the clax's current version, their
+        // libraries run in the Worker Loader sandbox
+        // (`crate::bot::Parts::packs`). Publishing and testing packs do
+        // not read this flag ([`install_pack_check`]).
+        packs: true,
     });
     (bot, web)
+}
+
+/// Installs the instance store's version check and the packs' tests as a
+/// check of proposed versions, as a local daemon's
+/// (`clax_server::packs::install`): a version whose `clax.json` lists
+/// packs is checked statically (`clax_server::packs::PackCheck`), and a
+/// proposal that brings a pack waits on that pack's library tests, run in
+/// the Worker Loader sandbox ([`crate::bot::pack_tests`]) on the
+/// instance's clock and under its publish deadline
+/// (`AppState::publish_timeout`), for the person who pays for them. When
+/// the sandbox cannot be made nothing is installed, and the store refuses
+/// every version that lists a pack (`packs_unavailable`). A person's share
+/// of its isolates is made of `per_person`, as the runs' is
+/// ([`crate::bot::WorkerBot::per_person`]). Before the proposal checker
+/// (`clax_server::candidates::install`), which settles the proposals the
+/// check is due on.
+fn install_pack_check(env: &Env, app: &AppState, per_person: Arc<std::sync::atomic::AtomicU32>) {
+    match crate::bot::pack_tests(env, per_person) {
+        Ok(runner) => {
+            let tests = clax_server::pack_tests::Tests::new(
+                Arc::new(runner),
+                &app.store,
+                app.question_clock.clone(),
+                app.publish_timeout,
+            )
+            .hosted(app.hosted.is_some());
+            clax_server::packs::install_tests(app, tests);
+        }
+        Err(e) => {
+            worker::console_error!("packs are refused: their sandbox could not be made: {e}");
+        }
+    }
 }
 
 /// How far ahead the alarm is kept while ClaxBot drives:
@@ -939,6 +980,9 @@ impl Instance {
         app.feedback = feedback_of(env, &app);
         let test_web = test_web(state, env)?;
         let (bot, web) = worker_bot(env, state, &mut app, test_web.clone());
+        // The packs' check, before the checker that settles what it is due
+        // on.
+        install_pack_check(env, &app, bot.per_person());
         // After the driver, whose wakes a settled candidate's run needs.
         let checker = clax_server::candidates::install(&app);
         app.seats
@@ -1657,7 +1701,8 @@ impl InstanceDo {
     ///   for it, whether its object holds a store, and the document at
     ///   `path` there, read from the object directly (not through the move);
     /// - with `CLAX_TEST_WEB` = `1` too, `POST /_worker/web-fixtures` and
-    ///   `GET /_worker/web-fixtures` ([`InstanceDo::web_fixtures`]).
+    ///   `GET /_worker/web-fixtures` ([`InstanceDo::web_fixtures`]);
+    /// - `GET /_worker/packs` (`crate::test_packs`).
     ///
     /// On a site host they are the site's paths, as every path is.
     async fn test_route(
@@ -1803,7 +1848,7 @@ impl InstanceDo {
         if let Err(e) = kv_put(&self.state, WEB_FIXTURES_KEY, &v.to_string()) {
             return Ok(Err(e));
         }
-        web.replace(fake);
+        web.replace(fake, &v);
         Ok(Response::from_json(&serde_json::json!({ "ok": true })))
     }
 
@@ -1902,6 +1947,11 @@ impl DurableObject for InstanceDo {
             Err(refused) => return Ok(refused),
         };
         let req = match self.web_fixtures(&inst, req).await {
+            Ok(res) => return res,
+            Err(req) => req,
+        };
+        let on = var(&self.env, "CLAX_TEST_ROUTES") == "1";
+        let req = match crate::test_packs::route(on, &inst.app, req).await {
             Ok(res) => return res,
             Err(req) => req,
         };

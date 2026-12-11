@@ -147,6 +147,8 @@ pub async fn call_on(
 pub struct Counting {
     pub inner: QuickJs,
     services: std::sync::atomic::AtomicU32,
+    /// The person each service made by `serve_for` was run for, in order.
+    served_for: std::sync::Mutex<Vec<Option<String>>>,
 }
 
 impl Counting {
@@ -160,12 +162,18 @@ impl Counting {
         Counting {
             inner,
             services: std::sync::atomic::AtomicU32::new(0),
+            served_for: std::sync::Mutex::new(Vec::new()),
         }
     }
 
     /// How many services it made.
     pub fn services(&self) -> u32 {
         self.services.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The person each service made by `serve_for` was run for, in order.
+    pub fn served_for(&self) -> Vec<Option<String>> {
+        self.served_for.lock().unwrap().clone()
     }
 }
 
@@ -185,6 +193,18 @@ impl Sandbox for Counting {
         self.services
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.inner.serve(spec)
+    }
+
+    fn serve_for(
+        &self,
+        spec: clax_bot_sandbox::ServiceSpec,
+        person: Option<&str>,
+    ) -> Box<dyn clax_bot_sandbox::Service> {
+        self.served_for
+            .lock()
+            .unwrap()
+            .push(person.map(str::to_string));
+        self.serve(spec)
     }
 }
 
