@@ -215,7 +215,7 @@ void main() {
     await tester.runAsync(() async {
       await api.registerAppSession(installId: 'install', pid: 42);
       aid = (await api.createArtifact(
-        PublishRequest(title: 'Plant log', files: {'index.html': '<p>v1</p>'}),
+        PublishRequest(contract: appContract, title: 'Plant log', files: {'index.html': '<p>v1</p>'}),
       )).artifact.id;
       api.putDoc(aid, 'plants/p1', {'name': 'fern'});
       await snapshots.take(

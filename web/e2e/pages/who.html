@@ -19,7 +19,7 @@
 <pre id="facts">waiting</pre>
 <script>
 (async () => {
-  const user = await claude.use("user");
+  const user = (await clax.user.available) ? clax.user : null;
   const show = async () => {
     const me = user ? await user.me() : null;
     if (me) { document.getElementById("avatar").src = me.avatarUrl; document.getElementById("greeting").textContent = "Hello, " + (me.name || "you"); }

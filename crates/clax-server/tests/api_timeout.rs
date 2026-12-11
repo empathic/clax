@@ -135,7 +135,7 @@ async fn publish_routes_run_under_the_publish_timeout() {
         .create_artifact(
             &clax_core::audit::AuditCtx::DAEMON,
             clax_core::publish::validate(
-                serde_json::from_value(serde_json::json!({
+                serde_json::from_value(serde_json::json!({"contract": "clax@1.0",
                     "title": "slow",
                     "files": {"index.html": {"content": "<p>1", "encoding": "utf8"}}
                 }))
@@ -160,7 +160,7 @@ async fn publish_routes_run_under_the_publish_timeout() {
     let res = ts
         .authed(ts.client.post(format!("{}/api/artifacts", ts.base)))
         .header(DELAY, &hold)
-        .json(&serde_json::json!({
+        .json(&serde_json::json!({"contract": "clax@1.0",
             "title": "slow",
             "files": {"index.html": {"content": "<p>1"}}
         }))

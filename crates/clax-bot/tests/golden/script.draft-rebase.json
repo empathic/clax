@@ -127,6 +127,11 @@
       "files.list: after the rebase": {
         "returned": [
           {
+            "bytes": 51,
+            "content_type": "application/json",
+            "path": "clax.json"
+          },
+          {
             "bytes": 19,
             "content_type": "text/css",
             "path": "extra.css"
@@ -151,6 +156,6 @@
       }
     }
   },
-  "content_bytes": 2177,
+  "content_bytes": 2243,
   "is_error": null
 }

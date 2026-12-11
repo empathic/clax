@@ -1,8 +1,9 @@
 // Clax's home screen: the person's apps and the makes going on, as a grid,
 // with Inbox, Settings and Import app… above it and New app below. Every
 // list and every action goes through the Clax app's `home` capability
-// (`await claude.use("home")`), which only the app recorded as the home
-// screen is granted; anywhere else the page says to open it in Clax.
+// (`clax.home`), which only the app recorded as the home screen is granted
+// (`await clax.home.available`); anywhere else the page says to open it in
+// Clax.
 //
 // The arrangement (Starred, the order of All apps, which apps are new, how
 // often each is opened) is the `layout/main` document in the page's own
@@ -2039,13 +2040,15 @@ const UNAVAILABLE = (() => {
   return Object.freeze({ doc: () => ({ get: refuse, acquire: refuse, set: refuse, onSnapshot: () => () => {} }) });
 })();
 
-/** Shows the home screen over the `home` and `db` capabilities `claude`
- * grants (the page's own, `window.claude`, by default). With `home` but no
- * `db`, the arrangement cannot be saved, and the page says so. */
-export async function start(root = document.getElementById('app'), claude = window.claude) {
-  let home = null;
-  let db = null;
-  try { home = (await claude?.use?.('home')) ?? null; } catch { home = null; }
-  try { db = home ? ((await claude?.use?.('db')) ?? null) : null; } catch { db = null; }
+/** Shows the home screen over the `home` and `db` namespaces of `clax`
+ * (the page's own, `window.clax`, by default), each where its `available`
+ * resolves true. With `home` but no `db`, the arrangement cannot be saved,
+ * and the page says so. */
+export async function start(root = document.getElementById('app'), clax = window.clax) {
+  const granted = async (cap) => {
+    try { return cap && (await cap.available) ? cap : null; } catch { return null; }
+  };
+  const home = await granted(clax?.home);
+  const db = home ? await granted(clax?.db) : null;
   mount(root, home, { db: home && !db ? UNAVAILABLE : db });
 }

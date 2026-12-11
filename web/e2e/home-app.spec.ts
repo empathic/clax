@@ -10,7 +10,7 @@ import { extname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
 import { host, hostChannel, initHost, ofType, type HostMessage } from "./app-host";
-import { test, expect, api, contentFrame } from "./fixtures";
+import { test, expect, CONTRACT, api, contentFrame, fakeHomeClax } from "./fixtures";
 import { activationLapsed, quietEval } from "./time";
 
 const repo = fileURLToPath(new URL("../..", import.meta.url));
@@ -26,10 +26,16 @@ function tree(dir: string): string[] {
   });
 }
 
+/** The home app's build manifest (apps/clax_app/home/manifest.json): the
+ * kit files its bundle carries and the root contract it declares. */
+function homeManifest(): { kit: string[]; contract: string } {
+  return JSON.parse(readFileSync(join(source, "manifest.json"), "utf8")) as { kit: string[]; contract: string };
+}
+
 /** The home app's files as its bundle carries them: the source (less its
  * manifest) and the kit files the manifest names, under kit/. */
 function homeFiles(): Record<string, string> {
-  const manifest = JSON.parse(readFileSync(join(source, "manifest.json"), "utf8")) as { kit: string[] };
+  const manifest = homeManifest();
   const files: Record<string, string> = {};
   for (const f of tree(source)) if (f !== "manifest.json") files[f] = readFileSync(join(source, f), "utf8");
   for (const f of manifest.kit) files[`kit/${f}`] = readFileSync(join(kit, f), "utf8");
@@ -41,7 +47,7 @@ test.describe("its tests in the inspect view", () => {
 
   test("tests/home.test.js passes over the fake home capability", async ({ page, daemon: d }) => {
     const files = homeFiles();
-    const r = await api(d.base, d.token, "/api/drafts", { method: "POST", body: JSON.stringify({ title: "Home", capabilities: { db: {} }, files }) }) as { draft: { id: string } };
+    const r = await api(d.base, d.token, "/api/drafts", { method: "POST", body: JSON.stringify({ title: "Home", contract: homeManifest().contract, capabilities: { db: {} }, files }) }) as { draft: { id: string } };
     const id = r.draft.id;
     await hostChannel(page);
     await page.goto(`${d.base}/a/${id}?app=1&inspect=1`);
@@ -72,10 +78,16 @@ test.describe("in app mode, through the shell", () => {
 
   test("a touch long press arms the tile, and its release asks the app for the menu, which the shell accepts", async ({ page, daemon: d }) => {
     const files = Object.fromEntries(Object.entries(homeFiles()).map(([k, v]) => [k, { content: v, encoding: "utf8" }]));
-    const { artifact } = await api(d.base, d.token, "/api/artifacts", { method: "POST", body: JSON.stringify({ title: "Home", capabilities: { home: {}, db: {} }, files }) }) as { artifact: { id: string } };
+    // The root contract the home bundle declares (pack_home writes it from
+    // the manifest): the page is served under it, with no window.claude.
+    const { contract } = homeManifest();
+    expect(contract).toBe(CONTRACT);
+    const { artifact } = await api(d.base, d.token, "/api/artifacts", { method: "POST", body: JSON.stringify({ title: "Home", contract, capabilities: { home: {}, db: {} }, files }) }) as { artifact: { id: string } };
     await hostChannel(page);
     await page.goto(`${d.base}/a/${artifact.id}?app=1`);
     const frame = await contentFrame(page, artifact.id, 1);
+    expect(await frame.evaluate(() => typeof (window as unknown as { claude?: unknown }).claude)).toBe("undefined");
+    expect(await frame.evaluate(() => typeof (window as unknown as { clax?: unknown }).clax)).toBe("object");
     await initHost(page);
     const answered = new Set<string>();
     const calls: DeviceCall[] = [];
@@ -141,10 +153,11 @@ test.describe("in app mode, through the shell", () => {
 const ORIGIN = "http://home.test";
 const TYPES: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".txt": "text/plain" };
 
-/** Serves the home app at ORIGIN; with `fake`, `claude.use("home")`
- * resolves the fake capability over that state (`window.fakeHome` keeps
- * its calls) and `claude.use("db")` a fake `db` seeded with `fake.docs`
- * and kept across reloads, else the page has no `claude` at all. */
+/** Serves the home app at ORIGIN; with `fake`, `window.clax.home` is the
+ * fake capability over that state (`window.fakeHome` keeps its calls) and
+ * `window.clax.db` a fake `db` seeded with `fake.docs` and kept across
+ * reloads, each available once kit/fake-home.js has loaded; else the page
+ * has no `clax` at all. */
 async function serve(page: Page, fake?: Record<string, unknown>) {
   const files = homeFiles();
   await page.route(`${ORIGIN}/**`, route => {
@@ -153,21 +166,7 @@ async function serve(page: Page, fake?: Record<string, unknown>) {
     if (body === undefined) return route.fulfill({ status: 404, body: "" });
     return route.fulfill({ status: 200, contentType: TYPES[extname(path)] ?? "application/octet-stream", body });
   });
-  if (fake) {
-    await page.addInitScript((state) => {
-      const w = window as unknown as Record<string, unknown>;
-      w.claude = {
-        use: async (name: string) => {
-          const { fakeHome, fakeDb } = await import(`${location.origin}/kit/fake-home.js`);
-          if (name === "db") return (w.fakeDb ??= fakeDb((state as { docs?: Record<string, unknown> }).docs ?? {}, { persist: "clax-home-db" }));
-          if (name !== "home") return null;
-          const home = fakeHome(state);
-          w.fakeHome = home;
-          return home;
-        },
-      };
-    }, fake);
-  }
+  if (fake) await fakeHomeClax(page, fake, { persist: "clax-home-db" });
   await page.goto(`${ORIGIN}/index.html`);
 }
 

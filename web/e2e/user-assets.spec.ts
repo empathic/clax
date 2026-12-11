@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { test, expect, type Daemon, openArtifact, publishWith, nameField } from "./fixtures";
+import { test, expect, type Daemon, CONTRACT, openArtifact, publishWith, nameField } from "./fixtures";
 import { guestOn, hostedDaemon, openAt, ownerOf, shareByLink } from "./hosted-helpers";
 
 let d: Daemon;
@@ -21,7 +21,7 @@ test(`user in the owner shell`, async ({ page, freshDaemon }) => {
   // A daemon of its own: the owner is one viewer per daemon, and this test
   // starts with it unnamed.
   d = freshDaemon;
-  const { artifact } = await publishWith(d.base, d.token, `Who`, html("who.html"), { user: { scopes: ["profile"] }, db: {} });
+  const { artifact } = await publishWith(d.base, d.token, `Who`, html("who.html"), { user: { scopes: ["profile"] }, db: {} }, CONTRACT);
   const f = await openArtifact(page, d.base, artifact.id, 1);
   expect(await facts(f)).toMatchObject({ isOwner: true, canEdit: true, dataWrite: true, filesWrite: true, idShape: true, name: "", isMe: true, stranger: "", other: null, search: 0 });
   const name = await nameField(page);
@@ -36,7 +36,7 @@ test(`user in the owner shell`, async ({ page, freshDaemon }) => {
 });
 
 test(`assets upload, display, list, and delete`, async ({ page }) => {
-  const { artifact } = await publishWith(d.base, d.token, `Gallery`, html("gallery.html"), { assets: {}, db: {} });
+  const { artifact } = await publishWith(d.base, d.token, `Gallery`, html("gallery.html"), { assets: {}, db: {} }, CONTRACT);
   const f = await openArtifact(page, d.base, artifact.id, 1);
   await expect(f.locator("#status")).toHaveText("ready");
   await f.locator("#upload").click();
@@ -53,8 +53,8 @@ test("a guest: user is not the owner, resolves other viewers by name, and names 
     const owner = await ownerOf(browser, origin, "Ärger Ölund");
     const other = await owner.evaluate(async () => (await (await fetch("/api/viewers/me")).json()).viewer.public_id as string);
     const who = html("who.html").replace('data-other="u_ffffffffffffffffffffff"', `data-other="${other}"`);
-    const { artifact } = await publishWith(h.base, h.token, "Who guest", who, { user: { scopes: ["profile"] }, db: {} });
-    const { artifact: g } = await publishWith(h.base, h.token, "Gallery guest", html("gallery.html"), { assets: {} });
+    const { artifact } = await publishWith(h.base, h.token, "Who guest", who, { user: { scopes: ["profile"] }, db: {} }, CONTRACT);
+    const { artifact: g } = await publishWith(h.base, h.token, "Gallery guest", html("gallery.html"), { assets: {} }, CONTRACT);
     await shareByLink(owner, artifact.id);
     await shareByLink(owner, g.id);
     const { page, frame: first } = await guestOn(browser, origin, artifact.id);

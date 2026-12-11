@@ -133,7 +133,7 @@ void main() {
     await tester.runAsync(() async {
       await api.registerAppSession(installId: 'install', pid: 42);
       aid = (await api.createArtifact(
-        PublishRequest(title: 'Plant log', files: {'index.html': '<p>v1</p>'}),
+        PublishRequest(contract: appContract, title: 'Plant log', files: {'index.html': '<p>v1</p>'}),
       )).artifact.id;
       await api.publish(
         aid,
@@ -209,7 +209,7 @@ void main() {
     await tester.runAsync(() async {
       await api.registerAppSession(installId: 'install', pid: 42);
       a = (await api.createArtifact(
-        PublishRequest(title: 'Plant log', files: {'index.html': '<p>v1</p>'}),
+        PublishRequest(contract: appContract, title: 'Plant log', files: {'index.html': '<p>v1</p>'}),
       )).artifact.id;
       await api.publish(
         a,
@@ -219,7 +219,7 @@ void main() {
         remote.localVersion(a, v.n, contentSha256: v.contentSha256!);
       }
       b = (await api.createArtifact(
-        PublishRequest(title: 'Runs', files: {'index.html': '<p>b1</p>'}),
+        PublishRequest(contract: appContract, title: 'Runs', files: {'index.html': '<p>b1</p>'}),
       )).artifact.id;
       remote.connected('https://clax.dev');
       final store = LineageStore(dir);
@@ -308,7 +308,7 @@ void main() {
     await tester.runAsync(() async {
       await api.registerAppSession(installId: 'install', pid: 42);
       a = (await api.createArtifact(
-        PublishRequest(title: 'Plant log', files: {'index.html': '<p>v1</p>'}),
+        PublishRequest(contract: appContract, title: 'Plant log', files: {'index.html': '<p>v1</p>'}),
       )).artifact.id;
       await api.publish(
         a,
@@ -377,6 +377,7 @@ void main() {
         await api.registerAppSession(installId: 'install', pid: 42);
         aid = (await api.createArtifact(
           PublishRequest(
+            contract: appContract,
             title: 'Plant log',
             files: {'index.html': '<p>v1</p>'},
           ),

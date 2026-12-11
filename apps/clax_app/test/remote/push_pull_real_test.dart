@@ -35,6 +35,7 @@ void main() {
       // A makes an app and publishes its first version.
       final created = await a.api.createArtifact(
         PublishRequest(
+          contract: appContract,
           title: 'Plant log',
           files: {'index.html': '<h1>one</h1>'},
         ),

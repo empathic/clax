@@ -14,7 +14,7 @@
 // - an agent token of the owner's, for the demo agents;
 // - a one-use sign-in link for each of the two people.
 
-import { BRIEF_TITLE, SECTIONS, skeleton } from "./brief.ts";
+import { BRIEF_TITLE, CONTRACT, SECTIONS, skeleton } from "./brief.ts";
 import { acceptInvite, ClaxApiError, invite, McpAgent, mintAgentToken, NATIVE_MCP_PATH, setupFirstPerson, signinLink, trimBase, type PersonSession } from "./http.ts";
 
 export interface SeedOptions {
@@ -107,7 +107,7 @@ export async function seed(o: SeedOptions): Promise<Seeded> {
 
   const title = "Launch checklist";
   const steps = ["Freeze the release branch", "Run the migration on staging", "Announce the window"];
-  const a = await owner.call<Created>("POST", "/api/artifacts", { title, files: file(page(title, steps.slice(0, 2), "Draft")), note: "First draft" });
+  const a = await owner.call<Created>("POST", "/api/artifacts", { title, contract: CONTRACT, files: file(page(title, steps.slice(0, 2), "Draft")), note: "First draft" });
   const aid = a.artifact.id;
   await owner.call("POST", `/api/artifacts/${aid}/versions`, { files: file(page(title, steps, "Draft")), if_version: 1, note: "Add the announcement" });
   await owner.call("POST", `/api/artifacts/${aid}/versions`, {
@@ -121,6 +121,7 @@ export async function seed(o: SeedOptions): Promise<Seeded> {
   // The demo agents' artifact: the brief's outline, the owner's.
   const b = await owner.call<Created>("POST", "/api/artifacts", {
     title: BRIEF_TITLE,
+    contract: CONTRACT,
     files: file(skeleton(SECTIONS.slice(0, agents))),
     note: `Outline: ${agents} sections, one per agent`,
   });

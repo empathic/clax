@@ -27,6 +27,7 @@ Map<String, Object?> _resultJson({String content = _page}) => {
   'removed': <Object?>[],
   'db': <Object?>[],
   'capabilities_json': null,
+  'contract': null,
   'resolve': false,
 };
 

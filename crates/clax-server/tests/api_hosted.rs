@@ -2174,7 +2174,7 @@ async fn no_owner_path_reads_a_members_page() {
     let (_, r) = agent
         .call(
             "publish",
-            json!({"html": "<h1>Mia's</h1>", "title": "Mia's", "capabilities": {"db": {}}}),
+            json!({"contract": "clax@1.0", "html": "<h1>Mia's</h1>", "title": "Mia's", "capabilities": {"db": {}}}),
         )
         .await;
     assert_eq!(tool_code(&r), "", "{r}");
@@ -2479,7 +2479,7 @@ async fn no_owner_path_reads_a_members_page() {
         job(reqwest::Method::POST, "/api/jobs/j-none/steps/publish")
             .json(&json!({"publish": {
                 "artifact_id": mias, "base": 1,
-                "request": {"title": "Mine now", "files":
+                "request": {"contract": "clax@1.0", "title": "Mine now", "files":
                     {"index.html": {"content": "<h1>the owner's</h1>", "encoding": "utf8"}}},
             }}))
             .send()
@@ -2644,7 +2644,7 @@ async fn an_editors_restore_of_a_version_that_declared_others_is_admin_only() {
     let (_, r) = agent
         .call(
             "publish",
-            json!({"html": "<h1>1</h1>", "title": "Mia's", "capabilities": wide.clone()}),
+            json!({"contract": "clax@1.0", "html": "<h1>1</h1>", "title": "Mia's", "capabilities": wide.clone()}),
         )
         .await;
     assert_eq!(tool_code(&r), "", "{r}");
@@ -2723,7 +2723,7 @@ async fn an_editors_clax_json_that_changes_the_declaration_is_admin_only() {
     let (_, r) = agent
         .call(
             "publish",
-            json!({"html": "<h1>1</h1>", "title": "Mia's", "capabilities": {}}),
+            json!({"contract": "clax@1.0", "html": "<h1>1</h1>", "title": "Mia's", "capabilities": {}}),
         )
         .await;
     assert_eq!(tool_code(&r), "", "{r}");
@@ -2762,13 +2762,265 @@ async fn an_editors_clax_json_that_changes_the_declaration_is_admin_only() {
         .await
     };
     // The file declares as the argument does: a change is the maker's.
-    let (s, v) = publish(r#"{"capabilities": {"db": {}}}"#).await;
+    let (s, v) = publish(r#"{"contract": "clax@1.0", "capabilities": {"db": {}}}"#).await;
     assert_eq!((s, code(&v)), (403, "admin_only"), "{v}");
     let aid = clax_core::ArtifactId::parse(&id).unwrap();
     assert_eq!(site.ts.store.list_versions(&aid).unwrap().len(), 1);
     // The declaration in force, as the file, is the editor's to publish.
-    let (s, v) = publish(r#"{"capabilities": {}}"#).await;
+    let (s, v) = publish(r#"{"contract": "clax@1.0", "capabilities": {}}"#).await;
     assert_eq!(s, 201, "{v}");
+}
+
+#[tokio::test]
+async fn an_editor_names_a_legacy_pages_first_clax_root_but_does_not_move_it_between_clax_roots() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let owner_pid = site.pid(&owner).await;
+    let mia = site.person(&owner, "Mia").await;
+    let mut agent = site.token_agent(&mia, "laptop").await;
+    assert_eq!(agent.initialize("claude-code").await, 200);
+    let (_, r) = agent
+        .call(
+            "publish",
+            json!({"contract": "clax@1.0", "html": "<h1>1</h1>", "title": "Mia's", "capabilities": {}}),
+        )
+        .await;
+    assert_eq!(tool_code(&r), "", "{r}");
+    let id = site
+        .ts
+        .store
+        .list_artifacts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.title == "Mia's")
+        .unwrap()
+        .id;
+    let aid = clax_core::ArtifactId::parse(&id).unwrap();
+    // Version 1 as one published before root contracts: the artifact
+    // stores the legacy root.
+    site.ts.store.make_legacy_for_test(&aid, 1);
+    let (s, v) = site
+        .put(
+            &mia,
+            &format!("/api/hosted/artifacts/{id}/shares"),
+            json!({"person": owner_pid, "access": "editor"}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let publish = async |if_version: u32, mut body: serde_json::Value| {
+        body["if_version"] = json!(if_version);
+        json_of(
+            site.ts
+                .client
+                .post(site.url(&format!("/api/artifacts/{id}/versions")))
+                .header(HOST, format!("localhost:{}", site.ts.addr.port()))
+                .bearer_auth(&site.ts.token)
+                .json(&body)
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await
+    };
+    let root = |r: &str| json!({"contract": r, "files": {"index.html": {"content": "<h1>2</h1>"}}});
+    let manifest = |m: &str| {
+        json!({"files": {
+            "index.html": {"content": "<h1>2</h1>"},
+            "clax.json": {"content": m},
+        }})
+    };
+    let stored = || {
+        site.ts
+            .store
+            .get_artifact(&aid)
+            .unwrap()
+            .unwrap()
+            .contract_version
+    };
+    // Naming clax@1.0 with a capability the page does not declare is a
+    // change of its capabilities: the maker's.
+    let (s, v) = publish(
+        1,
+        manifest(r#"{"contract": "clax@1.0", "capabilities": {"db": {}}}"#),
+    )
+    .await;
+    assert_eq!((s, code(&v)), (403, "admin_only"), "{v}");
+    assert_eq!(site.ts.store.list_versions(&aid).unwrap().len(), 1);
+    assert_eq!(stored(), "0.3.0");
+    // The capabilities as they are, under its first clax@ root: the
+    // editor's, by the contract argument.
+    let (s, v) = publish(1, root("clax@1.0")).await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(stored(), "clax@1.0");
+    // And by clax.json, on a page legacy again.
+    site.ts.store.make_legacy_for_test(&aid, 2);
+    let (s, v) = publish(
+        2,
+        manifest(r#"{"contract": "clax@1.0", "capabilities": {}}"#),
+    )
+    .await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(stored(), "clax@1.0");
+    // From clax@1.0 to another clax@ root is the maker's, by either.
+    let (s, v) = publish(3, root("clax@2.0")).await;
+    assert_eq!((s, code(&v)), (403, "admin_only"), "{v}");
+    let (s, v) = publish(
+        3,
+        manifest(r#"{"contract": "clax@1.1", "capabilities": {}}"#),
+    )
+    .await;
+    assert_eq!((s, code(&v)), (403, "admin_only"), "{v}");
+    assert_eq!(site.ts.store.list_versions(&aid).unwrap().len(), 3);
+    // The root in force is the editor's to publish, named or carried.
+    let (s, v) = publish(3, root("clax@1.0")).await;
+    assert_eq!(s, 201, "{v}");
+    let (s, v) = publish(
+        4,
+        json!({"files": {"index.html": {"content": "<h1>5</h1>"}}}),
+    )
+    .await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(stored(), "clax@1.0");
+}
+
+#[tokio::test]
+async fn an_editors_restore_between_clax_roots_is_admin_only() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let owner_pid = site.pid(&owner).await;
+    let mia = site.person(&owner, "Mia").await;
+    let mut agent = site.token_agent(&mia, "laptop").await;
+    assert_eq!(agent.initialize("claude-code").await, 200);
+    let (_, r) = agent
+        .call(
+            "publish",
+            json!({"contract": "clax@1.0", "html": "<h1>1</h1>", "title": "Mia's", "capabilities": {}}),
+        )
+        .await;
+    assert_eq!(tool_code(&r), "", "{r}");
+    let id = site
+        .ts
+        .store
+        .list_artifacts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.title == "Mia's")
+        .unwrap()
+        .id;
+    let aid = clax_core::ArtifactId::parse(&id).unwrap();
+    // Version 1 as one written under a root this build does not serve:
+    // the only way to hold a second clax@ root while one is served.
+    site.ts
+        .store
+        .rewrite_manifest_for_test(&aid, 1, br#"{"contract": "clax@2.0", "capabilities": {}}"#)
+        .await;
+    let (_, r) = agent
+        .call(
+            "publish",
+            json!({"id": id, "if_version": 1, "contract": "clax@1.0", "html": "<h1>2</h1>"}),
+        )
+        .await;
+    assert_eq!(tool_code(&r), "", "{r}");
+    let (s, v) = site
+        .put(
+            &mia,
+            &format!("/api/hosted/artifacts/{id}/shares"),
+            json!({"person": owner_pid, "access": "editor"}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let (s, v) = json_of(
+        site.ts
+            .client
+            .post(site.url(&format!("/api/artifacts/{id}/versions:restore")))
+            .header(HOST, format!("localhost:{}", site.ts.addr.port()))
+            .bearer_auth(&site.ts.token)
+            .json(&json!({"version": 1, "if_version": 2}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    // Version 1 is served under clax@2.0, the artifact stores clax@1.0.
+    assert_eq!((s, code(&v)), (403, "admin_only"), "{v}");
+    assert_eq!(site.ts.store.list_versions(&aid).unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn an_editors_restore_is_no_change_of_the_root_contract() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let owner_pid = site.pid(&owner).await;
+    let mia = site.person(&owner, "Mia").await;
+    let mut agent = site.token_agent(&mia, "laptop").await;
+    assert_eq!(agent.initialize("claude-code").await, 200);
+    let (_, r) = agent
+        .call(
+            "publish",
+            json!({"contract": "clax@1.0", "html": "<h1>1</h1>", "title": "Mia's", "capabilities": {}}),
+        )
+        .await;
+    assert_eq!(tool_code(&r), "", "{r}");
+    let id = site
+        .ts
+        .store
+        .list_artifacts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.title == "Mia's")
+        .unwrap()
+        .id;
+    let aid = clax_core::ArtifactId::parse(&id).unwrap();
+    let (_, r) = agent
+        .call(
+            "publish",
+            json!({"id": id, "if_version": 1, "html": "<h1>2</h1>"}),
+        )
+        .await;
+    assert_eq!(tool_code(&r), "", "{r}");
+    // Version 2, the current one, as one published before root contracts.
+    site.ts.store.make_legacy_for_test(&aid, 2);
+    let (s, v) = site
+        .put(
+            &mia,
+            &format!("/api/hosted/artifacts/{id}/shares"),
+            json!({"person": owner_pid, "access": "editor"}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let restore = async |version: u32, if_version: u32| {
+        json_of(
+            site.ts
+                .client
+                .post(site.url(&format!("/api/artifacts/{id}/versions:restore")))
+                .header(HOST, format!("localhost:{}", site.ts.addr.port()))
+                .bearer_auth(&site.ts.token)
+                .json(&json!({"version": version, "if_version": if_version}))
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await
+    };
+    let stored = || {
+        site.ts
+            .store
+            .get_artifact(&aid)
+            .unwrap()
+            .unwrap()
+            .contract_version
+    };
+    // Version 1 is served under clax@1.0, the artifact under 0.3.0: a
+    // restore brings back a declaration the artifact already had, so it is
+    // the editor's, with the capabilities in force.
+    let (s, v) = restore(1, 2).await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(stored(), "clax@1.0");
+    // And back to legacy version 2, under the root it had.
+    let (s, v) = restore(2, 3).await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(stored(), "0.3.0");
+    assert_eq!(site.ts.store.list_versions(&aid).unwrap().len(), 4);
 }
 
 #[tokio::test]
@@ -2782,7 +3034,7 @@ async fn a_members_page_waits_for_its_maker() {
     let (_, r) = agent
         .call(
             "publish",
-            json!({"html": "<h1>1</h1>", "title": "Mia's controls",
+            json!({"contract": "clax@1.0", "html": "<h1>1</h1>", "title": "Mia's controls",
                 "capabilities": {"shell": {}, "sample": {}, "net": {"hosts": ["x.clax.invalid"]}}}),
         )
         .await;
@@ -2851,8 +3103,10 @@ async fn a_members_page_waits_for_its_maker() {
             .post(site.url("/api/artifacts"))
             .header(HOST, format!("localhost:{}", site.ts.addr.port()))
             .bearer_auth(&site.ts.token)
-            .json(&json!({"title": "Ada's", "capabilities": declared,
-                "files": {"index.html": {"content": "<h1>a</h1>"}}}))
+            .json(
+                &json!({"contract": "clax@1.0", "title": "Ada's", "capabilities": declared,
+                "files": {"index.html": {"content": "<h1>a</h1>"}}}),
+            )
             .send()
             .await
             .unwrap(),
@@ -2889,7 +3143,7 @@ async fn the_daemon_tokens_own_routes_at_a_page_shared_with_the_owner_hold_to_th
     let (_, r) = agent
         .call(
             "publish",
-            json!({"html": "<h1>Mia's</h1>", "title": "Mia's", "capabilities": caps.clone()}),
+            json!({"contract": "clax@1.0", "html": "<h1>Mia's</h1>", "title": "Mia's", "capabilities": caps.clone()}),
         )
         .await;
     assert_eq!(tool_code(&r), "", "{r}");
@@ -2976,8 +3230,10 @@ async fn the_daemon_tokens_own_routes_at_a_page_shared_with_the_owner_hold_to_th
     let draft = async || {
         json_of(
             token(reqwest::Method::POST, "/api/drafts")
-                .json(&json!({"of": mias, "title": "Draft",
-                    "files": {"index.html": "<h1>draft</h1>"}}))
+                .json(
+                    &json!({"of": mias, "title": "Draft", "contract": "clax@1.0",
+                    "files": {"index.html": "<h1>draft</h1>"}}),
+                )
                 .send()
                 .await
                 .unwrap(),
@@ -3102,7 +3358,7 @@ async fn the_daemon_tokens_own_routes_at_a_page_shared_with_the_owner_hold_to_th
     // document at the owner's level.
     let publish = |capabilities: Option<Value>, docs: Value| {
         let mut p = json!({"artifact_id": mias, "base": 2, "docs": docs,
-            "request": {"title": "Mia's", "files":
+            "request": {"contract": "clax@1.0", "title": "Mia's", "files":
                 {"index.html": {"content": "<h1>edited</h1>", "encoding": "utf8"}}}});
         if let Some(c) = capabilities {
             p["request"]["capabilities"] = c;
@@ -3147,7 +3403,7 @@ async fn an_approval_request_at_a_page_that_left_the_owners_reach_is_no_longer_t
     let (_, r) = agent
         .call(
             "publish",
-            json!({"html": "<h1>Mia's</h1>", "title": "Mia's"}),
+            json!({"contract": "clax@1.0", "html": "<h1>Mia's</h1>", "title": "Mia's"}),
         )
         .await;
     assert_eq!(tool_code(&r), "", "{r}");
@@ -3230,7 +3486,7 @@ async fn the_owners_agents_get_no_comment_on_a_page_that_left_their_reach() {
     let (_, r) = agent
         .call(
             "publish",
-            json!({"html": "<h1>Mia's</h1>", "title": "Mia's page"}),
+            json!({"contract": "clax@1.0", "html": "<h1>Mia's</h1>", "title": "Mia's page"}),
         )
         .await;
     assert_eq!(tool_code(&r), "", "{r}");
@@ -3353,7 +3609,7 @@ async fn a_page_shared_with_the_owner_gives_them_its_shares_level_alone() {
     let (_, r) = agent
         .call(
             "publish",
-            json!({"html": "<h1>Mia's</h1>", "title": "Mia's", "capabilities": caps}),
+            json!({"contract": "clax@1.0", "html": "<h1>Mia's</h1>", "title": "Mia's", "capabilities": caps}),
         )
         .await;
     assert_eq!(tool_code(&r), "", "{r}");
@@ -4327,7 +4583,10 @@ async fn an_agent_token_acts_through_the_mcp_adapter_within_its_persons_rights()
         .await;
     assert_eq!(tool_code(&r), "not_permitted", "{r}");
     let (_, r) = agent
-        .call("publish", json!({"html": "<h1>new</h1>", "title": "New"}))
+        .call(
+            "publish",
+            json!({"contract": "clax@1.0", "html": "<h1>new</h1>", "title": "New"}),
+        )
         .await;
     assert_eq!(tool_code(&r), "not_permitted", "{r}");
     assert_eq!(site.ts.store.list_artifacts().unwrap().len(), 2);
@@ -4335,7 +4594,7 @@ async fn an_agent_token_acts_through_the_mcp_adapter_within_its_persons_rights()
     let (_, r) = agent
         .call(
             "publish",
-            json!({"file_path": "/etc/hosts", "title": "Hosts"}),
+            json!({"contract": "clax@1.0", "file_path": "/etc/hosts", "title": "Hosts"}),
         )
         .await;
     assert_eq!(tool_code(&r), "invalid_args", "{r}");
@@ -4777,8 +5036,14 @@ async fn an_agent_tokens_bodies_are_bounded_like_a_signed_grants() {
     assert_eq!(b.initialize("two").await, 200);
     let html = |w: &str| format!("<h1>{w}</h1><p>{}</p>", "x".repeat(3 * MIB / 2));
     let (ra, rb) = tokio::join!(
-        a.call("publish", json!({"html": html("A"), "title": "A"})),
-        b.call("publish", json!({"html": html("B"), "title": "B"}))
+        a.call(
+            "publish",
+            json!({"contract": "clax@1.0", "html": html("A"), "title": "A"})
+        ),
+        b.call(
+            "publish",
+            json!({"contract": "clax@1.0", "html": html("B"), "title": "B"})
+        )
     );
     for (s, r) in [ra, rb] {
         assert_eq!((s, tool_code(&r).as_str()), (200, ""), "{r}");
@@ -5195,7 +5460,7 @@ async fn a_kept_socket_reopens_only_while_its_session_is_live() {
         .ts
         .post_json(
             "/api/artifacts",
-            json!({"title": "Room", "capabilities": {"room": {}}, "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}}),
+            json!({"contract": "clax@1.0", "title": "Room", "capabilities": {"room": {}}, "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}}),
         )
         .await;
     assert_eq!(res.status(), 201);
@@ -6914,7 +7179,7 @@ async fn an_artifact_shared_with_a_person_opens_to_them_at_its_access_alone() {
     let (_, r) = agent
         .call(
             "publish",
-            json!({"html": "<h1>Sam's own</h1>", "title": "Notes"}),
+            json!({"contract": "clax@1.0", "html": "<h1>Sam's own</h1>", "title": "Notes"}),
         )
         .await;
     assert_eq!(tool_code(&r), "", "{r}");
@@ -9910,7 +10175,7 @@ async fn claxbot_document_writes_are_announced_at_the_paths_read_level() {
         .ts
         .post_json(
             "/api/artifacts",
-            json!({"title": "Tracker",
+            json!({"contract": "clax@1.0", "title": "Tracker",
                    "capabilities": {"db": {"rules": [{"path": "team", "read": "interact"}]}},
                    "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}}),
         )

@@ -2,8 +2,9 @@
 //! `text/html` file) into the document skeleton, and the recognition rule that
 //! keeps a full document from being wrapped twice. Every served page carries
 //! exactly one bridge tag, right after the doctype of a full document or first
-//! in the skeleton's `<head>`, so `window.claude` exists before any page
-//! script runs.
+//! in the skeleton's `<head>`, so `window.clax` (and, on a page that declares
+//! no contract, the legacy global beside it) exists before any page script
+//! runs.
 
 pub const RESET_CSS: &str = "*,*::before,*::after{box-sizing:border-box}html,body{margin:0;padding:0;min-height:100%}img,video,svg{max-width:100%;display:block}";
 

@@ -186,7 +186,8 @@ const kitApi = <String, String>{
       r".isSame(y, 'day').",
   'fake-home.js':
       r'kit/fake-home.js (for tests only; the page itself uses '
-      r'await claude.use("home")) exports fakeHome(state) -> a stand-in for '
+      r'clax.home, once await clax.home.available) exports fakeHome(state) '
+      r'-> a stand-in for '
       r'the home capability over {apps, makes, unread, needsKey} (each '
       r'missing one from SAMPLE: eight apps with every icon kind and three '
       r'makes): apps(), makes(), unread(), needsKey(), the actions open(id), '

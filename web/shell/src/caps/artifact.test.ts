@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MAX_PAGE_BYTES, NO_GESTURE, SHELL_RECENT, artifactHandler } from "./artifact";
+import { LEGACY_SAVE, MAX_PAGE_BYTES, NO_GESTURE, SHELL_RECENT, artifactHandler } from "./artifact";
 import { frameGestureStrict } from "./gesture";
 
 // The viewer's gesture check itself is gesture.test.ts's; here it is a switch.
@@ -135,6 +135,7 @@ describe("artifact.publish in the shell", () => {
       [400, { error: { code: "file_too_large", message: "big" } }, "too_large"],
       [401, { error: { code: "unauthorized", message: "no" } }, "not_writer"],
       [400, { error: { code: "missing_index", message: "no index" } }, "invalid_content"],
+      [400, { error: { code: "contract_required", message: "no root contract" } }, "contract_required"],
       [500, { error: { code: "internal", message: "oops" } }, "upstream_error"],
     ];
     for (const [status, body, code] of cases) {
@@ -147,6 +148,22 @@ describe("artifact.publish in the shell", () => {
     fresh();
     vi.stubGlobal("fetch", vi.fn(async (_u: string, init: RequestInit = {}) => { if (init.method === "POST") throw new TypeError("offline"); return new Response(JSON.stringify({ artifact: { capabilities: { artifact: {} } }, versions: [] })); }));
     await expect(artifactHandler(env(), null as never).call("publish", [DOC])).rejects.toMatchObject({ code: "upstream_error" });
+  });
+
+  it("tells the writer, in the shell, that a page made before contracts must be moved to clax@1.0 before it can save", async () => {
+    stub(() => new Response(JSON.stringify({ error: { code: "contract_required", message: "no root contract" } }), { status: 400 }));
+    fresh();
+    const notice = vi.fn();
+    const e = env({ notice });
+    await expect(artifactHandler(e, null as never).call("publish", [DOC])).rejects.toMatchObject({ code: "contract_required" });
+    expect(notice).toHaveBeenCalledExactlyOnceWith(LEGACY_SAVE);
+    expect(LEGACY_SAVE).toContain("an agent must first move it to clax@1.0");
+    expect(e.reload).not.toHaveBeenCalled();
+    // Another refusal shows no such notice.
+    stub(() => new Response(JSON.stringify({ error: { code: "missing_index", message: "no index" } }), { status: 400 }));
+    fresh();
+    await expect(artifactHandler(env({ notice }), null as never).call("publish", [DOC])).rejects.toMatchObject({ code: "invalid_content" });
+    expect(notice).toHaveBeenCalledTimes(1);
   });
 
   it("after dispose schedules no reload and makes no request", async () => {

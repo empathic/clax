@@ -301,7 +301,7 @@ def seed(d, n_artifacts, n_hot):
     expect(st == 200, f"naming the viewer: {st}")
     aids = []
     for i in range(n_artifacts):
-        st, body, _, _ = c.req("POST", "/api/artifacts", {"title": f"Load {i}", "files": {
+        st, body, _, _ = c.req("POST", "/api/artifacts", {"title": f"Load {i}", "contract": "clax@1.0", "files": {
             "index.html": {"content": f"<main><h2>Quarterly goals</h2><p>{i}</p></main>", "encoding": "utf8"}}})
         expect(st == 201, f"publish: {st} {body[:200]!r}")
         aids.append(json.loads(body)["artifact"]["id"])
@@ -311,7 +311,7 @@ def seed(d, n_artifacts, n_hot):
         st, data, _, _ = c.req("POST", f"/api/artifacts/{aid}/threads", body, {**cookie, "Content-Type": ct}, auth=False)
         expect(st == 201, f"thread: {st} {data[:200]!r}")
         threads[aid] = json.loads(data)["thread"]["id"]
-    st, body, _, _ = c.req("POST", "/api/artifacts", {"title": "Rows", "capabilities": {"db": {}},
+    st, body, _, _ = c.req("POST", "/api/artifacts", {"title": "Rows", "contract": "clax@1.0", "capabilities": {"db": {}},
                                                       "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}})
     expect(st == 201, f"db publish: {st} {body[:200]!r}")
     db = json.loads(body)["artifact"]["id"]

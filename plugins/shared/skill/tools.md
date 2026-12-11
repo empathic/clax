@@ -38,10 +38,16 @@ Arguments:
 - `capabilities` (object, optional): the page's runtime capabilities
   declaration, as a full set, written as the version's `clax.json` (see
   "Runtime capabilities").
+- `contract` (string, optional): the root contract the page is written
+  against, `clax@1.0`, written as `"contract"` in the version's `clax.json`.
+  A new artifact needs one, here or in a `clax.json` among `files`; an
+  update without one carries the previous version's, and an update of a
+  page published before root contracts must pass it, or the publish is
+  refused `contract_required`.
 
 Returns `artifact_id`, `url` (for the person), `version` (the new version
 number), `title`, `files` (the published paths), `note`, `note_truncated`, and
-`addressed` (the thread IDs linked to the new version), and `waiting` when a declared capability awaits approval in Clax.
+`addressed` (the thread IDs linked to the new version), `waiting` when a declared capability awaits approval in Clax, and `warnings` when the page's files still call `window.claude` (each line named; the version is published).
 
 Update workflow: the `version` from the last `publish` or `read` of that artifact
 is the `if_version` for the next update. Pass it whenever you might not be the

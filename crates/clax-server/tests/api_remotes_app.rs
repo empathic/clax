@@ -325,7 +325,7 @@ async fn app_push_replays_after_lost_answer() {
         &public,
         &token,
         "/api/artifacts",
-        json!({"title": "Tips", "files": files(&[("index.html", Some("<h1>v2</h1>"))])}),
+        json!({"contract": "clax@1.0", "title": "Tips", "files": files(&[("index.html", Some("<h1>v2</h1>"))])}),
         &key,
     )
     .await;
@@ -472,7 +472,10 @@ async fn app_push_after_web_edit_is_remote_moved() {
     assert_eq!(current(&public, &raid), 2);
     let link = local.store.remote_link(&aid, &rid).unwrap().unwrap();
     assert_eq!((link.pushed_n, link.remote_n), (1, 1));
-    assert_eq!(texts(&public.ts, &raid, 2)[0].1, "<h1>web</h1>");
+    let web = texts(&public.ts, &raid, 2)
+        .into_iter()
+        .find(|(p, _)| p == "index.html");
+    assert_eq!(web.unwrap().1, "<h1>web</h1>");
 }
 
 #[tokio::test]
@@ -537,7 +540,7 @@ async fn link_without_push_then_app_push_bases_on_it() {
         .cli(
             reqwest::Method::POST,
             "/api/artifacts",
-            Some(json!({"title": "Tips", "files": files(&[("index.html", Some("<h1>1</h1>")), ("old.txt", Some("o"))])})),
+            Some(json!({"contract": "clax@1.0", "title": "Tips", "files": files(&[("index.html", Some("<h1>1</h1>")), ("old.txt", Some("o"))])})),
         )
         .await;
     assert_eq!(s, 201, "{v}");
@@ -676,7 +679,7 @@ async fn proxies_forward_head_bundle_files_sharing_apps() {
         .keys()
         .collect();
     paths.sort();
-    assert_eq!(paths, ["index.html", "js/a b.js"], "{listed}");
+    assert_eq!(paths, ["clax.json", "index.html", "js/a b.js"], "{listed}");
     let (s, _, got) = bytes(&local, &format!("{copy}/versions/1/files/js/a%20b.js")).await;
     assert_eq!((s, got.as_slice()), (200, &b"let x = 1;"[..]));
     let (s, _, got) = bytes(&local, &format!("{copy}/versions/1/files/index.html")).await;
@@ -1201,7 +1204,7 @@ async fn app_push_of_a_new_copy_records_forked_from() {
     let (s, v) = post(
         &ada,
         "/api/artifacts",
-        json!({"title": "T", "files": files(&[("index.html", Some("x"))]), "forked_from": aid}),
+        json!({"contract": "clax@1.0", "title": "T", "files": files(&[("index.html", Some("x"))]), "forked_from": aid}),
     )
     .await;
     assert_eq!((s, code(&v)), (400, "invalid_args"), "{v}");

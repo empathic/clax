@@ -519,7 +519,7 @@ async fn write_script(
     call!(watch, json!({"url_or_id": launch, "on": true}));
     call!(
         publish,
-        json!({"id": review, "if_version": 2, "html": REVIEW_V3, "note": "Q3 figure fixed",
+        json!({"id": review, "if_version": 2, "contract": "clax@1.0", "html": REVIEW_V3, "note": "Q3 figure fixed",
             "label": "Q3 fix", "addresses": [mia]})
     );
     call!(
@@ -529,7 +529,7 @@ async fn write_script(
     call!(publish, json!({"html": "<p>No title</p>"}));
     let created = call!(
         publish,
-        json!({"html": NOTES_V1, "description": "What changed in v2", "icon": "notes",
+        json!({"contract": "clax@1.0", "html": NOTES_V1, "description": "What changed in v2", "icon": "notes",
             "files": {"style.css": {"content": "main { max-width: 40rem; }"}}})
     );
     let notes = created["content"][0]["artifact_id"]
@@ -1247,6 +1247,7 @@ async fn the_golden_differs_only_as_section_19_lists() {
     };
     let mut now = golden_now().await;
     unscope_asset_urls(&mut now);
+    undeclare_root_contracts(&mut now);
     let got = compare_with_section_19(&committed, &now, &owner);
     assert!(
         got.other.is_empty(),
@@ -1302,6 +1303,45 @@ fn unscope_asset_urls_drops_only_the_artifact_segment() {
     assert_eq!(
         v,
         json!({"u": "http://h/_blob/01AB and /_blob/01CD", "n": [1, "/_blob/b"]})
+    );
+}
+
+/// Drops from `v` what declaring a root contract adds: every new version
+/// declares one (docs/contract.md, publishing), so the transcript's
+/// publishes pass a `contract` argument, and each version they make holds
+/// the `clax.json` the daemon writes from it. The golden, collected at
+/// migration 21, predates both: a change §19 does not cover that holds for
+/// every install. Removes `contract` from each write's `args`, and
+/// `clax.json` from each `files` list or map.
+fn undeclare_root_contracts(v: &mut Value) {
+    match v {
+        Value::Array(a) => a.iter_mut().for_each(undeclare_root_contracts),
+        Value::Object(o) => {
+            if let Some(Value::Object(args)) = o.get_mut("args") {
+                args.remove("contract");
+            }
+            match o.get_mut("files") {
+                Some(Value::Array(files)) => files.retain(|f| f != "clax.json"),
+                Some(Value::Object(files)) => {
+                    files.remove("clax.json");
+                }
+                _ => {}
+            }
+            o.values_mut().for_each(undeclare_root_contracts);
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn undeclare_root_contracts_drops_only_the_argument_and_the_manifest() {
+    let mut v = json!({"writes": [{"args": {"contract": "clax@1.0", "html": "<p>"},
+        "result": {"files": ["clax.json", "index.html"], "version": {"files": {"clax.json": {}, "a.css": {}}}}}]});
+    undeclare_root_contracts(&mut v);
+    assert_eq!(
+        v,
+        json!({"writes": [{"args": {"html": "<p>"},
+            "result": {"files": ["index.html"], "version": {"files": {"a.css": {}}}}}]})
     );
 }
 
@@ -1778,7 +1818,7 @@ async fn write_fixture() {
     let launch = a
         .publish(
             &codex,
-            json!({"title": "Launch Plan", "description": "Steps to ship v2",
+            json!({"contract": "clax@1.0", "title": "Launch Plan", "description": "Steps to ship v2",
                 "files": {"index.html": {"content": LAUNCH, "encoding": "utf8"}}}),
         )
         .await;
@@ -1841,7 +1881,7 @@ async fn write_fixture() {
     let review = a
         .publish(
             &live,
-            json!({"title": "Quarterly Review", "description": "Q3 numbers for the board",
+            json!({"contract": "clax@1.0", "title": "Quarterly Review", "description": "Q3 numbers for the board",
                 "files": {"index.html": {"content": REVIEW_V1, "encoding": "utf8"},
                           "style.css": {"content": "main { max-width: 60rem; }", "encoding": "utf8"}}}),
         )
@@ -1850,7 +1890,7 @@ async fn write_fixture() {
     let tracker = a
         .publish(
             &live,
-            json!({"title": "Team Tracker", "capabilities": {"db": {}, "comments": {}},
+            json!({"contract": "clax@1.0", "title": "Team Tracker", "capabilities": {"db": {}, "comments": {}},
                 "files": {"index.html": {"content": TRACKER, "encoding": "utf8"}}}),
         )
         .await;

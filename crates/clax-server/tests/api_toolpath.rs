@@ -420,13 +420,13 @@ async fn every_mutation_records_one_event() {
 
     // An artifact with a db, made by the agent under a tool call.
     let seq = last_seq(&ts);
-    let (code, v) = status(
-        agent(ts.client.post(format!("{b}/api/artifacts"))).json(&json!({
+    let (code, v) = status(agent(ts.client.post(format!("{b}/api/artifacts"))).json(
+        &json!({"contract": "clax@1.0",
             "title": "Tracker",
             "capabilities": {"db": {}},
             "files": {"index.html": utf8("<main></main>")}
-        })),
-    )
+        }),
+    ))
     .await;
     assert_eq!(code, 201, "{v}");
     let aid = v["artifact"]["id"].as_str().unwrap().to_string();
@@ -1445,7 +1445,7 @@ async fn publish_records_file_hashes_and_addresses() {
     let v2 = &pubd[0].body;
     assert_eq!(v2["n"], 2);
     assert_eq!(v2["note"], "bigger");
-    assert_eq!(v2["carried"], json!(["app.js"]));
+    assert_eq!(v2["carried"], json!(["app.js", "clax.json"]));
     assert_eq!(v2["files"]["app.js"]["sha256"], sha("let a = 1;"));
     assert_eq!(v2["files"]["index.html"]["sha256"], sha("<p>v2"));
     assert_eq!(v2["addresses"], json!([tid]));
@@ -1472,7 +1472,7 @@ async fn doc_write_records_hash_not_content() {
     let res = ts
         .post_json(
             "/api/artifacts",
-            json!({"title": "Notes", "capabilities": {"db": {}},
+            json!({"contract": "clax@1.0", "title": "Notes", "capabilities": {"db": {}},
                    "files": {"index.html": utf8("<main></main>")}}),
         )
         .await;
@@ -1635,7 +1635,7 @@ async fn event_under_call_carries_call_id() {
         .header("x-clax-session", &sid)
         .header("x-clax-call", encode_call_header(&call()).unwrap())
         .header("x-clax-git", encode_header(&GitField::Ok(git())).unwrap())
-        .json(&json!({"title": "Report", "files": {"index.html": utf8("<p>")}}))
+        .json(&json!({"contract": "clax@1.0", "title": "Report", "files": {"index.html": utf8("<p>")}}))
         .send()
         .await
         .unwrap();
@@ -3570,7 +3570,7 @@ async fn tool_calls_route_records_the_call_with_what_it_produced() {
             .header("x-clax-via", "mcp")
             .header("x-clax-session", &sid)
             .header("x-clax-call", encode_call_header(&call()).unwrap())
-            .json(&json!({"title": "Called", "files": {"index.html": utf8("<p>x")}})),
+            .json(&json!({"contract": "clax@1.0", "title": "Called", "files": {"index.html": utf8("<p>x")}})),
     )
     .await;
     assert_eq!(code, 201, "{v}");

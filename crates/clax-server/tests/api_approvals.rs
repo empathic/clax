@@ -1543,7 +1543,11 @@ async fn a_card_outside_threads_shows_what_the_author_holds_there() {
         .await;
     let content = &inbox["items"][0]["approval"]["content"];
     assert_eq!(content["title"], "Quarterly Review", "{content}");
-    assert_eq!(content["files"], json!(["index.html"]), "{content}");
+    assert_eq!(
+        content["files"],
+        json!(["clax.json", "index.html"]),
+        "{content}"
+    );
 }
 
 /// Mia's browser sends `tid` to the owner's agent by name: a request in

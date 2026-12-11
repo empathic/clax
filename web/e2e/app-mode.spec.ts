@@ -8,7 +8,7 @@
 import { writeFile } from "node:fs/promises";
 import { type CDPSession, type Frame, type Locator, type Page, type TestInfo } from "@playwright/test";
 import { hostChannel, host, initHost, NONCE, noFrames, ofType, toHost } from "./app-host";
-import { test, expect, type Daemon, api, approve, commentModeIn, contentFrame, frameAt, publishAs, publishNext, record, registerSession, streamLive } from "./fixtures";
+import { test, expect, type Daemon, CONTRACT, api, approve, commentModeIn, contentFrame, frameAt, publishAs, publishNext, record, registerSession, streamLive } from "./fixtures";
 import { ask } from "./questions-helpers";
 import { advance, quietEval } from "./time";
 
@@ -31,7 +31,7 @@ async function openApp(page: Page, title: string, mode: "subdomain" | "sandbox",
   const s = await registerSession(d.base, d.token, "app");
   const html = opts.html ?? PAGE;
   const { artifact } = opts.capabilities
-    ? await api(d.base, d.token, "/api/artifacts", { method: "POST", session: s.id, body: JSON.stringify({ title, capabilities: opts.capabilities, files: { "index.html": { content: html, encoding: "utf8" } } }) }) as { artifact: { id: string } }
+    ? await api(d.base, d.token, "/api/artifacts", { method: "POST", session: s.id, body: JSON.stringify({ title, contract: CONTRACT, capabilities: opts.capabilities, files: { "index.html": { content: html, encoding: "utf8" } } }) }) as { artifact: { id: string } }
     : await publishAs(d.base, d.token, s.id, title, { "index.html": html });
   if (opts.capabilities) {
     // Approved, then any grant approving made revoked: the page asks first.
@@ -216,7 +216,8 @@ const NOTES = `<!doctype html><html><head><title>Notes</title><style>body{margin
 <body><main><h2 id="t">Notes</h2><p id="note">none</p><button id="add">Add</button><div class="tall"></div><p id="end">The end</p></main>
 <script>
 (async () => {
-  const db = await claude.use("db");
+  const db = clax.db;
+  await db.available;
   db.doc("notes/n1").onSnapshot(s => { document.getElementById("note").textContent = s.exists ? s.data().text : "none"; });
   const add = document.getElementById("add");
   add.onclick = () => db.doc("notes/n1").set({ text: "kept" });
@@ -286,7 +287,7 @@ test("a version published after the hidden-page threshold is still offered and l
 test("with no animation frames, a permission dialog the page raised before the app's init arms once the app inits", async ({ page }) => {
   await noFrames(page);
   const html = `<!doctype html><html><head><title>Asks</title></head><body><pre id="out">waiting</pre><script>
-claude.use("permissions").then(async perm => { document.getElementById("out").textContent = JSON.stringify(await perm.request(["comments"])); });
+clax.permissions.request(["comments"]).then(r => { document.getElementById("out").textContent = JSON.stringify(r); });
 </script></body></html>`;
   const { frame } = await openApp(page, "App asks early", "subdomain", true, { html, capabilities: { comments: {} }, init: false });
   const dialog = page.getByRole("dialog");
@@ -466,9 +467,9 @@ test.describe("native overlays", () => {
    * daemon and fails upstream (`upstream_error`), a refused one `not_granted`. */
   const NET = `<!doctype html><html><head><title>Forecast</title></head><body><p>forecast</p>
 <script>
-claude.use("net").then(net => {
-  window.go = () => net.fetch("https://api.clax.invalid/today").then(r => "status:" + r.status, e => e.code);
-  window.ready = net !== null;
+clax.net.available.then(ok => {
+  window.go = () => clax.net.fetch("https://api.clax.invalid/today").then(r => "status:" + r.status, e => e.code);
+  window.ready = ok;
 });
 </script></body></html>`;
   const NET_CAPS = { net: { hosts: ["api.clax.invalid"] } };
@@ -528,7 +529,7 @@ claude.use("net").then(net => {
 
   test("a prompt the page raised before init goes to the host once it inits, and the host's always grants it", async ({ page }) => {
     const html = `<!doctype html><html><head><title>Asks</title></head><body><pre id="out">waiting</pre><script>
-claude.use("permissions").then(async perm => { document.getElementById("out").textContent = JSON.stringify(await perm.request(["comments"])); });
+clax.permissions.request(["comments"]).then(r => { document.getElementById("out").textContent = JSON.stringify(r); });
 </script></body></html>`;
     const { frame } = await openApp(page, "Native early ask", "subdomain", true, { html, capabilities: { comments: {} }, init: false });
     await expect(page.getByRole("dialog")).toContainText("post comments on this artifact under your name");
@@ -641,7 +642,7 @@ claude.use("permissions").then(async perm => { document.getElementById("out").te
   test("an overlay left out keeps its web version: a prompt the page raised before init arms once the app inits, and no ask is posted", async ({ page }) => {
     await noFrames(page);
     const html = `<!doctype html><html><head><title>Asks</title></head><body><pre id="out">waiting</pre><script>
-claude.use("permissions").then(async perm => { document.getElementById("out").textContent = JSON.stringify(await perm.request(["comments"])); });
+clax.permissions.request(["comments"]).then(r => { document.getElementById("out").textContent = JSON.stringify(r); });
 </script></body></html>`;
     const { frame } = await openApp(page, "Native left out", "subdomain", true, { html, capabilities: { comments: {} }, init: false });
     const dialog = page.getByRole("dialog");
@@ -660,14 +661,14 @@ claude.use("permissions").then(async perm => { document.getElementById("out").te
     expect(await ofType(page, "ask")).toEqual([]);
   });
 
-  test("a page slow to parse holds up its use(): the host hears pageWait, then its end once the page has parsed", async ({ page }) => {
+  test("a page slow to parse holds up its capability's availability: the host hears pageWait, then its end once the page has parsed", async ({ page }) => {
     // The page asks for a capability, then its parse waits on a script the
     // test holds back, so the capability's members wait for the parse.
     const html = `<!doctype html><html><head><title>Slow</title></head><body><p>slow</p>
-<script>claude.use("net").then(net => { window.ready = net !== null; });</script>
+<script>clax.net.available.then(ok => { window.ready = ok; });</script>
 <script src="slow.js"></script><p id="after">parsed</p></body></html>`;
     const s = await registerSession(d.base, d.token, "app");
-    const { artifact } = await api(d.base, d.token, "/api/artifacts", { method: "POST", session: s.id, body: JSON.stringify({ title: "Native slow page", capabilities: NET_CAPS, files: { "index.html": { content: html, encoding: "utf8" } } }) }) as { artifact: { id: string } };
+    const { artifact } = await api(d.base, d.token, "/api/artifacts", { method: "POST", session: s.id, body: JSON.stringify({ title: "Native slow page", contract: CONTRACT, capabilities: NET_CAPS, files: { "index.html": { content: html, encoding: "utf8" } } }) }) as { artifact: { id: string } };
     await approve(d.base, d.token, artifact.id);
     let release!: () => void;
     const held = new Promise<void>(r => { release = r; });

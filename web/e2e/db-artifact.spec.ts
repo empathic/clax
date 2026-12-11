@@ -2,7 +2,7 @@
 // owner allows it, served after, followed while granted, and stopped by a
 // revoke.
 import type { Frame, Page } from "@playwright/test";
-import { test, expect, type Daemon, api, openArtifact, publishWith } from "./fixtures";
+import { test, expect, type Daemon, CONTRACT, api, openArtifact, publishWith } from "./fixtures";
 
 let d: Daemon;
 test.beforeEach(({ daemon }) => { d = daemon; });
@@ -14,7 +14,8 @@ const reader = (b: string) => `<!doctype html><html><head><title>Dashboard</titl
 <pre id="runs">idle</pre><pre id="err"></pre><pre id="marks">0</pre>
 <script>
 (async () => {
-  const db = await claude.use("db");
+  const db = clax.db;
+  await db.available;
   db.collection("marks").onSnapshot(s => { document.getElementById("marks").textContent = String(s.size); });
   window.readOnce = () => db.artifact("${b}").doc("runs/r1").get().then(s => "km:" + s.data().km, e => e.code);
   window.follow = () => db.artifact("${b}").collection("runs").onSnapshot(
@@ -32,7 +33,7 @@ async function setDoc(aid: string, path: string, data: Record<string, unknown>) 
 async function apps(tag: string, bCaps: (a: string) => Record<string, unknown> = () => ({ db: {} })) {
   const b = (await publishWith(d.base, d.token, `Runs ${tag}`, SOURCE, { db: {} })).artifact.id;
   await setDoc(b, "runs/r1", { km: 5 });
-  const a = (await publishWith(d.base, d.token, `Dashboard ${tag}`, reader(b), { db: { read: [b] } })).artifact.id;
+  const a = (await publishWith(d.base, d.token, `Dashboard ${tag}`, reader(b), { db: { read: [b] } }, CONTRACT)).artifact.id;
   const caps = bCaps(a);
   // B's clax.json owns its declaration, so a new version changes it.
   if (JSON.stringify(caps) !== JSON.stringify({ db: {} })) await api(d.base, d.token, `/api/artifacts/${b}/versions`, { method: "POST", body: JSON.stringify({ if_version: 1, capabilities: caps, files: { "index.html": { content: SOURCE } } }) });

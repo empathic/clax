@@ -47,7 +47,7 @@ void main() {
         cwd: core.dir.path,
       );
       Future<String> app(String title) async => (await api.createArtifact(
-        PublishRequest(title: title, files: {'index.html': '<p>$title</p>'}),
+        PublishRequest(contract: appContract, title: title, files: {'index.html': '<p>$title</p>'}),
       )).artifact.id;
       final reading = await app('Reading list');
       final habits = await app('Habits');
@@ -180,7 +180,7 @@ void main() {
         cwd: core.dir.path,
       );
       final aid = (await api.createArtifact(
-        PublishRequest(title: 'Habits', files: {'index.html': '<p>Habits</p>'}),
+        PublishRequest(contract: appContract, title: 'Habits', files: {'index.html': '<p>Habits</p>'}),
       )).artifact.id;
       final tid = await _thread(api, aid, 'a header, please');
       final cid = (await api.threads(aid))
@@ -254,7 +254,7 @@ void main() {
         cwd: core.dir.path,
       );
       final aid = (await api.createArtifact(
-        PublishRequest(title: 'Habits', files: {'index.html': _old}),
+        PublishRequest(contract: appContract, title: 'Habits', files: {'index.html': _old}),
       )).artifact.id;
       final tid = await _thread(api, aid, 'say it is half done');
       final cid = (await api.threads(aid))

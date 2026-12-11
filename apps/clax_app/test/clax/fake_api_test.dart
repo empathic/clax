@@ -14,6 +14,77 @@ void main() {
   Matcher apiError(String code) =>
       throwsA(isA<ClaxApiError>().having((e) => e.code, 'code', code));
 
+  test('with requiresContract, as the daemon, every new version declares a '
+      'root contract: written into clax.json, carried, and refused without',
+      () async {
+    api.requiresContract = true;
+    await api.registerAppSession(installId: 'i', pid: 1);
+    await expectLater(
+      api.createArtifact(
+        PublishRequest(title: 'Runs', files: {'index.html': '1'}),
+      ),
+      apiError('contract_required'),
+    );
+    final made = await api.createArtifact(
+      PublishRequest(
+        title: 'Runs',
+        contract: appContract,
+        capabilities: {
+          'db': {'version': '1.0'},
+        },
+        files: {'index.html': '1'},
+      ),
+    );
+    final aid = made.artifact.id;
+    expect(made.artifact.contract, 'clax@1.0');
+    expect(jsonDecode(api.filesOf(aid, 1)['clax.json']!), {
+      'contract': 'clax@1.0',
+      'capabilities': {
+        'db': {'version': '1.0'},
+      },
+    });
+    // Carried by a publish naming neither; refused when clax.json goes.
+    await api.publish(
+      aid,
+      PublishRequest(ifVersion: 1, files: {'index.html': '2'}),
+    );
+    expect((await api.getArtifact(aid)).artifact.contract, 'clax@1.0');
+    await expectLater(
+      api.publish(
+        aid,
+        PublishRequest(
+          ifVersion: 2,
+          files: {'index.html': '3', 'clax.json': null},
+        ),
+      ),
+      apiError('contract_required'),
+    );
+    // An app from before root contracts: a publish declares one, and its
+    // legacy version is restored as it was, legacy.
+    final old = api.seedArtifact('Old', {'index.html': 'old'});
+    expect((await api.getArtifact(old)).artifact.contract, isNull);
+    await expectLater(
+      api.publish(old, PublishRequest(ifVersion: 1, files: {'index.html': 'x'})),
+      apiError('contract_required'),
+    );
+    await api.publish(
+      old,
+      PublishRequest(
+        ifVersion: 1,
+        contract: appContract,
+        files: {'index.html': 'x'},
+      ),
+    );
+    expect((await api.getArtifact(old)).artifact.contract, 'clax@1.0');
+    final back = await api.restoreVersion(old, 1, ifVersion: 2);
+    expect(back.version.n, 3);
+    expect((await api.getArtifact(old)).artifact.contract, isNull);
+    await expectLater(
+      api.publish(old, PublishRequest(ifVersion: 3, files: {'index.html': 'y'})),
+      apiError('contract_required'),
+    );
+  });
+
   test('publish carries files forward, removes nulls, and refuses a stale ifVersion', () async {
     await api.registerAppSession(installId: 'i', pid: 1);
     final aid = api.seedArtifact('Runs', {
@@ -269,6 +340,7 @@ void main() {
         api.putDoc(aid, 'runs/r2', {'km': 7});
         api.putDoc(aid, 'data/users/u1/prefs', {'dark': true});
         final d = await api.createDraft(
+          contract: appContract,
           of: aid,
           title: 'Runs',
           files: {'index.html': '<p>draft</p>'},
@@ -292,6 +364,7 @@ void main() {
       final aid = api.seedArtifact('Runs', {'index.html': 'x'});
       final r1 = api.putDoc(aid, 'runs/r1', {'km': 5});
       final d = await api.createDraft(
+        contract: appContract,
         of: aid,
         title: 'Runs',
         files: {'index.html': 'x'},
@@ -316,6 +389,7 @@ void main() {
         api.putDoc(aid, 'runs/r$i', {'i': i});
       }
       final d = await api.createDraft(
+        contract: appContract,
         of: aid,
         title: 'Runs',
         files: {'index.html': 'x'},
@@ -324,14 +398,18 @@ void main() {
     });
 
     test('publishDraft needs no session and keeps if_version', () async {
-      final d = await api.createDraft(title: 'New', files: {'index.html': '1'});
+      final d = await api.createDraft(contract: appContract, title: 'New', files: {'index.html': '1'});
       expect(d.of, isNull);
       final r = await api.publishDraft(
         d.id,
         PublishRequest(ifVersion: 1, files: {'index.html': '2'}),
       );
       expect(r.version.n, 2);
-      expect(api.filesOf(d.id, 2), {'index.html': '2'});
+      expect(api.filesOf(d.id, 2), {
+        'index.html': '2',
+        'clax.json':
+            '{\n  "contract": "clax@1.0",\n  "capabilities": {}\n}\n',
+      });
       await expectLater(
         api.publishDraft(
           d.id,
@@ -352,6 +430,7 @@ void main() {
     test('deleteDraft removes a draft; anything else is not_found', () async {
       final aid = api.seedArtifact('Runs', {'index.html': 'x'});
       final d = await api.createDraft(
+        contract: appContract,
         of: aid,
         title: 'Runs',
         files: {'index.html': 'x'},
@@ -442,6 +521,7 @@ void main() {
         'r3',
       ]);
       final d = await api.createDraft(
+        contract: appContract,
         of: a,
         title: 'A',
         files: {'index.html': 'x'},
@@ -1124,6 +1204,7 @@ void main() {
       final aid = api.seedArtifact('Runs', {'index.html': '1'});
       api.putDoc(aid, 'runs/r1', {'km': 5});
       final d = await api.createDraft(
+        contract: appContract,
         of: aid,
         title: 'Runs',
         entries: {
@@ -1136,6 +1217,7 @@ void main() {
       expect(await api.readFile(d.id, 1, 'index.html'), '<p>v2</p>');
       await expectLater(
         api.createDraft(
+          contract: appContract,
           of: aid,
           title: 'Runs',
           entries: {'a.png': FileEntry.bytes(png)},

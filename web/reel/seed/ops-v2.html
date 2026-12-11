@@ -236,7 +236,8 @@
     svg.innerHTML = out;
   }
 
-  const db = await claude.use("db");
+  if (!(await clax.db.available)) return;
+  const db = clax.db;
   let tasks = [];
   // Each view is drawn anew only when its data changed: drawing restarts its arrival.
   const drawn = { tasks: "", burndown: "" };

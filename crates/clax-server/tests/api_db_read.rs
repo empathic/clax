@@ -13,7 +13,7 @@ const READER: &str = "x-clax-reader";
 async fn app(ts: &TestServer, title: &str, caps: Value) -> String {
     let res = ts
         .authed(ts.client.post(format!("{}/api/artifacts", ts.base)))
-        .json(&json!({"title": title, "capabilities": caps, "files": {"index.html": {"content": "<p>x</p>"}}}))
+        .json(&json!({"contract": "clax@1.0", "title": title, "capabilities": caps, "files": {"index.html": {"content": "<p>x</p>"}}}))
         .send()
         .await
         .unwrap();

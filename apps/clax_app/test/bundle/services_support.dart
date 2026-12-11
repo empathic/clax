@@ -32,7 +32,7 @@ Uint8List utf(String s) => Uint8List.fromList(utf8.encode(s));
 /// services over them.
 class Install {
   Install(this.dir, {int keySeed = 1})
-    : api = FakeClaxApi(),
+    : api = FakeClaxApi()..requiresContract = true,
       inspector = FakeInspector() {
     store = LineageStore(Directory('${dir.path}/support'));
     key = BundleKey(MemorySeed(), random: Random(keySeed));
@@ -76,11 +76,13 @@ Future<WrittenBundle> makeBundle({
   List<SeedDoc> seed = const [],
   int seedByte = 9,
   String? name = 'Sam',
+  String contract = 'clax@1.0',
 }) => BundleWriter.write(
   lineage: lineage,
   version: version,
   title: title,
   iconWord: 'leaf',
+  contract: contract,
   capabilities: capabilities,
   files: {
     for (final MapEntry(:key, :value) in files.entries)

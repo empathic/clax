@@ -107,7 +107,7 @@ def healthy():
 until("the daemon to answer /healthz", healthy)
 
 caps = {"db": {"rules": [{"path": "settings", "write": "admin"}]}, "user": {}}
-s, v, _ = call("POST", "/api/artifacts", {"title": "Team Tracker", "capabilities": caps, "files": {"index.html": {"content": PAGE, "encoding": "utf8"}}}, token=True)
+s, v, _ = call("POST", "/api/artifacts", {"title": "Team Tracker", "contract": "clax@1.0", "capabilities": caps, "files": {"index.html": {"content": PAGE, "encoding": "utf8"}}}, token=True)
 if s != 201: fail(f"publish: {s} {v}")
 AID = v["artifact"]["id"]
 ok(f"published the tracker page ({AID})")
@@ -312,8 +312,8 @@ if [ "$BROWSER" = 1 ]; then
             -type f ! -name '*.test.ts' -newer "$out" -print -quit)"
         [ -z "$newer" ] || die "web/dist is older than $newer: run (cd web && pnpm run build) first, or pass --no-browser"
     done
-    echo "smoke: running the claude.ai-page suite (web/e2e/contract.spec.ts), room.spec.ts and sample.spec.ts in both frame modes"
-    (cd web && pnpm exec playwright test contract.spec.ts room.spec.ts sample.spec.ts --reporter=line) || die "the claude.ai-page, room or sample suite failed"
-    echo "smoke: ok the claude.ai sample pages, rooms and sample() run in both frame modes"
+    echo "smoke: running the sample-page suite (web/e2e/contract.spec.ts), the claude.ai-page suite (polyfill-claude.spec.ts), room.spec.ts and sample.spec.ts"
+    (cd web && pnpm exec playwright test contract.spec.ts polyfill-claude.spec.ts room.spec.ts sample.spec.ts --reporter=line) || die "the sample-page, claude.ai-page, room or sample suite failed"
+    echo "smoke: ok the sample pages, the claude.ai pages, rooms and sample() run"
 fi
 echo "smoke: all checks passed"

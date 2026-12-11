@@ -180,8 +180,12 @@ impl Store {
                 return Ok((found, false));
             }
             let html = external_placeholder_html(&title, &x.url);
+            // The link page is the daemon's own, written against the root
+            // it serves.
+            let root = clax_core::contract::Served::get().latest_root();
             let mut p = clax_core::publish::validate(PublishRequest {
                 title: Some(title.clone()),
+                contract: Some(clax_core::contract::root_wire(root)),
                 note: Some("external".to_string()),
                 files: BTreeMap::from([(
                     INDEX.to_string(),

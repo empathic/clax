@@ -4,7 +4,7 @@
 // of) and to a dialog while one is open, and are held while the viewer may
 // still be typing for the page (spec §8, "Keys"; decisions Q2 and Q6).
 import { type Frame, type Locator, type Page } from "@playwright/test";
-import { test, expect, type Daemon, api, contentFrame, openArtifact, postThread, publishWith } from "./fixtures";
+import { test, expect, type Daemon, CONTRACT, api, contentFrame, openArtifact, postThread, publishWith } from "./fixtures";
 import { fence, pauseTime, quietEval, settle } from "./time";
 
 let d: Daemon;
@@ -137,15 +137,15 @@ test("C and ? are the shell's only letter keys: T, J, K, S, R and Enter do nothi
 // reloads while they are still typing for the page.
 const REPUBLISH = `<!doctype html><html><head><title>Republish</title></head><body><main><h2 id="t">Target</h2><p>Type here.</p></main><script>
 const next = "<!doctype html><html><head><title>Next</title></head><body><main><h2 id=t>Target</h2><p>Published.</p></main></body></html>";
-claude.use("artifact").then(a => {
+clax.artifact.available.then(() => {
   let done = false;
-  addEventListener("keydown", () => { if (!done) { done = true; a.publish(next).then(() => { document.title = "ok"; }, e => { document.title = e.code; }); } });
+  addEventListener("keydown", () => { if (!done) { done = true; clax.artifact.publish(next).then(() => { document.title = "ok"; }, e => { document.title = e.code; }); } });
   document.body.dataset.ready = "yes";
 });
 </script></body></html>`;
 
 test("after a reload the page's publish caused, the viewer's typing stays inert until they press in the shell", async ({ page }) => {
-  const { artifact } = await publishWith(d.base, d.token, "Republish keys", REPUBLISH, { artifact: {} });
+  const { artifact } = await publishWith(d.base, d.token, "Republish keys", REPUBLISH, { artifact: {} }, CONTRACT);
   const frame = await openArtifact(page, d.base, artifact.id, 1);
   const comment = page.getByRole("button", { name: "Comment", exact: true });
   // The page listens for keys.
@@ -174,15 +174,15 @@ test("after a reload the page's publish caused, the viewer's typing stays inert 
 // so their next keys land on the prompt's button in the shell. None of them
 // may open the sheet, turn comment mode on, send, resolve, or change the view.
 const CONSENT = `<!doctype html><html><head><title>Consent</title></head><body><main><h2 id="t">Target</h2><p>Type here.</p></main><script>
-claude.use("permissions").then(perm => {
+clax.permissions.available.then(() => {
   let asked = false;
-  addEventListener("keydown", () => { if (!asked) { asked = true; perm.request(["comments"]); } });
+  addEventListener("keydown", () => { if (!asked) { asked = true; clax.permissions.request(["comments"]); } });
   document.body.dataset.ready = "yes";
 });
 </script></body></html>`;
 
 test("a consent prompt raised while the viewer types takes the keys: C, ? and the rest do nothing", async ({ page }) => {
-  const { artifact } = await publishWith(d.base, d.token, "Consent keys", CONSENT, { comments: {} });
+  const { artifact } = await publishWith(d.base, d.token, "Consent keys", CONSENT, { comments: {} }, CONTRACT);
   const t = await postThread(d.base, artifact.id, "Check this", "#t");
   const frame = await openArtifact(page, d.base, artifact.id, 1);
   const card = page.locator(`[data-thread="${t.id}"]`);
@@ -218,7 +218,7 @@ test("a consent prompt raised while the viewer types takes the keys: C, ? and th
 // nothing, until the viewer presses in the shell.
 for (const closer of ["Space", "Enter", "Escape"]) {
   test(`after a page's prompt closes by ${closer}, the viewer's typing stays inert until they press in the shell`, async ({ page }) => {
-    const { artifact } = await publishWith(d.base, d.token, `Consent close ${closer}`, CONSENT, { comments: {} });
+    const { artifact } = await publishWith(d.base, d.token, `Consent close ${closer}`, CONSENT, { comments: {} }, CONTRACT);
     const t = await postThread(d.base, artifact.id, "Check this", "#t");
     const other = await postThread(d.base, artifact.id, "And this", "#t");
     const frame = await openArtifact(page, d.base, artifact.id, 1);
@@ -257,7 +257,7 @@ for (const closer of ["Space", "Enter", "Escape"]) {
 /** A thread selected, the viewer typing in the page, and the page's prompt
  * raised by their key, with focus on its refusing button. */
 async function promptRaised(page: Page, title: string) {
-  const { artifact } = await publishWith(d.base, d.token, title, CONSENT, { comments: {} });
+  const { artifact } = await publishWith(d.base, d.token, title, CONSENT, { comments: {} }, CONTRACT);
   const t = await postThread(d.base, artifact.id, "Check this", "#t");
   await page.clock.install();
   const frame = await openArtifact(page, d.base, artifact.id, 1);
@@ -556,14 +556,14 @@ addEventListener("keydown", () => { parent.focus(); const t = performance.now();
 }
 
 const PLACED = `<!doctype html><html><head><title>Placed</title></head><body><main><h2 id="t">Target</h2><input id="i" style="position:absolute;left:200px;top:120px;width:200px"></main><script>
-claude.use("comments").then(c => c.customAnchors({ mode(on) { document.body.dataset.mode = on; }, threads(l) { window.list = l; document.body.dataset.n = l.length; }, reveal() {} })).then(reg => {
+clax.comments.customAnchors({ mode(on) { document.body.dataset.mode = on; }, threads(l) { window.list = l; document.body.dataset.n = l.length; }, reveal() {} }).then(reg => {
   const h = () => window.list && window.list[0] && window.list[0].id;
   addEventListener("mousemove", e => { if (h()) reg.placed({ [h()]: { x: e.clientX + scrollX + 1, y: e.clientY + scrollY + 1 } }); });
 });
 </script></body></html>`;
 
 test("a pin the page places under the pointer does not take the viewer's click", async ({ page }) => {
-  const { artifact } = await publishWith(d.base, d.token, "Placed pin", PLACED, { comments: { customAnchors: true } });
+  const { artifact } = await publishWith(d.base, d.token, "Placed pin", PLACED, { comments: { customAnchors: true } }, CONTRACT);
   const t = await postThread(d.base, artifact.id, "Check this", "#t");
   const frame = await openArtifact(page, d.base, artifact.id, 1);
   const comment = page.getByRole("button", { name: "Comment", exact: true });

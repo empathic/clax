@@ -2587,7 +2587,7 @@ mod tests {
         tids: &[&str],
     ) {
         let current = st.get_artifact(aid).unwrap().unwrap().current_version;
-        let req: PublishRequest = serde_json::from_value(serde_json::json!({
+        let req: PublishRequest = serde_json::from_value(serde_json::json!({"contract": "clax@1.0", 
             "if_version": current,
             "note": note,
             "addresses": tids,

@@ -380,6 +380,7 @@ void main() {
         ],
         'title': 'Runs',
         'capabilities_json': '{"db":{}}',
+        'contract': 'clax@1.0',
       });
     });
   });
@@ -394,16 +395,60 @@ void main() {
             'capabilities_json': '{"db": {}}',
           }),
         ),
-        {'title': 'Weekly runs', 'capabilities_json': '{"db":{}}'},
+        {
+          'title': 'Weekly runs',
+          'capabilities_json': '{"db":{}}',
+          'contract': 'clax@1.0',
+        },
       );
       expect(
         okJson(
           await tb.call('set_meta', {'title': null, 'capabilities_json': null}),
         ),
-        {'title': 'Weekly runs', 'capabilities_json': '{"db":{}}'},
+        {
+          'title': 'Weekly runs',
+          'capabilities_json': '{"db":{}}',
+          'contract': 'clax@1.0',
+        },
       );
       expect(tb.state.draft.title, 'Weekly runs');
       expect(tb.state.draft.capabilities, {'db': <String, Object?>{}});
+      expect(tb.state.draft.revision, 1);
+    });
+
+    test('takes the root contract and capability versions; the draft '
+        'starts with the first', () async {
+      final tb = toolboxWith(kind: RequestKind.newApp, title: null);
+      expect(tb.state.draft.contract, 'clax@1.0');
+      expect(
+        okJson(
+          await tb.call('set_meta', {
+            'title': null,
+            'capabilities_json': '{"db": {"version": "1.0"}}',
+            'contract': 'clax@1.1',
+          }),
+        ),
+        {
+          'title': null,
+          'capabilities_json': '{"db":{"version":"1.0"}}',
+          'contract': 'clax@1.1',
+        },
+      );
+      expect(tb.state.draft.contract, 'clax@1.1');
+      expect(tb.state.draft.snapshot().contract, 'clax@1.1');
+      expect(tb.state.draft.revision, 1);
+      for (final bad in ['1.0', 'clax@1', 'claude@1.0', 'clax@01.0']) {
+        expect(
+          await tb.call('set_meta', {
+            'title': null,
+            'capabilities_json': null,
+            'contract': bad,
+          }),
+          refused(contains('clax@<major>.<minor>')),
+          reason: bad,
+        );
+      }
+      expect(tb.state.draft.contract, 'clax@1.1');
       expect(tb.state.draft.revision, 1);
     });
 

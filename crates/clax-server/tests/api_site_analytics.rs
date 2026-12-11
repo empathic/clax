@@ -289,7 +289,7 @@ async fn what_is_not_counted_is_answered_204_all_the_same() {
     // A draft (a hidden artifact) is never counted.
     let p = clax_core::publish::validate(
         serde_json::from_value(json!({
-            "title": "Draft",
+            "contract": "clax@1.0", "title": "Draft",
             "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}
         }))
         .unwrap(),

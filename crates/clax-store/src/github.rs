@@ -463,11 +463,12 @@ mod tests {
 
     /// A new artifact's publish, made by `person`.
     fn by(person: &str) -> ValidatedPublish {
-        let req: PublishRequest = serde_json::from_value(serde_json::json!({
-            "title": "Notes",
-            "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}
-        }))
-        .unwrap();
+        let req: PublishRequest =
+            serde_json::from_value(serde_json::json!({"contract": "clax@1.0",
+                "title": "Notes",
+                "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}
+            }))
+            .unwrap();
         let mut p = validate(req).unwrap();
         p.person = Some(person.to_string());
         p
@@ -562,7 +563,7 @@ mod tests {
                 ),
                 (
                     "quickstart/clax.json".to_string(),
-                    br#"{"capabilities":{"db":{}}}"#.to_vec(),
+                    br#"{"contract":"clax@1.0","capabilities":{"db":{}}}"#.to_vec(),
                 ),
             ]
             .into_iter()

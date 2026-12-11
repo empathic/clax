@@ -77,7 +77,7 @@ async fn restore_republishes_the_old_files_as_a_new_version() {
         "files not in v1 are gone"
     );
     let files: Vec<&String> = v["version"]["files"].as_object().unwrap().keys().collect();
-    assert_eq!(files, ["index.html", "style.css"]);
+    assert_eq!(files, ["clax.json", "index.html", "style.css"]);
     let v1: Value = ts
         .get(&format!("/api/artifacts/{aid}/versions/1"))
         .await
@@ -181,7 +181,7 @@ async fn restore_keeps_documents_and_capabilities() {
     let res = ts
         .post_json(
             "/api/artifacts",
-            json!({"title": "Runs", "capabilities": {"db": {}}, "files": {"index.html": {"content": "<p>1</p>"}}}),
+            json!({"contract": "clax@1.0", "title": "Runs", "capabilities": {"db": {}}, "files": {"index.html": {"content": "<p>1</p>"}}}),
         )
         .await;
     assert_eq!(res.status(), 201);
@@ -348,7 +348,7 @@ async fn a_publish_after_a_restore_builds_on_the_restored_files() {
     .await;
     assert_eq!(v["version"]["n"], 4);
     let files: Vec<&String> = v["version"]["files"].as_object().unwrap().keys().collect();
-    assert_eq!(files, ["index.html", "style.css"]);
+    assert_eq!(files, ["clax.json", "index.html", "style.css"]);
     assert_eq!(
         file(&ts, &aid, 4, "index.html").await.text().await.unwrap(),
         "<p>four</p>"
@@ -372,7 +372,7 @@ async fn restore_puts_back_a_declaration_with_the_files_unchecked() {
     let old =
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><title>A & B</title></svg>"#;
     assert!(clax_core::icon::problem(old.as_bytes()).is_some());
-    let req: PublishRequest = serde_json::from_value(json!({
+    let req: PublishRequest = serde_json::from_value(json!({"contract": "clax@1.0",
         "title": "Runs",
         "icon": "chart",
         "capabilities": {"db": {}},
@@ -459,7 +459,7 @@ async fn a_restore_that_declares_writes_its_clax_json() {
     let p = ts
         .post_json(
             "/api/artifacts",
-            json!({"title": "Runs", "capabilities": {"db": {}},
+            json!({"contract": "clax@1.0", "title": "Runs", "capabilities": {"db": {}},
                    "files": {"index.html": {"content": "<p>1</p>"}}}),
         )
         .await
@@ -481,7 +481,10 @@ async fn a_restore_that_declares_writes_its_clax_json() {
     let manifest = file(&ts, &aid, 3, "clax.json").await.bytes().await.unwrap();
     assert_eq!(
         manifest.to_vec(),
-        clax_core::manifest::render(&json!({"user": {}})),
+        clax_core::manifest::render(&clax_core::manifest::Manifest {
+            contract: Some(clax_core::contract::Version::FIRST),
+            capabilities: json!({"user": {}}),
+        }),
         "the file says what the version declares"
     );
     assert_eq!(
@@ -498,7 +501,10 @@ async fn a_restore_that_declares_writes_its_clax_json() {
             .await
             .unwrap()
             .to_vec(),
-        clax_core::manifest::render(&json!({"db": {}}))
+        clax_core::manifest::render(&clax_core::manifest::Manifest {
+            contract: Some(clax_core::contract::Version::FIRST),
+            capabilities: json!({"db": {}}),
+        })
     );
 }
 

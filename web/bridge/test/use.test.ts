@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { type UseContext, resolveUse } from "../src/caps/resolve";
 import { commentsContext } from "../src/comments-context";
-import { makeUse } from "../src/use";
 
 function fakeRpc(granted: Record<string, unknown>) {
   return {
@@ -19,30 +18,8 @@ function context(granted: Record<string, unknown>) {
     sample: async () => ({ sampleNamespace: () => Object.freeze({ part: "sample" }) }) as never,
     env: { ctx: commentsContext, clip: () => import("../src/parts/clip") },
   };
-  return { rpc, resolve: (n: string) => resolveUse(n, o) };
+  return { rpc, resolve: (n: string) => resolveUse(n, o).then(g => g && g.ns), grant: (n: string) => resolveUse(n, o) };
 }
-
-describe("use()", () => {
-  it("never resolves during the page's synchronous run and memoises one promise per name", async () => {
-    const use = makeUse(async () => "ns");
-    let resolved = false;
-    const p = use("permissions");
-    void p.then(() => { resolved = true; });
-    expect(resolved).toBe(false);
-    expect(use("permissions")).toBe(p);
-    expect(await p).toBe("ns");
-  });
-
-  it("aliases self to artifact, takes a plain null, and never rejects", async () => {
-    const asked: string[] = [];
-    const use = makeUse(async n => { asked.push(n); throw new Error("no part"); });
-    expect(use("self")).toBe(use("artifact"));
-    await expect(use("self")).resolves.toBeNull();
-    await expect(use(42 as unknown as string)).resolves.toBeNull();
-    expect(asked).toEqual(["artifact", ""]);
-    await expect(makeUse(() => null)("db")).resolves.toBeNull();
-  });
-});
 
 describe("resolveUse (a framed page's shell capabilities)", () => {
   it("the device capabilities resolve namespaces whose members call the shell", async () => {
@@ -67,6 +44,13 @@ describe("resolveUse (a framed page's shell capabilities)", () => {
     for (const n of ["artifact", "comments", "files", "mcp", "toString", "__proto__", "nonsense"]) await expect(resolve(n)).resolves.toBeNull();
     // Unknown names reach no shell.
     expect(rpc.use.mock.calls.map(c => c[0])).toEqual(["permissions", "sample", "artifact", "comments"]);
+  });
+
+  it("grants each at the version of the declared config the shell answers with, 1.0 when it names none", async () => {
+    const { grant } = context({ notify: { version: "1.3" }, share: {}, sample: { version: "1.1" } });
+    expect((await grant("notify"))?.version).toBe("1.3");
+    expect((await grant("share"))?.version).toBe("1.0");
+    expect((await grant("sample"))?.version).toBe("1.1");
   });
 
   it("resolves a granted artifact with its page-side members", async () => {

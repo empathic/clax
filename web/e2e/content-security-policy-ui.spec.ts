@@ -35,7 +35,7 @@ test("a blocked notice of a clax at self names the site, opens the setting, and 
   const away = await scriptHost();
   try {
     const { artifact } = await api(d.base, d.token, "/api/artifacts", {
-      method: "POST", body: JSON.stringify({ title: "Blocked", files: { "index.html": { content: page(away.url), encoding: "utf8" } } }),
+      method: "POST", body: JSON.stringify({ contract: "clax@1.0", title: "Blocked", files: { "index.html": { content: page(away.url), encoding: "utf8" } } }),
     }) as { artifact: { id: string } };
     await openArtifact(tab, d.base, artifact.id, 1);
     const notice = tab.locator("[data-blocked-notice]");
@@ -91,7 +91,7 @@ test("on a hosted Clax a viewer who does not administer a clax at self sees the 
   const { d: h, origin } = await hostedDaemon();
   try {
     const { artifact } = await api(h.base, h.token, "/api/artifacts", {
-      method: "POST", body: JSON.stringify({ title: "Blocked hosted", files: { "index.html": { content: page(away.url), encoding: "utf8" } } }),
+      method: "POST", body: JSON.stringify({ contract: "clax@1.0", title: "Blocked hosted", files: { "index.html": { content: page(away.url), encoding: "utf8" } } }),
     }) as { artifact: { id: string } };
     const owner = await ownerOf(browser, origin);
     await shareByLink(owner, artifact.id, "viewer");

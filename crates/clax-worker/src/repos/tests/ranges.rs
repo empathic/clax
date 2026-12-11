@@ -51,7 +51,7 @@ async fn a_version_file_and_an_asset_answer_a_byte_range() {
     let res = ts
         .post_json(
             "/api/artifacts",
-            json!({"title": "V", "files": {
+            json!({"contract": "clax@1.0", "title": "V", "files": {
                 "index.html": {"content": "<video src=clip.mp4>", "encoding": "utf8"},
                 "clip.mp4": {"content": b64, "encoding": "base64"},
             }}),

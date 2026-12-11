@@ -49,7 +49,7 @@ echo "smoke: starting daemon in $HOME_DIR"
 BASE="$("$BIN" status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["url"].rstrip("/"))')"
 echo "smoke: daemon at $BASE"
 
-PROMPT="Publish a one-line HTML page containing the word Smoke via the clax publish tool, passing title \"Smoke\", then call the clax status tool. Reply with only the artifact URL."
+PROMPT="Publish a one-line HTML page containing the word Smoke via the clax publish tool, passing title \"Smoke\" and contract \"clax@1.0\", then call the clax status tool. Reply with only the artifact URL."
 TOOLS="mcp__clax__publish mcp__clax__status"
 # A plugin's MCP server is named plugin_<plugin>_<server>.
 PLUGIN_TOOLS="mcp__plugin_clax_clax__publish mcp__plugin_clax_clax__status"

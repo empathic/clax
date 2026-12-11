@@ -132,7 +132,7 @@ impl Daemon {
             .http()
             .post(format!("{}/api/artifacts", self.base()))
             .bearer_auth(self.token())
-            .json(&json!({"title": title, "files": files, "capabilities": caps}));
+            .json(&json!({"contract": "clax@1.0", "title": title, "files": files, "capabilities": caps}));
         if let Some(s) = session {
             req = req.header("x-clax-session", s);
         }

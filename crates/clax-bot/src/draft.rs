@@ -1,5 +1,7 @@
-//! A run's draft (spec §6.3): the files of the version it is based on,
-//! with the paths the run wrote or deleted laid over them. A script's
+//! A run's draft (spec §6.3): the files of the version it is based on
+//! (with a `clax.json` of the artifact's stored capabilities when that
+//! version holds none), with the paths the run wrote or deleted laid over
+//! them. A script's
 //! `files.*` calls change a [`Draft`] in memory; what they changed is
 //! committed with the script's step ([`Draft::changes`]), so a script
 //! that does not commit (a crash, a cancel) leaves the stored draft as it
@@ -52,7 +54,12 @@ pub struct Rebased {
     pub conflicts: Vec<String>,
 }
 
-/// The files of version `n` of `run`'s artifact.
+/// The files of version `n` of `run`'s artifact. A version that holds no
+/// `clax.json` (one published before manifests, whose capabilities the
+/// artifact alone stores) is given one declaring the artifact's stored
+/// capabilities and no root contract ([`clax_core::manifest::render`]), so
+/// a run keeps them by adding `"contract"` to it; a live page's, which
+/// declares no root, is not.
 async fn version_files(
     store: &Store,
     run: &Run,
@@ -71,6 +78,26 @@ async fn version_files(
                 },
             );
         }
+    }
+    let manifest = clax_core::manifest::MANIFEST_PATH;
+    if !files.contains_key(manifest)
+        && let Some(a) = store.get_artifact(&aid)?
+        && a.kind != clax_core::live::KIND_LIVE
+    {
+        let seeded = clax_core::manifest::Manifest {
+            contract: None,
+            capabilities: match a.capabilities {
+                c @ Value::Object(_) => c,
+                _ => json!({}),
+            },
+        };
+        files.insert(
+            manifest.to_string(),
+            DraftEntry {
+                content: clax_core::manifest::render(&seeded),
+                content_type: clax_core::publish::content_type_for(manifest),
+            },
+        );
     }
     Ok(files)
 }

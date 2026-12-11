@@ -56,6 +56,19 @@ impl Sandbox for UnavailableSandbox {
     }
 }
 
+/// The `admin_only` refusal of a run's draft that changes a page's
+/// capabilities, or moves it from one `clax@` root to another, by a
+/// person who does not administer it: only those need the page's maker.
+pub const ADMIN_ONLY: &str = "only the page's maker (on a local Clax, the owner too) changes its capabilities or moves it to another root contract: leave clax.json as it is";
+
+/// [`ADMIN_ONLY`] on a page whose current version names no root contract:
+/// its next version must name one (leaving `clax.json` as it is would be
+/// refused `contract_required`), and naming `clax@1.0` is the run's to do,
+/// so the refusal says to keep the capabilities in force while doing so:
+/// those the draft's base `clax.json` declares, which a draft of a page
+/// that held none is given (`clax_bot::draft`).
+pub const ADMIN_ONLY_LEGACY: &str = "only the page's maker (on a local Clax, the owner too) changes its capabilities: this page was made before root contracts, so write clax.json as clax.draft.theirs(\"clax.json\") holds it, the capabilities the page has now, adding \"contract\": \"clax@1.0\"";
+
 /// The sandbox this build runs scripts in.
 pub fn sandbox() -> Arc<dyn Sandbox> {
     #[cfg(all(
@@ -841,7 +854,12 @@ impl BotHost for ServerHost {
                 })
                 .await?;
                 let spec = args.first().cloned().unwrap_or(Value::Null);
+                // The placeholder declares the root this daemon serves, so
+                // the brief's draft, which starts from it, carries that
+                // `clax.json` into the version it publishes.
+                let root = clax_core::contract::Served::get().latest_root();
                 let req: clax_core::publish::PublishRequest = serde_json::from_value(json!({
+                    "contract": clax_core::contract::root_wire(root),
                     "title": spec["title"],
                     "description": spec["description"],
                     "files": {"index.html": {"encoding": "utf8",
@@ -938,8 +956,11 @@ impl BotHost for ServerHost {
         .map_err(|e| HostError::new("invalid_args", e.to_string()))?;
         let p = clax_core::publish::validate(req).map_err(|e| host_error(&e))?;
         // A clax.json the draft changes or removes declares, and a change of
-        // the declaration is its maker's, as a publish's (`admin_change`).
+        // the declaration, its capabilities or a move between clax@ roots
+        // (a legacy page's first is no change), is its maker's, as a
+        // publish's (`admin_change`).
         if let Some(caps) = p.capabilities.clone() {
+            let root = p.contract;
             let (aid, person) = (run.artifact_id.clone(), run.person.clone());
             let hosted = self.state.hosted.is_some();
             self.on_store(move |st| {
@@ -947,23 +968,28 @@ impl BotHost for ServerHost {
                 let Some(cur) = st.get_artifact(&id).map_err(|e| host_error(&e))? else {
                     return Ok(());
                 };
-                if caps == cur.capabilities {
+                if caps == cur.capabilities
+                    && !clax_core::contract::changes_root(root, &cur.contract_version)
+                {
                     return Ok(());
                 }
                 let administers = if person == OWNER {
-                    !hosted || st.artifact_created_by(&aid, None)
-                        .map_err(|e| host_error(&e))?
+                    !hosted
+                        || st
+                            .artifact_created_by(&aid, None)
+                            .map_err(|e| host_error(&e))?
                 } else {
                     st.artifact_created_by(&aid, Some(&person))
                         .map_err(|e| host_error(&e))?
                 };
                 if administers {
                     Ok(())
+                } else if clax_core::contract::parse_root(&cur.contract_version).is_none() {
+                    // A page made before root contracts: the run names its
+                    // first root, the capabilities as they are.
+                    Err(HostError::new("admin_only", ADMIN_ONLY_LEGACY))
                 } else {
-                    Err(HostError::new(
-                        "admin_only",
-                        "only the page's maker (on a local Clax, the owner too) changes its capabilities: leave clax.json as it is",
-                    ))
+                    Err(HostError::new("admin_only", ADMIN_ONLY))
                 }
             })
             .await?;

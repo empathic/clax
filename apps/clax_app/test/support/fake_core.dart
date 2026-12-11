@@ -477,6 +477,7 @@ class FakeCore implements CoreCalls {
         note: j['note'] as String?,
         ifVersion: (j['if_version'] as num?)?.toInt(),
         capabilities: (j['capabilities'] as Map?)?.cast(),
+        contract: j['contract'] as String?,
         entries: {
           for (final e in ((j['files'] as Map?) ?? const {}).entries)
             e.key as String: switch (e.value) {

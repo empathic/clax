@@ -131,7 +131,7 @@ async function main() {
     const pub = await (await fetch(`${origin}/api/artifacts`, {
       method: "POST",
       headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
-      body: JSON.stringify({ title: "Owner's plan", files: { "index.html": { content: "<h1>plan</h1>", encoding: "utf8" } } }),
+      body: JSON.stringify({ contract: "clax@1.0", title: "Owner's plan", files: { "index.html": { content: "<h1>plan</h1>", encoding: "utf8" } } }),
     })).json();
     const aid = pub.artifact.id;
 

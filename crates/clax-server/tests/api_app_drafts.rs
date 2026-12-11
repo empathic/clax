@@ -26,11 +26,13 @@ fn authed(ts: &TestServer, m: Method, path: &str) -> reqwest::RequestBuilder {
 
 /// Publishes an app declaring `caps`; its ID.
 async fn app(ts: &TestServer, title: &str, caps: Value) -> String {
-    let (s, v) = send(authed(ts, Method::POST, "/api/artifacts").json(&json!({
-        "title": title,
-        "capabilities": caps,
-        "files": {"index.html": {"content": "<p>app</p>"}}
-    })))
+    let (s, v) = send(authed(ts, Method::POST, "/api/artifacts").json(
+        &json!({"contract": "clax@1.0",
+            "title": title,
+            "capabilities": caps,
+            "files": {"index.html": {"content": "<p>app</p>"}}
+        }),
+    ))
     .await;
     assert_eq!(s, 201, "{v}");
     v["artifact"]["id"].as_str().unwrap().to_string()
@@ -51,8 +53,12 @@ async fn seed(ts: &TestServer, aid: &str, path: &str, data: Value) -> Value {
     v
 }
 
-/// `POST /api/drafts` with `body`; the status and answer.
-async fn draft_raw(ts: &TestServer, body: Value) -> (u16, Value) {
+/// `POST /api/drafts` with `body`, declaring the root contract `clax@1.0`
+/// unless `body` names a `contract`; the status and answer.
+async fn draft_raw(ts: &TestServer, mut body: Value) -> (u16, Value) {
+    if body.get("contract").is_none() {
+        body["contract"] = json!("clax@1.0");
+    }
     send(authed(ts, Method::POST, "/api/drafts").json(&body)).await
 }
 
@@ -239,6 +245,29 @@ async fn a_new_apps_draft_copies_nothing() {
         (s, v["error"]["code"].as_str()),
         (400, Some("missing_index"))
     );
+    // A draft is a new version: it declares a root contract, of an app or
+    // not, by `contract` or by the clax.json it sends.
+    let of = app(&ts, "App", json!({})).await;
+    for body in [
+        json!({"contract": null, "title": "x", "files": {"index.html": "x"}}),
+        json!({"contract": null, "of": of, "title": "x", "files": {"index.html": "x"}}),
+        json!({"contract": null, "title": "x",
+            "files": {"index.html": "x", "clax.json": "{\"capabilities\": {}}"}}),
+    ] {
+        let (s, v) = draft_raw(&ts, body).await;
+        assert_eq!(
+            (s, v["error"]["code"].as_str()),
+            (400, Some("contract_required")),
+            "{v}"
+        );
+    }
+    let (s, v) = draft_raw(
+        &ts,
+        json!({"contract": null, "title": "x",
+            "files": {"index.html": "x", "clax.json": "{\"contract\": \"clax@1.0\", \"capabilities\": {}}"}}),
+    )
+    .await;
+    assert_eq!(s, 201, "a clax.json naming one declares it: {v}");
 }
 
 #[tokio::test]

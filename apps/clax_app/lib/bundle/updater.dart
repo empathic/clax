@@ -28,7 +28,7 @@ class CapabilityDelta {
   const CapabilityDelta({required this.capabilities, required this.hosts});
 
   /// New top-level capability names (`net` among them only when the live
-  /// app declared none).
+  /// app declared none), and gated ones declared at a new major.
   final List<String> capabilities;
 
   /// `net` hosts the live app did not declare.
@@ -37,7 +37,35 @@ class CapabilityDelta {
   bool get isEmpty => capabilities.isEmpty && hosts.isEmpty;
 }
 
-/// What [next] declares beyond [live].
+/// The capabilities that reach past the page and so wait for approval:
+/// `GATED` in `crates/clax-core/src/capabilities.rs`.
+const gatedCapabilities = {
+  'net',
+  'sample',
+  'account',
+  'shell',
+  'notify',
+  'share',
+  'file',
+  'camera',
+  'location',
+};
+
+/// The major of a capability config's `version` (`"2.3"` is 2): 1 when it
+/// declares none, or one that is not `<major>.<minor>`.
+int _major(Object? config) => switch (config) {
+  {'version': final String v} => switch (RegExp(
+    r'^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$',
+  ).firstMatch(v)) {
+    final m? => int.tryParse(m.group(1)!) ?? 1,
+    null => 1,
+  },
+  _ => 1,
+};
+
+/// What [next] declares beyond [live]: names [live] lacks, and a
+/// [gatedCapabilities] name whose `version` major differs from [live]'s
+/// (a minor change adds nothing).
 CapabilityDelta addedCapabilities(
   Map<String, Object?> live,
   Map<String, Object?> next,
@@ -52,7 +80,10 @@ CapabilityDelta addedCapabilities(
   return CapabilityDelta(
     capabilities: [
       for (final k in next.keys)
-        if (!live.containsKey(k)) k,
+        if (!live.containsKey(k) ||
+            (gatedCapabilities.contains(k) &&
+                _major(live[k]) != _major(next[k])))
+          k,
     ],
     hosts: [
       for (final h in hostsOf(next))
@@ -347,6 +378,18 @@ class Updater {
     final m = bundle.manifest;
     final entry = await store.entry(aid);
     if (_mismatch(entry, m, origin) case final why?) return UpdateRefused(why);
+    // Every new version declares a root contract: a bundle made before
+    // them names none to publish.
+    final String contract;
+    try {
+      contract = declaredContract(m);
+    } on BundleError catch (e) {
+      return UpdateRefused(
+        'v${m.version} was made by an older Clax: ask whoever sent it for '
+        'a new copy.',
+        details: [e.message],
+      );
+    }
     final from = entry!.version;
     final ArtifactDetail live;
     try {
@@ -384,6 +427,7 @@ class Updater {
         of: aid,
         title: title,
         capabilities: capabilities,
+        contract: contract,
         entries: entries,
         // The update's code is not published yet: it fetches nothing.
         inheritNet: false,
@@ -471,6 +515,7 @@ class Updater {
             title: title,
             icon: m.icon.word,
             capabilities: capabilities,
+            contract: contract,
             label: merged == null
                 ? 'Update v${m.version}'
                 : 'Your version with v${m.version}',
@@ -890,12 +935,19 @@ class Updater {
   /// copy of the documents ([checkDraft]: the page and its tests; no
   /// `migrate.js` runs, as no release changes), then, once [confirm] (when
   /// given) agrees, published pinned to the version checked, as [label]
-  /// with [note]. The lineage is left as it is. Never throws.
+  /// with [note]. The version declares the root contract the `clax.json`
+  /// among [entries] names, its own, else [contract] (a combine passes the
+  /// app's own root, the files being its own and another's): files that
+  /// name none (a public version published before every version declared
+  /// one) are refused ([UpdateRefused], [noRootTaken]) before anything is
+  /// drafted, never taken under another root. The lineage is left as it
+  /// is. Never throws.
   Future<UpdateOutcome> takeFiles(
     String aid, {
     required Map<String, FileEntry?> entries,
     required String title,
     required Map<String, Object?> capabilities,
+    String? contract,
     required String label,
     required String note,
     void Function(UpdateStep step)? onStep,
@@ -914,6 +966,7 @@ class Updater {
             entries,
             title,
             capabilities,
+            contract,
             label,
             note,
             onStep,
@@ -930,11 +983,31 @@ class Updater {
     }
   }
 
+  /// Why files whose `clax.json` names no root contract are not taken.
+  static const noRootTaken =
+      'This version declares no contract: it was published before every '
+      'version had to, so Clax didn’t take it. Publish it again from a '
+      'current Clax, then take it.';
+
+  /// The root contract the `clax.json` [file] names, or null.
+  static String? _rootIn(FileEntry? file) {
+    if (file == null) return null;
+    try {
+      return switch (jsonDecode(utf8.decode(file.bytes))) {
+        {'contract': final String c} when isRootContract(c) => c,
+        _ => null,
+      };
+    } on FormatException {
+      return null;
+    }
+  }
+
   Future<UpdateOutcome> _takeFiles(
     String aid,
     Map<String, FileEntry?> entries,
     String title,
     Map<String, Object?> capabilities,
+    String? combined,
     String label,
     String note,
     void Function(UpdateStep step)? onStep,
@@ -950,6 +1023,8 @@ class Updater {
       return UpdateRefused('The app could not be read.', details: [e.message]);
     }
     final base = live.artifact.currentVersion;
+    final contract = _rootIn(entries[manifestPath]) ?? combined;
+    if (contract == null) return const UpdateRefused(noRootTaken);
     final version = (await store.entry(aid))?.version ?? 0;
     // Never clax.json: `capabilities` declares, and the daemon writes it.
     final sent = withoutManifest(entries);
@@ -964,6 +1039,7 @@ class Updater {
         of: aid,
         title: title,
         capabilities: capabilities,
+        contract: contract,
         entries: kept,
         // Its code is not published yet: it fetches nothing.
         inheritNet: false,
@@ -1012,6 +1088,7 @@ class Updater {
           title: title,
           icon: live.artifact.icon,
           capabilities: capabilities,
+          contract: contract,
           label: label,
           note: note,
           entries: {

@@ -1,4 +1,4 @@
-import { test, expect, type Daemon, openArtifact, publishWith } from "./fixtures";
+import { test, expect, type Daemon, CONTRACT, openArtifact, publishWith } from "./fixtures";
 import { hostedDaemon, memberOf, openAt, ownerOf, rightsOn } from "./hosted-helpers";
 
 let d: Daemon;
@@ -16,7 +16,8 @@ addEventListener("message", e => {
   if (m && m.type === "clax:event" && m.ns === "db" && m.topic === "changed" && m.data && m.data.path) told = true;
 });
 (async () => {
-  const db = await claude.use("db");
+  const db = clax.db;
+  await db.available;
   const out = document.getElementById("out");
   db.collection("cards").orderBy("at").onSnapshot(s => {
     out.textContent = JSON.stringify({ n: s.size, told, changes: s.docChanges().map(c => c.type) });
@@ -32,7 +33,7 @@ addEventListener("message", e => {
 </script></body></html>`;
 
 test("a write in one tab reaches the other tab's onSnapshot through the event stream", async ({ browser }) => {
-    const { artifact } = await publishWith(d.base, d.token, "Board", BOARD, { db: {} });
+    const { artifact } = await publishWith(d.base, d.token, "Board", BOARD, { db: {} }, CONTRACT);
     const ctx = await browser.newContext();
     const [pa, pb] = [await ctx.newPage(), await ctx.newPage()];
     const a = await openArtifact(pa, d.base, artifact.id, 1);
@@ -58,10 +59,11 @@ test("a write in one tab reaches the other tab's onSnapshot through the event st
 const PROBE = `<!doctype html><html><head><title>Probe</title></head><body><p id="p">probe</p></body></html>`;
 
 /** Runs `fn(db, arg)` in the frame's page with its `db` namespace. */
-type Db = unknown;
+type Db = { readonly available: Promise<boolean> };
 async function withDb<T>(f: import("@playwright/test").Frame, fn: string, arg: unknown = null): Promise<T> {
   return f.evaluate(async ([body, a]) => {
-    const db = await (window as unknown as { claude: { use(n: string): Promise<Db> } }).claude.use("db");
+    const db = (window as unknown as { clax: { db: Db } }).clax.db;
+    await db.available;
     return new Function("db", "arg", `return (async () => { ${body} })()`)(db, a);
   }, [fn, arg] as const);
 }
@@ -71,7 +73,7 @@ async function publicId(page: import("@playwright/test").Page): Promise<string> 
 }
 
 test("get, update and delete round trip, and a where + limit query", async ({ page }) => {
-    const { artifact } = await publishWith(d.base, d.token, "Probe", PROBE, { db: {} });
+    const { artifact } = await publishWith(d.base, d.token, "Probe", PROBE, { db: {} }, CONTRACT);
     const f = await openArtifact(page, d.base, artifact.id, 1);
     const r = await withDb<unknown>(f, `
       const t = db.doc("tasks/t1");
@@ -97,7 +99,7 @@ test("get, update and delete round trip, and a where + limit query", async ({ pa
 test("a viewer's data/users/<id>/ documents are invisible to another viewer", async ({ browser }) => {
   const { d: h, origin } = await hostedDaemon();
   try {
-    const { artifact } = await publishWith(h.base, h.token, "Private", PROBE, { db: {} });
+    const { artifact } = await publishWith(h.base, h.token, "Private", PROBE, { db: {} }, CONTRACT);
     const pa = await ownerOf(browser, origin);
     const fa = await openAt(pa, origin, artifact.id, 1);
     // B is another person, who may read the page and write its data: every
@@ -125,9 +127,13 @@ test("a viewer's data/users/<id>/ documents are invisible to another viewer", as
   }
 });
 
-test('use("db") resolves null for a page that does not declare it', async ({ page }) => {
-  const { artifact } = await publishWith(d.base, d.token, "Undeclared", PROBE, {});
+test("db is unavailable to a page that does not declare it, and its calls reject not_granted", async ({ page }) => {
+  const { artifact } = await publishWith(d.base, d.token, "Undeclared", PROBE, {}, CONTRACT);
   const f = await openArtifact(page, d.base, artifact.id, 1);
-  expect(await f.evaluate(async () => (await (window as unknown as { claude: { use(n: string): Promise<unknown> } }).claude.use("db")) === null)).toBe(true);
+  expect(await f.evaluate(async () => {
+    const db = (window as unknown as { clax: { db: Db & { doc(p: string): { get(): Promise<unknown> } } } }).clax.db;
+    const err = await db.doc("tasks/t1").get().then(() => null, (e: { name: string; code: string; retryable: boolean }) => ({ name: e.name, code: e.code, retryable: e.retryable }));
+    return { available: await db.available, err };
+  })).toEqual({ available: false, err: { name: "HostError", code: "not_granted", retryable: false } });
 });
 

@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { test, expect, type Daemon, fence, frameAt, openArtifact, publishWith, setName } from "./fixtures";
+import { test, expect, type Daemon, CONTRACT, fence, frameAt, openArtifact, publishWith, setName } from "./fixtures";
 import { guestOn, hostedDaemon, ownerOf, shareByLink } from "./hosted-helpers";
 import { quietEval, settle } from "./time";
 
@@ -10,7 +10,7 @@ const PAGE = readFileSync(new URL("./pages/room.html", import.meta.url), "utf8")
 const CAPS = { room: { topics: { reaction: "interact" } } };
 
 test(`two tabs see each other's presence, events, and named rooms`, async ({ context }) => {
-  const { artifact } = await publishWith(d.base, d.token, `Room`, PAGE, CAPS);
+  const { artifact } = await publishWith(d.base, d.token, `Room`, PAGE, CAPS, CONTRACT);
   const a = await context.newPage();
   const b = await context.newPage();
   const fa = await openArtifact(a, d.base, artifact.id, 1);
@@ -41,7 +41,7 @@ test(`two tabs see each other's presence, events, and named rooms`, async ({ con
 });
 
 test(`a reload is a new peer, and the old one leaves`, async ({ context }) => {
-  const { artifact } = await publishWith(d.base, d.token, `Room reload`, PAGE, CAPS);
+  const { artifact } = await publishWith(d.base, d.token, `Room reload`, PAGE, CAPS, CONTRACT);
   const a = await context.newPage();
   const b = await context.newPage();
   const fa = await openArtifact(a, d.base, artifact.id, 1);
@@ -59,7 +59,7 @@ test(`a reload is a new peer, and the old one leaves`, async ({ context }) => {
 const RECORDER = "<!doctype html><title>Elsewhere</title><script>window.got = []; addEventListener(\"message\", e => window.got.push(e.data));</script><p>elsewhere</p>";
 
 test("a document that leaves takes its peer with it, and nothing of the room reaches the next one", async ({ context }) => {
-  const { artifact } = await publishWith(d.base, d.token, "Room leave", PAGE, CAPS);
+  const { artifact } = await publishWith(d.base, d.token, "Room leave", PAGE, CAPS, CONTRACT);
   const a = await context.newPage();
   const b = await context.newPage();
   await a.route("http://foreign.test/**", r => r.fulfill({ contentType: "text/html", body: RECORDER }));
@@ -93,7 +93,7 @@ test("a document that leaves takes its peer with it, and nothing of the room rea
 test("guest: the room is at a guest's level, named or not, and naming keeps its peer", async ({ browser }) => {
   const { d: h, origin } = await hostedDaemon();
   try {
-    const { artifact } = await publishWith(h.base, h.token, "Room guest", PAGE, CAPS);
+    const { artifact } = await publishWith(h.base, h.token, "Room guest", PAGE, CAPS, CONTRACT);
     await shareByLink(await ownerOf(browser, origin), artifact.id);
     const { page, frame: f } = await guestOn(browser, origin, artifact.id);
     await expect(f.locator("#status")).toHaveText("connected");

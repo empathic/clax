@@ -26,11 +26,13 @@ fn code(v: &Value) -> &str {
 
 /// Creates an artifact declaring `caps`: the create answer.
 async fn create(ts: &TestServer, caps: Value) -> Value {
-    let (status, body) = send(authed(ts, Method::POST, "/api/artifacts").json(&json!({
-        "title": "Weather",
-        "capabilities": caps,
-        "files": {"index.html": {"content": "<p>1</p>"}},
-    })))
+    let (status, body) = send(authed(ts, Method::POST, "/api/artifacts").json(
+        &json!({"contract": "clax@1.0",
+            "title": "Weather",
+            "capabilities": caps,
+            "files": {"index.html": {"content": "<p>1</p>"}},
+        }),
+    ))
     .await;
     assert_eq!(status, 201, "{body}");
     body
@@ -226,6 +228,10 @@ async fn a_declaration_changed_at_the_same_version_is_not_approved_unseen() {
         .as_str()
         .unwrap()
         .to_string();
+    // A version with no clax.json (published before root contracts), so
+    // PATCH declares.
+    ts.store
+        .make_legacy_for_test(&clax_core::ArtifactId::parse(&aid).unwrap(), 1);
     let (status, body) = send(
         authed(&ts, Method::PATCH, &format!("/api/artifacts/{aid}"))
             .json(&json!({"capabilities": {"net": {"hosts": [HOST_NAME]}}})),
@@ -476,7 +482,7 @@ async fn an_apps_draft_is_held_to_its_apps_approval_and_never_approved_itself() 
     let aid = app(&ts, json!({"net": {"hosts": [HOST_NAME]}})).await;
     ts.approve(&aid).await.expect("net waited");
     let (status, body) = send(authed(&ts, Method::POST, "/api/drafts").json(&json!({
-        "of": aid, "title": "Draft",
+        "of": aid, "title": "Draft", "contract": "clax@1.0",
         "capabilities": {"net": {"hosts": [HOST_NAME, "b.clax.invalid"]}},
         "files": {"index.html": "<p>d</p>"},
     })))
@@ -513,7 +519,7 @@ async fn on_a_local_daemon_a_person_does_not_approve_even_their_own_page() {
             "POST",
             "/api/artifacts",
             Some(&sid),
-            Some(json!({"title": "Sam's", "capabilities": {"sample": {}, "net": {"hosts": [HOST_NAME]}},
+            Some(json!({"contract": "clax@1.0", "title": "Sam's", "capabilities": {"sample": {}, "net": {"hosts": [HOST_NAME]}},
                 "files": {"index.html": {"content": "<p>s</p>", "encoding": "utf8"}}})),
         )
         .await;
@@ -592,6 +598,10 @@ async fn a_patch_that_narrows_the_approval_tells_open_views() {
         .as_str()
         .unwrap()
         .to_string();
+    // A version with no clax.json (published before root contracts), so
+    // PATCH declares.
+    ts.store
+        .make_legacy_for_test(&clax_core::ArtifactId::parse(&aid).unwrap(), 1);
     let patch = |caps: Value| {
         authed(&ts, Method::PATCH, &format!("/api/artifacts/{aid}"))
             .json(&json!({"capabilities": caps}))

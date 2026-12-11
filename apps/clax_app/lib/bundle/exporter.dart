@@ -240,6 +240,16 @@ class Exporter {
       }
       files[path] = BundleFile(bytes, type: meta.contentType);
     }
+    // The version's own root, from its clax.json: one published before
+    // root contracts declares none, and is not shared under another.
+    final contract = _rootOf(await api.readFileBytes(aid, v.n, manifestPath));
+    if (contract == null) {
+      throw const BundleFailure(
+        'contract_required',
+        'This version was made before apps declared a contract: change the '
+            'app once (any change), then share it.',
+      );
+    }
     final caps = shareableCapabilities(d.artifact.capabilities);
     final state = ReleaseState(
       contentSha256: contentHash({
@@ -277,6 +287,7 @@ class Exporter {
         version: release,
         title: state.title,
         iconWord: _word(d.artifact.icon),
+        contract: contract,
         capabilities: caps,
         files: files,
         seed: seed,
@@ -413,4 +424,17 @@ class Exporter {
       icon != null && RegExp(r'^[a-z][a-z0-9-]{0,31}$').hasMatch(icon)
       ? icon
       : null;
+}
+
+/// The root contract a version's `clax.json` [bytes] names, or null.
+String? _rootOf(Uint8List? bytes) {
+  if (bytes == null) return null;
+  try {
+    return switch (jsonDecode(utf8.decode(bytes))) {
+      {'contract': final String c} when isRootContract(c) => c,
+      _ => null,
+    };
+  } on FormatException {
+    return null;
+  }
 }

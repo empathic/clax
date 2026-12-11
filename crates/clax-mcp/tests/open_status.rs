@@ -41,6 +41,7 @@ async fn opened_follows_the_openers_exit_status() {
     let hanging = tools(short);
     let published = t
         .publish(Parameters(PublishArgs {
+            contract: Some("clax@1.0".into()),
             html: Some("<title>Open me</title>".into()),
             ..Default::default()
         }))
@@ -90,6 +91,7 @@ async fn open_hands_the_opener_a_login_link_the_platforms_way() {
     .with_open_wait(Duration::from_secs(30));
     let published = t
         .publish(Parameters(PublishArgs {
+            contract: Some("clax@1.0".into()),
             html: Some("<title>Open me</title>".into()),
             ..Default::default()
         }))

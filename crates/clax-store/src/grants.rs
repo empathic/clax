@@ -311,7 +311,7 @@ mod tests {
         st.grant_read(DAEMON, &c, &b).unwrap();
         let publish = |caps: Option<Value>| {
             let cur = st.get_artifact(&a).unwrap().unwrap().current_version;
-            let mut req = json!({
+            let mut req = json!({"contract": "clax@1.0",
                 "if_version": cur,
                 "files": {"index.html": {"content": "<main>2</main>", "encoding": "utf8"}}
             });

@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:clax_app/agent/inspector.dart' show TestRun;
 import 'package:clax_app/agent/ledger.dart';
+import 'package:clax_app/agent/legacy_runtime.dart' show kitLostDbProblem;
 import 'package:clax_app/agent/request.dart';
 import 'package:clax_app/agent/tools/budget.dart';
 import 'package:clax_app/agent/tools/data_tools.dart';
@@ -53,6 +55,7 @@ class TestApi extends FakeClaxApi {
     String? of,
     required String title,
     Map<String, Object?>? capabilities,
+    required String contract,
     Map<String, String> files = const {},
     Map<String, FileEntry> entries = const {},
     bool inheritNet = true,
@@ -61,6 +64,7 @@ class TestApi extends FakeClaxApi {
       of: of,
       title: title,
       capabilities: capabilities,
+      contract: contract,
       files: files,
       entries: entries,
       inheritNet: inheritNet,
@@ -428,6 +432,95 @@ void main() {
       expect(r.api.acked, [r.items.single.commentId]);
       expect(r.api.working, isEmpty);
       expect(r.named('setWorking').single.args, containsPair('on', false));
+    });
+
+    test('a change to an app whose version declares no root contract '
+        'declares clax@1.0, and one set_meta names is published', () async {
+      final r = await Rig.make();
+      r.api.requiresContract = true;
+      expect((await r.api.getArtifact(r.aid!)).artifact.contract, isNull);
+      expect(r.draft.contract, 'clax@1.0');
+      await r.edit('Save', 'Keep');
+      await r.renderNow();
+      expect(r.named('createDraft').single.args['contract'], 'clax@1.0');
+      await r.finish('The button now says Keep.');
+      expect(r.state.outcome, isA<RunFinished>(), reason: '${r.state.outcome}');
+      final req = r.named('publish').single.args['request']! as PublishRequest;
+      expect(req.contract, 'clax@1.0');
+      expect((await r.api.getArtifact(r.aid!)).artifact.contract, 'clax@1.0');
+    });
+
+    test('a change to an app whose clax.json names no root contract renders '
+        'and publishes it under clax@1.0', () async {
+      const legacy = '{\n  "capabilities": {\n    "db": {}\n  }\n}\n';
+      final r = await Rig.make(files: {'index.html': page, 'clax.json': legacy});
+      r.api.requiresContract = true;
+      await r.edit('Save', 'Keep');
+      await r.renderNow();
+      final draft = r.named('createDraft').single.args;
+      expect(draft['contract'], 'clax@1.0');
+      expect(
+        (draft['files']! as Map).keys,
+        isNot(contains('clax.json')),
+        reason: 'the daemon writes it, naming the contract',
+      );
+      await r.finish('The button now says Keep.');
+      expect(r.state.outcome, isA<RunFinished>(), reason: '${r.state.outcome}');
+      expect(jsonDecode(r.api.filesOf(r.aid!, 2)['clax.json']!), {
+        'contract': 'clax@1.0',
+        'capabilities': {'db': <String, Object?>{}},
+      });
+    });
+
+    test('a draft that still calls the legacy runtime is refused at render '
+        'and at finish, naming each place', () async {
+      final r = await Rig.make(
+        files: {
+          'index.html': page,
+          'app.js': 'const db = await window.claude.use("db");\n'
+              'img.src = claude.assetUrl(id);\n',
+        },
+      );
+      await r.edit('Save', 'Keep');
+      const why =
+          'This app was written for the legacy runtime; move these calls to '
+          'window.clax: app.js:1, app.js:2.';
+      expect(await r.call('render', {'file': null}), refused(startsWith(why)));
+      expect(await r.finish('Keep.'), refused(startsWith(why)));
+      expect(r.named('createDraft'), isEmpty, reason: 'no render was served');
+      expect(r.named('publish'), isEmpty);
+      // Moved to window.clax, it renders and publishes.
+      await r.ok('write_file', {
+        'path': 'app.js',
+        'content': 'const db = window.clax.db;\nimg.src = clax.assetUrl(id);\n',
+      });
+      await r.renderNow();
+      await r.finish('Keep.');
+      expect(r.state.outcome, isA<RunFinished>(), reason: '${r.state.outcome}');
+    });
+
+    test('a render of a page declaring db whose kit found no db fails, and '
+        'finish refuses it', () async {
+      final r = await Rig.make();
+      await r.edit('Save', 'Keep');
+      r.inspector.answer(
+        r.inspector.clean(
+          errors: [
+            (
+              kind: 'console',
+              text:
+                  '[kit] The db capability is not available (declare {"db": '
+                  '{}}); useDoc and useCollection keep data in memory only, '
+                  'lost on reload.',
+            ),
+          ],
+        ),
+      );
+      await r.renderNow();
+      expect(r.draft.lastRenderHadErrors, isTrue);
+      expect(r.draft.lastRenderProblems, contains(kitLostDbProblem));
+      expect(await r.finish('Keep.'), refused(contains('uncaught errors')));
+      expect(r.named('publish'), isEmpty);
     });
 
     test('ledger_written_before_publish', () async {
@@ -1095,7 +1188,7 @@ void main() {
         expect(reqs.last.files, {
           'index.html': page.replaceFirst('Save', 'Keep'),
         });
-        expect(r.api.filesOf(r.aid!, 3), {
+        expect(withoutManifest(r.api.filesOf(r.aid!, 3)), {
           'index.html': page.replaceFirst('Save', 'Keep'),
           'style.css': 'p{color:red}',
         });
@@ -1116,7 +1209,7 @@ void main() {
         PublishRequest(ifVersion: 1, files: {'index.html': '<p>new</p>'}),
       );
       await r.finish('Changed.');
-      expect(r.api.filesOf(r.aid!, 3), {
+      expect(withoutManifest(r.api.filesOf(r.aid!, 3)), {
         'index.html': '<p>new</p>',
         'app.js': 'let a = 2;',
       });
@@ -1150,7 +1243,7 @@ void main() {
           r.state.outcome,
           isA<RunFinished>().having((o) => o.version, 'version', 3),
         );
-        expect(r.api.filesOf(r.aid!, 3), {
+        expect(withoutManifest(r.api.filesOf(r.aid!, 3)), {
           'index.html': theirs.replaceFirst('Save', 'Keep'),
         });
       },
@@ -1315,7 +1408,7 @@ void main() {
       );
       expect(o, isA<RunFinished>().having((o) => o.version, 'version', 2));
       expect(r.state.outcome, same(o));
-      expect(r.api.filesOf(r.aid!, 2), {
+      expect(withoutManifest(r.api.filesOf(r.aid!, 2)), {
         'index.html': page.replaceFirst('Save', 'Keep'),
       });
       const reply =
@@ -1340,7 +1433,7 @@ void main() {
       await r.renderFailingTests();
       final o = await r.toolbox.stopAtCap('150 seconds');
       expect(o, isA<RunFinished>().having((o) => o.version, 'version', 2));
-      expect(r.api.filesOf(r.aid!, 2), {
+      expect(withoutManifest(r.api.filesOf(r.aid!, 2)), {
         'index.html': page.replaceFirst('Save', 'Keep'),
       });
     });
@@ -1465,6 +1558,29 @@ void main() {
   });
 
   group('new app', () {
+    test('a new app, its render and its create declare the root contract '
+        'clax@1.0', () async {
+      final r = await Rig.make(kind: RequestKind.newApp);
+      r.api.requiresContract = true;
+      await r.ok('write_file', {'path': 'index.html', 'content': page});
+      await r.ok('set_meta', {
+        'title': 'Runs',
+        'capabilities_json': '{"db":{"version":"1.0"}}',
+      });
+      await r.renderNow();
+      await r.finish('Made a run log.');
+      expect(r.state.outcome, isA<RunFinished>(), reason: '${r.state.outcome}');
+      expect(r.named('createDraft').first.args['contract'], 'clax@1.0');
+      final req =
+          r.named('createArtifact').single.args['request']! as PublishRequest;
+      expect(req.contract, 'clax@1.0');
+      expect(req.capabilities, {
+        'db': {'version': '1.0'},
+      });
+      final aid = (r.state.outcome! as RunFinished).artifactId!;
+      expect((await r.api.getArtifact(aid)).artifact.contract, 'clax@1.0');
+    });
+
     test('finish creates the app, then writes its documents', () async {
       final r = await Rig.make(kind: RequestKind.newApp);
       await r.ok('write_file', {'path': 'index.html', 'content': page});

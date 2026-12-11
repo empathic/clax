@@ -89,7 +89,7 @@ impl Daemon {
     }
 
     fn publish(&self, i: usize) -> bool {
-        let body = serde_json::json!({"title": format!("Page {i}"),
+        let body = serde_json::json!({"contract": "clax@1.0", "title": format!("Page {i}"),
             "files": {"index.html": {"content": format!("<h1>{i}</h1>"), "encoding": "utf8"}}});
         matches!(
             self.request("POST", "/api/artifacts", &body.to_string()),
