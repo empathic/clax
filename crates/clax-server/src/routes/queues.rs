@@ -18,6 +18,10 @@
 //!   /api/queues/<qid>/service-grants {name, origins?}` → `{grant, token,
 //!   private_key}`, shown once; `DELETE
 //!   /api/queues/<qid>/service-grants/<gid>`.
+//! - `POST /api/queues/<qid>/consumers {name, mode?}` → 201 `{consumer,
+//!   token}`, the token shown once; `PATCH /api/queues/<qid>/consumers/<kid>
+//!   {mode}` → `{consumer}`; `DELETE /api/queues/<qid>/consumers/<kid>`.
+//!   (Members read them, `routes::queue_consumers::list`.)
 //! - `GET /api/admin/queues` → `{members_create, source}`; `PUT
 //!   /api/admin/queues {members_create}`: whether members who administer
 //!   nothing make queues (the owner and administrators always may).
@@ -45,7 +49,7 @@ use base64::Engine as _;
 use clax_core::CoreError;
 use clax_core::audit::AuditCtx;
 use clax_core::model::Viewer;
-use clax_core::queue::{ReportersSee, Role};
+use clax_core::queue::{ConsumerMode, ReportersSee, Role};
 use clax_http::agent::{Agent, DeniedToGrants, QueuesList};
 use clax_http::audit::DeferredAudit;
 use clax_http::auth::Caller;
@@ -744,6 +748,97 @@ pub async fn revoke_grant(
     admin_of(&s, &qid, a).await?;
     s.store_call(move |st| st.revoke_service_grant(&ctx, &qid, &gid))
         .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /api/queues/<qid>/consumers` body.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConsumerBody {
+    name: String,
+    #[serde(default)]
+    mode: Option<ConsumerMode>,
+}
+
+/// `POST /api/queues/<qid>/consumers {name, mode?}` → 201 `{consumer: {id,
+/// queue_id, name, mode, created_at}, token}`: an admin makes a consumer,
+/// `manual` unless `mode` says `auto`. `token` (`cxk_…`) is in this answer
+/// alone: Clax keeps its SHA-256. 400 `invalid_name` for a name that is
+/// not 1 to 60 letters, digits, `.`, `_` or `-`; 409 `name_taken` for one
+/// another of its consumers has.
+pub async fn create_consumer(
+    State(s): State<AppState>,
+    d: DeniedToGrants,
+    _o: SameOrigin,
+    ctx: AuditCtx,
+    qid: Result<Path<String>, PathRejection>,
+    req: Result<Json<ConsumerBody>, JsonRejection>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    d.refuse_agents()?;
+    let a = admin_person(&s, &d).await?;
+    let qid = path(qid)?;
+    let b = body(req)?;
+    admin_of(&s, &qid, a).await?;
+    let mode = b.mode.unwrap_or(ConsumerMode::Manual);
+    let (consumer, token) = s
+        .store_call(move |st| st.create_consumer(&ctx, &qid, &b.name, mode))
+        .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({"consumer": consumer, "token": token.expose()})),
+    ))
+}
+
+/// `PATCH /api/queues/<qid>/consumers/<kid>` body.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConsumerPatch {
+    mode: ConsumerMode,
+}
+
+/// `PATCH /api/queues/<qid>/consumers/<kid> {mode}` → `{consumer}`: an
+/// admin sets a consumer's mode. 404 `not_found` for no such consumer of
+/// the queue.
+pub async fn patch_consumer(
+    State(s): State<AppState>,
+    d: DeniedToGrants,
+    _o: SameOrigin,
+    ctx: AuditCtx,
+    p: Result<Path<(String, String)>, PathRejection>,
+    req: Result<Json<ConsumerPatch>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    d.refuse_agents()?;
+    let a = admin_person(&s, &d).await?;
+    let (qid, kid) = path(p)?;
+    let b = body(req)?;
+    admin_of(&s, &qid, a).await?;
+    let consumer = s
+        .store_call(move |st| st.set_consumer_mode(&ctx, &qid, &kid, b.mode))
+        .await?;
+    Ok(Json(json!({ "consumer": consumer })))
+}
+
+/// `DELETE /api/queues/<qid>/consumers/<kid>` → 204: an admin deletes a
+/// consumer; its token ends, its claims end and the reports sent to it are
+/// sent to none. 404 `not_found` for no such consumer of the queue.
+pub async fn delete_consumer(
+    State(s): State<AppState>,
+    d: DeniedToGrants,
+    _o: SameOrigin,
+    ctx: AuditCtx,
+    p: Result<Path<(String, String)>, PathRejection>,
+) -> Result<StatusCode, ApiError> {
+    d.refuse_agents()?;
+    let a = admin_person(&s, &d).await?;
+    let (qid, kid) = path(p)?;
+    admin_of(&s, &qid, a).await?;
+    let q = qid.clone();
+    let changed = s
+        .store_call(move |st| st.delete_consumer(&ctx, &q, &kid))
+        .await?;
+    for tid in changed {
+        super::queue_agent::announce_report(&s, &qid, &tid).await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
