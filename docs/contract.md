@@ -6984,6 +6984,18 @@ router), and a test fails when it differs:
 | `POST /api/queues/{qid}/reports/{tid}/fix` | Own | `clax-comments` `reply` | 2 MiB | yes |
 | `GET /api/queues/{qid}/reports/{tid}/diagnostics` | Own | `clax-comments` `read` | 2 MiB | yes |
 | `GET /api/queues/{qid}/reports/{tid}/comments/{cid}/clip` | Own | `clax-comments` `read` | 2 MiB | yes |
+| `GET /api/queues/{qid}/consumers` | Own | `clax-comments` `read` | 2 MiB | yes |
+| `GET /api/queues/{qid}/consumers/{kid}/next` | Own | `clax-comments` `read` | 2 MiB | yes |
+| `GET /api/queues/{qid}/consumers/{kid}/reports/{tid}` | Own | `clax-comments` `read` | 2 MiB | yes |
+| `GET /api/queues/{qid}/consumers/{kid}/reports/{tid}/clip` | Own | `clax-comments` `read` | 2 MiB | yes |
+| `GET /api/queues/{qid}/consumers/{kid}/reports/{tid}/comments/{cid}/clip` | Own | `clax-comments` `read` | 2 MiB | yes |
+| `GET /api/queues/{qid}/consumers/{kid}/reports/{tid}/diagnostics` | Own | `clax-comments` `read` | 2 MiB | yes |
+| `POST /api/queues/{qid}/consumers/{kid}/reports/{tid}/claim` | Own | `clax-comments` `reply` | 2 MiB | yes |
+| `POST /api/queues/{qid}/consumers/{kid}/reports/{tid}/renew` | Own | `clax-comments` `reply` | 2 MiB | yes |
+| `POST /api/queues/{qid}/consumers/{kid}/reports/{tid}/release` | Own | `clax-comments` `reply` | 2 MiB | yes |
+| `POST /api/queues/{qid}/consumers/{kid}/reports/{tid}/comments` | Own | `clax-comments` `reply` | 2 MiB | yes |
+| `POST /api/queues/{qid}/consumers/{kid}/reports/{tid}/fix` | Own | `clax-comments` `reply` | 2 MiB | yes |
+| `POST /api/queues/{qid}/consumers/{kid}/reports/{tid}/resolve` | Own | `clax-comments` `resolve` | 2 MiB | yes |
 
 | Route | Class | Refuses the owner's agents |
 |---|---|---|
@@ -7183,6 +7195,9 @@ router), and a test fails when it differs:
 | `POST /api/queues` | Denied | yes: 403 `not_for_agents` |
 | `DELETE /api/queues/{qid}` | Denied | yes: 403 `not_for_agents` |
 | `PATCH /api/queues/{qid}` | Denied | yes: 403 `not_for_agents` |
+| `POST /api/queues/{qid}/consumers` | Denied | yes: 403 `not_for_agents` |
+| `DELETE /api/queues/{qid}/consumers/{kid}` | Denied | yes: 403 `not_for_agents` |
+| `PATCH /api/queues/{qid}/consumers/{kid}` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/queues/{qid}/members` | Denied | yes: 403 `not_for_agents` |
 | `PUT /api/queues/{qid}/members` | Denied | yes: 403 `not_for_agents` |
 | `DELETE /api/queues/{qid}/members/pending/{id}` | Denied | yes: 403 `not_for_agents` |
@@ -7190,6 +7205,7 @@ router), and a test fails when it differs:
 | `PUT /api/queues/{qid}/members/{public_id}` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/queues/{qid}/people` | Denied | yes: 403 `not_for_agents` |
 | `POST /api/queues/{qid}/reports/{tid}/reopen` | Denied | yes: 403 `not_for_agents` |
+| `POST /api/queues/{qid}/reports/{tid}/send` | Denied | yes: 403 `not_for_agents` |
 | `POST /api/queues/{qid}/reports/{tid}/verify` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/queues/{qid}/service-grants` | Denied | yes: 403 `not_for_agents` |
 | `POST /api/queues/{qid}/service-grants` | Denied | yes: 403 `not_for_agents` |

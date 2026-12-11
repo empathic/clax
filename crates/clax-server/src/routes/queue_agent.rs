@@ -23,6 +23,9 @@
 //!   refused (403 `not_for_agents`), so no agent marks its own fix
 //!   verified.
 //! - `GET …/reports/<tid>/diagnostics?capture=` → `{lines}`.
+//! - `POST …/reports/<tid>/send {consumer}` → `{report}`: a person sends
+//!   the report to one of the queue's consumers (its ID), or to none
+//!   (`null`); agents are refused (403 `not_for_agents`).
 //!
 //! The caller acts as a person: the owner (the owner's browser or token,
 //! and the owner's agents), or a connected person (their browser, and
@@ -438,7 +441,7 @@ pub(crate) fn publish_report(
 /// [`publish_report`] from a route, after a change that published no
 /// `thread` event (a claim, an agent's release); a failure is logged, the
 /// change being made.
-async fn announce_report(s: &AppState, qid: &str, tid: &str) {
+pub(crate) async fn announce_report(s: &AppState, qid: &str, tid: &str) {
     let ctx = s.feedback_ctx();
     let (qid, tid) = (qid.to_string(), tid.to_string());
     let r = s
@@ -926,6 +929,61 @@ pub async fn reopen(
         .await;
     if let Err(e) = r {
         tracing::warn!(error = ?e, "announcing a reopened report failed");
+    }
+    Ok(Json(json!({"report": report})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SendBody {
+    consumer: Option<String>,
+}
+
+/// `POST /api/queues/<qid>/reports/<tid>/send {consumer}` → `{report}`: a
+/// triage person sends the report to consumer `consumer` of the queue, or
+/// with `null` to none. A live lease another holder has on it ends as a
+/// person's release ends one. A person's alone: 403 `not_for_agents` for
+/// an agent. 404 `not_found` for no such consumer of the queue.
+pub async fn send(
+    State(s): State<AppState>,
+    d: DeniedToGrants,
+    _o: SameOrigin,
+    who: Identity,
+    ctx: AuditCtx,
+    p: Result<Path<(String, String)>, PathRejection>,
+    req: Result<Json<SendBody>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let (qid, tid) = path(p)?;
+    d.refuse_agents()?;
+    let b = body(req)?;
+    verdict_caller(&s, &d, &qid).await?;
+    let (q, t) = (qid.clone(), tid.clone());
+    let (report, woken) = s
+        .store_call(move |st| {
+            let (name, public_id) = author(st, &who)?;
+            st.send_report(
+                &ctx,
+                &q,
+                &t,
+                b.consumer.as_deref(),
+                &name,
+                public_id.as_deref(),
+            )
+        })
+        .await?;
+    match woken {
+        Some(woken) => {
+            super::queue_reporter::wake_watchers(&s, woken).await;
+            let cid = last_comment(&report);
+            let an = Announcer::of(&s);
+            let r = s
+                .store_call(move |st| announce_comment(&an, st, &tid, cid.as_deref()))
+                .await;
+            if let Err(e) = r {
+                tracing::warn!(error = ?e, "announcing a sent report failed");
+            }
+        }
+        None => announce_report(&s, &qid, &tid).await,
     }
     Ok(Json(json!({"report": report})))
 }

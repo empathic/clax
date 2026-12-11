@@ -307,6 +307,20 @@ need!(QueueArtifactPatch, Artifacts, "update", Own, DEFAULT_LIMIT);
 need!(QueueFix, Comments, "reply", Own, DEFAULT_LIMIT);
 need!(QueueDiagnostics, Comments, "read", Own, DEFAULT_LIMIT);
 need!(QueueCommentClip, Comments, "read", Own, DEFAULT_LIMIT);
+// A queue's consumers, run under a member's own credentials (the
+// consumer's token is checked by its own extractor, in front of these).
+need!(ConsumersList, Comments, "read", Own, DEFAULT_LIMIT);
+need!(ConsumerNext, Comments, "read", Own, DEFAULT_LIMIT);
+need!(ConsumerReportGet, Comments, "read", Own, DEFAULT_LIMIT);
+need!(ConsumerClip, Comments, "read", Own, DEFAULT_LIMIT);
+need!(ConsumerCommentClip, Comments, "read", Own, DEFAULT_LIMIT);
+need!(ConsumerDiagnostics, Comments, "read", Own, DEFAULT_LIMIT);
+need!(ConsumerClaim, Comments, "reply", Own, DEFAULT_LIMIT);
+need!(ConsumerRenew, Comments, "reply", Own, DEFAULT_LIMIT);
+need!(ConsumerRelease, Comments, "reply", Own, DEFAULT_LIMIT);
+need!(ConsumerReply, Comments, "reply", Own, DEFAULT_LIMIT);
+need!(ConsumerFix, Comments, "reply", Own, DEFAULT_LIMIT);
+need!(ConsumerResolve, Comments, "resolve", Own, DEFAULT_LIMIT);
 
 /// Every route an agent of another machine may reach, by method and the
 /// path it is routed at (`MatchedPath`), with its need: [`verify_layer`]
@@ -598,6 +612,62 @@ pub const ROUTES: &[(&str, &str, NeedInfo)] = &[
         "/api/queues/{qid}/reports/{tid}/comments/{cid}/clip",
         QueueCommentClip::INFO,
     ),
+    ("GET", "/api/queues/{qid}/consumers", ConsumersList::INFO),
+    (
+        "GET",
+        "/api/queues/{qid}/consumers/{kid}/next",
+        ConsumerNext::INFO,
+    ),
+    (
+        "GET",
+        "/api/queues/{qid}/consumers/{kid}/reports/{tid}",
+        ConsumerReportGet::INFO,
+    ),
+    (
+        "GET",
+        "/api/queues/{qid}/consumers/{kid}/reports/{tid}/clip",
+        ConsumerClip::INFO,
+    ),
+    (
+        "GET",
+        "/api/queues/{qid}/consumers/{kid}/reports/{tid}/comments/{cid}/clip",
+        ConsumerCommentClip::INFO,
+    ),
+    (
+        "GET",
+        "/api/queues/{qid}/consumers/{kid}/reports/{tid}/diagnostics",
+        ConsumerDiagnostics::INFO,
+    ),
+    (
+        "POST",
+        "/api/queues/{qid}/consumers/{kid}/reports/{tid}/claim",
+        ConsumerClaim::INFO,
+    ),
+    (
+        "POST",
+        "/api/queues/{qid}/consumers/{kid}/reports/{tid}/renew",
+        ConsumerRenew::INFO,
+    ),
+    (
+        "POST",
+        "/api/queues/{qid}/consumers/{kid}/reports/{tid}/release",
+        ConsumerRelease::INFO,
+    ),
+    (
+        "POST",
+        "/api/queues/{qid}/consumers/{kid}/reports/{tid}/comments",
+        ConsumerReply::INFO,
+    ),
+    (
+        "POST",
+        "/api/queues/{qid}/consumers/{kid}/reports/{tid}/fix",
+        ConsumerFix::INFO,
+    ),
+    (
+        "POST",
+        "/api/queues/{qid}/consumers/{kid}/reports/{tid}/resolve",
+        ConsumerResolve::INFO,
+    ),
 ];
 
 /// A [`ROUTE_NEEDS`] entry: handler, right (type and action), class.
@@ -709,6 +779,18 @@ pub const ROUTE_NEEDS: &[RouteNeed] = &[
     route_need!("queue_agent::fix", QueueFix),
     route_need!("queue_agent::diagnostics", QueueDiagnostics),
     route_need!("queue_agent::comment_clip", QueueCommentClip),
+    route_need!("queue_consumers::list", ConsumersList),
+    route_need!("queue_consumers::next", ConsumerNext),
+    route_need!("queue_consumers::get_one", ConsumerReportGet),
+    route_need!("queue_consumers::clip", ConsumerClip),
+    route_need!("queue_consumers::comment_clip", ConsumerCommentClip),
+    route_need!("queue_consumers::diagnostics", ConsumerDiagnostics),
+    route_need!("queue_consumers::claim", ConsumerClaim),
+    route_need!("queue_consumers::renew", ConsumerRenew),
+    route_need!("queue_consumers::release", ConsumerRelease),
+    route_need!("queue_consumers::reply", ConsumerReply),
+    route_need!("queue_consumers::fix", ConsumerFix),
+    route_need!("queue_consumers::resolve", ConsumerResolve),
 ];
 
 /// The `Filtered` needs whose filter is live: a person's agent reaches
