@@ -73,6 +73,7 @@ async fn version_tags_crud_validation_publish_and_filtering() {
         "/api/artifacts",
         Some(json!({
             "title": "Release notes",
+            "contract": "clax@1.0",
             "files": {"index.html": {"content": "<p>v1</p>", "encoding": "utf8"}},
             "version_tags": ["  v1.0  ", "Client-Demo", "V1.0"]
         })),
@@ -368,6 +369,7 @@ async fn auth_matrix_local_csrf_agents_and_hosted_members() {
                 Some(&w.sam_session),
                 Some(json!({
                     "title": "Sam's",
+                    "contract": "clax@1.0",
                     "files": {"index.html": {"content": "<p>s</p>", "encoding": "utf8"}}
                 })),
             )

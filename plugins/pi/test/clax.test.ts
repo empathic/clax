@@ -383,10 +383,10 @@ describe("clax Pi extension", () => {
   it("publishes, reads, and edits per-version tags", async () => {
     const { pi, ctx } = load(daemon.home, "pi-version-tags");
     await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
-    const bad = await pi.callTool("clax_publish", { html: "<title>v</title>", version_tags: ["bad/slash"] }, ctx);
+    const bad = await pi.callTool("clax_publish", { html: "<title>v</title>", contract: "clax@1.0", version_tags: ["bad/slash"] }, ctx);
     expect(bad.isError).toBe(true);
     expect(json(bad).error).toMatchObject({ code: "invalid_tag" });
-    const p = json(await pi.callTool("clax_publish", { html: "<title>v1</title>", version_tags: ["v1.0", "Demo"] }, ctx));
+    const p = json(await pi.callTool("clax_publish", { html: "<title>v1</title>", contract: "clax@1.0", version_tags: ["v1.0", "Demo"] }, ctx));
     expect(p.version_tags).toEqual(["Demo", "v1.0"]);
     const read1 = json(await pi.callTool("clax_read", { url_or_id: p.artifact_id, version: 1 }, ctx));
     expect(read1.tags).toEqual(["Demo", "v1.0"]);
