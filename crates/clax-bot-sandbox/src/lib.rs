@@ -30,7 +30,11 @@
 //! it, and line `N` of the code is line `N` in every error message (the
 //! wrapper's own first line is subtracted). Before any of it runs, code generation from strings is turned
 //! off: `eval`, `Function` and the async and generator function
-//! constructors throw `EvalError`, as they do in a Worker. There is no
+//! constructors throw `EvalError`, as they do in a Worker. No stack hands
+//! the script a function: `Error.prepareStackTrace` is fixed at
+//! `undefined` (non-writable, non-configurable), so an error's `stack` is
+//! always a string, never the engine's call-site objects, whose
+//! `getFunction` would give the sandbox's own functions. There is no
 //! `fetch`, no timer and no module loading: code that uses `import()` or
 //! `import.meta` fails [`check_body`].
 //!
@@ -53,9 +57,13 @@
 //! `name` is `"HostError"`, whose `code` is [`HostError::code`], whose
 //! `message` is [`HostError::message`] and whose `retryable` is
 //! [`HostError::retryable`] (always a boolean). The script may catch it; a host
-//! error it does not catch ends the run with [`ErrorKind::HostError`]
-//! (only the sandbox's own host errors count: a value made to look like one
-//! is a thrown value like any other).
+//! error it does not catch ends the run with [`ErrorKind::HostError`] and its
+//! code in [`ScriptError::code`] (only the sandbox's own host errors count,
+//! known by identity: a value made to look like one is a thrown value like
+//! any other, and ends the run with [`ErrorKind::Thrown`] and no code).
+//!
+//! A script's `clax` has no `clax.error`: only a library's has it (the
+//! library service's, "Each pack's own `clax`" below).
 //!
 //! What an operation did to which target (for Toolpath) is the host's to
 //! record: the host knows each operation's meaning, the sandbox only its
@@ -120,6 +128,54 @@
 //!
 //! A sandbox bounds one run; how many runs one person (or one instance) has
 //! at once is the driver's to limit, before it calls [`Sandbox::run`].
+//!
+//! # Library services
+//!
+//! A clax's pack libraries are not scripts: [`Sandbox::serve`] makes a
+//! [`Service`], one sandbox (a QuickJS runtime natively, one dynamic
+//! Worker on the Worker) holding every library of a [`ServiceSpec`] as an
+//! ES module, `packs/<pack>/lib.js`, loaded the first time one of its
+//! operations is invoked. It lives while its owner holds it (a step's
+//! script execution), and answers [`Service::invoke`] calls one after
+//! another; an invocation made from inside a host call of another (a
+//! library calling another pack's library) is answered by the same
+//! service while the first waits, and the two form a stack.
+//!
+//! - **One realm.** Every library of the service shares one global
+//!   object. What a library keeps in its module, or anywhere else, is
+//!   seen by its later calls while the service lives: a cache, never the
+//!   record. The service may be started again cold between any two
+//!   invocations (a stop that took it down, a new owner), so a library
+//!   must answer the same whether or not it remembers earlier calls.
+//! - **Each pack's own `clax`.** A module's first statement binds its
+//!   `clax` ([`ServiceModule::text`]): the operations of
+//!   [`ServiceModule::ops`] and `clax.error(code, message)`, which returns,
+//!   and does not throw, one of the sandbox's own host errors: an `Error`
+//!   whose `name` is `"HostError"`, whose `code` is `code`, whose `message`
+//!   is `message` (or `code` when `message` is left out or not a string)
+//!   and whose `retryable` is `false`; `code` is lowercase letters, digits
+//!   and `_`, starting with a letter, at most 64 bytes, and any other makes
+//!   `clax.error` throw a `TypeError`. Its calls belong to the
+//!   invocation of that pack in progress, and reach the host given to
+//!   that invocation, one at a time in the order made; with none in
+//!   progress they reject `script_finished`. A pack's operation is never
+//!   entered while one of its operations runs: such an invocation ends
+//!   [`ErrorKind::Thrown`].
+//! - **Each invocation's own determinism.** `Date`, `performance`, the
+//!   formats of `Intl.DateTimeFormat` and `Math.random` are those of the
+//!   invocation started last that is still in progress (its
+//!   [`Determinism`]; the random sequence its own, from its seed).
+//! - **Each invocation's own limits** on its host calls, logs, result and
+//!   arguments, as a script's, and on its CPU: the time the engine runs
+//!   while it is the innermost invocation in progress. Running past its
+//!   CPU, its host calls or the service's memory, a watchdog stopping it,
+//!   or its cancel token, takes the whole service down: every invocation
+//!   in progress ends with that error, and the next invocation starts the
+//!   service again, cold ([`Service::starts`]). A thrown error, a result
+//!   refused or a body that never settles ends that invocation alone.
+//! - **Metering.** An invocation's outcome carries the CPU and busy time
+//!   it was charged with, as a script's; its memory peak is the
+//!   service's.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -130,6 +186,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 pub mod conformance;
+pub mod service_conformance;
 
 /// `Send + Sync` natively, where a run is a `Send` future driven on any
 /// thread; nothing on wasm32, where the Worker has one thread and its
@@ -167,7 +224,11 @@ pub struct Script {
 /// (a step resumed after a crash) sees what it saw before: `Date.now()`
 /// and `new Date()` with no arguments give `now_ms` (milliseconds since
 /// the epoch) throughout the run, and `Math.random()` is the sequence of
-/// [`seeded_random`] from `seed`.
+/// [`seeded_random`] from `seed`. There is no other clock: `performance`
+/// is a frozen object of `timeOrigin`, `now_ms`, and `now()`, always 0
+/// (nothing else of the engine's `performance`), an `Intl.DateTimeFormat`
+/// given no date formats `now_ms`, and the Worker's `crypto` (random bytes
+/// no seed makes) is `undefined`, as QuickJS has none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Determinism {
     pub now_ms: i64,
@@ -613,7 +674,165 @@ pub trait Sandbox: MaybeSendSync {
         limits: &Limits,
         cancel: &CancelToken,
     ) -> ScriptOutcome;
+
+    /// A library service over `spec`'s modules (the crate docs, "Library
+    /// services"). Nothing starts until its first invocation. A sandbox
+    /// that serves no libraries answers every invocation
+    /// [`ErrorKind::Unavailable`], as this default does.
+    fn serve(&self, spec: ServiceSpec) -> Box<dyn Service> {
+        let _ = spec;
+        Box::new(NoService)
+    }
 }
+
+/// One pack's library in a [`ServiceSpec`]: the module
+/// `packs/<pack>/lib.js` ([`ServiceModule::path`]), `source` its text
+/// (`clax_pack_run` makes it from `lib.js`: the library with its export
+/// syntax blanked and, after it, a default export mapping each
+/// operation's name below the surface to its function), and the dotted
+/// operations of its `clax` (its five `db` operations and its
+/// dependencies'), beside which it has `clax.error`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceModule {
+    pub pack: String,
+    pub source: String,
+    pub ops: Vec<String>,
+}
+
+impl ServiceModule {
+    /// The module's path in the clax: `packs/<pack>/lib.js`.
+    #[must_use]
+    pub fn path(&self) -> String {
+        format!("packs/{}/lib.js", self.pack)
+    }
+
+    /// The text an engine loads: [`ServiceModule::source`] with, before
+    /// its first line and on it, the statement that binds the module's
+    /// `clax`, `const clax = __claxPack(<pack>, <token>); `, so line `N`
+    /// of the module is line `N` of `lib.js`. `token` is the engine's own
+    /// for this pack in this start of the service: [`SERVICE`]'s global
+    /// `__claxPack`, which no code can replace, gives a pack's `clax` only
+    /// for it, and no other module's text holds it.
+    #[must_use]
+    pub fn text(&self, token: &str) -> String {
+        format!(
+            "const clax = __claxPack({}, {}); {}",
+            Value::String(self.pack.clone()),
+            Value::String(token.to_string()),
+            self.source
+        )
+    }
+}
+
+/// What a library service holds: the modules of a clax's pack libraries,
+/// and the limits of the service as a whole: its memory
+/// ([`Limits::memory_bytes`], the most its one heap holds) and the most
+/// CPU any one invocation may be given ([`Limits::cpu_ms`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceSpec {
+    pub modules: Vec<ServiceModule>,
+    pub limits: Limits,
+}
+
+impl ServiceSpec {
+    /// Why the spec cannot be served, if it cannot: a pack named twice, a
+    /// name that is not a pack's, or an operation list [`validate_ops`]
+    /// refuses (or one naming `error`, which `clax.error` takes).
+    ///
+    /// # Errors
+    /// What is wrong with it.
+    pub fn validate(&self) -> Result<(), String> {
+        self.limits.validate()?;
+        let mut seen = std::collections::BTreeSet::new();
+        for m in &self.modules {
+            let ok = !m.pack.is_empty()
+                && m.pack.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'
+                });
+            if !ok || !seen.insert(m.pack.as_str()) {
+                return Err(format!(
+                    "{} is not a pack the service can hold",
+                    shown(&m.pack)
+                ));
+            }
+            validate_ops(&m.ops)?;
+            if let Some(op) = m
+                .ops
+                .iter()
+                .find(|op| op.split('.').next() == Some("error"))
+            {
+                return Err(format!("{op} takes the place of clax.error"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One call of a library operation a [`Service`] answers: operation `op`
+/// (its name below the surface) of `pack` on `args` (the JSON array of its
+/// arguments), its clock and random numbers `determinism`'s.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Invocation {
+    pub pack: String,
+    pub op: String,
+    pub args: Value,
+    pub determinism: Determinism,
+}
+
+/// A library service: one sandbox holding a clax's pack libraries, which
+/// answers their operations while it lives (the crate docs, "Library
+/// services"). Dropped, it is torn down, and nothing it queued runs.
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+pub trait Service: MaybeSendSync {
+    /// Runs `call` to its end under `limits` (the call's own: its CPU, its
+    /// host calls, its logs, its result and each call's arguments; not its
+    /// memory, which is the service's), its host calls through `host`,
+    /// until it ends or `cancel` is cancelled; starting the service cold
+    /// when it is not running. Made from inside a host call of another
+    /// invocation of the same service, it is a dependency's call, answered
+    /// by the same service while the other waits. Never panics on anything
+    /// the library does: every failure is in the outcome's
+    /// [`ScriptOutcome::error`].
+    async fn invoke(
+        &self,
+        call: &Invocation,
+        host: &dyn Host,
+        limits: &Limits,
+        cancel: &CancelToken,
+    ) -> ScriptOutcome;
+
+    /// How many times the service has been started, cold: once at its
+    /// first invocation, and once more after each stop that took it down.
+    fn starts(&self) -> u32;
+}
+
+/// The [`Service`] of a sandbox that serves no libraries.
+struct NoService;
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+impl Service for NoService {
+    async fn invoke(
+        &self,
+        _call: &Invocation,
+        _host: &dyn Host,
+        _limits: &Limits,
+        _cancel: &CancelToken,
+    ) -> ScriptOutcome {
+        ScriptOutcome::failed(ErrorKind::Unavailable, "this sandbox serves no libraries")
+    }
+
+    fn starts(&self) -> u32 {
+        0
+    }
+}
+
+/// The JavaScript every engine runs once in a library service, before any
+/// library's code: one function expression, called as
+/// `service(natives, packs)` (the comment at the top of `src/service.js`
+/// says what it takes and returns).
+pub const SERVICE: &str = include_str!("service.js");
 
 /// One host call the script made, in order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -678,13 +897,21 @@ pub struct ScriptError {
     /// What happened, with the script's line number where there is one
     /// (`… (line 3)`).
     pub message: String,
+    /// The [`HostError::code`] of the host error the script did not catch
+    /// ([`ErrorKind::HostError`]): one of the sandbox's own, known by
+    /// identity, whether a host call rejected with it or `clax.error` made
+    /// it. `None` for every other error. Left out of the JSON when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
 }
 
 impl ScriptError {
+    /// An error with no code.
     pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
         ScriptError {
             kind,
             message: message.into(),
+            code: None,
         }
     }
 }
@@ -802,17 +1029,25 @@ pub fn wrap(code: &str) -> String {
 }
 
 /// Why [`check_body`] refused code.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BodyError {
+    /// [`ErrorKind::Syntax`] for code that does not parse;
+    /// [`ErrorKind::Unavailable`] for code that could not be checked: the
+    /// system refused the stack its parse needs ([`check_body`]).
+    pub kind: ErrorKind,
     pub message: String,
     /// The code's line the parser stopped at, when it names one.
     pub line: Option<u64>,
 }
 
 impl BodyError {
-    /// The [`ScriptError`] of [`ErrorKind::Syntax`] a run ends with.
+    /// The [`ScriptError`] a run ends with: of [`ErrorKind::Syntax`], or
+    /// of [`ErrorKind::Unavailable`] for code that could not be checked.
     #[must_use]
     pub fn into_error(self) -> ScriptError {
+        if self.kind != ErrorKind::Syntax {
+            return ScriptError::new(self.kind, self.message);
+        }
         let mut message = format!("SyntaxError: {}", self.message);
         if let Some(line) = self.line {
             message.push_str(&format!(" (line {line})"));
@@ -831,7 +1066,59 @@ impl BodyError {
 /// whatever it closes it with, as does code that loads a module (`import()`,
 /// `import.meta`). The parser leaves some early errors to later
 /// analysis; the engine still refuses those when it compiles.
+///
+/// oxc's parser recurses once for each level of nesting, with no bound of
+/// its own, so natively the parse runs on a thread whose stack is sized
+/// from the code ([`clax_stack::javascript`]) and cannot overflow; code
+/// whose stack the system will not reserve is refused
+/// [`ErrorKind::Unavailable`], and never parsed on the caller's stack. On
+/// wasm32 (the hosted Worker), which has no threads, it parses on the
+/// stack it is called on.
 pub fn check_body(code: &str) -> Result<(), BodyError> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return clax_stack::on_stack(body_stack(code), || check_body_here(code))
+        .unwrap_or_else(|refused| Err(unchecked(&refused)));
+    #[cfg(target_arch = "wasm32")]
+    check_body_here(code)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// The refusal of code whose parse was refused, or ended without an
+/// answer ([`clax_stack::Refused`]).
+fn unchecked(refused: &clax_stack::Refused) -> BodyError {
+    BodyError {
+        kind: ErrorKind::Unavailable,
+        message: format!("the script could not be checked: {refused}"),
+        line: None,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// The stack [`check_body`] may need for `code`: [`clax_stack::javascript`]
+/// of [`wrap`]`(code)`, the source it parses.
+fn body_stack(code: &str) -> usize {
+    clax_stack::javascript(code)
+        .saturating_add(clax_stack::charge(WRAP_PREFIX))
+        .saturating_add(clax_stack::charge(WRAP_SUFFIX))
+}
+
+/// [`check_body`] for an async caller: it waits for its turn at the
+/// stack ([`clax_stack::on_stack_async`]: a large script waits while
+/// another large parse runs) without blocking its thread, and dropped
+/// while it waits, takes nothing. A sandbox runs this one; [`check_body`]
+/// blocks its caller. On wasm32 it is [`check_body`], which waits for
+/// nothing.
+pub async fn check_body_async(code: String) -> Result<(), BodyError> {
+    #[cfg(target_arch = "wasm32")]
+    return check_body(&code);
+    #[cfg(not(target_arch = "wasm32"))]
+    clax_stack::on_stack_async(body_stack(&code), move || check_body_here(&code))
+        .await
+        .unwrap_or_else(|refused| Err(unchecked(&refused)))
+}
+
+/// [`check_body`], on the stack it is called on.
+fn check_body_here(code: &str) -> Result<(), BodyError> {
     use oxc_ast::ast::{Expression, Statement};
     let source = wrap(code);
     let allocator = oxc_allocator::Allocator::default();
@@ -853,12 +1140,14 @@ pub fn check_body(code: &str) -> Result<(), BodyError> {
             .first()
             .map(|label| label.offset() as usize);
         return Err(BodyError {
+            kind: ErrorKind::Syntax,
             message: diagnostic.message.to_string(),
             line: offset.and_then(line_of),
         });
     }
     if parsed.panicked {
         return Err(BodyError {
+            kind: ErrorKind::Syntax,
             message: "the code does not parse".into(),
             line: None,
         });
@@ -873,6 +1162,7 @@ pub fn check_body(code: &str) -> Result<(), BodyError> {
         .or_else(|| parsed.module_record.import_metas.first().map(|s| s.start));
     if let Some(offset) = module_use {
         return Err(BodyError {
+            kind: ErrorKind::Syntax,
             message: "import() and import.meta are not allowed: a script loads no module".into(),
             line: line_of(offset as usize),
         });
@@ -899,6 +1189,7 @@ pub fn check_body(code: &str) -> Result<(), BodyError> {
         Ok(())
     } else {
         Err(BodyError {
+            kind: ErrorKind::Syntax,
             message: "the code closes the function it is the body of".into(),
             line: None,
         })
@@ -927,13 +1218,16 @@ pub struct Thrown {
 }
 
 impl Thrown {
-    /// The [`ScriptError`] the run ends with.
+    /// The [`ScriptError`] the run ends with: for one of the sandbox's own
+    /// host errors, [`ErrorKind::HostError`] with its code in
+    /// [`ScriptError::code`]; for anything else, [`ErrorKind::Thrown`] and
+    /// no code.
     #[must_use]
     pub fn into_error(self) -> ScriptError {
-        let kind = if self.host {
-            ErrorKind::HostError
+        let (kind, code) = if self.host {
+            (ErrorKind::HostError, self.code.clone())
         } else {
-            ErrorKind::Thrown
+            (ErrorKind::Thrown, None)
         };
         let mut message = match (self.name.as_str(), &self.code) {
             ("", _) => self.message,
@@ -944,7 +1238,10 @@ impl Thrown {
         if let Some(line) = self.line {
             message.push_str(&format!(" (line {line})"));
         }
-        ScriptError::new(kind, message)
+        ScriptError {
+            code,
+            ..ScriptError::new(kind, message)
+        }
     }
 }
 
@@ -993,6 +1290,10 @@ impl LogBuffer {
         self.lines
     }
 }
+
+#[cfg(test)]
+#[warn(clippy::disallowed_methods)]
+mod deep;
 
 #[cfg(test)]
 #[warn(clippy::disallowed_methods)]
@@ -1059,11 +1360,23 @@ mod tests {
             host: true,
         };
         assert_eq!(
-            host.into_error(),
-            ScriptError::new(
-                ErrorKind::HostError,
-                "HostError not_found: no such file (line 2)"
-            )
+            host.clone().into_error(),
+            ScriptError {
+                code: Some("not_found".into()),
+                ..ScriptError::new(
+                    ErrorKind::HostError,
+                    "HostError not_found: no such file (line 2)"
+                )
+            }
+        );
+        let look_alike = Thrown {
+            host: false,
+            line: None,
+            ..host
+        };
+        assert_eq!(
+            look_alike.into_error(),
+            ScriptError::new(ErrorKind::Thrown, "HostError not_found: no such file")
         );
         let plain = Thrown {
             message: "oops".into(),
@@ -1073,6 +1386,24 @@ mod tests {
             plain.into_error(),
             ScriptError::new(ErrorKind::Thrown, "oops")
         );
+    }
+
+    #[test]
+    fn a_script_error_has_a_code_in_its_json_only_when_it_has_one() {
+        let plain = ScriptError::new(ErrorKind::Thrown, "oops");
+        let json = serde_json::to_value(&plain).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"kind": "thrown", "message": "oops"})
+        );
+        assert_eq!(serde_json::from_value::<ScriptError>(json).unwrap(), plain);
+        let coded = ScriptError {
+            code: Some("wip_limit".into()),
+            ..ScriptError::new(ErrorKind::HostError, "HostError wip_limit: full")
+        };
+        let json = serde_json::to_value(&coded).unwrap();
+        assert_eq!(json["code"], "wip_limit");
+        assert_eq!(serde_json::from_value::<ScriptError>(json).unwrap(), coded);
     }
 
     #[test]

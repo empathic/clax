@@ -69,43 +69,8 @@ pub fn host_error(e: &CoreError) -> HostError {
     }
 }
 
-/// The SHA-256 of `args` as canonical JSON (object keys sorted), the
-/// journal's check that a call is the one recorded.
-#[must_use]
-pub fn args_hash(args: &Value) -> String {
-    fn canon(v: &Value, out: &mut String) {
-        match v {
-            Value::Object(o) => {
-                let mut keys: Vec<&String> = o.keys().collect();
-                keys.sort();
-                out.push('{');
-                for (i, k) in keys.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    out.push_str(&Value::String((*k).clone()).to_string());
-                    out.push(':');
-                    canon(&o[*k], out);
-                }
-                out.push('}');
-            }
-            Value::Array(a) => {
-                out.push('[');
-                for (i, x) in a.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    canon(x, out);
-                }
-                out.push(']');
-            }
-            other => out.push_str(&other.to_string()),
-        }
-    }
-    let mut s = String::new();
-    canon(args, &mut s);
-    clax_core::audit::sha256_hex(s.as_bytes())
-}
+/// The SHA-256 of `args` as canonical JSON ([`clax_store::bot_runs::args_hash`]).
+pub use clax_store::bot_runs::args_hash;
 
 /// The call one operation is, for the host.
 #[derive(Clone, Debug)]

@@ -1041,13 +1041,8 @@ fn observed_entry(model: &str, ks: KeySource, u: Usage, streamed: usize, rates: 
     e
 }
 
-/// Script compute in the line's base, MiB·ms: CPU time at the configured
-/// memory limit, rounded up.
-#[must_use]
-pub fn compute_qty(cpu_us: u64, memory_mib: u32) -> i64 {
-    let q = (u128::from(cpu_us) * u128::from(memory_mib)).div_ceil(1000);
-    i64::try_from(q).unwrap_or(i64::MAX)
-}
+/// Script compute in the line's base ([`clax_store::credits::compute_qty`]).
+pub use clax_store::credits::compute_qty;
 
 /// The per-step lines every step charges beside its own: the harness fee
 /// on step 1, and (on the hosted Worker) its requests and storage.

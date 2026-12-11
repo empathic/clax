@@ -21,6 +21,7 @@ members = [
     "crates/clax-surface",
     "crates/clax-stack",
     "crates/clax-pack",
+    "crates/clax-pack-run",
     "crates/clax-bot-js",
     "crates/clax-bot",
     # Patched copies of third-party crates, under names of their own
@@ -57,6 +58,7 @@ default-members = [
     "crates/clax-surface",
     "crates/clax-stack",
     "crates/clax-pack",
+    "crates/clax-pack-run",
     "crates/clax-bot-js",
     "crates/clax-bot",
     "third_party/clax-rquickjs-sys",

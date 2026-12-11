@@ -23,6 +23,7 @@ RELEASE_FILES = [
     "//crates/clax-hooks:Cargo.toml",
     "//crates/clax-http:Cargo.toml",
     "//crates/clax-mcp:Cargo.toml",
+    "//crates/clax-pack-run:Cargo.toml",
     "//crates/clax-pack:Cargo.toml",
     "//crates/clax-realtime:Cargo.toml",
     "//crates/clax-rt:Cargo.toml",

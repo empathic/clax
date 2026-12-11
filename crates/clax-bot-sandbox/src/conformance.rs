@@ -74,6 +74,9 @@ pub struct Expect {
     pub logs: Option<Vec<String>>,
     /// The error's kind and a text its message contains.
     pub error: Option<(ErrorKind, &'static str)>,
+    /// The error's [`crate::ScriptError::code`] (checked when `error` is
+    /// not `None`): an uncaught host error's code, else `None`.
+    pub code: Option<&'static str>,
 }
 
 /// One script, the calls it must make, and what it must end with.
@@ -123,6 +126,7 @@ fn ok(value: Value) -> Expect {
         value: Some(value),
         logs: None,
         error: None,
+        code: None,
     }
 }
 
@@ -131,6 +135,7 @@ fn none() -> Expect {
         value: None,
         logs: None,
         error: None,
+        code: None,
     }
 }
 
@@ -139,6 +144,15 @@ fn fails(kind: ErrorKind, contains: &'static str) -> Expect {
         value: None,
         logs: None,
         error: Some((kind, contains)),
+        code: None,
+    }
+}
+
+/// An uncaught host error of `code`, its message containing `contains`.
+fn host_fails(code: &'static str, contains: &'static str) -> Expect {
+    Expect {
+        code: Some(code),
+        ..fails(ErrorKind::HostError, contains)
     }
 }
 
@@ -259,7 +273,58 @@ pub fn cases() -> Vec<Case> {
     all.extend(script_ops());
     all.extend(refused_ops());
     all.extend(parking());
+    all.extend(clax_error());
+    all.extend(stacks());
     all
+}
+
+/// What a stack hands a script: a string, never a function of the
+/// sandbox's own (`Error.prepareStackTrace` is fixed at `undefined`).
+fn stacks() -> Vec<Case> {
+    vec![
+        Case {
+            calls: vec![call("echo", json!([1]), json!("from the host"))],
+            ..case(
+                "no_stack_hands_a_script_a_function",
+                r#"const out = [];
+const pending = clax.echo(1);
+Error.prepareStackTrace = (e, frames) => frames.map((f) => f.getFunction());
+out.push(typeof new Error("x").stack, Error.prepareStackTrace === undefined);
+for (const d of [{ value: (e, f) => f }, { set(v) {} }]) {
+  try { Object.defineProperty(Error, "prepareStackTrace", d); out.push("defined") } catch (e) { out.push(e instanceof TypeError) }
+}
+Object.defineProperty(TypeError, "prepareStackTrace", { value: (e, frames) => frames, configurable: true });
+out.push(typeof new TypeError("x").stack);
+if (typeof Error.captureStackTrace === "function") { const o = {}; Error.captureStackTrace(o); out.push(typeof o.stack) } else out.push("string");
+out.push(await pending);
+return out"#,
+                ok(json!([
+                    "string",
+                    true,
+                    true,
+                    true,
+                    "string",
+                    "string",
+                    "from the host"
+                ])),
+            )
+        },
+        case(
+            "a_stack_hook_leaves_error_lines_as_they_were",
+            r#"Error.prepareStackTrace = () => "forged";
+throw new Error("x")"#,
+            fails(ErrorKind::Thrown, "Error: x (line 2)"),
+        ),
+    ]
+}
+
+/// A script's `clax` has no `clax.error`: only a library's has one.
+fn clax_error() -> Vec<Case> {
+    vec![case(
+        "a_script_s_clax_has_no_error",
+        r#"return [typeof clax.error, "error" in clax]"#,
+        ok(json!(["undefined", false])),
+    )]
 }
 
 /// Runs that park on a call the host has no answer to, and scripts that
@@ -738,6 +803,42 @@ fn determinism() -> Vec<Case> {
         Case {
             determinism: det,
             ..case(
+                "a_determined_scripts_performance_is_the_frozen_clock",
+                "const a = performance.now(); let s = 0; for (let i = 0; i < 300000; i++) s += i;\n\
+                 return [a, performance.now(), performance.timeOrigin, performance.timeOrigin + performance.now() === Date.now(),\n\
+                 typeof performance.mark, typeof performance.measure, Object.isFrozen(performance)];",
+                ok(json!([
+                    0,
+                    0,
+                    1_700_000_000_000i64,
+                    true,
+                    "undefined",
+                    "undefined",
+                    true
+                ])),
+            )
+        },
+        Case {
+            determinism: det,
+            ..case(
+                "a_determined_script_formats_the_frozen_time_by_default",
+                "if (typeof Intl !== \"object\") return [\"11/14/2023\", \"2023\"];\n\
+                 const f = new Intl.DateTimeFormat(\"en-US\", { timeZone: \"UTC\" });\n\
+                 return [f.format(), f.formatToParts().find((p) => p.type === \"year\").value];",
+                ok(json!(["11/14/2023", "2023"])),
+            )
+        },
+        Case {
+            determinism: det,
+            ..case(
+                "a_determined_script_has_no_unseeded_random_bytes",
+                "return typeof crypto;",
+                ok(json!("undefined")),
+            )
+        },
+        Case {
+            determinism: det,
+            ..case(
                 "a_determined_script_sees_a_frozen_clock",
                 "const a = Date.now(); for (let i = 0; i < 100000; i++) {}\n\
                  return [a, Date.now(), new Date().getTime(), new Date(5).getTime(),\n\
@@ -952,10 +1053,7 @@ return out"#,
             ..case(
                 "an_uncaught_host_error_ends_the_script",
                 r#"await clax.files.read("missing"); return 1"#,
-                fails(
-                    ErrorKind::HostError,
-                    "HostError not_found: no such file: missing",
-                ),
+                host_fails("not_found", "HostError not_found: no such file: missing"),
             )
         },
         Case {
@@ -1470,6 +1568,12 @@ pub async fn check(sandbox: &dyn Sandbox, case: &Case) -> Result<ScriptOutcome, 
                     "error {got:?}, expected {kind:?} containing {contains:?}"
                 ));
             }
+            if got.code.as_deref() != case.expect.code {
+                problems.push(format!(
+                    "error code {:?}, expected {:?}",
+                    got.code, case.expect.code
+                ));
+            }
             if outcome.value.is_some() {
                 problems.push(format!("a value {:?} beside the error", outcome.value));
             }
@@ -1572,11 +1676,9 @@ mod tests {
 
     #[test]
     fn a_case_expects_invalid_ops_exactly_when_its_list_is_refused() {
+        let own: Vec<String> = OPS.iter().map(|o| (*o).to_string()).collect();
         for case in every_case() {
-            let refused = case
-                .ops
-                .as_ref()
-                .is_some_and(|o| crate::validate_ops(o).is_err());
+            let refused = case.script().ops_or(&own).is_err();
             let expected = matches!(case.expect.error, Some((ErrorKind::InvalidOps, _)));
             assert_eq!(refused, expected, "{}", case.name);
         }
