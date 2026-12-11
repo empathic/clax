@@ -360,9 +360,9 @@ describe("clax Pi extension", () => {
     await b.pi.emit("session_start", { type: "session_start", reason: "startup" }, b.ctx);
     await c.pi.emit("session_start", { type: "session_start", reason: "startup" }, c.ctx);
 
-    const pa = json(await a.pi.callTool("clax_publish", { html: "<title>A</title>", title: "A", description: "Repo A summary" }, a.ctx));
-    const pb = json(await b.pi.callTool("clax_publish", { html: "<title>B</title>", title: "B", description: "Worktree B summary" }, b.ctx));
-    const pc = json(await c.pi.callTool("clax_publish", { html: "<title>C</title>", title: "C" }, c.ctx));
+    const pa = json(await a.pi.callTool("clax_publish", { html: "<title>A</title>", title: "A", contract: "clax@1.0", description: "Repo A summary" }, a.ctx));
+    const pb = json(await b.pi.callTool("clax_publish", { html: "<title>B</title>", title: "B", contract: "clax@1.0", description: "Worktree B summary" }, b.ctx));
+    const pc = json(await c.pi.callTool("clax_publish", { html: "<title>C</title>", title: "C", contract: "clax@1.0" }, c.ctx));
 
     // scope: project from the worktree matches both main repo subdir and linked worktree, not other repo.
     const proj = json(await b.pi.callTool("clax_list", { scope: "project" }, b.ctx));
