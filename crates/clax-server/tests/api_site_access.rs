@@ -621,6 +621,125 @@ async fn a_local_daemons_owner_holds_the_site_and_no_one_else() {
 }
 
 #[tokio::test]
+async fn a_local_owners_top_level_visit_signs_in_through_the_proof_page() {
+    let ts = TestServer::spawn().await;
+    let aid = ts.publish("Doc", &[("index.html", "<p>doc")]).await["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let raw = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    // Open raw: a new tab's navigation of the site, which sends it to the
+    // public host's sign-in with a state in the site's cookie.
+    let r = raw
+        .get(format!("{}/", ts.base))
+        .header(HOST, ts.site_host(&aid))
+        .header(ACCEPT, "text/html")
+        .header("sec-fetch-mode", "navigate")
+        .header("sec-fetch-dest", "document")
+        .header("sec-fetch-site", "same-site")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 302);
+    let to = r.headers()[LOCATION].to_str().unwrap().to_string();
+    let signin = to[to.find("/site-signin?").unwrap()..].to_string();
+    let set = r.headers()[SET_COOKIE].to_str().unwrap().to_string();
+    assert!(!set.contains("Partitioned"), "{set}");
+    let state = set
+        .strip_prefix("clax_site_state=")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    // The site sent the browser on, so its request is same-site, with
+    // the owner cookie and never the proof.
+    let visit = |cookie: Option<String>, dest: &'static str| {
+        let mut req = raw
+            .get(format!("{}{signin}", ts.base))
+            .header(ACCEPT, "text/html")
+            .header("sec-fetch-mode", "navigate")
+            .header("sec-fetch-dest", dest)
+            .header("sec-fetch-site", "same-site");
+        if let Some(c) = cookie {
+            req = req.header(COOKIE, c);
+        }
+        async move { req.send().await.unwrap() }
+    };
+    let cold = visit(None, "document").await;
+    assert_eq!(cold.status(), 401, "no cookie, no page");
+    let framed = visit(Some(ts.owner_cookie()), "iframe").await;
+    assert_eq!(framed.status(), 302, "a frame takes the shell's code");
+    assert_eq!(framed.headers()[LOCATION], format!("/a/{aid}"));
+    let r = visit(Some(ts.owner_cookie()), "document").await;
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.headers()["cache-control"], "no-store");
+    let csp = r.headers()["content-security-policy"]
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        csp.starts_with("default-src 'none'; script-src 'nonce-")
+            && csp.ends_with("frame-ancestors 'none'"),
+        "{csp}"
+    );
+    let html = r.text().await.unwrap();
+    assert!(
+        html.contains(&format!(
+            "data-code=\"/api/artifacts/{aid}/site-code\" data-next=\"/\" data-state=\"{state}\""
+        )),
+        "{html}"
+    );
+    assert!(
+        html.contains(clax_http::local_trust::PROOF_HEADER)
+            && html.contains(clax_http::local_trust::PROOF_STORAGE_KEY),
+        "{html}"
+    );
+    // Its script's fetch: this origin's, with the proof, for a code bound
+    // to the visit's state, not partitioned.
+    let src: Value = raw
+        .post(format!("{}/api/artifacts/{aid}/site-code", ts.base))
+        .header(COOKIE, ts.owner_cookie())
+        .header(clax_http::local_trust::PROOF_HEADER, ts.owner_proof())
+        .header(ORIGIN, &ts.base)
+        .header("sec-fetch-site", "same-origin")
+        .json(&json!({"next": "/", "state": state, "partitioned": false}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let src = src["src"].as_str().unwrap();
+    let r = raw
+        .get(format!(
+            "{}{}",
+            ts.base,
+            &src[src.find("/_clax/session").unwrap()..]
+        ))
+        .header(HOST, ts.site_host(&aid))
+        .header(COOKIE, format!("clax_site_state={state}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.headers()[LOCATION], "/");
+    let sets: Vec<String> = r
+        .headers()
+        .get_all(SET_COOKIE)
+        .iter()
+        .map(|v| v.to_str().unwrap().to_string())
+        .collect();
+    assert!(
+        sets.iter()
+            .any(|c| c.contains("SameSite=Lax") && !c.contains("Partitioned")),
+        "{sets:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_frame_starts_its_handshake_with_a_state_the_shell_binds_its_code_to() {
     let ts = TestServer::spawn().await;
     let aid = ts.publish("Doc", &[("index.html", "<p>doc")]).await["artifact"]["id"]
