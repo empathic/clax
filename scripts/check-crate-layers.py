@@ -69,8 +69,10 @@ ALLOWED = {
     "clax-hooks": CORE,
     "clax-realtime": STORE,
     "clax-http": REALTIME | SAMPLE | BOT,
-    # The native sandbox, optional (`native-sandbox`).
-    "clax-server": HTTP | MCP | {"clax-bot-js"},
+    # The native sandbox, optional (`native-sandbox`); the packs' version
+    # check and tests (`src/packs.rs`, `src/pack_tests.rs`), which validate
+    # packs and run their cases.
+    "clax-server": HTTP | MCP | {"clax-bot-js", "clax-pack", "clax-pack-run"},
     # The commands read surface definitions themselves (`clax bot surface`)
     # and check a clax's packs (`clax pack check`), which needs no daemon:
     # clax-surface depends on no workspace crate, clax-pack on the core,

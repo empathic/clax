@@ -2399,30 +2399,37 @@ ordinary file diff.
 
 ### 9.2 Tests
 
-A version is published only when its packs pass. A publish that carries a
-pack runs that pack's library tests (section 7) before it accepts the
-version.
+A version is published only when the packs it brings pass. A pack's
+library tests (section 7) are a check of proposed versions
+(`clax_core::checks`, registered as `packs`;
+docs/superpowers/specs/2026-12-03-proposed-versions-design.md), named
+`packs:<pack>`.
 
-- **Proposed, then published.** A publish that brings a pack in or changes
-  it, with no decided result on this build, is a *proposed version* (a
-  candidate, docs/superpowers/specs/2026-12-03-proposed-versions-design.md):
-  its files are kept apart from the clax's versions while its tests run,
-  outside everything else the clax is doing, and it becomes the next
-  version when they pass and the version it was based on is still the
-  current one (else it is refused, `conflict` when another version came
-  first). The clax's current version, page and pack, keeps serving
-  meanwhile. Whoever published sees it above the current version while it
-  checks, and a refused one with its reason and first failing case. A
-  publish through the API waits for the outcome and answers as below; one
-  sent with `Prefer: respond-async` is answered 202 with the candidate at
-  once. A ClaxBot run's `draft.publish` waits too: the run is parked while
-  the tests run, holding no isolate, and its script is answered the version
-  or the refusal below. A version with no new or changed pack to test is
-  published at once.
-
-- **Refused with the failures.** If a test fails, the publish is refused with
-  `tests_failed`, naming each failing case, what was expected and what came
-  back, and the documents' difference. Whoever published fixes the pack and
+- **Proposed, then published.** Every update of a clax is a proposal. One
+  that brings a pack in or changes it, with no passed result on this
+  build, is kept as a *candidate*: its files are kept apart from the
+  clax's versions while the pack's tests run, outside everything else the
+  clax is doing, and it becomes the next version when they pass and the
+  version it was based on is still the current one (else it is refused,
+  `conflict` when another version came first). The clax's current
+  version, page and pack, keeps serving meanwhile. A publish through the
+  API waits for the outcome and answers as below; one sent with
+  `Prefer: respond-async` is answered 202 with the candidate at once. A
+  ClaxBot run's `draft.publish` waits too. A proposal with no new or
+  changed pack to test, or whose packs have passed on this build, is
+  published at once. A pack the version it is based on carries at the
+  same hash is never judged again: whatever its result on this build, it
+  never refuses a version, so the clax still takes versions (page edits,
+  restores) that leave the pack unchanged.
+- **Refused with the failures.** If a test fails, the check is `failed`
+  and the proposal is refused `check_failed` (400), naming `packs:<pack>`.
+  The check's detail names the pack, its hash, the build, how many cases
+  passed of how many, and the cases that failed or could not be decided:
+  `{pack, hash, build, passed, total, failed: [names], inconclusive:
+  [names], more?}` (at most `clax_server::pack_tests::SUMMARY_NAMES`
+  names, the rest counted in `more`), and nothing of a case's values,
+  documents or logs, which a check's detail never holds. The whole report
+  is kept with the result (below). Whoever published fixes the pack and
   publishes again. The previous version stays the artifact's current one,
   page and pack together.
 - **Failed, inconclusive.** Only an assertion that does not hold is a
@@ -2430,62 +2437,37 @@ version.
   still cannot be decided it is inconclusive. So is a test not started when
   the suite's time is spent: the publish's own deadline less the longest
   two attempts of one test may take (its CPU limit times the sandbox's
-  watchdog factor), so the publish answers before its deadline. A version
-  with an inconclusive test is refused `tests_inconclusive`, which says why.
-  Nothing accepts undecided tests: the person fixes the case or the
-  library, or publishes again when the suite can be decided (a publish
-  runs again a pack whose kept result is inconclusive or absent). A busy
-  machine can delay a publish and never fail a pack.
-- **Drafts are versions:** their packs' tests run too, which is how an
-  agent sees a failure before it publishes the app.
+  watchdog factor), from when the proposal was made. A pack with an
+  inconclusive test and no failed one is an `inconclusive` check, and the
+  proposal is refused `check_inconclusive` (400). Nothing accepts
+  undecided tests: the person fixes the case or the library, or publishes
+  again when the suite can be decided (a proposal runs again a pack whose
+  kept result is inconclusive or absent).
+- **Not every version is a proposal.** A creation, a fork, a pushed
+  commit, a job's publish step, a draft's first version and a live page's
+  snapshot are made directly, as the proposals design says: their packs
+  pass the static checks of section 11 and run no test. Such a pack is
+  undecided on this build, and binds into no new run until its tests pass
+  (see "A new Clax build" below, which decides it the same way).
 - **Who pays.** Test compute is metered like any other compute: each
-  pack's cases' compute, measured as a library call's (8.9), is charged
-  on the pack's tests line `tests.compute.<pack>`
+  pack's cases' compute, measured as a library call's (8.9), is the
+  check's cost on the pack's tests line `tests.compute.<pack>`
   (`clax_store::credits::tests_line`; priced as `tests.compute`, else as
-  `script.compute`) to the suite's payer (`clax_core::packs::Payer`).
-  A pack the version brings (new, or changed by it) is judged for the
-  version and paid for by the person a publish acts for (an agent
-  publishes for its person); for a ClaxBot run's `draft.publish`, that
-  run on its step; for a version Clax makes itself, whoever answers for
-  the clax (on a hosted Clax its maker, on a person's own the owner). A
-  payer whose week's credits are used up is refused `credits_exhausted`
-  before any case runs, and the version is not published. A pack the
-  clax's current version carries, unchanged by the publish, whose kept
-  result on this build is undecided or missing, runs again at each
-  publish, charged to whoever answers for the clax, never to another
-  person who published; when they cannot be charged it is not run, the
-  version publishes and the pack stays undecided and unbound. A ClaxBot
-  run's `draft.publish` does not run it either, in the same way. Its
-  result never refuses the version. The one background suite a new build starts (9.1) is charged
-  to whoever answers for the clax; when they cannot be charged it is not
-  started and the next request that finds no result tries again. On a
-  person's own key the charge follows the line's `applies`, as a library
-  call's does. A decided kept result runs nothing and charges nothing.
-  `clax pack test` runs the cases in
-  the developer's own process and charges no one.
-- **The refusal.** `tests_failed` (400) when a case failed;
-  `tests_inconclusive` (409) when none failed and one could not be
-  decided. Its message names each pack and the cases that did not pass
-  (`packs/board: 1 of 2 tests failed (move-to-doing)`), and its error
-  object lists them under `packs`: `{pack, hash, build, passed, total,
-  cases, more?}`, each case `{name, test, status, why?, expected,
-  got, documents: {missing, unexpected, differ: [{path, expected, got}]},
-  logs, cut?}`. Each value, message and log line is cut to 4 KiB
-  (`clax_pack_run::MESSAGE_BYTES`; a value over it is its JSON text, cut,
-  in a string ending `…`), the whole to
-  `clax_server::pack_tests::DETAIL_BYTES`; what is left out is counted in
-  `more` (cases) and `cut` (a case's documents and logs). A ClaxBot
-  script's `draft.publish` gets the same code, `tests_failed` or
-  `tests_inconclusive` (both declared by the operation, so a script can
-  catch either by `e.code`), its text the code, the message,
-  then a line for each case (`board/move-to-doing: expected result {…}, got
-  result {…}; differs cards/c1: …`), cut to
-  `clax_bot::host::PACK_REFUSAL_BYTES`; a pushed commit's
-  `version.push_refused` record keeps the code and the cases that fit in
-  `clax_store::pushes::PUSH_REFUSAL_DETAIL_BYTES`. A version refused by
-  the static checks of section 11 is 400 `invalid_pack`, its error object
-  listing `refusals: [{file, place, code, message}]`; `draft.publish` gets
-  it as `invalid` in the same way.
+  `script.compute`), charged to the person the proposal is for (an agent
+  publishes for its person; a ClaxBot run's `draft.publish` for its
+  person). A proposer whose week's credits are used up is refused
+  `credits_exhausted` before the check runs. A suite decided in the
+  background (below) is charged to whoever answers for the clax (on a
+  hosted Clax its maker, on a person's own the owner); when they cannot be
+  charged it is not started and the next request that finds no result
+  tries again. On a person's own key the charge follows the line's
+  `applies`, as a library call's does. A decided kept result runs nothing
+  and charges nothing. `clax pack test` runs the cases in the developer's
+  own process and charges no one.
+- **Invalid packs.** A version refused by the static checks of section 11
+  is 400 `invalid_pack`, its error object listing `refusals: [{file,
+  place, code, message}]`. A proposal is refused so before anything of it
+  is kept: no candidate is made.
 - **Kept by hash, API version and Clax build.** A result is kept under
   `(pack hash, Pack API major.minor, Clax build)`, so a publish that carries
   an unchanged pack does not run its tests again on the same build. The
@@ -2516,8 +2498,8 @@ version.
   own engine's build (`workers-v8`), which no QuickJS build reads, nor the
   other way round. A build with no sandbox
   (Android, iOS, or `native-sandbox` off) decides no
-  case, so a version whose pack has a library test is refused
-  `tests_inconclusive` there, every time: such a build publishes packs
+  case, so a proposal whose pack has a library test is refused
+  `check_inconclusive` there, every time: such a build publishes packs
   with no library test only.
 - **Hosted Clax.** A native daemon in hosted mode checks, tests, records
   and binds packs as a local one does, its clax's maker in the owner's
@@ -2827,8 +2809,8 @@ A pack of the clax's current version whose tests have not passed on this
 build of Clax is not bound into a new thread run: it is among the packs left out, with `tests_failed`
 when they failed here and `tests_inconclusive` until they pass (9.2).
 
-A version is refused when its packs' tests do not pass (9.2): `tests_failed`
-(400) and `tests_inconclusive` (409), on every way a version is made.
+A proposal is refused when the packs it brings do not pass their tests
+(9.2): `check_failed` or `check_inconclusive` (400), naming `packs:<pack>`.
 
 ### 11.3 When a library is called (section 8)
 

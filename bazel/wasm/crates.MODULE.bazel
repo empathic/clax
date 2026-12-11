@@ -138,6 +138,7 @@ crate.spec(default_features = False, features = [], package = "oxc-miette-derive
 crate.spec(default_features = False, features = [], package = "oxc_allocator", repositories = ["crates_wasm"], version = "=0.139.0")
 crate.spec(default_features = False, features = ["default"], package = "oxc_ast", repositories = ["crates_wasm"], version = "=0.139.0")
 crate.spec(default_features = False, features = [], package = "oxc_ast_macros", repositories = ["crates_wasm"], version = "=0.139.0")
+crate.spec(default_features = False, features = ["default"], package = "oxc_ast_visit", repositories = ["crates_wasm"], version = "=0.139.0")
 crate.spec(default_features = False, features = ["assert_unchecked", "default", "fieldless_enum", "inline_string", "stack"], package = "oxc_data_structures", repositories = ["crates_wasm"], version = "=0.139.0")
 crate.spec(default_features = False, features = [], package = "oxc_diagnostics", repositories = ["crates_wasm"], version = "=0.139.0")
 crate.spec(default_features = False, features = [], package = "oxc_ecmascript", repositories = ["crates_wasm"], version = "=0.139.0")

@@ -35,6 +35,12 @@
 //!   came from ([`clax_core::model::ForkedFrom`]); version 1's note says it,
 //!   by ID (`Forked from <artifact ID>@v<n>`), as the git commit does, so
 //!   it names nothing the fork's readers may not see.
+//! - The packs the version carries ([`crate::packs`]) are checked again,
+//!   by the store's version check, before anything is copied, and version
+//!   1 records them; a fork of a version whose packs are refused, or of
+//!   one that lists packs on a store with no check, is refused. A fork is
+//!   no proposal: its packs' tests run in the background when a run would
+//!   bind one ([`clax_core::packs::Bindable::Undecided`]).
 //! - The transaction records `artifact.create` with `forked_from
 //!   {artifact_id, n}` and `version.publish` with `source {artifact_id,
 //!   n}` under the caller's context.
@@ -163,6 +169,9 @@ impl Store {
             ));
         };
         let contract = clax_core::contract::root_wire(root);
+        // The packs the version carries, checked again for the fork before
+        // anything is copied (`crate::packs`).
+        let packs = self.fork_packs_to_record(from, n, &id, &files).await?;
         let note = fork_note(from.as_str(), n);
         let meta = self.publisher_meta(person, session_id, None)?;
         let paths: Vec<&str> = files.keys().map(String::as_str).collect();
@@ -258,6 +267,7 @@ impl Store {
                     caps.to_string(),
                 ],
             )?;
+            super::packs::record_in(tx, &id, 1, &packs, &now)?;
             super::inbox::note_version(tx, id.as_str(), 1, session_id, Some(&note), &now)?;
             let a = tx.query_row(
                 &format!("{SELECT} WHERE id = ?1"),

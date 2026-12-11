@@ -42,7 +42,31 @@
 //! [`TOKEN_MARGIN_BP`]; the instance's default rates (`default_rates.*`,
 //! fixed milli-credits per million tokens). With `require_explicit_price`
 //! only the cost line counts. Each charge records which
-//! ([`RateSource`]). Other lines resolve only as lines.
+//! ([`RateSource`]).
+//!
+//! # Library compute
+//!
+//! A pack's library call is charged on its pack's own line,
+//! `library.compute.<pack>` ([`library_line`]), in the unit of script
+//! compute; a call of another pack's library within it is the outer
+//! call's, on the outer pack's line (the Pack API reference, 8.10, "One
+//! budget"). Such a line resolves to the first of: its own cost line, the
+//! cost line [`LINE_LIBRARY_COMPUTE`], the cost line
+//! [`LINE_SCRIPT_COMPUTE`] ([`fallback_line`]). No line is seeded for
+//! them, so library compute is priced as script compute until an admin
+//! makes one. Other lines resolve only as lines.
+//!
+//! # Test compute
+//!
+//! The compute of a pack's test cases, run at a publish or once in the
+//! background on a new build, is charged on its pack's own tests line,
+//! `tests.compute.<pack>` ([`tests_line`]), in the same unit and measured
+//! the same way as library compute. It resolves to the first of its own
+//! cost line, [`LINE_TESTS_COMPUTE`], [`LINE_SCRIPT_COMPUTE`]
+//! ([`fallback_line`]). A suite's charge is a row of its own: on the run
+//! that published, for a ClaxBot run's `draft.publish`, else outside any
+//! run (`run_id` null), to the person who pays for it
+//! (`Store::charge_pack_tests`).
 
 use super::Store;
 use super::bot_settings::{Overrides, Setting, bool_setting_in, int_setting_in, setting_in};
@@ -688,12 +712,17 @@ pub(crate) fn model_rate_in(
 }
 
 /// The rates line `id` charges at on `c` under `ov`: the line's when it
-/// exists, else for a token line ID ([`parse_token_line`]) its model's
-/// rate for its unit ([`model_rate_in`]); `None` otherwise.
+/// exists, else for a library compute line its fallback's
+/// ([`fallback_line`]), else for a token line ID ([`parse_token_line`])
+/// its model's rate for its unit ([`model_rate_in`]); `None` otherwise.
 pub(crate) fn rate_in(c: &Connection, ov: &Overrides, id: &str) -> Result<Option<Rate>> {
     if let Some(line) = line_in(c, id)? {
         let price = int_setting_in(c, ov, Setting::CreditPriceMicroUsd)?;
         return Ok(Some(line_rate(&line, price)));
+    }
+    // Before the token lines: a pack may be named `input` or `output`.
+    if let Some(next) = fallback_line(id) {
+        return rate_in(c, ov, next);
     }
     match parse_token_line(id) {
         Some((model, unit)) => Ok(model_rate_in(c, ov, model, unit)?.map(|r| r.rate)),
@@ -812,6 +841,60 @@ pub const LINE_TOOLPATH_STORAGE: &str = "toolpath.storage";
 pub const LINE_HARNESS_FEE: &str = "harness.run";
 /// The web fetch line's ID.
 pub const LINE_WEB_FETCH: &str = "web.fetch";
+/// The cost line every pack's library compute line resolves to when it
+/// has none of its own ([`library_line`]); itself resolving to
+/// [`LINE_SCRIPT_COMPUTE`] when it does not exist.
+pub const LINE_LIBRARY_COMPUTE: &str = "library.compute";
+
+/// The cost line every pack's tests line resolves to when it has none of
+/// its own ([`tests_line`]); itself resolving to [`LINE_SCRIPT_COMPUTE`]
+/// when it does not exist.
+pub const LINE_TESTS_COMPUTE: &str = "tests.compute";
+
+/// The tests line of pack `pack`: `tests.compute.<pack>`, the compute of
+/// its test cases ([`tests_pack`] reads it back).
+pub fn tests_line(pack: &str) -> String {
+    format!("{LINE_TESTS_COMPUTE}.{pack}")
+}
+
+/// The pack of tests line `line` ([`tests_line`]), or `None` for a line
+/// that is not one.
+pub fn tests_pack(line: &str) -> Option<&str> {
+    line.strip_prefix(LINE_TESTS_COMPUTE)?
+        .strip_prefix('.')
+        .filter(|p| !p.is_empty() && !p.contains('.'))
+}
+
+/// The library compute line of pack `pack`: `library.compute.<pack>`. A
+/// pack's name is one lowercase word (the Pack API reference, 1.3), so
+/// [`library_pack`] reads it back.
+pub fn library_line(pack: &str) -> String {
+    format!("{LINE_LIBRARY_COMPUTE}.{pack}")
+}
+
+/// The pack of library compute line `line` ([`library_line`]), or `None`
+/// for a line that is not one.
+pub fn library_pack(line: &str) -> Option<&str> {
+    line.strip_prefix(LINE_LIBRARY_COMPUTE)?
+        .strip_prefix('.')
+        .filter(|p| !p.is_empty() && !p.contains('.'))
+}
+
+/// The line `line` is priced as when it has no cost line of its own: a
+/// pack's library compute line as [`LINE_LIBRARY_COMPUTE`], a pack's
+/// tests line as [`LINE_TESTS_COMPUTE`], and each of those as
+/// [`LINE_SCRIPT_COMPUTE`]; `None` for every other line.
+pub fn fallback_line(line: &str) -> Option<&'static str> {
+    if line == LINE_LIBRARY_COMPUTE || line == LINE_TESTS_COMPUTE {
+        Some(LINE_SCRIPT_COMPUTE)
+    } else if library_pack(line).is_some() {
+        Some(LINE_LIBRARY_COMPUTE)
+    } else if tests_pack(line).is_some() {
+        Some(LINE_TESTS_COMPUTE)
+    } else {
+        None
+    }
+}
 
 /// Script compute in the line's base, MiB·ms: CPU time at the configured
 /// memory limit, rounded up. A library call's compute is measured the
@@ -1335,8 +1418,9 @@ fn ratio_bp(n: i64, d: i64) -> Option<i64> {
 
 impl Store {
     /// Line `id`'s rates now with the credit price, to snapshot ([`Rate`]):
-    /// the line's, or for a token line ID with no line its model's rate
-    /// for the unit ([`Store::model_rate`]); `None` for neither.
+    /// the line's, for a library compute line with none the line it falls
+    /// back to ([`fallback_line`]), or for a token line ID with no line its
+    /// model's rate for the unit ([`Store::model_rate`]); `None` for none.
     ///
     /// # Errors
     /// The store's.
@@ -3050,6 +3134,203 @@ mod tests {
         );
         // A refused charge writes nothing.
         assert_eq!(st.usage_rows(OWNER, st.now_utc()).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn library_lines_name_their_pack_and_fall_back_to_script_compute() {
+        assert_eq!(library_line("board"), "library.compute.board");
+        assert_eq!(library_pack("library.compute.board"), Some("board"));
+        // A pack named like a token unit is a library line, not a model's.
+        assert_eq!(library_pack("library.compute.input"), Some("input"));
+        for not in [
+            "library.compute",
+            "library.compute.",
+            "library.computer.x",
+            "a.b.c",
+        ] {
+            assert_eq!(library_pack(not), None, "{not}");
+        }
+        assert_eq!(
+            fallback_line("library.compute.board"),
+            Some(LINE_LIBRARY_COMPUTE)
+        );
+        assert_eq!(
+            fallback_line(LINE_LIBRARY_COMPUTE),
+            Some(LINE_SCRIPT_COMPUTE)
+        );
+        assert_eq!(fallback_line(LINE_SCRIPT_COMPUTE), None);
+        assert_eq!(compute_qty(2_000_000, 64), 128_000, "unchanged by its move");
+    }
+
+    /// A pack's tests line names its pack, is no library line, and is
+    /// priced as script compute until an admin makes a line for it.
+    #[test]
+    fn tests_lines_name_their_pack_and_fall_back_to_script_compute() {
+        assert_eq!(tests_line("board"), "tests.compute.board");
+        assert_eq!(tests_pack("tests.compute.board"), Some("board"));
+        assert_eq!(library_pack("tests.compute.board"), None);
+        assert_eq!(tests_pack("library.compute.board"), None);
+        for not in ["tests.compute", "tests.compute.", "tests.computer.x"] {
+            assert_eq!(tests_pack(not), None, "{not}");
+        }
+        assert_eq!(
+            fallback_line("tests.compute.board"),
+            Some(LINE_TESTS_COMPUTE)
+        );
+        assert_eq!(fallback_line(LINE_TESTS_COMPUTE), Some(LINE_SCRIPT_COMPUTE));
+        let (_d, st) = store();
+        let rows = st
+            .charge(
+                OWNER,
+                None,
+                &[Metered::new(tests_line("board"), 128_000, KeySource::Own)],
+            )
+            .unwrap();
+        let script = st
+            .charge(
+                OWNER,
+                None,
+                &[Metered::new(LINE_SCRIPT_COMPUTE, 128_000, KeySource::Own)],
+            )
+            .unwrap();
+        assert_eq!(rows[0].credits_milli, script[0].credits_milli);
+        assert_eq!(rows[0].unit, Unit::CpuGbS);
+    }
+
+    /// The same run charged as before library compute had a line of its
+    /// own (the model's script and a library call, both on script compute)
+    /// and as after (the call on its pack's line) costs the same, row by
+    /// row and in all, at the seeded rates and at an admin's; only an
+    /// admin's line for library compute prices it apart.
+    #[test]
+    fn a_runs_total_is_unchanged_by_charging_library_compute_on_its_own_line() {
+        let (_d, st) = store();
+        let lib = library_line("board");
+        let (script_q, lib_q) = (64 * 2_345, 128 * 77_777);
+        let total = |run: &str| {
+            st.usage_by_run(OWNER, st.now_utc())
+                .unwrap()
+                .into_iter()
+                .find(|u| u.run_id.as_deref() == Some(run))
+                .unwrap()
+                .total
+        };
+        let mut n = 0;
+        let mut compare = |st: &Store| {
+            n += 1;
+            let (before, after) = (format!("before{n}"), format!("after{n}"));
+            let old = st
+                .charge(
+                    OWNER,
+                    Some((&before, 1)),
+                    &[
+                        Metered::new(LINE_SCRIPT_COMPUTE, script_q, KeySource::Own),
+                        Metered::new(LINE_SCRIPT_COMPUTE, lib_q, KeySource::Own),
+                    ],
+                )
+                .unwrap();
+            let new = st
+                .charge(
+                    OWNER,
+                    Some((&after, 1)),
+                    &[
+                        Metered::new(LINE_SCRIPT_COMPUTE, script_q, KeySource::Own),
+                        Metered::new(&lib, lib_q, KeySource::Own),
+                    ],
+                )
+                .unwrap();
+            assert_eq!(new[1].line, lib);
+            for (o, w) in old.iter().zip(&new) {
+                assert_eq!(
+                    (
+                        o.qty,
+                        o.unit,
+                        o.rate_cost_micro_usd,
+                        o.margin_bp,
+                        o.rate_source
+                    ),
+                    (
+                        w.qty,
+                        w.unit,
+                        w.rate_cost_micro_usd,
+                        w.margin_bp,
+                        w.rate_source
+                    )
+                );
+                assert_eq!(
+                    (o.cost_micro_usd, o.credits_milli),
+                    (w.cost_micro_usd, w.credits_milli)
+                );
+            }
+            (before, after)
+        };
+        let (before, after) = compare(&st);
+        let (b, a) = (total(&before), total(&after));
+        assert!(b.credits_milli > 0);
+        assert_eq!(
+            (b.credits_milli, b.cost_micro_usd),
+            (a.credits_milli, a.cost_micro_usd)
+        );
+        // An admin's price for script compute is library compute's too.
+        st.put_cost_line(
+            DAEMON,
+            LINE_SCRIPT_COMPUTE,
+            CostLinePatch {
+                cost_micro_usd: Some(1_000),
+                margin_bp: Some(2_500),
+                ..CostLinePatch::default()
+            },
+        )
+        .unwrap();
+        let (before, after) = compare(&st);
+        let (b, a) = (total(&before), total(&after));
+        assert_eq!(
+            (b.credits_milli, b.cost_micro_usd),
+            (a.credits_milli, a.cost_micro_usd)
+        );
+        // A line of library compute's own prices every pack's apart, and a
+        // pack's own line that pack alone.
+        let line = |id: &str, cost: i64| {
+            st.put_cost_line(
+                DAEMON,
+                id,
+                CostLinePatch {
+                    label: Some("Library compute".into()),
+                    unit: Some(Unit::CpuGbS),
+                    cost_micro_usd: Some(cost),
+                    margin_bp: Some(0),
+                    applies: Some(Applies::Always),
+                    source: Some("test".into()),
+                    ..CostLinePatch::default()
+                },
+            )
+            .unwrap();
+        };
+        line(LINE_LIBRARY_COMPUTE, 5);
+        line("library.compute.sprints", 7);
+        let rows = st
+            .charge(
+                OWNER,
+                None,
+                &[
+                    Metered::new(&lib, lib_q, KeySource::Own),
+                    Metered::new(library_line("sprints"), lib_q, KeySource::Own),
+                    Metered::new(LINE_SCRIPT_COMPUTE, lib_q, KeySource::Own),
+                ],
+            )
+            .unwrap();
+        let costs: Vec<i64> = rows.iter().map(|r| r.rate_cost_micro_usd).collect();
+        assert_eq!(costs, [5, 7, 1_000]);
+        // With neither line, nothing prices library compute.
+        st.delete_cost_line(DAEMON, LINE_LIBRARY_COMPUTE).unwrap();
+        st.delete_cost_line(DAEMON, LINE_SCRIPT_COMPUTE).unwrap();
+        assert!(matches!(
+            st.charge(OWNER, None, &[Metered::new(&lib, 1, KeySource::Own)]),
+            Err(CoreError::Invalid {
+                code: "unknown_cost_line",
+                ..
+            })
+        ));
     }
 
     #[test]

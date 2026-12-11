@@ -951,6 +951,8 @@ dependencies = [
  "clax-hooks",
  "clax-http",
  "clax-mcp",
+ "clax-pack",
+ "clax-pack-run",
  "clax-realtime",
  "clax-rt",
  "clax-sample",
