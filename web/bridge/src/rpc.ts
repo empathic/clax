@@ -6,15 +6,46 @@ import type { BridgeToShell, ShellToBridge } from "./protocol";
 /** How long `use()` waits for a shell that never answers before resolving null. */
 export const USE_TIMEOUT_MS = 10_000;
 
-/** A capability call's rejection: `code` is the contract's error code; extra
- * fields the shell sent (`live`, `paths`, ...) are copied onto the error. */
+/** Each capability's codes that its contract
+ * (web/contract/<name>/1.0/<name>.d.ts) calls transient, or says to retry
+ * after: the same call may succeed if made again. A capability absent here
+ * documents none (the device capabilities' `unavailable` is the device's
+ * lack, not a failure on the way). */
+const TRANSIENT: Readonly<Record<string, readonly string[]>> = {
+  artifact: ["upstream_error"],
+  assets: ["store_unavailable"],
+  comments: ["unavailable", "upstream_error"],
+  db: ["unavailable"],
+  downloads: ["rate_limited"],
+  net: ["timeout", "upstream_error", "unavailable"],
+  room: ["upstream_error", "rate_limited"],
+  sample: ["upstream_error"],
+};
+
+/** The codes of a failure on the way when the capability is not known. */
+const ON_THE_WAY: readonly string[] = ["unavailable", "store_unavailable", "upstream_error"];
+
+/** Whether a rejection `code` of capability `ns` (unknown: undefined) may go
+ * away if the same call is made again. */
+export function retryableIn(ns: string | undefined, code: string): boolean {
+  return (ns === undefined ? ON_THE_WAY : Object.hasOwn(TRANSIENT, ns) ? TRANSIENT[ns] : []).includes(code);
+}
+
+/** A capability call's rejection, the contract's `HostError`
+ * (web/contract/clax/1.0/clax.d.ts): `name` is `"HostError"`, `code` the
+ * contract's error code, `retryable` whether the same call may succeed if
+ * made again (a `retryable` the shell sent, else what capability `ns`'s
+ * contract says of `code`, `retryableIn`); extra fields the shell sent
+ * (`live`, `paths`, ...) are copied onto the error. */
 export class CapabilityError extends Error {
   readonly code: string;
-  constructor(code: string, message: string, extra: Record<string, unknown> = {}) {
+  readonly retryable: boolean;
+  constructor(code: string, message: string, extra: Record<string, unknown> = {}, ns?: string) {
     super(message);
-    this.name = "CapabilityError";
+    this.name = "HostError";
     this.code = code;
-    for (const [k, v] of Object.entries(extra)) if (k !== "name" && k !== "stack") (this as Record<string, unknown>)[k] = v;
+    this.retryable = typeof extra.retryable === "boolean" ? extra.retryable : retryableIn(ns, code);
+    for (const [k, v] of Object.entries(extra)) if (k !== "name" && k !== "stack" && k !== "retryable") (this as Record<string, unknown>)[k] = v;
   }
 }
 
@@ -22,10 +53,10 @@ export class CapabilityError extends Error {
  * bridge (whose `Rpc` rejects calls with its own) and each lazy part are
  * separate builds, each with its own class. */
 export function isCapabilityError(e: unknown): e is CapabilityError {
-  return e instanceof Error && e.name === "CapabilityError" && typeof (e as { code?: unknown }).code === "string";
+  return e instanceof Error && e.name === "HostError" && typeof (e as { code?: unknown }).code === "string";
 }
 
-type Pending = { resolve(v: unknown): void; reject(e: unknown): void };
+type Pending = { ns: string; resolve(v: unknown): void; reject(e: unknown): void };
 
 export class Rpc {
   private seq = 0;
@@ -74,7 +105,7 @@ export class Rpc {
     }
     const id = this.nextId();
     return new Promise((resolve, reject) => {
-      this.calls.set(id, { resolve, reject });
+      this.calls.set(id, { ns, resolve, reject });
       this.send({ type: "clax:call", id, ns, method, args });
     });
   }
@@ -105,7 +136,7 @@ export class Rpc {
         if (m.ok) p.resolve(m.value);
         else {
           const { code, message, ...extra } = m.error;
-          p.reject(new CapabilityError(String(code), String(message), extra));
+          p.reject(new CapabilityError(String(code), String(message), extra, p.ns));
         }
         return;
       }

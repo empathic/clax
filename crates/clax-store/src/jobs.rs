@@ -2438,7 +2438,7 @@ mod tests {
 
     fn request(html: &str, if_version: Option<u32>) -> ValidatedPublish {
         clax_core::publish::validate(
-            serde_json::from_value(json!({
+            serde_json::from_value(json!({"contract": "clax@1.0",
                 "title": "Budget",
                 "if_version": if_version,
                 "files": {"index.html": {"content": html, "encoding": "utf8"}}
@@ -2451,7 +2451,7 @@ mod tests {
     /// [`request`] of a new artifact declaring `caps`.
     fn request_with_caps(html: &str, caps: serde_json::Value) -> ValidatedPublish {
         clax_core::publish::validate(
-            serde_json::from_value(json!({
+            serde_json::from_value(json!({"contract": "clax@1.0",
                 "title": "Budget",
                 "capabilities": caps,
                 "files": {"index.html": {"content": html, "encoding": "utf8"}}
@@ -4532,7 +4532,7 @@ mod tests {
     #[test]
     fn deleting_a_draft_or_an_empty_artifact_takes_its_jobs_and_consents() {
         let (_d, st) = store();
-        let req = serde_json::from_value(json!({
+        let req = serde_json::from_value(json!({"contract": "clax@1.0",
             "title": "Draft",
             "files": {"index.html": {"content": "<main>draft</main>", "encoding": "utf8"}}
         }))

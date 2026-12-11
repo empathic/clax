@@ -25,9 +25,9 @@ ul, ol { padding-left: 20px; }
 <ol id="log"></ol>
 <script>
 (async () => {
-  const room = await claude.use("room");
+  const room = clax.room;
   const status = document.getElementById("status");
-  if (!room) { status.textContent = "unavailable"; return; }
+  if (!(await room.available)) { status.textContent = "unavailable"; return; }
   const who = p => (p.sameTab ? "this tab" : p.isMe ? "your other tab" : "someone else");
   const log = text => { const li = document.createElement("li"); li.textContent = text; document.getElementById("log").append(li); };
   room.onConnection(c => { status.textContent = c ? "connected" : "offline"; });

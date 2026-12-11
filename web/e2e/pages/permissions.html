@@ -18,9 +18,9 @@
 <pre id="state">loading</pre>
 <script>
 (async () => {
-  const permissions = await claude.use("permissions");
+  const permissions = clax.permissions;
   const out = document.getElementById("state");
-  if (!permissions) { out.textContent = "unavailable"; return; }
+  if (!(await permissions.available)) { out.textContent = "unavailable"; return; }
   out.textContent = JSON.stringify(await permissions.state());
   document.getElementById("ask").onclick = async () => { out.textContent = JSON.stringify(await permissions.request()); };
 })();

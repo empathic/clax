@@ -5,10 +5,10 @@
 //
 // http://localhost:<port>/ links to each:
 // - the landing page, a hosted Clax's `/start/`: a stand-in of the shell's
-//   landing chrome around `/start/index.html`, with no `window.claude`;
+//   landing chrome around `/start/index.html`, with no `window.clax`;
 // - a copy on clax.dev, on another hosted Clax and on a local Clax: the page
 //   at the root of a site of its own, `<ID>.localhost:<port>`, as a Clax
-//   serves an artifact, with a stand-in `window.claude` whose `shell`
+//   serves an artifact, with a stand-in `window.clax` whose `shell`
 //   answers `address()` for that Clax (`?origin=` names the hosted or local
 //   one), a signed-in person for `user`, and a `db` kept in memory.
 //
@@ -60,7 +60,7 @@ const TYPES: Record<string, string> = {
 
 const RELOAD = `<script>new EventSource("/__preview/events").onmessage = () => location.reload();</script>`;
 
-/** The stand-in `window.claude` for `copy`: what the page calls of `user`, `db` and `shell`. */
+/** The stand-in `window.clax` for `copy`: what the page calls of `user`, `db` and `shell`, each available. */
 function runtime(copy: Copy): string {
   return `<script>
 (() => {
@@ -88,7 +88,8 @@ function runtime(copy: Copy): string {
       address: async () => ({ origin, url: origin + "/a/" + copy.id, hosted: copy.hosted, public: origin === "https://clax.dev" }),
     },
   };
-  window.claude = { use: async (name) => { if (caps[name]) return caps[name]; throw new Error("no " + name); } };
+  for (const cap of Object.values(caps)) cap.available = Promise.resolve(true);
+  window.clax = caps;
 })();
 </script>`;
 }

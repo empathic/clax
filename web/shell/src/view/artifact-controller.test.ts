@@ -1266,6 +1266,36 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     ctl.dispose();
   });
 
+  it("keeps a linked reply's pending state that the stream brings while the thread is read again after the post", async () => {
+    const link = { remote_id: "r_1", remote: "clax.dev", remote_origin: "https://clax.dev", url: "https://clax.dev/a/abc", origin: "local" as const,
+      remote_version: 1, twin: true, unlinked: false, state: null, error: null };
+    const open = thread("t9", { linked: link });
+    const reply = (state: "pending" | null) => ({ ...open.comments[0], id: "c2", body: "yes", linked: { origin: "local" as const, remote: "clax.dev", author_kind: null, author_name: null, state } });
+    const { ctl, frame } = await started({ threads: [open] });
+    const es = await streamOf(frame);
+    es.emit("ready", {});
+    await vi.waitFor(() => expect(ctl.state.get().threads).toHaveLength(1));
+    const base = fetch as unknown as ReturnType<typeof vi.fn>;
+    // The daemon read the thread again before its write was queued; the
+    // answer is held until the event saying it was queued has come.
+    let answer!: (r: Response) => void;
+    const reread = new Promise<Response>(r => { answer = r; });
+    let reads = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/threads/t9/comments")) return new Response(JSON.stringify({ thread: { ...open, comments: [...open.comments, reply(null)] } }));
+      if (url.endsWith("/threads/t9")) { reads++; return reread; }
+      return base(url, init);
+    }));
+    await ctl.reply(open, "yes");
+    await vi.waitFor(() => expect(reads).toBe(1));
+    es.emit("thread", { type: "thread", artifact_id: ID, thread: { ...open, comments: [...open.comments, reply("pending")] } });
+    await vi.waitFor(() => expect(ctl.state.get().threads[0].comments.at(-1)?.linked?.state).toBe("pending"));
+    answer(new Response(JSON.stringify({ thread: { ...open, comments: [...open.comments, reply(null)] } })));
+    await settled();
+    expect(ctl.state.get().threads[0].comments.map(c => [c.id, c.linked?.state ?? null])).toEqual([["t9c", null], ["c2", "pending"]]);
+    ctl.dispose();
+  });
+
   it("asks a viewer with no name and no token for its name before a reopen, and reopens once it has one", async () => {
     const done = thread("t9", { status: "resolved", resolved_by: "viewer:u_1", resolved_at: "2026-09-30T11:00:00.000Z" });
     const reopened: string[] = [];
@@ -1622,103 +1652,159 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     answer = { may_approve: true, pending_capabilities: null, capabilities_in_force: {} };
     es.emit("permissions", { type: "permissions", artifact_id: ID });
     await vi.waitFor(() => expect(ctl.pending()).toBeNull());
-    expect(ctl.state.get().declarationStale).toBe(false);
     ctl.dispose();
   });
 
-  /** A view whose frame was served `before`; later answers carry `answer.capabilities_in_force`. */
-  async function servedWith(before: Record<string, unknown>) {
-    const answer: { v: Record<string, unknown> } = { v: before };
+  /** A view whose frame was served `before` and has greeted; later answers
+   * carry `answer.v` as `capabilities_in_force` (and `answer.pending` as the
+   * bar's). `posted` is what the shell sends the frame, `assign` every
+   * navigation of the shell. */
+  async function servedWith(before: Record<string, unknown>, pending: unknown = null) {
+    const answer: { v: Record<string, unknown>; pending: unknown; current: number } = { v: before, pending, current: loaded.artifact.current_version };
     const { nav } = await import("../nav");
     const assign = vi.spyOn(nav, "assign").mockImplementation(() => {});
     const started1 = await started({
-      artifact: { capabilities: before, capabilities_in_force: before },
-      routes: url => (url === `/api/artifacts/${ID}` ? { ...loaded, artifact: { ...loaded.artifact, capabilities: { ...answer.v, net: { hosts: ["x.clax.invalid"] } }, capabilities_in_force: answer.v } } : undefined),
+      artifact: { capabilities: before, capabilities_in_force: before, may_approve: true, pending_capabilities: pending },
+      routes: (url, init) => {
+        if (url.endsWith("/capability-approval") && init?.method === "PUT") return { ok: true };
+        return url === `/api/artifacts/${ID}` ? { ...loaded, artifact: { ...loaded.artifact, current_version: answer.current, may_approve: true, pending_capabilities: answer.pending, capabilities: { ...answer.v, net: { hosts: ["x.clax.invalid"] } }, capabilities_in_force: answer.v } } : undefined;
+      },
     });
-    return { ...started1, answer, assign };
+    const win = started1.frame.contentWindow!;
+    const posted: { type: string; id?: string; name?: string; available?: boolean; granted?: boolean }[] = [];
+    win.postMessage = ((m: { type: string }) => { posted.push(m); }) as Window["postMessage"];
+    hello(win);
+    const changes = () => posted.filter(m => m.type === "clax:available").map(m => [m.name, m.available]);
+    /** What the shell answers the frame's `clax:use` of `name` now. */
+    const use = async (name: string) => {
+      const id = `u${posted.length}`;
+      fromFrame(win, { type: "clax:use", id, name });
+      await vi.waitFor(() => expect(posted.some(m => m.type === "clax:use-result" && m.id === id)).toBe(true));
+      return posted.find(m => m.type === "clax:use-result" && m.id === id)!.granted;
+    };
+    return { ...started1, answer, assign, posted, changes, use };
   }
 
-  it("a_permissions_event_that_removes_a_name_reloads_this_view_at_once", async () => {
-    const { ctl, frame, answer, assign } = await servedWith({ shell: {}, db: {} });
-    const es = await streamOf(frame);
-    assign.mockClear();
-    answer.v = { db: {} };
-    es.emit("permissions", { type: "permissions", artifact_id: ID });
-    await vi.waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
-    expect(ctl.state.get().declarationStale).toBe(false);
-    ctl.dispose();
-  });
-
-  it("a_permissions_event_that_only_adds_offers_reload_and_navigates_nowhere", async () => {
-    const { ctl, frame, answer, assign } = await servedWith({ db: {} });
-    const es = await streamOf(frame);
+  it("an_approval_reaches_the_open_page_without_a_reload", async () => {
+    const pending = { version: 2, capabilities: ["shell"], hosts: [], declaration_sha256: "d".repeat(64) };
+    const { ctl, answer, assign, changes, use } = await servedWith({ db: {} }, pending);
+    expect(await use("shell")).toBe(false);
     assign.mockClear();
     answer.v = { db: {}, shell: {} };
-    es.emit("permissions", { type: "permissions", artifact_id: ID });
-    await vi.waitFor(() => expect(ctl.state.get().declarationStale).toBe(true));
+    answer.pending = null;
+    await ctl.approve();
+    await vi.waitFor(() => expect(changes()).toEqual([["shell", true]]));
+    expect(await use("shell")).toBe(true);
+    expect(ctl.pending()).toBeNull();
+    expect(ctl.state.get().approving).toBe(false);
     expect(assign).not.toHaveBeenCalled();
     ctl.dispose();
   });
 
-  it("a_ready_after_a_missed_event_judges_the_declaration_in_force_the_same_way", async () => {
-    const removal = await servedWith({ shell: {}, db: {} });
-    const es1 = await streamOf(removal.frame);
-    removal.assign.mockClear();
-    removal.answer.v = { db: {} };
-    es1.emit("ready", { type: "ready" });
-    await vi.waitFor(() => expect(removal.assign).toHaveBeenCalledTimes(1));
-    removal.ctl.dispose();
-    const addition = await servedWith({ db: {} });
-    const es2 = await streamOf(addition.frame);
-    addition.assign.mockClear();
-    addition.answer.v = { db: {}, shell: {} };
-    es2.emit("ready", { type: "ready" });
-    await vi.waitFor(() => expect(addition.ctl.state.get().declarationStale).toBe(true));
-    expect(addition.assign).not.toHaveBeenCalled();
-    addition.ctl.dispose();
+  it("a_permissions_event_that_removes_a_name_tells_the_page_without_a_reload", async () => {
+    const { ctl, frame, answer, assign, changes, use } = await servedWith({ shell: {}, db: {} });
+    expect(await use("shell")).toBe(true);
+    const es = await streamOf(frame);
+    assign.mockClear();
+    answer.v = { db: {} };
+    es.emit("permissions", { type: "permissions", artifact_id: ID });
+    await vi.waitFor(() => expect(changes()).toEqual([["shell", false]]));
+    expect(await use("shell")).toBe(false);
+    expect(assign).not.toHaveBeenCalled();
+    ctl.dispose();
   });
 
-  it("withdraws_the_reload_offer_when_the_declaration_returns_to_the_one_served", async () => {
-    const { ctl, frame, answer, assign } = await servedWith({ db: {} });
+  it("a_ready_after_a_missed_event_tells_the_page_the_same_way", async () => {
+    const { ctl, frame, answer, assign, changes } = await servedWith({ db: {} });
     const es = await streamOf(frame);
     assign.mockClear();
     answer.v = { db: {}, shell: {} };
+    es.emit("ready", { type: "ready" });
+    await vi.waitFor(() => expect(changes()).toEqual([["shell", true]]));
+    answer.v = { db: {} };
+    es.emit("ready", { type: "ready" });
+    await vi.waitFor(() => expect(changes()).toEqual([["shell", true], ["shell", false]]));
+    expect(assign).not.toHaveBeenCalled();
+    ctl.dispose();
+  });
+
+  it("a_changed_net_host_list_tells_the_page_net_stays_and_fetches_judge_the_new_hosts", async () => {
+    const { ctl, frame, answer, assign, changes, use, posted } = await servedWith({ net: { hosts: ["a.clax.invalid", "b.clax.invalid"] } });
+    const es = await streamOf(frame);
+    assign.mockClear();
+    answer.v = { net: { hosts: ["a.clax.invalid"] } };
+    es.emit("permissions", { type: "permissions", artifact_id: ID });
+    await vi.waitFor(() => expect(changes()).toEqual([["net", true]]));
+    expect(await use("net")).toBe(true);
+    const win = frame.contentWindow!;
+    fromFrame(win, { type: "clax:call", id: "c1", ns: "net", method: "fetch", args: [{ url: "https://b.clax.invalid/x" }] });
+    await vi.waitFor(() => expect(posted.find(m => m.type === "clax:call-result" && m.id === "c1")).toMatchObject({ ok: false, error: { code: "not_declared" } }));
+    // An event that changes nothing in force tells the page nothing.
+    es.emit("permissions", { type: "permissions", artifact_id: ID });
+    await settled();
+    expect(changes()).toEqual([["net", true]]);
+    expect(assign).not.toHaveBeenCalled();
+    ctl.dispose();
+  });
+
+  it("a_name_that_needs_no_approval_added_is_not_told_live_and_offers_reload", async () => {
+    const { ctl, frame, answer, assign, changes } = await servedWith({ shell: {} });
+    const es = await streamOf(frame);
+    assign.mockClear();
+    answer.v = { shell: {}, db: {} };
     es.emit("permissions", { type: "permissions", artifact_id: ID });
     await vi.waitFor(() => expect(ctl.state.get().declarationStale).toBe(true));
-    answer.v = { db: {} };
+    expect(changes()).toEqual([]);
+    expect(assign).not.toHaveBeenCalled();
+    // Back to the declaration served: the offer goes.
+    answer.v = { shell: {} };
     es.emit("permissions", { type: "permissions", artifact_id: ID });
     await vi.waitFor(() => expect(ctl.state.get().declarationStale).toBe(false));
-    expect(assign).not.toHaveBeenCalled();
+    expect(changes()).toEqual([]);
     ctl.dispose();
   });
 
-  it("a_removed_net_host_reloads_while_net_stays_and_a_removal_after_an_addition_reloads", async () => {
-    const hosts = await servedWith({ net: { hosts: ["a.clax.invalid", "b.clax.invalid"] } });
-    const es1 = await streamOf(hosts.frame);
-    hosts.assign.mockClear();
-    hosts.answer.v = { net: { hosts: ["a.clax.invalid"] } };
-    es1.emit("permissions", { type: "permissions", artifact_id: ID });
-    await vi.waitFor(() => expect(hosts.assign).toHaveBeenCalledTimes(1));
-    hosts.ctl.dispose();
-    const both = await servedWith({ db: {}, shell: {} });
-    const es2 = await streamOf(both.frame);
-    both.assign.mockClear();
-    both.answer.v = { db: {}, shell: {}, sample: {} };
-    es2.emit("permissions", { type: "permissions", artifact_id: ID });
-    await vi.waitFor(() => expect(both.ctl.state.get().declarationStale).toBe(true));
-    both.answer.v = { db: {}, sample: {} };
-    es2.emit("permissions", { type: "permissions", artifact_id: ID });
-    await vi.waitFor(() => expect(both.assign).toHaveBeenCalledTimes(1));
-    both.ctl.dispose();
+  it("a_name_that_needs_no_approval_removed_reloads_at_once_and_is_not_told_live", async () => {
+    const { ctl, frame, answer, assign, changes } = await servedWith({ shell: {}, db: {} });
+    const es = await streamOf(frame);
+    assign.mockClear();
+    answer.v = { shell: {} };
+    es.emit("ready", { type: "ready" });
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+    expect(changes()).toEqual([]);
+    ctl.dispose();
   });
 
-  it("declarationMoved_tells_removal_from_addition", async () => {
-    const { declarationMoved } = await import("./artifact-controller");
+  it("a_frame_on_an_older_version_hears_nothing_live_of_the_current_versions_declaration", async () => {
+    const { ctl, frame, answer, assign, changes } = await servedWith({ db: {} });
+    const es = await streamOf(frame);
+    assign.mockClear();
+    // Version 3 is out and its shell was approved; the frame still shows 2.
+    answer.current = 3;
+    answer.v = { db: {}, shell: {} };
+    es.emit("permissions", { type: "permissions", artifact_id: ID });
+    await vi.waitFor(() => expect(ctl.state.get().declarationStale).toBe(true));
+    expect(changes()).toEqual([]);
+    expect(assign).not.toHaveBeenCalled();
+    // Version 3 drops db: the older frame reloads, as before.
+    answer.v = { shell: {} };
+    es.emit("permissions", { type: "permissions", artifact_id: ID });
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+    expect(changes()).toEqual([]);
+    ctl.dispose();
+  });
+
+  it("declarationMoved_tells_removal_from_addition_and_onlyGatedMoved_names_approval_changes", async () => {
+    const { declarationMoved, onlyGatedMoved } = await import("./artifact-controller");
     expect(declarationMoved({ db: {} }, { db: {} })).toBe("same");
     expect(declarationMoved({ db: {} }, { db: {}, shell: {} })).toBe("added");
     expect(declarationMoved({ db: {}, shell: {} }, { db: {} })).toBe("removed");
     expect(declarationMoved({ net: { hosts: ["a", "b"] } }, { net: { hosts: ["a"] } })).toBe("removed");
     expect(declarationMoved({ net: { hosts: ["a"] } }, { net: { hosts: ["a", "b"] } })).toBe("added");
+    expect(onlyGatedMoved({ db: {} }, { db: {}, shell: {}, net: { hosts: ["a"] } })).toBe(true);
+    expect(onlyGatedMoved({ db: {} }, { db: {}, room: {} })).toBe(false);
+    expect(onlyGatedMoved({ comments: {} }, { comments: { composer_only: true } })).toBe(false);
+    expect(onlyGatedMoved({ db: {}, shell: {} }, {})).toBe(false);
   });
 
   it("carries app=1 in its URLs and no other query", async () => {

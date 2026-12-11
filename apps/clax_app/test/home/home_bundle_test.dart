@@ -29,6 +29,8 @@ void main() {
       final m = (await shipped()).manifest;
       expect(m.title, manifest['title']);
       expect(m.icon.word, manifest['icon']);
+      expect(m.contract, manifest['contract']);
+      expect(m.contract, 'clax@1.0', reason: 'served without window.claude');
       expect(m.capabilities, manifest['capabilities']);
       expect(m.capabilities.keys, containsAll(['home', 'db']));
       expect(m.version, greaterThan(manifest['version'] as int));

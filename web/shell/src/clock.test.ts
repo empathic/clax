@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { after, now, wall } from "./clock";
+import { after, closeAfter, now, wall } from "./clock";
 import { PUBLISH_GAP_MS, PUBLISH_PER_MINUTE } from "./caps/artifact";
 import { forgetBudgets, takeSlot } from "./caps/budget";
 import { DOUBLE_CLICK_MS, HINT_MS, SHELL_QUIET_MS } from "./caps/gesture";
@@ -73,6 +73,21 @@ describe("the shell's clock", () => {
     clock().advance(200);
     vi.advanceTimersByTime(200);
     expect(fn).not.toHaveBeenCalled();
+  });
+
+  it("closes a window only when the clock is advanced past it, never on real time", () => {
+    const fn = vi.fn();
+    const cancel = closeAfter(500, fn, "window");
+    vi.advanceTimersByTime(60_000);
+    expect(fn).not.toHaveBeenCalled();
+    expect(clock().dueIn("window")).toBeLessThanOrEqual(500);
+    clock().advance(500);
+    expect(fn).toHaveBeenCalledOnce();
+    const other = vi.fn();
+    closeAfter(500, other)();
+    clock().advance(1000);
+    expect(other).not.toHaveBeenCalled();
+    cancel();
   });
 
   it("keeps its skew in sessionStorage, so a reload of the tab keeps it", () => {

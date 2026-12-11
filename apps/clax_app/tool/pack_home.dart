@@ -7,8 +7,9 @@
 //   pack_home --app <dir> --key <seed file> --version <n> --out <dir> [--dev]
 //
 // `--app` names apps/clax_app. `home/manifest.json` gives the bundle's
-// title, icon word, capabilities, lineage, release key and release series,
-// and the kit files (from `assets/kit/`) the bundle carries under `kit/`;
+// title, icon word, root contract, capabilities, lineage, release key and
+// release series, and the kit files (from `assets/kit/`) the bundle
+// carries under `kit/`;
 // every other file under `home/` is carried as it is. The shipped release
 // is `<release>.<version>`, so each version has a release of its own (an
 // install's "Keep mine" holds one release, home_update.dart). The bundle
@@ -97,6 +98,10 @@ Future<void> main(List<String> args) async {
   ) as Map<String, Object?>;
   final title = m['title'] as String;
   final iconWord = m['icon'] as String?;
+  final contract = switch (m['contract']) {
+    final String c => c,
+    _ => _stop('home/manifest.json names no "contract" (clax@<major>.<minor>)'),
+  };
   final capabilities = (m['capabilities'] as Map).cast<String, Object?>();
   final lineage = (dev ? m['dev_lineage'] : m['lineage']) as String;
   final releaseKey = m['key'] as String;
@@ -145,6 +150,7 @@ Future<void> main(List<String> args) async {
     version: version,
     title: title,
     iconWord: iconWord,
+    contract: contract,
     capabilities: capabilities,
     files: files,
     keySeed: seed,

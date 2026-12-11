@@ -6,7 +6,7 @@
 // never reaches a network (`upstream_error`).
 import type { Frame, Page } from "@playwright/test";
 import { hostChannel, initHost } from "./app-host";
-import { test, expect, type Daemon, api, approve, contentFrame } from "./fixtures";
+import { test, expect, type Daemon, CONTRACT, api, approve, contentFrame } from "./fixtures";
 
 let d: Daemon;
 test.beforeEach(({ daemon }) => { d = daemon; });
@@ -15,14 +15,14 @@ test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 800 }
 const PAGE = `<!doctype html><html><head><title>Forecast</title></head><body><p>forecast</p>
 <script>
 (async () => {
-  const net = await claude.use("net");
+  const net = clax.net;
   window.go = () => net.fetch("https://api.clax.invalid/today").then(r => "status:" + r.status, e => e.code);
-  window.ready = net !== null;
+  window.ready = await net.available;
 })();
 </script></body></html>`;
 
 async function openApp(page: Page, title: string, hosts = ["api.clax.invalid"]): Promise<{ id: string; frame: Frame }> {
-  const { artifact } = await api(d.base, d.token, "/api/artifacts", { method: "POST", body: JSON.stringify({ title, capabilities: { net: { hosts } }, files: { "index.html": { content: PAGE, encoding: "utf8" } } }) }) as { artifact: { id: string } };
+  const { artifact } = await api(d.base, d.token, "/api/artifacts", { method: "POST", body: JSON.stringify({ title, contract: CONTRACT, capabilities: { net: { hosts } }, files: { "index.html": { content: PAGE, encoding: "utf8" } } }) }) as { artifact: { id: string } };
   // Approved, then the grant approving made revoked: the page asks again.
   await approve(d.base, d.token, artifact.id);
   await api(d.base, d.token, `/api/artifacts/${artifact.id}/net-grants`, { method: "DELETE" });

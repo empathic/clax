@@ -383,6 +383,7 @@ async function main() {
     let base = w.base;
     const page = "<title>Tide tables</title><main><h2>Tide tables</h2><p>High water at 06:12.</p></main>";
     const { artifact } = await ok(base, "POST", "/api/artifacts", {
+      contract: "clax@1.0",
       title: "Tide tables", files: { "index.html": { content: page, encoding: "utf8" } },
     });
     const aid = artifact.id;
@@ -509,6 +510,7 @@ async function main() {
     // 5. ClaxBot on the web, started after the restart: the fixtures
     // loaded before it were kept.
     const wid = (await ok(base, "POST", "/api/artifacts", {
+      contract: "clax@1.0",
       title: "Tide sources", files: { "index.html": { content: page, encoding: "utf8" } },
     })).artifact.id;
     const webOf = (u) => u.totals.filter((t) => t.line.startsWith("web."));
@@ -578,6 +580,7 @@ async function main() {
     await ok(base, "PUT", "/api/admin/web", { search: { enabled: true }, fetch: { enabled: true } });
     await ok(base, "PUT", "/api/me/bot", { web: true });
     const bid = (await ok(base, "POST", "/api/artifacts", {
+      contract: "clax@1.0",
       title: "Local tides", files: { "index.html": { content: page, encoding: "utf8" } },
     })).artifact.id;
     const bt = await thread(base, bid, "Read the local tides at https://tides.example/today.html");

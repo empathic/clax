@@ -18,13 +18,20 @@ dark mode, and on a phone:
 - Browser storage (`localStorage`, `sessionStorage`, IndexedDB) is optional
   convenience only. Wrap every read and write in `try/catch` and make the page
   render correctly without it.
-- `window.claude.use(name)` is the entry point for runtime capabilities (see
-  "Runtime capabilities"). It resolves `null` for undeclared names (other than
-  `permissions` and `user`) and outside the viewer, except that `db`, `assets`,
-  `user` and `room` also work on the artifact's own site opened directly in a
-  browser (in the Clax app a room's `join` rejects `capability_disabled`: the
-  app opens no WebSocket), so pages must handle `null` and errors and work
-  without them.
+- `window.clax` is the entry point for runtime capabilities (see "Runtime
+  capabilities"): `clax.db`, `clax.user` and every other capability are
+  there before any page script runs, and `await clax.<name>.available`
+  says whether this view can run one. It is `false` for undeclared names
+  (other than `permissions` and `user`) and outside the viewer, except that
+  `db`, `assets`, `user` and `room` also work on the artifact's own site
+  opened directly in a browser (in the Clax app a room's `join` rejects
+  `capability_disabled`: the app opens no WebSocket), so pages must handle
+  `false` and errors and work without them. Declare no top-level `clax` of
+  your own: it hides `window.clax`.
+- Every version declares the root contract its page is written against,
+  `clax@1.0`, as `"contract"` in its `clax.json` (a publish writes it from
+  its `contract` argument, and a later version carries the previous one's);
+  a version that would have none is refused `contract_required`.
 - Supporting files (stylesheets, scripts, images, data) are referenced with
   relative paths, for example `<link rel="stylesheet" href="style.css">`, and
   published under the same relative path in `files`. Do not use absolute

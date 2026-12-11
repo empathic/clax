@@ -532,7 +532,7 @@ done
 # The section documents room and sample (phase 5), and no copy still says
 # they are not available.
 rc="$(section "${skill_copies[0]}" "Runtime capabilities")"
-if echo "$rc" | tr '\n' ' ' | grep -F '`comments`, `assets`, `room`, `sample`)' >/dev/null; then pass "the Runtime capabilities contract list names room and sample"
+if echo "$rc" | tr '\n' ' ' | grep -F '`comments`, `assets`, `room`, `sample`,' >/dev/null; then pass "the Runtime capabilities contract list names room and sample"
 else fail "the Runtime capabilities contract list does not name \`room\` and \`sample\`"; fi
 if echo "$rc" | grep '^- `room`' >/dev/null; then pass "the Runtime capabilities section has a room bullet"
 else fail "the Runtime capabilities section has no '- \`room\`' bullet"; fi
@@ -541,6 +541,19 @@ else fail "the Runtime capabilities section has no '- \`sample\`' bullet"; fi
 if grep -qF 'Rooms and `sample()` (phase 5)' "${skill_copies[0]}"; then fail "${skill_copies[0]} still says rooms and sample() are not available"
 else pass "${skill_copies[0]} no longer says rooms and sample() are not available"; fi
 if section docs/contract.md "Runtime capabilities" | grep '/_clax/contract/0.3.0/<name>.d.ts' >/dev/null; then pass "the Runtime capabilities section points at /_clax/contract/0.3.0/"; else fail "the Runtime capabilities section does not point at the daemon's /_clax/contract/0.3.0/<name>.d.ts"; fi
+# It teaches contract 1.0: the root's and each capability's files, every
+# one of which the daemon serves (built in from web/contract/<name>/1.0/).
+if section docs/contract.md "Runtime capabilities" | grep -F '/_clax/contract/clax/1.0/clax.d.ts' >/dev/null \
+    && section docs/contract.md "Runtime capabilities" | grep -F '/_clax/contract/<name>/<version>/<name>.d.ts' >/dev/null; then
+    pass "the Runtime capabilities section points at /_clax/contract/clax/1.0/ and /_clax/contract/<name>/<version>/"
+else fail "the Runtime capabilities section does not point at /_clax/contract/clax/1.0/clax.d.ts and /_clax/contract/<name>/<version>/<name>.d.ts"; fi
+for needle in '"contract": "clax@1.0"' '`available`' '`onAvailable(cb)`' '`version`' '"HostError"' '`not_granted`' '`contract_unsupported`' '`window.claude`'; do
+    if echo "$rc" | grep -F -- "$needle" >/dev/null; then pass "the Runtime capabilities section names $needle"
+    else fail "the Runtime capabilities section does not name $needle"; fi
+done
+for name in clax permissions artifact assets comments db downloads user room sample net shell notify share file camera location home; do
+    if [ -f "web/contract/$name/1.0/$name.d.ts" ]; then pass "web/contract/$name/1.0/$name.d.ts exists"; else fail "web/contract/$name/1.0/$name.d.ts is missing"; fi
+done
 for name in claude permissions artifact self assets comments db downloads user files mcp room sample; do
     if [ -f "web/contract/0.3.0/$name.d.ts" ]; then pass "web/contract/0.3.0/$name.d.ts exists"; else fail "web/contract/0.3.0/$name.d.ts is missing"; fi
 done

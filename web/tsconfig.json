@@ -5,5 +5,7 @@
     "noEmit": true, "allowImportingTsExtensions": true, "skipLibCheck": true, "types": ["vite/client", "node", "chrome"],
     "baseUrl": ".", "paths": { "clax-bridge-parts": ["bridge/src/parts-url.ts"] }
   },
-  "include": ["shell/src", "shell/test-setup.ts", "bridge/src", "bridge/test", "extension", "sdk", "overlay", "e2e", "perf", "reel", "scripts", "lint"]
+  "include": ["shell/src", "shell/test-setup.ts", "bridge/src", "bridge/test", "extension", "sdk", "overlay", "e2e", "perf", "reel", "scripts", "lint"],
+  // Each compiles in its own tsconfig (bridge/test/tsconfig.polyfill-*.json).
+  "exclude": ["bridge/test/*.types.ts"]
 }

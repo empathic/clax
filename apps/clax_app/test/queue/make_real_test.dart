@@ -80,6 +80,7 @@ void main() {
           utf8.encode(
             jsonEncode({
               'title': 'Todo',
+              'contract': 'clax@1.0',
               'files': {
                 'index.html': {'content': page},
                 'logo.png': {'content': base64Encode(logo), 'encoding': 'base64'},

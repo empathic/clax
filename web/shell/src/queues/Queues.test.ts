@@ -193,9 +193,95 @@ describe("Queues", () => {
     type(m.root.querySelector('input[name="person"]'), "zz");
     await settle();
     expect(m.root.querySelector(".pick [role=status]")!.textContent).toContain("Only the owner and connected people can be added");
+    // A local Clax has no GitHub sign-in: nothing is offered by login.
+    expect([...m.root.querySelectorAll("button")].some(b => b.textContent?.startsWith("Add @"))).toBe(false);
     answer({ people: [{ public_id: "p9", name: "Mo" }] });
     await settle();
     expect(m.root.querySelector('[data-found="p9"]')).toBeNull();
+  });
+
+  it("offers a login the search finds no one by, where people sign in with GitHub", async () => {
+    stubFetch(routes({
+      "GET /api/queues/q1/members": { members: [], pending: [], github_logins: true },
+      "GET /api/queues/q1/people?q=zz": { people: [] },
+    }));
+    const m = mount(Queues, {});
+    await settle();
+    click([...m.root.querySelectorAll("button")].find(b => b.textContent === "Manage"));
+    await settle();
+    type(m.root.querySelector('input[name="person"]'), "zz");
+    await settle();
+    expect(m.root.querySelector(".pick [role=status]")!.textContent).toContain("No one connected to this Clax goes by that name. Add @zz by their GitHub login");
+    expect([...m.root.querySelectorAll("button")].some(b => b.textContent === "Add @zz")).toBe(true);
+  });
+
+  it("adds a teammate by @github-login, lists one waiting for their GitHub sign-in, and removes it after confirming, the focus back in the field and the outcome announced", async () => {
+    let pending: unknown[] = [];
+    const members = [{ public_id: "p1", name: "Alex", role: "admin", maker: true, owner: false }];
+    const calls = stubFetch(routes({
+      "GET /api/queues/q1/members": () => ({ members, pending, github_logins: true }),
+      "PUT /api/queues/q1/members": (b: { github_login: string; role: string }) => {
+        pending = [{ id: "i1", github_login: b.github_login, role: b.role, created_at: "2026-11-25T10:00:00Z" }];
+        return [201, { invite: pending[0] }];
+      },
+      "DELETE /api/queues/q1/members/pending/i1": () => { pending = []; return {}; },
+    }));
+    vi.stubGlobal("confirm", () => true);
+    const m = mount(Queues, {});
+    await settle();
+    click([...m.root.querySelectorAll("button")].find(b => b.textContent === "Manage"));
+    await settle();
+    type(m.root.querySelector('input[name="person"]'), "@Octo-Cat");
+    await settle();
+    // An `@login` searches no one by name.
+    expect(calls.some(c => c.url.includes("/people?q="))).toBe(false);
+    expect(m.root.querySelector(".pick [role=status]")!.textContent).toContain("Add @octo-cat by their GitHub login");
+    await flush(() => { const s = m.root.querySelector<HTMLSelectElement>(".add .field select")!; s.value = "admin"; s.dispatchEvent(new Event("change", { bubbles: true })); });
+    const add = [...m.root.querySelectorAll("button")].find(b => b.textContent === "Add @octo-cat") as HTMLButtonElement;
+    expect(add.disabled).toBe(false);
+    click(add);
+    await settle();
+    expect(calls.find(c => c.method === "PUT")).toMatchObject({ url: "/api/queues/q1/members", body: { github_login: "octo-cat", role: "admin" } });
+    const row = m.root.querySelector('[data-pending="octo-cat"]')!;
+    expect(row.querySelector(".who")!.textContent).toBe("@octo-cat · waiting for their GitHub sign-in");
+    expect(row.querySelector(".fixed")!.textContent).toBe("Admin");
+    expect(m.root.querySelector(".part [role=status].hint")!.textContent).toBe("@octo-cat becomes a member when they first sign in here with GitHub.");
+    const field = m.root.querySelector('input[name="person"]') as HTMLInputElement;
+    expect(field.value).toBe("");
+    // The add disabled the focused button: the keyboard is back in the field.
+    expect(document.activeElement).toBe(field);
+    const remove = row.querySelector<HTMLButtonElement>('[aria-label="Remove @octo-cat"]')!;
+    remove.focus();
+    click(remove);
+    await settle();
+    expect(calls.some(c => c.method === "DELETE" && c.url === "/api/queues/q1/members/pending/i1")).toBe(true);
+    expect(m.root.querySelector("[data-pending]")).toBeNull();
+    // The removed row took its button away: the field has the focus, and the
+    // panel's one status line says what happened, replacing the add's.
+    expect(document.activeElement).toBe(field);
+    expect(m.root.querySelectorAll(".part [role=status].hint")).toHaveLength(1);
+    expect(m.root.querySelector(".part [role=status].hint")!.textContent).toBe("Removed @octo-cat.");
+  });
+
+  it("offers no add for text that is no GitHub login, and adds one signed in here as a member at once", async () => {
+    const calls = stubFetch(routes({
+      "GET /api/queues/q1/members": { members: [], pending: [], github_logins: true },
+      "PUT /api/queues/q1/members": [201, { member: { public_id: "p7", name: "Sam", role: "triage", maker: false, owner: false } }],
+    }));
+    const m = mount(Queues, {});
+    await settle();
+    click([...m.root.querySelectorAll("button")].find(b => b.textContent === "Manage"));
+    await settle();
+    type(m.root.querySelector('input[name="person"]'), "@-nope");
+    await settle();
+    expect(([...m.root.querySelectorAll("button")].find(b => b.textContent === "Add member") as HTMLButtonElement).disabled).toBe(true);
+    type(m.root.querySelector('input[name="person"]'), "@sam-lee");
+    await settle();
+    click([...m.root.querySelectorAll("button")].find(b => b.textContent === "Add @sam-lee"));
+    await settle();
+    expect(calls.find(c => c.method === "PUT")?.body).toEqual({ github_login: "sam-lee", role: "triage" });
+    expect(m.root.querySelector(".part [role=status].hint")!.textContent).toBe("Added Sam (@sam-lee).");
+    expect(document.activeElement).toBe(m.root.querySelector('input[name="person"]'));
   });
 
   it("offers New queue only where this browser may make one, and marks a queue it oversees without being a member", async () => {

@@ -327,6 +327,7 @@
         "<thread-1>"
       ],
       "files": [
+        "clax.json",
         "index.html"
       ],
       "if_version": 1,

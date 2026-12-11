@@ -110,10 +110,18 @@ class PromptBuilder {
   /// bytes total at most this; else `index.html` up to this many bytes.
   static const maxInlineBytes = 24 * 1024;
 
+  /// The contract 1.0 type definitions the system prompts carry, in their
+  /// order: `<name>.d.ts`, copied from `web/contract/<name>/1.0/` by
+  /// `scripts/sync-app-prompt.sh`. The root contract (the `clax` global),
+  /// then the capabilities an app's pages use.
+  static const contractTypes = [
+    'clax', 'db', 'home', 'net', 'shell', //
+    'notify', 'share', 'file', 'camera', 'location',
+  ];
+
   /// The tool loop's system prompt: `system.md`, then the synced copies of
-  /// the page contract, the runtime capabilities, `db.d.ts` and
-  /// `clax-extensions.d.ts`, in that order, then the kit's API
-  /// ([kitApiSection]). Loaded once.
+  /// the page contract, the runtime capabilities and the [contractTypes],
+  /// in that order, then the kit's API ([kitApiSection]). Loaded once.
   Future<String> toolSystem() {
     return _toolSystem ??= _loadSystem('system.md')
         .then((t) => '$t\n\n${kitApiSection()}')
@@ -139,14 +147,12 @@ class PromptBuilder {
     final own = await load(ownName);
     final contract = await load('page-contract.md');
     final caps = await load('runtime-capabilities.md');
-    final db = await load('db.d.ts');
-    final ext = await load('clax-extensions.d.ts');
     return [
       own,
       contract,
       caps,
-      '## Type definitions: db.d.ts\n\n```ts\n$db\n```',
-      '## Type definitions: clax-extensions.d.ts\n\n```ts\n$ext\n```',
+      for (final t in contractTypes)
+        '## Type definitions: $t.d.ts\n\n```ts\n${await load('$t.d.ts')}\n```',
     ].join('\n\n');
   }
 

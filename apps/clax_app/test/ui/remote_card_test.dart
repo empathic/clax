@@ -54,6 +54,7 @@ void main() {
     );
     final made = await me.api.createArtifact(
       PublishRequest(
+        contract: appContract,
         title: 'Plant log',
         entries: {'index.html': FileEntry.text('<p>v1</p>')},
       ),

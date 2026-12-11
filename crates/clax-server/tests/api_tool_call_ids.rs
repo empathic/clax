@@ -8,7 +8,8 @@
 //! [`events::tool_call_id`] from stdin as Claude Code writes it, and the
 //! calls it is matched against are made by the shim's own [`CallScope`].
 
-use clax_core::audit::ToolOutcome;
+use clax_core::audit::{ToolCallReport, ToolOutcome};
+use clax_core::working::ManualClock;
 use clax_hooks::events::{self, Daemon};
 use clax_hooks::input::HookInput;
 use clax_mcp::calls::CallScope;
@@ -82,13 +83,11 @@ fn hook_request(hsid: &str, sid: &str, stdin: &str) -> (String, Value) {
 
 /// Makes a tool call as the shim does, ending `ended_ago` before now, and
 /// reports it for session `sid`, naming `artifact` when given; returns its
-/// call ID. The daemon matches a call by its `ended_at` against the wall
-/// clock at a report's arrival (`routes::sessions::tool_call_ids`), so the
-/// call ends on that clock too.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the daemon matches ended_at against its wall-clock arrival: the call ends on that clock"
-)]
+/// call ID. The daemon matches a call by its `ended_at` against a report's
+/// arrival on the store's clock (`routes::sessions::tool_call_ids`), the
+/// test's [`ManualClock`], so the call ends on that clock too: however
+/// long the machine takes between the call and the report, it reads no
+/// time passing.
 async fn report_call(
     ts: &TestServer,
     sid: &str,
@@ -99,11 +98,7 @@ async fn report_call(
 ) -> String {
     let args: Map<String, Value> = serde_json::from_str(args).unwrap();
     let scope = CallScope::begin(tool, Some(&args), None);
-    let mut report = scope.report(ToolOutcome::Ok);
-    let ended = chrono::Utc::now() - ended_ago;
-    let ms = chrono::SecondsFormat::Millis;
-    report.started_at = (ended - chrono::Duration::milliseconds(100)).to_rfc3339_opts(ms, true);
-    report.ended_at = ended.to_rfc3339_opts(ms, true);
+    let mut report = ended_on_the_clock(ts, scope.report(ToolOutcome::Ok), ended_ago);
     report.artifact_id = artifact.map(str::to_string);
     let res = ts
         .authed(
@@ -117,6 +112,20 @@ async fn report_call(
         .unwrap();
     assert_eq!(res.status(), 201);
     scope.header().call_id.clone()
+}
+
+/// `report` (a [`CallScope`]'s, whose times are the system clock's) as a
+/// call that ended `ended_ago` before now on the daemon's clock.
+fn ended_on_the_clock(
+    ts: &TestServer,
+    mut report: ToolCallReport,
+    ended_ago: Duration,
+) -> ToolCallReport {
+    let ended = ts.store.clock().now() - ended_ago;
+    let ms = chrono::SecondsFormat::Millis;
+    report.started_at = (ended - chrono::Duration::milliseconds(100)).to_rfc3339_opts(ms, true);
+    report.ended_at = ended.to_rfc3339_opts(ms, true);
+    report
 }
 
 /// [`report_call`] for a call that has just ended.
@@ -190,9 +199,15 @@ fn call_id_events(ts: &TestServer) -> Vec<(Value, Option<String>, Option<String>
     .collect()
 }
 
+/// The clock of every daemon here: a report's arrival and the calls it is
+/// matched against read it, and nothing moves it.
+fn clock() -> Arc<ManualClock> {
+    Arc::new(ManualClock::at("2026-10-06T12:00:00Z"))
+}
+
 /// A daemon whose call-ID requests do not wait for a late `tool.call`.
 async fn no_grace() -> TestServer {
-    TestServer::spawn_with(|st| {
+    TestServer::spawn_with_clock_and(clock(), |st| {
         st.call_ids = Arc::new(CallIdWait::new(Duration::ZERO, CALL_ID_CAP))
     })
     .await
@@ -202,7 +217,7 @@ async fn no_grace() -> TestServer {
 /// and its [`CallIdWait`] with room for `cap` waiting reports.
 async fn long_grace(cap: usize) -> (TestServer, Arc<CallIdWait>) {
     let wait = Arc::new(CallIdWait::new(Duration::from_secs(600), cap));
-    let ts = TestServer::spawn_with(|st| st.call_ids = wait.clone()).await;
+    let ts = TestServer::spawn_with_clock_and(clock(), |st| st.call_ids = wait.clone()).await;
     (ts, wait)
 }
 
@@ -322,14 +337,14 @@ async fn a_call_that_ended_long_ago_or_has_a_harness_id_is_not_matched() {
     let args = r#"{"url_or_id":"k3m9q2w8x1ab"}"#;
     report_call(&ts, &sid, "read", args, Duration::from_secs(6), None).await;
     // A call that already carries a harness ID (as Pi's do).
-    let mut report = CallScope::begin(
+    let scope = CallScope::begin(
         "read",
         serde_json::from_str::<Map<String, Value>>(args)
             .ok()
             .as_ref(),
         None,
-    )
-    .report(ToolOutcome::Ok);
+    );
+    let mut report = ended_on_the_clock(&ts, scope.report(ToolOutcome::Ok), Duration::ZERO);
     report.harness_call_id = Some("toolu_known".into());
     let res = ts
         .authed(
@@ -350,10 +365,6 @@ async fn a_call_that_ended_long_ago_or_has_a_harness_id_is_not_matched() {
     assert_eq!((code, &v["call_id"]), (201, &Value::Null), "{v}");
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "back-dates an event on the wall clock the daemon records and matches by"
-)]
 #[tokio::test]
 async fn a_clock_step_back_hides_no_call() {
     let ts = no_grace().await;
@@ -361,7 +372,7 @@ async fn a_clock_step_back_hides_no_call() {
     let call = shim_call(&ts, &sid, "publish", A).await;
     // A later event recorded with an earlier time, as after a clock step.
     let later = shim_call(&ts, &sid, "list", "{}").await;
-    let at = (chrono::Utc::now() - chrono::Duration::seconds(120))
+    let at = (ts.store.clock().now() - chrono::Duration::seconds(120))
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     rusqlite::Connection::open(ts.home.db_path())
         .unwrap()
@@ -485,7 +496,11 @@ async fn a_call_reported_while_the_hook_waits_is_matched() {
             ts.client
                 .post(format!("{}/api/sessions/{sid}/tool-calls", ts.base)),
         )
-        .json(&scope.report(ToolOutcome::Ok))
+        .json(&ended_on_the_clock(
+            &ts,
+            scope.report(ToolOutcome::Ok),
+            Duration::ZERO,
+        ))
         .send()
         .await
         .unwrap();
@@ -533,7 +548,7 @@ async fn two_reports_woken_by_one_call_never_both_claim_it() {
     // A short grace: a report that loses the race waits it out, then
     // records null.
     let wait = Arc::new(CallIdWait::new(Duration::from_millis(300), CALL_ID_CAP));
-    let ts = TestServer::spawn_with(|st| st.call_ids = wait.clone()).await;
+    let ts = TestServer::spawn_with_clock_and(clock(), |st| st.call_ids = wait.clone()).await;
     let sid = session(&ts, "cc-race2").await;
     let open = "mcp__plugin_clax_clax__open";
     for round in 0..10 {

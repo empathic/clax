@@ -32,7 +32,7 @@ async fn setup(ts: &TestServer) -> (String, String) {
         .authed(ts.client.post(format!("{}/api/artifacts", ts.base)))
         .header("x-clax-session", &sid)
         .json(
-            &json!({"title": "Plan", "files": {"index.html": utf8(BASE), "style.css": utf8(CSS)}}),
+            &json!({"contract": "clax@1.0", "title": "Plan", "files": {"index.html": utf8(BASE), "style.css": utf8(CSS)}}),
         )
         .send()
         .await
@@ -466,7 +466,7 @@ async fn drafting_needs_the_publish_right_and_drafts_reach_people_only() {
             "POST",
             "/api/artifacts",
             Some(&ssid),
-            Some(json!({"title": "Sam's", "files": {"index.html": utf8(BASE)}})),
+            Some(json!({"contract": "clax@1.0", "title": "Sam's", "files": {"index.html": utf8(BASE)}})),
         )
         .await;
     assert_eq!(r.status(), 201);

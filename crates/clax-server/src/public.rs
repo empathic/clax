@@ -16,7 +16,11 @@
 //! person and its agent under that name. A version the owner published by
 //! hand (the CLI or the browser) goes under a session of the remote's
 //! by-hand harness (`crate::routes::sessions::BY_HAND_HARNESS`), which the
-//! remote records as the person's own publish, by no agent. The first push
+//! remote records as the person's own publish, by no agent. A version
+//! whose `clax.json` names no root contract (published before root
+//! contracts) is never sent, as the remote makes no version without one:
+//! a public copy starts at the page's first rooted version, and a page
+//! with none is refused `contract_required` ([`require_rooted`]). The first push
 //! creates the public artifact; the link remembers it, the last local
 //! version pushed and the public version that push made. When the public
 //! copy has moved since (someone published there), a push is refused
@@ -1076,9 +1080,97 @@ struct Outgoing {
     agent: (String, String),
 }
 
-/// Local versions `from..=to` of `aid` as a push sends them, each naming
-/// the paths the version before it (`from - 1`, when there is one) had
-/// and it dropped (as `None`, which removes them there).
+/// Whether version `v` of `aid` is served under a root contract: its
+/// `clax.json` names one ([`clax_core::manifest::root_of`]). A version
+/// that names none, published before root contracts (or restored from
+/// one), stays here: a public Clax makes no version without a root, so a
+/// public copy holds a page's rooted versions alone, from its first.
+fn rooted(
+    st: &clax_store::Store,
+    aid: &ArtifactId,
+    v: &clax_core::model::Version,
+) -> clax_core::Result<bool> {
+    let path = clax_core::manifest::MANIFEST_PATH;
+    if !v.files.contains_key(path) {
+        return Ok(false);
+    }
+    Ok(st
+        .read_file(aid, v.n, path)?
+        .is_some_and(|(bytes, _)| clax_core::manifest::root_of(&bytes).is_some()))
+}
+
+/// 400 `contract_required` for a push with no version a public Clax would
+/// take ([`rooted`]), `what` saying which: it says how to make one.
+fn unrooted(what: &str) -> ApiError {
+    ApiError::bad_request(
+        "contract_required",
+        format!(
+            "{what}, and a public copy starts at a page's first version that declares one: publish it with \"contract\": \"{}\" in clax.json, or pass contract, then publish it publicly",
+            clax_core::contract::root_wire(clax_core::contract::Version::FIRST)
+        ),
+    )
+}
+
+/// Refuses, before anything is asked or sent, a push of `aid` in `mode`
+/// (of its versions up to `upto`, all of them when `None`) that would
+/// send no version: in [`Mode::App`] when its chosen version is not
+/// [`rooted`], else when none of them is. A version it does not have is
+/// the push's to refuse.
+///
+/// # Errors
+/// 400 `contract_required`, saying how to declare a root; 404 for no such
+/// artifact; the store's.
+pub async fn require_rooted(
+    s: &AppState,
+    aid: &ArtifactId,
+    mode: Mode,
+    upto: Option<u32>,
+) -> Result<(), ApiError> {
+    let id = aid.clone();
+    let found = s
+        .store_call(move |st| {
+            let a = st
+                .get_artifact(&id)?
+                .ok_or(clax_core::CoreError::NotFound)?;
+            let (from, to) = match mode {
+                Mode::App { version } if version == 0 || version > a.current_version => {
+                    return Ok(true);
+                }
+                Mode::App { version } => (version, version),
+                _ => (
+                    1,
+                    upto.map_or(a.current_version, |u| u.min(a.current_version)),
+                ),
+            };
+            for v in st
+                .list_versions(&id)?
+                .iter()
+                .filter(|v| v.n >= from && v.n <= to)
+            {
+                if rooted(st, &id, v)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+        .await?;
+    if found {
+        return Ok(());
+    }
+    match mode {
+        Mode::App { version } => Err(unrooted(&format!(
+            "version {version} of this app declares no root contract"
+        ))),
+        _ => Err(unrooted("no version of this page declares a root contract")),
+    }
+}
+
+/// Local versions `from..=to` of `aid` as a push sends them: the
+/// [`rooted`] ones alone, each naming the paths the one sent before it
+/// (for the first, version `from - 1`, when there is one) had and it
+/// dropped (as `None`, which removes them there). A legacy version is
+/// skipped and never sent, so a public copy made from version 1 starts at
+/// the first rooted one, with nothing to drop.
 fn outgoing(
     st: &clax_store::Store,
     aid: &ArtifactId,
@@ -1092,6 +1184,9 @@ fn outgoing(
         .map(|v| v.files.keys().cloned().collect());
     let mut out = Vec::new();
     for v in versions.iter().filter(|v| v.n >= from && v.n <= to) {
+        if !rooted(st, aid, v)? {
+            continue;
+        }
         let mut files = BTreeMap::new();
         for path in v.files.keys() {
             let (bytes, meta) = st
@@ -1717,6 +1812,8 @@ async fn push_once(
             ),
         ));
     };
+    // A page with no version a public Clax would take sends nothing.
+    require_rooted(s, aid, mode, upto).await?;
     let end = upto.map_or(artifact.current_version, |u| {
         u.min(artifact.current_version)
     });
@@ -1758,17 +1855,6 @@ async fn push_once(
             run.target = Some(l.remote_artifact_id.clone());
             run.at = l.remote_n;
             run.uploaded = run.uploaded_to(&l.remote_artifact_id).await?;
-            if l.pushed_n >= end {
-                // Nothing to send: still refused when the public copy moved.
-                let v = run
-                    .c
-                    .get(&format!("/api/artifacts/{}", l.remote_artifact_id))
-                    .await?;
-                let there = v["artifact"]["current_version"].as_u64().unwrap_or(0) as u32;
-                if there != l.remote_n {
-                    return Err(moved(l, there));
-                }
-            }
             l.pushed_n + 1
         }
         (Mode::Fork, Some(l)) => {
@@ -1805,6 +1891,18 @@ async fn push_once(
     } else {
         Vec::new()
     };
+    // Nothing to send (nothing new, or only legacy versions, which are
+    // never sent): still refused when the public copy moved.
+    if let (Mode::Update, Some(l), true) = (mode, &link, versions.is_empty()) {
+        let v = run
+            .c
+            .get(&format!("/api/artifacts/{}", l.remote_artifact_id))
+            .await?;
+        let there = v["artifact"]["current_version"].as_u64().unwrap_or(0) as u32;
+        if there != l.remote_n {
+            return Err(moved(l, there));
+        }
+    }
     let meta = outgoing_meta(&artifact);
     let mut pushed = Vec::new();
     let mut referenced_any: BTreeSet<String> = BTreeSet::new();
@@ -2078,7 +2176,7 @@ mod tests {
         assert_eq!(m["icon"], Value::Null);
         clax_core::publish::check_meta_text(Some(title), Some(description), None).unwrap();
         clax_core::publish::validate(
-            serde_json::from_value(json!({
+            serde_json::from_value(json!({"contract": "clax@1.0",
                 "title": m["title"], "description": m["description"], "icon": m["icon"],
                 "files": {"index.html": {"content": "<p>"}},
             }))

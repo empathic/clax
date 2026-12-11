@@ -465,13 +465,93 @@ const CLAX_CONTRACT_FILES: &[(&str, &str)] = &[
     ),
 ];
 
+/// Clax's own contract, versioned apart: the root (`clax`) and each
+/// capability, one entry per version `web/contract/versions.json` names,
+/// served at `/_clax/contract/<name>/<major>.<minor>/<name>.d.ts`. Keys are
+/// the path under `contract/`.
+const VERSIONED_CONTRACT_FILES: &[(&str, &str)] = &[
+    (
+        "clax/1.0/clax.d.ts",
+        include_str!("../../../../web/contract/clax/1.0/clax.d.ts"),
+    ),
+    (
+        "artifact/1.0/artifact.d.ts",
+        include_str!("../../../../web/contract/artifact/1.0/artifact.d.ts"),
+    ),
+    (
+        "assets/1.0/assets.d.ts",
+        include_str!("../../../../web/contract/assets/1.0/assets.d.ts"),
+    ),
+    (
+        "camera/1.0/camera.d.ts",
+        include_str!("../../../../web/contract/camera/1.0/camera.d.ts"),
+    ),
+    (
+        "comments/1.0/comments.d.ts",
+        include_str!("../../../../web/contract/comments/1.0/comments.d.ts"),
+    ),
+    (
+        "db/1.0/db.d.ts",
+        include_str!("../../../../web/contract/db/1.0/db.d.ts"),
+    ),
+    (
+        "downloads/1.0/downloads.d.ts",
+        include_str!("../../../../web/contract/downloads/1.0/downloads.d.ts"),
+    ),
+    (
+        "file/1.0/file.d.ts",
+        include_str!("../../../../web/contract/file/1.0/file.d.ts"),
+    ),
+    (
+        "home/1.0/home.d.ts",
+        include_str!("../../../../web/contract/home/1.0/home.d.ts"),
+    ),
+    (
+        "location/1.0/location.d.ts",
+        include_str!("../../../../web/contract/location/1.0/location.d.ts"),
+    ),
+    (
+        "net/1.0/net.d.ts",
+        include_str!("../../../../web/contract/net/1.0/net.d.ts"),
+    ),
+    (
+        "notify/1.0/notify.d.ts",
+        include_str!("../../../../web/contract/notify/1.0/notify.d.ts"),
+    ),
+    (
+        "permissions/1.0/permissions.d.ts",
+        include_str!("../../../../web/contract/permissions/1.0/permissions.d.ts"),
+    ),
+    (
+        "room/1.0/room.d.ts",
+        include_str!("../../../../web/contract/room/1.0/room.d.ts"),
+    ),
+    (
+        "sample/1.0/sample.d.ts",
+        include_str!("../../../../web/contract/sample/1.0/sample.d.ts"),
+    ),
+    (
+        "share/1.0/share.d.ts",
+        include_str!("../../../../web/contract/share/1.0/share.d.ts"),
+    ),
+    (
+        "shell/1.0/shell.d.ts",
+        include_str!("../../../../web/contract/shell/1.0/shell.d.ts"),
+    ),
+    (
+        "user/1.0/user.d.ts",
+        include_str!("../../../../web/contract/user/1.0/user.d.ts"),
+    ),
+];
+
 /// `/_clax/<path>`. The bridge is immutable at its versioned URL and
 /// revalidated at the bare one (both carry an `ETag`); the shell's bundles
 /// and the bridge's lazy parts (`bridge/…`) have content-hashed names.
 /// `contract/0.2.61/<name>.d.ts` is one of the runtime contract's type
 /// definitions, `contract/0.3.0/<name>.d.ts` one of Clax's contract
-/// version's, and `contract/clax-extensions.d.ts` Clax's additions to
-/// them, as plain text.
+/// version's, `contract/clax-extensions.d.ts` Clax's additions to them,
+/// and `contract/<name>/<major>.<minor>/<name>.d.ts` one version of
+/// Clax's root contract or of one capability's, as plain text.
 pub async fn static_file(
     axum::extract::State(s): axum::extract::State<clax_http::state::AppState>,
     _d: clax_http::agent::DeniedToGrants,
@@ -491,6 +571,12 @@ pub async fn static_file(
         })
     {
         let (_, text) = files
+            .iter()
+            .find(|(n, _)| *n == name)
+            .ok_or_else(ApiError::not_found)?;
+        Some(*text)
+    } else if let Some(name) = path.strip_prefix("contract/") {
+        let (_, text) = VERSIONED_CONTRACT_FILES
             .iter()
             .find(|(n, _)| *n == name)
             .ok_or_else(ApiError::not_found)?;
@@ -684,6 +770,28 @@ mod tests {
             let built: Vec<String> = files.iter().map(|(n, _)| n.to_string()).collect();
             assert_eq!(built, on_disk, "{version}");
         }
+    }
+
+    /// The versioned contract files served are exactly what
+    /// `web/contract/versions.json` names.
+    #[test]
+    fn the_versioned_contract_files_are_what_versions_json_names() {
+        let json = include_str!("../../../../web/contract/versions.json");
+        let versions: std::collections::BTreeMap<String, Vec<String>> =
+            serde_json::from_str(json).unwrap();
+        let mut named = Vec::new();
+        for (name, list) in &versions {
+            for v in list {
+                named.push(format!("{name}/{v}/{name}.d.ts"));
+            }
+        }
+        named.sort();
+        let mut built: Vec<String> = VERSIONED_CONTRACT_FILES
+            .iter()
+            .map(|(n, _)| n.to_string())
+            .collect();
+        built.sort();
+        assert_eq!(built, named);
     }
 
     /// SHA-256 of claude.ai's 0.2.61 files as shipped; Clax's additions go

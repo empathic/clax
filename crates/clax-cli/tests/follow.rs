@@ -139,7 +139,7 @@ impl Daemon {
             .post(format!("{}/api/artifacts", self.base()))
             .bearer_auth(self.token())
             .header("x-clax-session", sid)
-            .json(&json!({"title": "Followed", "files": {"index.html": {"content": "<h2>Goals</h2>", "encoding": "utf8"}}}))
+            .json(&json!({"contract": "clax@1.0", "title": "Followed", "files": {"index.html": {"content": "<h2>Goals</h2>", "encoding": "utf8"}}}))
             .send()
             .unwrap()
             .json()

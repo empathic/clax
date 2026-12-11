@@ -8,7 +8,8 @@
 // need no declaration). A Clax shell framing the page (`shell`) adds only
 // what the site cannot know: which documents changed (its event stream),
 // and other people's names (`user.profiles`, `user.search`).
-import { type Local, ORIGIN_CAPABILITIES, buildNamespace } from "../capabilities";
+import { type Local, ORIGIN_CAPABILITIES, buildNamespace, versionOf } from "../capabilities";
+import type { Grant } from "../clax";
 import type { RoomPart } from "../parts/types";
 import { CapabilityError, type Rpc, isCapabilityError } from "../rpc";
 import { assetsLocals } from "./assets";
@@ -46,18 +47,20 @@ export function siteOf(client: OriginClient, noCookie?: () => void): Site {
 
 let page: Site | null = null;
 
-/** `use(name)` for a capability of the origin's: its frozen namespace, or
- * null when this view does not get it; `undefined` for any other name.
- * `shell` is the framing shell's connection (false top-level); `noCookie`
- * tells it the site refused this frame its session (`siteOf`). The caller
- * is asked for at once, so a frame without its cookie says so on its first
- * use(). */
-export async function originUse(name: string, shell: Shell | false, room: () => Promise<RoomPart>, site?: Site, noCookie?: () => void): Promise<unknown> {
+/** What this view gets of a capability of the origin's (`use()` and
+ * `window.clax`): its frozen namespace and the version the declaration puts
+ * in force (`1.0` when it names none, or for an undeclared `user`), or null
+ * when this view does not get it; `undefined` for any other name. `shell`
+ * is the framing shell's connection (false top-level); `noCookie` tells it
+ * the site refused this frame its session (`siteOf`). The caller is asked
+ * for at once, so a frame without its cookie says so on its first use(). */
+export async function originUse(name: string, shell: Shell | false, room: () => Promise<RoomPart>, site?: Site, noCookie?: () => void): Promise<Grant | undefined> {
   if (!ORIGIN_CAPABILITIES.includes(name)) return undefined;
   const s = site ?? (page ??= siteOf(originClient(new URL(location.origin)), shell ? noCookie : undefined));
   void s.whoami();
   const declared = await s.declared();
   const has = (n: string) => !!declared && Object.hasOwn(declared, n);
+  const version = versionOf(declared?.[name]);
   const direct: Transport = { call: (ns, m, a) => s.client.call(ns, m, a), on: () => () => {} };
   switch (name) {
     case "db": {
@@ -65,14 +68,14 @@ export async function originUse(name: string, shell: Shell | false, room: () => 
       // In the Clax app's migration view the shell keeps each document's
       // value before the migration's first write to it (its write journal).
       const t = dbTransport(s.client, shell, !!shell && typeof window !== "undefined" && window.name === MIGRATE_FRAME);
-      return buildNamespace("db", t, makeDb(t) as unknown as Local);
+      return { ns: buildNamespace("db", t, makeDb(t) as unknown as Local), version };
     }
     case "assets":
-      return has("assets") && (await s.whoami())?.kind === "owner" ? buildNamespace("assets", direct, assetsLocals(direct)) : null;
+      return has("assets") && (await s.whoami())?.kind === "owner" ? { ns: buildNamespace("assets", direct, assetsLocals(direct)), version } : null;
     case "room":
-      return has("room") ? room().then(p => p.roomNamespace(originRoom(s.client, shell))) : null;
+      return has("room") ? { ns: await room().then(p => p.roomNamespace(originRoom(s.client, shell))), version } : null;
     default:
-      return buildNamespace("user", direct, userLocals(s, declared ?? {}, shell));
+      return { ns: buildNamespace("user", direct, userLocals(s, declared ?? {}, shell)), version };
   }
 }
 

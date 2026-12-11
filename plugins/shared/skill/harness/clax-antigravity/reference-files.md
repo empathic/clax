@@ -10,7 +10,7 @@ is in files beside it. Read the one you need with your file tool, from the
 - Before you call a tool whose arguments or result you are unsure of, or
   any `db_*` tool, read `references/tools.md` (each tool's arguments and
   results, and the shared documents of the db capability).
-- Before you write a page that uses `window.claude.use`, read
+- Before you write a page that uses `window.clax`, read
   `references/runtime-capabilities.md` (every runtime capability, and what
   is not yet available).
 - Before you take, reply to or hand off a thread that may be another

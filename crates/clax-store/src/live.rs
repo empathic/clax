@@ -7,7 +7,7 @@ use super::watches::{Cause, Wrote, page_watch_records};
 use base64::Engine as _;
 use clax_core::audit::{AuditCtx, AuditKind, AuditRecord};
 use clax_core::live::{KIND_LIVE, PageKey, placeholder_html};
-use clax_core::model::{Artifact, CONTRACT_VERSION, Thread, Version};
+use clax_core::model::{Artifact, LEGACY_CONTRACT, Thread, Version};
 use clax_core::publish::{Encoding, FileInput, INDEX, PublishRequest, ValidatedPublish};
 use clax_core::{ArtifactId, CoreError, Result};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -519,7 +519,7 @@ impl Store {
                 "INSERT INTO artifacts (id, title, created_at, updated_at, current_version, pinned,
                     capabilities_json, contract_version, kind)
                  VALUES (?1, ?2, ?3, ?3, 0, 0, '{}', ?4, 'live')",
-                params![id.as_str(), title, now, CONTRACT_VERSION],
+                params![id.as_str(), title, now, LEGACY_CONTRACT],
             )?;
             tx.execute(
                 "INSERT INTO live_pages (artifact_id, origin, path, created_at) VALUES (?1, ?2, ?3, ?4)",

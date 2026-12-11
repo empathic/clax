@@ -165,7 +165,7 @@
    * `/start/`, in the shell's landing chrome rather than as an artifact):
    * its links then name the Clax serving it and open in the window around
    * the chrome. */
-  const LANDING = !window.claude && location.pathname.startsWith("/start/");
+  const LANDING = !window.clax && location.pathname.startsWith("/start/");
   const CLAXDEV = LANDING ? location.origin : "https://clax.dev";
   /** The hosted Clax's host. */
   const CLAXHOST = new URL(CLAXDEV).host;
@@ -846,11 +846,13 @@
   }, () => {});
 
   (async () => {
-    const c = window.claude;
-    if (!c || typeof c.use !== "function") return;
-    try { user = await c.use("user"); } catch (_) {}
-    try { db = await c.use("db"); } catch (_) {}
-    try { shell = (await c.use("shell")) || null; } catch (_) { shell = null; }
+    const c = window.clax;
+    if (!c) return;
+    /** The capability `cap` when this view can run it, else null. */
+    const granted = async (cap) => { try { return cap && (await cap.available) ? cap : null; } catch (_) { return null; } };
+    user = await granted(c.user);
+    db = await granted(c.db);
+    shell = await granted(c.shell);
     if (shell) {
       syncShow(panel); syncShow(chart);
       try { placed(await shell.address()); } catch (_) {}

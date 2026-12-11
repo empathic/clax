@@ -14,7 +14,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "vite";
-import { type Live, expect as baseExpect, freePort, test } from "./extension-fixtures";
+import { ISOLATED_HEADERS, type Live, expect as baseExpect, freePort, test } from "./extension-fixtures";
 import { publishAs } from "./fixtures";
 import { ownerCookie } from "./questions-helpers";
 import { until } from "./time";
@@ -484,7 +484,10 @@ test("the panel lists the site's other pages, answers and resolves their threads
   await expect.poll(async () => (await threadB()).status).toBe("resolved");
   // Reopening asks for a name, as on the thread's own page: the panel asks for it.
   await expect.poll(() => press(b, "Reopen")).toBe(true);
-  await expect.poll(() => panel.text()).toMatch(/name/i);
+  // The refusal itself, not the "Your name" field, which shows from the
+  // start while the owner has no name: named before the refusal comes, the
+  // name could reach the daemon first and the first Reopen succeed.
+  await expect.poll(() => panel.eval<string>(`document.querySelector(".notice[role=alert]")?.textContent ?? ""`)).toContain("before reopening");
   await panel.eval(`(() => { const i = document.querySelector("input[aria-label='Your name']"); i.value = "Alex"; i.dispatchEvent(new Event("input", { bubbles: true })); i.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); return true; })()`);
   await expect.poll(() => panel.eval<boolean>(`!document.querySelector("input[aria-label='Your name']")`)).toBe(true);
   await expect.poll(() => press(b, "Reopen")).toBe(true);
@@ -1238,5 +1241,32 @@ test.describe("with a person connected on the LAN", () => {
     } finally {
       rmSync(samHome, { recursive: true, force: true });
     }
+  });
+});
+
+test.describe("on a cross-origin-isolated page with a strict CSP (COEP require-corp, COOP same-origin, connect-src 'none')", () => {
+  test.use({ variant: "origin", siteHeaders: ISOLATED_HEADERS });
+
+  test("a pick opens the composer in the page, and the comment posts and shows in the side panel", async ({ live }) => {
+    const { siteUrl } = live;
+    const h = hook(live);
+    const page = await live.ctx.newPage();
+    await page.goto(siteUrl);
+    // The page is isolated, as the headers ask.
+    expect(await page.evaluate(() => crossOriginIsolated)).toBe(true);
+    await expect(page.locator("#save")).toHaveText("Save");
+    const tabId = await tabIdOf(live, siteUrl);
+    await h.comment(tabId, siteUrl);
+    await expect.poll(async () => (await h.state(tabId))?.commentMode).toBe(true);
+    await page.locator("#save").click();
+    const composer = await until("the composer's frame", () => page.frames().find(f => f.url().includes("/composer.html")));
+    await composer.locator("textarea").waitFor();
+    await composer.locator("textarea").fill("Isolated pages take comments too");
+    await clickClosingFrame(composer.getByRole("button", { name: "Post" }));
+    const lookup = await until("the daemon's live page for the site", async () => (await fetch(`${live.daemon.base}/api/live/pages?url=${encodeURIComponent(siteUrl)}`).then(r => r.json())).page);
+    const thread = await until("the page's first thread", async () => (await api(live, `/api/artifacts/${lookup.artifact_id}/threads`)).threads[0]);
+    expect(thread.comments[0].body).toBe("Isolated pages take comments too");
+    const panel = await SidePanel.open(live, page, tabId);
+    await expect.poll(() => panel.text()).toContain("Isolated pages take comments too");
   });
 });

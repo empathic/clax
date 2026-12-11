@@ -19,7 +19,7 @@ use super::Store;
 use super::artifacts::delete_record;
 use super::docs::caps_in;
 use clax_core::audit::AuditCtx;
-use clax_core::model::{Artifact, CONTRACT_VERSION, Version};
+use clax_core::model::{Artifact, Version};
 use clax_core::publish::ValidatedPublish;
 use clax_core::{ArtifactId, CoreError, Result};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -181,6 +181,9 @@ impl Store {
             .filter(|t| !t.trim().is_empty())
             .unwrap_or_else(|| "Untitled".to_string());
         let caps = p.capabilities.clone().unwrap_or(serde_json::json!({}));
+        // A draft's version 1 declares its own root, as any new version
+        // does (`contract_required`): of an app or not, it inherits none.
+        let contract = super::artifacts::stored_contract(p.contract);
         self.with_tx(|tx| {
             tx.execute(
                 "INSERT INTO artifacts (id, title, description, icon, created_at, updated_at, current_version,
@@ -194,7 +197,7 @@ impl Store {
                     p.icon,
                     now,
                     caps.to_string(),
-                    CONTRACT_VERSION,
+                    contract,
                     of.map(ArtifactId::as_str),
                     inherit_net
                 ],
@@ -488,9 +491,12 @@ mod tests {
         via_page: false,
     };
 
+    /// A draft's version 1 titled `title`, declaring `caps` and the root
+    /// contract `clax@1.0`.
     fn publish(title: &str, caps: Option<Value>) -> ValidatedPublish {
         let mut req = json!({
             "title": title,
+            "contract": "clax@1.0",
             "files": {"index.html": {"content": "<main>draft</main>", "encoding": "utf8"}}
         });
         if let Some(c) = caps {
@@ -561,6 +567,28 @@ mod tests {
             reopened.is_hidden(did.as_str()),
             "the hidden set survives a restart"
         );
+    }
+
+    #[test]
+    fn a_draft_declares_its_own_root_contract_and_inherits_none() {
+        let (_d, st) = store();
+        let (app, _) = st
+            .create_artifact(DAEMON, publish("App", None), None)
+            .unwrap();
+        let app = ArtifactId::parse(&app.id).unwrap();
+        for of in [Some(&app), None] {
+            let mut undeclared = publish("Draft", None);
+            undeclared.contract = None;
+            assert!(matches!(
+                st.create_draft(DAEMON, of, undeclared),
+                Err(CoreError::Invalid {
+                    code: "contract_required",
+                    ..
+                })
+            ));
+            let d = st.create_draft(DAEMON, of, publish("Draft", None)).unwrap();
+            assert_eq!(d.artifact.contract_version, "clax@1.0");
+        }
     }
 
     #[test]

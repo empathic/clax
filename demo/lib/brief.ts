@@ -14,6 +14,10 @@ export interface SectionPlan {
   drafts: string[];
 }
 
+/** The root contract the demo's pages are written against: every new
+ * artifact declares one. */
+export const CONTRACT = "clax@1.0";
+
 export const BRIEF_TITLE = "Product brief: Trailhead";
 
 export const SECTIONS: SectionPlan[] = [

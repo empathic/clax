@@ -150,7 +150,7 @@ async function main() {
     const page = "<title>Tide tables</title><main><h2 id=h>Tide tables</h2><p>High water at 06:12.</p></main>";
     const { artifact } = await api(base, "/api/artifacts", {
       method: "POST",
-      body: JSON.stringify({ title: "Tide tables", files: { "index.html": { content: page, encoding: "utf8" } } }),
+      body: JSON.stringify({ contract: "clax@1.0", title: "Tide tables", files: { "index.html": { content: page, encoding: "utf8" } } }),
     });
     const id = artifact.id;
     check(artifact.current_version === 1, "an artifact is published with the owner token", artifact);
@@ -215,9 +215,17 @@ async function main() {
     console.log(`     frame: ${src}`);
     await setName(pa, "Ada");
 
+    // Both browsers are the owner, one viewer, named once. A second name
+    // would be a rename, which the second browser's shell announces
+    // (onViewer in web/shell/src/view/artifact-controller.ts openStream):
+    // it asks the hub for a new stream for its caller, keyed without a
+    // token (GET /api/token serves no one) as a viewer's, while the stream
+    // the bearer header opened is the owner's, so the hub reopens it after
+    // the stream was already live. A comment posted before the new
+    // stream's topics are subscribed reaches the page through the refetch
+    // that follows, never as a frame.
     await pb.goto(`${base}/a/${id}`);
     await frameText(pb, id, 1, "#h");
-    await setName(pb, "Brook");
     await threads(pb);
     await until("the second browser's stream is live", () => pb.evaluate(() => (window.claxStreamLive ?? 0) > 0));
     check(sb.opened >= 1, "the second browser's stream is a WebSocket", sb);

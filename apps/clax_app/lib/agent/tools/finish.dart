@@ -9,6 +9,7 @@ import '../backend.dart' show CancelWatch;
 import '../edit_result.dart' show DbOp, maxDbOps;
 import '../failure.dart';
 import '../icon_svg.dart' show appIconPath;
+import '../legacy_runtime.dart';
 import '../ledger.dart';
 import '../reply_hold.dart';
 import '../request.dart';
@@ -64,6 +65,7 @@ typedef _Source = ({
   Map<String, String> files,
   String? title,
   Map<String, Object?>? capabilities,
+  String contract,
   List<DbOp> stagedDb,
   Map<String, int?> pins,
 });
@@ -262,6 +264,8 @@ class FinishTool implements Tool {
         s.ctx.kind == RequestKind.newApp ||
         d.changedFrom(_baseFiles!, title: _baseTitle, caps: _baseCaps);
     if (changed) {
+      final legacy = legacyRuntimeUses(d.files);
+      if (legacy.isNotEmpty) throw ToolInputError(legacyRuntimeRefusal(legacy));
       if (d.renderedPageRevision == null) {
         throw const ToolInputError(
           'Render the draft before finish: every change is checked before '
@@ -499,6 +503,7 @@ class FinishTool implements Tool {
         PublishRequest(
           title: title,
           capabilities: src.capabilities,
+          contract: src.contract,
           note: reply,
           files: Map.of(src.files),
         ),
@@ -614,6 +619,9 @@ class FinishTool implements Tool {
                 ifVersion: base,
                 title: changes.title,
                 capabilities: changes.capabilities,
+                // Always sent: an app whose version declares none takes
+                // the draft's (every new version declares one).
+                contract: src.contract,
                 note: reply,
                 files: {
                   'index.html':
@@ -656,6 +664,7 @@ class FinishTool implements Tool {
               files: latestFiles,
               title: latest.title,
               capabilities: latest.capabilities,
+              contract: latest.contract,
               baseVersion: latest.currentVersion,
             );
             _baseFiles = latestFiles;
@@ -788,6 +797,7 @@ class FinishTool implements Tool {
     files: Map.of(d.files),
     title: d.title,
     capabilities: d.capabilities,
+    contract: d.contract,
     stagedDb: List.of(d.stagedDb),
     pins: Map.of(d.pins),
   );
@@ -796,6 +806,7 @@ class FinishTool implements Tool {
     files: c.files,
     title: c.title,
     capabilities: c.capabilities,
+    contract: c.contract,
     stagedDb: c.stagedDb,
     pins: c.pins,
   );

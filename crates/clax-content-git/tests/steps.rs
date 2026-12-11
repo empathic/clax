@@ -217,7 +217,9 @@ struct Fixture<C> {
 }
 
 fn publish(html: &str, if_version: Option<u32>) -> ValidatedPublish {
+    // A new artifact declares its root contract; a later version carries it.
     let req: PublishRequest = serde_json::from_value(json!({
+        "contract": if_version.is_none().then_some("clax@1.0"),
         "title": "Budget",
         "if_version": if_version,
         "capabilities": {"db": {}},
@@ -349,8 +351,10 @@ impl<C: ContentStore> Fixture<C> {
     /// Writes version 2's content as another writer would, marked `step`,
     /// with no row recording it.
     fn stray(&self, html: &str, step: Option<String>) {
+        // Carrying version 1's clax.json, as every version declares its
+        // root contract.
         let w = VersionWrite {
-            carry: Vec::new(),
+            carry: vec![clax_core::manifest::MANIFEST_PATH],
             put: vec![NewFile {
                 path: "index.html",
                 bytes: html.as_bytes(),

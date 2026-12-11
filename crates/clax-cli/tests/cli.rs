@@ -134,7 +134,15 @@ fn tags_are_made_applied_listed_and_deleted_from_the_command_line() {
     let index = write(e.dir.path(), "index.html", "<title>Plan</title><p>p</p>");
     // No tags yet: a publish naming one publishes nothing.
     e.cmd()
-        .args(["publish", "--port", "0", "--tags", "design"])
+        .args([
+            "publish",
+            "--contract",
+            "clax@1.0",
+            "--port",
+            "0",
+            "--tags",
+            "design",
+        ])
         .arg(&index)
         .assert()
         .failure()
@@ -162,7 +170,13 @@ fn tags_are_made_applied_listed_and_deleted_from_the_command_line() {
     // Publish with tags, then change them.
     let out = e
         .cmd()
-        .args(["publish", "--tags", "Design,draft"])
+        .args([
+            "publish",
+            "--contract",
+            "clax@1.0",
+            "--tags",
+            "Design,draft",
+        ])
         .arg(&index)
         .assert()
         .success()
@@ -180,7 +194,11 @@ fn tags_are_made_applied_listed_and_deleted_from_the_command_line() {
         .unwrap()
         .to_string();
     let other = write(e.dir.path(), "other.html", "<title>Other</title>");
-    e.cmd().arg("publish").arg(&other).assert().success();
+    e.cmd()
+        .args(["publish", "--contract", "clax@1.0"])
+        .arg(&other)
+        .assert()
+        .success();
     let t = json_of(&e, &["tag", &id, "--remove", "draft"]);
     assert_eq!(t["tags"][0]["name"], "design");
     assert_eq!(t["tags"].as_array().unwrap().len(), 1);
@@ -228,7 +246,7 @@ fn a_publish_whose_tags_are_refused_publishes_and_exits_non_zero() {
     let max = clax_core::tags::MAX_ARTIFACT_TAGS;
     let out = e
         .cmd()
-        .args(["publish", "--json", "--port", "0"])
+        .args(["publish", "--contract", "clax@1.0", "--json", "--port", "0"])
         .arg(&index)
         .assert()
         .success()
@@ -279,7 +297,15 @@ fn publish_list_pin_open_delete_roundtrip() {
     let out = e
         .cmd()
         .args([
-            "publish", "--json", "--port", "0", "--title", "Hello", "--dir",
+            "publish",
+            "--contract",
+            "clax@1.0",
+            "--json",
+            "--port",
+            "0",
+            "--title",
+            "Hello",
+            "--dir",
         ])
         .arg(e.dir.path().join("site"))
         .arg(&index)
@@ -379,7 +405,7 @@ fn publish_list_pin_open_delete_roundtrip() {
 fn publish_rejects_missing_index_and_bad_id() {
     let e = Env::new();
     e.cmd()
-        .args(["publish", "--port", "0"])
+        .args(["publish", "--contract", "clax@1.0", "--port", "0"])
         .arg(e.dir.path().join("nope.html"))
         .assert()
         .failure()
@@ -469,7 +495,15 @@ fn publish_dir_skips_dotfiles_and_mirrors_on_update() {
     let site = e.dir.path().join("site");
     let out = e
         .cmd()
-        .args(["publish", "--json", "--port", "0", "--dir"])
+        .args([
+            "publish",
+            "--contract",
+            "clax@1.0",
+            "--json",
+            "--port",
+            "0",
+            "--dir",
+        ])
         .arg(&site)
         .arg(&index)
         .assert()
@@ -503,7 +537,12 @@ fn publish_dir_skips_dotfiles_and_mirrors_on_update() {
         .arg(&index)
         .assert()
         .success();
-    assert!(files(&e)["files"]["a.js"].is_null());
+    let f = files(&e);
+    assert!(f["files"]["a.js"].is_null());
+    assert!(
+        f["files"]["clax.json"].is_object(),
+        "the declaration is carried, not mirrored away"
+    );
     e.stop();
 }
 
@@ -527,7 +566,7 @@ fn doctor_names_corrupt_rows_and_still_checks_good_artifacts() {
     let store = clax_store::Store::open(&home).unwrap();
     let make = |title: &str| {
         let p = clax_core::publish::validate(
-            serde_json::from_value(serde_json::json!({
+            serde_json::from_value(serde_json::json!({"contract": "clax@1.0",
                 "title": title,
                 "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}
             }))
@@ -578,7 +617,7 @@ fn doctor_names_corrupt_rows_and_still_checks_good_artifacts() {
 
 fn make_artifact(store: &clax_store::Store, title: &str) -> clax_core::ArtifactId {
     let p = clax_core::publish::validate(
-        serde_json::from_value(serde_json::json!({
+        serde_json::from_value(serde_json::json!({"contract": "clax@1.0",
             "title": title,
             "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}
         }))
@@ -793,7 +832,15 @@ fn file_spec_splits_only_when_the_source_exists() {
     let src = write(e.dir.path(), "src.js", "2");
     let out = e
         .cmd()
-        .args(["publish", "--json", "--port", "0", "--file"])
+        .args([
+            "publish",
+            "--contract",
+            "clax@1.0",
+            "--json",
+            "--port",
+            "0",
+            "--file",
+        ])
         .arg(&odd)
         .arg("--file")
         .arg(format!("{}=lib/dest.js", src.display()))
@@ -835,7 +882,7 @@ fn publish_follows_the_publish_tools_rules() {
     );
     let other = write(e.dir.path(), "other.html", "<p>other</p>");
     e.cmd()
-        .args(["publish", "--port", "0", "--file"])
+        .args(["publish", "--contract", "clax@1.0", "--port", "0", "--file"])
         .arg(format!("{}=index.html", other.display()))
         .arg(&index)
         .assert()
@@ -892,7 +939,7 @@ fn publish_takes_a_new_artifacts_title_from_the_page_or_refuses() {
     );
     let out = e
         .cmd()
-        .args(["publish", "--json", "--port", "0"])
+        .args(["publish", "--contract", "clax@1.0", "--json", "--port", "0"])
         .arg(&titled)
         .assert()
         .success()
@@ -936,7 +983,7 @@ fn open_fails_when_the_opener_fails() {
     let page = write(e.dir.path(), "p.html", "<title>Open</title>");
     let out = e
         .cmd()
-        .args(["publish", "--json", "--port", "0"])
+        .args(["publish", "--contract", "clax@1.0", "--json", "--port", "0"])
         .arg(&page)
         .assert()
         .success()
@@ -987,7 +1034,7 @@ fn open_hands_the_browser_a_login_link_and_prints_none() {
     let page = write(e.dir.path(), "l.html", "<title>Login</title><p>hi");
     let out = e
         .cmd()
-        .args(["publish", "--json", "--port", "0"])
+        .args(["publish", "--contract", "clax@1.0", "--json", "--port", "0"])
         .arg(&page)
         .assert()
         .success()
@@ -1131,7 +1178,15 @@ fn read_prints_the_read_tool_result() {
     write(e.dir.path(), "r/app.js", "console.log(1)");
     let out = e
         .cmd()
-        .args(["publish", "--json", "--port", "0", "--file"])
+        .args([
+            "publish",
+            "--contract",
+            "clax@1.0",
+            "--json",
+            "--port",
+            "0",
+            "--file",
+        ])
         .arg(e.dir.path().join("r/app.js"))
         .arg(&page)
         .assert()
@@ -1199,7 +1254,7 @@ fn asset_upload_prints_the_asset_upload_tool_result() {
     let page = write(e.dir.path(), "index.html", "<title>Assets</title>");
     let out = e
         .cmd()
-        .args(["publish", "--json", "--port", "0"])
+        .args(["publish", "--contract", "clax@1.0", "--json", "--port", "0"])
         .arg(&page)
         .assert()
         .success()
@@ -1732,7 +1787,7 @@ fn publish_says_when_no_agent_session_will_get_the_comments() {
     let index = write(e.dir.path(), "p/index.html", "<title>Solo</title><p>1");
     let out = e
         .cmd()
-        .args(["publish", "--port", "0"])
+        .args(["publish", "--contract", "clax@1.0", "--port", "0"])
         .arg(&index)
         .assert()
         .success()
@@ -1745,7 +1800,7 @@ fn publish_says_when_no_agent_session_will_get_the_comments() {
     assert_eq!(lines.get(1), Some(&NO_SESSION_NOTE), "{text}");
     let v: serde_json::Value = serde_json::from_slice(
         &e.cmd()
-            .args(["publish", "--port", "0", "--json"])
+            .args(["publish", "--contract", "clax@1.0", "--port", "0", "--json"])
             .arg(&index)
             .assert()
             .success()
@@ -1780,7 +1835,7 @@ fn publish_says_when_no_agent_session_will_get_the_comments() {
         .post(format!("{base}/api/artifacts"))
         .bearer_auth(token)
         .header("X-Clax-Session", sid)
-        .json(&serde_json::json!({"title": "Owned", "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}}))
+        .json(&serde_json::json!({"contract": "clax@1.0", "title": "Owned", "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}}))
         .send()
         .unwrap()
         .json()
@@ -1896,7 +1951,7 @@ fn publish_takes_a_note_and_addresses() {
     );
     let v: serde_json::Value = serde_json::from_slice(
         &e.cmd()
-            .args(["publish", "--json", "--port", "0"])
+            .args(["publish", "--contract", "clax@1.0", "--json", "--port", "0"])
             .arg(&index)
             .assert()
             .success()
@@ -2009,7 +2064,16 @@ fn toolpath_export_writes_the_history_and_keeps_existing_files() {
     let index = write(e.dir.path(), "site/index.html", "<p>v1</p>");
     let out = e
         .cmd()
-        .args(["publish", "--json", "--port", "0", "--title", "Notes"])
+        .args([
+            "publish",
+            "--contract",
+            "clax@1.0",
+            "--json",
+            "--port",
+            "0",
+            "--title",
+            "Notes",
+        ])
         .arg(&index)
         .assert()
         .success()

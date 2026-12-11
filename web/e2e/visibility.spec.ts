@@ -218,7 +218,7 @@ test("Sam raises one of Mia's agents on his artifact; Mia's narrowing caps the r
     mia = await connect(browser, ((await invite(d, "Mia")) as { command: string }).command, "Mia");
     const samAgent = await Agent.start(sam.home, project(sam.home, "sam-notes"));
     agents.push(samAgent);
-    const notes = String((await samAgent.call("publish", { title: "Sam's Notes", html: "<main><h1>Sam's Notes</h1></main>" })).artifact_id);
+    const notes = String((await samAgent.call("publish", { title: "Sam's Notes", contract: "clax@1.0", html: "<main><h1>Sam's Notes</h1></main>" })).artifact_id);
     // Two agents of Mia's machine, each with its own session and credential.
     const fix = await Agent.start(mia.home, project(mia.home, "notes-fix"));
     const docs = await Agent.start(mia.home, project(mia.home, "notes-docs"));

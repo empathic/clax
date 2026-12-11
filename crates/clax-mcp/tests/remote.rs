@@ -86,7 +86,7 @@ async fn the_shim_registers_and_uploads_signed_on_a_remote_daemon() {
         "a remote process is never the daemon's to probe"
     );
     let made = client
-        .create(&json!({"title": "Sam's notes",
+        .create(&json!({"contract": "clax@1.0", "title": "Sam's notes",
                         "files": {"index.html": {"content": "<p>notes</p>", "encoding": "utf8"}}}))
         .await
         .unwrap();
@@ -173,7 +173,7 @@ async fn the_shim_keeps_its_session_secret_and_its_credential_file() {
     assert_eq!(mode(&dir.path().join("remote-sessions")), 0o700);
     // Its requests prove the session: a publish is credited to it.
     let made = client
-        .create(&json!({"title": "Sam's notes",
+        .create(&json!({"contract": "clax@1.0", "title": "Sam's notes",
                         "files": {"index.html": {"content": "<p>notes</p>", "encoding": "utf8"}}}))
         .await
         .unwrap();
@@ -315,7 +315,7 @@ async fn remote_clip_lines_are_rewritten_to_cached_files() {
     let client = DaemonClient::managed_remote(remote_of(&ts, &sam, None, &dir), registration());
     let tools = ClaxTools::new(client.clone(), String::new(), None, ts.home.log_path());
     let made = client
-        .create(&json!({"title": "Sam's notes",
+        .create(&json!({"contract": "clax@1.0", "title": "Sam's notes",
                         "files": {"index.html": {"content": "<p>notes</p>", "encoding": "utf8"}}}))
         .await
         .unwrap();
@@ -652,7 +652,7 @@ async fn a_remote_clip_that_does_not_come_never_holds_the_feedback() {
         .with_clip_fetch_time(std::time::Duration::from_millis(300));
     let tools = ClaxTools::new(client.clone(), String::new(), None, ts.home.log_path());
     let made = client
-        .create(&json!({"title": "Sam's notes",
+        .create(&json!({"contract": "clax@1.0", "title": "Sam's notes",
                         "files": {"index.html": {"content": "<p>notes</p>", "encoding": "utf8"}}}))
         .await
         .unwrap();
@@ -712,7 +712,7 @@ async fn a_clip_the_text_and_an_item_both_name_is_fetched_once() {
         .with_clip_fetch_time(std::time::Duration::from_secs(120));
     let tools = ClaxTools::new(client.clone(), String::new(), None, ts.home.log_path());
     let made = client
-        .create(&json!({"title": "Sam's notes",
+        .create(&json!({"contract": "clax@1.0", "title": "Sam's notes",
                         "files": {"index.html": {"content": "<p>notes</p>", "encoding": "utf8"}}}))
         .await
         .unwrap();

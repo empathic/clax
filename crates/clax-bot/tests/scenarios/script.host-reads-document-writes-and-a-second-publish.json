@@ -501,6 +501,11 @@
       ],
       "files": [
         {
+          "content": "{\"capabilities\":{},\"contract\":\"clax@1.0\"}",
+          "content_type": "application/json",
+          "path": "clax.json"
+        },
+        {
           "content": "h1 { color: blue; }",
           "content_type": "text/css",
           "path": "extra.css"
@@ -1226,7 +1231,7 @@
           "tool_use_id": "tu_1"
         },
         "stop_reason": "tool_use",
-        "system": "<13220 bytes, sha256 fbe12957c54edaf7dd3ff6522aae0c0f84a9ca1388b55c7b5cd713434c64ceb7, from \"You are ClaxBot, the agent built into Clax, a place where pe\">",
+        "system": "<14494 bytes, sha256 90c9094e47717c23559adb05d853e790cd2fbf53eccc9e990ce170e7629afffa, from \"You are ClaxBot, the agent built into Clax, a place where pe\">",
         "usage": {
           "cache_creation_input_tokens": 500,
           "cache_read_input_tokens": 2000,
@@ -1590,6 +1595,11 @@
       "addresses": [],
       "content_sha256": "sha256:282394f3300df94d1d2356d78c12d52c08ef463d843cf8b0efd76e2c11bdb696",
       "files": {
+        "clax.json": {
+          "content_type": "application/json",
+          "sha256": "9aba78ef185def3f098c03c2ff7dbf8d05fb12af2c65659fe3ea474dd97b5d19",
+          "size": 51
+        },
         "extra.css": {
           "content_type": "text/css",
           "sha256": "d3c26d9d8fa474b7644361edebfa602173f62a1999dc73ee5b2d6d68e0172c6b",

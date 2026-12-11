@@ -40,7 +40,8 @@ class WrittenBundle {
 
 abstract final class BundleWriter {
   /// The bundle of [files] (path to file) as version [version] of
-  /// [lineage], signed by the 32-byte Ed25519 [keySeed]. `icon.svg` is
+  /// [lineage], written against the root contract [contract]
+  /// (`clax@1.0`), signed by the 32-byte Ed25519 [keySeed]. `icon.svg` is
   /// named when [files] has it; `kit` hashes the files under `kit/`.
   /// [seed], when not empty, is written as `seed.jsonl`.
   ///
@@ -51,6 +52,7 @@ abstract final class BundleWriter {
     required int version,
     required String title,
     required String? iconWord,
+    required String contract,
     required Map<String, Object?> capabilities,
     required Map<String, BundleFile> files,
     List<SeedDoc> seed = const [],
@@ -80,6 +82,7 @@ abstract final class BundleWriter {
         svg: files.containsKey('icon.svg') ? 'icon.svg' : null,
         word: iconWord,
       ),
+      contract: contract,
       capabilities: capabilities,
       kit: kitFiles.isEmpty ? null : contentHash(kitFiles),
       files: entries,

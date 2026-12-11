@@ -27,7 +27,9 @@ can open them in a browser, and keeps every version. Publish a page with `publis
 or a local file, plus optional supporting files); update it by passing its `id` or `url` with the \
 `if_version` returned by the last `publish` or `read`, and on a conflict re-read and merge. Pages \
 follow the Clax page contract described in the clax skill (a <title>, CSS tokens on :root \
-with a dark mode, an explicit body background, phone-width layout). The URLs in results are for \
+with a dark mode, an explicit body background, phone-width layout), and every new version \
+declares the root contract it is written against: a new page passes `contract` `clax@1.0` (or \
+names it in a `clax.json`), and a later publish carries it. The URLs in results are for \
 the person to open; call `open` to show one in their browser. People comment on published pages \
 and may send threads to you: those arrive appended to tool results, at the end of a turn, or from \
 `wait_for_feedback`. Read them with `comments_read`, act, and answer with `comments_reply`. Call \
@@ -108,6 +110,12 @@ pub struct PublishArgs {
     /// Runtime capabilities the page declares, written as the version's
     /// `clax.json`; with a `clax.json` in `files`, it must equal that file's.
     pub capabilities: Option<Value>,
+    /// The root contract the page is written against, such as `clax@1.0`;
+    /// omitted carries the previous version's `clax.json`. Every new
+    /// version declares one, here or in a `clax.json` in `files` (else
+    /// `contract_required`); with a `clax.json` in `files`, it must equal
+    /// that file's `contract`.
+    pub contract: Option<String>,
     /// A short change note for the person, at most 280 characters.
     pub note: Option<String>,
     /// IDs of the comment threads this version addresses.
@@ -2675,6 +2683,7 @@ impl ClaxTools {
             ("description", a.description),
             ("icon", a.icon),
             ("label", a.label),
+            ("contract", a.contract),
         ] {
             if let Some(v) = v {
                 body[k] = json!(v);
@@ -2758,6 +2767,11 @@ impl ClaxTools {
         });
         if let Some(waiting) = waiting_line(&res["pending_capabilities"]) {
             out["waiting"] = json!(waiting);
+        }
+        // What the daemon warns of, which never refused the publish: page
+        // text still calling the legacy runtime its version is not served.
+        if res["warnings"].as_array().is_some_and(|w| !w.is_empty()) {
+            out["warnings"] = res["warnings"].clone();
         }
         // The version is published whatever the tags' fate: a refusal is
         // reported beside it, never as the publish's failure.
@@ -5408,7 +5422,7 @@ direct_tools!(
 #[tool_router]
 impl ClaxTools {
     #[tool(
-        description = "Publish an HTML page as a new artifact, or as a new version of an existing one (pass `id` or `url`, with `if_version`). Give the page as `html` or `file_path`, plus optional supporting `files`. Returns the artifact ID, its URL for the person, the new version number, and `waiting` when a declared capability awaits approval in Clax. Add a short `note` (at most 280 characters) saying what changed, and list the comment threads this version addresses in `addresses`; threads you were marked working on, background threads aside, are added for you. The person sees both as the version's changelog; nothing is resolved by it. Pass `tags` to add existing tags (see `tags`).",
+        description = "Publish an HTML page as a new artifact, or as a new version of an existing one (pass `id` or `url`, with `if_version`). Give the page as `html` or `file_path`, plus optional supporting `files`. A new page names the root contract it is written against, `clax@1.0`, as `contract` (or in a `clax.json` among `files`); a later version carries its previous version's (after a version with none is restored, pass `contract` again), and one left with none is refused `contract_required`. Returns the artifact ID, its URL for the person, the new version number, `waiting` when a declared capability awaits approval in Clax, and `warnings` naming each line that still calls `window.claude`, which a `clax@1.0` page is not served (port it to `window.clax`). Add a short `note` (at most 280 characters) saying what changed, and list the comment threads this version addresses in `addresses`; threads you were marked working on, background threads aside, are added for you. The person sees both as the version's changelog; nothing is resolved by it. Pass `tags` to add existing tags (see `tags`).",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -5462,7 +5476,7 @@ impl ClaxTools {
     }
 
     #[tool(
-        description = "Fork an artifact into a new artifact of your person's: its version 1 is the given version of the artifact (by default the version a URL names, else the current one), with its files; comment threads are not copied. Returns the new artifact's ID, its URL for the person, and `forked_from` (the artifact and version it came from). Needs the right to read the artifact and to create artifacts. Publish to the new artifact to change it.",
+        description = "Fork an artifact into a new artifact of your person's: its version 1 is the given version of the artifact (by default the version a URL names, else the current one), with its files; comment threads are not copied. Returns the new artifact's ID, its URL for the person, and `forked_from` (the artifact and version it came from). Needs the right to read the artifact and to create artifacts. A version that declares no root contract (published before root contracts) is not forked (`contract_required`): publish a version of it that declares one, then fork that. Publish to the new artifact to change it.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -5478,7 +5492,7 @@ impl ClaxTools {
     }
 
     #[tool(
-        description = "Publish an artifact on a public Clax this Clax is signed in to (`clax remote add`), or push its new versions to its public copy there. Making it public is the person's decision: the call asks them in Clax and waits for their answer (up to `timeout_s`; when it returns `call_again`, call again with its `question_id`), and publishes only if they approve. New versions of an artifact they let follow are pushed without asking. Returns the public URL. Refused `remote_moved` when someone published on the public copy since: pass `mode` `fork` or `new` then.",
+        description = "Publish an artifact on a public Clax this Clax is signed in to (`clax remote add`), or push its new versions to its public copy there. Making it public is the person's decision: the call asks them in Clax and waits for their answer (up to `timeout_s`; when it returns `call_again`, call again with its `question_id`), and publishes only if they approve. New versions of an artifact they let follow are pushed without asking. Versions that name no root contract (published before root contracts) are not sent, and an artifact with no version that names one is refused `contract_required` before the person is asked. Returns the public URL. Refused `remote_moved` when someone published on the public copy since: pass `mode` `fork` or `new` then.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -6172,6 +6186,26 @@ mod tests {
         ] {
             assert_eq!(open_location_script(bad), None, "{bad}");
         }
+    }
+
+    /// The server instructions, `publish` and `fork` say up front that a
+    /// new version declares a root contract, before a refusal does.
+    #[test]
+    fn the_instructions_say_every_new_version_declares_a_root_contract() {
+        assert!(
+            INSTRUCTIONS.contains("a new page passes `contract` `clax@1.0`"),
+            "{INSTRUCTIONS}"
+        );
+        let described = |name: &str| {
+            ClaxTools::tools()
+                .into_iter()
+                .find(|t| t.name == name)
+                .and_then(|t| t.description)
+                .unwrap()
+                .to_string()
+        };
+        assert!(described("publish").contains("`clax@1.0`, as `contract`"));
+        assert!(described("fork").contains("is not forked (`contract_required`)"));
     }
 
     /// The server instructions give the where-to-ask rule: read the

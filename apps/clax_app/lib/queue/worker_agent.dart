@@ -9,6 +9,7 @@ import 'package:flutter/services.dart' show CachingAssetBundle;
 
 import '../agent/edit_result.dart' show DbOp;
 import '../agent/failure.dart' show changeCapUsd;
+import '../agent/legacy_runtime.dart' show refreshLegacyKit;
 import '../agent/loop.dart' show anchorLine;
 import '../agent/messages_api_backend.dart';
 import '../agent/plan.dart';
@@ -286,6 +287,7 @@ final class WorkerJobs {
       title: app.title,
       icon: app.icon,
       capabilities: app.capabilities,
+      contract: app.contract,
       files: files,
       threadIds: [...row.input.threads.keys],
       shownDocs: {
@@ -300,8 +302,10 @@ final class WorkerJobs {
       files: files,
       title: app.title,
       capabilities: app.capabilities,
+      contract: app.contract,
       baseVersion: base,
     );
+    if (app.contract == null) await refreshLegacyKit(draft, _kit);
     List<Map<String, Object?>> first({
       KeepGoingNote? note,
       Map<String, String>? now,
@@ -465,35 +469,39 @@ final class WorkerJobs {
       of: _apps[jobId],
       title: title,
       capabilities: snap.capabilities,
-      files: snap.files,
+      contract: snap.contract,
+      files: snap.servedFiles,
     );
     return _Drafted(
       info.id,
       base: snap.baseVersion,
       version: info.version ?? 1,
-      files: snap.files,
+      files: snap.servedFiles,
       title: title,
       caps: _capsKey(snap.capabilities),
+      contract: snap.contract,
     );
   }
 
   Future<void> _publish(_Drafted d, DraftSnapshot snap) async {
     final files = <String, String?>{
-      for (final MapEntry(:key, :value) in snap.files.entries)
+      for (final MapEntry(:key, :value) in snap.servedFiles.entries)
         if (d.files[key] != value) key: value,
       for (final p in d.files.keys)
-        if (!snap.files.containsKey(p)) p: null,
+        if (!snap.servedFiles.containsKey(p)) p: null,
     };
     final title = snap.title != null && snap.title != d.title
         ? snap.title
         : null;
     final caps = _capsKey(snap.capabilities);
     final newCaps = snap.capabilities != null && caps != d.caps;
-    if (files.isEmpty && title == null && !newCaps) return;
+    final newContract = snap.contract != d.contract;
+    if (files.isEmpty && title == null && !newCaps && !newContract) return;
     PublishRequest request(int version) => PublishRequest(
       ifVersion: version,
       title: title,
       capabilities: newCaps ? snap.capabilities : null,
+      contract: newContract ? snap.contract : null,
       // A publish needs index.html; the other unchanged files carry on.
       files: {'index.html': snap.files['index.html'], ...files},
     );
@@ -507,9 +515,10 @@ final class WorkerJobs {
     }
     d
       ..version = res.version.n
-      ..files = snap.files;
+      ..files = snap.servedFiles;
     if (title != null) d.title = title;
     if (newCaps) d.caps = caps;
+    d.contract = snap.contract;
   }
 
   /// Applies the staged writes the draft's copy has not had, one at a
@@ -565,6 +574,7 @@ final class _Drafted {
     required this.files,
     required this.title,
     required this.caps,
+    required this.contract,
   });
   final String id;
   final int base;
@@ -572,6 +582,9 @@ final class _Drafted {
   Map<String, String> files;
   String? title;
   String? caps;
+
+  /// The root contract the draft's latest version declares.
+  String contract;
   int applied = 0;
 }
 

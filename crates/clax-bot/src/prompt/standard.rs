@@ -485,7 +485,7 @@ declare const mail: {
             }
             // A paragraph left out leaves no empty bullet.
             assert_eq!(count(&text, "\n- \n"), 0, "{text}");
-            assert_eq!(count(&text, "\n- "), if images { 3 } else { 2 }, "{text}");
+            assert_eq!(count(&text, "\n- "), if images { 4 } else { 3 }, "{text}");
             // The kind's paragraph opens the prompt, after its first line.
             assert!(
                 text.starts_with(

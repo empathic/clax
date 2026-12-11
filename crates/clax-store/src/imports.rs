@@ -1155,7 +1155,7 @@ mod tests {
         // Version 2: the change the first ledger record made, and its reply.
         let reply = "Made it green.";
         let p = validate(
-            serde_json::from_value(json!({
+            serde_json::from_value(json!({"contract": "clax@1.0",
                 "if_version": 1, "note": reply, "addresses": [t1],
                 "files": {"index.html": {"content": "<p>green", "encoding": "utf8"}},
             }))
@@ -1347,7 +1347,7 @@ mod tests {
     fn publish_change(st: &Store, app: &str, aid: &ArtifactId, reply: &str, threads: &[&str]) {
         let n = st.get_artifact(aid).unwrap().unwrap().current_version;
         let p = validate(
-            serde_json::from_value(json!({
+            serde_json::from_value(json!({"contract": "clax@1.0",
                 "if_version": n, "note": reply, "addresses": threads,
                 "files": {"index.html": {"content": format!("<p>{reply}"), "encoding": "utf8"}},
             }))

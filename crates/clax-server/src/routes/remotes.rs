@@ -734,7 +734,9 @@ pub(super) async fn push_target(s: &AppState, key: Option<String>) -> Result<Rem
 /// remote_n}], assets_not_pushed}`, or for an agent waiting on the owner 202
 /// `{status: "approval_pending", question_id, inbox_url}` (see the module
 /// docs). Refusals: 404 `no_remote`; 400 `remote_required`,
-/// `not_connected` (its sign-in waits), `live_page`, `no_link`; 502
+/// `not_connected` (its sign-in waits), `live_page`, `no_link`,
+/// `contract_required` (no version to send declares a root contract:
+/// asked and confirmed about nothing, [`public::require_rooted`]); 502
 /// `remote_signed_out` for a remote that refused this Clax's token (now or
 /// before); 403 `not_approved` (the owner
 /// declined, or answered outside Clax's browser and extension); 409
@@ -799,6 +801,9 @@ pub async fn push(
         title: b.title.clone(),
     };
     let remote = push_target(&s, b.remote.clone()).await?;
+    // Nothing to ask the owner, or confirm, about a page a public Clax
+    // would take no version of.
+    public::require_rooted(&s, &id, mode, None).await?;
     if let Asker::Owner = asking {
         let decision = Decision::Push {
             artifact_id: id.as_str().to_string(),

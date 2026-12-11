@@ -67,6 +67,7 @@ const PublishArgs = Type.Object({
   icon: opt(str("One generic word for the icon, such as chart or map.")),
   label: opt(str("Short label for this version.")),
   capabilities: opt(Type.Record(Type.String(), Type.Unknown(), { description: "Runtime capabilities the page declares, written as the version's `clax.json`; with a `clax.json` in `files`, it must equal that file's." })),
+  contract: opt(str("The root contract the page is written against, such as `clax@1.0`; omitted carries the previous version's `clax.json`. Every new version declares one, here or in a `clax.json` in `files` (else `contract_required`); with a `clax.json` in `files`, it must equal that file's `contract`.")),
   note: opt(str("A short change note for the person, at most 280 characters.")),
   addresses: opt(Type.Array(Type.String(), { description: "IDs of the comment threads this version addresses." })),
   tags: opt(Type.Array(Type.String(), { description: "Existing tags (names, from `tags`) to add to the artifact once published. Only the owner makes tags: an unknown one fails before anything is published, listing the tags there are." })),
@@ -1487,7 +1488,7 @@ class Tools {
     files[INDEX] = page;
     const body: Json = { files };
     if (title !== undefined) body.title = title;
-    for (const k of ["description", "icon", "label", "note"] as const) if (a[k] !== undefined) body[k] = a[k];
+    for (const k of ["description", "icon", "label", "contract", "note"] as const) if (a[k] !== undefined) body[k] = a[k];
     if (a.capabilities !== undefined) body.capabilities = a.capabilities;
     if (a.addresses) {
       for (const t of a.addresses) checkThreadId(t);
@@ -1537,6 +1538,9 @@ class Tools {
     };
     const waiting = waitingLine(res.pending_capabilities);
     if (waiting !== null) out.waiting = waiting;
+    // What the daemon warns of, which never refused the publish: page text
+    // still calling the legacy runtime its version is not served.
+    if (Array.isArray(res.warnings) && res.warnings.length > 0) out.warnings = res.warnings;
     // The version is published whatever the tags' fate: a refusal is
     // reported beside it, never as the publish's failure.
     if (tags.length > 0) {
@@ -2924,7 +2928,7 @@ export function claxExtension(opts: ClaxOptions = {}): (pi: ExtensionAPI) => voi
     };
 
     define("publish", "Clax publish",
-      "Publish an HTML page as a new artifact, or as a new version of an existing one (pass `id` or `url`, with `if_version`). Give the page as `html` or `file_path`, plus optional supporting `files`. Returns the artifact ID, its URL for the person, the new version number, and `waiting` when a declared capability awaits approval in Clax. Add a short `note` (at most 280 characters) saying what changed, and list the comment threads this version addresses in `addresses`; threads you were marked working on, background threads aside, are added for you. The person sees both as the version's changelog; nothing is resolved by it. Pass `tags` to add existing tags (see `tags`).",
+      "Publish an HTML page as a new artifact, or as a new version of an existing one (pass `id` or `url`, with `if_version`). Give the page as `html` or `file_path`, plus optional supporting `files`. A new page names the root contract it is written against, `clax@1.0`, as `contract` (or in a `clax.json` among `files`); a later version carries its previous version's (after a version with none is restored, pass `contract` again), and one left with none is refused `contract_required`. Returns the artifact ID, its URL for the person, the new version number, `waiting` when a declared capability awaits approval in Clax, and `warnings` naming each line that still calls `window.claude`, which a `clax@1.0` page is not served (port it to `window.clax`). Add a short `note` (at most 280 characters) saying what changed, and list the comment threads this version addresses in `addresses`; threads you were marked working on, background threads aside, are added for you. The person sees both as the version's changelog; nothing is resolved by it. Pass `tags` to add existing tags (see `tags`).",
       "Publish an HTML page (artifact) to the local Clax server, or a new version of one",
       PublishArgs, (ctx, a) => tools.publish(ctx, a));
     define("read", "Clax read",
@@ -2939,11 +2943,11 @@ export function claxExtension(opts: ClaxOptions = {}): (pi: ExtensionAPI) => voi
       "Delete a Clax artifact and all its versions",
       TargetArgs, (ctx, a) => tools.delete(ctx, a));
     define("fork", "Clax fork",
-      "Fork an artifact into a new artifact of your person's: its version 1 is the given version of the artifact (by default the version a URL names, else the current one), with its files; comment threads are not copied. Returns the new artifact's ID, its URL for the person, and `forked_from` (the artifact and version it came from). Needs the right to read the artifact and to create artifacts. Publish to the new artifact to change it.",
+      "Fork an artifact into a new artifact of your person's: its version 1 is the given version of the artifact (by default the version a URL names, else the current one), with its files; comment threads are not copied. Returns the new artifact's ID, its URL for the person, and `forked_from` (the artifact and version it came from). Needs the right to read the artifact and to create artifacts. A version that declares no root contract (published before root contracts) is not forked (`contract_required`): publish a version of it that declares one, then fork that. Publish to the new artifact to change it.",
       "Fork a Clax artifact's version into a new artifact of your person's",
       ForkArgs, (ctx, a) => tools.fork(ctx, a));
     define("publish_public", "Clax publish public",
-      "Publish an artifact on a public Clax this Clax is signed in to (`clax remote add`), or push its new versions to its public copy there. Making it public is the person's decision: the call asks them in Clax and waits for their answer (up to `timeout_s`; when it returns `call_again`, call again with its `question_id`), and publishes only if they approve. New versions of an artifact they let follow are pushed without asking. Returns the public URL. Refused `remote_moved` when someone published on the public copy since: pass `mode` `fork` or `new` then.",
+      "Publish an artifact on a public Clax this Clax is signed in to (`clax remote add`), or push its new versions to its public copy there. Making it public is the person's decision: the call asks them in Clax and waits for their answer (up to `timeout_s`; when it returns `call_again`, call again with its `question_id`), and publishes only if they approve. New versions of an artifact they let follow are pushed without asking. Versions that name no root contract (published before root contracts) are not sent, and an artifact with no version that names one is refused `contract_required` before the person is asked. Returns the public URL. Refused `remote_moved` when someone published on the public copy since: pass `mode` `fork` or `new` then.",
       "Publish a Clax artifact on a public Clax, once the person approves",
       PublishPublicArgs, (ctx, a) => tools.publishPublic(ctx, a));
     define("open", "Clax open", "Open an artifact in the person's browser on this machine.",

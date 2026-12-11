@@ -8,7 +8,6 @@ use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use clax_core::model::CONTRACT_VERSION;
 use clax_core::model::FileMeta;
 use clax_core::publish::INDEX;
 use clax_core::wrap::wrap_page_framed_by;
@@ -191,16 +190,24 @@ async fn lookup(
             ));
         }
         let count = counting && st.analytics_on(&id)?;
+        // Each version's page carries its own root contract, the one its
+        // `clax.json` names, which never changes: a cached page's stamp is
+        // it, and is not read again.
+        let contract = match cache.stamp_of(id.as_str(), n, &file) {
+            Some(stamp) => stamp,
+            None => clax_core::contract::stamp(st.version_root(&id, n).await?),
+        };
+        let contract = contract.as_str();
         // Read ahead of the cache, which wraps synchronously; a page it
         // holds is not read. One evicted between the check and the wrap is
         // read on the next pass.
         let mut bytes = None;
         loop {
-            if bytes.is_none() && !cache.contains(id.as_str(), n, &file) {
+            if bytes.is_none() && !cache.holds(id.as_str(), n, &file, contract) {
                 bytes = Some(read_bytes(&st, &id, n, &file).await?);
             }
             let mut unwrapped = None;
-            let wrapped = cache.get_or_wrap(id.as_str(), n, &file, || {
+            let wrapped = cache.get_or_wrap(id.as_str(), n, &file, contract, || {
                 let Some(bytes) = bytes.take() else {
                     return Err(std::io::Error::other(EVICTED));
                 };
@@ -209,7 +216,7 @@ async fn lookup(
                         &page,
                         id.as_str(),
                         n,
-                        CONTRACT_VERSION,
+                        contract,
                         &file,
                         &bridge,
                         Some(&shell),

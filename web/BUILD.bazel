@@ -245,9 +245,13 @@ copy_to_bin(
     visibility = ["//crates/clax-worker:__pkg__"],
 )
 
-# The extension's manifest, which clax-core embeds.
+# The extension's manifest, and the contract versions this build serves
+# (src/contract.rs), which clax-core embeds.
 exports_files(
-    ["extension/manifest.json"],
+    [
+        "contract/versions.json",
+        "extension/manifest.json",
+    ],
     visibility = ["//crates:__subpackages__"],
 )
 

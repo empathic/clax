@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import type { Frame, Page } from "@playwright/test";
 import { hostChannel, host } from "./app-host";
 import { type AppHost, type AppHostOptions, BINDING, PART, SHELL, SseBlocks, answerScripts, content, startEmbedDaemon } from "./app-scheme";
-import { test as base, expect, type Daemon, api, frameAt, publish, publishWith } from "./fixtures";
+import { test as base, expect, type Daemon, CONTRACT, api, frameAt, publish, publishWith } from "./fixtures";
 import { quietEval } from "./time";
 import { REQUEST_STUCK } from "../shell/src/conn-notice";
 import { STUCK_MS } from "../shell/src/lifecycle";
@@ -584,9 +584,9 @@ test("the app opens no WebSocket: the live layers start none, and a page's room 
   const sockets: string[] = [];
   await page.routeWebSocket(/.*/, ws => { sockets.push(ws.url()); ws.close(); });
   const html = `<!doctype html><html><head><title>Room</title></head><body><p id="out">waiting</p>
-<script>(async () => { const out = document.getElementById("out"); const room = await claude.use("room"); if (!room) { out.textContent = "null"; return; }
+<script>(async () => { const out = document.getElementById("out"); const room = clax.room; if (!(await room.available)) { out.textContent = "unavailable"; return; }
 try { await room.join("table"); out.textContent = "joined"; } catch (e) { out.textContent = e.code; } })();</script></body></html>`;
-  const { artifact } = await publishWith(d.base, d.token, "Transport no sockets", html, { room: {} });
+  const { artifact } = await publishWith(d.base, d.token, "Transport no sockets", html, { room: {} }, CONTRACT);
   const h = await hostChannel(page, { relay: d });
   await page.goto(`${SHELL}/a/${artifact.id}?app=1`);
   const frame = await appFrame(page, artifact.id, 1);

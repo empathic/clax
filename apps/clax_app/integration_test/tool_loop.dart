@@ -35,6 +35,11 @@ void toolLoopTest() {
         surface: (_) => Rig.coreSurface(rig.schemes),
         clock: held,
       ),
+      // And so do the runs' own: the render's inspect and test limits
+      // (render_tool.dart inspectLimit, testLimit) and each run's wall
+      // clock. A render cut off there under load fails the render, and a
+      // change whose render failed ends without finishing.
+      runClock: held,
     );
     addTearDown(rig.close);
 

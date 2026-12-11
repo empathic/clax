@@ -3,9 +3,10 @@
 // call, and `on(name, fn)` hears the shell's `home`/<name> pushes (`apps`,
 // `makes`, `unread`, `key`, `chrome`), each the topic's whole latest value, and
 // returns the function that stops it.
+import { PART_METHODS } from "../capabilities";
 import type { Rpc } from "../rpc";
 
-export const HOME_METHODS = ["apps", "makes", "unread", "needsKey", "open", "openMake", "newApp", "menu", "openInbox", "openSettings", "importApp", "getApps", "shown", "tiles", "chrome"] as const;
+export const HOME_METHODS = PART_METHODS.home[1].filter(m => m !== "on");
 
 export const homeNamespace = (rpc: Pick<Rpc, "call" | "on">): Readonly<Record<string, unknown>> => Object.freeze({
   ...Object.fromEntries(HOME_METHODS.map(m => [m, (...args: unknown[]) => rpc.call("home", m, args)])),

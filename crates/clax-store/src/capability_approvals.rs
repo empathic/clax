@@ -394,7 +394,7 @@ mod tests {
 
     /// Publishes the next version of `id` (after `if_version`) declaring `caps`.
     fn publish(st: &Store, id: &ArtifactId, if_version: u32, caps: Value) {
-        let req = serde_json::from_value(json!({
+        let req = serde_json::from_value(json!({"contract": "clax@1.0",
             "if_version": if_version,
             "capabilities": caps,
             "files": {"index.html": {"content": format!("<p>{if_version}</p>"), "encoding": "utf8"}}
@@ -779,7 +779,7 @@ mod tests {
     }
 
     fn draft(st: &Store, of: &ArtifactId, caps: Value) -> (ArtifactId, u32) {
-        let req = serde_json::from_value(json!({
+        let req = serde_json::from_value(json!({"contract": "clax@1.0",
             "title": "Draft",
             "capabilities": caps,
             "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}

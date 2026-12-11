@@ -148,7 +148,7 @@ server cannot run `clax` at all, its one tool, `status`, says why, and
 ## Use
 
 ```
-clax publish index.html --dir site   # publish a directory; prints the artifact URL (--json gives the ID)
+clax publish index.html --dir site --contract clax@1.0   # publish a directory; prints the artifact URL (--json gives the ID)
 clax open <ID>                       # open an artifact in the browser, signing it in
 clax login [path]                    # print a one-use sign-in link for a browser
 clax logout                          # end every browser's owner session (each needs clax open again)
@@ -235,6 +235,8 @@ A host registers its surface with the local daemon at run time, with the daemon'
 A new artifact needs a title: `--title`, or else the page's `<title>`. Updates keep the current title unless `--title` is given.
 
 Tags sort the gallery. The owner keeps one list of them, each a name, a colour (`gray`, `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink` or `brown`) and an optional description: `clax tags create design --colour blue --description "Waiting on a design pass"`, `clax tags edit design --name "Design review"` (the artifacts carrying it follow the rename), `clax tags delete design` (removes it from every artifact). Anyone who may see an artifact sees its tags. The owner tags any artifact, and a person the artifacts they made; agents apply existing tags (`clax publish page.html --tags design,draft`, or the `tag` tool) and never make one: a tag that is not on the list is refused, naming the ones that are.
+
+The artifact view's More › Inspect opens the clax's Inspect page, `/inspect/<id>`: what the clax is, what it holds and what it has done, read-only, in four tabs. Files is every file of the current version (or of any earlier version, chosen from the list) as a tree; a file opens to what is stored, source as text with line numbers, a raster image as the image, anything else by its size and type. Declares is its capabilities, each active or waiting for approval. Data is its documents by collection, a page at a time. Runs is the ClaxBot runs on it, newest first, with who each was for, how it ended and what it cost; a run opens to its steps. Every tab shows only what you may read: the owner sees everything, someone else what their rights let them (Declares is for whoever approves the clax's capabilities, the list of collections for the owner). The address holds the tab and what is open in it, so a view can be linked and reloaded. On a hosted Clax, Inspect is for signed-in members.
 
 To serve connected people on the LAN, stop a running daemon first, then run `clax serve --bind 0.0.0.0`. A local daemon serves this machine: from another machine it answers only connected people's machines and browsers (People, below), and refuses anyone else (403 `forbidden_host`). Each artifact's page is served on its own site, `http://<artifact ID>.localhost:<port>`, which resolves on this machine alone, so the pages themselves open only here; a connected person's browser on another machine has the inbox, People and the comments, not the pages.
 

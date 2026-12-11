@@ -990,6 +990,7 @@ async fn the_daemons_own_mcp_open_hands_the_opener_a_login_link() {
     let published = text(
         tools
             .publish(Parameters(PublishArgs {
+                contract: Some("clax@1.0".into()),
                 html: Some("<title>Open me</title>".into()),
                 ..Default::default()
             }))
@@ -1199,7 +1200,7 @@ async fn logging_out_ends_the_streams_and_sockets_opened_with_a_session() {
     let aid = ts
         .post_json(
             "/api/artifacts",
-            json!({"title": "Room", "capabilities": {"room": {}}, "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}}),
+            json!({"contract": "clax@1.0", "title": "Room", "capabilities": {"room": {}}, "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}}),
         )
         .await
         .json::<Value>()

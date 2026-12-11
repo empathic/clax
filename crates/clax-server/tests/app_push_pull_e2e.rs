@@ -356,7 +356,10 @@ async fn scenario(recipient: Recipient) {
     let id = ArtifactId::parse(&raid).unwrap();
     let art = public.ts.store.get_artifact(&id).unwrap().unwrap();
     assert_eq!(art.current_version, 3);
-    assert_eq!(texts(&public.ts, &raid, 3)[0].1, "<h1>web</h1>");
+    let web = texts(&public.ts, &raid, 3)
+        .into_iter()
+        .find(|(p, _)| p == "index.html");
+    assert_eq!(web.unwrap().1, "<h1>web</h1>");
     let link = a.store.remote_link(&aid, &a_rid).unwrap().unwrap();
     assert_eq!((link.pushed_n, link.remote_n), (3, 2));
 }

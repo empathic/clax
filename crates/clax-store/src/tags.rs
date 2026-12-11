@@ -438,7 +438,7 @@ mod tests {
     }
 
     fn make(st: &Store, t: &str) -> ArtifactId {
-        let req = serde_json::from_value(serde_json::json!({
+        let req = serde_json::from_value(serde_json::json!({"contract": "clax@1.0",
             "title": t,
             "files": {"index.html": {"content": t, "encoding": "utf8"}}
         }))

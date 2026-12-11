@@ -15,6 +15,7 @@ import 'package:clax_app/clax/fake_api.dart';
 import 'package:clax_app/remote/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'format_fixtures.dart' as fx;
 import 'services_support.dart';
 
 void main() {
@@ -36,6 +37,27 @@ void main() {
       me.installer.open(utf('not a zip at all, just text')),
       throwsA(
         isA<BundleFailure>().having((f) => f.code, 'code', 'not_a_bundle'),
+      ),
+    );
+  });
+
+  test('a bundle in a format above 2 asks for a newer Clax', () async {
+    final files = {'index.html': utf('<p>next</p>')};
+    await expectLater(
+      me.installer.open(
+        await fx.craft(
+          fx.manifestJson(files, contract: 'clax@1.0')..['format'] = 3,
+          files,
+        ),
+      ),
+      throwsA(
+        isA<BundleFailure>()
+            .having((f) => f.code, 'code', 'too_new')
+            .having(
+              (f) => f.message,
+              'message',
+              'Made by a newer Clax: update Clax to open it.',
+            ),
       ),
     );
   });
@@ -339,6 +361,64 @@ void main() {
     },
   );
 
+  test('an install publishes the bundle\'s root contract and capability '
+      'versions, which the daemon writes into clax.json', () async {
+    final w = await makeBundle(
+      lineage: lineageA,
+      capabilities: const {
+        'db': {'version': '1.0'},
+      },
+    );
+    expect(w.manifest.contract, 'clax@1.0');
+    final aid = (await me.installer.install(await me.installer.open(w.bytes)))
+        .aid;
+    final sent =
+        me.api.calls.lastWhere((c) => c.name == 'createArtifact').args['request']
+            as PublishRequest;
+    expect(sent.contract, 'clax@1.0');
+    expect(sent.capabilities, {
+      'db': {'version': '1.0'},
+    });
+    expect(sent.toJson()['contract'], 'clax@1.0');
+    final d = await me.api.getArtifact(aid);
+    expect(d.artifact.contract, 'clax@1.0');
+    expect(jsonDecode((await me.api.readFile(aid, 1, 'clax.json'))!), {
+      'contract': 'clax@1.0',
+      'capabilities': {
+        'db': {'version': '1.0'},
+      },
+    });
+  });
+
+  test('a bundle made before root contracts opens but is not installed: '
+      'contract_required, nothing made', () async {
+    final files = {'index.html': utf('<p>old</p>')};
+    final bytes = await fx.craft(fx.manifestJson(files), files);
+    final opened = await me.installer.open(bytes);
+    expect(opened.manifest.contract, isNull);
+    expect(opened.decision.answer, TrustAnswer.install);
+    await expectLater(
+      me.installer.install(opened),
+      throwsA(
+        isA<BundleFailure>()
+            .having((f) => f.code, 'code', 'contract_required')
+            .having(
+              (f) => f.message,
+              'message',
+              'Made by an older Clax: ask whoever sent it for a new copy.',
+            ),
+      ),
+    );
+    expect(me.api.callNames, isNot(contains('createArtifact')));
+    expect(await me.api.listArtifacts(), isEmpty);
+    expect(
+      Directory('${me.store.support.path}/installs').existsSync() &&
+          Directory('${me.store.support.path}/installs').listSync().isNotEmpty,
+      isFalse,
+      reason: 'no install marker is left',
+    );
+  });
+
   test('invalid_capabilities reads "needs a newer Clax"', () async {
     me.api.failNext(
       'createArtifact',
@@ -410,6 +490,7 @@ void main() {
       version: 4,
       title: 'Mine',
       iconWord: null,
+      contract: 'clax@1.0',
       capabilities: const {},
       files: {'index.html': BundleFile(utf('<p>m</p>'), type: 'text/html')},
       keySeed: id.seed,
@@ -434,6 +515,7 @@ void main() {
     )).aid;
     final cut = (await me.api.createArtifact(
       PublishRequest(
+        contract: appContract,
         title: 'Plant log',
         entries: {
           'index.html': FileEntry.text(

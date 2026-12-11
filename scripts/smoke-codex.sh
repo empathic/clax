@@ -73,7 +73,7 @@ echo "smoke: plugin installed; codex mcp list shows clax"
 # that would prompt, so the scratch home pre-approves the plugin's tools.
 printf '\n[plugins."clax@clax".mcp_servers.clax]\ndefault_tools_approval_mode = "approve"\n' >> "$CODEX_HOME/config.toml"
 
-PROMPT="Publish a one-line HTML page containing the word Smoke via the clax publish tool, passing title \"Smoke\", and reply with only its URL"
+PROMPT="Publish a one-line HTML page containing the word Smoke via the clax publish tool, passing title \"Smoke\" and contract \"clax@1.0\", and reply with only its URL"
 EXTRA=()
 if [ -n "$HOOKS" ]; then EXTRA+=(--dangerously-bypass-hook-trust); fi
 echo "smoke: running codex exec${HOOKS:+ (hooks enabled)}"

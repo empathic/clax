@@ -83,7 +83,9 @@ struct Fixture {
 }
 
 fn publish(html: &str, if_version: Option<u32>) -> ValidatedPublish {
+    // A new artifact declares its root contract; a later version carries it.
     let req: PublishRequest = serde_json::from_value(serde_json::json!({
+        "contract": if_version.is_none().then_some("clax@1.0"),
         "if_version": if_version,
         "files": {"index.html": {"content": html}},
     }))
@@ -302,9 +304,9 @@ async fn two_pushed_commits_become_versions_published_by_the_pusher() {
     assert_eq!(versions[1].note.as_deref(), Some("Second take"));
     assert_eq!(versions[2].note.as_deref(), Some("Add styles"));
     let v2: Vec<&str> = versions[1].files.keys().map(String::as_str).collect();
-    assert_eq!(v2, ["index.html", "js/app.js"]);
+    assert_eq!(v2, ["clax.json", "index.html", "js/app.js"]);
     let v3: Vec<&str> = versions[2].files.keys().map(String::as_str).collect();
-    assert_eq!(v3, ["index.html", "js/app.js", "styles.css"]);
+    assert_eq!(v3, ["clax.json", "index.html", "js/app.js", "styles.css"]);
     assert_eq!(
         versions[2].files["styles.css"].content_type, "text/css",
         "content types come from the path"
@@ -387,7 +389,7 @@ async fn a_path_publish_refuses_is_left_out_of_the_pushed_version_and_named_in_i
     let v = &recorded[0].1;
     let files: Vec<&str> = v.files.keys().map(String::as_str).collect();
     // `Notes.txt` sorts first and is kept; `notes.txt` then collides.
-    assert_eq!(files, ["Notes.txt", "index.html", "ok.txt"]);
+    assert_eq!(files, ["Notes.txt", "clax.json", "index.html", "ok.txt"]);
     let note = v.note.as_deref().unwrap();
     assert!(note.starts_with("2 files were not taken"), "{note}");
     assert!(note.contains("bad name.html, notes.txt."), "{note}");
@@ -454,7 +456,7 @@ async fn a_pushed_icon_that_breaks_the_icon_rules_is_left_out_and_named_in_the_n
             .unwrap();
     let v = &recorded[0].1;
     let files: Vec<&str> = v.files.keys().map(String::as_str).collect();
-    assert_eq!(files, ["img/icon.svg", "index.html"]);
+    assert_eq!(files, ["clax.json", "img/icon.svg", "index.html"]);
     let note = v.note.as_deref().unwrap();
     assert!(
         note.starts_with(
@@ -475,7 +477,7 @@ async fn a_pushed_icon_that_breaks_the_icon_rules_is_left_out_and_named_in_the_n
             .unwrap();
     let v = &recorded[0].1;
     let files: Vec<&str> = v.files.keys().map(String::as_str).collect();
-    assert_eq!(files, ["img/icon.svg", "index.html"]);
+    assert_eq!(files, ["clax.json", "img/icon.svg", "index.html"]);
     assert_eq!(
         v.note.as_deref(),
         Some("icon.svg was not taken (it breaks the icon rules: element; still in git). Four")
@@ -850,6 +852,12 @@ async fn an_agents_token_that_may_not_see_a_pushed_version_is_revoked_before_it_
         },
     ];
     f.write("index.html", "<p>rae</p>");
+    // The same declaration in Rae's own words, so the version holds Rae's
+    // work alone.
+    f.write(
+        "clax.json",
+        r#"{"contract": "clax@1.0", "capabilities": {}}"#,
+    );
     f.commit("Rae's take").await;
     f.push_as(as_person(&rae)).await;
 
@@ -1145,7 +1153,7 @@ async fn a_file_a_version_left_out_is_not_read_again_by_a_later_push() {
         f.st.reconcile_pushes_async(DAEMON, &f.id, &Pusher::default())
             .await
             .unwrap();
-    assert_eq!(paths(&recorded[0].1), ["index.html"]);
+    assert_eq!(paths(&recorded[0].1), ["clax.json", "index.html"]);
 
     f.write("index.html", "<p>three</p>");
     f.commit("Three").await;
@@ -1165,7 +1173,7 @@ async fn a_file_a_version_left_out_is_not_read_again_by_a_later_push() {
             .await
             .unwrap();
     let v = &recorded[0].1;
-    assert_eq!(paths(v), ["index.html"]);
+    assert_eq!(paths(v), ["clax.json", "index.html"]);
     assert_eq!(
         v.note.as_deref(),
         Some(
@@ -1185,7 +1193,7 @@ async fn a_file_a_version_left_out_does_not_spend_a_later_pushs_read_bytes() {
         f.st.reconcile_pushes_async(DAEMON, &f.id, &Pusher::default())
             .await
             .unwrap();
-    assert_eq!(paths(&recorded[0].1), ["index.html"]);
+    assert_eq!(paths(&recorded[0].1), ["clax.json", "index.html"]);
 
     // 5 MiB that fits on its own.
     f.write("page.txt", &"b".repeat(5 << 20));
@@ -1196,7 +1204,7 @@ async fn a_file_a_version_left_out_does_not_spend_a_later_pushs_read_bytes() {
             .await
             .unwrap();
     let v = &recorded[0].1;
-    assert_eq!(paths(v), ["index.html", "page.txt"]);
+    assert_eq!(paths(v), ["clax.json", "index.html", "page.txt"]);
     let note = v.note.as_deref().unwrap();
     assert!(note.starts_with("1 file was not taken"), "{note}");
     assert!(note.contains(": bad big.bin. Page"), "{note}");
@@ -1212,8 +1220,11 @@ async fn a_pushed_clax_json_declares_the_version_as_a_publish_would() {
             .unwrap()
             .len()
     };
-    // The owner's commit adding clax.json declares from it.
-    f.write("clax.json", r#"{"capabilities": {"db": {}}}"#);
+    // The owner's commit changing clax.json declares from it.
+    f.write(
+        "clax.json",
+        r#"{"contract": "clax@1.0", "capabilities": {"db": {}}}"#,
+    );
     f.commit("Declare db").await;
     f.push_as(Pusher::default()).await;
     assert_eq!(reconcile().await, 1);
@@ -1227,8 +1238,31 @@ async fn a_pushed_clax_json_declares_the_version_as_a_publish_would() {
     let bad = f.git.text(&f.clone, &["rev-parse", "HEAD"]).await;
     assert_eq!(reconcile().await, 0);
     assert_eq!(f.refusals(), [(bad, "invalid_manifest".to_string())]);
-    // Removing it clears the declaration.
+    // Removing it, or a manifest naming no root contract, leaves the
+    // version no root: no version.
     f.git.text(&f.clone, &["rm", "-q", "clax.json"]).await;
+    f.commit("Remove the manifest").await;
+    f.push_as(Pusher::default()).await;
+    let removed = f.git.text(&f.clone, &["rev-parse", "HEAD"]).await;
+    assert_eq!(reconcile().await, 0);
+    assert_eq!(
+        f.refusals().last(),
+        Some(&(removed, "contract_required".to_string()))
+    );
+    f.write("clax.json", r#"{"capabilities": {}}"#);
+    f.commit("No root").await;
+    f.push_as(Pusher::default()).await;
+    let rootless = f.git.text(&f.clone, &["rev-parse", "HEAD"]).await;
+    assert_eq!(reconcile().await, 0);
+    assert_eq!(
+        f.refusals().last(),
+        Some(&(rootless, "contract_required".to_string()))
+    );
+    // Declaring nothing is a manifest declaring no capabilities.
+    f.write(
+        "clax.json",
+        r#"{"contract": "clax@1.0", "capabilities": {}}"#,
+    );
     f.commit("Declare nothing").await;
     f.push_as(Pusher::default()).await;
     assert_eq!(reconcile().await, 1);
@@ -1237,13 +1271,19 @@ async fn a_pushed_clax_json_declares_the_version_as_a_publish_would() {
     // declaration.
     let rae = person(&f.st, "Rae");
     may_publish(&f.st, &rae, &f.id);
-    f.write("clax.json", r#"{"capabilities": {"user": {}}}"#);
+    f.write(
+        "clax.json",
+        r#"{"contract": "clax@1.0", "capabilities": {"user": {}}}"#,
+    );
     f.commit("Rae declares user").await;
     f.push_as(as_person(&rae)).await;
     let wide = f.git.text(&f.clone, &["rev-parse", "HEAD"]).await;
     assert_eq!(reconcile().await, 0);
     assert_eq!(f.refusals().last(), Some(&(wide, "admin_only".to_string())));
-    f.write("clax.json", r#"{"capabilities": {}}"#);
+    f.write(
+        "clax.json",
+        r#"{"contract": "clax@1.0", "capabilities": {}}"#,
+    );
     f.write("index.html", "<p>rae</p>");
     f.commit("Rae's page, declaring what is in force").await;
     f.push_as(as_person(&rae)).await;
@@ -1251,6 +1291,152 @@ async fn a_pushed_clax_json_declares_the_version_as_a_publish_would() {
     assert_eq!(caps(4), serde_json::json!({}));
     assert_eq!(
         f.read(4, "clax.json").await.as_deref(),
-        Some(r#"{"capabilities": {}}"#)
+        Some(r#"{"contract": "clax@1.0", "capabilities": {}}"#)
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pushed_first_clax_root_is_anyones_and_a_move_between_clax_roots_the_makers() {
+    let f = fixture().await;
+    let reconcile = async || {
+        f.st.reconcile_pushes_async(DAEMON, &f.id, &Pusher::default())
+            .await
+            .unwrap()
+            .len()
+    };
+    let manifest = r#"{"contract": "clax@1.0", "capabilities": {}}"#;
+    f.write("clax.json", manifest);
+    f.commit("Declare nothing").await;
+    f.push_as(Pusher::default()).await;
+    assert_eq!(reconcile().await, 1);
+    // Version 2 as one published before root contracts: the artifact
+    // stores the legacy root, and version 2 holds no clax.json.
+    f.st.make_legacy_for_test(&f.id, 2);
+    let stored = || f.st.get_artifact(&f.id).unwrap().unwrap();
+    assert_eq!(stored().contract_version, "0.3.0");
+    assert_eq!(stored().capabilities, serde_json::json!({}));
+    let rae = person(&f.st, "Rae");
+    may_publish(&f.st, &rae, &f.id);
+    let refused = async |message: &str| {
+        f.commit(message).await;
+        f.push_as(as_person(&rae)).await;
+        let head = f.git.text(&f.clone, &["rev-parse", "HEAD"]).await;
+        assert_eq!(reconcile().await, 0, "{message}");
+        assert_eq!(
+            f.refusals().last(),
+            Some(&(head, "admin_only".to_string())),
+            "{message}"
+        );
+    };
+    // A person who did not make the page writes a clax.json naming its
+    // first clax@ root with a capability it does not declare: a change of
+    // its capabilities, the maker's.
+    f.write(
+        "clax.json",
+        "{\"contract\":\"clax@1.0\",\"capabilities\":{\"db\":{}}}\n",
+    );
+    f.write("index.html", "<p>rae</p>");
+    refused("Rae's page under clax@1.0, with db").await;
+    assert_eq!(stored().contract_version, "0.3.0");
+    // The capabilities as they are: the move to clax@1.0 is Rae's.
+    f.write(
+        "clax.json",
+        "{\"contract\":\"clax@1.0\",\"capabilities\":{}}\n",
+    );
+    f.commit("Rae's page under clax@1.0").await;
+    f.push_as(as_person(&rae)).await;
+    assert_eq!(reconcile().await, 1);
+    assert_eq!(stored().contract_version, "clax@1.0");
+    // From clax@1.0 to another clax@ root is the maker's.
+    f.write(
+        "clax.json",
+        "{\"contract\":\"clax@2.0\",\"capabilities\":{}}\n",
+    );
+    f.write("index.html", "<p>rae under 2.0</p>");
+    refused("Rae's page under clax@2.0").await;
+    assert_eq!(stored().contract_version, "clax@1.0");
+    // The root in force is the person's to push, clax.json rewritten or not.
+    f.write(
+        "clax.json",
+        r#"{"capabilities": {}, "contract": "clax@1.0"}"#,
+    );
+    f.write("index.html", "<p>rae again</p>");
+    f.commit("Rae's page, under the root in force").await;
+    f.push_as(as_person(&rae)).await;
+    assert_eq!(reconcile().await, 1);
+    f.write("index.html", "<p>rae once more</p>");
+    f.commit("Rae's page, clax.json as it was").await;
+    f.push_as(as_person(&rae)).await;
+    assert_eq!(reconcile().await, 1);
+    assert_eq!(stored().current_version, 5);
+    assert_eq!(stored().contract_version, "clax@1.0");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_refused_on_a_page_whose_capabilities_no_file_holds_names_them() {
+    let f = fixture().await;
+    let reconcile = async || {
+        f.st.reconcile_pushes_async(DAEMON, &f.id, &Pusher::default())
+            .await
+            .unwrap()
+            .len()
+    };
+    f.write(
+        "clax.json",
+        r#"{"contract": "clax@1.0", "capabilities": {"db": {}}}"#,
+    );
+    f.commit("Declare db").await;
+    f.push_as(Pusher::default()).await;
+    assert_eq!(reconcile().await, 1);
+    // Version 2 as one published before manifests: db is the artifact's,
+    // in no clax.json of the version.
+    f.st.make_legacy_for_test(&f.id, 2);
+    let stored = || f.st.get_artifact(&f.id).unwrap().unwrap();
+    assert_eq!(stored().capabilities, serde_json::json!({"db": {}}));
+    let rae = person(&f.st, "Rae");
+    may_publish(&f.st, &rae, &f.id);
+    // The last refusal's reason and words.
+    let last = || {
+        let e =
+            f.st.events_after(0, 10_000)
+                .unwrap()
+                .into_iter()
+                .rfind(|e| e.kind == "version.push_refused")
+                .unwrap();
+        let b: serde_json::Value = serde_json::from_str(&e.body).unwrap();
+        (
+            b["reason"].as_str().unwrap().to_string(),
+            b["message"].as_str().unwrap_or_default().to_string(),
+        )
+    };
+    let keeps = r#"{"contract": "clax@1.0", "capabilities": {"db":{}}}"#;
+    // A clone with no clax.json: the commit names no root, and the
+    // refusal says which clax.json keeps the capabilities.
+    f.git.text(&f.clone, &["rm", "-q", "clax.json"]).await;
+    f.write("index.html", "<p>rae</p>");
+    f.commit("Rae's page, no manifest").await;
+    f.push_as(as_person(&rae)).await;
+    assert_eq!(reconcile().await, 0);
+    let (reason, message) = last();
+    assert_eq!(reason, "contract_required");
+    assert!(message.contains(keeps), "{message}");
+    // A clax.json naming clax@1.0 that drops db is the maker's: the
+    // refusal names the capabilities too.
+    f.write(
+        "clax.json",
+        r#"{"contract": "clax@1.0", "capabilities": {}}"#,
+    );
+    f.commit("Rae's page under clax@1.0, without db").await;
+    f.push_as(as_person(&rae)).await;
+    assert_eq!(reconcile().await, 0);
+    let (reason, message) = last();
+    assert_eq!(reason, "admin_only");
+    assert!(message.contains(keeps), "{message}");
+    // The clax.json it names is Rae's to push.
+    f.write("clax.json", keeps);
+    f.commit("Rae's page under clax@1.0").await;
+    f.push_as(as_person(&rae)).await;
+    assert_eq!(reconcile().await, 1);
+    assert_eq!(stored().contract_version, "clax@1.0");
+    assert_eq!(stored().capabilities, serde_json::json!({"db": {}}));
 }

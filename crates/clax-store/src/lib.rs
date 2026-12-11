@@ -1133,7 +1133,7 @@ pub(crate) mod test_util {
 
     /// A one-version artifact titled "Quarterly Review", owned by `session`.
     pub fn artifact(store: &Store, session: Option<&str>) -> ArtifactId {
-        let req: PublishRequest = serde_json::from_value(serde_json::json!({
+        let req: PublishRequest = serde_json::from_value(serde_json::json!({"contract": "clax@1.0",
             "title": "Quarterly Review",
             "files": {"index.html": {"content": "<main><h2>Quarterly goals</h2></main>", "encoding": "utf8"}}
         }))
@@ -1160,12 +1160,13 @@ pub(crate) mod test_util {
     /// A one-version artifact declaring `caps`, nothing of it approved, so
     /// its gated names wait for approval.
     pub fn artifact_declaring(store: &Store, caps: serde_json::Value) -> ArtifactId {
-        let req: PublishRequest = serde_json::from_value(serde_json::json!({
-            "title": "Tracker",
-            "capabilities": caps,
-            "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}
-        }))
-        .unwrap();
+        let req: PublishRequest =
+            serde_json::from_value(serde_json::json!({"contract": "clax@1.0",
+                "title": "Tracker",
+                "capabilities": caps,
+                "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}
+            }))
+            .unwrap();
         let (a, _) = store
             .create_artifact(DAEMON, validate(req).unwrap(), None)
             .unwrap();
@@ -1374,7 +1375,7 @@ mod tests {
 
     fn next_version(n: u32, html: &str) -> clax_core::publish::ValidatedPublish {
         clax_core::publish::validate(
-            serde_json::from_value(serde_json::json!({
+            serde_json::from_value(serde_json::json!({"contract": "clax@1.0",
                 "if_version": n,
                 "files": {"index.html": {"content": html, "encoding": "utf8"}}
             }))
@@ -1520,7 +1521,7 @@ mod tests {
         .unwrap();
         let first = || {
             clax_core::publish::validate(
-                serde_json::from_value(serde_json::json!({
+                serde_json::from_value(serde_json::json!({"contract": "clax@1.0",
                     "title": "T",
                     "files": {"index.html": {"content": "<p>1", "encoding": "utf8"}}
                 }))

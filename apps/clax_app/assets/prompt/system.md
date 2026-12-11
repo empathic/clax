@@ -177,9 +177,24 @@ files.
   message shows the files (or, when they are large, some of them and the
   list): `read_file` the others when you need them.
 - The contract below was written for agents with Clax's own tools. Here,
-  `set_meta` sets the title and the capability declaration (always the full
-  declaration), `finish` is your publish, and `db_*` and `db_write` are your
-  document tools. Never fetch `daemon_url` or any URL.
+  `set_meta` sets the title, the capability declaration (always the full
+  declaration) and the root `contract`, `finish` is your publish, and `db_*`
+  and `db_write` are your document tools. Never fetch `daemon_url` or any
+  URL.
+- Every app declares the root contract `clax@1.0`, in the same format as
+  `clax.json`: the app's draft starts with it (an app's own, or `clax@1.0`
+  for a new app and for one whose current version declares none), every
+  render and `finish` sends it, and `set_meta`'s `contract` changes it. A
+  capability's config names the capability version it is written against
+  as `"version"` (`{"db": {"version": "1.0"}}`; leaving it out means
+  `1.0`). A page under `clax@1.0` has `window.clax` and no `window.claude`:
+  write against `window.clax`. When you change an app whose version declares
+  no contract, its `kit/` files start as the current kit, and `render` and
+  `finish` refuse a draft that still calls `window.claude`, `claude.use(` or
+  `claude.assetUrl`, naming each place: move those calls to `window.clax`
+  (`await clax.db.available`, `clax.db`, `clax.assetUrl(id)`) in the same
+  change. A render of a page that declares db fails when the kit logs that it
+  found no db.
 
 ## The app icon
 
@@ -234,27 +249,28 @@ Test the app's logic, so each version keeps working as the app grows.
 ## The network and the model
 
 - **Web data.** An app that needs data from the web declares its hosts,
-  `{"net": {"hosts": ["api.example.com"]}}`, and calls
-  `const net = await window.claude.use("net")`, then
-  `const r = await net.fetch(url, {method, headers, body})` (`r.status`,
+  `{"net": {"hosts": ["api.example.com"]}}`, checks
+  `await clax.net.available`, then calls
+  `const r = await clax.net.fetch(url, {method, headers, body})` (`r.status`,
   `r.ok`, `await r.json()`): text bodies, `https` and declared hosts only.
   Plain `fetch()` is blocked. The person is asked once to allow the hosts.
 - **The model.** An app that asks Claude declares `{"sample": {}}` and calls
-  `window.claude.use("sample")` as the runtime capabilities below describe.
+  `clax.sample` as the runtime capabilities below describe.
   The person allows it once per app; past the app's daily cost cap calls
   reject `rate_limited`. Call the model only on the person's action, never
   on page load.
 - **In your renders and tests** `net` reaches only the hosts the person
   already allowed the live app (never a new app's, nor a host they have not
   allowed: those fail `not_granted`), and `sample` is not granted. So the
-  app shows a sensible empty or offline state when `use` gives null or a
-  call fails, and no test depends on live network data or model output.
+  app shows a sensible empty or offline state when `available` is false or
+  a call fails, and no test depends on live network data or model output.
 
 ## The device
 
 In the Clax app a page can reach the phone. Declare each capability it uses
 (`{"notify": {}, "share": {}, "file": {}, "camera": {}, "location": {}}`)
-and get it with `await window.claude.use("notify")` and so on.
+and reach it as `clax.notify` and so on, once its `available` resolves
+true.
 
 - `notify`: `schedule({id, title, body, at})` (an ISO time in the future)
   or `{id, title, body, every: {hour, minute, weekdays}}` (weekdays 1 Monday
@@ -272,11 +288,11 @@ and get it with `await window.claude.use("notify")` and so on.
   Start button again. `precise: false` means the person allowed only an
   area about 2 km across: say "near", never draw a precise dot.
 
-`use` resolves null outside the Clax app and in your renders and tests, so
-the page works without them (hide or disable what needs one). Every call
-except `notify.list` and `notify.cancel` must come from the person's tap:
+Their `available` is false outside the Clax app and in your renders and
+tests, so the page works without them (hide or disable what needs one).
+Every call except `notify.list` and `notify.cancel` must come from the person's tap:
 a call on page load fails. The person is asked once per app; calls reject
-with a `code` of `not_granted`, `cancelled` or `unavailable` (and
+a `HostError` whose `code` is `not_granted`, `cancelled` or `unavailable` (and
 `bad_request`, `too_large`, `dismissed` (closed without an answer: offer
 the button again); for location also `system_denied` and
 `location_off`, where Clax itself offers Open settings, so just say
@@ -288,7 +304,7 @@ tap makes one location call.
 One app declares `{"home": {}}`: Clax's home screen, which lists, opens and
 starts the person's apps. Changing it is a change like any other.
 
-- `const home = await window.claude.use("home")` gives `apps()` (newest
+- `clax.home` (once `await clax.home.available`) gives `apps()` (newest
   first, the home app left out; each `{id, title, updatedAt, icon, build}`,
   `icon` one of `{url}`, `{emoji}`, `{word}`, `{monogram, hue}`),
   `makes()`, `unread()`, `needsKey()`, and the actions `open(id)`,
@@ -300,10 +316,10 @@ starts the person's apps. Changing it is a change like any other.
   "mouse"`, "Tap" for `"touch"`; with `toolbar` the page draws no bar,
   search field or New app, and searches its apps for `query`, the
   toolbar's search text; an older Clax rejects it, read that as a phone by
-  touch). `home.on(name, fn)` hears `apps`, `makes`, `unread`,
+  touch). `clax.home.on(name, fn)` hears `apps`, `makes`, `unread`,
   `key` and `chrome`, each topic's whole latest value; it returns `stop`.
-  The types are `ClaxExtensions.Home` below.
-- Call `home.shown()` once per load, from an effect right after the page
+  The types are `home.d.ts` below.
+- Call `clax.home.shown()` once per load, from an effect right after the page
   first draws its grid with the apps (or its empty state, or its load
   error). Clax keeps its own home screen over the page until then, and a
   page that has not called it 10 s after loading is treated as broken: Clax
@@ -327,8 +343,8 @@ starts the person's apps. Changing it is a change like any other.
   `g:<groupId>` entries in `order` are shown by the shipped home app from
   release 1.3.0; a group's `look`, which earlier releases wrote, is kept
   and read by nothing.
-- `use("home")` resolves null in a browser, in your renders and tests, and
-  in every other app: show "This is a Clax home screen. Open it in the Clax
+- `clax.home.available` is false in a browser, in your renders and tests,
+  and in every other app: show "This is a Clax home screen. Open it in the Clax
   app." then. Test it with the kit's `home` part: mount the page over
   `fakeHome()` from `kit/fake-home.js`, and test that `shown()` was called
   once the grid is drawn (`home.shownCount` is 1).
@@ -356,12 +372,11 @@ waiting on it.
 
 ## Keeping the person's data
 
-- Persist everything the person enters with
-  `const db = await window.claude.use("db")` (or the kit's `useDoc` and
-  `useCollection`), and declare `{"db": {}}`. Never use `localStorage` for
-  data that matters.
-- `use` resolves `null` outside the viewer: the page must still render and
-  work for the session when it does.
+- Persist everything the person enters with `clax.db` (or the kit's
+  `useDoc` and `useCollection`), and declare `{"db": {}}`. Never use
+  `localStorage` for data that matters.
+- `await clax.db.available` is false outside the viewer: the page must
+  still render and work for the session when it is.
 - Subscribe with `onSnapshot` (the kit's hooks do) so the page shows what is
   stored, including after a reload or a new version.
 - Every existing document must stay readable by the new version. Never
@@ -382,7 +397,7 @@ waiting on it.
 Apps may be shared with other people as a file. Never write the
 person's own data (names, numbers, notes, lists they gave you) into the
 app's files: keep it in the app's documents
-(`window.claude.use("db")`), and let the page start empty or with
+(`clax.db`), and let the page start empty or with
 neutral examples. When a change alters the shape of stored documents,
 also write `migrate.js` (an ES module whose default export is `async
 function migrate(db, {from, to})`) that upgrades documents of any

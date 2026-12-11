@@ -269,7 +269,7 @@ impl World {
         let r = ts
             .post_json(
                 "/api/artifacts",
-                json!({
+                json!({"contract": "clax@1.0",
                     "title": TITLE,
                     "description": DESCRIPTION,
                     "icon": ICON,

@@ -97,7 +97,7 @@ async fn the_adapter_answers_as_rmcp_does() {
         json!({"jsonrpc": "2.0", "id": 7, "method": "prompts/get", "params": {"name": "x"}}),
         json!({"jsonrpc": "2.0", "id": 8, "method": "no/such/method", "params": {}}),
         json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "nope", "arguments": {}}}),
-        json!({"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "publish", "arguments": {"html": 5}}}),
+        json!({"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "publish", "arguments": {"contract": "clax@1.0", "html": 5}}}),
         json!({"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "list", "arguments": {}}}),
         json!({"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "read", "arguments": {"url_or_id": "0000000000000"}}}),
         json!({"jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": {"name": "comments_reply", "arguments": {"url_or_id": "x", "thread_id": "y", "text": "z"}}}),
@@ -255,7 +255,7 @@ async fn rmcps_client_works_on_both_endpoints() {
         let tools = client.list_all_tools().await.unwrap();
         assert_eq!(tools, clax_mcp::ClaxTools::tools(), "{path}");
         let title = format!("Via {path}");
-        let args = json!({"html": "<p>hi</p>", "title": title});
+        let args = json!({"contract": "clax@1.0", "html": "<p>hi</p>", "title": title});
         let r = client
             .call_tool(
                 CallToolRequestParams::new("publish")
@@ -521,7 +521,9 @@ async fn an_in_process_request_has_only_its_callers_rights() {
         assert_eq!(status, 401, "{auth:?}: {v}");
         let (status, v) = in_process(&lb, "GET", "/api/token", auth, "").await;
         assert_ne!(status, 200, "{auth:?}: {v}");
-        let body = json!({"title": "No", "files": {"index.html": "<p>no</p>"}}).to_string();
+        let body =
+            json!({"contract": "clax@1.0", "title": "No", "files": {"index.html": "<p>no</p>"}})
+                .to_string();
         let (status, v) = in_process(&lb, "POST", "/api/artifacts", auth, &body).await;
         assert_eq!(status, 401, "{auth:?}: {v}");
     }
@@ -562,7 +564,7 @@ async fn the_adapters_tools_act_with_the_callers_credential() {
     let tools = clax_server::routes::mcp_http::tools(&state);
     let publish = |auth: Option<&str>, title: &str| {
         let tools = tools.for_caller(auth.map(|a| axum::http::HeaderValue::from_str(a).unwrap()));
-        let args = json!({"html": "<p>hi</p>", "title": title});
+        let args = json!({"contract": "clax@1.0", "html": "<p>hi</p>", "title": title});
         async move {
             let r = tools
                 .call_direct(

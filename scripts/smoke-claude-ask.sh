@@ -152,7 +152,7 @@ owner_post() { owner -X POST "$@"; }
 
 # The page every scenario's session watches but the development channel's.
 PAGE_AID="$(api -X POST -H 'content-type: application/json' \
-    -d '{"title": "Layout", "files": {"index.html": {"content": "<!doctype html><title>Layout</title><p>Two columns or one?</p>", "encoding": "utf8"}}}' \
+    -d '{"title": "Layout", "contract": "clax@1.0", "files": {"index.html": {"content": "<!doctype html><title>Layout</title><p>Two columns or one?</p>", "encoding": "utf8"}}}' \
     "$BASE/api/artifacts" | python3 -c 'import json,sys; print(json.load(sys.stdin)["artifact"]["id"])')" \
     || die "could not publish the page"
 echo "$PAGE_AID" > "$WATCH_ID"
