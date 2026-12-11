@@ -233,6 +233,9 @@ pub fn actor_string(actor: &Actor, clax_version: &str) -> String {
         Actor::FixTicket { ticket_id, .. } => {
             format!("tool:clax-fix-ticket/{}", actor_segment(ticket_id))
         }
+        Actor::Consumer { consumer_id, .. } => {
+            format!("tool:clax-consumer/{}", actor_segment(consumer_id))
+        }
         Actor::System { .. } => format!("tool:clax/{}", actor_segment(clax_version)),
         Actor::Bot { on_behalf_of } => format!(
             "agent:claxbot/{}",
@@ -377,6 +380,20 @@ pub fn actor_def(actor: &Actor, install: &str, clax_commit: &str, opts: &Redacti
                 identity("clax-queue", &format!("{install}/{queue_id}")),
             ],
         }),
+        Actor::Consumer {
+            queue_id,
+            consumer_id,
+            person,
+        } => {
+            let mut ids = vec![
+                identity("clax-consumer", consumer_id),
+                identity("clax-queue", &format!("{install}/{queue_id}")),
+            ];
+            if let Some(p) = person {
+                ids.push(identity("clax-person", &format!("{install}/{p}")));
+            }
+            json!({"name": "Report queue consumer", "identities": ids})
+        }
         Actor::System { .. } => json!({
             "name": "Clax",
             "identities": [identity("clax-build", clax_commit)],
@@ -1639,6 +1656,10 @@ impl Event<'_> {
                 self.show("issued_by"),
                 self.show("for_person")
             ),
+            Some(K::QueueSend) => match self.str("consumer_name") {
+                Some(n) => format!("Sent report {} to consumer {n}", thread()),
+                None => format!("Sent report {} to no consumer", thread()),
+            },
             Some(K::RemoteRequestAsk) => format!(
                 "Asked to connect to {} (request {})",
                 self.show("origin"),

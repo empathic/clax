@@ -416,15 +416,18 @@ fn body_class(kind: &str, field: &str) -> Class {
         ("thread.metadata", "metadata") => Text,
         ("thread.metadata", "thread_id" | "metadata_sha256" | "previous_sha256") => Safe,
         ("queue.create" | "queue.update", "name" | "grant_name") => Text,
+        ("queue.update" | "queue.send", "consumer_name") => Name,
         (
             "queue.create" | "queue.update",
             "queue_id" | "origins" | "reporters_see" | "op" | "member" | "role" | "grant_id"
-            | "grant_origins",
+            | "grant_origins" | "consumer_id" | "mode",
         ) => Safe,
         (
             "queue.claim" | "queue.release",
-            "queue_id" | "thread_id" | "session" | "lease_id" | "fence" | "expires_at" | "reason",
+            "queue_id" | "thread_id" | "session" | "consumer" | "lease_id" | "fence" | "expires_at"
+            | "reason",
         ) => Safe,
+        ("queue.send", "queue_id" | "thread_id" | "consumer") => Safe,
         ("queue.fix", "url") => Path,
         (
             "queue.fix" | "queue.verify" | "queue.reopen",
@@ -456,9 +459,8 @@ fn body_class(kind: &str, field: &str) -> Class {
 fn actor_class(field: &str) -> Class {
     match field {
         "type" | "session_id" | "harness" | "harness_session_id" | "agent_handle" | "public_id"
-        | "reason" | "grant_id" | "person" | "channel" | "on_behalf_of" | "ticket_id" => {
-            Class::Safe
-        }
+        | "reason" | "grant_id" | "person" | "channel" | "on_behalf_of" | "ticket_id"
+        | "consumer_id" => Class::Safe,
         "display_name" | "client_name" => Class::Name,
         "transcript_path" => Class::Path,
         _ => Class::Unclassified,

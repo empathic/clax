@@ -185,6 +185,23 @@
             ],
             "name": "sam-mbp"
           },
+          "tool:clax-consumer/01JBQK00000000000000000001": {
+            "identities": [
+              {
+                "id": "01JBQK00000000000000000001",
+                "system": "clax-consumer"
+              },
+              {
+                "id": "6a1f0c3e9b2d4785a0c1e2f3d4b5a697/*owner",
+                "system": "clax-person"
+              },
+              {
+                "id": "6a1f0c3e9b2d4785a0c1e2f3d4b5a697/01JBQQ00000000000000000001",
+                "system": "clax-queue"
+              }
+            ],
+            "name": "Report queue consumer"
+          },
           "tool:clax-fix-ticket/01JBFT00000000000000000001": {
             "identities": [
               {
@@ -236,7 +253,7 @@
           "uri": "clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697"
         },
         "graph_ref": "toolpath://clax/6a1f0c3e9b2d4785a0c1e2f3d4b5a697",
-        "head": "e000000000131",
+        "head": "e000000000133",
         "id": "clax-journal-6a1f0c3e-20261006-001"
       },
       "steps": [
@@ -6313,6 +6330,92 @@
               "e000000000130"
             ],
             "timestamp": "2026-10-06T14:09:40.131Z"
+          }
+        },
+        {
+          "change": {
+            "clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697/a/k3m9q2w8x1ab/t/01JB9T00000000000000000001": {
+              "structural": {
+                "consumer": "01JBQK00000000000000000001",
+                "consumer_name": "ci-fixer",
+                "queue_id": "01JBQQ00000000000000000001",
+                "thread_id": "01JB9T00000000000000000001",
+                "type": "clax.queue.send"
+              }
+            }
+          },
+          "meta": {
+            "clax": {
+              "artifact_id": "k3m9q2w8x1ab",
+              "backfilled": false,
+              "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+              "clax_version": "0.3.1",
+              "install": "6a1f0c3e9b2d4785a0c1e2f3d4b5a697",
+              "kind": "queue.send",
+              "seq": 132,
+              "thread_id": "01JB9T00000000000000000001",
+              "v": 1,
+              "via": "shell"
+            },
+            "description": "Sent report 01JB9T00000000000000000001 to consumer ci-fixer",
+            "refs": [
+              {
+                "href": "clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697/a/k3m9q2w8x1ab",
+                "rel": "artifact"
+              }
+            ]
+          },
+          "step": {
+            "actor": "human:clax-owner",
+            "id": "e000000000132",
+            "parents": [
+              "e000000000131"
+            ],
+            "timestamp": "2026-10-06T14:09:41.132Z"
+          }
+        },
+        {
+          "change": {
+            "clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697/a/k3m9q2w8x1ab/t/01JB9T00000000000000000001": {
+              "structural": {
+                "consumer": "01JBQK00000000000000000001",
+                "expires_at": "2026-10-06T14:19:42.132Z",
+                "fence": 2,
+                "lease_id": "01JBQL00000000000000000002",
+                "queue_id": "01JBQQ00000000000000000001",
+                "thread_id": "01JB9T00000000000000000001",
+                "type": "clax.queue.claim"
+              }
+            }
+          },
+          "meta": {
+            "clax": {
+              "artifact_id": "k3m9q2w8x1ab",
+              "backfilled": false,
+              "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+              "clax_version": "0.3.1",
+              "install": "6a1f0c3e9b2d4785a0c1e2f3d4b5a697",
+              "kind": "queue.claim",
+              "seq": 133,
+              "thread_id": "01JB9T00000000000000000001",
+              "v": 1,
+              "via": "cli"
+            },
+            "description": "Claimed report 01JB9T00000000000000000001 until 2026-10-06T14:19:42.132Z",
+            "refs": [
+              {
+                "href": "clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697/a/k3m9q2w8x1ab",
+                "rel": "artifact"
+              }
+            ]
+          },
+          "step": {
+            "actor": "tool:clax-consumer/01JBQK00000000000000000001",
+            "id": "e000000000133",
+            "parents": [
+              "e000000000132"
+            ],
+            "timestamp": "2026-10-06T14:09:42.133Z"
           }
         }
       ]

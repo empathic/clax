@@ -517,13 +517,15 @@ impl FixOutcome {
     }
 }
 
-/// Who proposed a fix: an agent, through its session under its lease, or
-/// a person (a triage member, in their browser).
+/// Who proposed a fix: an agent, through its session under its lease, a
+/// person (a triage member, in their browser), or a queue's consumer under
+/// its lease.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProposerKind {
     Agent,
     Person,
+    Consumer,
 }
 
 /// A fix proposed on a report (§6.2), numbered from 1 in the order
@@ -535,9 +537,10 @@ pub struct FixAttempt {
     #[serde(flatten)]
     pub fix: NewFix,
     pub proposer_name: String,
-    /// Whether an agent or a person proposed it. While it waits, the
-    /// agent's session hears the reporter's replies and may answer them;
-    /// a person's fix is answered from the triage views.
+    /// Whether an agent, a person or a consumer proposed it. While it
+    /// waits, the agent's session hears the reporter's replies and may
+    /// answer them; a person's or a consumer's fix is answered from the
+    /// triage views.
     pub proposer_kind: ProposerKind,
     pub created_at: String,
     pub outcome: FixOutcome,

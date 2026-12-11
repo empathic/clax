@@ -4440,6 +4440,68 @@
     "status": "expired"
    },
    "backfilled": false
+  },
+  {
+   "seq": 132,
+   "at": "2026-10-06T14:09:41.132Z",
+   "kind": "queue.send",
+   "actor": {
+    "type": "owner",
+    "public_id": "u_4be1q8"
+   },
+   "ids": {
+    "artifact": "k3m9q2w8x1ab",
+    "artifact2": null,
+    "thread": "01JB9T00000000000000000001",
+    "session": null,
+    "question": null,
+    "call": null,
+    "origin": null
+   },
+   "body": {
+    "v": 1,
+    "via": "shell",
+    "clax_version": "0.3.1",
+    "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+    "queue_id": "01JBQQ00000000000000000001",
+    "thread_id": "01JB9T00000000000000000001",
+    "consumer": "01JBQK00000000000000000001",
+    "consumer_name": "ci-fixer"
+   },
+   "backfilled": false
+  },
+  {
+   "seq": 133,
+   "at": "2026-10-06T14:09:42.133Z",
+   "kind": "queue.claim",
+   "actor": {
+    "type": "consumer",
+    "queue_id": "01JBQQ00000000000000000001",
+    "consumer_id": "01JBQK00000000000000000001",
+    "person": "*owner"
+   },
+   "ids": {
+    "artifact": "k3m9q2w8x1ab",
+    "artifact2": null,
+    "thread": "01JB9T00000000000000000001",
+    "session": null,
+    "question": null,
+    "call": null,
+    "origin": null
+   },
+   "body": {
+    "v": 1,
+    "via": "cli",
+    "clax_version": "0.3.1",
+    "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+    "queue_id": "01JBQQ00000000000000000001",
+    "thread_id": "01JB9T00000000000000000001",
+    "consumer": "01JBQK00000000000000000001",
+    "lease_id": "01JBQL00000000000000000002",
+    "fence": 2,
+    "expires_at": "2026-10-06T14:19:42.132Z"
+   },
+   "backfilled": false
   }
  ]
 }

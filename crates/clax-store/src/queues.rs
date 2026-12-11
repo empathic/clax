@@ -26,6 +26,10 @@
 //! `verified` and `resolved` otherwise; an open one is `fix_proposed` in
 //! phase `fix_proposed`, else `claimed` under a live lease, else `open`.
 //! Sessions watch a queue (`queue_watches`) until they end.
+//!
+//! A queue's consumers ([`consumers`]) claim under the same leases: a
+//! consumer's claim is keyed by its ID in `queue_claims.session_id`, live
+//! while the consumer exists, and makes it no thread's owner.
 
 use super::Store;
 use super::external::{EXTERNAL_SELECT, NewExternal, row_to_external};
@@ -39,10 +43,10 @@ use clax_core::feedback::{QueueEvent, Touched};
 use clax_core::model::{Comment, Session, Thread};
 use clax_core::origin::{OriginPattern, normalize_origin};
 use clax_core::queue::{
-    AUTHOR_REPORTER, Claim, LEASE_SECS, Lease, MAX_ARTIFACT_METADATA_BYTES,
+    AUTHOR_REPORTER, Claim, Consumer, LEASE_SECS, Lease, MAX_ARTIFACT_METADATA_BYTES,
     MAX_THREAD_METADATA_BYTES, Queue, REPORT_PAGE, REPORTER_TOKEN_PREFIX, REPORTER_TOKEN_SECS,
-    Report, ReportComment, ReportOrder, ReportersSee, Role, SERVICE_TOKEN_PREFIX, State,
-    StateFilter, check_queue_name, check_reporter_id, metadata_json, metadata_sha256,
+    Report, ReportComment, ReportConsumer, ReportOrder, ReportersSee, Role, SERVICE_TOKEN_PREFIX,
+    State, StateFilter, check_queue_name, check_reporter_id, metadata_json, metadata_sha256,
     queue_allows_origin,
 };
 use clax_core::report::{
@@ -332,13 +336,25 @@ pub enum ReportWriter<'a> {
         name: String,
         public_id: Option<String>,
     },
+    /// A queue's consumer: it writes only under its own live lease.
+    Consumer(&'a Consumer),
 }
 
 impl ReportWriter<'_> {
-    /// The agent's session; `None` for a person.
+    /// The agent's session; `None` for a person or a consumer.
     pub fn session(&self) -> Option<&str> {
         match self {
             ReportWriter::Agent(s) => Some(&s.id),
+            ReportWriter::Person { .. } | ReportWriter::Consumer(_) => None,
+        }
+    }
+
+    /// Whose lease a write needs: the agent's session's or the
+    /// consumer's ID; `None` for a person.
+    fn holder(&self) -> Option<&str> {
+        match self {
+            ReportWriter::Agent(s) => Some(&s.id),
+            ReportWriter::Consumer(k) => Some(&k.id),
             ReportWriter::Person { .. } => None,
         }
     }
@@ -350,15 +366,18 @@ const REPORT_SELECT: &str = "SELECT t.id, t.queue_id, t.anchor_json, t.status, t
     t.report_context_json, t.report_server_json, t.reporter_profile_json, t.report_phase,
     t.resolve_reason, t.reopen_count,
     (SELECT n FROM report_diagnostics WHERE thread_id = t.id ORDER BY capture DESC LIMIT 1),
-    (SELECT n FROM report_diagnostics WHERE thread_id = t.id AND capture = 0)
+    (SELECT n FROM report_diagnostics WHERE thread_id = t.id AND capture = 0),
+    t.consumer_id, (SELECT name FROM queue_consumers WHERE id = t.consumer_id)
     FROM threads t JOIN artifacts a ON a.id = t.artifact_id
     JOIN external_artifacts x ON x.artifact_id = t.artifact_id
     WHERE a.deleted_at IS NULL AND t.queue_id = ?1";
 
-/// Whether thread `t.id`'s current lease is live at `?2`.
-const LIVE_CLAIM: &str =
-    "EXISTS (SELECT 1 FROM queue_claims c JOIN sessions s ON s.id = c.session_id
-    WHERE c.thread_id = t.id AND c.expires_at > ?2 AND s.ended_at IS NULL AND NOT c.released
+/// Whether thread `t.id`'s current lease is live at `?2`: unexpired,
+/// unreleased, and its holder a live session or a consumer that exists.
+const LIVE_CLAIM: &str = "EXISTS (SELECT 1 FROM queue_claims c
+    LEFT JOIN sessions s ON s.id = c.session_id LEFT JOIN queue_consumers k ON k.id = c.session_id
+    WHERE c.thread_id = t.id AND c.expires_at > ?2 AND NOT c.released
+      AND ((s.id IS NOT NULL AND s.ended_at IS NULL) OR k.id IS NOT NULL)
       AND c.fence = (SELECT MAX(fence) FROM queue_claims WHERE thread_id = t.id))";
 
 fn queue_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<QueueRow> {
@@ -463,8 +482,8 @@ fn later(at: chrono::DateTime<chrono::Utc>, secs: i64) -> String {
     clax_core::time::stamp(at + chrono::Duration::seconds(secs))
 }
 
-/// A thread's current lease: its session, lease ID, fence, expiry, and
-/// whether it is live at `now`.
+/// A thread's current lease: its holder (a session, or a consumer by its
+/// ID), lease ID, fence, expiry, and whether it is live at `now`.
 struct Current {
     session_id: String,
     lease_id: String,
@@ -472,14 +491,30 @@ struct Current {
     expires_at: String,
     live: bool,
     holder_name: String,
+    consumer: bool,
+}
+
+impl Current {
+    /// Names the holder on audit record `rec`: `session` or `consumer`.
+    fn on(&self, mut rec: AuditRecord) -> AuditRecord {
+        if self.consumer {
+            rec.with("consumer", self.session_id.as_str())
+        } else {
+            rec = rec.with("session", self.session_id.as_str());
+            rec.ids.session = Some(self.session_id.clone());
+            rec
+        }
+    }
 }
 
 fn current_in(c: &Connection, tid: &str, now: &str) -> Result<Option<Current>> {
     Ok(c.query_row(
         "SELECT c.session_id, c.lease_id, c.fence, c.expires_at,
-            c.expires_at > ?2 AND s.ended_at IS NULL AND s.id IS NOT NULL AND NOT c.released,
-            COALESCE(s.name, s.harness, 'an agent')
+            c.expires_at > ?2 AND NOT c.released
+              AND ((s.id IS NOT NULL AND s.ended_at IS NULL) OR k.id IS NOT NULL),
+            COALESCE(s.name, s.harness, k.name, 'an agent'), k.id IS NOT NULL
          FROM queue_claims c LEFT JOIN sessions s ON s.id = c.session_id
+           LEFT JOIN queue_consumers k ON k.id = c.session_id
          WHERE c.thread_id = ?1 ORDER BY c.fence DESC LIMIT 1",
         params![tid, now],
         |r| {
@@ -490,6 +525,7 @@ fn current_in(c: &Connection, tid: &str, now: &str) -> Result<Option<Current>> {
                 expires_at: r.get(3)?,
                 live: r.get(4)?,
                 holder_name: r.get(5)?,
+                consumer: r.get(6)?,
             })
         },
     )
@@ -606,6 +642,8 @@ struct ReportRow {
     reopen_count: u32,
     diagnostics_lines: Option<u32>,
     filing_diagnostics_lines: Option<u32>,
+    consumer_id: Option<String>,
+    consumer_name: Option<String>,
 }
 
 fn report_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ReportRow> {
@@ -627,6 +665,8 @@ fn report_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ReportRow> {
         reopen_count: r.get(14)?,
         diagnostics_lines: r.get(15)?,
         filing_diagnostics_lines: r.get(16)?,
+        consumer_id: r.get(17)?,
+        consumer_name: r.get(18)?,
     })
 }
 
@@ -668,7 +708,8 @@ fn fixes_in(c: &Connection, aid: &str, tid: &str) -> Result<Vec<FixAttempt>> {
     let rows: Vec<FixRow> = c
         .prepare_cached(
             "SELECT n, fix_json, proposer_name, created_at, outcome, verdict_note,
-                verdict_context_json, verdict_at, proposer_session_id IS NOT NULL, verified_origin
+                verdict_context_json, verdict_at, proposer_session_id IS NOT NULL, verified_origin,
+                proposer_consumer_id IS NOT NULL
              FROM report_fixes WHERE thread_id = ?1 ORDER BY n",
         )?
         .query_map(params![tid], |r| {
@@ -683,6 +724,7 @@ fn fixes_in(c: &Connection, aid: &str, tid: &str) -> Result<Vec<FixAttempt>> {
                 verdict_at: r.get(7)?,
                 by_agent: r.get(8)?,
                 verified_origin: r.get(9)?,
+                by_consumer: r.get(10)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -700,6 +742,8 @@ fn fixes_in(c: &Connection, aid: &str, tid: &str) -> Result<Vec<FixAttempt>> {
                 proposer_name: f.proposer_name,
                 proposer_kind: if f.by_agent {
                     ProposerKind::Agent
+                } else if f.by_consumer {
+                    ProposerKind::Consumer
                 } else {
                     ProposerKind::Person
                 },
@@ -729,6 +773,7 @@ struct FixRow {
     verdict_at: Option<String>,
     by_agent: bool,
     verified_origin: Option<String>,
+    by_consumer: bool,
 }
 
 /// The report views of `rows` as `vis` reads them, on `c` at `now`: the
@@ -828,6 +873,10 @@ fn reports_of(
             has_clip: row.has_clip,
             comments,
             claim,
+            consumer: row.consumer_id.map(|id| ReportConsumer {
+                id,
+                name: row.consumer_name.unwrap_or_default(),
+            }),
             created_at: row.created_at,
             context: if own {
                 from_json(
@@ -996,14 +1045,12 @@ fn end_lease_in(
         params![tid, cur.session_id],
     )?;
     st.agents_pinged();
-    let mut rec = queue_record(AuditKind::QueueRelease, now, qid)
-        .with("thread_id", tid)
-        .with("session", cur.session_id.as_str())
+    let mut rec = cur
+        .on(queue_record(AuditKind::QueueRelease, now, qid).with("thread_id", tid))
         .with("lease_id", cur.lease_id.as_str())
         .with("reason", reason);
     rec.ids.artifact = Some(aid.to_string());
     rec.ids.thread = Some(tid.to_string());
-    rec.ids.session = Some(cur.session_id);
     st.record_audit(tx, ctx, rec)?;
     Ok(())
 }
@@ -1186,8 +1233,8 @@ impl Store {
     }
 
     /// Deletes queue `qid`: it is gone from every listing, its service
-    /// grants are revoked and its reporter tokens end; its reports stay on
-    /// their artifacts. Recorded as `queue.update {queue_id, op: "delete"}`.
+    /// grants are revoked, its reporter tokens end and its consumers are
+    /// gone; its reports stay on their artifacts. Recorded as `queue.update {queue_id, op: "delete"}`.
     ///
     /// # Errors
     /// [`CoreError::NotAMember`] for no such queue.
@@ -1209,6 +1256,10 @@ impl Store {
             )?;
             tx.execute(
                 "DELETE FROM queue_member_invites WHERE queue_id = ?1",
+                params![qid],
+            )?;
+            tx.execute(
+                "DELETE FROM queue_consumers WHERE queue_id = ?1",
                 params![qid],
             )?;
             let rec = queue_record(AuditKind::QueueUpdate, &now, qid).with("op", "delete");
@@ -2361,17 +2412,38 @@ impl Store {
     /// (`fix_proposed`, until it is reopened); `unknown_session` for a
     /// session that is not live.
     pub fn claim(&self, ctx: &AuditCtx, qid: &str, tid: &str, sid: &str) -> Result<Lease> {
+        self.claim_by(ctx, qid, tid, sid, None)
+    }
+
+    /// [`Store::claim`] by session `sid`, or with `consumer` by that
+    /// consumer (`sid` its ID), which claims only a report it sees
+    /// ([`consumers`]) and owns no thread.
+    fn claim_by(
+        &self,
+        ctx: &AuditCtx,
+        qid: &str,
+        tid: &str,
+        sid: &str,
+        consumer: Option<&Consumer>,
+    ) -> Result<Lease> {
         let now_utc = self.now_utc();
         let now = clax_core::time::stamp(now_utc);
         let expires_at = later(now_utc, LEASE_SECS);
         self.with_tx(|tx| {
             let q = queue_in(tx, qid)?.ok_or(CoreError::NotAMember)?;
             let aid = report_artifact_in(tx, qid, tid)?;
+            if let Some(k) = consumer
+                && !consumers::sees_in(tx, k, tid, &now)?
+            {
+                return Err(CoreError::NotFound);
+            }
             let s = standing_in(tx, tid)?;
             if state_of(&s.status, s.phase.as_deref(), false) == State::FixProposed {
                 return Err(CoreError::NotClaimable);
             }
-            live_session_in(tx, sid, "a claim comes from a live session")?;
+            if consumer.is_none() {
+                live_session_in(tx, sid, "a claim comes from a live session")?;
+            }
             settle_in(self, tx, tid, &now)?;
             let cur = current_in(tx, tid, &now)?;
             let (lease_id, fence) = match cur {
@@ -2396,26 +2468,32 @@ impl Store {
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                          ON CONFLICT(thread_id, session_id) DO UPDATE SET lease_id = excluded.lease_id,
                             fence = excluded.fence, expires_at = excluded.expires_at,
-                            queue_id = excluded.queue_id, released = 0",
+                            queue_id = excluded.queue_id, released = 0, released_at = NULL",
                         params![tid, sid, qid, lease_id, fence, expires_at],
                     )?;
-                    tx.execute(
-                        "UPDATE threads SET target_session_id = ?2 WHERE id = ?1",
-                        params![tid, sid],
-                    )?;
-                    self.agents_pinged();
+                    if consumer.is_none() {
+                        tx.execute(
+                            "UPDATE threads SET target_session_id = ?2 WHERE id = ?1",
+                            params![tid, sid],
+                        )?;
+                        self.agents_pinged();
+                    }
                     (lease_id, fence)
                 }
             };
-            let mut rec = queue_record(AuditKind::QueueClaim, &now, qid)
-                .with("thread_id", tid)
-                .with("session", sid)
+            let mut rec = queue_record(AuditKind::QueueClaim, &now, qid).with("thread_id", tid);
+            if consumer.is_some() {
+                rec = rec.with("consumer", sid);
+            } else {
+                rec = rec.with("session", sid);
+                rec.ids.session = Some(sid.to_string());
+            }
+            let mut rec = rec
                 .with("lease_id", lease_id.as_str())
                 .with("fence", fence)
                 .with("expires_at", expires_at.as_str());
             rec.ids.artifact = Some(aid);
             rec.ids.thread = Some(tid.to_string());
-            rec.ids.session = Some(sid.to_string());
             self.record_audit(tx, ctx, rec)?;
             let report =
                 report_in(tx, &q, tid, Visibility::All, &now)?.ok_or(CoreError::NotFound)?;
@@ -2572,55 +2650,75 @@ impl Store {
         let now = self.now();
         let woken = self.with_tx(|tx| {
             queue_in(tx, qid)?.ok_or(CoreError::NotAMember)?;
-            let aid = report_artifact_in(tx, qid, tid)?;
-            settle_in(self, tx, tid, &now)?;
-            let Some(cur) = current_in(tx, tid, &now)?.filter(|c| c.live) else {
-                return Ok(None);
-            };
-            // The lease lapses now, unreleased: its holder's next check is
-            // lease_lost, as for a lapsed or superseded lease.
-            tx.execute(
-                "UPDATE queue_claims SET expires_at = ?3 WHERE thread_id = ?1 AND session_id = ?2",
-                params![tid, cur.session_id, now],
-            )?;
-            tx.execute(
-                "UPDATE threads SET target_session_id = NULL WHERE id = ?1 AND target_session_id = ?2",
-                params![tid, cur.session_id],
-            )?;
-            self.agents_pinged();
-            let (c, _) = self.add_comment_in(
-                tx,
-                ctx,
-                tid,
-                NewComment {
-                    author_kind: AUTHOR_VIEWER,
-                    author_name: name.to_string(),
-                    author_public_id: public_id.map(str::to_string),
-                    via_session_id: None,
-                    body,
-                    via_page: false,
-                },
-            )?;
-            tx.execute(
-                "UPDATE comments SET triage_only = 1 WHERE id = ?1",
-                params![c.id],
-            )?;
-            let mut rec = queue_record(AuditKind::QueueRelease, &now, qid)
-                .with("thread_id", tid)
-                .with("session", cur.session_id.as_str())
-                .with("lease_id", cur.lease_id.as_str())
-                .with("reason", "person");
-            rec.ids.artifact = Some(aid);
-            rec.ids.thread = Some(tid.to_string());
-            rec.ids.session = Some(cur.session_id.clone());
-            self.record_audit(tx, ctx, rec)?;
-            self.wake_session_in(tx, qid, tid, &c.id, QueueEvent::Released, &cur.session_id)
-                .map(Some)
+            self.release_as_person_in(tx, ctx, qid, tid, name, public_id, body, &now, |_| true)
         })?;
         let report = self
             .report(qid, tid, Visibility::All)?
             .ok_or(CoreError::NotFound)?;
         Ok((report, woken))
+    }
+
+    /// [`Store::release_as_person`] in `tx` at `now`, of a live lease whose
+    /// holder `ends` admits (by its holder's ID); `None` when no such lease
+    /// holds the report.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn release_as_person_in(
+        &self,
+        tx: &Transaction<'_>,
+        ctx: &AuditCtx,
+        qid: &str,
+        tid: &str,
+        name: &str,
+        public_id: Option<&str>,
+        body: String,
+        now: &str,
+        ends: impl Fn(&str) -> bool,
+    ) -> Result<Option<Touched>> {
+        let aid = report_artifact_in(tx, qid, tid)?;
+        settle_in(self, tx, tid, now)?;
+        let Some(cur) = current_in(tx, tid, now)?.filter(|c| c.live && ends(&c.session_id)) else {
+            return Ok(None);
+        };
+        // The lease lapses now, unreleased: its holder's next check is
+        // lease_lost, as for a lapsed or superseded lease.
+        tx.execute(
+            "UPDATE queue_claims SET expires_at = ?3 WHERE thread_id = ?1 AND session_id = ?2",
+            params![tid, cur.session_id, now],
+        )?;
+        tx.execute(
+            "UPDATE threads SET target_session_id = NULL WHERE id = ?1 AND target_session_id = ?2",
+            params![tid, cur.session_id],
+        )?;
+        self.agents_pinged();
+        let (c, _) = self.add_comment_in(
+            tx,
+            ctx,
+            tid,
+            NewComment {
+                author_kind: AUTHOR_VIEWER,
+                author_name: name.to_string(),
+                author_public_id: public_id.map(str::to_string),
+                via_session_id: None,
+                body,
+                via_page: false,
+            },
+        )?;
+        tx.execute(
+            "UPDATE comments SET triage_only = 1 WHERE id = ?1",
+            params![c.id],
+        )?;
+        let mut rec = cur
+            .on(queue_record(AuditKind::QueueRelease, now, qid).with("thread_id", tid))
+            .with("lease_id", cur.lease_id.as_str())
+            .with("reason", "person");
+        rec.ids.artifact = Some(aid);
+        rec.ids.thread = Some(tid.to_string());
+        self.record_audit(tx, ctx, rec)?;
+        if cur.consumer {
+            return Ok(Some(Touched::default()));
+        }
+        self.wake_session_in(tx, qid, tid, &c.id, QueueEvent::Released, &cur.session_id)
+            .map(Some)
     }
 
     /// What a change to report `tid` of queue `qid` tells the queue's
@@ -2893,14 +2991,23 @@ impl Store {
                     via_page: false,
                 }
             }
+            ReportWriter::Consumer(k) => {
+                self.check_lease(qid, tid, &k.id)?;
+                consumers::comment_of(k, body.to_string())
+            }
         };
         let agent = by.session();
+        let holder = by.holder();
         let now = self.now();
         let c = self.add_comment_then(ctx, tid, comment, |tx, _, _| {
             report_artifact_in(tx, qid, tid)?;
             if let Some(sid) = agent {
                 check_reply_in(tx, qid, tid, sid, &now)?;
-                check_not_taken_in(tx, tid, sid)?;
+            } else if let Some(kid) = holder {
+                check_lease_in(tx, tid, kid, &now)?;
+            }
+            if let Some(h) = holder {
+                check_not_taken_in(tx, tid, h)?;
             }
             Ok(())
         })?;
@@ -2947,8 +3054,12 @@ impl Store {
                 format!("viewer:{}", public_id.as_deref().unwrap_or("anonymous")),
                 None,
             ),
+            ReportWriter::Consumer(k) => {
+                self.check_lease(qid, tid, &k.id)?;
+                (format!("consumer:{}", k.name), None)
+            }
         };
-        let agent = by.session();
+        let agent = by.holder();
         let now = self.now();
         let touched = self.with_tx(|tx| {
             queue_in(tx, qid)?.ok_or(CoreError::NotAMember)?;
@@ -3174,9 +3285,18 @@ impl Store {
                 body: fix.summary.clone(),
                 via_page: false,
             },
+            ReportWriter::Consumer(k) => {
+                self.check_lease(qid, tid, &k.id)?;
+                consumers::comment_of(k, fix.summary.clone())
+            }
         };
         let proposer = comment.author_name.clone();
         let agent = by.session();
+        let holder = by.holder();
+        let by_consumer = match by {
+            ReportWriter::Consumer(k) => Some(k.id.as_str()),
+            _ => None,
+        };
         let issuer = previews::Issuer::of(by);
         let now = self.now();
         let fix_json = serde_json::to_string(&fix).expect("fixes serialise");
@@ -3185,14 +3305,15 @@ impl Store {
         self.add_comment_then(ctx, tid, comment, |tx, t, _| {
             let q = queue_in(tx, qid)?.ok_or(CoreError::NotAMember)?;
             let aid = report_artifact_in(tx, qid, tid)?;
-            if let Some(sid) = agent {
+            if let Some(sid) = holder {
                 check_lease_in(tx, tid, sid, &now)?;
                 check_not_taken_in(tx, tid, sid)?;
-                if let Some(f) = fence
-                    && current_in(tx, tid, &now)?.is_none_or(|cur| cur.fence != f)
-                {
-                    return Err(CoreError::LeaseLost);
-                }
+            }
+            if agent.is_some()
+                && let Some(f) = fence
+                && current_in(tx, tid, &now)?.is_none_or(|cur| cur.fence != f)
+            {
+                return Err(CoreError::LeaseLost);
             }
             // `t` is the thread as it was before the summary: a person's
             // comment would have reopened a closed one.
@@ -3212,9 +3333,9 @@ impl Store {
             )?;
             tx.execute(
                 "INSERT INTO report_fixes (thread_id, n, fix_json, proposer_name,
-                    proposer_session_id, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![tid, n, fix_json, proposer, agent, now],
+                    proposer_session_id, created_at, proposer_consumer_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![tid, n, fix_json, proposer, agent, now, by_consumer],
             )?;
             tx.execute(
                 "UPDATE threads SET report_phase = 'fix_proposed' WHERE id = ?1",
@@ -3821,6 +3942,7 @@ fn live_session_in(c: &Connection, sid: &str, message: &'static str) -> Result<(
     }
 }
 
+pub mod consumers;
 mod previews;
 pub use previews::{Attached, FixTicket, IssuedTicket};
 
