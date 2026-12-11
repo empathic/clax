@@ -1,0 +1,75 @@
+//! Packs: how a clax carries its own agents
+//! (`docs/superpowers/specs/2026-11-30-claxbot-packs/pack-api.md`, the
+//! Pack API reference, which this crate's documentation cites by
+//! section).
+//!
+//! A pack is a directory `packs/<name>/` of a clax: a manifest
+//! (`pack.json`), a surface (`surface.d.ts`), a library (`lib.js`), and
+//! its skills and cases. This crate is what is a pure function of a clax's
+//! files:
+//!
+//! - [`check`] checks every pack of a clax, given its files in memory, by
+//!   path from its root, and the names a host's surface may not take
+//!   (`clax_surface::Reserved`, of Clax's own surface, which the caller
+//!   has), and answers a [`Report`]: each [`Refusal`], with its stable
+//!   [`Code`], its file, its [`Place`] and a message, in the order of
+//!   section 11, one at most for each file; each [`Pack`] as far as it
+//!   was read; and each [`ValidPack`], a pack that passed every check:
+//!   its [`Manifest`], its surface (a `clax_surface::Definition`), who
+//!   answers each operation ([`Answerers`]), its [`Library`], its
+//!   [`Skill`]s and [`Case`]s, and its [`PackHash`]
+//!   (section 10), which only a valid pack has;
+//! - [`read_library`] reads `lib.js` as a module without running it
+//!   (section 8.3); [`Library::stripped`] is its text with the export
+//!   syntax blanked (S′ of section 8.4), [`service_module`] the module
+//!   a library service loads, and [`page_module`] the module the clax's
+//!   own page runs it as (section 8.11);
+//! - [`manifest::read`], [`read_skill`] and [`read_case`] check one file
+//!   each;
+//! - [`CollectionPattern`] and [`covered`] are `needs.db`'s patterns and
+//!   whether they reach a collection (section 3);
+//! - [`pack_hash`] is the pack hash.
+//!
+//! Agents (`agents/`, section 5), variants (section 6) and evals (Pack API
+//! 1.1, section 7.7) are not read here: a pack that has an `agents/`
+//! directory is refused `unexpected_file`, a case with an eval's members
+//! `reserved_field`, and a pack that names 1.1 `unsupported_version`, so a
+//! pack this check takes stays valid when they are added.
+//!
+//! It holds no file, clock or thread of its own, and builds for wasm32:
+//! reading a directory from disk is its caller's.
+
+mod check;
+pub mod collection;
+mod doc;
+mod entries;
+mod hash;
+mod library;
+pub mod manifest;
+mod refusal;
+mod settings;
+mod surface;
+pub mod text;
+pub mod version;
+
+#[cfg(test)]
+#[warn(clippy::disallowed_methods)]
+mod tests;
+
+pub use check::{
+    CLAX_JSON, Disk, PACKS_DIR, Pack, Report, ValidPack, check, check_read, file_limit, too_large,
+};
+pub use collection::{CollectionPattern, PatternError, covered};
+pub use entries::{
+    Case, Documents, Files, LibraryTest, Outcome, Skill, Store, Text, read_case, read_skill,
+};
+pub use hash::{PackHash, pack_hash};
+pub use library::{
+    Export, Library, MODULE_PREFIX, SHADOWED, library_answer_from_json, page_module, read_library,
+    read_library_json, service_module, strip_exports,
+};
+pub use manifest::{Manifest, PLACE_LEVELS};
+pub use refusal::{Code, Fail, Place, Refusal, Step};
+pub use settings::{SKILLS, Settings};
+pub use surface::{Answerers, PASSED_ON, PackSurface, below, read_surface};
+pub use version::{SPOKEN, Version};

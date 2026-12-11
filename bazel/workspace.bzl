@@ -135,6 +135,7 @@ CRATES = {
             "//crates/clax-core:clax_core",
             "//crates/clax-hooks:clax_hooks",
             "//crates/clax-mcp:clax_mcp",
+            "//crates/clax-pack:clax_pack",
             "//crates/clax-store:clax_store",
             "//crates/clax-surface:clax_surface"
         ],
@@ -462,6 +463,24 @@ CRATES = {
         ],
         "wasm_proc_macro_deps": []
     },
+    "crates/clax-pack": {
+        "bins": {},
+        "default_features": [],
+        "deps": [
+            "//crates/clax-core:clax_core",
+            "//crates/clax-stack:clax_stack",
+            "//crates/clax-surface:clax_surface"
+        ],
+        "dev_deps": [],
+        "edition": "2024",
+        "features": [],
+        "has_build_script": False,
+        "lib": "clax_pack",
+        "lib_root": "src/lib.rs",
+        "name": "clax-pack",
+        "tests": {},
+        "version": "0.9.0"
+    },
     "crates/clax-realtime": {
         "bins": {},
         "default_features": [],
@@ -638,6 +657,20 @@ CRATES = {
         "wasm_proc_macro_deps": [
             "@crates_wasm//:async-trait-0.1.92"
         ]
+    },
+    "crates/clax-stack": {
+        "bins": {},
+        "default_features": [],
+        "deps": [],
+        "dev_deps": [],
+        "edition": "2024",
+        "features": [],
+        "has_build_script": False,
+        "lib": "clax_stack",
+        "lib_root": "src/lib.rs",
+        "name": "clax-stack",
+        "tests": {},
+        "version": "0.9.0"
     },
     "crates/clax-store": {
         "bins": {},

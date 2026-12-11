@@ -14,6 +14,12 @@ pub const MAX_SEGMENT_BYTES: usize = 200;
 pub const MAX_PATH_BYTES: usize = 1000;
 /// Most segments in a path.
 pub const MAX_SEGMENTS: usize = 16;
+/// Largest serialised document body.
+pub const MAX_DOC_BYTES: usize = 256 * 1024;
+/// Deepest nesting of a document body.
+pub const MAX_DOC_DEPTH: usize = 32;
+/// `{"__delete__": true}` in an update removes its field.
+pub const DELETE_MARKER: &str = "__delete__";
 /// Most rules in a declaration.
 pub const MAX_RULES: usize = 64;
 /// The last segment of a rule path that names each viewer's own subtree.
@@ -119,7 +125,11 @@ fn bad_decl(message: impl Into<String>) -> CoreError {
     CoreError::invalid("invalid_capabilities", message)
 }
 
-fn segment_ok(seg: &str) -> bool {
+/// Whether `seg` is one segment of a path: 1 to [`MAX_SEGMENT_BYTES`]
+/// bytes of ASCII letters, digits and `_ - . ~ : @ +`, and not `.` or
+/// `..`.
+#[must_use]
+pub fn segment_ok(seg: &str) -> bool {
     !seg.is_empty()
         && seg != "."
         && seg != ".."
@@ -306,8 +316,10 @@ impl Rules {
     }
 
     /// Every prefix whose per-viewer subtrees are private: `data/users` and
-    /// the prefix of each declared `{self}` rule.
-    fn self_prefixes(&self) -> Vec<Vec<String>> {
+    /// the prefix of each declared `{self}` rule, each once, `data/users`
+    /// first and the rest in the order declared.
+    #[must_use]
+    pub fn self_prefixes(&self) -> Vec<Vec<String>> {
         let mut out = vec![
             USERS_PREFIX
                 .split('/')
@@ -542,6 +554,64 @@ fn ids_at(v: Option<&Value>, at: &str, own: Option<&str>) -> Result<Vec<String>>
         }
     }
     Ok(out)
+}
+
+/// Whether `v` is the delete marker, `{"__delete__": true}`.
+#[must_use]
+pub fn is_delete_marker(v: &Value) -> bool {
+    matches!(v, Value::Object(m) if m.len() == 1 && m.get(DELETE_MARKER) == Some(&Value::Bool(true)))
+}
+
+/// Checks a document body, as the store does before it writes one and a
+/// pack's cases do before they seed one: a JSON object at most
+/// [`MAX_DOC_DEPTH`] deep and [`MAX_DOC_BYTES`] serialised; delete markers
+/// only when `allow_markers`, and never inside arrays.
+///
+/// # Errors
+/// `invalid_argument` naming the problem.
+pub fn check_body(data: &Value, allow_markers: bool) -> Result<()> {
+    fn walk(v: &Value, depth: usize, allow: bool, in_array: bool) -> Result<()> {
+        if depth > MAX_DOC_DEPTH {
+            return Err(invalid_argument(format!(
+                "a document is at most {MAX_DOC_DEPTH} levels deep"
+            )));
+        }
+        match v {
+            _ if is_delete_marker(v) => {
+                if allow && !in_array {
+                    Ok(())
+                } else {
+                    Err(invalid_argument(
+                        "{\"__delete__\": true} removes a field only in an update, and never inside an array",
+                    ))
+                }
+            }
+            Value::Object(m) => m
+                .values()
+                .try_for_each(|x| walk(x, depth + 1, allow, false)),
+            Value::Array(a) => a.iter().try_for_each(|x| walk(x, depth + 1, allow, true)),
+            _ => Ok(()),
+        }
+    }
+    if !data.is_object() {
+        return Err(invalid_argument("a document body is a JSON object"));
+    }
+    if is_delete_marker(data) {
+        return Err(invalid_argument(
+            "{\"__delete__\": true} as the whole body would remove every field; use delete to remove the document",
+        ));
+    }
+    walk(data, 1, allow_markers, false)?;
+    if serde_json::to_vec(data)
+        .expect("JSON values serialise")
+        .len()
+        > MAX_DOC_BYTES
+    {
+        return Err(invalid_argument(format!(
+            "a document is at most {MAX_DOC_BYTES} bytes as JSON"
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

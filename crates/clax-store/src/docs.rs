@@ -15,9 +15,9 @@ use serde_json::{Map, Value};
 use std::cmp::Ordering;
 
 /// Largest serialised document body.
-pub const MAX_DOC_BYTES: usize = 256 * 1024;
+pub use clax_core::db::MAX_DOC_BYTES;
 /// Deepest nesting of a document body.
-pub const MAX_DEPTH: usize = 32;
+pub const MAX_DEPTH: usize = clax_core::db::MAX_DOC_DEPTH;
 /// Most documents in one artifact's database.
 pub const MAX_DOCS: i64 = 5000;
 /// Most `where` filters in one query.
@@ -44,7 +44,7 @@ pub const MAX_LEASE_MS: u64 = 600_000;
 /// Most leases in force at once in one artifact.
 pub const MAX_LEASES: i64 = 100;
 /// `{"__delete__": true}` in an update removes its field.
-pub const DELETE_MARKER: &str = "__delete__";
+pub use clax_core::db::DELETE_MARKER;
 
 /// One stored document.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -344,60 +344,9 @@ impl Filter {
     }
 }
 
-fn is_delete_marker(v: &Value) -> bool {
-    matches!(v, Value::Object(m) if m.len() == 1 && m.get(DELETE_MARKER) == Some(&Value::Bool(true)))
-}
-
-/// Checks a body: a JSON object at most [`MAX_DEPTH`] deep and
-/// [`MAX_DOC_BYTES`] serialised; delete markers only when `allow_markers`, and
-/// never inside arrays.
-///
-/// # Errors
-/// `invalid_argument` naming the problem.
-pub fn check_body(data: &Value, allow_markers: bool) -> Result<()> {
-    fn walk(v: &Value, depth: usize, allow: bool, in_array: bool) -> Result<()> {
-        if depth > MAX_DEPTH {
-            return Err(invalid_argument(format!(
-                "a document is at most {MAX_DEPTH} levels deep"
-            )));
-        }
-        match v {
-            _ if is_delete_marker(v) => {
-                if allow && !in_array {
-                    Ok(())
-                } else {
-                    Err(invalid_argument(
-                        "{\"__delete__\": true} removes a field only in an update, and never inside an array",
-                    ))
-                }
-            }
-            Value::Object(m) => m
-                .values()
-                .try_for_each(|x| walk(x, depth + 1, allow, false)),
-            Value::Array(a) => a.iter().try_for_each(|x| walk(x, depth + 1, allow, true)),
-            _ => Ok(()),
-        }
-    }
-    if !data.is_object() {
-        return Err(invalid_argument("a document body is a JSON object"));
-    }
-    if is_delete_marker(data) {
-        return Err(invalid_argument(
-            "{\"__delete__\": true} as the whole body would remove every field; use delete to remove the document",
-        ));
-    }
-    walk(data, 1, allow_markers, false)?;
-    if serde_json::to_vec(data)
-        .expect("JSON values serialise")
-        .len()
-        > MAX_DOC_BYTES
-    {
-        return Err(invalid_argument(format!(
-            "a document is at most {MAX_DOC_BYTES} bytes as JSON"
-        )));
-    }
-    Ok(())
-}
+/// Checks a body ([`clax_core::db::check_body`]).
+pub use clax_core::db::check_body;
+use clax_core::db::is_delete_marker;
 
 fn strip_markers(v: Value) -> Value {
     match v {

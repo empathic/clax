@@ -1,0 +1,27 @@
+[package]
+name = "clax-pack"
+version.workspace = true
+edition.workspace = true
+license = "GPL-2.0-only OR AGPL-3.0-only"
+description = "Packs of a clax (the Pack API): their files' model and static checks, the variant documents' check, and the pack hash"
+
+[lints]
+workspace = true
+
+[dependencies]
+clax-core = { path = "../clax-core" }
+clax-surface = { path = "../clax-surface" }
+clax-stack = { path = "../clax-stack" }
+# A library's reading as JSON, the checker module's answer on wasm32
+# (`read_library_json`).
+serde.workspace = true
+serde_json.workspace = true
+# `lib.js` is parsed as a module, never run (src/library.rs): oxc's parser,
+# the one the sandbox's body check uses, at its version, pure Rust and
+# built for wasm32 too, without its regular-expression parser.
+oxc_allocator = "0.139"
+oxc_ast = "0.139"
+oxc_ast_visit = "0.139"
+oxc_parser = { version = "0.139", default-features = false }
+oxc_span = "0.139"
+

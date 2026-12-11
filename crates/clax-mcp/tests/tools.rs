@@ -198,6 +198,7 @@ async fn publish_declares_through_clax_json_and_writes_it_from_capabilities() {
         read["content"].as_str().unwrap().as_bytes(),
         clax_core::manifest::render(&clax_core::manifest::Manifest {
             contract: Some(clax_core::contract::Version::FIRST),
+            packs: None,
             capabilities: caps.clone(),
         })
     );
