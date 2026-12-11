@@ -142,7 +142,8 @@ pub fn check_args(name: &str, args: &Value) -> Result<Vec<Value>, HostError> {
 }
 
 /// What a call names, for its `bot.call` audit record: the path of a
-/// `files.*` call, `collection` or `collection/id` of a `db.*` call, the
+/// `files.*` call, `collection` or `collection/id` of a `db.*` call
+/// (none for `db.batch`, whose writes each name their own), the
 /// thread of a `threads.*` call, `artifact` (the run's artifact ID) for
 /// `artifact.get` and `draft.*`. `args` are [`check_args`]'s.
 #[must_use]
@@ -153,7 +154,7 @@ pub fn target(name: &str, args: &[Value], artifact: &str) -> Option<String> {
         ("files", "files.list") => None,
         ("files", _) => s(0),
         (_, "artifact.get") | ("draft", _) => Some(artifact.to_string()),
-        (_, "db.collections") => None,
+        (_, "db.collections" | "db.batch") => None,
         (_, "db.list" | "db.query") => s(0),
         ("db", _) => Some(format!("{}/{}", s(0)?, s(1)?)),
         (_, "threads.list") => None,
@@ -234,8 +235,10 @@ pub(crate) fn dts_with(
         .iter()
         .flat_map(|surface| surface.operations())
         .any(|o| has(o.name) && o.op.waits);
+    // The core surface `skills` is Clax's, answered by no host.
     let hosts = others
         .iter()
+        .filter(|surface| surface.name() != crate::skills::SKILLS_SURFACE)
         .flat_map(|surface| surface.operations())
         .any(|o| has(o.name));
     let note = if hosts {
@@ -287,7 +290,7 @@ mod tests {
     #[test]
     fn every_operation_of_the_file_is_an_op() {
         let names: Vec<&str> = definition().operations().map(|o| o.name).collect();
-        assert_eq!(names.len(), 24);
+        assert_eq!(names.len(), 25);
         for name in names {
             let spec = op(name).unwrap();
             assert_eq!(spec.name(), name);
@@ -344,8 +347,8 @@ mod tests {
         let clax = definition();
         assert_eq!(clax.name(), "clax");
         assert_eq!(clax.rules(), None);
-        assert_eq!(clax.operations().len(), 24);
-        assert_eq!(clax.interfaces().len(), 24);
+        assert_eq!(clax.operations().len(), 25);
+        assert_eq!(clax.interfaces().len(), 25);
         let tagged = |tag: Tag| -> Vec<&str> {
             clax.operations()
                 .filter(|o| o.op.access == tag)
@@ -380,6 +383,7 @@ mod tests {
                 "db.set",
                 "db.update",
                 "db.delete",
+                "db.batch",
                 "threads.reply",
                 "threads.resolve",
             ]
@@ -452,6 +456,7 @@ mod tests {
                 "IfVersionOpt.if_version",
                 "DocRef.version",
                 "IfVersion.if_version",
+                "DocWrite.if_version",
                 "ThreadSummary.comments",
                 "WebLeft.searches",
                 "WebLeft.fetches",

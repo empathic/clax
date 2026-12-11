@@ -123,6 +123,11 @@ pub struct Bot {
     /// daemon's and the Worker's): no run is made with a join, and
     /// nothing is read for one.
     pub joins: Option<Arc<dyn crate::bot_joins::JoinedSurfaces>>,
+    /// Whether the runs made here bind the packs of the clax's current
+    /// version (`clax_bot::library`): set with a driver that serves them,
+    /// a native daemon's. False (the default, a daemon's with no driver
+    /// and the Worker's): no run binds a pack, and none is read for one.
+    pub packs: bool,
 }
 
 /// The host's check of its web source for the admin's view of the web
@@ -165,6 +170,7 @@ impl Default for Bot {
             web_check: Arc::default(),
             admin_web_check: None,
             joins: None,
+            packs: false,
         }
     }
 }

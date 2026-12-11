@@ -27,13 +27,16 @@
 //! and [`Store::with_bot_journal`]
 //! for a write over [`clax_store::Tx`]. A key the journal holds is answered
 //! from it without writing; one reused for another call is `key_reused`.
-//! A document write (`db.set`, `db.update`, `db.delete`) lands in the
-//! artifact's own store, which no instance transaction reaches: it goes
-//! through [`Store::app_write_begin`] (the journal's answer, or the guard),
-//! the write under the entry's operation ID ([`CallEntry::op_id`]), which
-//! that store keeps with it, and [`Store::journal_app_write`] (the guard
-//! again, and the entry), so a crash between the write and its entry
-//! leaves the write, and the call made again writes nothing more.
+//! A document write (`db.set`, `db.update`, `db.delete`, `db.batch`)
+//! lands in the artifact's own store, which no instance transaction
+//! reaches: it goes through [`clax_store::landed::app_write`]
+//! (the journal's answer; the write that store holds under the entry's
+//! operation ID, [`CallEntry::op_id`], answered before any check; the
+//! guard; the write under that ID; its entry with no guard), so a crash
+//! between the write and its entry leaves the write, the call made again
+//! writes nothing more, and nothing refuses a write that landed. Its
+//! [`WriteFailed::Unknown`] reaches the run loop through [`run_plan`] as
+//! [`Answer::abandoned`].
 //! The entry ([`CallEntry`]) is made only for the driver holding the run
 //! ([`Store::call_entry`]), so a plan cannot journal under a key of its
 //! own; and each journaled path runs the plan's guard inside the write's
@@ -41,12 +44,15 @@
 //! and its run writes nothing.
 
 use crate::api;
+use crate::surface::Answer;
 use clax_bot_sandbox::{HostError, MaybeSendSync};
 use clax_core::audit::AuditCtx;
 use clax_core::{ArtifactId, CoreError};
 use clax_store::app_data::JournaledDoc;
 use clax_store::app_data::shim::Docs;
 use clax_store::bot_runs::{CallEntry, RequestKind, Run, RunStatus};
+use clax_store::docs::{BatchWrite, Written};
+use clax_store::landed::{WriteFailed, app_write};
 use clax_store::{Journaled, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -55,21 +61,98 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
-/// The host error for a store error.
+/// The host error for a store error, with the codes `src/clax.d.ts`
+/// declares: a document operation's error as
+/// [`clax_store::docs::script_failure`] gives it (`conflict`,
+/// `not_found`, `forbidden`, `too_large`, `invalid`, `quota_exceeded`,
+/// a batch's naming its write); any other `Invalid` with its own code
+/// (`forbidden`, `key_reused`); a version refused for its packs
+/// `invalid`, the refusal's code first in its text; `NotFound` and a
+/// publish's `Conflict`;
+/// anything else `internal`, retryable for a store's failure to do the
+/// work now ([`transient`]).
 #[must_use]
 pub fn host_error(e: &CoreError) -> HostError {
+    if let Some((code, message)) = clax_store::docs::script_failure(e) {
+        return HostError::new(code, message);
+    }
     match e {
+        // A version refused for its packs (the static checks; its tests
+        // are a check of the proposal, refused `check_failed`): `invalid`,
+        // with the code and each refusal in the message.
+        CoreError::PackRefused(r) => HostError::new("invalid", pack_refusal_text(r)),
+        CoreError::Invalid {
+            code: code @ clax_core::packs::CODE_PACKS_UNAVAILABLE,
+            message,
+        } => HostError::new("invalid", format!("{code}: {message}")),
         CoreError::Invalid { code, message } => HostError::new(*code, message.clone()),
         CoreError::NotFound => HostError::new("not_found", "not found"),
         CoreError::Conflict { current } => HostError::new(
             "conflict",
             format!("the artifact is at version {current}; someone else published"),
         ),
+        other if transient(other) => HostError::new("internal", other.to_string()).retryable(),
         other => HostError::new("internal", other.to_string()),
     }
 }
 
-/// The SHA-256 of `args` as canonical JSON ([`clax_store::bot_runs::args_hash`]).
+/// Whether `e` is a store's failure to do the work now, not a decision
+/// about it: the database's or the file system's error, a read that timed
+/// out, a call that would block, a task that failed. The run loop meets
+/// every such error of the store by failing the tick and beginning the
+/// step again; a call answered one is told it is `retryable`.
+#[must_use]
+pub fn transient(e: &CoreError) -> bool {
+    matches!(
+        e,
+        CoreError::Db(_)
+            | CoreError::Io(_)
+            | CoreError::ReadTimeout
+            | CoreError::WouldBlock { .. }
+            | CoreError::TaskFailed
+    )
+}
+
+/// The most bytes of a pack refusal's text a script is given
+/// ([`pack_refusal_text`]): an error's message, cut as a host's is
+/// ([`clax_surface::wire::MESSAGE_BYTES`]).
+pub const PACK_REFUSAL_BYTES: usize = clax_surface::wire::MESSAGE_BYTES;
+
+/// A version's pack refusal as one text a script and the model read: its
+/// code and sentence, then each of its `refusals` on a line of its own
+/// (`<file>: <place>: <code>: <message>`, the place left out for a whole
+/// file), cut at a character boundary to [`PACK_REFUSAL_BYTES`].
+#[must_use]
+pub fn pack_refusal_text(r: &clax_core::packs::PackRefused) -> String {
+    let mut text = format!("{}: {}", r.code, r.message);
+    let refusals = r.detail.get("refusals").and_then(Value::as_array);
+    for f in refusals.into_iter().flatten() {
+        let s = |k: &str| f.get(k).and_then(Value::as_str).unwrap_or("");
+        text.push('\n');
+        text.push_str(s("file"));
+        if let Some(place) = f.get("place").and_then(Value::as_str) {
+            text.push_str(": ");
+            text.push_str(if place.is_empty() {
+                "the document"
+            } else {
+                place
+            });
+        }
+        text.push_str(&format!(": {}: {}", s("code"), s("message")));
+    }
+    if text.len() > PACK_REFUSAL_BYTES {
+        let mut end = PACK_REFUSAL_BYTES;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+    }
+    text
+}
+
+/// The SHA-256 of `args` as canonical JSON, the journal's check that a
+/// call is the one recorded: the store's, which a pack library's inner
+/// calls share.
 pub use clax_store::bot_runs::args_hash;
 
 /// The call one operation is, for the host.
@@ -105,12 +188,14 @@ impl<'a> OpCtx<'a> {
     }
 }
 
-/// What a [`WritePlan`] returns: the write and its journal entry, done.
+/// What a [`WritePlan`] returns: the write and its journal entry, done;
+/// or why not, on which side of the write ([`WriteFailed`]).
 #[cfg(not(target_arch = "wasm32"))]
-pub type PlanFuture<'a> = Pin<Box<dyn Future<Output = clax_core::Result<Journaled>> + Send + 'a>>;
-/// What a [`WritePlan`] returns: the write and its journal entry, done.
+pub type PlanFuture<'a> = Pin<Box<dyn Future<Output = Result<Journaled, WriteFailed>> + Send + 'a>>;
+/// What a [`WritePlan`] returns: the write and its journal entry, done;
+/// or why not, on which side of the write ([`WriteFailed`]).
 #[cfg(target_arch = "wasm32")]
-pub type PlanFuture<'a> = Pin<Box<dyn Future<Output = clax_core::Result<Journaled>> + 'a>>;
+pub type PlanFuture<'a> = Pin<Box<dyn Future<Output = Result<Journaled, WriteFailed>> + 'a>>;
 
 /// A checked write, to run with its journal entry through one of the
 /// store's journaled write paths (see the module documentation).
@@ -121,15 +206,52 @@ pub type WritePlan<'a> = Box<dyn FnOnce(CallEntry) -> PlanFuture<'a> + Send + 'a
 #[cfg(target_arch = "wasm32")]
 pub type WritePlan<'a> = Box<dyn FnOnce(CallEntry) -> PlanFuture<'a> + 'a>;
 
-/// Runs `plan` with `entry`: the write and its journal entry, or neither.
+/// Runs `plan` with `entry` and answers the call: the one place a host
+/// write's outcome becomes its answer. A write journaled is answered its
+/// value ([`Answer::written`]); a failure that left nothing written is
+/// `refused`'s answer of it; a failure once the write may have landed
+/// ([`WriteFailed::Unknown`]) is answered to no one and journaled by no
+/// one ([`Answer::abandoned`]), so the step made again is answered what
+/// landed; a write the store holds under the call's operation ID with other
+/// arguments ([`WriteFailed::Diverged`]) ends the replay there
+/// ([`Answer::diverged`]).
+pub async fn run_plan(
+    plan: WritePlan<'_>,
+    entry: CallEntry,
+    refused: impl FnOnce(&CoreError) -> Answer,
+) -> Answer {
+    match plan(entry).await {
+        Ok(j) => Answer::written(Ok(j.into_value())),
+        Err(WriteFailed::Refused(e)) => refused(&e),
+        Err(WriteFailed::Unknown(e)) => Answer::abandoned(host_error(&e)),
+        Err(WriteFailed::Diverged(e)) => Answer::diverged(HostError::new(
+            api::CODE_REPLAY_DIVERGED,
+            format!(
+                "the artifact's store holds this call's earlier write, made with other arguments: \
+                 the script took another path when run again ({e})"
+            ),
+        )),
+    }
+}
+
+/// The writes of a `db.batch` call (`args[0]`, checked against
+/// `src/clax.d.ts`) as the store takes them: each at `collection/id`,
+/// with its op and pin. Each update and delete pins `if_version`, as
+/// `db.update` and `db.delete` must, and a set may; a set and an update
+/// carry `data`, a delete none. The checks of a batch that need no store
+/// ([`clax_store::app_data::check_batch`]: 1 to
+/// [`clax_store::docs::MAX_BATCH`] writes, each document once, each body
+/// one the store takes) are made here too, so a batch they refuse is
+/// refused before it is planned, as the store would refuse it.
+///
+/// The store's reading of them, [`clax_store::docs::batch_writes`], which
+/// a pack library's `db.batch` shares.
 ///
 /// # Errors
-/// The write's, as a host error.
-pub async fn run_plan(plan: WritePlan<'_>, entry: CallEntry) -> Result<Value, HostError> {
-    plan(entry)
-        .await
-        .map(Journaled::into_value)
-        .map_err(|e| host_error(&e))
+/// `invalid` (or `too_large` for a body), naming the write by its index
+/// and path as the store does ([`host_error`]).
+pub fn batch_writes(args: &[Value]) -> Result<Vec<BatchWrite>, HostError> {
+    clax_store::docs::batch_writes(args).map_err(|e| host_error(&e))
 }
 
 /// What a [`PublishPlan`] came to: the version published and its journal
@@ -181,6 +303,8 @@ pub async fn run_publish(plan: PublishPlan<'_>, entry: CallEntry) -> Result<Publ
         Publishing::Waiting { until } => Ok(PublishRun::Waiting(until)),
     }
 }
+
+pub use clax_store::docs::batch_answer;
 
 /// A file of a draft to publish.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -377,6 +501,11 @@ pub struct FakeState {
     /// An error to answer the next call of an op with (`"context"` for
     /// the next [`BotHost::context`]).
     pub fail_next: BTreeMap<String, HostError>,
+    /// When set, the next write to the artifact's own store (a document
+    /// write) adds its run's person to [`FakeState::readers`] once its
+    /// write has landed and before its journal row is written: a right
+    /// revoked between the two.
+    pub revoke_after_write: bool,
 }
 
 /// A [`BotHost`] over the store for tests: threads, replies, resolves,
@@ -497,9 +626,13 @@ impl FakeBotHost {
         st.attempts.push(cx.attempt);
     }
 
-    fn check_write(&self, cx: &OpCtx<'_>, op: &str) -> Result<(), HostError> {
+    /// The checks of a write before it is planned: the person's right
+    /// when `rights`, a create's request, and an injected failure.
+    fn check_write(&self, cx: &OpCtx<'_>, op: &str, rights: bool) -> Result<(), HostError> {
         self.reached(cx, op);
-        self.may_write(&cx.run.person).map_err(|e| host_error(&e))?;
+        if rights {
+            self.may_write(&cx.run.person).map_err(|e| host_error(&e))?;
+        }
         if op == "artifacts.create" && cx.run.request != RequestKind::Brief {
             return Err(forbidden(
                 "only a new artifact's brief may create artifacts",
@@ -509,6 +642,14 @@ impl FakeBotHost {
             return Err(e);
         }
         Ok(())
+    }
+
+    /// [`FakeState::revoke_after_write`], once a write landed.
+    fn landed(&self, person: &str) {
+        let mut st = self.lock();
+        if std::mem::take(&mut st.revoke_after_write) {
+            st.readers.push(person.to_string());
+        }
     }
 
     fn log_write(&self, key: String, op: &str, args: Vec<Value>) {
@@ -546,7 +687,8 @@ impl FakeBotHost {
                 let guard = |_: &clax_store::Tx<'_>| self.may_write(&person);
                 let j = self
                     .store
-                    .add_comment_journaled(&ctx, &tid, c, &entry, &guard)?;
+                    .add_comment_journaled(&ctx, &tid, c, &entry, &guard)
+                    .map_err(WriteFailed::Refused)?;
                 self.log_write(key, "threads.reply", vec![json!(tid), json!(body)]);
                 Ok(j)
             }) as PlanFuture<'s>
@@ -659,7 +801,9 @@ impl BotHost for FakeBotHost {
         args: &[Value],
     ) -> Result<WritePlan<'s>, HostError> {
         host_op(op, api::Access::Write)?;
-        self.check_write(cx, op)?;
+        // A document write's right is its guard's alone, decided after
+        // the store is asked whether an earlier attempt's write landed.
+        self.check_write(cx, op, !op.starts_with("db."))?;
         let s = |i: usize| {
             args.get(i)
                 .and_then(Value::as_str)
@@ -672,6 +816,11 @@ impl BotHost for FakeBotHost {
         if op == "threads.resolve" {
             self.thread(cx.run, &s(0))?;
         }
+        let batch = if op == "db.batch" {
+            batch_writes(args)?
+        } else {
+            Vec::new()
+        };
         let (ctx, key, person) = (cx.audit.clone(), cx.key.clone(), cx.run.person.clone());
         let (op, args) = (op.to_string(), args.to_vec());
         let aid = self.artifact(cx.run)?;
@@ -679,40 +828,86 @@ impl BotHost for FakeBotHost {
             Box::pin(async move {
                 let guard = |_: &clax_store::Tx<'_>| self.may_write(&person);
                 let path = doc_path(&args);
-                let pin = |i: usize| {
-                    let v = args
+                // As the daemon's: never last-writer-wins, so an unpinned
+                // set over an existing document is a conflict.
+                let pin = |i: usize| clax_store::docs::Pin {
+                    if_version: args
                         .get(i)
                         .and_then(|o| o.get("if_version"))
-                        .and_then(Value::as_u64);
-                    clax_store::docs::Pin {
-                        if_version: v,
-                        lww: v.is_none(),
-                    }
+                        .and_then(Value::as_u64),
+                    lww: false,
                 };
                 let j = match op.as_str() {
-                    "threads.resolve" => self.store.resolve_thread_journaled(
-                        &ctx,
-                        args[0].as_str().unwrap_or(""),
-                        "agent:claxbot",
-                        Some(&person),
-                        &entry,
-                        &guard,
-                    )?,
+                    "threads.resolve" => self
+                        .store
+                        .resolve_thread_journaled(
+                            &ctx,
+                            args[0].as_str().unwrap_or(""),
+                            "agent:claxbot",
+                            Some(&person),
+                            &entry,
+                            &guard,
+                        )
+                        .map_err(WriteFailed::Refused)?,
                     "db.set" | "db.update" | "db.delete" => {
                         let write = match op.as_str() {
                             "db.set" => JournaledDoc::Set(args[2].clone(), pin(3)),
                             "db.update" => JournaledDoc::Update(args[2].clone(), pin(3)),
                             _ => JournaledDoc::Delete(pin(2)),
                         };
-                        Docs::of(&self.store).doc_write_journaled(
-                            &ctx,
-                            &aid,
-                            &path,
-                            write,
-                            &caller(),
-                            &entry,
-                            &guard,
-                        )?
+                        let (docs, op_id) = (Docs::of(&self.store), entry.op_id());
+                        let (docs, ctx, aid, path, person, entry) =
+                            (&docs, &ctx, &aid, &path, &person, &entry);
+                        app_write(
+                            async { self.store.journaled(entry) },
+                            async { docs.data(aid)?.applied::<Written>(&op_id) },
+                            async { self.may_write(person) },
+                            |()| async move {
+                                let w = docs.doc_write_under(
+                                    ctx,
+                                    aid,
+                                    path,
+                                    write,
+                                    &caller(),
+                                    entry.op_id(),
+                                )?;
+                                self.landed(person);
+                                Ok(w)
+                            },
+                            |w: &Written| {
+                                let answer = w.doc_ref();
+                                async move { self.store.journal_app_write(entry, answer) }
+                            },
+                        )
+                        .await?
+                        .row
+                    }
+                    "db.batch" => {
+                        let (docs, op_id) = (Docs::of(&self.store), entry.op_id());
+                        let (docs, ctx, aid, person, entry, batch) =
+                            (&docs, &ctx, &aid, &person, &entry, &batch);
+                        app_write(
+                            async { self.store.journaled(entry) },
+                            async { docs.data(aid)?.applied::<Vec<Written>>(&op_id) },
+                            async { self.may_write(person) },
+                            |()| async move {
+                                let w = docs.doc_batch_under(
+                                    ctx,
+                                    aid,
+                                    batch.clone(),
+                                    &caller(),
+                                    entry.op_id(),
+                                )?;
+                                self.landed(person);
+                                Ok(w)
+                            },
+                            |w: &Vec<Written>| {
+                                let answer = batch_answer(batch, w);
+                                async move { self.store.journal_app_write(entry, answer) }
+                            },
+                        )
+                        .await?
+                        .row
                     }
                     "artifacts.create" => {
                         let spec = &args[0];
@@ -725,17 +920,20 @@ impl BotHost for FakeBotHost {
                                 "files": {"index.html": {"encoding": "utf8",
                                     "content": "<!doctype html><title>New artifact</title><p>Being built.</p>"}}
                             }))
-                            .map_err(|e| CoreError::invalid("invalid", e.to_string()))?;
-                        let p = clax_core::publish::validate(req)?;
+                            .map_err(|e| {
+                                WriteFailed::Refused(CoreError::invalid("invalid", e.to_string()))
+                            })?;
+                        let p = clax_core::publish::validate(req).map_err(WriteFailed::Refused)?;
                         self.store
                             .create_artifact_journaled(&ctx, p, None, &entry, &guard)
-                            .await?
+                            .await
+                            .map_err(WriteFailed::Refused)?
                     }
                     other => {
-                        return Err(CoreError::invalid(
+                        return Err(WriteFailed::Refused(CoreError::invalid(
                             "unknown_op",
                             format!("{other} is not a host write"),
-                        ));
+                        )));
                     }
                 };
                 self.log_write(key, &op, args);
@@ -749,7 +947,7 @@ impl BotHost for FakeBotHost {
         cx: &OpCtx<'_>,
         draft: PublishDraft,
     ) -> Result<PublishPlan<'s>, HostError> {
-        self.check_write(cx, "draft.publish")?;
+        self.check_write(cx, "draft.publish", true)?;
         let aid = self.artifact(cx.run)?;
         let current = self.current_version(cx.run)?;
         let mut files: serde_json::Map<String, Value> = draft
@@ -826,5 +1024,130 @@ impl BotHost for FakeBotHost {
     async fn start_waiting(&self) -> clax_core::Result<usize> {
         self.lock().started_waiting += 1;
         Ok(0)
+    }
+}
+
+#[cfg(test)]
+#[warn(clippy::disallowed_methods)]
+mod tests {
+    use super::*;
+
+    fn of(e: CoreError) -> (String, String) {
+        let h = host_error(&e);
+        (h.code, h.message)
+    }
+
+    /// A version the static checks refuse for its packs, and packs on a
+    /// Clax that has none, reach a script as `invalid`, the refusal's code
+    /// first in the text, then each refusal on a line of its own; within
+    /// the 4 KiB cut.
+    #[test]
+    fn a_pack_refusal_is_invalid_with_its_code_first() {
+        let (code, text) = of(CoreError::from(clax_core::packs::PackRefused {
+            code: clax_core::packs::CODE_INVALID_PACK,
+            message: "1 refusal in packs/board".into(),
+            detail: serde_json::Map::new(),
+        }));
+        assert_eq!(
+            (code.as_str(), text.as_str()),
+            ("invalid", "invalid_pack: 1 refusal in packs/board")
+        );
+        let mut detail = serde_json::Map::new();
+        detail.insert(
+            "refusals".into(),
+            serde_json::json!([
+                {"file": "packs/board/pack.json", "place": "", "code": "invalid_name", "message": "m"},
+                {"file": "packs/board/lib.js", "code": "library_module", "message": "x".repeat(5000)},
+            ]),
+        );
+        let (_, text) = of(CoreError::from(clax_core::packs::PackRefused {
+            code: clax_core::packs::CODE_INVALID_PACK,
+            message: "2 refusals in packs/board".into(),
+            detail,
+        }));
+        assert!(
+            text.starts_with(
+                "invalid_pack: 2 refusals in packs/board\npacks/board/pack.json: the document: invalid_name: m\npacks/board/lib.js: library_module: xx"
+            ),
+            "{}",
+            &text[..200]
+        );
+        assert_eq!(text.len(), PACK_REFUSAL_BYTES);
+    }
+
+    #[test]
+    fn a_document_error_keeps_the_code_the_declaration_gives_it() {
+        let path = || "notes/a".to_string();
+        assert_eq!(
+            of(CoreError::DocConflict {
+                path: path(),
+                current: Some(7)
+            }),
+            (
+                "conflict".into(),
+                "document notes/a is at version 7; read it again and redo the write".into()
+            )
+        );
+        assert_eq!(
+            of(CoreError::DocConflict {
+                path: path(),
+                current: None
+            }),
+            (
+                "conflict".into(),
+                "document notes/a does not exist; read it again and redo the write".into()
+            )
+        );
+        assert_eq!(of(CoreError::DocNotFound { path: path() }).0, "not_found");
+        let (code, message) = of(CoreError::DocPinRequired {
+            path: path(),
+            current: 3,
+        });
+        assert_eq!(code, "conflict");
+        assert!(
+            message.contains("notes/a")
+                && message.contains("version 3")
+                && message.contains("another writer created it"),
+            "{message}"
+        );
+        assert_eq!(
+            of(CoreError::DocWithheld {
+                path: path(),
+                authors: vec![]
+            })
+            .0,
+            "forbidden"
+        );
+        assert_eq!(
+            of(clax_core::db::invalid_argument(
+                "a document body is a JSON object"
+            ))
+            .0,
+            "invalid"
+        );
+        assert_eq!(
+            of(CoreError::invalid("quota_exceeded", "full")).0,
+            "quota_exceeded"
+        );
+    }
+
+    #[test]
+    fn a_batch_error_is_its_writes_naming_the_write() {
+        let e = CoreError::InBatch {
+            op: 2,
+            path: "notes/b".into(),
+            error: Box::new(CoreError::DocConflict {
+                path: "notes/b".into(),
+                current: Some(4),
+            }),
+        };
+        assert_eq!(
+            of(e),
+            (
+                "conflict".into(),
+                "batch write 2 (notes/b): document notes/b is at version 4; read it again and redo the write"
+                    .into()
+            )
+        );
     }
 }

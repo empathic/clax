@@ -526,6 +526,7 @@ impl ClaxSession<'_> {
             entry,
             usage: f.usage.map(|(m, _)| m),
             page: f.page,
+            trace: None,
             audit,
         };
         match store.spend_journaled(&self.run, self.cx.claim.driver(), spend) {

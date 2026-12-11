@@ -160,6 +160,8 @@ pub enum AppDataOp {
     },
     /// [`AppData::seed`].
     Seed { docs: Vec<ExportedDoc> },
+    /// [`AppData::applied`].
+    Applied { op: super::OpId },
 }
 
 /// A document with its authors.
@@ -260,6 +262,9 @@ pub enum AppDataReply {
         reply: Box<AppDataReply>,
         audit: Vec<WireAuditRow>,
     },
+    /// `Applied`'s: what the write made under the operation ID answered,
+    /// when one was.
+    Applied(Option<serde_json::Value>),
     /// The operation failed.
     Error(WireError),
 }
@@ -284,6 +289,10 @@ pub enum WireError {
     PinRequired {
         path: String,
         current: u64,
+    },
+    /// A document body over `max` bytes as JSON.
+    TooLarge {
+        max: usize,
     },
     Withheld {
         path: String,
@@ -346,6 +355,7 @@ impl From<&CoreError> for WireError {
                 path: path.clone(),
                 current: *current,
             },
+            CoreError::DocTooLarge { max } => WireError::TooLarge { max: *max },
             CoreError::DocPinRequired { path, current } => WireError::PinRequired {
                 path: path.clone(),
                 current: *current,
@@ -393,6 +403,7 @@ impl From<WireError> for CoreError {
             WireError::DocNotFound { path } => CoreError::DocNotFound { path },
             WireError::Conflict { path, current } => CoreError::DocConflict { path, current },
             WireError::PinRequired { path, current } => CoreError::DocPinRequired { path, current },
+            WireError::TooLarge { max } => CoreError::DocTooLarge { max },
             WireError::Withheld { path, authors } => CoreError::DocWithheld {
                 path,
                 authors: authors.iter().map(|t| Author::of_token(Some(t))).collect(),
@@ -473,6 +484,27 @@ impl AppDataReply {
         match self.ok()? {
             AppDataReply::Batch(w) => Ok(w),
             r => Err(unexpected("batch", &r)),
+        }
+    }
+
+    /// `Applied`'s answer, read as the write that made it answers
+    /// (`Written`, or a batch's `Vec<Written>`).
+    ///
+    /// # Errors
+    /// The reply's error; `Corrupt` for an answer that does not read so.
+    pub fn into_applied<T: serde::de::DeserializeOwned>(self) -> Result<Option<T>> {
+        match self.ok()? {
+            AppDataReply::Applied(None) => Ok(None),
+            AppDataReply::Applied(Some(v)) => {
+                serde_json::from_value(v)
+                    .map(Some)
+                    .map_err(|_| CoreError::Corrupt {
+                        artifact_id: String::new(),
+                        column: "applied_ops.reply",
+                        version: None,
+                    })
+            }
+            r => Err(unexpected("applied", &r)),
         }
     }
 
@@ -724,6 +756,7 @@ impl AppData {
                 AppDataReply::Copied { docs, truncated }
             }
             AppDataOp::Seed { docs } => AppDataReply::Seq(self.seed(&docs)? as i64),
+            AppDataOp::Applied { op } => AppDataReply::Applied(self.applied(&op)?),
         })
     }
 }

@@ -971,7 +971,7 @@
           "tool_use_id": "tu_1"
         },
         "stop_reason": "tool_use",
-        "system": "<15721 bytes, sha256 2af5baa65d8cdb2f81b6ad8a8d5f45bdda4202bc1c49cbb210272781e564dbb0, from \"You are ClaxBot, the agent built into Clax, a place where pe\">",
+        "system": "<17488 bytes, sha256 e9e79a3ed2cf54e54b9cbbd57e029fd7c69d95a7db97754cba24e865d93cee7b, from \"You are ClaxBot, the agent built into Clax, a place where pe\">",
         "usage": {
           "cache_creation_input_tokens": 500,
           "cache_read_input_tokens": 2000,
@@ -1001,6 +1001,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "threads.reply",
+            "seq": 0,
             "target": "<thread-2>"
           },
           {
@@ -1008,6 +1009,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "threads.read",
+            "seq": 1,
             "target": "<thread-2>"
           },
           {
@@ -1015,6 +1017,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "artifacts.create",
+            "seq": 2,
             "target": null
           },
           {
@@ -1023,6 +1026,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "web.search",
+            "seq": 3,
             "target": null,
             "web": {
               "query": "clax"
@@ -1034,6 +1038,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "web.fetch",
+            "seq": 4,
             "target": null,
             "web": {
               "url": "https://example.com/a"
@@ -1044,6 +1049,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "web.fetch",
+            "seq": 5,
             "target": null
           },
           {
@@ -1051,6 +1057,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "files.read",
+            "seq": 6,
             "target": "missing.css"
           },
           {
@@ -1058,6 +1065,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "files.read",
+            "seq": 7,
             "target": null
           }
         ],

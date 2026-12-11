@@ -1003,7 +1003,7 @@
           "tool_use_id": "tu_1"
         },
         "stop_reason": "tool_use",
-        "system": "<14734 bytes, sha256 33c4497074e5ecfd5e7d17d9b0a677a5ac93f05758fde6db4091b701d3dbc0dc, from \"You are ClaxBot, the agent built into Clax, a place where pe\">",
+        "system": "<16501 bytes, sha256 73456ce00346faac245773047e15066565acce576f3e550137c317423808be34, from \"You are ClaxBot, the agent built into Clax, a place where pe\">",
         "usage": {
           "cache_creation_input_tokens": 500,
           "cache_read_input_tokens": 2000,
@@ -1033,6 +1033,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "files.write",
+            "seq": 0,
             "target": "extra.css"
           },
           {
@@ -1040,6 +1041,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "files.delete",
+            "seq": 1,
             "target": "extra.css"
           },
           {
@@ -1047,6 +1049,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "files.write",
+            "seq": 2,
             "target": "more.css"
           },
           {
@@ -1054,6 +1057,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "draft.publish",
+            "seq": 3,
             "target": "<artifact>"
           },
           {
@@ -1061,6 +1065,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "threads.reply",
+            "seq": 4,
             "target": "<thread-2>"
           },
           {
@@ -1068,6 +1073,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "threads.resolve",
+            "seq": 5,
             "target": "<thread-1>"
           },
           {
@@ -1075,6 +1081,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "threads.list",
+            "seq": 6,
             "target": null
           },
           {
@@ -1082,6 +1089,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "artifact.get",
+            "seq": 7,
             "target": "<artifact>"
           }
         ],

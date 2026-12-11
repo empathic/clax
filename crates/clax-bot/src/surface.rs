@@ -160,7 +160,7 @@
 //! | **`draft.rebase`** (`draft.rs`) | As above | Reads the artifact's current version from the store, rebases the draft onto it | **Rebases onto the version the entry holds** (`result.version`), not the artifact's current one, so a version published since the first attempt changes nothing | By the core, `Answer`: the whole `Rebased` value. **A rebase that failed is journaled as its failure, which has no `version`**: run again it is not answered from the entry but performed again, onto the artifact's current version, and may answer otherwise | `payload.base`: the version the draft is now based on, when a rebase or a publish moved it, else `null` |
 //! | **`draft.publish`** (`publish.rs`) | As above | Refuses a second publish in one script, `already_published`. Else `BotHost::plan_publish` with the whole draft, its base as `if_version`, and the run's threads as `addresses` when the call names none; then the plan runs with the place's entry ([`Claim::entry`]). Sets the draft's base to the published version. A version that checks are due on is proposed instead (a candidate, `Store::propose_version_journaled`): the call waits on it ([`Answer::waiting_until`], the operation is tagged `@waits`), and an attempt that finds the candidate of its place still checking waits again, proposing nothing | The host is not called. A recorded success **changes the session's draft again**: its base becomes the recorded version, and the session has published. A recorded failure is answered and changes nothing | A success: by the provider, `Written`, in the publish's transaction (`Store::propose_version_journaled`); for a candidate, by its settling, in the transaction that publishes or refuses it, and the run woken. A refusal or failure, the plan's or the write's: by the core, `Outcome`. **A refused publish is journaled**, so the next attempt is refused the same without asking the host | `payload.published` (`{version, url?}` or `null`), `payload.base`, and `tool_result.published` when the script published: the model is told the version |
 //! | **A read of the host's** (`replies.rs`) | | `BotHost::read` | Answered from the entry ([`recorded`]); the host is not called | By the core, `Answer`: the value or the failure | |
-//! | **A write of the host's**: `threads.reply`, `threads.resolve`, `db.set`, `db.update`, `db.delete`, `artifacts.create` (`replies.rs`) | | `BotHost::plan_write`, then the plan with the place's entry | Answered from the entry; the host is not called. **The session still counts it**: a successful `threads.reply` adds its thread to `replied` and a successful `artifacts.create` sets `created`, first or replayed | A success: by the provider, `Written`, in the write's transaction (`host.rs`, "The call journal"). A refusal or failure: by the core, `Outcome`. **A refused write is journaled** | `payload.replied`, `payload.created` |
+//! | **A write of the host's**: `threads.reply`, `threads.resolve`, `db.set`, `db.update`, `db.delete`, `db.batch`, `artifacts.create` (`replies.rs`) | | `BotHost::plan_write`, then the plan with the place's entry | Answered from the entry; the host is not called. **The session still counts it**: a successful `threads.reply` adds its thread to `replied` and a successful `artifacts.create` sets `created`, first or replayed | A success: by the provider, `Written`, in the write's transaction (`host.rs`, "The call journal"). A refusal or failure: by the core, `Outcome`. **A refused write is journaled** | `payload.replied`, `payload.created` |
 //! | **`web.search`, `web.fetch`** (`web.rs`) | | Checks 3 to 9 of `web.rs`, then one transaction (`Store::spend_journaled`) holds the entry, the `bot.web` record, **the usage row charged and the page a fetch received**. [`Answer::charged`] and [`Answer::showing`] (`{"web": …}`) say what the run view shows | Answered from the entry (`from_entry`), before any other check: its `value`, its `cost_milli`, its `web`. Nothing is charged or counted again | By the provider, `Written`, for every call past check 2 that is journaled at all: a success, a refusal, a failure. **A call whose entry cannot be made ([`Claim::entry`]) or whose transaction fails (`Store::spend_journaled`) journals nothing, charges nothing and shows no cost**: the script is answered the failure ([`Answer::unwritten`], so that the core journals nothing either), and the step run again makes the call again. The entry's form is the provider's (`entry_result`: `value` or `code` and `message`, with `cost_milli`, `web`, `counted`, `source`, `format`), and the core never reads its `result` | Nothing: what a web call charged is already committed |
 //! | **A web operation the run did not declare** (the first half of check 2: the binding lacks the operation) | | Not the session's: [`dispatch`] asks [`SurfaceProvider::undeclared`] (`web.rs`, `disabled`), which refuses `web_disabled` (`clax.<op> is not available to this run`), charged 0, showing `web`. Uncharged, uncounted, and with no `bot.web` record | The same answer, made again by `undeclared`, which is what the entry holds (a run's operations do not change, so the two cannot differ) | By the core, an outcome: `{code, message}` (see below) | |
 //! | **A web operation the run declared, on a host with no web source** (the second half of check 2: the provider has no source) | | The session's: the binding has the operation, so the call reaches [`StepSession::call`], which refuses it before check 3 in the same words as the row above, charged 0, showing `web`, uncharged, uncounted, with no `bot.web` record | **Answered from the entry, as every web call given one** (before check 2): `from_entry` reads the core's `{code, message}` row, and a row written before this seam that also holds the two keys, to the same answer (it defaults the two). So a step first attempted on a host with no web source and run again on a host that has one is answered `web_disabled` again and does not reach the source | By the core, an outcome: the session answers [`Answer::refused`], and the row is `{code, message}`, the same as the row above | |
@@ -719,13 +719,66 @@ impl CallPlace {
 ///
 /// A claim made for an attempt of a script step ([`Claim::counting`])
 /// also keeps the attempt's [`Unjournaled`] calls, so that a run's count
-/// of its effects holds within the attempt.
+/// of its effects holds within the attempt, and the CPU its providers'
+/// own sandboxes may use together ([`Claim::metering`], [`StepCompute`]).
 #[derive(Clone, Copy)]
 pub struct Claim<'a> {
     store: &'a Store,
     driver: &'a DriverId,
     run_id: &'a str,
     unjournaled: Option<&'a Unjournaled>,
+    compute: Option<&'a StepCompute>,
+    services: Option<&'a crate::library::StepServices>,
+}
+
+/// The CPU the sandboxes that one attempt of a script step's providers
+/// start may use together (a pack's library calls, each with the calls
+/// of other packs' libraries it makes): the step script's own CPU limit
+/// (`RunLimits::script`'s `cpu_ms`), shared. A provider runs each such
+/// call under no more than what is left of it ([`StepCompute::left_ms`])
+/// and adds what the call used once it ends ([`StepCompute::spend`]);
+/// with none left, a call is refused as one that ran out of CPU. What a
+/// call used is what its sandboxes measured, as it is charged: CPU time
+/// natively, busy wall time on the Worker. It is the attempt's: an
+/// attempt made again starts with the whole of it, its calls the journal
+/// answers spending none.
+#[derive(Debug)]
+pub struct StepCompute {
+    budget_us: u64,
+    spent_us: std::sync::atomic::AtomicU64,
+}
+
+impl StepCompute {
+    /// `budget_ms` of CPU, none of it spent.
+    #[must_use]
+    pub fn new(budget_ms: u64) -> StepCompute {
+        StepCompute {
+            budget_us: budget_ms.saturating_mul(1000),
+            spent_us: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    /// The whole of it, in milliseconds.
+    #[must_use]
+    pub fn budget_ms(&self) -> u64 {
+        self.budget_us / 1000
+    }
+
+    /// The whole milliseconds left: 0 once less than one is.
+    #[must_use]
+    pub fn left_ms(&self) -> u64 {
+        let spent = self.spent_us.load(std::sync::atomic::Ordering::SeqCst);
+        self.budget_us.saturating_sub(spent) / 1000
+    }
+
+    /// Adds `cpu_us` microseconds a call used.
+    pub fn spend(&self, cpu_us: u64) {
+        let _ = self.spent_us.fetch_update(
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+            |s| Some(s.saturating_add(cpu_us)),
+        );
+    }
 }
 
 /// The calls of one attempt that were performed, or may have been, and
@@ -783,7 +836,45 @@ impl<'a> Claim<'a> {
             driver,
             run_id,
             unjournaled: None,
+            compute: None,
+            services: None,
         }
+    }
+
+    /// This claim, holding the library services its providers start in
+    /// one attempt of a script step in `services`, which the step closes
+    /// when its script execution ends.
+    #[must_use]
+    pub fn serving(self, services: &'a crate::library::StepServices) -> Claim<'a> {
+        Claim {
+            services: Some(services),
+            ..self
+        }
+    }
+
+    /// The library services of the attempt, for a claim made for one
+    /// ([`Claim::serving`]).
+    #[must_use]
+    pub fn services(&self) -> Option<&'a crate::library::StepServices> {
+        self.services
+    }
+
+    /// This claim, holding the sandboxes its providers start in one
+    /// attempt of a script step to `compute` together.
+    #[must_use]
+    pub fn metering(self, compute: &'a StepCompute) -> Claim<'a> {
+        Claim {
+            compute: Some(compute),
+            ..self
+        }
+    }
+
+    /// What the attempt's providers' sandboxes may still use, for a claim
+    /// made for one ([`Claim::metering`]); `None`: no bound but each
+    /// call's own.
+    #[must_use]
+    pub fn compute(&self) -> Option<&'a StepCompute> {
+        self.compute
     }
 
     /// This claim, keeping `unjournaled` for one attempt of a script
@@ -853,6 +944,37 @@ impl<'a> Claim<'a> {
             .map_err(|e| host_error(&e))
     }
 
+    /// [`Claim::entry`] for a call whose arguments' hash is `args_hash`
+    /// already (a pack library's inner call, which the library host
+    /// hashed as it checked the journal).
+    ///
+    /// # Errors
+    /// As [`Claim::entry`].
+    pub fn entry_hashed(
+        &self,
+        place: &CallPlace,
+        op: &str,
+        args_hash: &str,
+    ) -> Result<CallEntry, HostError> {
+        self.store
+            .call_entry(
+                self.run_id,
+                self.driver,
+                place.step,
+                place.attempt,
+                place.seq,
+                op,
+                args_hash,
+            )
+            .map_err(|e| host_error(&e))
+    }
+
+    /// The store the claim is on.
+    #[must_use]
+    pub fn store(&self) -> &'a Store {
+        self.store
+    }
+
     /// The core's part of journaling: writes `answer` to the call to `op`
     /// on `args` at `place` as [`Answer::journal`] says, and nothing for
     /// [`Journal::Written`], [`Journal::Unwritten`] and
@@ -868,7 +990,13 @@ impl<'a> Claim<'a> {
             "a call that charged is journaled by its provider, with its charge"
         );
         let keep = match answer.journal() {
-            Journal::Written | Journal::Unwritten | Journal::Waiting => return,
+            Journal::Written
+            | Journal::Unwritten
+            | Journal::Waiting
+            | Journal::Abandoned
+            | Journal::Diverged => {
+                return;
+            }
             Journal::Answer => true,
             Journal::Outcome => false,
         };
@@ -1041,6 +1169,13 @@ impl<'a> StepCx<'a> {
 // A call and its answer
 // ---------------------------------------------------------------------------
 
+/// Whether a binding's scope is a pack's (`{"pack": {…}}`, the pack's
+/// pin, `crate::library`): a clax's pack bound into a run by its hash.
+#[must_use]
+pub fn pack_scope(scope: &Value) -> bool {
+    scope.get("pack").is_some_and(Value::is_object)
+}
+
 /// One call of a script, as a session is given it.
 #[derive(Clone, Copy, Debug)]
 pub struct Call<'a> {
@@ -1085,6 +1220,14 @@ pub enum Journal {
     /// the answer is brought to it, or the call is made again and
     /// answered.
     Waiting,
+    /// No one does, and no one answers the script: the call took effect
+    /// and its row could not be written ([`Answer::abandoned`]). The
+    /// attempt is abandoned and the step executed again.
+    Abandoned,
+    /// No one does: the call differs from what an earlier attempt of the
+    /// step did at its place ([`Answer::diverged`]), and the replay ends
+    /// there as for a call that differs from its row.
+    Diverged,
 }
 
 /// The host error code of a call whose provider answered what it may
@@ -1093,8 +1236,9 @@ pub enum Journal {
 pub const CODE_PROVIDER_ERROR: &str = "provider_error";
 
 /// The names the core gives a call in the run's events and the step's
-/// `calls`, which no field of [`CallNote::extra`] takes.
-pub const CALL_KEYS: [&str; 6] = ["code", "cost_milli", "ms", "ok", "op", "target"];
+/// `calls` (where `seq` is the call's journal place), which no field of
+/// [`CallNote::extra`] takes.
+pub const CALL_KEYS: [&str; 7] = ["code", "cost_milli", "ms", "ok", "op", "seq", "target"];
 
 /// What a provider says of a call beside its answer, for the run's
 /// events, the step's `calls` and the call's audit record. Built with
@@ -1253,6 +1397,41 @@ impl Answer {
     #[must_use]
     pub fn unwritten(e: HostError) -> Answer {
         Answer::new(Err(e), Journal::Unwritten)
+    }
+
+    /// The call took effect and its row could not be written after it
+    /// (`e` says why): no answer may be given, since one the script
+    /// caught could lead it to make the effect again under another key.
+    /// No one journals it, the script is not answered, and the attempt
+    /// is abandoned as a lost claim abandons it: the tick fails, and the
+    /// step executed again makes the call again under its key, which the
+    /// provider answers as it answered (`Script step`, `StepHost::ask`).
+    #[must_use]
+    pub fn abandoned(e: HostError) -> Answer {
+        Answer::new(Err(e), Journal::Abandoned)
+    }
+
+    /// The call is not the one an earlier attempt of the step made at its
+    /// place (`e` says how): a provider finds it where the journal has no
+    /// row, such as an artifact's store holding another write under the
+    /// call's operation ID. No one journals it, and the run loop ends the
+    /// replay there as for a call that differs from its row
+    /// (`replay_diverged`).
+    #[must_use]
+    pub fn diverged(e: HostError) -> Answer {
+        Answer::new(Err(e), Journal::Diverged)
+    }
+
+    /// Whether this is [`Answer::diverged`].
+    #[must_use]
+    pub fn is_diverged(&self) -> bool {
+        self.journal == Journal::Diverged
+    }
+
+    /// Whether this is [`Answer::abandoned`].
+    #[must_use]
+    pub fn is_abandoned(&self) -> bool {
+        self.journal == Journal::Abandoned
     }
 
     /// No answer yet: the provider holds the call under its key
@@ -1708,7 +1887,7 @@ pub async fn perform(
         // A call its session answered unwritten may have reached its
         // host (an outside provider's that could not read the outcome):
         // the attempt counts it, never fewer.
-        if sent && answer.journal() == Journal::Unwritten {
+        if sent && matches!(answer.journal(), Journal::Unwritten | Journal::Abandoned) {
             claim.unjournaled(call.place, call.op);
         }
         claim.record(call.place, call.op, call.raw, &answer);
@@ -3231,7 +3410,7 @@ mod tests {
         assert_eq!(plain.surface, "clax");
         assert_eq!(plain.hash, None);
         assert_eq!(plain.scope, json!({"artifact": "7q3k9mzx2b4t"}));
-        assert_eq!(plain.operations.len(), 22);
+        assert_eq!(plain.operations.len(), 23);
         assert!(plain.has("draft.publish") && !plain.has("web.search") && !plain.has("web.fetch"));
         let fetch = of("fetch");
         assert!(fetch.has("web.fetch") && !fetch.has("web.search"));

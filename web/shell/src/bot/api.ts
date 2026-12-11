@@ -102,6 +102,25 @@ export type BotCall = {
   cost_milli?: number;
   /** A web call's query (search) or URL (fetch), and for a fetch the source that allowed it: `comment`, `search #<seq>` or `page #<seq>`. */
   web?: { query?: string; url?: string; source?: string };
+  /** For a call a pack's library answered, what the library did. */
+  library?: CallLibrary;
+};
+/** One inner call a pack's library made: its op (`db.get`, `db.batch`,
+ * `<pack>.<op>` for another pack's library), how it went, what it named as
+ * a script's own `db.*` call shows it (`target`) or a batch's writes by kind
+ * (`writes`), and a dependency call's own inner calls. A reader of the
+ * artifact gets the op, `ok` and `calls` alone. */
+export type InnerCall = {
+  op: string; ok: boolean; error?: string | null; target?: string;
+  writes?: Partial<Record<"set" | "update" | "delete" | "other", number>>;
+  calls?: InnerCall[];
+};
+/** What a pack's library did for one call (`GET /api/bot/runs/<id>`): its
+ * inner calls in order, its console lines and the compute charged on its
+ * pack's line; `logs` and `compute` are absent for a reader of the artifact. */
+export type CallLibrary = {
+  calls: InnerCall[]; logs?: string[];
+  compute?: { line: string; mib_ms: number; cpu_ms: number };
 };
 export type StepKind = "turn" | "script" | "finish" | "give_up" | "stopped" | "failed";
 /** One step of a run (§4.2). A `turn` carries the model's narration

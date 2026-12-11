@@ -769,6 +769,9 @@ fn worker_bot(
                 as Arc<dyn clax_http::bot::AdminWebCheck>
         }),
         joins: None,
+        // The Worker's runs bind no pack yet: its driver has no library
+        // resolver.
+        packs: false,
     });
     (bot, web)
 }

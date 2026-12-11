@@ -325,7 +325,7 @@ async fn the_servers_host_passes_the_bot_host_conformance_suite() {
         }),
     };
     let results = check_host(&fixture).await;
-    assert!(results.len() >= 9, "{}", results.len());
+    assert_eq!(results.len(), 12);
     for (name, result) in results {
         result.unwrap_or_else(|e| panic!("{name}: {e}"));
     }
@@ -526,17 +526,43 @@ async fn an_agents_run_never_exceeds_the_agents_grant() {
         }
     }
     assert_eq!(code(host.plan_publish(&cx, draft).await), "forbidden");
-    assert_eq!(
-        code(
-            host.plan_write(
-                &cx,
-                "db.set",
-                &[json!("notes"), json!("a"), json!({"x": 1}), json!({})]
-            )
-            .await
+    // A document write's right is its plan's guard, asked when it runs.
+    let driver = clax_store::bot_runs::DriverId::mint();
+    ts.store.claim_run(&run.id, &driver, 60).unwrap().unwrap();
+    for (seq, op, args) in [
+        (1, "db.set", json!(["notes", "a", {"x": 1}, {}])),
+        (
+            2,
+            "db.batch",
+            json!([[{"op": "set", "collection": "notes", "id": "a", "data": {"x": 1}}]]),
         ),
-        "forbidden"
-    );
+    ] {
+        let plan = host
+            .plan_write(&cx, op, args.as_array().unwrap())
+            .await
+            .unwrap_or_else(|e| panic!("{op}: {e:?}"));
+        let entry = ts
+            .store
+            .call_entry(
+                &run.id,
+                &driver,
+                900_000,
+                1,
+                seq,
+                op,
+                &clax_bot::host::args_hash(&args),
+            )
+            .unwrap();
+        let Err(e) = plan(entry).await else {
+            panic!("{op} wrote");
+        };
+        // Refused before its write, never a failure after one.
+        assert!(
+            matches!(e, clax_store::landed::WriteFailed::Refused(_)),
+            "{op}: {e:?}"
+        );
+        assert_eq!(clax_bot::host::host_error(e.error()).code, "forbidden");
+    }
     assert_eq!(
         code(host.plan_write(&cx, "threads.resolve", &[json!(tid)]).await),
         "forbidden"

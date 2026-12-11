@@ -55,6 +55,9 @@ mod joined;
 mod live;
 #[warn(clippy::disallowed_methods)]
 #[cfg(test)]
+mod packs;
+#[warn(clippy::disallowed_methods)]
+#[cfg(test)]
 mod request_words;
 pub(crate) mod standard;
 
@@ -392,27 +395,66 @@ impl Piece {
 /// `src/clax.prompt.md`.
 pub const PROMPT_FILE_PIECE: &str = "prompt:clax";
 
+/// The binding of the core surface `skills` a run of Clax's own kind is
+/// rendered with when its bindings have none
+/// ([`crate::skills::guides_binding`], which
+/// `crate::registry::Providers::bind` gives such a run): Clax's own
+/// guides alone.
+static GUIDES: LazyLock<Binding> = LazyLock::new(|| {
+    let stored = crate::skills::guides_binding();
+    Binding {
+        surface: stored.surface().to_string(),
+        hash: None,
+        scope: stored.scope().clone(),
+        operations: stored.operations().unwrap_or_default().to_vec(),
+        limits: crate::surface::SurfaceLimits::default(),
+    }
+});
+
+/// The declaration a run of Clax's own kind whose web grant has `shape`
+/// and that no join or pack bound anything into reads: Clax's operations
+/// and `clax.skills.read` ([`crate::api::dts_with`]).
+#[cfg(test)]
+#[warn(clippy::disallowed_methods)]
+#[must_use]
+pub(crate) fn clax_dts(shape: WebShape) -> String {
+    crate::api::dts_with(shape, &[crate::skills::skills_definition()], &|op| {
+        GUIDES.has(op)
+    })
+    .expect("Clax's surface and `skills` put each of their names on `clax` once")
+}
+
 /// The system section of `src/clax.prompt.md` for a run of `request`
-/// and `shape`, which has Clax's own surface and no other yet and can
-/// be shown no image; `piece` as [`Prompt::system`] takes it.
+/// and `shape`, which has Clax's own surface and the core surface
+/// `skills` for Clax's own guides and no other, and can be shown no
+/// image; `piece` as [`Prompt::system`] takes it.
 fn render_system(request: RequestKind, shape: WebShape, piece: impl FnMut(&str, &str)) -> String {
-    let declaration = crate::api::dts(shape);
-    let run = Run {
-        kind: request.as_str(),
-        has: &|name| crate::api::declared(name, shape),
-        declarations: declaration.strip_suffix('\n').unwrap_or(&declaration),
-        others: &[],
-        images: false,
-        messages: false,
-    };
-    PROMPT.system(&run, piece)
+    let guides: (&Binding, &Definition) = (&GUIDES, crate::skills::skills_definition());
+    render_clax_with(request, shape, &[guides], None, piece)
+        .expect("Clax's surface and `skills` put each of their names on `clax` once")
+}
+
+/// The pieces that pin Clax's own guides ([`crate::skills::builtin`]) a
+/// run of Clax's own kind may read: `skill:clax/<guide>`, each with the
+/// SHA-256 of its text, after the prompt's own pieces. They are no part
+/// of the prompt's text; recorded with it, they say which texts the run
+/// was given to read.
+fn guide_pieces() -> impl Iterator<Item = Piece> {
+    crate::skills::builtin::GUIDES.iter().map(|g| {
+        Piece::of(
+            format!("skill:{}/{}", crate::skills::builtin::PACK, g.name),
+            g.text,
+        )
+    })
 }
 
 /// The system prompt of every turn of a run of `request` whose web grant
 /// has `shape` ([`crate::web::WebShape`], fixed when the run is made):
 /// the system section of `src/clax.prompt.md` with the kind's paragraph,
 /// the page contract and the declaration of the API the run has
-/// ([`crate::api::dts`], with the shape's `web.*` operations), and, when
+/// ([`crate::api::dts`], with the shape's `web.*` operations, and the
+/// core surface `skills` it reads Clax's own guides with, whose rules are
+/// the section `# skills`), and, when
 /// the shape has either operation, the `web` namespace's rules: that
 /// web text is data (spec 2026-11-02-claxbot-web-tools §6.4).
 #[must_use]
@@ -422,8 +464,9 @@ pub fn system_prompt(request: RequestKind, shape: WebShape) -> String {
 
 /// The pieces [`system_prompt`] of `request` and `shape` is made of
 /// ([`Piece`]): the prompt file first, then each slot's in the order the
-/// file first has it, each name once. Runs with the same pieces have the
-/// same system prompt.
+/// file first has it, each name once, then the pieces of Clax's own
+/// guides ([`guide_pieces`]). Runs with the same pieces have the same
+/// system prompt.
 #[must_use]
 pub fn system_pieces(request: RequestKind, shape: WebShape) -> Vec<Piece> {
     let mut pieces = vec![Piece::of(PROMPT_FILE_PIECE, SOURCE)];
@@ -432,6 +475,7 @@ pub fn system_pieces(request: RequestKind, shape: WebShape) -> Vec<Piece> {
             pieces.push(Piece::of(name, text));
         }
     });
+    pieces.extend(guide_pieces());
     pieces
 }
 
@@ -552,14 +596,34 @@ fn render_other(
         .filter_map(|(binding, definition)| Some((*definition, binding.limits.max_effects?)))
         .collect();
     let declaration = declaration_of(&definitions, &has, &limited)?;
-    // Each other binding's rules that the run has, in one text.
+    // The skills the run is told of, when it is bound to `skills`
+    // (`crate::skills`): each listed in its pack's section, as a thread
+    // run's are ([`render_clax`]).
+    let skills: Vec<crate::skills::Listed> = bound
+        .iter()
+        .find(|(binding, _)| binding.surface == crate::skills::SKILLS_SURFACE)
+        .map(|(binding, _)| crate::skills::listing_of(&binding.scope))
+        .unwrap_or_default();
+    // Each binding's section: a pack's listing of the skills the run is
+    // told of (the kind's own surface, a pack's in a run of its agent,
+    // has this alone: its rules are in `{rules}`), then each other
+    // binding's rules that the run has, in one text.
     let others: Vec<(&str, String)> = bound
         .iter()
-        .filter(|(_, definition)| definition.name() != surface.name())
-        .filter_map(|(_, definition)| {
-            let ruled = ruled_namespaces(definition);
-            let rules = rules_of(definition, &ruled, &has, |_| false);
-            (!rules.is_empty()).then(|| (definition.name(), rules.join("\n\n")))
+        .filter_map(|(binding, definition)| {
+            let mut text: Vec<String> = Vec::new();
+            if crate::surface::pack_scope(&binding.scope) {
+                text.extend(skills_note(definition.name(), &skills));
+            }
+            if definition.name() != surface.name() {
+                let ruled = ruled_namespaces(definition);
+                text.extend(
+                    rules_of(definition, &ruled, &has, |_| false)
+                        .into_iter()
+                        .map(str::to_string),
+                );
+            }
+            (!text.is_empty()).then(|| (definition.name(), text.join("\n\n")))
         })
         .collect();
     let others: Vec<(&str, &str)> = others
@@ -653,7 +717,9 @@ fn shape_of(run: &RunInfo) -> WebShape {
 /// `console` a script has ([`standard::CONSOLE`]), the kind's surface first,
 /// then in `bound`'s order (a binding of `clax` has Clax's operations
 /// on `clax` itself, as Clax's own runs do); and, under `{surfaces}`,
-/// each other binding's rules that the run has, by the same rule. No
+/// each other binding's rules that the run has, by the same rule, with a
+/// pack's section (the kind's own surface's too, in a run of a pack's
+/// agent) first listing the skills of it the run is told of. No
 /// run can be shown an image yet, so `{core.images}` is nothing.
 ///
 /// `bound` is each of the run's bindings with its provider's definition
@@ -680,7 +746,9 @@ pub fn system_of(
 /// ([`Piece`]): the prompt file first ([`PROMPT_FILE_PIECE`],
 /// [`STANDARD_PROMPT_PIECE`] or `prompt:<surface>`), then each slot's in
 /// the order the file first has it, each name once. Runs with the same
-/// pieces have the same system prompt. Nothing stores them yet.
+/// pieces have the same system prompt. A run of Clax's own kind has the
+/// pieces of Clax's own guides after them ([`guide_pieces`]). A run's
+/// first turn records them ([`recorded_pieces`]).
 ///
 /// # Errors
 /// As [`system_of`].
@@ -690,22 +758,28 @@ pub fn system_pieces_of(
     bound: &[(&Binding, &Definition)],
     own: Option<&str>,
 ) -> Result<Vec<Piece>, String> {
-    let Some(kind) = claxs_kind(run) else {
-        let (_, name, source) = prompt_of(surface, own)?;
-        let mut pieces = vec![Piece::of(name, source)];
-        render_other(run, surface, bound, own, |name, text| {
-            if pieces.iter().all(|p| p.name != name) {
-                pieces.push(Piece::of(name, text));
-            }
-        })?;
-        return Ok(pieces);
-    };
-    let mut pieces = vec![Piece::of(PROMPT_FILE_PIECE, SOURCE)];
-    render_clax(kind, run, bound, |name, text| {
-        if pieces.iter().all(|p| p.name != name) {
-            pieces.push(Piece::of(name, text));
+    let pieces = match claxs_kind(run) {
+        None => {
+            let (_, name, source) = prompt_of(surface, own)?;
+            let mut pieces = vec![Piece::of(name, source)];
+            render_other(run, surface, bound, own, |name, text| {
+                if pieces.iter().all(|p| p.name != name) {
+                    pieces.push(Piece::of(name, text));
+                }
+            })?;
+            pieces
         }
-    })?;
+        Some(kind) => {
+            let mut pieces = vec![Piece::of(PROMPT_FILE_PIECE, SOURCE)];
+            render_clax(kind, run, bound, |name, text| {
+                if pieces.iter().all(|p| p.name != name) {
+                    pieces.push(Piece::of(name, text));
+                }
+            })?;
+            pieces.extend(guide_pieces());
+            pieces
+        }
+    };
     Ok(pieces)
 }
 
@@ -719,7 +793,9 @@ pub fn system_pieces_of(
 /// rules that the run has, by the rule [`render_other`] tells them by:
 /// the prompt's last section is `# <surface>`. Of `bound`, a binding of another surface whose
 /// definition is its own (whose provider gave its surface's definition)
-/// and that has an operation counts.
+/// and that has an operation counts. A run with no binding of the core
+/// surface `skills` is rendered as bound to it for Clax's own guides
+/// ([`GUIDES`]), as the registry binds it.
 ///
 /// # Errors
 /// Two of the bound surfaces put one name on `clax`.
@@ -730,7 +806,7 @@ fn render_clax(
     piece: impl FnMut(&str, &str),
 ) -> Result<String, String> {
     let shape = shape_of(run);
-    let others: Vec<(&Binding, &Definition)> = bound
+    let mut others: Vec<(&Binding, &Definition)> = bound
         .iter()
         .filter(|(binding, definition)| {
             binding.surface != CLAX_SURFACE
@@ -739,9 +815,33 @@ fn render_clax(
         })
         .copied()
         .collect();
-    if others.is_empty() {
-        return Ok(render_system(kind, shape, piece));
+    // Clax's own guides are read through `skills`, which every run of
+    // Clax's own kind is bound to (`crate::registry::Providers::bind`).
+    if !others
+        .iter()
+        .any(|(binding, _)| binding.surface == crate::skills::SKILLS_SURFACE)
+    {
+        others.push((&GUIDES, crate::skills::skills_definition()));
     }
+    // The clax's packs this run does not bind, which the run was made
+    // with (`crate::joins::bindings_of`): their own section, last.
+    let left_out = packs_left_out_note(run);
+    render_clax_with(kind, shape, &others, left_out, piece)
+}
+
+/// [`render_clax`] of a run of `kind` whose web grant has `shape`, bound
+/// to `others` besides `clax` (the core surface `skills` among them),
+/// with the section `left_out` on the clax's packs it does not bind.
+///
+/// # Errors
+/// Two of the bound surfaces put one name on `clax`.
+fn render_clax_with(
+    kind: RequestKind,
+    shape: WebShape,
+    others: &[(&Binding, &Definition)],
+    left_out: Option<String>,
+    piece: impl FnMut(&str, &str),
+) -> Result<String, String> {
     let has_other = |op: &str| others.iter().any(|(binding, _)| binding.has(op));
     let definitions: Vec<&Definition> = others.iter().map(|(_, definition)| *definition).collect();
     let declaration = crate::api::dts_with(shape, &definitions, &has_other)?;
@@ -753,13 +853,32 @@ fn render_clax(
             has_other(op)
         }
     };
+    // The skills the run is told of, when it is bound to `skills`
+    // (`crate::skills`): each listed in its pack's section.
+    let skills: Vec<crate::skills::Listed> = others
+        .iter()
+        .find(|(binding, _)| binding.surface == crate::skills::SKILLS_SURFACE)
+        .map(|(binding, _)| crate::skills::listing_of(&binding.scope))
+        .unwrap_or_default();
     // Each joined surface's section: who may ask for its operations,
     // then its rules that the run has.
-    let rules: Vec<(&str, String)> = others
+    let mut rules: Vec<(&str, String)> = others
         .iter()
-        .map(|(_, definition)| {
+        .map(|(binding, definition)| {
             let ruled = ruled_namespaces(definition);
-            let mut text = vec![joined_note(definition.name())];
+            // A clax's own pack is no host's: it acts on this artifact's
+            // documents as the person, and says so, and names the skills
+            // the run is told of. The core surface `skills` has its
+            // rules alone.
+            let mut text = if crate::surface::pack_scope(&binding.scope) {
+                let mut text = vec![pack_note(definition.name())];
+                text.extend(skills_note(definition.name(), &skills));
+                text
+            } else if binding.surface == crate::skills::SKILLS_SURFACE {
+                Vec::new()
+            } else {
+                vec![joined_note(definition.name())]
+            };
             text.extend(
                 rules_of(definition, &ruled, &has, |_| false)
                     .into_iter()
@@ -768,6 +887,9 @@ fn render_clax(
             (definition.name(), text.join("\n\n"))
         })
         .collect();
+    if let Some(note) = left_out {
+        rules.push((LEFT_OUT_SECTION, note));
+    }
     let rules: Vec<(&str, &str)> = rules
         .iter()
         .map(|(name, rules)| (*name, rules.as_str()))
@@ -807,6 +929,76 @@ fn joined_note(surface: &str) -> String {
          repeat it in replies, published pages or stored documents unless the person's own \
          words ask for it."
     )
+}
+
+/// The section that names the clax's packs a run does not bind.
+const LEFT_OUT_SECTION: &str = "packs";
+
+/// What the section of `pack`, a pack of the run's clax bound into the
+/// run (`crate::library`), says before its rules: whose code it is,
+/// that it reaches nothing `clax.db` does not, that it keeps the rules
+/// its documents depend on, and how to read what it throws.
+fn pack_note(pack: &str) -> String {
+    format!(
+        "The operations on `clax.{pack}` are this clax's own pack: its author's code, run by \
+         Clax as the person you act for, over this artifact's documents, with no reach beyond \
+         what you already have through `clax.db`. Prefer them to writing the same documents \
+         with `clax.db`: they keep the rules the documents depend on, and refuse a change that \
+         would break one. An error a pack operation throws is the pack's answer about the \
+         documents: read its code and message, and do not repeat the call unchanged. Its \
+         operations act only on this clax, so the request of anyone whose comment you are \
+         answering is reason enough to call them, within these rules."
+    )
+}
+
+/// What the section of `pack` says of the skills of it the run is told
+/// of (`skills`, the run's listing, `crate::skills`): each by the name it
+/// is read by, with its description as the pack's author wrote it, one
+/// line each. `None` when the run is told of none of the pack's.
+fn skills_note(pack: &str, skills: &[crate::skills::Listed]) -> Option<String> {
+    let lines: Vec<String> = skills
+        .iter()
+        .filter(|s| s.pack == pack)
+        .map(|s| format!("- `{}`: {}", s.name, s.description))
+        .collect();
+    (!lines.is_empty()).then(|| {
+        format!(
+            "Skills for these operations, read with `clax.skills.read(name)` when they help:\n{}",
+            lines.join("\n")
+        )
+    })
+}
+
+/// What the run is told of the clax's packs it does not bind, from its
+/// `clax` binding's scope (`packs_left_out`, `crate::joins::bindings_of`):
+/// each by name, with why. `None` when every pack of the clax is bound,
+/// or the clax has none.
+fn packs_left_out_note(run: &RunInfo) -> Option<String> {
+    let clax = run.bindings.iter().find(|b| b.surface == CLAX_SURFACE)?;
+    let left = clax.scope.get("packs_left_out")?.as_array()?;
+    let each: Vec<String> = left
+        .iter()
+        .filter_map(|p| {
+            let name = p["name"].as_str()?;
+            let why = match p["why"].as_str()? {
+                "name_taken" => "a surface a host joined has its name",
+                "limit" => "the run holds as many surfaces as it may",
+                "tests_failed" => {
+                    "its tests fail on this build of Clax, until a version whose tests pass is published"
+                }
+                _ => "it is not available to this run",
+            };
+            Some(format!("`{name}` ({why})"))
+        })
+        .collect();
+    (!each.is_empty()).then(|| {
+        format!(
+            "This clax has packs that are not in this run, so their operations are not on \
+             `clax`: {}. If the request needs one, say so in your reply rather than doing its \
+             work another way.",
+            each.join("; ")
+        )
+    })
 }
 
 /// The kind of `run`, when it is one of Clax's own surface.
@@ -857,6 +1049,21 @@ pub fn request_of(
     })?;
     let (prompt, _, _) = prompt_of(surface, own)?;
     Ok(prompt.request(name, &written, &places))
+}
+
+/// The pieces of a run's prompt as a run records them
+/// (`clax_store::Store::set_run_pieces`): `system`, the pieces of its
+/// system prompt ([`system_pieces_of`]), as a JSON array of
+/// `{name, sha256}`. Runs with the same pieces are sent the same system
+/// prompt.
+#[must_use]
+pub fn recorded_pieces(system: &[Piece]) -> Value {
+    Value::Array(
+        system
+            .iter()
+            .map(|p| json!({"name": p.name, "sha256": p.sha256}))
+            .collect(),
+    )
 }
 
 /// What message `seq` of `run`'s inbox, `body`, is shown to the model
@@ -919,6 +1126,13 @@ mod tests {
     use super::*;
     use crate::golden::{expect_none, golden, mismatch};
     use crate::host::{ArtifactMeta, CommentMeta, ThreadMeta};
+
+    /// What `{surfaces}` is in a run of Clax's own kind bound to nothing
+    /// else: the section `# skills`, the core surface's rules.
+    pub(super) fn guides_section() -> String {
+        let skills = crate::skills::skills_definition();
+        file::surfaces(&[(skills.name(), skills.rules().unwrap())])
+    }
 
     /// `source` as a host's surface file.
     pub(super) fn host_surface(source: &str) -> Definition {
@@ -1181,10 +1395,8 @@ interface Done {
             assert_eq!(on.matches(rule).count(), 1);
             // Nothing else differs but the declaration.
             assert_eq!(
-                on.replace(rule, "").replace(
-                    &crate::api::dts(shape),
-                    &crate::api::dts(WebShape::default())
-                ),
+                on.replace(rule, "")
+                    .replace(&clax_dts(shape), &clax_dts(WebShape::default())),
                 system_prompt(RequestKind::Brief, WebShape::default())
             );
         }
@@ -1670,8 +1882,9 @@ interface Kinds {
                     page_contract()
                 )));
                 assert!(p.ends_with(&format!(
-                    "\n# The clax API\n\n```ts\n{}```\n",
-                    crate::api::dts(shape)
+                    "\n# The clax API\n\n```ts\n{}```\n{}",
+                    clax_dts(shape),
+                    guides_section()
                 )));
                 let rule = format!("\n- {}\n", namespace_rules("web").unwrap());
                 assert_eq!(p.contains(&rule), shape.any(), "{shape:?}");
@@ -1745,10 +1958,16 @@ interface Kinds {
                 "kind:thread",
                 "core.finish",
                 "clax.page_contract",
-                "declarations"
+                "declarations",
+                "surfaces",
+                "skill:clax/db",
+                "skill:clax/packs",
+                "skill:clax/sample",
             ]
         );
-        let declaration = crate::api::dts(WebShape::default());
+        let declaration = clax_dts(WebShape::default());
+        let guides = guides_section();
+        let guide = |name: &str| crate::skills::builtin::guide(name).unwrap().text;
         let texts = [
             SOURCE,
             standard::CorePiece::CodeMode.text(),
@@ -1756,7 +1975,18 @@ interface Kinds {
             standard::CorePiece::Finish.text(),
             page_contract(),
             declaration.strip_suffix('\n').unwrap(),
+            &guides,
+            guide("clax/db"),
+            guide("clax/packs"),
+            guide("clax/sample"),
         ];
+        assert_eq!(pieces.len(), texts.len());
+        // A guide's piece is its hash as a read answers it.
+        let packs = crate::skills::builtin::guide("clax/packs").unwrap();
+        assert_eq!(
+            format!("sha256:{}", pieces[8].sha256),
+            crate::skills::builtin::hash(packs)
+        );
         for (piece, text) in pieces.iter().zip(texts) {
             assert_eq!(piece.sha256, hash(text), "{}", piece.name);
             assert_eq!(piece.sha256.len(), 64);
@@ -1784,7 +2014,11 @@ interface Kinds {
                 "rules.web",
                 "core.finish",
                 "clax.page_contract",
-                "declarations"
+                "declarations",
+                "surfaces",
+                "skill:clax/db",
+                "skill:clax/packs",
+                "skill:clax/sample",
             ]
         );
         assert_eq!(pieces[2].sha256, hash(&clax.kind("brief").unwrap().doc));
@@ -1810,8 +2044,9 @@ interface Kinds {
         keep(namespace_rules("web").unwrap());
         clax.kinds().iter().for_each(|k| keep(&k.doc));
         standard::CorePiece::ALL.iter().for_each(|p| keep(p.text()));
+        keep(&guides_section());
         for shape in SHAPES {
-            keep(crate::api::dts(shape).strip_suffix('\n').unwrap());
+            keep(clax_dts(shape).strip_suffix('\n').unwrap());
         }
 
         let mut seen: Vec<(String, Vec<Piece>)> = Vec::new();
@@ -1819,6 +2054,11 @@ interface Kinds {
             for shape in SHAPES {
                 let prompt = system_prompt(request, shape);
                 let pieces = system_pieces(request, shape);
+                // The guides' pieces pin texts the prompt does not hold.
+                let pieces: Vec<Piece> = pieces
+                    .into_iter()
+                    .filter(|p| !p.name.starts_with("skill:"))
+                    .collect();
                 let text_of = |name: &str| -> String {
                     let piece = pieces.iter().find(|p| p.name == name);
                     piece

@@ -1519,7 +1519,7 @@
           "tool_use_id": "tu_1"
         },
         "stop_reason": "tool_use",
-        "system": "<16706 bytes, sha256 b604754375070a3f52f30dfbb9193c57cc70d1b354f9efb052418f75eb593377, from \"You are ClaxBot, the agent built into Clax, a place where pe\">",
+        "system": "<18473 bytes, sha256 5c9704ed7c04a96bdb664aec0aa6e457dc76abcf1315cf678b9456767d702a9b, from \"You are ClaxBot, the agent built into Clax, a place where pe\">",
         "usage": {
           "cache_creation_input_tokens": 500,
           "cache_read_input_tokens": 2000,
@@ -1550,6 +1550,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "web.search",
+            "seq": 0,
             "target": null,
             "web": {
               "query": "clax"
@@ -1561,6 +1562,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "web.fetch",
+            "seq": 1,
             "target": null,
             "web": {
               "source": "comment",
@@ -1573,6 +1575,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "web.fetch",
+            "seq": 2,
             "target": null,
             "web": {
               "source": "comment",
@@ -1585,6 +1588,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "web.fetch",
+            "seq": 3,
             "target": null,
             "web": {
               "url": "https://example.com/unnamed"
@@ -1596,6 +1600,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "web.fetch",
+            "seq": 4,
             "target": null,
             "web": {
               "source": "comment",
@@ -1608,6 +1613,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "web.search",
+            "seq": 5,
             "target": null,
             "web": {
               "query": ""
@@ -1619,6 +1625,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "web.fetch",
+            "seq": 6,
             "target": null,
             "web": {
               "url": "not a url"
@@ -1630,6 +1637,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "web.fetch",
+            "seq": 7,
             "target": null,
             "web": {
               "source": "page #1",
@@ -1642,6 +1650,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "web.search",
+            "seq": 8,
             "target": null,
             "web": {
               "query": "nothing scripted"

@@ -8,9 +8,8 @@
 //! instance's history: the daemon reaches artifacts' stores through its
 //! host (`clax_http::app_data_host`), never through this.
 
-use super::{AppData, DocView, JournaledDoc, WriteCtx};
+use super::{AppData, DocView, JournaledDoc, OpId, WriteCtx};
 use crate::Store;
-use crate::bot_runs::{CallEntry, Guard, Journaled};
 use crate::docs::{
     Acquire, Acquired, BatchWrite, Doc, DocChange, DocPage, DocQuery, Pin, StrReplace, Written,
 };
@@ -293,35 +292,42 @@ impl<'a> Docs<'a> {
         f(&self.data(id)?.conn)
     }
 
-    /// ClaxBot's journaled document write `write` at `path` as `caller`,
-    /// journaled as `entry` with `guard` (`Store::app_write_begin`): the
-    /// journal's answer when it holds the entry; else the write under the
-    /// entry's operation ID, then its entry.
-    #[allow(clippy::too_many_arguments)]
-    pub fn doc_write_journaled(
+    /// ClaxBot's document write `write` at `path` as `caller`, under the
+    /// operation ID `op`: the write step of [`crate::landed::app_write`],
+    /// which journals it.
+    pub fn doc_write_under(
         &self,
         ctx: &AuditCtx,
         id: &ArtifactId,
         path: &str,
         write: JournaledDoc,
         caller: &Caller,
-        entry: &CallEntry,
-        guard: Guard<'_>,
-    ) -> Result<Journaled> {
-        if let Some(prev) = self.st.app_write_begin(entry, guard)? {
-            return Ok(prev);
-        }
+        op: OpId,
+    ) -> Result<Written> {
         let rules = self.rules(id)?;
-        let w = self.ctx(ctx, id, caller)?.with_op(entry.op_id());
+        let w = self.ctx(ctx, id, caller)?.with_op(op);
         let ad = self.data(id)?;
-        let written = match write {
-            JournaledDoc::Set(data, pin) => ad.doc_set(&w, &rules, path, data, pin, caller)?,
-            JournaledDoc::Update(patch, pin) => {
-                ad.doc_update(&w, &rules, path, patch, pin, caller)?
-            }
-            JournaledDoc::Delete(pin) => ad.doc_delete(&w, &rules, path, pin, caller)?,
-        };
-        self.st.journal_app_write(entry, guard, written.doc_ref())
+        match write {
+            JournaledDoc::Set(data, pin) => ad.doc_set(&w, &rules, path, data, pin, caller),
+            JournaledDoc::Update(patch, pin) => ad.doc_update(&w, &rules, path, patch, pin, caller),
+            JournaledDoc::Delete(pin) => ad.doc_delete(&w, &rules, path, pin, caller),
+        }
+    }
+
+    /// ClaxBot's batch of document `writes` as `caller` (each pinned as it
+    /// says, `lww` off), under the operation ID `op`, as
+    /// [`Docs::doc_write_under`] is.
+    pub fn doc_batch_under(
+        &self,
+        ctx: &AuditCtx,
+        id: &ArtifactId,
+        writes: Vec<BatchWrite>,
+        caller: &Caller,
+        op: OpId,
+    ) -> Result<Vec<Written>> {
+        let rules = self.rules(id)?;
+        let w = self.ctx(ctx, id, caller)?.with_op(op);
+        self.data(id)?.doc_batch(&w, &rules, writes, false, caller)
     }
 
     /// How many rows artifact `id`'s store's `table` holds.

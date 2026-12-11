@@ -396,6 +396,7 @@ pub fn script_failure(e: &CoreError) -> Option<(&'static str, String)> {
                 "document {path} exists at version {current}: another writer created it; read it and pass its version as if_version"
             ),
         ),
+        CoreError::DocTooLarge { .. } => ("too_large", e.to_string()),
         CoreError::DocNotFound { path } => (
             "not_found",
             format!("document {path} not found, or the artifact's rules do not let you reach it"),

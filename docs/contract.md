@@ -10952,6 +10952,19 @@ observed usage), and its output, which the provider reports only at a
 stream's end, is at least its streamed text, thinking and tool input
 counted at 3 bytes a token (the row is marked `estimated`).
 
+A call of a pack's library is charged to the person the run acts for, on
+its pack's own line, `library.compute.<pack>`, in the unit of script
+compute: its CPU at the larger of its memory limit and peak, with that of
+every call of another pack's library it made (Pack API reference, 8.10),
+so the outer pack's line carries the tree's. No line is seeded for
+library compute: such a line is priced by its own cost line, else by
+`library.compute`'s, else by `script.compute`'s, so it costs what script
+compute does until an admin makes one. Its usage total is labelled
+`Library compute (<pack>)` in the unit of the line it is priced as. A
+step's library calls share its script's CPU limit (Pack API reference,
+8.9): one made with none of it left is not run, and answers
+`provider_error`, charged nothing.
+
 **Runs** (`bot_runs`, `bot_steps`, `bot_draft_files`, `bot_calls`): a run
 an agent sent keeps that agent's grant (`agent_grant`), and every write and
 read it makes takes the person's rights narrowed by the grant, refused once
@@ -11347,6 +11360,104 @@ output_credits_milli_per_mtok}`: the source its four token units share
 any unit is priced from the catalog or the default rates; and the
 milli-credits a million input and output tokens charge now (`source` and
 the credits `null` when the model resolves to no price).
+
+### ClaxBot's document writes
+
+A run's script writes the artifact's documents with `clax.db.set`,
+`clax.db.update`, `clax.db.delete` and `clax.db.batch`
+(`crates/clax-bot/src/clax.d.ts` declares each), as the run's person at
+the `clax-db` level the run's rights give, recorded as `doc.write` under
+ClaxBot acting for that person, and announced to open pages as the
+`docs` routes' writes are. A refusal is thrown to the script with one of
+the codes the operation declares:
+
+| Code | When |
+|---|---|
+| `conflict` | the document is at another version than the pinned `if_version` (the message names the path and the current version), or does not exist though a version was pinned; or a `set` without `if_version` finds that another writer created the document (the message names its version) |
+| `not_found` | the artifact's rules refuse the run's person the write, whether or not the document exists: the rules are checked before the document is read, so the two cannot be told apart (a pinned write to a missing document is `conflict`) |
+| `forbidden` | the run's person may not write documents on the artifact |
+| `too_large` | a document would be over 256 KiB as JSON (an `update`'s merge too) |
+| `quota_exceeded` | a `set` would create a document in an artifact that holds 5,000 |
+| `invalid` | a collection, an ID or a body the `docs` routes refuse `invalid_argument` |
+
+The reads `clax.db.get` and `clax.db.list` throw `invalid` for a
+collection or an ID the `docs` routes refuse, as `clax.db.query` does
+for a query too.
+
+`clax.db.batch(writes)` is `docs:batch` for a script: 1 to 50 writes,
+each `{op: "set" | "update" | "delete", collection, id, data?,
+if_version?}`, each document at most once, applied in one transaction
+with `lww` off, so all land or none do. Each update and delete pins
+`if_version` (as `db.update` and `db.delete` do) and a set may; a set
+and an update carry `data`, a delete none. It answers `[{id, version}]`,
+one for each write in order; a delete's `version` is the version it
+deleted (its pin). A refusal of one write is thrown with that write's
+code from the table above and a message that begins `batch write
+<index> (<collection>/<id>): `; a batch of no writes or of more than
+50, a document named twice, an update or a delete without
+`if_version`, or a write of the wrong shape is `invalid`.
+
+Every such write lands in the artifact's own store, which shares no
+transaction with the run's journal, and goes one way
+(`clax_store::landed::app_write`): the journal's answer for the call's
+place; then the write the artifact's store holds under the call's
+operation ID (`bot:<run>:<step>:<seq>`), answered as it landed before
+anything could refuse it; then the run's right, the only step that may
+refuse, before the write; then the write under that ID; then its journal
+row, with no check. So a step run again after a crash writes nothing
+twice and answers what the write answered, and nothing refuses or fails a
+call whose write has landed: a write whose row could not be written
+abandons the attempt, unanswered, and the step made again is answered
+from the store's record. A step made again that writes other data at the
+same place ends the replay, `replay_diverged`. Each document a write
+changes is recorded as `doc.write` and announced as a `doc` event.
+
+### A clax's packs in a run
+
+A thread or brief run on a clax that carries packs (`clax.json`'s
+top-level `packs`, the Pack API reference) binds each pack of the clax's
+current version when it is made, by its hash: a binding of the pack's
+surface whose scope pins the artifact, the pack's name, its hash, the
+version that carried it and its `data`, holding every operation its
+library defines. Its script calls them on `clax.<pack>`; each call runs
+the pack's library (`clax_bot::library`) over the artifact's documents
+as the run's person, its inner calls journaled under the script's call,
+its one `db.batch` written as ClaxBot's own is (above), and its compute
+charged on the pack's line. A version published while the run goes on
+changes nothing it calls. A library call needs the run's person to still
+reach the clax and a version of the clax to carry the pinned hash (and
+each hash it depends on); a write needs the clax's documents not to
+have moved past the hash's `data`. A pack operation the pack's manifest
+gives the open page (`page`) answers `unavailable` to a run.
+
+A pack whose tests have not passed on this build (Pack API reference,
+9.2) binds into no new run: the run's `clax` binding names it in
+`packs_left_out` with why (`tests_failed`, `tests_inconclusive`;
+`name_taken` when a host's joined surface has its name, `limit` past
+the surfaces a run binds), and the run's prompt says so. A pack no
+proposal tested (a creation, a fork) is decided once, in the background,
+by the first run that asks, charged to whoever answers for the clax.
+
+Each pack's skills (`skills/<skill>.json`) that are about an operation
+the run holds are listed in the pack's section of the prompt as
+`<pack>/<skill>`; `clax.skills.read(name)` (the core surface `skills`)
+answers one's text from the files kept under the hash the run is bound
+to, and every run of Clax's own kind reads Clax's own guides there too
+(`clax/db`, `clax/packs`, `clax/sample`). A run records the pieces of
+its prompt with their hashes (`bot_runs.pieces_json`), each guide's
+among them.
+
+The run's view (`GET /api/bot/runs/<id>`) shows each call a pack's
+library answered with what the library did, `library: {calls, logs?,
+compute?}`: its inner calls in order, each `{op, ok, error?, target?,
+writes?, calls?}` (a dependency call's own inner calls below it), never
+an argument's or a result's content; its console lines; and what it was
+charged, `{line, mib_ms, cpu_ms}`. A reader of the artifact sees each
+inner call's op, outcome and the calls below it alone.
+
+Deleting a clax asks every run on it that has not ended to stop, in the
+delete's transaction, as a cancel does; the delete route tells their
+drivers at once.
 
 ## ClaxBot surfaces
 

@@ -33,6 +33,10 @@
 //!   hub;
 //! - [`outside`]: the provider of a surface a host registered
 //!   ([`outside::OutsideProvider`]), over a broker;
+//! - [`library`]: a clax's pack bound into a run, its library run on the
+//!   step's library service;
+//! - [`skills`]: the core surface `skills`, the know-how a clax's packs
+//!   carry about their operations, which a run told of it reads by name;
 //! - [`history`]: what the run loop reads of a run's committed steps, its
 //!   control state and what a model is shown;
 //! - [`driver`]: the scheduler over ticks, for the daemon and the Worker;
@@ -76,6 +80,8 @@ pub mod host;
 pub mod host_conformance;
 pub mod images;
 pub mod joins;
+/// A pack's library as a run's surface.
+pub mod library;
 pub mod outside;
 pub mod policy;
 pub mod prompt;
@@ -86,6 +92,9 @@ pub mod script;
 #[warn(clippy::disallowed_methods)]
 #[cfg(test)]
 mod script_scenarios;
+/// The core surface `skills`: a clax's packs' skills, which a run reads
+/// by name.
+pub mod skills;
 pub mod surface;
 pub mod web;
 

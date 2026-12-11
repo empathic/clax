@@ -434,6 +434,7 @@
           "ms": "<measured>",
           "ok": true,
           "op": "files.read",
+          "seq": 0,
           "target": "notes.txt"
         },
         {
@@ -441,6 +442,7 @@
           "ms": "<measured>",
           "ok": true,
           "op": "draft.publish",
+          "seq": 1,
           "target": "<artifact>"
         },
         {
@@ -448,6 +450,7 @@
           "ms": "<measured>",
           "ok": true,
           "op": "files.list",
+          "seq": 2,
           "target": null
         }
       ],

@@ -492,7 +492,7 @@
     {
       "data": {
         "attempt": 1,
-        "code": "internal",
+        "code": "conflict",
         "ms": "<measured>",
         "ok": false,
         "op": "db.update",
@@ -550,7 +550,7 @@
     {
       "data": {
         "attempt": 2,
-        "code": "internal",
+        "code": "conflict",
         "ms": "<measured>",
         "ok": false,
         "op": "db.update",
@@ -625,7 +625,7 @@
           "published": {
             "version": 3
           },
-          "result": "{\"calls\":[{\"code\":\"conflict\",\"ok\":false,\"op\":\"draft.publish\"},{\"code\":\"unavailable\",\"ok\":false,\"op\":\"threads.reply\"},{\"code\":\"internal\",\"ok\":false,\"op\":\"db.update\"},{\"code\":null,\"ok\":true,\"op\":\"threads.reply\"},{\"code\":null,\"ok\":true,\"op\":\"draft.rebase\"},{\"code\":null,\"ok\":true,\"op\":\"draft.theirs\"},{\"code\":null,\"ok\":true,\"op\":\"draft.publish\"}],\"logs\":[],\"published\":{\"version\":3},\"value\":[[\"conflict\",false],[\"unavailable\",true],[\"internal\",false],{\"comment_id\":\"<comment>\"},{\"changed\":[],\"conflicts\":[],\"version\":2},\"Theirs.\",{\"version\":3}]}",
+          "result": "{\"calls\":[{\"code\":\"conflict\",\"ok\":false,\"op\":\"draft.publish\"},{\"code\":\"unavailable\",\"ok\":false,\"op\":\"threads.reply\"},{\"code\":\"conflict\",\"ok\":false,\"op\":\"db.update\"},{\"code\":null,\"ok\":true,\"op\":\"threads.reply\"},{\"code\":null,\"ok\":true,\"op\":\"draft.rebase\"},{\"code\":null,\"ok\":true,\"op\":\"draft.theirs\"},{\"code\":null,\"ok\":true,\"op\":\"draft.publish\"}],\"logs\":[],\"published\":{\"version\":3},\"value\":[[\"conflict\",false],[\"unavailable\",true],[\"conflict\",false],{\"comment_id\":\"<comment>\"},{\"changed\":[],\"conflicts\":[],\"version\":2},\"Theirs.\",{\"version\":3}]}",
           "title": "Script"
         }
       },
@@ -739,8 +739,8 @@
       "ok": false,
       "op": "db.update",
       "result": {
-        "code": "internal",
-        "message": "document notes/missing changed: current version is None"
+        "code": "conflict",
+        "message": "document notes/missing does not exist; read it again and redo the write"
       },
       "same_args_as": "2:2",
       "seq": 2,
@@ -864,7 +864,7 @@
           "tool_use_id": "tu_1"
         },
         "stop_reason": "tool_use",
-        "system": "<14734 bytes, sha256 33c4497074e5ecfd5e7d17d9b0a677a5ac93f05758fde6db4091b701d3dbc0dc, from \"You are ClaxBot, the agent built into Clax, a place where pe\">",
+        "system": "<16501 bytes, sha256 73456ce00346faac245773047e15066565acce576f3e550137c317423808be34, from \"You are ClaxBot, the agent built into Clax, a place where pe\">",
         "usage": {
           "cache_creation_input_tokens": 500,
           "cache_read_input_tokens": 2000,
@@ -894,6 +894,7 @@
             "ms": "<measured>",
             "ok": false,
             "op": "draft.publish",
+            "seq": 0,
             "target": "<artifact>"
           },
           {
@@ -901,13 +902,15 @@
             "ms": "<measured>",
             "ok": false,
             "op": "threads.reply",
+            "seq": 1,
             "target": "<thread-1>"
           },
           {
-            "code": "internal",
+            "code": "conflict",
             "ms": "<measured>",
             "ok": false,
             "op": "db.update",
+            "seq": 2,
             "target": "notes/missing"
           },
           {
@@ -915,6 +918,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "threads.reply",
+            "seq": 3,
             "target": "<thread-1>"
           },
           {
@@ -922,6 +926,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "draft.rebase",
+            "seq": 4,
             "target": "<artifact>"
           },
           {
@@ -929,6 +934,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "draft.theirs",
+            "seq": 5,
             "target": "<artifact>"
           },
           {
@@ -936,6 +942,7 @@
             "ms": "<measured>",
             "ok": true,
             "op": "draft.publish",
+            "seq": 6,
             "target": "<artifact>"
           }
         ],
@@ -961,7 +968,7 @@
             },
             {
               "args_bytes": 44,
-              "code": "internal",
+              "code": "conflict",
               "ok": false,
               "op": "db.update",
               "us": "<measured>"
@@ -1009,7 +1016,7 @@
               true
             ],
             [
-              "internal",
+              "conflict",
               false
             ],
             {
@@ -1034,7 +1041,7 @@
           "<thread-1>"
         ],
         "result": {
-          "content": "{\"calls\":[{\"code\":\"conflict\",\"ok\":false,\"op\":\"draft.publish\"},{\"code\":\"unavailable\",\"ok\":false,\"op\":\"threads.reply\"},{\"code\":\"internal\",\"ok\":false,\"op\":\"db.update\"},{\"code\":null,\"ok\":true,\"op\":\"threads.reply\"},{\"code\":null,\"ok\":true,\"op\":\"draft.rebase\"},{\"code\":null,\"ok\":true,\"op\":\"draft.theirs\"},{\"code\":null,\"ok\":true,\"op\":\"draft.publish\"}],\"logs\":[],\"published\":{\"version\":3},\"value\":[[\"conflict\",false],[\"unavailable\",true],[\"internal\",false],{\"comment_id\":\"<comment>\"},{\"changed\":[],\"conflicts\":[],\"version\":2},\"Theirs.\",{\"version\":3}]}",
+          "content": "{\"calls\":[{\"code\":\"conflict\",\"ok\":false,\"op\":\"draft.publish\"},{\"code\":\"unavailable\",\"ok\":false,\"op\":\"threads.reply\"},{\"code\":\"conflict\",\"ok\":false,\"op\":\"db.update\"},{\"code\":null,\"ok\":true,\"op\":\"threads.reply\"},{\"code\":null,\"ok\":true,\"op\":\"draft.rebase\"},{\"code\":null,\"ok\":true,\"op\":\"draft.theirs\"},{\"code\":null,\"ok\":true,\"op\":\"draft.publish\"}],\"logs\":[],\"published\":{\"version\":3},\"value\":[[\"conflict\",false],[\"unavailable\",true],[\"conflict\",false],{\"comment_id\":\"<comment>\"},{\"changed\":[],\"conflicts\":[],\"version\":2},\"Theirs.\",{\"version\":3}]}",
           "tool_use_id": "tu_1",
           "type": "tool_result"
         },

@@ -312,11 +312,14 @@ async fn a_thread_run_on_a_joined_artifact_calls_its_host_and_gets_its_answer() 
         script.payload.as_ref().unwrap()["outcome"]["value"],
         json!(1)
     );
-    // The model was told the desk's declaration and rules, at the end.
+    // The model was told the desk's declaration and rules, at the end
+    // but for the core surface `skills`, which every thread run reads
+    // Clax's own guides through.
     let system = &systems(&fake)[0];
     assert!(system.contains("desk: {"), "{system}");
     assert!(
-        system.ends_with("\n\nA desk and what is on it. Ask before you move anything.\n"),
+        system
+            .contains("\n\nA desk and what is on it. Ask before you move anything.\n\n# skills\n"),
         "{system}"
     );
     assert!(
@@ -486,7 +489,9 @@ async fn with_its_host_away_a_join_binds_nothing() {
     d.driver.run_until_idle(BUDGET).await;
     let system = &systems(&fake)[0];
     assert!(!system.contains("desk"), "{system}");
-    assert!(system.ends_with("```\n"), "{system}");
+    // The declaration's end, then the one section of the core surface
+    // `skills` (Clax's own guides) every thread run has.
+    assert!(system.contains("```\n\n# skills\n"), "{system}");
 }
 
 /// A host's joins are replaced whole by each `PUT`, kept when it goes on
