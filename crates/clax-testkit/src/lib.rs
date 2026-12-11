@@ -10,8 +10,8 @@
 //! (`scripts/bazel-derive.py` refuses that).
 #![warn(clippy::disallowed_methods)]
 
-mod client;
 pub mod checks;
+mod client;
 pub mod clients;
 mod clock;
 mod events;

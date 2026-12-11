@@ -526,10 +526,7 @@ pub async fn a_branch_is_kept_beside_the_versions_and_never_becomes_one(c: &dyn 
     .unwrap();
     let w = VersionWrite {
         carry: vec!["app.js"],
-        put: vec![
-            file("index.html", b"<p>2"),
-            file("data/a.json", b"{}"),
-        ],
+        put: vec![file("index.html", b"<p>2"), file("data/a.json", b"{}")],
         ..Default::default()
     };
     c.write_branch(&id, "c1", 1, &w).await.unwrap();

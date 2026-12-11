@@ -269,7 +269,7 @@ fn a_candidate_overtaken_at_acceptance_is_refused_a_conflict() {
     else {
         panic!("checking");
     };
-    assert_eq!(*handed.lock().unwrap(), [cand.id.clone()]);
+    assert_eq!(*handed.lock().unwrap(), std::slice::from_ref(&cand.id));
     assert_eq!(checks[0].state, CheckState::Pending);
     // Another update with nothing to check lands first.
     let Proposed::Published(_, v) = propose(&st, &aid, publish(1, "<p>other", None)).unwrap()
@@ -302,8 +302,7 @@ fn a_candidate_whose_branch_changed_is_refused_candidate_changed() {
     st.register_check(Fake::new());
     st.set_candidate_runner(Arc::new(|_: &ArtifactId, _: &str| {}));
     let aid = artifact(&st);
-    let Proposed::Checking(cand, _) =
-        propose(&st, &aid, publish(1, "<p>2", Some("pass"))).unwrap()
+    let Proposed::Checking(cand, _) = propose(&st, &aid, publish(1, "<p>2", Some("pass"))).unwrap()
     else {
         panic!("checking");
     };
@@ -369,8 +368,7 @@ fn a_check_whose_registrant_is_gone_refuses_its_candidate() {
     st.register_check(Fake::new());
     st.set_candidate_runner(Arc::new(|_: &ArtifactId, _: &str| {}));
     let aid = artifact(&st);
-    let Proposed::Checking(cand, _) =
-        propose(&st, &aid, publish(1, "<p>2", Some("pass"))).unwrap()
+    let Proposed::Checking(cand, _) = propose(&st, &aid, publish(1, "<p>2", Some("pass"))).unwrap()
     else {
         panic!("checking");
     };
@@ -393,9 +391,11 @@ fn a_refused_candidates_files_are_dropped_after_their_keep_and_its_row_stays() {
     let cand = st.candidates_of(&aid).unwrap().remove(0);
     let keep = chrono::Duration::from_std(crate::bot_runs::BOT_DRAFT_KEEP).unwrap();
     let after = clax_core::time::stamp(st.now_utc() + keep);
-    assert!(st.drop_refused_candidates(&clax_core::time::stamp(st.now_utc() - keep))
-        .unwrap()
-        .is_empty());
+    assert!(
+        st.drop_refused_candidates(&clax_core::time::stamp(st.now_utc() - keep))
+            .unwrap()
+            .is_empty()
+    );
     let dropped = st.drop_refused_candidates(&after).unwrap();
     assert_eq!(dropped, [(aid.to_string(), cand.id.clone())]);
     let kept = st.candidate(&cand.id).unwrap().unwrap();
@@ -457,15 +457,23 @@ fn a_candidate_keeps_and_publishes_the_clax_json_its_root_is_written_into() {
     let cand = &st.candidates_of(&aid).unwrap()[0];
     assert_eq!(cand.version_n, Some(2));
     let kept = st
-        .block_on(st.content.read_file(&aid, 2, clax_core::manifest::MANIFEST_PATH))
+        .block_on(
+            st.content
+                .read_file(&aid, 2, clax_core::manifest::MANIFEST_PATH),
+        )
         .unwrap()
         .unwrap();
     assert_eq!(
-        cand.files[clax_core::manifest::MANIFEST_PATH].sha256.as_deref(),
+        cand.files[clax_core::manifest::MANIFEST_PATH]
+            .sha256
+            .as_deref(),
         Some(sha256_hex(&kept).as_str())
     );
     let root = st.block_on(st.version_root(&aid, 2)).unwrap();
-    assert_eq!(root.map(clax_core::contract::root_wire).as_deref(), Some("clax@1.0"));
+    assert_eq!(
+        root.map(clax_core::contract::root_wire).as_deref(),
+        Some("clax@1.0")
+    );
     assert_eq!(a.contract_version, "clax@1.0");
 }
 
@@ -574,7 +582,10 @@ fn a_bot_publish_a_check_is_due_on_waits_and_its_settling_answers_the_call() {
         panic!("the call waits on its candidate");
     };
     assert_eq!(cand.bot_run.as_deref(), Some(run.id.as_str()));
-    assert!(st.journaled(&entry).unwrap().is_none(), "nothing journaled yet");
+    assert!(
+        st.journaled(&entry).unwrap().is_none(),
+        "nothing journaled yet"
+    );
     // The step made again finds the candidate of its place and waits
     // again, proposing nothing.
     let again = st

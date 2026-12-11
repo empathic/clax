@@ -1151,7 +1151,7 @@ pub type Runner = Arc<dyn Fn(&ArtifactId, &str) + Send + Sync>;
 pub enum Proposed {
     /// Nothing had to be checked, or the candidate was settled in the
     /// call and published: the version is made.
-    Published(Artifact, Version),
+    Published(Box<Artifact>, Version),
     /// A candidate, checking, with its checks.
     Checking(Candidate, Vec<Check>),
 }
@@ -1414,7 +1414,7 @@ struct BotCall<'a> {
 /// What [`Store::propose_with`] made.
 enum Made {
     /// The version, and a ClaxBot call's journal entry.
-    Published(Artifact, Version, Option<crate::bot_runs::Journaled>),
+    Published(Box<Artifact>, Version, Option<crate::bot_runs::Journaled>),
     Checking(Candidate, Vec<Check>),
 }
 
@@ -1487,9 +1487,12 @@ impl Store {
             return self
                 .publish_version_async(ctx, id, p, session_id)
                 .await
-                .map(|(a, v)| Proposed::Published(a, v));
+                .map(|(a, v)| Proposed::Published(Box::new(a), v));
         }
-        match self.propose_with(ctx, id, p, session_id, None, None).await? {
+        match self
+            .propose_with(ctx, id, p, session_id, None, None)
+            .await?
+        {
             Made::Published(a, v, _) => Ok(Proposed::Published(a, v)),
             Made::Checking(c, checks) => self.hand_over(ctx, c, checks).await,
         }
@@ -1518,7 +1521,7 @@ impl Store {
             return self
                 .restore_version_declaring_async(ctx, id, n, if_version, session_id, declaration)
                 .await
-                .map(|(a, v)| Proposed::Published(a, v));
+                .map(|(a, v)| Proposed::Published(Box::new(a), v));
         }
         let (p, unchanged, root) = self.restore_publish(id, n, if_version, declaration).await?;
         match self
@@ -1629,12 +1632,12 @@ impl Store {
             .settle_candidate_async(ctx, &cand.id, &|_| {}, &plain_failure)
             .await?
         {
-            Settled::Published(made) => Ok(Proposed::Published(made.1, made.2)),
+            Settled::Published(made) => Ok(Proposed::Published(Box::new(made.1), made.2)),
             Settled::Refused(c) | Settled::Already(c) => match c.version_n {
                 Some(n) => {
                     let a = self.get_artifact(&aid)?.ok_or(CoreError::NotFound)?;
                     let v = self.get_version(&aid, n)?.ok_or(CoreError::NotFound)?;
-                    Ok(Proposed::Published(a, v))
+                    Ok(Proposed::Published(Box::new(a), v))
                 }
                 None => Err(refusal_error(&c)),
             },
@@ -1732,11 +1735,10 @@ impl Store {
             Some(rooted) => rooted,
             None => p,
         };
-        let carried: Vec<String> = carried_of(&prev, &p, false)
-            .into_iter()
-            .cloned()
-            .collect();
-        let files = self.proposed_files(id, expected, &p, &prev, &carried).await?;
+        let carried: Vec<String> = carried_of(&prev, &p, false).into_iter().cloned().collect();
+        let files = self
+            .proposed_files(id, expected, &p, &prev, &carried)
+            .await?;
         let person = self.proposer(ctx, &p, session_id)?;
         let reader = PublishRead {
             content: &*self.content,
@@ -1764,26 +1766,17 @@ impl Store {
         }
         if due.is_empty() {
             let (a, v, j) = self
-                .record_version_locked(
-                    ctx,
-                    id,
-                    expected,
-                    &p,
-                    &prev,
-                    session_id,
-                    step,
-                    |tx, n| {
-                        self.record_key_in(tx, &p, id, n)?;
-                        let Some(bot) = &bot else {
-                            return Ok(None);
-                        };
-                        (bot.guard)(&crate::bot_runs::Tx(tx))?;
-                        self.journal_in(tx, bot.entry, json!({"version": n}))
-                            .map(Some)
-                    },
-                )
+                .record_version_locked(ctx, id, expected, &p, &prev, session_id, step, |tx, n| {
+                    self.record_key_in(tx, &p, id, n)?;
+                    let Some(bot) = &bot else {
+                        return Ok(None);
+                    };
+                    (bot.guard)(&crate::bot_runs::Tx(tx))?;
+                    self.journal_in(tx, bot.entry, json!({"version": n}))
+                        .map(Some)
+                })
                 .await?;
-            return Ok(Made::Published(a, v, j));
+            return Ok(Made::Published(Box::new(a), v, j));
         }
         let cid = clax_core::new_ulid();
         let put: Vec<NewFile<'_>> = p
@@ -1937,14 +1930,7 @@ impl Store {
         let aid = ArtifactId::parse(&cand.artifact_id)?;
         let refuse = |e: &CoreError| -> Result<Candidate> {
             let (reason, detail, current) = refusal_of(e);
-            self.refuse_candidate_answering(
-                ctx,
-                id,
-                &reason,
-                Some(&detail),
-                current,
-                Some(failure),
-            )
+            self.refuse_candidate_answering(ctx, id, &reason, Some(&detail), current, Some(failure))
         };
         if let Err(e) = self.run_candidate_checks(ctx, &aid, &cand, on_check).await {
             return Ok(Settled::Refused(refuse(&e)?));
@@ -2017,7 +2003,10 @@ impl Store {
             let Some(check) = registered.iter().find(|k| k.registrant() == registrant) else {
                 return Err(CoreError::invalid(
                     REASON_CHECK_UNAVAILABLE,
-                    format!("no check named {registrant} is registered to run {}", c.name),
+                    format!(
+                        "no check named {registrant} is registered to run {}",
+                        c.name
+                    ),
                 ));
             };
             // Nothing more is run, nor charged, once it could not be
@@ -2050,8 +2039,8 @@ impl Store {
             return Ok(());
         };
         let ov = self.bot_overrides();
-        let usage = self
-            .with_read(|c| crate::credits::week_usage_in(c, &ov, &person, self.now_utc()))?;
+        let usage =
+            self.with_read(|c| crate::credits::week_usage_in(c, &ov, &person, self.now_utc()))?;
         if usage.weekly_milli - usage.spent_milli <= 0 {
             return Err(CoreError::invalid(
                 REASON_CREDITS,

@@ -1630,7 +1630,7 @@ pub async fn publish(
                 .propose_version_async(&audit, &id, p, session.as_deref())
                 .await?
             {
-                Proposed::Published(a, v) => (a, v),
+                Proposed::Published(a, v) => (*a, v),
                 Proposed::Checking(cand, _) => {
                     events.publish(crate::candidates::event_of(st, &cand));
                     return Ok(Published::Checking {
@@ -1912,7 +1912,7 @@ pub async fn restore(
                 .propose_restore_async(&audit, &id, n, if_version, session.as_deref(), declaration)
                 .await?
             {
-                Proposed::Published(a, v) => (a, v),
+                Proposed::Published(a, v) => (*a, v),
                 Proposed::Checking(cand, _) => {
                     events.publish(crate::candidates::event_of(st, &cand));
                     return Ok(Restored::Checking(Box::new(cand), approved));
