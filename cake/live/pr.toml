@@ -524,6 +524,44 @@ On a local daemon, Open raw never opened: the owner landed back on `/a/<id>`. A 
 A code is bound to the state in the site host's HttpOnly state cookie, so a page that steers the browser to `/site-signin` with a state of its own gets no session it can use: the same terms as a hosted Clax's `/site-signin`. Independent of the other slices: based on main. Not compiled locally; CI is the proof.
 """
 
+[[slice]]
+id = "10:stream-shared-worker-no-network"
+base = "main"
+draft = true
+title = "fix(shell): leave a shared worker that cannot reach Clax while the page can"
+take = [
+  "web/shell/src/stream.ts#0ac29d8cbbfb",
+  "web/shell/src/stream.ts#e57089b89982",
+  "web/shell/src/stream.ts#21d11f30cddb",
+  "web/shell/src/stream.ts#626a8bae08d3",
+  "web/shell/src/stream.ts#51f8dea3997b",
+  "web/shell/src/stream.ts#e3a71fdf34a1",
+  "web/shell/src/stream.ts#a71c41652a9b",
+  "web/shell/src/stream.ts#0ede22258551",
+  "web/shell/src/stream.ts#8738c29464fb",
+  "web/shell/src/stream.ts#ac8bd652e765",
+  "web/shell/src/stream.ts#2533de9b5517",
+  "web/shell/src/stream.ts#bff75a381b1a",
+  "web/shell/src/stream.test.ts#a793cff99e08",
+]
+prose = """
+## Why
+On a local daemon, "Live updates paused. Reconnecting…" never cleared. Bobby asked why. In the Claude desktop app's browser pane, a shared worker gets no network: every fetch of its fails, `/healthz` included. The page itself and a dedicated worker reach the daemon. The shared worker's hub still answers, saying Clax cannot be reached (`status`, `unreachable`), so the page never counted the worker broken and never fell back.
+
+## What changes
+- `web/shell/src/stream.ts`:
+  - A worker link is marked `shared`.
+  - When its hub says Clax cannot be reached before its stream was ever up, the page asks `/healthz` itself. It asks again when one of its own requests hears Clax.
+  - If Clax answers the page, the page stops asking for the shared worker (`workerBroken`) and joins a fallback hub at once: the leader tab's, else its own.
+  - A hub that was up once rides out a later outage as before.
+- `web/shell/src/stream.test.ts`: two tests.
+  - A shared worker cut off while the page reaches Clax is left, and the next hub's `live` clears the notice.
+  - A shared worker that was up once, or that Clax does not answer the page either, is kept.
+
+## Note
+Independent of the other slices: based on main. Not run locally; CI is the proof.
+"""
+
 [fridge]
 take = ["**"]
 why = "not planned yet: the rest of the flattened wip/bdelanghe (tailnet identity, web app, queue pages, extension, inbox, invites), docs/contract.md and docs/usage.md's pay prose (fused with unrelated doc drift), the config.rs test hunk noted at the top of this file (fused with unrelated trusted_hosts/github/sign entries), the non-pay qualifier records in crates/clax-store/src/.qual, crates/clax-http/src/.qual and crates/clax-server/src/routes/.qual (kept as their own hunks, apart from the pay records), and `clax queue work` (offered to Ben Barber, not served)."
