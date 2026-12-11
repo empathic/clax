@@ -4,10 +4,13 @@
   // An agent's request to connect this Clax to another Clax instance, in
   // the owner's inbox (spec 2026-10-29-remote-instances §3): "<who> wants
   // to work on <name>", the page it asked for, the agent's reason, and
-  // **Continue to <name>**, **Not now** and **Never for this Clax**. The
-  // first starts this Clax's sign-in there and takes this tab to the
-  // instance's approval page, where approving opens the page asked for,
-  // or else comes back to the request's own page here (`ConnectPage`);
+  // **Continue to <name>**, **Not now** and **Never for this Clax**, with
+  // the code the instance's approval page will show (the one the agent
+  // named). The first takes this tab straight to that approval page (when
+  // its sign-in is a new one, with another code or none shown here, the
+  // new code is shown first, with a count), where approving opens the
+  // page asked for, or else comes back to the request's own page here
+  // (`ConnectPage`);
   // when it would not come back, the approval page is linked instead. Not now holds the instance's requests off for a day; Never
   // mutes it until it is unmuted in Settings. While an agent is live an
   // answer may wait for the owner's confirmation: the card says where to
@@ -18,6 +21,7 @@
   import { relativeTime } from "../format";
   import { type Held, Refused } from "../held";
   import { refusal } from "../people/refusal";
+  import { nav } from "../nav";
   import { remoteRequestTitle } from "./inbox-model";
   import Leaving from "../ui/Leaving.svelte";
   import { type Approval, type RemoteAnswer, answerRemote, pageOnOrigin, toApproval } from "./remote-api";
@@ -25,8 +29,11 @@
   let { item, now }: { item: InboxItem; now?: Date } = $props();
   // The request as an answer made here left it, until the item says so.
   let made = $state<InboxRemoteRequest["status"] | "connecting" | null>(null);
-  // The approval a Continue led to: its code is shown here before the tab goes.
+  // The approval a Continue led to: a code other than the one shown here
+  // is shown before the tab goes.
   let approval = $state<Approval | null>(null);
+  // Its code is the one shown here: the tab goes at once.
+  let straight = $state(false);
   // The approval page, when it would not send this tab back here.
   const page = $derived(approval && !approval.comes_back ? approval.url : null);
   let busy = $state(false);
@@ -35,6 +42,7 @@
   let waiting = $state<{ answer: RemoteAnswer; held: Held } | null>(null);
 
   const r = $derived(item.remote_request ?? null);
+  const shown = $derived(r?.user_code ?? null);
   const status = $derived(r?.status && r.status !== "open" ? r.status : made ?? r?.status ?? null);
   const OUTCOME: Record<string, string> = {
     connected: "Connected: the agent can work on it now",
@@ -47,12 +55,15 @@
   async function answer(a: RemoteAnswer) {
     if (!r || busy) return;
     busy = true; err = null; approval = null;
+    const before = shown;
     try {
       const res = await answerRemote(r.id, a, waiting?.answer === a ? waiting.held.id : undefined);
       waiting = null;
       if (a === "connect") {
         approval = toApproval(res, pageOnOrigin(r));
+        straight = !!approval?.code && approval.code === before;
         made = "connecting";
+        if (approval?.comes_back && straight) nav.assign(approval.url);
       } else {
         made = res.request.status;
       }
@@ -75,6 +86,7 @@
   {#if r && r.askers > 1}<p class="meta">{r.askers} agents asked</p>{/if}
   {#if status === "open"}
     {#if waiting}<p class="meta held" role="status">{waiting.held.message}, then answer again.</p>{/if}
+    {#if shown}<p class="meta" data-testid="connect-code">{r?.name ?? "The other Clax"} will show the code <code>{shown}</code>. Check that it matches before you approve.</p>{/if}
     <div class="acts">
       <button type="button" class="primary" disabled={busy} onclick={() => answer("connect")}>Continue to {r?.name ?? "the other Clax"}</button>
       <button type="button" class="ghost" disabled={busy} onclick={() => answer("not_now")}>Not now</button>
@@ -82,7 +94,7 @@
     </div>
   {:else}
     {#if status === "connecting" && approval?.code}<p class="meta" data-testid="connect-code">{r?.name ?? "The other Clax"} will show the code <code>{approval.code}</code>. Check that it matches before you approve.</p>{/if}
-    {#if status === "connecting" && approval?.comes_back}
+    {#if status === "connecting" && approval?.comes_back && !straight}
       <Leaving to={approval.url} what={`Opening ${r?.name ?? "the other Clax"}`} />
     {:else}
       <p class="outcome" role="status">{outcome}</p>

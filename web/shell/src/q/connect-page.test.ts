@@ -54,20 +54,35 @@ describe("ConnectPage", () => {
     expect(m.root.querySelector(".dlist, .rcard")).toBeNull();
   });
 
-  it("Continue shows the code, then takes this tab to the approval page, with the page to open there as its next", async () => {
+  it("shows the code the agent named next to Continue, which goes straight to the approval page, with the page to open there as its next", async () => {
     at(`?connect=${ID}`);
-    const calls = stubFetch({ [LIST]: listed(), [ANSWER]: { request: { status: "open" }, verification_url: "https://clax.example/device?code=ABCD-1234", user_code: "ABCD-1234", return_to_kept: true } });
+    const calls = stubFetch({ [LIST]: listed({ user_code: "ABCD-1234" }), [ANSWER]: { request: { status: "open" }, verification_url: "https://clax.example/device?code=ABCD-1234", user_code: "ABCD-1234", return_to_kept: true } });
     const m = mount(ConnectPage, {});
     await settle();
+    expect(m.root.querySelector('[data-testid="connect-code"]')!.textContent).toBe("Acme Clax will show the code ABCD-1234. Check that it matches before you approve.");
     click(button(m.root, "Continue to Acme Clax")!);
     await settle();
     expect(calls.at(-1)).toEqual({ url: `/api/remotes/requests/${ID}/answer`, method: "POST", body: { answer: "connect" } });
-    // The person is told the code the approval page will show before the tab goes there.
-    const l = await counting();
-    expect(m.root.querySelector('[data-testid="connect-code"]')!.textContent).toBe("Acme Clax will show the code ABCD-1234. Check that it matches before you approve.");
-    expect(l.querySelector("p")!.textContent).toBe("Opening Acme Clax in 3…");
-    countOut();
     expect(assign).toHaveBeenCalledWith("https://clax.example/device?code=ABCD-1234&next=%2Fa%2F7q3k9mzx2b4t");
+    expect(document.querySelector(".leaving")).toBeNull();
+  });
+
+  it("a new sign-in's code, where another or none was shown, is shown before the count takes the tab there", async () => {
+    for (const shown of [null, "WXYZ-9999"]) {
+      assign.mockClear();
+      at(`?connect=${ID}`);
+      stubFetch({ [LIST]: listed({ user_code: shown }), [ANSWER]: { request: { status: "open" }, verification_url: "https://clax.example/device?code=ABCD-1234", user_code: "ABCD-1234", return_to_kept: true } });
+      const m = mount(ConnectPage, {});
+      await settle();
+      click(button(m.root, "Continue to Acme Clax")!);
+      await settle();
+      const l = await counting();
+      expect(m.root.querySelector('[data-testid="connect-code"]')!.textContent, String(shown)).toBe("Acme Clax will show the code ABCD-1234. Check that it matches before you approve.");
+      expect(l.querySelector("p")!.textContent).toBe("Opening Acme Clax in 3…");
+      countOut();
+      expect(assign).toHaveBeenCalledWith("https://clax.example/device?code=ABCD-1234&next=%2Fa%2F7q3k9mzx2b4t");
+      document.body.replaceChildren();
+    }
   });
 
   it("sends the page's path, query and fragment as next", async () => {

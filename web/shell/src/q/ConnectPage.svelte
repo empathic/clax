@@ -7,7 +7,10 @@
   // work on <name>?" (the person's own agent by its harness's product
   // name), the agent's reason and the page it is for, one **Continue to
   // <name>**, and **Not now** and **Never for this Clax** as small
-  // answers. The button takes this tab to the other Clax's approval page.
+  // answers, with the code the other Clax's approval page will show (the
+  // one the agent named). The button takes this tab straight to that
+  // approval page; when its sign-in is a new one, with another code or
+  // none shown here, the new code is shown first, with a count.
   // When the request's page is on the origin just connected (the one
   // address from the agent this page follows), that page goes along as
   // the approval page's `next`, and Approve there opens it; the daemon
@@ -22,6 +25,7 @@
   import { onMount } from "svelte";
   import type { InboxItem, InboxRemoteRequest } from "../api";
   import { type Held, Refused } from "../held";
+  import { nav } from "../nav";
   import { refusal } from "../people/refusal";
   import Leaving from "../ui/Leaving.svelte";
   import ThemeSwitch from "../ui/ThemeSwitch.svelte";
@@ -36,8 +40,11 @@
   // Undefined while it is read; null once it is not found.
   let item = $state<InboxItem | null | undefined>(undefined);
   let status = $state<InboxRemoteRequest["status"] | "connecting" | "approving" | null>(null);
-  // The approval a Continue led to: its code is shown here before the tab goes.
+  // The approval a Continue led to: a code other than the one shown here
+  // is shown before the tab goes.
   let approval = $state<Approval | null>(null);
+  // Its code is the one shown here: the tab goes at once.
+  let straight = $state(false);
   // The page this tab is about to go on to.
   let going = $state<string | null>(null);
   let busy = $state(false);
@@ -49,6 +56,7 @@
   const who = $derived(item ? remoteRequestWho(item) : "your agent");
   const target = $derived(r ? r.url ?? r.origin : null);
   const onward = $derived(r ? pageOnOrigin(r) : null);
+  const shown = $derived(r?.user_code ?? null);
 
   /** Waits until the request is no longer open; then, approved there and
    * connected, goes on to its page when that is on the connected origin. */
@@ -68,13 +76,16 @@
   async function answer(a: RemoteAnswer) {
     if (!r || busy) return;
     busy = true; err = null;
+    const before = shown;
     try {
       const res = await answerRemote(r.id, a, waiting?.answer === a ? waiting.held.id : undefined);
       waiting = null;
       if (a === "connect") {
         approval = toApproval(res, onward);
+        straight = !!approval?.code && approval.code === before;
         status = approval && !approval.comes_back ? "approving" : "connecting";
         if (status === "approving") void settle(true).catch(x => { err = refusal(x); });
+        else if (approval && straight) nav.assign(approval.url);
       } else {
         status = res.request.status;
       }
@@ -123,6 +134,7 @@
       {#if status === "open"}
         {#if came === "denied"}<p class="outcome">You denied it on {name}.</p>{/if}
         {#if waiting}<p class="held" role="status">{waiting.held.message}, then answer again.</p>{/if}
+        {#if shown}<p class="code" data-testid="connect-code">{name} will show the code <code>{shown}</code>. Check that it matches before you approve.</p>{/if}
         <div class="acts">
           <button type="button" class="primary" disabled={busy} onclick={() => answer("connect")}>Continue to {name}</button>
           <span class="others"><button type="button" class="ghost" disabled={busy} onclick={() => answer("not_now")}>Not now</button><button type="button" class="ghost" disabled={busy} onclick={() => answer("never")}>Never for this Clax</button></span>
@@ -130,7 +142,7 @@
       {:else if status === "approving"}
         {@render code()}
         <p class="outcome" role="status">Approve on {name}: <a href={approval?.url} target="_blank" rel="noopener noreferrer">open its approval page</a>. This page goes on once you do.</p>
-      {:else if status === "connecting" && approval}
+      {:else if status === "connecting" && approval && !straight}
         {@render code()}
         <Leaving to={approval.url} what={`Opening ${name}`} />
       {:else if status === "connecting"}

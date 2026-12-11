@@ -29,7 +29,21 @@ describe("RemoteRequestCard", () => {
     expect([...card.querySelectorAll(".acts button")].map(b => b.textContent!.trim())).toEqual(["Continue to Acme Clax", "Not now", "Never for this Clax"]);
   });
 
-  it("Continue starts the sign-in, shows its code, then takes this tab to the instance's approval page", async () => {
+  it("shows the code the agent named, and Continue takes this tab straight to the approval page", async () => {
+    const base = item("remote_request");
+    const withCode = { ...base, remote_request: { ...base.remote_request!, user_code: "ABCD-1234" } };
+    stubFetch({ [`POST /api/remotes/requests/${ID}/answer`]: () => ({ request: { status: "open" }, verification_url: "https://clax.example/device?code=ABCD-1234", user_code: "ABCD-1234", return_to_kept: true }) });
+    const assign = vi.spyOn(nav, "assign").mockImplementation(() => {});
+    const m = mount(RemoteRequestCard, { item: withCode, now });
+    expect(m.root.querySelector('[data-testid="connect-code"]')!.textContent).toBe("Acme Clax will show the code ABCD-1234. Check that it matches before you approve.");
+    click(button(m.root, "Continue to Acme Clax")!);
+    await settle();
+    expect(assign).toHaveBeenCalledWith("https://clax.example/device?code=ABCD-1234&next=%2Fa%2F7q3k9mzx2b4t");
+    expect(m.root.querySelector(".leaving")).toBeNull();
+    expect(m.root.querySelector(".outcome")!.textContent).toBe("Opening Acme Clax to approve…");
+  });
+
+  it("Continue to a new sign-in shows its code, then takes this tab to the instance's approval page", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const calls = stubFetch({ [`POST /api/remotes/requests/${ID}/answer`]: () => ({ request: { status: "open" }, verification_url: "https://clax.example/device?code=ABCD-1234", user_code: "ABCD-1234", return_to_kept: true }) });
     const assign = vi.spyOn(nav, "assign").mockImplementation(() => {});

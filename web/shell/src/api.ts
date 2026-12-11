@@ -265,11 +265,14 @@ export type InboxThread = { id: string; summary: string | null; status?: string 
  * instance an agent asks the owner to connect (`origin`, `name`), what it
  * wanted to read there (`url`) and why (`reason`), how the request stands
  * (`status`: `open`, `connected`, `dismissed`, `muted` or `expired`; null
- * once gone) and how many agents asked. */
+ * once gone), how many agents asked, and while it is open the code the
+ * instance's approval page will show (`user_code`; null once that sign-in
+ * is over). */
 export type InboxRemoteRequest = {
   id: string; origin: string; name: string; url: string | null; reason: string | null;
   status: "open" | "connected" | "dismissed" | "muted" | "expired" | null;
   remote_id: string | null; expires_at: string | null; askers: number;
+  user_code?: string | null;
 };
 /** An agent's request for a report queue, addressed to its approver
  * (`GET /api/queue-requests`): the queue it would make (`name`, the

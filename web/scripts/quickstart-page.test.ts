@@ -198,13 +198,13 @@ describe("the attach step names the page's address", () => {
     history.replaceState(null, "", "#attach");
     load(standIn(true), userOf(true));
     await settle();
-    expect(document.getElementById("p-body")!.textContent).toContain("work on this Clax (localhost:8788). Press Continue, check that the code matches, then press Approve.");
+    expect(document.getElementById("p-body")!.textContent).toContain("work on this Clax (localhost:8788). Check that its code matches the one your agent gives you, press Continue, then press Approve.");
     expect(document.querySelector('[data-id="signin"] .t')!.textContent).toBe("Sign in to this Clax (localhost:8788)");
     expect(document.querySelector<HTMLAnchorElement>('[data-id="signin"] a.gh')!.href).toBe("http://localhost:8788/auth/github");
     // Without the shell saying so, the page speaks of clax.dev.
     load(standIn(false), userOf(true));
     await settle();
-    expect(document.getElementById("p-body")!.textContent).not.toContain("Press Continue");
+    expect(document.getElementById("p-body")!.textContent).not.toContain("press Continue");
     expect(document.querySelector('[data-id="signin"] .t')!.textContent).toBe("Sign in to clax.dev");
   });
 
@@ -215,7 +215,7 @@ describe("the attach step names the page's address", () => {
     const text = document.getElementById("p-body")!.textContent!;
     expect(text).toContain("Watch http://localhost:8788/a/abcd1234efgh for my comments.");
     expect(text).toContain("clax.dev opens in your browser and asks if your agent can work on your pages. Check that its code matches the one your agent gives you, then press Approve. Approving brings you back to this page.");
-    expect(text).not.toContain("Press Continue");
+    expect(text).not.toContain("press Continue");
     expect(document.querySelector('[data-id="signin"] .t')!.textContent).toBe("Sign in to clax.dev");
     expect(document.querySelector<HTMLAnchorElement>('[data-id="signin"] a.gh')!.href).toBe("http://localhost:8788/auth/github");
   });
@@ -398,7 +398,7 @@ describe("bringing your own agent", () => {
     loadBare();
     (document.querySelector('[data-id="attach"]') as HTMLElement).click();
     // Any Clax but clax.dev is connected in the reader's own Clax.
-    expect(panel()).toContain(`work on this Clax (${location.host}). Press Continue, check that the code matches, then press Approve.`);
+    expect(panel()).toContain(`work on this Clax (${location.host}). Check that its code matches the one your agent gives you, press Continue, then press Approve.`);
   });
 
   it("names_a_self_hosted_clax_serving_the_landing_page_by_its_host", () => {
@@ -407,7 +407,7 @@ describe("bringing your own agent", () => {
     try {
       loadBare();
       (document.querySelector('[data-id="attach"]') as HTMLElement).click();
-      expect(panel()).toContain("work on clax.example.com. Press Continue, check that the code matches, then press Approve.");
+      expect(panel()).toContain("work on clax.example.com. Check that its code matches the one your agent gives you, press Continue, then press Approve.");
     } finally { jsdom.reconfigure({ url: before }); }
   });
 
@@ -422,7 +422,7 @@ describe("bringing your own agent", () => {
       (document.querySelector('[data-id="attach"]') as HTMLElement).click();
       await settle();
       expect(asked).toEqual(["/api/hosted/me"]);
-      expect(panel()).toContain("Press Continue, check that the code matches, then press Approve.");
+      expect(panel()).toContain("Check that its code matches the one your agent gives you, press Continue, then press Approve.");
       expect(document.querySelector('[data-id="signin"] .t')!.textContent).toBe("Sign in to this Clax (localhost:8788)");
       me(true);
       loadBare();
