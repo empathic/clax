@@ -603,3 +603,175 @@ fn create_as_an_agent_files_a_request_and_takes_the_grant_once_approved() {
     assert!(stdout.contains("handed over before"), "{stdout}");
     assert!(!stdout.contains("cxq_"), "{stdout}");
 }
+
+/// A stand-in for `claude`: run as `claude --add-dir DIR -p PROMPT
+/// OUTCOME`, it checks the report's files are in `$CLAX_REPORT_DIR` and
+/// writes OUTCOME there as `outcome.json`.
+const FAKE_CLAUDE: &str = r#"#!/bin/sh
+test -f "$CLAX_REPORT_DIR/report.json" || exit 3
+test -f "$CLAX_REPORT_DIR/clip.png" || exit 4
+test -f "$CLAX_REPORT_DIR/diagnostics.jsonl" || exit 5
+test "$2" = "$CLAX_REPORT_DIR" || exit 6
+printf '%s' "$5" > "$CLAX_REPORT_DIR/outcome.json"
+"#;
+
+impl Daemon {
+    /// The stand-in `claude`, installed once in the test's directory.
+    fn fake_claude(&self) -> PathBuf {
+        clax_fake_exe::install(&self.dir.path().join("bin").join("claude"), FAKE_CLAUDE)
+    }
+
+    /// Runs `clax queue consume <args> -- <outcome>` with the stand-in
+    /// `claude` as `home`'s CLI.
+    fn consume(&self, home: &Path, args: &[&str], outcome: &str) -> Output {
+        clax(home)
+            .env("CLAX_CLAUDE_BIN", self.fake_claude())
+            .args(["queue", "consume"])
+            .args(args)
+            .args(["--", outcome])
+            .output()
+            .unwrap()
+    }
+
+    /// Report `tid` as the owner reads it.
+    fn report(&self, tid: &str) -> Value {
+        self.queue_json(&["show", tid])["report"].clone()
+    }
+}
+
+#[test]
+fn consume_works_an_offered_report_with_the_owners_credentials() {
+    let d = Daemon::start();
+    let tid = d.file("Invoice 4821", "The total is wrong");
+    let text = d.queue(&["consumer", "add", "ci", "--auto"]);
+    assert!(text.starts_with("added consumer ci (auto)"), "{text}");
+    assert!(text.contains("CLAX_CONSUMER_TOKEN=cxk_"), "{text}");
+    let text = d.queue(&["consumer", "ls"]);
+    assert!(text.contains("ci") && text.contains("auto"), "{text}");
+
+    let out = d.consume(
+        &d.home(),
+        &["--queue", &d.queue, "--once"],
+        r#"{"outcome":"fix","summary":"Totals now include tax","url":"https://github.com/acme/app/pull/7"}"#,
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        stdout.trim(),
+        format!(
+            "fix proposed: http://localhost:{}/queues/{}/{tid}",
+            d.info()["port"],
+            d.queue
+        )
+    );
+    let r = d.report(&tid);
+    assert_eq!(r["state"], "fix_proposed", "{r}");
+    assert_eq!(r["fixes"][0]["proposer_kind"], "consumer");
+    assert_eq!(r["fixes"][0]["proposer_name"], "ci");
+    assert_eq!(r["fixes"][0]["url"], "https://github.com/acme/app/pull/7");
+}
+
+#[test]
+fn consume_with_a_token_needs_no_daemon_and_releases_what_it_cannot_post() {
+    let d = Daemon::start();
+    let tid = d.file("Invoice 4821", "The total is wrong");
+    let v = d.queue_json(&["consumer", "add", "laptop"]);
+    let token = v["token"].as_str().unwrap().to_string();
+    let v = d.queue_json(&["send", &tid, "--to", "laptop"]);
+    assert_eq!(v["report"]["consumer"]["name"], "laptop", "{v}");
+
+    // Another home, with no daemon: the token and the URL alone.
+    let elsewhere = d.dir.path().join("ci");
+    let args = ["--report", &tid, "--token", &token, "--url", &d.base()];
+    let out = d.consume(&elsewhere, &args, "not json");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        stdout.starts_with("released (outcome.json is not an outcome"),
+        "{stdout}"
+    );
+    assert!(!elsewhere.join("daemon.json").exists(), "no daemon started");
+    let r = d.report(&tid);
+    assert_eq!(r["state"], "open", "{r}");
+    let note = r["comments"].as_array().unwrap().last().unwrap().clone();
+    assert!(
+        note["body"]
+            .as_str()
+            .unwrap()
+            .starts_with("clax queue consume: outcome.json"),
+        "{note}"
+    );
+
+    // A reply is posted, then the claim released.
+    let out = d.consume(
+        &elsewhere,
+        &args,
+        r#"{"outcome":"reply","body":"Which invoice total?"}"#,
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("replied: "));
+    let r = d.report(&tid);
+    assert_eq!(r["state"], "open");
+    assert_eq!(
+        r["comments"].as_array().unwrap().last().unwrap()["body"],
+        "Which invoice total?"
+    );
+
+    // The token reaches nothing but its consumer's calls.
+    let out = clax(&elsewhere)
+        .args(["queue", "consume", "--report", &tid, "--url", &d.base()])
+        .env(
+            "CLAX_CONSUMER_TOKEN",
+            format!("cxk_{}.{}.nope", d.queue, d.queue),
+        )
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("invalid_token"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let text = d.queue(&["send", &tid, "--nobody"]);
+    assert_eq!(text.trim(), format!("sent {tid} to no consumer"));
+    let text = d.queue(&["consumer", "mode", "laptop", "auto"]);
+    assert_eq!(text.trim(), "consumer laptop is auto");
+    let text = d.queue(&["consumer", "rm", "laptop"]);
+    assert_eq!(text.trim(), "removed consumer laptop");
+}
+
+#[test]
+fn consume_prints_its_prompt() {
+    let d = Daemon::start();
+    let extra = d.dir.path().join("extra.md");
+    std::fs::write(&extra, "Use pnpm, not npm.\n").unwrap();
+    let out = clax(&d.home())
+        .args([
+            "queue",
+            "consume",
+            "--print-prompt",
+            "--pr",
+            "--instructions",
+        ])
+        .arg(&extra)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("`<report directory>/outcome.json`"), "{text}");
+    assert!(text.contains("open a pull request"), "{text}");
+    assert!(text.trim_end().ends_with("Use pnpm, not npm."), "{text}");
+}
