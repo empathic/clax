@@ -287,7 +287,8 @@ mod tests {
             ]),
             AtomicUsize::new(0),
         ));
-        let start = Utc::now();
+        // 2026-10-28T17:10:00Z, the whois recording's LastSeen.
+        let start = DateTime::from_timestamp(1_793_207_400, 0).unwrap();
         let clock = Arc::new(At(Mutex::new(start)));
         let d = OwnerDevices::new(
             vec![
