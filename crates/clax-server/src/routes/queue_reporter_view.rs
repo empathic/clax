@@ -347,7 +347,7 @@ mod tests {
     #[test]
     fn every_handler_takes_its_credential() {
         let src = include_str!("queue_reporter_view.rs");
-        let src = &src[..src.find("#[cfg(test)]\nmod tests").unwrap()];
+        let src = &src[..src.find("\n#[cfg(test)]\n").unwrap()];
         let mut seen = 0;
         for part in src.split("\npub async fn ").skip(1) {
             let name = part.split('(').next().unwrap();
