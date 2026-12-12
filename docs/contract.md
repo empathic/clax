@@ -865,8 +865,14 @@ name one), `not_connected` (its sign-in is not finished), `remote_moved`
 `remote_version` and `pushed_version` say where each is; pass `mode`
 `fork` or `new`), `remote_unreachable`, `remote_signed_out` (its token was
 revoked there: the remote is marked `signed_out`, and every later push
-answers so until it is connected again), `remote_refused` (the public Clax's own refusal, in
-`remote_code`), `live_page`, `no_session`.
+answers so until it is connected again), `remote_refused` (the public
+Clax's own refusal of a version: `message` says in the person's words what
+happened and what to do, then quotes the remote; `version` is the local
+version refused, `remote_code` and `remote_message` the remote's own code
+and words), `remote_too_old` (the same, for a public Clax that runs a
+release from before what the version declares, such as one that does not
+know `contract` in `clax.json`: it needs an update, and nothing is wrong
+with the page), `live_page`, `no_session`.
 
 ### asset_upload
 

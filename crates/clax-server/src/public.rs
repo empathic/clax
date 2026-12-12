@@ -1564,7 +1564,7 @@ impl Run<'_> {
     ///
     /// # Errors
     /// 409 `remote_moved`; the remote's ([`RemoteFail`]), a refusal of the
-    /// version naming it (`version`: its number here).
+    /// version in the person's words ([`version_refused`]).
     async fn send(
         &mut self,
         v: &Outgoing,
@@ -2066,25 +2066,63 @@ pub async fn revoke(remote: &Remote, token: Secret) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Whether refusal `f` of a version says the remote runs a Clax from
+/// before what the version declares: it does not know `contract` (a field
+/// of `clax.json`, or a publish argument), or does not serve the root or
+/// a capability version named.
+fn too_old_for_version(f: &RemoteFail) -> bool {
+    let unknown_field = matches!(f.code.as_str(), "invalid_manifest" | "invalid_json")
+        && f.message.contains("contract")
+        && (f.message.contains("is not a field") || f.message.contains("unknown field"));
+    f.status == Some(400) && (unknown_field || f.code == "contract_unsupported")
+}
+
 /// A remote's failure to take local version `n` of a page (an app when
-/// `app`), as this daemon answers it: [`RemoteFail`]'s answer, a refusal
-/// (502 `remote_refused`) naming the version, with the remote's reason
-/// before its code and the version's number as `version`.
+/// `app`), as this daemon answers it, in words for the person publishing:
+/// what happened and what they can do, then what the remote said, with its
+/// code. [`RemoteFail`]'s answer for a remote not reached or signed out;
+/// 502 `remote_too_old` for one that runs a Clax from before what the
+/// version declares ([`too_old_for_version`]); else 502 `remote_refused`.
+/// A refusal carries the version's number (`version`) and the remote's
+/// own words (`remote_message`) beside `remote_code`.
 fn version_refused(f: RemoteFail, n: u32, app: bool) -> ApiError {
-    let said = (f.status.is_some() && !f.token_refused()).then(|| {
-        format!(
-            "{} refused version {n} of this {}: {} ({})",
-            f.origin,
-            if app { "app" } else { "page" },
-            f.message,
-            f.code
-        )
-    });
-    let mut e = ApiError::from(f);
-    if let Some(said) = said {
-        e.message = said;
-        e.extra.insert("version".into(), json!(n));
+    if f.status.is_none() || f.token_refused() {
+        return f.into();
     }
+    let host = default_name(&f.origin);
+    let what = if app { "app" } else { "page" };
+    let said = format!("{host} said: {} ({})", f.message, f.code);
+    let (message, old) = if too_old_for_version(&f) {
+        (
+            format!(
+                "{host} runs an older Clax and needs an update before it can take this {what}. Nothing is wrong with the {what}: publish it again once {host} is updated. {said}"
+            ),
+            true,
+        )
+    } else {
+        let why = match (f.status, f.code.as_str()) {
+            (Some(s), _) if s >= 500 => {
+                format!("{host} had a problem taking version {n} of this {what}. Try again.")
+            }
+            (Some(413), _) | (_, "file_too_large" | "body_too_large") => format!(
+                "Version {n} of this {what} is larger than {host} takes, so it was not published there."
+            ),
+            (Some(403), _) => format!(
+                "You may not publish version {n} of this {what} on {host} as it is: it changes what only the public copy's maker changes, or your account there may not publish."
+            ),
+            _ => format!("{host} did not accept version {n} of this {what}."),
+        };
+        (format!("{why} {said}"), false)
+    };
+    let remote_message = f.message.clone();
+    let mut e = ApiError::from(f);
+    if old {
+        e.code = "remote_too_old";
+    }
+    e.message = message;
+    e.extra.insert("version".into(), json!(n));
+    e.extra
+        .insert("remote_message".into(), json!(remote_message));
     e
 }
 
@@ -2151,27 +2189,97 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_version_is_named_and_an_unreached_remote_is_not() {
-        let fail = |status| RemoteFail {
+    fn a_refused_version_is_worded_for_the_person_publishing() {
+        let fail = |status, code: &str, message: &str| RemoteFail {
             origin: "https://clax.invalid".into(),
             status,
-            code: "file_too_large".into(),
-            message: "'a.bin' exceeds 10 bytes".into(),
+            code: code.into(),
+            message: message.into(),
             body: Value::Null,
         };
-        let e = version_refused(fail(Some(400)), 3, false);
+        let large = || fail(Some(400), "file_too_large", "'a.bin' exceeds 10 bytes");
+        let e = version_refused(large(), 3, false);
         assert_eq!((e.status.as_u16(), e.code), (502, "remote_refused"));
         assert_eq!(
             e.message,
-            "https://clax.invalid refused version 3 of this page: 'a.bin' exceeds 10 bytes (file_too_large)"
+            "Version 3 of this page is larger than clax.invalid takes, so it was not published there. clax.invalid said: 'a.bin' exceeds 10 bytes (file_too_large)"
         );
         assert_eq!(e.extra["version"], 3);
         assert_eq!(e.extra["remote_code"], "file_too_large");
-        let e = version_refused(fail(Some(400)), 1, true);
-        assert!(e.message.contains("version 1 of this app"), "{}", e.message);
-        let e = version_refused(fail(None), 3, false);
+        assert_eq!(e.extra["remote_message"], "'a.bin' exceeds 10 bytes");
+        let e = version_refused(large(), 1, true);
+        assert!(
+            e.message.starts_with("Version 1 of this app"),
+            "{}",
+            e.message
+        );
+        // A refusal this daemon has no words for says so plainly, then
+        // quotes the remote.
+        let e = version_refused(fail(Some(400), "odd", "no"), 2, false);
+        assert_eq!(
+            e.message,
+            "clax.invalid did not accept version 2 of this page. clax.invalid said: no (odd)"
+        );
+        let e = version_refused(fail(Some(403), "admin_only", "no"), 2, false);
+        assert!(
+            e.message.starts_with("You may not publish version 2"),
+            "{}",
+            e.message
+        );
+        let e = version_refused(fail(Some(503), "unavailable", "busy"), 2, false);
+        assert!(
+            e.message.contains("had a problem taking version 2"),
+            "{}",
+            e.message
+        );
+        // A remote from before root contracts, or one that does not serve
+        // what the version names, needs an update: the page is not at fault.
+        for (code, message) in [
+            (
+                "invalid_manifest",
+                "clax.json holds only \"capabilities\"; 'contract' is not a field of it",
+            ),
+            (
+                "invalid_json",
+                "unknown field `contract`, expected one of `title`",
+            ),
+            (
+                "contract_unsupported",
+                "contract clax@1.1 is not served here",
+            ),
+        ] {
+            let e = version_refused(fail(Some(400), code, message), 9, false);
+            assert_eq!(
+                (e.status.as_u16(), e.code),
+                (502, "remote_too_old"),
+                "{code}"
+            );
+            assert!(
+                e.message.starts_with(
+                    "clax.invalid runs an older Clax and needs an update before it can take this page. Nothing is wrong with the page"
+                ),
+                "{}",
+                e.message
+            );
+            assert!(
+                e.message
+                    .ends_with(&format!("clax.invalid said: {message} ({code})"))
+            );
+            assert_eq!(e.extra["remote_code"], code);
+        }
+        // Another invalid manifest is the page's, not the remote's age.
+        let e = version_refused(
+            fail(Some(400), "invalid_manifest", "clax.json is not JSON"),
+            9,
+            false,
+        );
+        assert_eq!(e.code, "remote_refused");
+        // A remote not reached, or signed out, is answered as ever.
+        let e = version_refused(fail(None, "", "timed out"), 3, false);
         assert_eq!(e.code, "remote_unreachable");
         assert!(!e.extra.contains_key("version"), "{:?}", e.extra);
+        let e = version_refused(fail(Some(401), "invalid_token", "no"), 3, false);
+        assert_eq!(e.code, "remote_signed_out");
     }
 
     /// A remote at a local port that answers every request 200 with a
