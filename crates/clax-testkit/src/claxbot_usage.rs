@@ -302,6 +302,7 @@ pub fn seed(st: &Store, clock: &ManualClock) -> Result<Seeded> {
     }
     go(-WEEK);
     let request = serde_json::from_value(serde_json::json!({
+        "contract": "clax@1.0",
         "title": "Mock quarterly plan",
         "files": {"index.html": {"content": "<main><h2>Mock quarterly plan</h2></main>", "encoding": "utf8"}},
     }))
