@@ -39,7 +39,10 @@ from pathlib import Path
 # wasm32) sits beside the core vocabulary: neither depends on a workspace
 # crate, and every daemon crate may reach both.
 CORE = {"clax-core", "clax-rt"}
-STORE = CORE | {"clax-store"}
+# The store keeps versions in git natively (clax-store/src/repos.rs), so
+# it reaches the git crates, which depend on the core alone.
+GIT = {"clax-git", "clax-content-git"}
+STORE = CORE | GIT | {"clax-store"}
 REALTIME = STORE | {"clax-realtime"}
 SAMPLE = CORE | {"clax-sample"}
 # ClaxBot's run loop, its sandbox contract and its surface definitions
@@ -63,7 +66,7 @@ ALLOWED = {
     "clax-content-git": CORE | {"clax-git"},
     "clax-fake-exe": set(),
     "clax-embedded": set(),
-    "clax-store": CORE,
+    "clax-store": CORE | GIT,
     "clax-sample": CORE,
     "clax-mcp": CORE,
     "clax-hooks": CORE,

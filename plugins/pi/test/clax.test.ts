@@ -970,7 +970,8 @@ describe("comments", () => {
     const read = parts(await pi.callToolAsPi("clax_comments_read", { url_or_id: "http://localhost:5173/settings" }, ctx)).json;
     expect(read.artifact_id).toBe(aid);
     expect(read.threads[0]).toMatchObject({ thread_id: tid, page_url: "http://localhost:5173/settings", addressed_pending: false });
-    expect(read.threads[0].snapshot_path).toMatch(/\/versions\/1\/index\.html$/);
+    // Version 1's index.html as a file the agent opens (checked out of git).
+    expect(read.threads[0].snapshot_path.endsWith(`/${aid}/1/index.html`)).toBe(true);
     const never = await pi.callTool("clax_comments_read", { url_or_id: "http://localhost:5173/never" }, ctx);
     expect(never.isError).toBe(true);
     expect(json(never).error.code).toBe("invalid_id");

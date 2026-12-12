@@ -2832,6 +2832,7 @@ mod tests {
         // makes the clip's write fail.
         let (_d, st) = crate::test_util::pool_store();
         let aid = artifact(&st, None);
+        std::fs::create_dir_all(st.home().artifact_dir(&aid)).unwrap();
         std::fs::write(st.home().clips_dir(&aid), b"not a directory").unwrap();
         assert!(matches!(
             st.create_thread(DAEMON, &aid, new_thread("x", Some(PNG.to_vec()))),
