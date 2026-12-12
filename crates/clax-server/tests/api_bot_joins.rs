@@ -378,6 +378,58 @@ async fn a_thread_run_on_a_joined_artifact_calls_its_host_and_gets_its_answer() 
         .await;
     assert_eq!(s, 200, "{later}");
     assert_eq!(later["steps"], theirs["steps"]);
+
+    // The run's operations, with its host away: the desk's are
+    // documented to the owner, as the definition the run was made with
+    // has them, after Clax's own, and not to the reader, who is told
+    // Clax's own alone.
+    let ops_path = format!("/api/bot/runs/{run}/operations");
+    let (s, mine) = d.get(&ops_path, &d.ts.owner_cookie()).await;
+    assert_eq!(s, 200, "{mine}");
+    let names = |v: &Value| -> Vec<String> {
+        v["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["op"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let clax_ops = clax_bot::api::op_names();
+    let mut want = clax_ops.clone();
+    want.extend(
+        [
+            "desk.lamps",
+            "desk.snapshot",
+            "desk.settings.set",
+            "desk.notify",
+            "desk.ask",
+        ]
+        .map(String::from),
+    );
+    assert_eq!(names(&mine), want, "{mine}");
+    let ask = mine["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["op"] == "desk.ask")
+        .unwrap();
+    assert_eq!(
+        ask,
+        &json!({
+            "op": "desk.ask",
+            "signature": "desk.ask(question: string, choices?: string[]): Promise<string>",
+            "doc": "Asks the person, and waits for their answer.",
+            "access": "effect",
+            "errors": ["declined"],
+        })
+    );
+    let lamps = &mine["operations"][clax_ops.len()];
+    assert_eq!(lamps["signature"], "desk.lamps(): Promise<desk.Lamp[]>");
+    let (s, theirs_ops) = d
+        .get(&ops_path, &format!("clax_viewer={}", rae.cookie))
+        .await;
+    assert_eq!(s, 200, "{theirs_ops}");
+    assert_eq!(names(&theirs_ops), clax_ops);
 }
 
 /// A reader of a run whose bindings this build cannot read (a later

@@ -6,7 +6,7 @@
 // before and after the free tier; a run's state as its events arrive; the
 // audit's time ranges; and the settings' sections. Pure: no clock but the
 // one passed in.
-import type { AdminUsage, BotCall, BotRun, BotStep, CostLine, ErrorDetail, KeySource, MeBot, PriceSummary, RateSource, RunEvent, RunStatus, SettingField, Source, TokenUnit, Unavailable, Unit, Week } from "./api";
+import type { AdminUsage, BotCall, BotRun, BotStep, CostLine, ErrorDetail, KeySource, MeBot, OpDoc, PriceSummary, RateSource, RunEvent, RunStatus, SettingField, Source, TokenUnit, Unavailable, Unit, Week } from "./api";
 import { credits, meter, ownKey, resetDay } from "./meter";
 
 export { type Banner, type Meter, OWN_KEY_SPEND, banner, credits, meter, meterWords, ownKey, resetDay } from "./meter";
@@ -90,6 +90,10 @@ export function webSource(source: string | undefined): string | null {
   if (!source) return null;
   return source === "comment" ? "from the sender's comment" : `from ${source}`;
 }
+
+const ACCESS: Record<string, string> = { read: "Reads", write: "Writes", effect: "Acts outside Clax", spend: "Charged per call" };
+/** An operation's access in words, then the error codes it may fail with: "Reads · Errors: not_found, not_text". */
+export const opFacts = (d: Pick<OpDoc, "access" | "errors">): string => `${ACCESS[d.access] ?? d.access}${d.errors.length ? ` · Errors: ${d.errors.join(", ")}` : ""}`;
 
 /** What a web call cost, in credits; nothing for a call with no cost (a page from the store, or a call that failed uncharged). */
 export function callCost(milli: number | undefined): string | null {

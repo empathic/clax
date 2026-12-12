@@ -1993,6 +1993,23 @@ fn cut(s: &str, limit: usize) -> &str {
     &s[..end]
 }
 
+/// A host's definition as the store keeps it under its hash (the
+/// canonical manifest a hub under `limits` and `reserved` wrote of one it
+/// read), read again; `None` when it no longer reads, as under a build
+/// whose definitions read otherwise than the one that kept it. The text
+/// is a hub's own writing of a definition it read within its limits, and
+/// a manifest says in more bytes what a `.d.ts` file says, so its length
+/// is not held to them again.
+#[must_use]
+pub fn read_kept(text: &str, limits: &HubLimits, reserved: &Reserved) -> Option<Definition> {
+    let limits = Limits {
+        manifest_bytes: usize::MAX,
+        manifest_values: usize::MAX,
+        ..limits.definition.clone()
+    };
+    parse_manifest(text, Author::Host { reserved }, &limits).ok()
+}
+
 /// The operations of `definition` that a run would have but for their
 /// parameters or result holding a `Content` or an `Image`, in the
 /// definition's order: what a daemon that stores no content withholds,
@@ -2223,18 +2240,7 @@ impl Hub {
         let Some(text) = store.definition_text(hash)? else {
             return Ok(None);
         };
-        // The text is this hub's own writing of a definition it read
-        // within its limits; a manifest says in more bytes what a
-        // `.d.ts` file says, so its length is not held to them again.
-        let limits = Limits {
-            manifest_bytes: usize::MAX,
-            manifest_values: usize::MAX,
-            ..self.limits.definition.clone()
-        };
-        let author = Author::Host {
-            reserved: &self.reserved,
-        };
-        let Ok(definition) = parse_manifest(&text, author, &limits) else {
+        let Some(definition) = read_kept(&text, &self.limits, &self.reserved) else {
             return Ok(None);
         };
         let definition = Arc::new(definition);

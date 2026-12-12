@@ -617,6 +617,7 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
         )
         .route("/api/bot/runs", get(bot::list).post(bot::create))
         .route("/api/bot/runs/{id}", get(bot::get))
+        .route("/api/bot/runs/{id}/operations", get(bot::operations))
         .route("/api/bot/runs/{id}/cancel", post(bot::cancel))
         .route("/api/bot/runs/{id}/draft/", get(bot::draft_index))
         .route("/api/bot/runs/{id}/draft/{*path}", get(bot::draft_file))

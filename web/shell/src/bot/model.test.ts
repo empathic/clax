@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { WEB_LINES, errorDetail as detail, meBot, run, week } from "./fixtures";
-import { OWN_KEY_SPEND, actorLabel, after, applyEvent, availability, banner, callCost, credits, errorDetail, instanceProblemWords, stepLine, stopWords, fromText, margins, meter, meterWords, money, parseEvent, perUnitMilli, percent, rangeFrom, resetDay, runCost, runStatus, sections, tail, tokens, turnActivity, unavailableFix, unavailableText, webPrices, webSource } from "./model";
+import { OWN_KEY_SPEND, actorLabel, after, applyEvent, availability, banner, callCost, credits, errorDetail, instanceProblemWords, stepLine, stopWords, fromText, margins, meter, meterWords, money, opFacts, parseEvent, perUnitMilli, percent, rangeFrom, resetDay, runCost, runStatus, sections, tail, tokens, turnActivity, unavailableFix, unavailableText, webPrices, webSource } from "./model";
 
 describe("ClaxBot's numbers", () => {
   it("shows milli-credits as credits, micro-USD as dollars and basis points as percentages", () => {
@@ -312,5 +312,16 @@ describe("why a run stopped", () => {
       expect(errorDetail(detail({ class: "rate_limited" }), admin, "own").next).toEqual({ text: "Try again in a little while." });
       expect(errorDetail(detail({ class: "auth" }), admin, "instance").next).toEqual(errorDetail(detail({ class: "auth" }), admin).next);
     }
+  });
+});
+
+describe("an operation's facts", () => {
+  it("says its access in words, then the errors it may fail with", () => {
+    expect(opFacts({ access: "read", errors: ["not_found", "not_text"] })).toBe("Reads · Errors: not_found, not_text");
+    expect(opFacts({ access: "write", errors: [] })).toBe("Writes");
+    expect(opFacts({ access: "spend", errors: ["web_cap"] })).toBe("Charged per call · Errors: web_cap");
+    expect(opFacts({ access: "effect", errors: [] })).toBe("Acts outside Clax");
+    // An access a later daemon names is shown as it is.
+    expect(opFacts({ access: "later" as "read", errors: [] })).toBe("later");
   });
 });
