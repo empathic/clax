@@ -48,10 +48,11 @@ pub struct PublishRequest {
     pub label: Option<String>,
     pub if_version: Option<u32>,
     pub capabilities: Option<serde_json::Value>,
-    /// The root contract the page declares, `clax@<major>.<minor>`; `None`
-    /// (omitted or `null`) takes the previous version's `clax.json`'s, and
-    /// a version left with none is refused `contract_required`. With a
-    /// `clax.json` among the files it must equal that file's ([`validate`]).
+    /// The root contract the page declares, `clax@<major>.<minor>` or the
+    /// legacy `claude@0.3`; `None` (omitted or `null`) takes the previous
+    /// version's `clax.json`'s, and with none to take the store works one
+    /// out ([`crate::contract::infer`]). With a `clax.json` among the
+    /// files that names one it must equal that file's ([`validate`]).
     #[serde(default)]
     pub contract: Option<String>,
     #[serde(default)]
@@ -100,8 +101,8 @@ pub struct ValidatedPublish {
     pub capabilities: Option<serde_json::Value>,
     /// The root contract declared (by the `contract` argument or
     /// `clax.json`); `None` takes the previous version's `clax.json`'s,
-    /// carried forward. The store refuses a version that would declare
-    /// none (`contract_required`, [`crate::contract::required`]).
+    /// carried forward, and with none to carry the store works one out
+    /// ([`crate::contract::infer`]).
     pub contract: Option<crate::contract::Version>,
     pub files: BTreeMap<String, FileChange>,
     /// The `clax.json` among `files` is the daemon's, rendered from the
@@ -109,7 +110,8 @@ pub struct ValidatedPublish {
     /// writes the root in force (`contract`, else the previous version's)
     /// into it, so every `clax.json` the daemon writes names the root its
     /// version is served under. A `clax.json` the publisher sent is
-    /// written as sent, and refused when it names no `contract`.
+    /// written as sent when it names a `contract`, and with the root in
+    /// force written into it when it names none.
     pub rendered_manifest: bool,
     /// The note after [`crate::working::clean_line`].
     pub note: Option<String>,
@@ -654,7 +656,8 @@ pub fn check_meta_text(
 /// The root contract a `contract` argument names: `None` when omitted.
 ///
 /// # Errors
-/// `invalid_manifest` when it is not `clax@<major>.<minor>`.
+/// `invalid_manifest` when it is neither `clax@<major>.<minor>` nor the
+/// legacy root ([`crate::contract::LEGACY_ROOT`]).
 fn contract_argument(argument: Option<&str>) -> Result<Option<crate::contract::Version>> {
     use crate::contract::{Version, parse_root, root_wire};
     argument
@@ -663,8 +666,9 @@ fn contract_argument(argument: Option<&str>) -> Result<Option<crate::contract::V
                 CoreError::invalid(
                     "invalid_manifest",
                     format!(
-                        "contract is \"clax@<major>.<minor>\", such as \"{}\"; \"{a}\" is not",
-                        root_wire(Version::FIRST)
+                        "contract is \"clax@<major>.<minor>\", such as \"{}\", or \"{}\"; \"{a}\" is not",
+                        root_wire(Version::FIRST),
+                        crate::contract::LEGACY_ROOT
                     ),
                 )
             })
@@ -701,9 +705,9 @@ fn apart(argument: &serde_json::Value, file: &serde_json::Value) -> String {
 ///
 /// - a `clax.json` among them ([`crate::manifest::MANIFEST_PATH`]) is the
 ///   declaration: it must parse and its `capabilities` validate, and each
-///   argument given must equal the file's (else 400 `manifest_mismatch`);
-///   a file naming no `contract` is never rewritten, and the store refuses
-///   its version (`contract_required`);
+///   argument given must equal what the file names (else 400
+///   `manifest_mismatch`); a file naming no `contract` takes the
+///   argument's, and the store writes the root in force into it;
 /// - arguments without one: `capabilities` writes it
 ///   ([`crate::manifest::render`], with the `contract` argument; the store
 ///   writes the previous version's root into it when that is omitted,
@@ -717,8 +721,8 @@ fn apart(argument: &serde_json::Value, file: &serde_json::Value) -> String {
 ///
 /// That the declaration is served, and that a capability's `version` has
 /// a root contract in force, is checked where the previous version is
-/// known ([`crate::contract::check`]), and so is that the version declares
-/// a root at all ([`crate::contract::required`]).
+/// known ([`crate::contract::check`]), and there a version that declares
+/// no root is given one ([`crate::contract::infer`]).
 ///
 /// # Errors
 /// `invalid_manifest`, `invalid_capabilities` or `manifest_mismatch`.
@@ -741,21 +745,20 @@ fn declaration(
                     ),
                 ));
             }
-            if let Some(c) = contract.filter(|c| Some(*c) != m.contract) {
+            if let (Some(c), Some(f)) = (contract, m.contract)
+                && c != f
+            {
                 use crate::contract::root_wire;
                 return Err(CoreError::invalid(
                     "manifest_mismatch",
                     format!(
-                        "the contract argument is \"{}\" and the clax.json file sent with it {}: send clax.json alone, or the same contract in both",
+                        "the contract argument is \"{}\" and the clax.json file sent with it names \"{}\": send clax.json alone, or the same contract in both",
                         root_wire(c),
-                        match m.contract {
-                            Some(f) => format!("names \"{}\"", root_wire(f)),
-                            None => "names none".to_string(),
-                        }
+                        root_wire(f)
                     ),
                 ));
             }
-            Ok((m.contract, Some(m.capabilities)))
+            Ok((m.contract.or(contract), Some(m.capabilities)))
         }
         (_, Some(capabilities)) => {
             let m = Manifest {
@@ -1102,11 +1105,27 @@ mod tests {
         );
         let mut r = manifest(r#"{"capabilities": {}}"#);
         r.contract = Some("clax@1.0".into());
+        assert_eq!(
+            validate(r).unwrap().contract,
+            Some(Version::FIRST),
+            "a file naming none takes the argument's"
+        );
+        // The legacy root is named as any other is.
+        let p = validate(manifest(
+            r#"{"contract": "claude@0.3", "capabilities": {}}"#,
+        ))
+        .unwrap();
+        assert_eq!(p.contract, Some(Version::LEGACY));
+        let mut r = manifest(r#"{"contract": "clax@1.0", "capabilities": {}}"#);
+        r.contract = Some("claude@0.3".into());
         assert_eq!(code(validate(r)), Some("manifest_mismatch"));
+        let mut r = req(&[("index.html", utf8("<p>"))]);
+        r.contract = Some("claude@0.3".into());
+        assert_eq!(validate(r).unwrap().contract, Some(Version::LEGACY));
         let mut r = manifest(r#"{"contract": "clax@1.0", "capabilities": {}}"#);
         r.contract = Some("clax@1.1".into());
         assert_eq!(code(validate(r)), Some("manifest_mismatch"));
-        for bad in ["clax@1", "0.3.0", "claude@0.2.61", ""] {
+        for bad in ["clax@1", "0.3.0", "claude@0.2.61", "clax@0.3", ""] {
             let mut r = req(&[("index.html", utf8("<p>"))]);
             r.contract = Some(bad.into());
             assert_eq!(code(validate(r)), Some("invalid_manifest"), "{bad:?}");

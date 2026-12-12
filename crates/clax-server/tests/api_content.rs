@@ -93,7 +93,7 @@ async fn each_version_is_served_under_its_own_root_contract() {
         serde_json::json!({"files": {"index.html": {"content": "<p>3"}}}),
     )
     .await;
-    // A clax.json naming no contract would make a legacy version: refused.
+    // A clax.json naming no contract carries the root too, written into it.
     let res = ts
         .post_json(
             &format!("/api/artifacts/{id}/versions"),
@@ -101,10 +101,13 @@ async fn each_version_is_served_under_its_own_root_contract() {
                                      "clax.json": {"content": "{\"capabilities\": {}}"}}}),
         )
         .await;
-    assert_eq!(res.status(), 400);
-    let v: serde_json::Value = res.json().await.unwrap();
-    assert_eq!(v["error"]["code"], "contract_required", "{v}");
-    for (n, root) in [(1, "0.3.0"), (2, "clax@1.0"), (3, "clax@1.0")] {
+    assert_eq!(res.status(), 201, "{}", res.text().await.unwrap());
+    for (n, root) in [
+        (1, "0.3.0"),
+        (2, "clax@1.0"),
+        (3, "clax@1.0"),
+        (4, "clax@1.0"),
+    ] {
         assert_eq!(served_contract(&ts, &id, n).await, root, "v{n}");
     }
     assert_eq!(stored_root(&ts, &id), "clax@1.0");
@@ -120,19 +123,18 @@ async fn a_restore_or_fork_takes_the_source_versions_root() {
         "v1 stays legacy"
     );
     assert_eq!(served_contract(&ts, &id, 2).await, "clax@1.0");
-    // A fork of v1, which declares no root, is refused, and nothing is
-    // made.
+    // A fork of v1, which names no root, is served as v1 is: legacy.
     let res = ts
         .post_json(
             &format!("/api/artifacts/{id}/fork"),
             serde_json::json!({"version": 1}),
         )
         .await;
-    assert_eq!(res.status(), 400);
-    let v: serde_json::Value = res.json().await.unwrap();
-    assert_eq!(v["error"]["code"], "contract_required", "{v}");
-    let list: serde_json::Value = ts.get("/api/artifacts").await.json().await.unwrap();
-    assert_eq!(list["artifacts"].as_array().unwrap().len(), 1, "no fork");
+    assert_eq!(res.status(), 201, "{}", res.text().await.unwrap());
+    let fork: serde_json::Value = res.json().await.unwrap();
+    let fid = fork["artifact"]["id"].as_str().unwrap();
+    assert_eq!(served_contract(&ts, fid, 1).await, "0.3.0");
+    assert_eq!(stored_root(&ts, fid), "0.3.0");
     // A fork of v2 takes its root, clax@1.0.
     let res = ts
         .post_json(
@@ -157,22 +159,24 @@ async fn a_restore_or_fork_takes_the_source_versions_root() {
     assert_eq!(res.status(), 201, "{}", res.text().await.unwrap());
     assert_eq!(served_contract(&ts, &id, 3).await, "0.3.0");
     assert_eq!(stored_root(&ts, &id), "0.3.0");
-    // So a publish that declares nothing has no root to carry.
+    // So a publish that declares nothing stays on the legacy root, which
+    // its clax.json names.
     let res = ts
         .post_json(
             &format!("/api/artifacts/{id}/versions"),
             serde_json::json!({"if_version": 3, "files": {"index.html": {"content": "<p>4"}}}),
         )
         .await;
-    assert_eq!(res.status(), 400);
-    let v: serde_json::Value = res.json().await.unwrap();
-    assert_eq!(v["error"]["code"], "contract_required", "{v}");
+    assert_eq!(res.status(), 201, "{}", res.text().await.unwrap());
+    assert_eq!(served_contract(&ts, &id, 4).await, "0.3.0");
+    assert_eq!(stored_root(&ts, &id), "0.3.0");
+    assert_eq!(served_manifest(&ts, &id, 4).await["contract"], "claude@0.3");
     // A restore's capabilities are written with the restored version's
     // root: over legacy v1, none, so a capability version is refused.
     let res = ts
         .post_json(
             &format!("/api/artifacts/{id}/versions:restore"),
-            serde_json::json!({"version": 1, "if_version": 3,
+            serde_json::json!({"version": 1, "if_version": 4,
                                "capabilities": {"db": {"version": "1.0"}}}),
         )
         .await;
@@ -183,11 +187,11 @@ async fn a_restore_or_fork_takes_the_source_versions_root() {
     let res = ts
         .post_json(
             &format!("/api/artifacts/{id}/versions:restore"),
-            serde_json::json!({"version": 2, "if_version": 3}),
+            serde_json::json!({"version": 2, "if_version": 4}),
         )
         .await;
     assert_eq!(res.status(), 201, "{}", res.text().await.unwrap());
-    assert_eq!(served_contract(&ts, &id, 4).await, "clax@1.0");
+    assert_eq!(served_contract(&ts, &id, 5).await, "clax@1.0");
     assert_eq!(stored_root(&ts, &id), "clax@1.0");
 }
 

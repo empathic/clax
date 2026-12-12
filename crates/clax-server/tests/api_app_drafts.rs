@@ -245,8 +245,8 @@ async fn a_new_apps_draft_copies_nothing() {
         (s, v["error"]["code"].as_str()),
         (400, Some("missing_index"))
     );
-    // A draft is a new version: it declares a root contract, of an app or
-    // not, by `contract` or by the clax.json it sends.
+    // A draft names a root contract, of an app or not: by `contract`, by
+    // the clax.json it sends, or, naming none, the one it is given.
     let of = app(&ts, "App", json!({})).await;
     for body in [
         json!({"contract": null, "title": "x", "files": {"index.html": "x"}}),
@@ -255,11 +255,7 @@ async fn a_new_apps_draft_copies_nothing() {
             "files": {"index.html": "x", "clax.json": "{\"capabilities\": {}}"}}),
     ] {
         let (s, v) = draft_raw(&ts, body).await;
-        assert_eq!(
-            (s, v["error"]["code"].as_str()),
-            (400, Some("contract_required")),
-            "{v}"
-        );
+        assert_eq!(s, 201, "{v}");
     }
     let (s, v) = draft_raw(
         &ts,

@@ -61,12 +61,12 @@ Declare the contract the page is written against and what it uses in
 or pass `contract` and the inner object as `capabilities` on `publish` and
 Clax writes the file. The `capabilities` object is the full set: passing it
 replaces the stored one, omitting it (and any `clax.json`) keeps it, and
-`{}` clears it. Every new version declares the contract: a new page names
+`{}` clears it. Every new version names the contract: a new page names
 it (in `clax.json` or as `contract`), a later publish naming neither
-carries the previous version's `clax.json`, and a version left without one
-is refused (`contract_required`). A `capabilities`
-or `contract` argument that differs from the `clax.json` sent with it is
-refused (`manifest_mismatch`). A capability's config may name its
+carries the previous version's, and a version that would be left without
+one is given one (the publish's `warnings` say which). A `capabilities`
+or `contract` argument that differs from what the `clax.json` sent with it
+names is refused (`manifest_mismatch`). A capability's config may name its
 `version`, `"<major>.<minor>"`: written against that major, needing at
 least that minor, as `{"db": {"version": "1.0"}}`. Omitted, it is `1.0`,
 the capability's first version, never the latest: declare one only to opt

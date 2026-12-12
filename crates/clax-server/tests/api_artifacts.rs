@@ -414,9 +414,11 @@ async fn a_page_publish_is_announced_by_page() {
 }
 
 #[tokio::test]
-async fn a_new_artifact_that_declares_no_root_contract_is_refused() {
+async fn a_new_artifact_that_declares_no_root_contract_is_given_one() {
     let ts = TestServer::spawn().await;
     let page = json!({"content": "<p>"});
+    // A page that calls nothing of the legacy runtime is clax@1.0, named
+    // in the version's clax.json, and the answer says so.
     for body in [
         json!({"title": "None", "files": {"index.html": page}}),
         json!({"title": "Sent", "files": {"index.html": page,
@@ -424,38 +426,62 @@ async fn a_new_artifact_that_declares_no_root_contract_is_refused() {
         json!({"title": "Caps", "capabilities": {"db": {}}, "files": {"index.html": page}}),
     ] {
         let (s, v) = publish_body(&ts, None, 0, body.clone()).await;
-        assert_eq!(
-            (s, v["error"]["code"].as_str()),
-            (400, Some("contract_required")),
-            "{body}: {v}"
-        );
-        let message = v["error"]["message"].as_str().unwrap();
+        assert_eq!(s, 201, "{body}: {v}");
+        assert_eq!(v["artifact"]["contract_version"], "clax@1.0", "{v}");
+        let aid = v["artifact"]["id"].as_str().unwrap();
+        let written: serde_json::Value = version_file(&ts, aid, 1, "clax.json")
+            .await
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(written["contract"], "clax@1.0", "{body}: {written}");
+        let said = v["warnings"][0].as_str().expect("said which root");
         assert!(
-            message.contains("\"contract\": \"clax@1.0\" in clax.json, or pass contract"),
-            "{message}"
+            said.contains("no contract was declared, so this version is served under \"clax@1.0\""),
+            "{said}"
         );
-        assert!(!message.contains("window.claude"), "{message}");
     }
-    // A new page that calls the legacy runtime is told how to port it.
+    // A new page that calls the legacy runtime is served it, under the
+    // legacy root by name, and told how to move to clax@1.0.
     let legacy =
         json!({"content": "<script>\nconst db = await window.claude.use(\"db\");\n</script>"});
-    let (s, v) = publish_body(&ts, None, 0, json!({"files": {"index.html": legacy}})).await;
-    assert_eq!(
-        (s, v["error"]["code"].as_str()),
-        (400, Some("contract_required")),
-        "{v}"
-    );
-    let message = v["error"]["message"].as_str().unwrap();
+    let (s, v) = publish_body(
+        &ts,
+        None,
+        0,
+        json!({"title": "Old", "files": {"index.html": legacy}}),
+    )
+    .await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(v["artifact"]["contract_version"], "0.3.0", "{v}");
+    let aid = v["artifact"]["id"].as_str().unwrap();
+    let written: serde_json::Value = version_file(&ts, aid, 1, "clax.json")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(written["contract"], "claude@0.3", "{written}");
+    let warnings = v["warnings"].as_array().expect("said which root");
+    assert_eq!(warnings.len(), 1, "{v}");
+    let said = warnings[0].as_str().unwrap();
+    assert!(said.contains("served under \"claude@0.3\""), "{said}");
     assert!(
-        message.contains("clax@1.0 serves no window.claude"),
-        "{message}"
+        said.contains("`await window.claude.use(\"x\")` becomes `window.clax.x` once `await clax.x.available` is true"),
+        "{said}"
     );
-    assert!(
-        message.contains("`await window.claude.use(\"x\")` becomes `window.clax.x` once `await clax.x.available` is true"),
-        "{message}"
-    );
-    let list: serde_json::Value = ts.get("/api/artifacts").await.json().await.unwrap();
-    assert_eq!(list["artifacts"], json!([]), "nothing is published");
+    let html = ts.site_get(aid, "/_clax/v/1/").await.text().await.unwrap();
+    assert!(html.contains("data-contract=\"0.3.0\""), "{html}");
+    // A publish that declares its root is told nothing.
+    let (s, v) = publish_body(
+        &ts,
+        None,
+        0,
+        json!({"title": "Named", "contract": "claude@0.3", "files": {"index.html": page}}),
+    )
+    .await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(v["artifact"]["contract_version"], "0.3.0", "{v}");
+    assert!(v.get("warnings").is_none(), "{v}");
 }
 
 #[tokio::test]
@@ -556,7 +582,7 @@ async fn a_legacy_page_moved_by_the_contract_argument_alone_is_warned_of_its_car
 }
 
 #[tokio::test]
-async fn a_legacy_pages_own_publish_is_refused_and_its_version_still_served_legacy() {
+async fn a_legacy_pages_own_publish_stays_on_the_legacy_root() {
     let ts = TestServer::spawn().await;
     let a = ts
         .publish("Poll", &[("index.html", "<!doctype html><body>0</body>")])
@@ -575,18 +601,26 @@ async fn a_legacy_pages_own_publish_is_refused_and_its_version_still_served_lega
         .send()
         .await
         .unwrap();
-    assert_eq!(res.status(), 400);
+    assert_eq!(res.status(), 201);
     let v: serde_json::Value = res.json().await.unwrap();
-    assert_eq!(v["error"]["code"], "contract_required", "{v}");
-    // Its previous version was served window.claude, which clax@1.0 is not.
-    let message = v["error"]["message"].as_str().unwrap();
-    assert!(
-        message.contains("clax@1.0 serves no window.claude"),
-        "{message}"
-    );
-    // The version stays as it was published: served legacy.
-    let html = ts.site_get(&aid, "/_clax/v/1/").await.text().await.unwrap();
-    assert!(html.contains("data-contract=\"0.3.0\""), "{html}");
+    assert_eq!(v["artifact"]["contract_version"], "0.3.0", "{v}");
+    // The new version names the root it carries, and both are served
+    // window.claude.
+    let written: serde_json::Value = version_file(&ts, &aid, 2, "clax.json")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(written["contract"], "claude@0.3", "{written}");
+    for n in [1, 2] {
+        let html = ts
+            .site_get(&aid, &format!("/_clax/v/{n}/"))
+            .await
+            .text()
+            .await
+            .unwrap();
+        assert!(html.contains("data-contract=\"0.3.0\""), "{n}: {html}");
+    }
 }
 
 async fn patch(ts: &TestServer, aid: &str, body: serde_json::Value) -> reqwest::Response {
@@ -847,8 +881,6 @@ async fn a_publish_with_clax_json_declares_from_it() {
             "{\"contract\": \"clax@1.0\", \"capabilities\": {\"comments\": {\"composer_only\": 1}}}",
             "invalid_capabilities",
         ),
-        // A manifest that names no root contract, which is never rewritten.
-        ("{\"capabilities\": {}}", "contract_required"),
     ] {
         let (s, v) = publish_body(
             &ts,
@@ -932,7 +964,7 @@ async fn a_declaration_this_clax_does_not_serve_is_refused() {
             "db",
         ),
         (
-            json!({"capabilities": {"db": {"version": "1.0"}}}),
+            json!({"contract": "claude@0.3", "capabilities": {"db": {"version": "1.0"}}}),
             "invalid_manifest",
             "contract",
         ),
@@ -958,12 +990,14 @@ async fn a_declaration_this_clax_does_not_serve_is_refused() {
     }
     let list: serde_json::Value = ts.get("/api/artifacts").await.json().await.unwrap();
     assert_eq!(list["artifacts"], json!([]), "nothing is published");
-    // The argument and the file must agree, as capabilities must.
+    // The argument and the root the file names must agree, as capabilities
+    // must (a file that names none takes the argument's).
     let (s, v) = publish_body(
         &ts,
         None,
         0,
-        json!({"contract": "clax@1.0", "files": page(json!({"capabilities": {}}))}),
+        json!({"contract": "clax@1.0",
+            "files": page(json!({"contract": "claude@0.3", "capabilities": {}}))}),
     )
     .await;
     assert_eq!(
@@ -1097,31 +1131,38 @@ async fn clax_json_carries_forward_when_a_publish_names_neither() {
             .to_vec(),
         clax_core::manifest::render(&manifest(json!({"db": {}})))
     );
-    // Removing the file would leave the version no root contract.
+    // A manifest that names no root contract has the carried one written
+    // into it.
     let (s, v) = publish_body(
         &ts,
         Some(&aid),
         2,
-        json!({"files": {"index.html": {"content": "<p>3"}, "clax.json": null}}),
+        json!({"files": {"index.html": {"content": "<p>3"},
+            "clax.json": {"content": "{\"capabilities\": {\"db\": {}}}"}}}),
     )
     .await;
+    assert_eq!(s, 201, "{v}");
     assert_eq!(
-        (s, v["error"]["code"].as_str()),
-        (400, Some("contract_required")),
-        "{v}"
+        version_file(&ts, &aid, 3, "clax.json")
+            .await
+            .bytes()
+            .await
+            .unwrap()
+            .to_vec(),
+        clax_core::manifest::render(&manifest(json!({"db": {}})))
     );
     // A capabilities argument alone is written into it with the carried root.
     let (s, v) = publish_body(
         &ts,
         Some(&aid),
-        2,
-        json!({"capabilities": {"user": {}}, "files": {"index.html": {"content": "<p>3"}}}),
+        3,
+        json!({"capabilities": {"user": {}}, "files": {"index.html": {"content": "<p>4"}}}),
     )
     .await;
     assert_eq!(s, 201, "{v}");
     assert_eq!(v["artifact"]["capabilities"], json!({"user": {}}), "{v}");
     assert_eq!(
-        version_file(&ts, &aid, 3, "clax.json")
+        version_file(&ts, &aid, 4, "clax.json")
             .await
             .bytes()
             .await
@@ -1181,7 +1222,7 @@ async fn a_clax_json_from_before_manifests_owns_nothing() {
     // PATCH declares as for a page without one.
     let res = patch(&ts, &aid, json!({"capabilities": {"db": {}}})).await;
     assert_eq!(res.status(), 200);
-    // A publish naming neither would carry it, and with it no root contract.
+    // A publish naming neither carries it as it is, the page's own file.
     let (s, v) = publish_body(
         &ts,
         Some(&aid),
@@ -1189,22 +1230,27 @@ async fn a_clax_json_from_before_manifests_owns_nothing() {
         json!({"files": {"index.html": {"content": "<p>2</p>"}}}),
     )
     .await;
+    assert_eq!(s, 201, "{v}");
     assert_eq!(
-        (s, v["error"]["code"].as_str()),
-        (400, Some("contract_required")),
-        "{v}"
+        version_file(&ts, &aid, 2, "clax.json")
+            .await
+            .bytes()
+            .await
+            .unwrap()
+            .to_vec(),
+        br#"{"theme": "dark"}"#
     );
     // Declaring writes over it.
     let (s, v) = publish_body(
         &ts,
         Some(&aid),
-        1,
+        2,
         json!({"contract": "clax@1.0", "capabilities": {"db": {}}, "files": {"index.html": {"content": "<p>3</p>"}}}),
     )
     .await;
     assert_eq!(s, 201, "{v}");
     assert_eq!(
-        version_file(&ts, &aid, 2, "clax.json")
+        version_file(&ts, &aid, 3, "clax.json")
             .await
             .bytes()
             .await

@@ -57,9 +57,9 @@
 //! `invalid_capabilities`), and so does a change of the declaration, its
 //! capabilities or its root contract, by a pusher who does not administer
 //! the artifact (`admin_only`): its maker,
-//! and on a local Clax the owner ([`Store::set_hosted`]). So does a commit
-//! whose tree has no `clax.json` naming a root contract
-//! (`contract_required`), as every new version declares one. The note is the commit's message,
+//! and on a local Clax the owner ([`Store::set_hosted`]). A commit
+//! whose tree has no `clax.json` naming a root contract is a version of
+//! the legacy root, as its tree is the version. The note is the commit's message,
 //! after a line saying so when the commit does not simply follow the
 //! version below it.
 
@@ -226,7 +226,6 @@ impl Store {
                         | "invalid_manifest"
                         | "invalid_capabilities"
                         | "contract_unsupported"
-                        | "contract_required"
                         | "admin_only"),
                     message,
                 }) => {
@@ -591,7 +590,7 @@ impl Store {
     }
 }
 
-/// `e`, when it is a pushed commit's `contract_required` or `admin_only`
+/// `e`, when it is a pushed commit's `admin_only`
 /// and the artifact's capabilities are `stored` in no `clax.json` of the
 /// version below, with the `clax.json` that names `clax@1.0` and keeps
 /// them appended, so the pusher can write it.
@@ -599,7 +598,7 @@ fn naming_stored_caps(e: CoreError, stored: Option<&serde_json::Value>) -> CoreE
     match (e, stored) {
         (
             CoreError::Invalid {
-                code: code @ ("contract_required" | "admin_only"),
+                code: code @ "admin_only",
                 message,
             },
             Some(caps),

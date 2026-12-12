@@ -181,8 +181,8 @@ impl Store {
             .filter(|t| !t.trim().is_empty())
             .unwrap_or_else(|| "Untitled".to_string());
         let caps = p.capabilities.clone().unwrap_or(serde_json::json!({}));
-        // A draft's version 1 declares its own root, as any new version
-        // does (`contract_required`): of an app or not, it inherits none.
+        // A draft's version 1 names its own root, as any artifact's does:
+        // of an app or not, it inherits none.
         let contract = super::artifacts::stored_contract(p.contract);
         self.with_tx(|tx| {
             tx.execute(
@@ -570,7 +570,7 @@ mod tests {
     }
 
     #[test]
-    fn a_draft_declares_its_own_root_contract_and_inherits_none() {
+    fn a_draft_names_its_own_root_contract_and_inherits_none() {
         let (_d, st) = store();
         let (app, _) = st
             .create_artifact(DAEMON, publish("App", None), None)
@@ -579,13 +579,10 @@ mod tests {
         for of in [Some(&app), None] {
             let mut undeclared = publish("Draft", None);
             undeclared.contract = None;
-            assert!(matches!(
-                st.create_draft(DAEMON, of, undeclared),
-                Err(CoreError::Invalid {
-                    code: "contract_required",
-                    ..
-                })
-            ));
+            // Declaring none, it is given the one its page calls for,
+            // whatever the app it is of declares.
+            let d = st.create_draft(DAEMON, of, undeclared).unwrap();
+            assert_eq!(d.artifact.contract_version, "clax@1.0");
             let d = st.create_draft(DAEMON, of, publish("Draft", None)).unwrap();
             assert_eq!(d.artifact.contract_version, "clax@1.0");
         }
