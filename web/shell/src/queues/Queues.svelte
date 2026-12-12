@@ -52,17 +52,17 @@
   /** Follows a plain click on a link to another of the page's views in place. */
   function nav(e: MouseEvent) {
     const a = e.currentTarget as HTMLAnchorElement;
-    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || a.target) return;
+    if (e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || a.target) return;
     e.preventDefault();
     const href = a.getAttribute("href")!;
-    if (href !== `${location.pathname}${location.search}`) history.pushState(null, "", href);
+    if (href !== location.pathname + location.search) history.pushState(null, "", href);
     moved();
-    window.scrollTo?.(0, 0);
+    scrollTo?.(0, 0);
   }
   /** The address changed: show its view, the list counted afresh. */
   function moved() {
     path = location.pathname;
-    if (route.view === "list") count();
+    if (route.view === "list") void count();
   }
 
   async function load() {
@@ -70,11 +70,10 @@
     try {
       queues = (await api.listQueues()).queues;
       loadError = null;
+      if (route.view === "list") await count();
     } catch (x) {
       loadError = `Could not load the queues: ${refusal(x)}`;
-      return;
     }
-    if (route.view === "list") count();
   }
   /** Fetches the pending queue requests; a refusal (an older daemon has no such route) leaves none. */
   async function loadRequests() {
@@ -83,9 +82,7 @@
   /** A request decided on its card: an approval made a queue, so the list is fetched again. */
   const decided = (r: QueueRequest) => { if (r.status === "approved") void load(); };
   /** Counts each queue's reports by state, for the list. */
-  function count() {
-    for (const q of queues ?? []) void countReports(c => api.reportPage(q.id, c)).then(c => { counts[q.id] = c; }, () => { counts[q.id] = "failed"; });
-  }
+  const count = () => Promise.all((queues ?? []).map(q => countReports(c => api.reportPage(q.id, c)).then(c => { counts[q.id] = c; }, () => { counts[q.id] = "failed"; })));
 
   async function save(f: api.QueueFields, q?: api.Queue): Promise<string | null> {
     try {
@@ -112,19 +109,19 @@
     await load();
   }
   const open = (what: string) => { editing = what; status = ""; error = null; };
-  const seeText = (q: api.Queue) => (q.reporters_see === "all" ? "Reporters see every report" : "Reporters see their own reports");
+  const seeText = (q: api.Queue) => `Reporters see ${q.reporters_see === "all" ? "every report" : "their own reports"}`;
 
   $effect(() => {
-    if (route.view === "list") document.title = "Queues · Clax";
-    else if (route.view === "queue") document.title = `${current?.name ?? "Queue"} · Queues · Clax`;
+    if (route.view !== "report") document.title = `${route.view === "list" ? "Queues" : `${current?.name ?? "Queue"} · Queues`} · Clax`;
   });
 
+  const refresh = () => Promise.all([load(), loadRequests()]);
+
   onMount(() => {
-    void Promise.all([load(), loadRequests()]).then(() => p.onready?.());
-    const back = () => moved();
-    addEventListener("popstate", back);
-    const off = p.stream?.watch(["gallery"], e => { if (e.type === "ready" || e.type === "resync") { void load(); void loadRequests(); } });
-    return () => { removeEventListener("popstate", back); off?.(); };
+    void refresh().then(() => p.onready?.());
+    addEventListener("popstate", moved);
+    const off = p.stream?.watch(["gallery"], e => { if (e.type === "ready" || e.type === "resync") void refresh(); });
+    return () => { removeEventListener("popstate", moved); off?.(); };
   });
 </script>
 

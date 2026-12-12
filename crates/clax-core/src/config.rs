@@ -866,39 +866,62 @@ impl HomeConfig {
         Ok(t)
     }
 
-    /// `[feedback]`: the instance's own feedback integration (spec
-    /// 2026-10-29-feedback-loop-design §10.2), `None` when absent. A
-    /// relative `service_grant_file` is the home's (beside
-    /// `config.toml`).
+    /// `[feedback]`: how this daemon files problem reports about Clax itself
+    /// (spec 2026-10-29-feedback-loop-design §10.2). Returns
+    /// [`FeedbackMode::Own`] when absent (or empty / `enabled = true` with no
+    /// explicit queue), [`FeedbackMode::Off`] when `enabled = false`, and
+    /// [`FeedbackMode::Configured`] when a queue and service grant file are
+    /// named. A relative `service_grant_file` is resolved against the home
+    /// (beside `config.toml`).
     ///
     /// # Errors
     /// `Invalid { code: "bad_config" }` naming the file and `[feedback]`
     /// when it is not a table, has an unknown key or a mistyped value,
-    /// lacks `queue` or `service_grant_file`, either is empty, or `origin`
-    /// is not an https origin (http on localhost).
-    pub fn feedback(&self) -> Result<Option<FeedbackConfig>> {
+    /// names any configured key without both `queue` and `service_grant_file`
+    /// (or either is empty), or `instance` / `origin` is not an `https://`
+    /// origin (or `http://` on localhost, `127.0.0.1` or `[::1]`).
+    pub fn feedback(&self) -> Result<FeedbackMode> {
         if self.value("feedback").is_none() {
-            return Ok(None);
+            return Ok(FeedbackMode::Own);
         }
         let t: FeedbackTable = self.table("feedback")?;
+        if t.enabled == Some(false) {
+            return Ok(FeedbackMode::Off);
+        }
+        if t.queue.is_none()
+            && t.service_grant_file.is_none()
+            && t.instance.is_none()
+            && t.origin.is_none()
+        {
+            return Ok(FeedbackMode::Own);
+        }
         let bad = |key: &str, what: &str| self.bad(&format!("feedback.{key}"), "[feedback]", what);
-        let queue = t.queue.trim().to_string();
-        if queue.is_empty() {
-            return Err(bad("queue", "queue is empty"));
-        }
-        if t.service_grant_file.trim().is_empty() {
-            return Err(bad("service_grant_file", "service_grant_file is empty"));
-        }
+        let queue = match t.queue.as_deref().map(str::trim) {
+            None => return Err(bad("queue", "queue is missing")),
+            Some("") => return Err(bad("queue", "queue is empty")),
+            Some(q) => q.to_string(),
+        };
+        let grant_raw = match t.service_grant_file.as_deref().map(str::trim) {
+            None => return Err(bad("service_grant_file", "service_grant_file is missing")),
+            Some("") => return Err(bad("service_grant_file", "service_grant_file is empty")),
+            Some(p) => p,
+        };
+        let origin_rule =
+            "must be an https:// origin with no path, or http:// on localhost, 127.0.0.1 or [::1]";
+        let instance = match t.instance {
+            None => None,
+            Some(i) => Some(
+                hosted_origin(&i)
+                    .ok_or_else(|| bad("instance", &format!("instance {origin_rule}")))?,
+            ),
+        };
         let origin = match t.origin {
             None => None,
-            Some(o) => Some(hosted_origin(&o).ok_or_else(|| {
-                bad(
-                    "origin",
-                    "origin must be an https:// origin with no path, or http:// on localhost, 127.0.0.1 or [::1]",
-                )
-            })?),
+            Some(o) => Some(
+                hosted_origin(&o).ok_or_else(|| bad("origin", &format!("origin {origin_rule}")))?,
+            ),
         };
-        let file = PathBuf::from(t.service_grant_file.trim());
+        let file = PathBuf::from(grant_raw);
         let service_grant_file = if file.is_absolute() {
             file
         } else {
@@ -906,9 +929,10 @@ impl HomeConfig {
                 .parent()
                 .map_or_else(|| file.clone(), |home| home.join(&file))
         };
-        Ok(Some(FeedbackConfig {
+        Ok(FeedbackMode::Configured(FeedbackConfig {
             queue,
             service_grant_file,
+            instance,
             origin,
         }))
     }
@@ -918,9 +942,27 @@ impl HomeConfig {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FeedbackTable {
-    queue: String,
-    service_grant_file: String,
+    enabled: Option<bool>,
+    instance: Option<String>,
+    queue: Option<String>,
+    service_grant_file: Option<String>,
     origin: Option<String>,
+}
+
+/// `[feedback]`: how this daemon files problem reports about Clax itself
+/// ([`HomeConfig::feedback`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FeedbackMode {
+    /// No explicit queue configured and `enabled` is not `false`: hosted
+    /// instances and local HTTP daemons lazily create their own
+    /// `clax-feedback` queue and service grant.
+    Own,
+    /// Explicitly disabled (`[feedback] enabled = false` or
+    /// `CLAX_FEEDBACK__ENABLED=false`).
+    Off,
+    /// Explicitly configured queue and service grant, optionally targeting an
+    /// upstream Clax instance.
+    Configured(FeedbackConfig),
 }
 
 /// `[feedback]`: the queue the instance's people report problems with Clax
@@ -934,6 +976,10 @@ pub struct FeedbackConfig {
     /// `POST /api/queues/<qid>/service-grants` answers them), resolved
     /// against the home.
     pub service_grant_file: PathBuf,
+    /// `instance`: the Clax instance base URL to load the overlay from and
+    /// file reports to (for example `https://clax.dev`); by default this
+    /// daemon's own origin.
+    pub instance: Option<String>,
     /// `origin`: the origin reporter tokens are minted for; by default a
     /// hosted daemon's public origin, else the daemon's browser address.
     pub origin: Option<String>,
@@ -3112,34 +3158,84 @@ mod tests {
 
     #[test]
     fn feedback_names_a_queue_and_a_grant_file_beside_the_config() {
-        assert_eq!(with("").feedback().unwrap(), None);
+        assert_eq!(with("").feedback().unwrap(), FeedbackMode::Own);
+        assert_eq!(with("[feedback]\n").feedback().unwrap(), FeedbackMode::Own);
+        assert_eq!(
+            with("[feedback]\nenabled = true\n").feedback().unwrap(),
+            FeedbackMode::Own
+        );
+        assert_eq!(
+            with("[feedback]\nenabled = false\n").feedback().unwrap(),
+            FeedbackMode::Off
+        );
+        assert_eq!(
+            under("", &[("CLAX_FEEDBACK__ENABLED", "false")])
+                .feedback()
+                .unwrap(),
+            FeedbackMode::Off
+        );
+        assert_eq!(
+            under(
+                "[feedback]\nqueue = \"q1\"\nservice_grant_file = \"g.json\"\n",
+                &[("CLAX_FEEDBACK__ENABLED", "false")],
+            )
+            .feedback()
+            .unwrap(),
+            FeedbackMode::Off
+        );
         let c = under(
             "[feedback]\nqueue = \"q1\"\nservice_grant_file = \"feedback-grant.json\"\n",
             &[],
         );
         assert_eq!(
             c.feedback().unwrap(),
-            Some(FeedbackConfig {
+            FeedbackMode::Configured(FeedbackConfig {
                 queue: "q1".into(),
                 service_grant_file: PathBuf::from("/h/feedback-grant.json"),
+                instance: None,
                 origin: None,
             })
         );
         let c = under(
-            "[feedback]\nqueue = \"q1\"\nservice_grant_file = \"/etc/g.json\"\norigin = \"http://localhost:7481/\"\n",
+            "[feedback]\ninstance = \"https://clax.dev/\"\nqueue = \"q1\"\nservice_grant_file = \"/etc/g.json\"\norigin = \"http://localhost:7481/\"\n",
             &[],
         );
-        let f = c.feedback().unwrap().unwrap();
-        assert_eq!(f.service_grant_file, PathBuf::from("/etc/g.json"));
-        assert_eq!(f.origin.as_deref(), Some("http://localhost:7481"));
+        assert_eq!(
+            c.feedback().unwrap(),
+            FeedbackMode::Configured(FeedbackConfig {
+                queue: "q1".into(),
+                service_grant_file: PathBuf::from("/etc/g.json"),
+                instance: Some("https://clax.dev".into()),
+                origin: Some("http://localhost:7481".into()),
+            })
+        );
+        let c = under(
+            "[feedback]\nqueue = \"q1\"\nservice_grant_file = \"g.json\"\n",
+            &[("CLAX_FEEDBACK__INSTANCE", "https://clax.dev")],
+        );
+        assert_eq!(
+            c.feedback().unwrap(),
+            FeedbackMode::Configured(FeedbackConfig {
+                queue: "q1".into(),
+                service_grant_file: PathBuf::from("/h/g.json"),
+                instance: Some("https://clax.dev".into()),
+                origin: None,
+            })
+        );
         for bad in [
             "feedback = 1\n",
+            "[feedback]\nenabled = \"no\"\n",
             "[feedback]\nqueue = \"q1\"\n",
             "[feedback]\nservice_grant_file = \"g.json\"\n",
+            "[feedback]\ninstance = \"https://clax.dev\"\n",
+            "[feedback]\norigin = \"http://localhost:7481\"\n",
             "[feedback]\nqueue = \" \"\nservice_grant_file = \"g.json\"\n",
             "[feedback]\nqueue = \"q1\"\nservice_grant_file = \"\"\n",
             "[feedback]\nqueue = \"q1\"\nservice_grant_file = \"g.json\"\nother = 1\n",
             "[feedback]\nqueue = \"q1\"\nservice_grant_file = \"g.json\"\norigin = \"http://example.com\"\n",
+            "[feedback]\nqueue = \"q1\"\nservice_grant_file = \"g.json\"\ninstance = \"http://clax.dev\"\n",
+            "[feedback]\nqueue = \"q1\"\nservice_grant_file = \"g.json\"\ninstance = \"https://clax.dev/path\"\n",
+            "[feedback]\nqueue = \"q1\"\nservice_grant_file = \"g.json\"\ninstance = \"https://clax.dev?x=1\"\n",
         ] {
             let e = under(bad, &[]).feedback().unwrap_err().to_string();
             assert!(e.contains("[feedback]"), "{bad}: {e}");

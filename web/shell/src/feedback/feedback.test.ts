@@ -307,4 +307,18 @@ describe("the shell's feedback", () => {
     flush(() => fake.badge(0));
     expect(m.root.querySelector(".fb-count")).toBeNull();
   });
+
+  it("closing the running feedback clears the shell menu, key rows, and reportKey", async () => {
+    stubFetch({ "GET /_app/feedback/config": CONFIG });
+    const fake = fakeClax();
+    (window as { Clax?: unknown }).Clax = fake.Clax;
+    const s = await booted();
+    expect(s.reportKey.current).not.toBeNull();
+    expect(s.feedbackMenu.current).not.toBeNull();
+    s.feedback.current!.close();
+    expect(s.feedback.current).toBeNull();
+    expect(s.reportKey.current).toBeNull();
+    expect(s.feedbackMenu.current).toBeNull();
+    expect(s.feedbackKeyRows()).toEqual([]);
+  });
 });

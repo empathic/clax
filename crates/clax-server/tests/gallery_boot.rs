@@ -246,6 +246,11 @@ async fn a_local_owners_navigation_gets_no_block_and_a_proven_load_never_the_tok
     let html = res.text().await.unwrap();
     assert!(block(&html).is_none(), "no block: {html}");
     assert!(!html.contains(MARK) && !html.contains("Secret plans"));
+    // Pre-warm `/_app/feedback/config` before the gallery block is built: on a
+    // local daemon's first request it creates `clax-feedback`, which races
+    // `GET /api/viewers/me`'s `queues.member` count inside `gallery::assemble`.
+    let (status, cfg) = fetched(&ts, "/_app/feedback/config", &ts.owner_cookie()).await;
+    assert_eq!((status, &cfg["enabled"]), (200, &json!(true)), "{cfg}");
     // A load that names the proof (the in-process app's, or a test's).
     let html = local(&ts, "/", &ts.owner_cookie())
         .await
@@ -254,6 +259,7 @@ async fn a_local_owners_navigation_gets_no_block_and_a_proven_load_never_the_tok
         .unwrap();
     let b = block(&html).unwrap();
     assert_eq!(b["viewer"]["viewer"]["owner"], true, "{b}");
+    assert_eq!(b["feedback"]["enabled"], true, "{b}");
     assert_eq!(b["inbox"], true, "the owner's browser");
     assert_eq!(b["artifacts"]["artifacts"][0]["title"], "Secret plans");
     assert_fields_are_the_routes(&ts, &b, &ts.owner_cookie(), true).await;
@@ -284,7 +290,10 @@ async fn the_owners_pages_carry_the_inbox_summary_and_the_gallery_its_open_quest
     assert_eq!(asked.status(), 201);
     let qid = asked.json::<Value>().await.unwrap()["question"]["id"].clone();
     let cookie = ts.owner_cookie();
+    let (status, cfg) = fetched(&ts, "/_app/feedback/config", &cookie).await;
+    assert_eq!((status, &cfg["enabled"]), (200, &json!(true)), "{cfg}");
     let b = block(&local(&ts, "/", &cookie).await.text().await.unwrap()).unwrap();
+    assert_eq!(b["feedback"]["enabled"], true, "{b}");
     assert_fields_are_the_routes(&ts, &b, &cookie, true).await;
     assert_eq!(b["summary"]["unread"], 1, "{b}");
     assert_eq!(b["summary"]["questions"][0]["id"], qid);
