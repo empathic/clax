@@ -5,10 +5,12 @@
   // (`inspect/`) show them: its narration, each script as a card (its
   // title, its code, every `clax` call it made with how it went and how
   // long it took, its logs and its output), collapsed except the live one and
-  // any that failed; its end (Done with its summary and Sources, Gave up,
+  // any that failed, its code formatted and coloured (`code.ts`) unless
+  // Raw, one switch for every card, shows it as the script wrote it; its end (Done with its summary and Sources, Gave up,
   // or Stopped with how a failed model call failed). Every string in it is
   // the model's, a script's or a page's: shown as text.
   import type { BotRun, BotStep } from "./api";
+  import { type Run, format } from "./code";
   import { callCost, openByDefault, tail, turnActivity, webSource } from "./model";
   import ModelError from "./ModelError.svelte";
 
@@ -22,6 +24,11 @@
     empty?: string | null;
   } = $props();
   const callsLine = (s: BotStep) => { const c = s.calls ?? []; const ms = c.reduce((n, x) => n + x.ms, 0); return s.status === "running" ? `running · ${c.length} call${c.length === 1 ? "" : "s"}` : `${c.length} call${c.length === 1 ? "" : "s"} · ${ms} ms`; };
+  // Whether the scripts' code is shown as written, not formatted.
+  let raw = $state(false);
+  // Each script's code formatted once: a finished step's code never changes.
+  const formatted = new Map<string, Run[]>();
+  const runsOf = (code: string) => { let r = formatted.get(code); if (!r) formatted.set(code, r = format(code)); return r; };
   const output = (s: BotStep) => (s.value === undefined ? null : typeof s.value === "string" ? s.value : JSON.stringify(s.value, null, 2));
 </script>
 
@@ -35,7 +42,10 @@
       {:else if s.kind === "script"}
         <details open={openByDefault(s) || !!s.error}>
           <summary><span class="t">{s.title ?? "Script"}</span><span class="meta">{callsLine(s)}</span>{#if s.error}<span class="bad">failed</span>{/if}</summary>
-          {#if s.code}<pre class="code" aria-label="Code"><code>{s.code}</code></pre>{/if}
+          {#if s.code}
+            <p class="codeh"><span>Code</span><button type="button" class="ghost" aria-pressed={raw} onclick={() => { raw = !raw; }}>Raw</button></p>
+            <pre class="code" aria-label="Code"><code>{#if raw}{s.code}{:else}{#each runsOf(s.code) as r, i (i)}{#if r.k}<span class={r.k}>{r.t}</span>{:else}{r.t}{/if}{/each}{/if}</code></pre>
+          {/if}
           {#if s.calls?.length}
             <ul class="calls" aria-label="Calls">
               {#each s.calls as c, i (i)}<li class:bad={!c.ok}><span aria-label={c.ok ? "ok" : "failed"}>{c.ok ? "✓" : "✗"}</span> <code>{c.op}</code>{#if c.web?.query ?? c.web?.url ?? c.target}{" "}<span class="tg">{c.web?.query ?? c.web?.url ?? c.target}</span>{/if}{#if webSource(c.web?.source)}{" "}<span class="src">{webSource(c.web?.source)}</span>{/if}{#if callCost(c.cost_milli)}{" "}<span class="cc">{callCost(c.cost_milli)}</span>{/if}<span class="ms">{c.ms} ms</span>{#if c.error}<span class="ce">{c.error}</span>{/if}</li>{/each}
@@ -82,6 +92,13 @@
     .rsteps .bad { color: var(--danger); }
     .rsteps summary .bad { font-size: 12px; font-weight: 600; }
     .rsteps pre { margin: 0 10px 8px; font: 12px/1.5 var(--mono); background: var(--hover); border: 1px solid var(--border); border-radius: var(--radius-xs); padding: 6px 8px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; }
+    .rsteps .codeh { display: flex; align-items: center; justify-content: space-between; margin: 0 10px 4px; font-size: 12px; color: var(--muted); }
+    .rsteps .codeh button { min-height: 24px; padding: 2px 8px; font-size: 12px; color: var(--muted); border-color: var(--border); }
+    .rsteps .codeh button[aria-pressed="true"] { background: var(--hover); color: var(--fg); border-color: var(--border-hover); }
+    .rsteps .code .kw { color: var(--tag-purple-fg); }
+    .rsteps .code .str { color: var(--tag-green-fg); }
+    .rsteps .code .num { color: var(--tag-blue-fg); }
+    .rsteps .code .com { color: var(--muted); font-style: italic; }
     .rsteps .calls { list-style: none; margin: 0 10px 8px; padding: 0; display: grid; gap: 2px; font-size: 12.5px; }
     .rsteps .calls li { display: flex; flex-wrap: wrap; gap: 0 6px; align-items: baseline; }
     .rsteps .calls li > span:first-child { color: var(--agent-ink); }
