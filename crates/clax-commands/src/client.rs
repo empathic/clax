@@ -199,6 +199,9 @@ pub struct Client {
     /// ([`Client::send_confirming`]); true but for
     /// [`Client::returning_held_decisions`].
     wait_held: bool,
+    /// An instance reached at its URL with a bearer token
+    /// ([`Client::for_instance`]): its pages are at `base`.
+    instance: bool,
 }
 
 /// Writes `line` to stderr: where the CLI says what it waits on, so its
@@ -740,6 +743,38 @@ impl Client {
             signed: None,
             tell: tell_stderr,
             wait_held: true,
+            instance: false,
+        }
+    }
+
+    /// A client of the instance at `base` (`https://clax.example`) that
+    /// sends `token` as its bearer: a queue consumer's token, or a `clax
+    /// remote` sign-in's agent token.
+    pub fn for_instance(base: &str, token: &str) -> Client {
+        let base = base.trim_end_matches('/').to_string();
+        let url = reqwest::Url::parse(&base).ok();
+        let port = url.as_ref().and_then(|u| u.port_or_known_default());
+        Client {
+            token: token.to_string(),
+            info: DaemonInfo {
+                port: port.unwrap_or(80),
+                pid: 0,
+                token: String::new(),
+                started_at: String::new(),
+                bind: String::new(),
+                version: "remote".into(),
+                exe: None,
+                commit: None,
+            },
+            base,
+            http: http(),
+            via: None,
+            agent: crate::channel::from_process(),
+            remote: None,
+            signed: None,
+            tell: tell_stderr,
+            wait_held: true,
+            instance: true,
         }
     }
 
@@ -773,6 +808,7 @@ impl Client {
             signed: Some(crate::remote::SignedClient::new(signer)),
             tell: tell_stderr,
             wait_held: true,
+            instance: false,
         }
     }
 
@@ -1530,7 +1566,7 @@ impl Client {
     }
 
     pub fn browser_url(&self, path: &str) -> String {
-        if self.signed.is_some() {
+        if self.signed.is_some() || self.instance {
             return format!("{}{path}", self.base);
         }
         format!(

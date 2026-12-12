@@ -122,3 +122,15 @@ export const listGrants = (qid: string) => call<{ grants: ServiceGrant[] }>(`${q
 export const createGrant = (qid: string, name: string, origins?: string[]) => call<ServiceGrantCreated>(`${q(qid)}/service-grants`, "POST", origins ? { name, origins } : { name });
 /** Revokes a service grant, which ends every reporter token it minted. */
 export const revokeGrant = (qid: string, gid: string) => call<unknown>(`${q(qid)}/service-grants/${e(gid)}`, "DELETE");
+/** How a consumer takes reports: `auto` is offered those sent to no one as well as its own, `manual` only those sent to it. */
+export type ConsumerMode = "auto" | "manual";
+/** A queue's consumer, as listed: never its token. */
+export type Consumer = { id: string; queue_id: string; name: string; mode: ConsumerMode; created_at: string };
+export const listConsumers = (qid: string) => call<{ consumers: Consumer[] }>(`${q(qid)}/consumers`);
+/** Makes a consumer; its token is in this answer alone. */
+export const createConsumer = (qid: string, name: string, mode: ConsumerMode) => call<{ consumer: Consumer; token: string }>(`${q(qid)}/consumers`, "POST", { name, mode });
+export const setConsumerMode = (qid: string, kid: string, mode: ConsumerMode) => call<{ consumer: Consumer }>(`${q(qid)}/consumers/${e(kid)}`, "PATCH", { mode });
+/** Deletes a consumer, which ends its token. */
+export const deleteConsumer = (qid: string, kid: string) => call<unknown>(`${q(qid)}/consumers/${e(kid)}`, "DELETE");
+/** Sends the report to consumer `kid`, or to no one with null. */
+export const sendReport = (qid: string, tid: string, kid: string | null) => call<{ report: Report }>(`${r(qid, tid)}/send`, "POST", { consumer: kid });

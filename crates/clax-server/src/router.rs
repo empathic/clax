@@ -8,10 +8,10 @@ use crate::routes::{
     admin, analytics, app_bundles, app_drafts, approvals, artifacts, assets, audit_trail, bot,
     client_imports, confirmations, connect, content, discovery, docs, drafts, extension, feedback,
     git_token, grants, health, inbox, jobs, live, live_layers, login, mcp_http, passkeys, people,
-    perf, permissions, questions, queue_agent, queue_reporter, queue_requests, queues, remote_apps,
-    remote_artifacts, remote_requests, remotes, resolve, room, sample, sessions, settings,
-    site_signin, sites, snapshot, stream, surface, tags, threads, token, toolpath, viewers,
-    watches, working,
+    perf, permissions, questions, queue_agent, queue_consumers, queue_reporter, queue_requests,
+    queues, remote_apps, remote_artifacts, remote_requests, remotes, resolve, room, sample,
+    sessions, settings, site_signin, sites, snapshot, stream, surface, tags, threads, token,
+    toolpath, viewers, watches, working,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::routes::{bot_content, bot_joins, bot_messages, bot_surfaces, events, mcp, net};
@@ -182,6 +182,14 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
             "/api/queues/{qid}/service-grants/{gid}",
             delete(queues::revoke_grant),
         )
+        .route(
+            "/api/queues/{qid}/consumers",
+            get(queue_consumers::list).post(queues::create_consumer),
+        )
+        .route(
+            "/api/queues/{qid}/consumers/{kid}",
+            patch(queues::patch_consumer).delete(queues::delete_consumer),
+        )
         // Queue requests: an agent asks, its person answers
         // (`routes::queue_requests`); its read waits below, outside the
         // request timeout.
@@ -251,6 +259,53 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
         .route(
             "/api/queues/{qid}/reports/{tid}/comments/{cid}/clip",
             get(queue_agent::comment_clip),
+        )
+        .route(
+            "/api/queues/{qid}/reports/{tid}/send",
+            post(queue_agent::send),
+        )
+        // A queue's consumers at work, under a member's own credentials; a
+        // consumer's token reaches the same handlers in front of the
+        // credential layers (`queue_consumers::token_router`).
+        .route(
+            "/api/queues/{qid}/consumers/{kid}/reports/{tid}",
+            get(queue_consumers::get_one),
+        )
+        .route(
+            "/api/queues/{qid}/consumers/{kid}/reports/{tid}/clip",
+            get(queue_consumers::clip),
+        )
+        .route(
+            "/api/queues/{qid}/consumers/{kid}/reports/{tid}/comments/{cid}/clip",
+            get(queue_consumers::comment_clip),
+        )
+        .route(
+            "/api/queues/{qid}/consumers/{kid}/reports/{tid}/diagnostics",
+            get(queue_consumers::diagnostics),
+        )
+        .route(
+            "/api/queues/{qid}/consumers/{kid}/reports/{tid}/claim",
+            post(queue_consumers::claim),
+        )
+        .route(
+            "/api/queues/{qid}/consumers/{kid}/reports/{tid}/renew",
+            post(queue_consumers::renew),
+        )
+        .route(
+            "/api/queues/{qid}/consumers/{kid}/reports/{tid}/release",
+            post(queue_consumers::release),
+        )
+        .route(
+            "/api/queues/{qid}/consumers/{kid}/reports/{tid}/comments",
+            post(queue_consumers::reply),
+        )
+        .route(
+            "/api/queues/{qid}/consumers/{kid}/reports/{tid}/fix",
+            post(queue_consumers::fix),
+        )
+        .route(
+            "/api/queues/{qid}/consumers/{kid}/reports/{tid}/resolve",
+            post(queue_consumers::resolve),
         )
         .route("/api/artifacts/{aid}/assets", get(assets::list))
         .route(
@@ -882,6 +937,10 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
         )
         .route("/api/remotes/requests/{id}", get(remote_requests::poll))
         .route("/api/queue-requests/{id}", get(queue_requests::get))
+        .route(
+            "/api/queues/{qid}/consumers/{kid}/next",
+            get(queue_consumers::next),
+        )
         .merge(api_fast)
         .merge(api_slow)
         .merge(shell_routes)
@@ -1340,13 +1399,24 @@ fn wrap(state: AppState, inner: axum::Router) -> axum::Router {
                 res
             }
         });
+    // A consumer's token is matched in front of them too, on its own
+    // routes alone.
+    let consumers = queue_consumers::token_router(state.clone());
     let r = axum::Router::new().fallback(move |req: axum::extract::Request| {
         let site = req
             .extensions()
             .get::<clax_http::host::SiteRequest>()
             .is_some();
-        let refused = site && clax_http::reporter::carries_queue_credential(req.headers());
-        let to = if site { r.clone() } else { reporter.clone() };
+        let consumer = clax_http::reporter::carries_consumer_token(req.headers());
+        let refused =
+            site && (consumer || clax_http::reporter::carries_queue_credential(req.headers()));
+        let to = if site {
+            r.clone()
+        } else if consumer {
+            consumers.clone()
+        } else {
+            reporter.clone()
+        };
         async move {
             if refused {
                 return axum::response::IntoResponse::into_response(

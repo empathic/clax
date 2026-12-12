@@ -145,6 +145,7 @@ kinds! {
     QueueVerify = "queue.verify",
     QueueReopen = "queue.reopen",
     QueuePreview = "queue.preview",
+    QueueSend = "queue.send",
     RemoteRequestAsk = "remote_request.ask",
     RemoteRequestAnswer = "remote_request.answer",
     RemoteRequestClose = "remote_request.close",
@@ -274,6 +275,15 @@ pub enum Actor {
     FixTicket {
         queue_id: String,
         ticket_id: String,
+    },
+    /// A queue's consumer, through its token, or run under a member's own
+    /// credentials: `person` is then that member's key (a public ID, or
+    /// `*owner`).
+    Consumer {
+        queue_id: String,
+        consumer_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        person: Option<String>,
     },
 }
 
@@ -877,6 +887,7 @@ mod tests {
             "queue.verify",
             "queue.reopen",
             "queue.preview",
+            "queue.send",
             "remote_request.ask",
             "remote_request.answer",
             "remote_request.close",
@@ -1000,6 +1011,14 @@ mod tests {
                     ticket_id: "t1".into(),
                 },
                 json!({"type":"fix_ticket","queue_id":"q1","ticket_id":"t1"}),
+            ),
+            (
+                Actor::Consumer {
+                    queue_id: "q1".into(),
+                    consumer_id: "k1".into(),
+                    person: Some("*owner".into()),
+                },
+                json!({"type":"consumer","queue_id":"q1","consumer_id":"k1","person":"*owner"}),
             ),
             (
                 Actor::Bot {

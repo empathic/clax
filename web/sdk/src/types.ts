@@ -20,8 +20,9 @@ export type ResolveReason = "fixed" | "duplicate" | "wontfix" | "cannot_reproduc
  * (the reporter reopened), superseded by a later fix, or closed (the report
  * was resolved before a verdict). */
 export type FixOutcome = "pending" | "verified" | "rejected" | "superseded" | "closed";
-/** Who proposed a fix: an agent through its session, or a person. */
-export type ProposerKind = "agent" | "person";
+/** Who proposed a fix: an agent through its session, a person, or one of
+ * the queue's consumers. */
+export type ProposerKind = "agent" | "person" | "consumer";
 /** Who wrote a comment on a report. */
 export type AuthorKind = "viewer" | "agent" | "reporter";
 
@@ -70,6 +71,12 @@ export interface ReportClaim {
   expires_at: string;
 }
 
+/** The queue's consumer a report is sent to. */
+export interface ReportConsumer {
+  id: string;
+  name: string;
+}
+
 /** `Report`: a thread filed into a queue, on an external artifact. */
 export interface Report {
   id: string;
@@ -89,6 +96,8 @@ export interface Report {
   has_clip: boolean;
   comments: ReportComment[];
   claim: ReportClaim | null;
+  /** The consumer it is sent to; absent when none. */
+  consumer?: ReportConsumer;
   created_at: string;
   /** What the reporter's browser said at capture; absent when none was
    * sent, and on a report served to a reporter that did not file it. */
@@ -214,8 +223,8 @@ export interface FixAttempt {
   proposer_name: string;
   /** `agent` when an agent's session proposed it: while it waits, that
    * session hears the reporter's replies and may answer them. `person`
-   * when a triage member did: replies wait for the queue's people.
-   * Absent from a server older than the field: read it as `agent`. */
+   * when a triage member did, `consumer` when one of the queue's
+   * consumers did: replies wait for the queue's people. Absent from a server older than the field: read it as `agent`. */
   proposer_kind?: ProposerKind;
   created_at: string;
   outcome: FixOutcome;

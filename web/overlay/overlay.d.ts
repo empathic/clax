@@ -80,7 +80,7 @@ export type ReportStatus = "open" | "resolved";
 export type ReportState = "open" | "claimed" | "fix_proposed" | "verified" | "resolved";
 export type ResolveReason = "fixed" | "duplicate" | "wontfix" | "cannot_reproduce" | "other";
 export type FixOutcome = "pending" | "verified" | "rejected" | "superseded" | "closed";
-export type ProposerKind = "agent" | "person";
+export type ProposerKind = "agent" | "person" | "consumer";
 export type AuthorKind = "viewer" | "agent" | "reporter";
 
 export interface ReportArtifact {

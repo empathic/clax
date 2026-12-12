@@ -40,6 +40,10 @@ pub const FIX_TICKET_PREFIX: &str = "cxf_";
 /// How long a fix ticket lasts at most, in seconds (14 days); it ends
 /// sooner when its fix is no longer waiting for a verdict.
 pub const FIX_TICKET_SECS: i64 = 14 * 86_400;
+/// The prefix of a consumer's token: `cxk_<queue ID>.<consumer ID>.<secret>`.
+pub const CONSUMER_TOKEN_PREFIX: &str = "cxk_";
+/// The longest wait of a consumer's `next`, in seconds.
+pub const MAX_CONSUMER_WAIT_SECS: u64 = 60;
 /// A comment's `author_kind` in a report view when a reporter wrote it.
 pub const AUTHOR_REPORTER: &str = "reporter";
 
@@ -286,6 +290,52 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+/// Which reports a consumer is offered beside those sent to it: `auto`,
+/// every report sent to no consumer too; `manual`, only those sent to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConsumerMode {
+    Auto,
+    Manual,
+}
+
+impl ConsumerMode {
+    /// The stored and served name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ConsumerMode::Auto => "auto",
+            ConsumerMode::Manual => "manual",
+        }
+    }
+
+    /// The mode named `s`.
+    pub fn parse(s: &str) -> Option<ConsumerMode> {
+        match s {
+            "auto" => Some(ConsumerMode::Auto),
+            "manual" => Some(ConsumerMode::Manual),
+            _ => None,
+        }
+    }
+}
+
+/// A queue's consumer: a named worker of its reports, with a token of its
+/// own (shown once, when it is made).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Consumer {
+    pub id: String,
+    pub queue_id: String,
+    pub name: String,
+    pub mode: ConsumerMode,
+    pub created_at: String,
+}
+
+/// The consumer a report is sent to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportConsumer {
+    pub id: String,
+    pub name: String,
+}
+
 /// A live claim on a report: who holds it, until when.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Claim {
@@ -317,6 +367,9 @@ pub struct Report {
     pub has_clip: bool,
     pub comments: Vec<ReportComment>,
     pub claim: Option<Claim>,
+    /// The consumer the report is sent to; absent when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consumer: Option<ReportConsumer>,
     pub created_at: String,
     /// What the reporter's browser said at capture (feedback-loop §5.1);
     /// absent on a report filed without one, and on a report served to a
@@ -439,6 +492,32 @@ pub fn check_queue_name(name: &str) -> Result<String> {
         return Err(CoreError::invalid(
             "invalid_name",
             format!("a queue name is 1 to {MAX_QUEUE_NAME_CHARS} characters"),
+        ));
+    }
+    Ok(n.to_string())
+}
+
+/// The longest consumer name, in characters.
+pub const MAX_CONSUMER_NAME_CHARS: usize = 60;
+
+/// `name` as a consumer is named: 1 to [`MAX_CONSUMER_NAME_CHARS`] ASCII
+/// letters, digits, `.`, `_` or `-`.
+///
+/// # Errors
+/// `invalid_name` otherwise.
+pub fn check_consumer_name(name: &str) -> Result<String> {
+    let n = name.trim();
+    if n.is_empty()
+        || n.len() > MAX_CONSUMER_NAME_CHARS
+        || !n
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err(CoreError::invalid(
+            "invalid_name",
+            format!(
+                "a consumer name is 1 to {MAX_CONSUMER_NAME_CHARS} letters, digits, '.', '_' or '-'"
+            ),
         ));
     }
     Ok(n.to_string())
@@ -646,6 +725,7 @@ mod tests {
             has_clip: false,
             comments: vec![comment("c1", false), comment("c2", true)],
             claim: None,
+            consumer: None,
             created_at: "2026-10-29T07:12:03.120Z".into(),
             context: None,
             server: None,

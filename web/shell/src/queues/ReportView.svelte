@@ -12,7 +12,9 @@
   // resolve it with a reason (the same), say for the reporter that the fix
   // works (waiting for a verdict), or that it is still broken (waiting for
   // a verdict, verified or resolved), and end a claim whoever holds it
-  // (claimed: "Release claim", after asking, with a note for triage alone);
+  // (claimed: "Release claim", after asking, with a note for triage alone),
+  // and send it to one of the queue's consumers or to nobody ("Send to",
+  // offered while the queue has a consumer or the report is sent to one);
   // claiming is an agent's, never offered here. Every text the reporter's
   // browser sent is shown as text, and a note for triage alone says so.
   // Each action's answer is the report as it now is; a refusal says why
@@ -47,6 +49,7 @@
   let reopenBody = $state("");
   let releaseNote = $state("");
   let replyText = $state("");
+  let consumers = $state<api.Consumer[]>([]);
   // What someone else changed, said politely.
   let notice = $state("");
   // The clip: fitted, or at 1× or 2× its size on the reporter's screen.
@@ -163,6 +166,11 @@
     const note = releaseNote.trim();
     if (await act("Released the claim: the report is open again.", () => api.releaseClaim(p.qid, p.tid, note || undefined))) releaseNote = "";
   }
+  async function send(sel: HTMLSelectElement) {
+    const kid = sel.value || null;
+    const name = consumers.find(k => k.id === kid)?.name ?? report?.consumer?.name;
+    if (!await act(kid ? `Sent to ${name}.` : "Sent to nobody.", () => api.sendReport(p.qid, p.tid, kid))) sel.value = report?.consumer?.id ?? "";
+  }
   async function reply(e: Event) {
     e.preventDefault();
     const body = replyText.trim();
@@ -172,6 +180,7 @@
 
   onMount(() => {
     void refresh();
+    void api.listConsumers(p.qid).then(b => { consumers = b.consumers ?? []; }, () => {});
     // The topic's first `ready` is its going live as the view opens, which
     // the fetch above covers; a later one is the stream coming back.
     let opened = 0;
@@ -197,6 +206,7 @@
       {#if profile?.email}<span class="muted">{profile.email}</span>{/if}
       {#if github}<a href={github} target="_blank" rel="noopener noreferrer">@{profile?.github}</a>{/if}
       · <time datetime={r.created_at} title={r.created_at}>{relativeTime(r.created_at)}</time>
+      {#if r.consumer}· <span class="to">sent to <b>{r.consumer.name}</b></span>{/if}
       {#if r.claim && r.state === "claimed"}· <span class="claim">claimed by {r.claim.holder_name} until <time datetime={r.claim.expires_at}>{new Date(r.claim.expires_at).toLocaleTimeString(p.locale, { timeStyle: "short", timeZone: p.zone })}</time></span>{/if}
     </p>
 
@@ -264,6 +274,15 @@
           <p class="stat" role="status">{status}</p>
           <p class="sr" aria-live="polite">{notice}</p>
           {#if err}<p class="err" role="alert">{err}</p>{/if}
+          {#if consumers.length || r.consumer}
+            <label class="send">Send to
+              <select name="consumer" value={r.consumer?.id ?? ""} disabled={busy} onchange={e => void send(e.currentTarget)}>
+                <option value="">Nobody</option>
+                {#each consumers as k (k.id)}<option value={k.id}>{k.name}</option>{/each}
+                {#if r.consumer && !consumers.some(k => k.id === r.consumer?.id)}<option value={r.consumer.id}>{r.consumer.name}</option>{/if}
+              </select>
+            </label>
+          {/if}
           <div class="btns">
             {#if canFix}<button type="button" aria-expanded={shown === "fix"} onclick={() => open("fix")}>Propose fix</button>{/if}
             {#if canFix}<button type="button" aria-expanded={shown === "resolve"} onclick={() => open("resolve")}>Resolve</button>{/if}
@@ -362,6 +381,7 @@
   .reply label { font-size: 13px; font-weight: 600; }
   .reply button { justify-self: start; }
   textarea, input, select { width: 100%; box-sizing: border-box; }
+  .send { display: grid; gap: 3px; margin-bottom: 10px; font-size: 12.5px; color: var(--muted); }
   .btns { display: flex; flex-wrap: wrap; gap: 6px; }
   .af { display: grid; gap: 8px; margin-top: 10px; }
   .af label { display: grid; gap: 3px; font-size: 12.5px; color: var(--muted); }

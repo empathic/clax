@@ -49,6 +49,7 @@ pub mod perf;
 pub mod permissions;
 pub mod questions;
 pub mod queue_agent;
+pub mod queue_consumers;
 pub mod queue_reporter;
 pub mod queue_requests;
 pub mod queues;

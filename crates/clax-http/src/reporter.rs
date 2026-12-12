@@ -88,6 +88,48 @@ pub fn carries_queue_credential(headers: &HeaderMap) -> bool {
         || crate::auth::has_scheme(headers, FIX_TICKET_SCHEME)
 }
 
+/// The consumer token (`Bearer cxk_…`) in the request's one
+/// `Authorization` header; `None` for none, another credential, or more
+/// than one header.
+pub fn consumer_token(headers: &HeaderMap) -> Option<&str> {
+    let mut all = headers.get_all(header::AUTHORIZATION).iter();
+    let (Some(v), None) = (all.next(), all.next()) else {
+        return None;
+    };
+    let (scheme, token) = v.to_str().ok()?.split_once(' ')?;
+    let token = token.trim_matches(' ');
+    (scheme.eq_ignore_ascii_case("bearer")
+        && token.starts_with(clax_core::queue::CONSUMER_TOKEN_PREFIX))
+    .then_some(token)
+}
+
+/// Whether any `Authorization` header of `headers` is `Bearer cxk_…`, a
+/// consumer's token, valid or not: one is accepted on its queue's consumer
+/// routes alone.
+pub fn carries_consumer_token(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::AUTHORIZATION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(|v| {
+            v.split_once(' ').is_some_and(|(s, t)| {
+                s.eq_ignore_ascii_case("bearer")
+                    && t.trim_start_matches(' ')
+                        .starts_with(clax_core::queue::CONSUMER_TOKEN_PREFIX)
+            })
+        })
+}
+
+/// 401 `invalid_token` for a consumer's token on any route but its
+/// queue's consumer routes.
+pub fn consumer_refused_elsewhere() -> ApiError {
+    ApiError::new(
+        StatusCode::UNAUTHORIZED,
+        "invalid_token",
+        "a consumer's token is accepted only on its queue's consumer routes",
+    )
+}
+
 /// 401 `invalid_token` for a queue credential on a route that is not a
 /// queue route: it never stands for anyone there.
 pub fn refused_elsewhere() -> ApiError {
