@@ -29,6 +29,7 @@
 # prose drift in both files; left in the fridge rather than risk unrelated doc churn.
 
 [meta]
+repo = "empathic/clax"
 base = "origin/main"
 trunk = "main"
 branch = "pr/{n}-{slug}"
