@@ -1,9 +1,12 @@
 <svelte:options css="injected" />
 
 <script lang="ts">
-  // **Inbox** with the unread count (spec 2026-10-06-agent-questions-and-inbox
-  // §9.4), linking to `/inbox`, in the gallery's header and the artifact
-  // view's top bar; the count is hidden at 0. Shown to the owner and to a
+  // **Inbox** with the count of items that wait on the caller (the feed's
+  // `forYou`: an open question, an undecided approval request, an agent's
+  // reply that is its open thread's last word; spec
+  // 2026-10-06-agent-questions-and-inbox §9.4 had it count the unread ones,
+  // which the inbox page still lists), linking to `/inbox`, in the gallery's
+  // header and the artifact view's top bar; the count is hidden at 0. Shown to the owner and to a
   // connected person, whose inbox it is. At
   // phone width the artifact view's moves from the top bar to the phone's
   // tab bar. Its styles also carry the
@@ -18,9 +21,9 @@
 
 {#if f.owner}
   <a class="inbox-link" href="/inbox" aria-current={p.current ? "page" : undefined}
-    aria-label={f.unread ? `Inbox, ${f.unread} unread` : "Inbox"}>
+    aria-label={f.forYou ? `Inbox, ${f.forYou} waiting on you` : "Inbox"}>
     <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 9.5l1.6-6h7.8l1.6 6v3.5h-11z" /><path d="M2.5 9.5h3.2l.8 1.5h3l.8-1.5h3.2" /></svg>
-    <span class="word">Inbox</span>{#if f.unread}<span class="count">{f.unread}</span>{/if}
+    <span class="word">Inbox</span>{#if f.forYou}<span class="count">{f.forYou}</span>{/if}
   </a>
 {/if}
 

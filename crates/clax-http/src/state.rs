@@ -303,6 +303,35 @@ pub struct AppState {
     /// The address invites name; `None` to use the bound one or, for an
     /// unspecified bind, the machine's LAN address at each invite.
     pub lan_host: Option<std::net::IpAddr>,
+    /// `[serve] trusted_hosts`, lowercased: the DNS names the `/api` host
+    /// check admits beside this machine's own ([`crate::auth::trusted_host`]).
+    /// Empty unless the home's config names some.
+    pub trusted_hosts: Arc<[String]>,
+    /// `[serve] tailscale_identity`: a request through `tailscale serve` is
+    /// the viewer its tailnet login names ([`crate::auth::TailscaleUser`]).
+    pub tailscale_identity: bool,
+    /// `[serve] owner_tailscale_login`: the tailnet login that, on a request
+    /// [`crate::auth::TailscaleUser`] trusts, is the owner's browser
+    /// ([`crate::auth::TailscaleOwner`]); `None` for none.
+    pub owner_tailscale_login: Option<Arc<str>>,
+    /// `[serve] owner_tailscale_nodes`: with a list, the owner's tailnet login
+    /// is the owner only from one of these devices
+    /// ([`crate::tailnet::OwnerDevices`]); `None` for the login on any device.
+    /// The host sets it after [`AppState::assemble`].
+    pub owner_devices: Option<Arc<crate::tailnet::OwnerDevices>>,
+    /// `[sign]`: the chitin CLI the owner signs messages through with a
+    /// passkey (`clax_server::routes::sign`); `None` for none. The host sets
+    /// it after [`AppState::assemble`].
+    pub sign: Option<Arc<clax_core::config::SignConfig>>,
+    /// `[github]`: GitHub sign-in on a local daemon
+    /// ([`crate::github::LocalGitHub`]); `None` for off, and always on a
+    /// hosted one (whose GitHub sign-in is [`crate::hosted::Hosted::github`]).
+    /// The host sets it after [`AppState::assemble`].
+    pub local_github: Option<Arc<crate::github::LocalGitHub>>,
+    /// `[serve] trusted_host_frames`: on a request on one of
+    /// `trusted_hosts`, artifacts are framed from `/_clax/frame/<id>/…` of
+    /// that host, sandboxed ([`crate::host::FRAME_PATH`]).
+    pub trusted_host_frames: bool,
     /// The grant flow's token index and nonce caches (spec §6.4, §6.6).
     pub grant_auth: Arc<crate::grant_auth::GrantAuth>,
     /// The bounds on agents' unverified request bodies (spec §6.6).
@@ -315,6 +344,10 @@ pub struct AppState {
     /// pages (`[hosted] app_links` and `stores`, or the Worker's vars),
     /// which the host sets after [`AppState::assemble`]; none by default.
     pub clax_app: Arc<clax_core::config::ClaxApp>,
+    /// `[serve] canonical_origin` ([`crate::canonical`]): where a browser
+    /// that opens a local daemon on a loopback name is sent, which the
+    /// daemon sets after [`AppState::assemble`]; none by default.
+    pub canonical_origin: Option<Arc<str>>,
     /// The build identity the host was given, which `/healthz` reports as
     /// `build`: on a Worker the `CLAX_BUILD` var a deploy sets, unique to
     /// each upload, which the host sets after [`AppState::assemble`]; `None`
@@ -373,6 +406,25 @@ static LOCAL_SITES: std::sync::LazyLock<crate::host::SiteHosts> =
     std::sync::LazyLock::new(crate::host::SiteHosts::local);
 
 impl AppState {
+    /// Whether people sign in here with GitHub: a hosted daemon with GitHub
+    /// sign-in, or a local one with `[github]` ([`AppState::local_github`]).
+    /// What a GitHub login is given (a queue invite, a share) binds only at
+    /// such a sign-in.
+    pub fn github_sign_in_on(&self) -> bool {
+        self.github().is_some()
+    }
+
+    /// The GitHub OAuth App people sign in here with (the hosted daemon's,
+    /// else a local one's `[github]`), whose credentials and API base also
+    /// look a login up when access is given by it; `None` when GitHub
+    /// sign-in is off ([`AppState::github_sign_in_on`]).
+    pub fn github(&self) -> Option<&crate::github::GitHub> {
+        self.hosted
+            .as_ref()
+            .and_then(|h| h.github.as_ref())
+            .or_else(|| self.local_github.as_deref().map(|l| &l.github))
+    }
+
     /// The host-to-artifact lookup ([`crate::host::site_layer`]): hosted
     /// mode's site domain when it has one ([`crate::hosted::Hosted::sites`],
     /// its only source), else `<id>.localhost`.
@@ -383,12 +435,21 @@ impl AppState {
             .unwrap_or(&LOCAL_SITES)
     }
 
+    /// The origin a link for a person names ([`clax_core::daemon::public_base`]):
+    /// `[serve] canonical_origin` on a local daemon that sets one, else
+    /// `browser_base`. `browser_base` itself stays the address this machine
+    /// reaches the daemon at, which the passkey RP, framing and URL checks
+    /// read.
+    pub fn public_base(&self) -> String {
+        clax_core::daemon::public_base(self.canonical_origin.as_deref(), &self.browser_base)
+    }
+
     pub fn feedback_ctx(&self) -> FeedbackCtx {
         FeedbackCtx {
             events: self.events.clone(),
             waiters: self.feedback_waiters.clone(),
             followers: self.followers.clone(),
-            browser_base: self.browser_base.clone(),
+            browser_base: self.public_base(),
             store: self.store.clone(),
             codex: self.codex.clone(),
             hosted: self.hosted.is_some(),
@@ -453,6 +514,14 @@ pub struct StateParts {
     pub terminal_after_s: u64,
     pub bind: std::net::IpAddr,
     pub port: u16,
+    /// `[serve] trusted_hosts`; empty for none.
+    pub trusted_hosts: Vec<String>,
+    /// `[serve] tailscale_identity`; `false` for off.
+    pub tailscale_identity: bool,
+    /// `[serve] owner_tailscale_login`; `None` for none.
+    pub owner_tailscale_login: Option<String>,
+    /// `[serve] trusted_host_frames`; `false` for off.
+    pub trusted_host_frames: bool,
     /// Hosted mode ([`crate::hosted`]); `None` for the local daemon.
     pub hosted: Option<Arc<crate::hosted::Hosted>>,
     /// The web UI the daemon serves.
@@ -566,6 +635,13 @@ impl AppState {
             bind: p.bind,
             port: p.port,
             lan_host: None,
+            trusted_hosts: p.trusted_hosts.into(),
+            tailscale_identity: p.tailscale_identity,
+            owner_tailscale_login: p.owner_tailscale_login.map(Arc::from),
+            owner_devices: None,
+            sign: None,
+            local_github: None,
+            trusted_host_frames: p.trusted_host_frames,
             grant_auth,
             agent_gate: Arc::new(crate::agent::Gate::new(p.agent_timer)),
             vis_gen,
@@ -581,6 +657,7 @@ impl AppState {
             quickstart: None,
             embed: p.embed,
             clax_app: Arc::default(),
+            canonical_origin: None,
             build: None,
             git_remotes: Arc::default(),
             linked: Arc::new(clax_realtime::linked::Linked::new(Arc::new(

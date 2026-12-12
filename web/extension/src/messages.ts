@@ -185,21 +185,25 @@ export type WorkerToPanel =
   /** The owner's inbox (spec 2026-10-06-agent-questions-and-inbox §9.6),
    * told on a panel's connect and whenever it is fetched again: whether the
    * daemon takes the extension as the owner (null until it answered), the
-   * unread count, and every open question, oldest first (each panel shows
+   * unread count, how many items wait on the person, and every open question, oldest first (each panel shows
    * those about its page). */
-  | { t: "inbox"; owner: boolean | null; unread: number; questions: QuestionView[] }
+  | { t: "inbox"; owner: boolean | null; unread: number; waiting: number; questions: QuestionView[] }
   /** A question as it is now (a `question` event). */
   | { t: "q-event"; question: QuestionView }
   /** An inbox item as it is now (made, marked, or its source changed);
    * null: what the panel shows must be fetched again (a bulk mark). */
-  | { t: "inbox-event"; item: InboxItem | null; unread: number }
+  | { t: "inbox-event"; item: InboxItem | null; unread: number; waiting: number }
   /** The answer to `q-answer`, `q-decline`, `q-release` or `q-pull`: the question
    * after it, or (`closed`) as something else closed it first. */
   | { t: "q-done"; req: number; question: QuestionView; closed: boolean }
   /** The answer to `inbox-page`. */
   | { t: "inbox-page"; req: number; page: InboxPage }
   /** The answer to `inbox-mark` and `inbox-mark-all`: the item when one was marked, how many were, and the unread count after. */
-  | { t: "marked"; req: number; item: InboxItem | null; marked: number; unread: number };
+  | { t: "marked"; req: number; item: InboxItem | null; marked: number; unread: number }
+  /** The answer to a `queue-*` request: the daemon's JSON for it (the DevTools panel's Queues view reads it). */
+  | { t: "queue-data"; req: number; data: unknown }
+  /** Some queue's reports may have changed (the `queues` ping, or the stream back), told to panels that `queue-watch`. */
+  | { t: "queue-ping" };
 /** Another page of the tab's site, as a thread of it opened in the panel needs it. */
 export type FarPage = { artifactId: string; agents: Participants["agents"]; versions: VersionTag[] };
 
@@ -260,6 +264,13 @@ export type PanelToWorker =
   | { t: "q-pull"; req: number; questionId: string }
   /** One page of the inbox matching `filter`, after cursor `before`. */
   | { t: "inbox-page"; req: number; filter: InboxFilter; before: string | null }
+  /** The DevTools panel's Queues view, on no tab: follow the `queues` ping (or stop), and the owner's
+   * queues' triage reads, replies and resolves (never a claim), each answered by `queue-data` or a `failed`. */
+  | { t: "queue-watch"; on: boolean }
+  | { t: "queue-list"; req: number }
+  | { t: "queue-reports"; req: number; qid: string; cursor: string | null }
+  | { t: "queue-report" | "queue-clip" | "queue-resolve"; req: number; qid: string; tid: string }
+  | { t: "queue-reply"; req: number; qid: string; tid: string; body: string }
   /** Marks items read, or one item unread (`ids` names one then). */
   | { t: "inbox-mark"; req: number; ids: string[]; read: boolean }
   /** Marks every unread item matching `filter` read, up to `upto` (the newest `seq` shown). */
@@ -424,12 +435,14 @@ export function isToPanel(m: unknown): m is WorkerToPanel {
     case "far-page": return has("req", "page") && count(m.req) && (m.page === null || farPage(m.page));
     case "firsts": return has("req", "firsts") && count(m.req) && (m.firsts === null
       || (Array.isArray(m.firsts) && m.firsts.length <= MAX_FIRSTS && m.firsts.every(p => p === null || (typeof p === "string" && PUBLIC_ID.test(p)))));
-    case "inbox": return has("owner", "unread", "questions") && (m.owner === null || bool(m.owner)) && count(m.unread) && Array.isArray(m.questions) && m.questions.every(obj);
+    case "inbox": return has("owner", "unread", "waiting", "questions") && (m.owner === null || bool(m.owner)) && count(m.unread) && count(m.waiting) && Array.isArray(m.questions) && m.questions.every(obj);
     case "q-event": return has("question") && obj(m.question);
-    case "inbox-event": return has("item", "unread") && (m.item === null || obj(m.item)) && count(m.unread);
+    case "inbox-event": return has("item", "unread", "waiting") && (m.item === null || obj(m.item)) && count(m.unread) && count(m.waiting);
     case "q-done": return has("req", "question", "closed") && count(m.req) && obj(m.question) && bool(m.closed);
     case "inbox-page": return has("req", "page") && count(m.req) && obj(m.page) && Array.isArray(m.page.items);
     case "marked": return has("req", "item", "marked", "unread") && count(m.req) && (m.item === null || obj(m.item)) && count(m.marked) && count(m.unread);
+    case "queue-data": return has("req", "data") && count(m.req);
+    case "queue-ping": return has();
     default: return false;
   }
 }
@@ -525,6 +538,11 @@ export function isFromPanel(m: unknown): m is PanelToWorker {
     case "inbox-mark-all": return has("req", "filter", "upto") && count(m.req) && (m.filter === null || filter(m.filter)) && (m.upto === null || count(m.upto));
     case "open-url": return has("url", "pageUrl") && daemonPath(m.url) && (m.pageUrl === null || url(m.pageUrl));
     case "open-clax": return has("path") && daemonPath(m.path);
+    case "queue-watch": return has("on") && bool(m.on);
+    case "queue-list": return has("req") && count(m.req);
+    case "queue-reports": return has("req", "qid", "cursor") && count(m.req) && ulid(m.qid) && (m.cursor === null || (typeof m.cursor === "string" && /^[\x21-\x7e]{1,200}$/.test(m.cursor)));
+    case "queue-report": case "queue-clip": case "queue-resolve": return has("req", "qid", "tid") && count(m.req) && ulid(m.qid) && ulid(m.tid);
+    case "queue-reply": return has("req", "qid", "tid", "body") && count(m.req) && ulid(m.qid) && ulid(m.tid) && text(m.body, MAX_BODY);
     case "retry": case "ping": case "confirm-pairing": return has();
     default: return false;
   }

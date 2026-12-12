@@ -19,6 +19,13 @@
 //!   shell carries it; a local daemon's owner cookie is scoped to `/api`
 //!   and `/a`, so a local frame needs the shell's code.
 //!
+//!   A local owner's top-level visit (Open raw, a typed site address)
+//!   carries the owner cookie but never its proof, so it names no holder:
+//!   it gets a page whose script presents the proof to `site-code` with
+//!   the visit's state and goes on to the code's address (`proof_page`).
+//!   The daemon's gate lets that visit through though it came from the
+//!   site (`clax_http::local_trust::SITE_SIGNIN_PATH`).
+//!
 //! Every code is bound to its state: `/_clax/session` redeems it only
 //! beside the state cookie that names it.
 //!
@@ -176,6 +183,82 @@ pub struct SigninQuery {
     state: Option<String>,
 }
 
+/// What a local owner's browser runs on [`proof_page`]: it presents the
+/// proofs its origin's storage holds, by the rule the login's page uses
+/// (`clax_http::local_trust::proofs_kept_js`), to `site-code` for the
+/// visit's `next` and state, and goes on to the code's address; with no
+/// proof, or a refusal, to the artifact's page. `__PROOFS__`, `__MAX__`
+/// and `__HEADER__` are filled in from `clax_http::local_trust`.
+const PROOF_SCRIPT: &str = r#"(function(){
+var d=document.querySelector('meta[name="clax-site-signin"]').dataset,H=__HEADER__,P=__PROOFS__,p=[];
+function back(){location.replace(d.back)}
+try{p=P(localStorage,null,__MAX__).map(function(x){return x[1]})}catch(e){}
+if(!p.length||typeof fetch!=="function"){back();return}
+var h={"content-type":"application/json"};h[H]=p.join(",");
+fetch(d.code,{method:"POST",credentials:"same-origin",cache:"no-store",headers:h,body:JSON.stringify({next:d.next,state:d.state,partitioned:false})})
+.then(function(r){return r.ok?r.json():null})
+.then(function(a){if(a&&typeof a.src==="string")location.replace(a.src);else back()},back)})()"#;
+
+/// The page `GET /site-signin` answers a local owner's top-level visit
+/// (Open raw, a typed site address): a navigation carries the owner
+/// cookie but never its proof ([`clax_http::local_trust::UnprovenSession`]),
+/// so the request names no holder. The page names nothing of the artifact
+/// but its id, which the site's host carries; its one script
+/// ([`PROOF_SCRIPT`]) asks `POST /api/artifacts/<aid>/site-code` with the
+/// proof for a code bound to the visit's state, which only the site's
+/// state cookie redeems.
+fn proof_page(aid: &ArtifactId, next: &str, state: &str) -> Response {
+    static SCRIPT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        use clax_http::local_trust::{MAX_PROOFS, PROOF_HEADER, proofs_kept_js};
+        PROOF_SCRIPT
+            .replace(
+                "__HEADER__",
+                &serde_json::to_string(PROOF_HEADER).expect("a string serialises"),
+            )
+            .replace("__MAX__", &MAX_PROOFS.to_string())
+            .replace("__PROOFS__", &proofs_kept_js())
+    });
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('"', "&quot;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('\'', "&#39;")
+    };
+    let nonce = clax_http::site_access::new_state();
+    let back = format!("/a/{aid}");
+    let body = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+         <title>Opening the site</title>\
+         <meta name=\"clax-site-signin\" data-code=\"{code}\" data-next=\"{next}\" data-state=\"{state}\" data-back=\"{back}\">\
+         <style>:root{{color-scheme:light dark}}\
+         body{{font:16px/1.5 system-ui,sans-serif;margin:0;padding:2rem 16px;background:Canvas;color:CanvasText}}</style>\
+         <script nonce=\"{nonce}\">{script}</script>\
+         </head><body><p>Opening the site… <a href=\"{back}\">Back to the artifact</a></p></body></html>",
+        code = esc(&format!("/api/artifacts/{aid}/site-code")),
+        next = esc(next),
+        state = esc(state),
+        back = esc(&back),
+        script = SCRIPT.as_str(),
+    );
+    let csp = format!(
+        "default-src 'none'; script-src 'nonce-{nonce}'; connect-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'"
+    );
+    private(
+        (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()),
+                (header::X_FRAME_OPTIONS, "DENY".to_string()),
+                (header::CONTENT_SECURITY_POLICY, csp),
+            ],
+            body,
+        )
+            .into_response(),
+    )
+}
+
 fn found(to: &str) -> Response {
     private((StatusCode::FOUND, [(header::LOCATION, to.to_string())]).into_response())
 }
@@ -217,6 +300,18 @@ pub async fn page(
                 .finish();
             return Ok(found(&format!("/signin?{q}")));
         }
+    }
+    // A local owner's top-level visit: the navigation carries the cookie
+    // but never the proof, which the page's script presents.
+    if holder.is_none()
+        && s.hosted.is_none()
+        && !clax_http::site_access::framed(&headers)
+        && extensions
+            .get::<clax_http::local_trust::UnprovenSession>()
+            .is_some()
+    {
+        let state = state_of(q.state.as_deref())?;
+        return Ok(proof_page(&aid, &next, state));
     }
     let src = match holder {
         Some(h) => {

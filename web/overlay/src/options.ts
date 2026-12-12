@@ -1,7 +1,8 @@
 // `Clax.overlay`'s options, and the other names of its public interface
 // that main.ts does not define, in a module of their own: the overlay's
-// public types (main.ts) reach this module and the SDK's reporter types,
-// and nothing of the bridge or of the overlay's model.
+// public types (main.ts) reach this module, the SDK's reporter and plugin
+// types, and nothing of the bridge or of the overlay's model.
+import type { ClaxPlugin } from "../../sdk/src/plugin";
 import type { ReporterAuth } from "../../sdk/src/reporter";
 import type { Report, ReportContext } from "../../sdk/src/types";
 
@@ -17,8 +18,25 @@ export const CONTEXT_TIMEOUT_MS = 2000;
  * overlay's own. */
 export type HostContext = Partial<ReportContext>;
 
+/** The dialog's copy, from the container (`copy.*` in clax.config.json). */
+export interface DialogCopy {
+  /** The heading (default "Send feedback"). */
+  title?: string;
+  /** The opening paragraph: whose operators read it, where it goes, with which identity, what is always sent. None by default. */
+  intro?: string;
+  /** The line by Send on how long reports are kept. None by default. */
+  retention?: string;
+  /** The reports link's or button's label (default "Your reports"). */
+  reportsLabel?: string;
+  /** Where the reports link goes (http or https, a new tab); none: the reports open in the overlay's own view. */
+  reportsUrl?: string;
+}
+
 /** A value, or a function that gives it (perhaps later). */
 export type Given<T> = T | (() => T | Promise<T>);
+
+/** Where "Your reports" shows: `OverlayOptions.reports`. */
+export type ReportsMode = "button" | "off";
 
 /** `Clax.overlay`'s options. Every report carries the page's URL with its
  * query and without its fragment, and the page's title.
@@ -33,8 +51,17 @@ export interface OverlayOptions {
    * served at the root of its own host, so a URL with a path, query or
    * fragment is refused with a `TypeError`. */
   instance: string;
-  /** The queue's ID. */
-  queue: string;
+  /** The queue's ID. Optional with an install (`install`, or the page's
+   * `<meta name="clax-install">`), whose config names its queue; given,
+   * it is the queue filed into. */
+  queue?: string;
+  /** The install's ID, whose config Clax serves: the queue it files into,
+   * its wording, and whether it shows "Your reports" and the element
+   * picker; edited in Clax, on the queue's Installs. Default: `<meta
+   * name="clax-install">`'s content. The overlay starts once the config is
+   * fetched; when it cannot be (in `INSTALL_TIMEOUT_MS`), it starts on this
+   * page's own options and metas. */
+  install?: string;
   /** Gets a reporter token for the reporter's public key, from the deployer's backend. */
   auth: ReporterAuth;
   /** `"corner"` (the default): the Report and "Your reports" buttons in the
@@ -45,6 +72,13 @@ export interface OverlayOptions {
   /** Whether this reporter may file reports (default true). False: no
    * Report button, and `report()` does nothing; "Your reports" stays. */
   canFile?: boolean;
+  /** The "Your reports" entry point: `"button"` (the default) puts it beside
+   * Report in the launcher; `"off"` leaves it out, with its panel, its
+   * polling and the badge's, for a page that shows the reports itself
+   * (`showReports()` then does nothing). Report stays either way. Default:
+   * `<meta name="clax-reports">`'s content, else `"button"`. An install's
+   * config, once fetched, sets it in their place. */
+  reports?: ReportsMode;
   /** The host's part of each capture's context (spec
    * 2026-10-29-feedback-loop §5.1): `release`, `flags` and `app`, or a
    * function giving them, called when the reporter starts a capture (and
@@ -78,6 +112,21 @@ export interface OverlayOptions {
    * minutes per user rather than on every page load. Without it, every
    * page load asks `auth` for a token. */
   user?: string;
+  /** The plugins (`@empathic/clax-client-sdk/plugins`): every feature the overlay
+   * shows comes from one. Default: `classic()`, the overlay as it was before
+   * plugins (the DOM render and the exact screenshot, Box/Arrow/Redact/Text,
+   * Element, Area and Screen, the corner dock). */
+  plugins?: ClaxPlugin[];
+  /** How the composer is shown: a presentation plugin's id (`floating`,
+   * `dialog`, `drawer`, `sheet`, `window`, `extension`). Default: the first
+   * one the plugins give. */
+  presentation?: string;
+  /** `--feedback-*` (or older `--clax-*`) custom properties: the site's look, over the plugins' themes. */
+  theme?: Record<string, string>;
+  /** The dialog's words that name the host (the container's `copy.*`): the overlay's own code names no one. */
+  copy?: DialogCopy;
+  /** Filters and attachments turned on or off (by id), over each plugin's own default. */
+  defaults?: Record<string, boolean>;
   /** The host's own page of the reporter's reports. Given it, the overlay
    * calls it where the reporter would open "Your reports": the Filed
    * notice's "View in …" button, with the report just filed, and the

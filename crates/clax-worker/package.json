@@ -8,6 +8,7 @@
     "size": "wrangler deploy --dry-run --outdir ../../target/clax-worker/dry-run",
     "test:wasm": "node test-wasm.mjs",
     "test:bot": "node test-bot.mjs",
+    "test:payments": "node test-payments.mjs",
     "e2e": "node e2e.mjs",
     "e2e:clone": "node e2e-clone.mjs",
     "e2e:hosted": "node e2e-hosted.mjs",

@@ -13,7 +13,7 @@ describe("the confirmations' feed", () => {
       let follows = 0;
       let hear: ((e: { type: string }) => void) | undefined;
       vi.doMock("./confirm-live", () => ({ follow: () => { follows++; return () => {}; } }));
-      const feed = { start() {}, stop() {}, listen: () => () => {}, onCount: () => () => {}, hear: (f: (e: { type: string }) => void) => { hear = f; return () => {}; }, latest: 0 };
+      const feed = { start() {}, stop() {}, listen: () => () => {}, onCount: () => () => {}, onForYou: () => () => {}, forYou: 0, hear: (f: (e: { type: string }) => void) => { hear = f; return () => {}; }, latest: 0 };
       vi.doMock("./shared", () => ({ shared: () => ({ inbox: feed, questions: { start() {}, stop() {} } }) }));
       const tokens: string[] = [];
       vi.stubGlobal("fetch", vi.fn(async (u: string) => {

@@ -145,6 +145,10 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub mod bot;
 pub mod catalog;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod chitin;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod confirm_chitin;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod core;
 pub mod github;
 pub mod hosted;
@@ -165,8 +169,10 @@ pub mod web_source;
 /// Starts every listener of the state `s` serves from: the HTTP layer's
 /// ([`AppState::start_listeners`](clax_http::state::AppState::start_listeners)),
 /// then the people routes', the jobs routes' and linked threads' sync
-/// ([`linked::listen`]), and the sign-in drivers of the connection requests
-/// a Connect left waiting ([`routes::remote_requests::resume`]).
+/// ([`linked::listen`]), the sign-in drivers of the connection requests
+/// a Connect left waiting ([`routes::remote_requests::resume`]) and, off a
+/// Worker, the chitin publisher ([`chitin::listen`]) and the held
+/// confirmations offered to the owner's passkey ([`confirm_chitin::listen`]).
 /// Returns the handles of the tasks they spawn, which run until aborted.
 pub fn start_listeners(s: &clax_http::state::AppState) -> Vec<clax_rt::JoinHandle<()>> {
     let mut tasks = s.start_listeners();
@@ -174,5 +180,9 @@ pub fn start_listeners(s: &clax_http::state::AppState) -> Vec<clax_rt::JoinHandl
     routes::jobs::listen(s);
     tasks.extend(linked::listen(s));
     routes::remote_requests::resume(s);
+    #[cfg(not(target_arch = "wasm32"))]
+    tasks.extend(chitin::listen(s));
+    #[cfg(not(target_arch = "wasm32"))]
+    tasks.extend(confirm_chitin::listen(s));
     tasks
 }

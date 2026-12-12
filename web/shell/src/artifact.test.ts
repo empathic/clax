@@ -215,9 +215,9 @@ describe("ArtifactView", { timeout: MOUNT_TIMEOUT_MS }, () => {
     const root = view.root;
     await waitFor(() => root.querySelector("iframe.frame"), "viewer");
     await waitFor(() => listed === 1, "initial thread load");
-    expect(buttonNamed(root, /^Threads/).textContent).toBe("Threads 0");
+    expect(buttonNamed(root, /^Threads/).textContent).toBe("Threads 0 open");
     (await waitFor(() => FakeES.last, "event stream")).emit("ready", {});
-    await waitFor(() => buttonNamed(root, /^Threads/).textContent === "Threads 1", "thread from the reload");
+    await waitFor(() => buttonNamed(root, /^Threads/).textContent!.startsWith("Threads 1 open"), "thread from the reload");
   });
 
   it("opens the event stream only after the viewer lookup and the token request answered, with no token in its URL", async () => {
@@ -254,10 +254,10 @@ describe("ArtifactView", { timeout: MOUNT_TIMEOUT_MS }, () => {
     const root = view.root;
     await waitFor(() => root.querySelector("iframe.frame"), "viewer");
     (await waitFor(() => FakeES.last, "event stream")).emit("thread", { type: "thread", artifact_id: ID, thread: t });
-    await waitFor(() => buttonNamed(root, /^Threads/).textContent === "Threads 1", "thread from the event");
+    await waitFor(() => buttonNamed(root, /^Threads/).textContent!.startsWith("Threads 1 open"), "thread from the event");
     answerList();
     await settled();
-    expect(buttonNamed(root, /^Threads/).textContent).toBe("Threads 1");
+    expect(buttonNamed(root, /^Threads/).textContent).toMatch(/^Threads 1 open/);
   });
 
   it("shows a failed thread load in the notice banner", async () => {
@@ -535,7 +535,7 @@ describe("ArtifactView", { timeout: MOUNT_TIMEOUT_MS }, () => {
     const win = frame.contentWindow!;
     const sent: { type: string; anchors?: { id: string }[] }[] = [];
     win.postMessage = ((m: (typeof sent)[number]) => { sent.push(m); }) as typeof win.postMessage;
-    await waitFor(() => buttonNamed(root, /^Threads/).textContent === "Threads 1", "thread loaded");
+    await waitFor(() => buttonNamed(root, /^Threads/).textContent!.startsWith("Threads 1 open"), "thread loaded");
     fromFrame(win, { type: "clax:hello", artifact: ID, version: 1, file: "index.html" });
     const handle = (await waitFor(() => sent.filter(m => m.type === "clax:resolve-anchors").at(-1)?.anchors?.[0], "anchors sent")).id;
     expect(handle).not.toBe("tI");
@@ -698,17 +698,17 @@ describe("ArtifactView", { timeout: MOUNT_TIMEOUT_MS }, () => {
     await settled();
     // Answered: an event now is not replayed onto the next list, which no longer has it.
     es.emit("thread", { type: "thread", artifact_id: ID, thread: t("01JA") });
-    await waitFor(() => buttonNamed(root, /^Threads/).textContent === "Threads 1", "event thread");
+    await waitFor(() => buttonNamed(root, /^Threads/).textContent!.startsWith("Threads 1 open"), "event thread");
     es.emit("ready", {});
-    await waitFor(() => buttonNamed(root, /^Threads/).textContent === "Threads 0", "the list replaces the answered event");
+    await waitFor(() => buttonNamed(root, /^Threads/).textContent === "Threads 0 open", "the list replaces the answered event");
     // Failed: the changes kept for it are dropped, so a later list does not replay them.
     failNext = true;
     es.emit("ready", {});
     await waitFor(() => root.querySelector(".banner.notice"), "failed load");
     es.emit("thread", { type: "thread", artifact_id: ID, thread: t("01JB") });
-    await waitFor(() => buttonNamed(root, /^Threads/).textContent === "Threads 1", "event after the failure");
+    await waitFor(() => buttonNamed(root, /^Threads/).textContent!.startsWith("Threads 1 open"), "event after the failure");
     failNext = false;
     es.emit("ready", {});
-    await waitFor(() => buttonNamed(root, /^Threads/).textContent === "Threads 0", "the next list is not patched with dropped changes");
+    await waitFor(() => buttonNamed(root, /^Threads/).textContent === "Threads 0 open", "the next list is not patched with dropped changes");
   });
 });

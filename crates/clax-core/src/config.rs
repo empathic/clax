@@ -20,8 +20,26 @@
 //! it configures. `[serve] port` is the port a daemon started for the home
 //! listens on (7480 when absent; `--port` and `CLAX_PORT` come ahead of this
 //! whole stack, see `clax_commands::Cli::port_for`); `just dev` and `just
-//! watch` write `port = 7481` into `~/.clax-dev/config.toml`, and any other
-//! key in `[serve]` is logged and ignored. `[sample]` configures the
+//! watch` write `port = 7481` into `~/.clax-dev/config.toml`. `[serve]
+//! trusted_hosts` names the DNS names, beside this machine's own, that the
+//! API answers to (a reverse proxy's, such as `tailscale serve`'s;
+//! [`HomeConfig::serve_trusted_hosts`]); a daemon whose list is invalid does
+//! not start. `[serve] tailscale_identity` names a viewer that came through
+//! `tailscale serve` by its tailnet login
+//! ([`HomeConfig::serve_tailscale_identity`]), and `[serve]
+//! owner_tailscale_login` names the one tailnet login whose browser is the
+//! owner's ([`HomeConfig::serve_owner_tailscale_login`]), on the devices
+//! `[serve] owner_tailscale_nodes` names when it is set
+//! ([`HomeConfig::serve_owner_tailscale_devices`]), and `[serve]
+//! trusted_host_frames` frames artifacts from a path of a trusted host
+//! ([`HomeConfig::serve_trusted_host_frames`]), and `[serve]
+//! routed_artifacts` names the artifacts whose comments another daemon
+//! carries, which Clax sends to no agent session
+//! ([`HomeConfig::serve_routed_artifacts`]), and `[serve] autostart =
+//! false` keeps clients from starting a daemon for a home a supervisor
+//! runs one for ([`HomeConfig::serve_autostart`]). Any other key in `[serve]`
+//! is logged and ignored. `[sample]`
+//! configures the
 //! `sample` capability ([`HomeConfig::sample`]); a daemon whose `[sample]` is
 //! invalid starts with sample off. `[toolpath]` configures the audit
 //! journal ([`HomeConfig::toolpath`]); a daemon whose `[toolpath]` is
@@ -63,7 +81,7 @@ pub const DEFAULT_PORT: u16 = 7480;
 /// The tables only `config.toml` sets: a variable naming one is ignored,
 /// with a warning. Hosted mode decides who can reach the daemon, too much
 /// to switch on, or break, from an inherited environment.
-pub const FILE_ONLY_TABLES: &[&str] = &["hosted"];
+pub const FILE_ONLY_TABLES: &[&str] = &["hosted", "github"];
 
 /// `vars` with every pair that is not UTF-8 dropped: what the
 /// configuration reads from an environment, which may hold any bytes
@@ -340,7 +358,7 @@ impl HomeConfig {
             .parse::<toml::Table>()
             .map_err(|e| bad_file(&path, &e))?;
         if let Some(serve) = table.get("serve").and_then(|v| v.as_table()) {
-            for key in serve.keys().filter(|k| !SERVE_KEYS.contains(&k.as_str())) {
+            for key in serve.keys().filter(|k| !HomeConfig::serve_key(k.as_str())) {
                 warn_once(format!(
                     "{}: unknown key [serve] {key} ignored",
                     path.display()
@@ -500,6 +518,66 @@ impl HomeConfig {
         }
     }
 
+    /// Whether `[serve]` understands `key`: one of [`SERVE_KEYS`], or
+    /// `canonical_origin` ([`HomeConfig::serve_canonical_origin`]).
+    fn serve_key(key: &str) -> bool {
+        SERVE_KEYS.contains(&key) || key == "canonical_origin"
+    }
+
+    /// Whether the host of `origin` (normalized by [`hosted_origin`]) is a
+    /// loopback name: `localhost`, `127.0.0.1` or `[::1]`, with or without a
+    /// port. A browser sent on to one of those would be sent on again.
+    fn loopback_origin(origin: &str) -> bool {
+        let host = origin.split_once("://").map_or(origin, |(_, h)| h);
+        let name = match host.rsplit_once(':') {
+            Some((name, port))
+                if !name.ends_with(':') && port.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                name
+            }
+            _ => host,
+        };
+        name == "localhost" || name == "127.0.0.1" || name == "[::1]"
+    }
+
+    /// `[serve] canonical_origin`: the `https://` origin a browser that opens
+    /// this daemon on a loopback name is sent on to (`https://clax.example`),
+    /// normalized by [`hosted_origin`]; `None` when it is not set.
+    ///
+    /// # Errors
+    /// `Invalid { code: "bad_config" }` naming the file (or the variable) and
+    /// the key when `[serve]` is not a table, or the value is not a bare
+    /// `https://` origin (no path, query or userinfo) whose host is not a
+    /// loopback name.
+    pub fn serve_canonical_origin(&self) -> Result<Option<String>> {
+        if let Some(serve) = self.value("serve")
+            && serve.as_dict().is_none()
+        {
+            return Err(self.bad(
+                "serve",
+                "[serve]",
+                format!("must be a table, not {}", kind_of(&serve)),
+            ));
+        }
+        let Some(v) = self.value("serve.canonical_origin") else {
+            return Ok(None);
+        };
+        v.as_str()
+            .and_then(hosted_origin)
+            .filter(|o| o.starts_with("https://") && !Self::loopback_origin(o))
+            .map(Some)
+            .ok_or_else(|| {
+                self.bad(
+                    "serve.canonical_origin",
+                    "[serve]",
+                    format!(
+                        "canonical_origin must be a bare https:// origin (no path) that is not a loopback name, not {}",
+                        shown(&v)
+                    ),
+                )
+            })
+    }
+
     /// `[serve] port`: `None` when neither the file nor the environment
     /// sets it (the daemon then listens on 7480).
     ///
@@ -537,6 +615,378 @@ impl HomeConfig {
                     ),
                 )
             })
+    }
+
+    /// `[serve] trusted_hosts`: the host names, lowercased, that the API
+    /// answers to as it does to `localhost` (a reverse proxy in front of the
+    /// daemon that keeps its own name in `Host`, such as `tailscale serve`);
+    /// empty when absent. Each is matched exactly, never as a suffix or a
+    /// pattern ([`trusted_host_ok`] says which names may be listed).
+    ///
+    /// # Errors
+    /// `Invalid { code: "bad_config" }` naming the file (or the variable)
+    /// and the key when `[serve]` is not a table, the key is not an array of
+    /// strings, or an entry is not a name [`trusted_host_ok`] accepts. The
+    /// daemon does not start on it: no entry of a list that is wrong is
+    /// trusted.
+    pub fn serve_trusted_hosts(&self) -> Result<Vec<String>> {
+        if let Some(serve) = self.value("serve")
+            && serve.as_dict().is_none()
+        {
+            return Err(self.bad(
+                "serve",
+                "[serve]",
+                format!("must be a table, not {}", kind_of(&serve)),
+            ));
+        }
+        let Some(list) = self.value("serve.trusted_hosts") else {
+            return Ok(Vec::new());
+        };
+        let bad = |what: String| self.bad("serve.trusted_hosts", "[serve]", what);
+        let Some(list) = list.as_array() else {
+            return Err(bad(format!(
+                "trusted_hosts must be an array of host names, not {}",
+                kind_of(&list)
+            )));
+        };
+        let mut out: Vec<String> = Vec::with_capacity(list.len());
+        for v in list {
+            let name = v.as_str().filter(|n| trusted_host_ok(n)).ok_or_else(|| {
+                bad(format!(
+                    "trusted_hosts entries are bare DNS names (no scheme, port, path or wildcard; not localhost or an IP address), not {}",
+                    shown(v)
+                ))
+            })?;
+            let name = name.to_ascii_lowercase();
+            if !out.contains(&name) {
+                out.push(name);
+            }
+        }
+        Ok(out)
+    }
+
+    /// `[serve] tailscale_identity`: whether a request through `tailscale
+    /// serve` (a loopback peer naming one of [`HomeConfig::serve_trusted_hosts`])
+    /// is the viewer its `Tailscale-User-Login` header names; `false` when
+    /// absent. It names viewers only: it grants no rights.
+    ///
+    /// # Errors
+    /// `Invalid { code: "bad_config" }` naming the file (or the variable)
+    /// and the key when `[serve]` is not a table, the key is not a boolean,
+    /// or it is `true` with no `trusted_hosts` (there is then no request it
+    /// could trust, and the daemon does not start rather than read the
+    /// headers from anyone); [`HomeConfig::serve_trusted_hosts`]'s errors
+    /// when it is `true`.
+    pub fn serve_tailscale_identity(&self) -> Result<bool> {
+        if let Some(serve) = self.value("serve")
+            && serve.as_dict().is_none()
+        {
+            return Err(self.bad(
+                "serve",
+                "[serve]",
+                format!("must be a table, not {}", kind_of(&serve)),
+            ));
+        }
+        let Some(v) = self.value("serve.tailscale_identity") else {
+            return Ok(false);
+        };
+        let bad = |what: String| self.bad("serve.tailscale_identity", "[serve]", what);
+        let Some(on) = v.to_bool() else {
+            return Err(bad(format!(
+                "tailscale_identity must be true or false, not {}",
+                shown(&v)
+            )));
+        };
+        if on && self.serve_trusted_hosts()?.is_empty() {
+            return Err(bad(
+                "tailscale_identity = true needs trusted_hosts to name the tailscale serve host"
+                    .to_string(),
+            ));
+        }
+        Ok(on)
+    }
+
+    /// `[serve] owner_tailscale_login`: the one tailnet login (such as
+    /// `bdelanghe@github`, matched exactly) whose browser, on a request
+    /// through `tailscale serve` that [`HomeConfig::serve_tailscale_identity`]
+    /// trusts, is the owner's, as this machine's own browser is; `None` when
+    /// absent.
+    ///
+    /// # Errors
+    /// `Invalid { code: "bad_config" }` naming the file (or the variable)
+    /// and the key when `[serve]` is not a table, the key is not a string of
+    /// 1 to 256 bytes with no whitespace, control character or `*`, or it is
+    /// set without `tailscale_identity = true` (whose errors it also
+    /// returns). The daemon does not start on it.
+    pub fn serve_owner_tailscale_login(&self) -> Result<Option<String>> {
+        if let Some(serve) = self.value("serve")
+            && serve.as_dict().is_none()
+        {
+            return Err(self.bad(
+                "serve",
+                "[serve]",
+                format!("must be a table, not {}", kind_of(&serve)),
+            ));
+        }
+        let Some(v) = self.value("serve.owner_tailscale_login") else {
+            return Ok(None);
+        };
+        let bad = |what: String| self.bad("serve.owner_tailscale_login", "[serve]", what);
+        let Some(login) = v.as_str().filter(|l| {
+            (1..=256).contains(&l.len())
+                && !l
+                    .chars()
+                    .any(|c| c.is_whitespace() || c.is_control() || c == '*')
+        }) else {
+            return Err(bad(format!(
+                "owner_tailscale_login must be one tailnet login such as \"you@github\" (no space, control character or wildcard), not {}",
+                shown(&v)
+            )));
+        };
+        let login = login.to_string();
+        if !self.serve_tailscale_identity()? {
+            return Err(bad(
+                "owner_tailscale_login needs tailscale_identity = true (and trusted_hosts)"
+                    .to_string(),
+            ));
+        }
+        Ok(Some(login))
+    }
+
+    /// `[serve] owner_tailscale_nodes` and `[serve] tailscale_cli`: the
+    /// owner's devices, and the `tailscale` CLI that names a request's
+    /// device. With nodes, a request of the owner's tailnet login
+    /// ([`HomeConfig::serve_owner_tailscale_login`]) is the owner's only from
+    /// one of them: the address `tailscale serve` puts in `X-Forwarded-For`
+    /// is resolved with `<tailscale_cli> whois --json <ip>`, and its node
+    /// (`Node.StableID`, such as `nikWRyfT1721CNTRL`, or `Node.Name`, its
+    /// MagicDNS name, case and trailing dot ignored) must be listed and its
+    /// user the owner's login. `None` when `owner_tailscale_nodes` is absent
+    /// (the login alone is the owner's, on any device of it); `tailscale_cli`
+    /// is `tailscale` (found on `PATH`) when absent.
+    ///
+    /// # Errors
+    /// `Invalid { code: "bad_config" }` naming the file (or the variable)
+    /// and the key when `[serve]` is not a table, `owner_tailscale_nodes` is
+    /// not a list of 1 to 64 node stable IDs or MagicDNS names, it is set
+    /// without `owner_tailscale_login` (whose errors it also returns), or
+    /// `tailscale_cli` is not a non-empty string. The daemon does not start
+    /// on it.
+    pub fn serve_owner_tailscale_devices(&self) -> Result<Option<OwnerTailnetDevices>> {
+        if let Some(serve) = self.value("serve")
+            && serve.as_dict().is_none()
+        {
+            return Err(self.bad(
+                "serve",
+                "[serve]",
+                format!("must be a table, not {}", kind_of(&serve)),
+            ));
+        }
+        let Some(v) = self.value("serve.owner_tailscale_nodes") else {
+            return Ok(None);
+        };
+        let bad = |key: &str, what: String| self.bad(key, "[serve]", what);
+        let nodes: Option<Vec<String>> = v.as_array().and_then(|l| {
+            l.iter()
+                .map(|n| {
+                    n.as_str()
+                        .filter(|n| valid_tailnet_node(n))
+                        .map(str::to_string)
+                })
+                .collect()
+        });
+        let Some(nodes) = nodes.filter(|n| (1..=64).contains(&n.len())) else {
+            return Err(bad(
+                "serve.owner_tailscale_nodes",
+                format!(
+                    "owner_tailscale_nodes must list 1 to 64 node stable IDs or MagicDNS names such as \"nikWRyfT1721CNTRL\" or \"phone.example.ts.net\", not {}",
+                    shown(&v)
+                ),
+            ));
+        };
+        if self.serve_owner_tailscale_login()?.is_none() {
+            return Err(bad(
+                "serve.owner_tailscale_nodes",
+                "owner_tailscale_nodes needs owner_tailscale_login".to_string(),
+            ));
+        }
+        let tailscale = match self.value("serve.tailscale_cli") {
+            None => "tailscale".to_string(),
+            Some(c) => match c.as_str().filter(|c| !c.is_empty() && !c.contains('\0')) {
+                Some(c) => c.to_string(),
+                None => {
+                    return Err(bad(
+                        "serve.tailscale_cli",
+                        format!(
+                            "tailscale_cli must be a path to the tailscale CLI, not {}",
+                            shown(&c)
+                        ),
+                    ));
+                }
+            },
+        };
+        Ok(Some(OwnerTailnetDevices { nodes, tailscale }))
+    }
+
+    /// `[serve] trusted_host_frames`: whether a shell on one of
+    /// [`HomeConfig::serve_trusted_hosts`] frames each artifact from a path
+    /// of that same host (`/_clax/frame/<id>/…`) in a sandbox without
+    /// `allow-same-origin` (an opaque origin), its runtime calls relayed by
+    /// the shell, rather than from the artifact's `<id>.localhost` site,
+    /// which a browser on another machine cannot open; `false` when absent.
+    ///
+    /// # Errors
+    /// `Invalid { code: "bad_config" }` naming the file (or the variable)
+    /// and the key when `[serve]` is not a table, the key is not a boolean,
+    /// or it is `true` with no `trusted_hosts`;
+    /// [`HomeConfig::serve_trusted_hosts`]'s errors when it is `true`. The
+    /// daemon does not start on it.
+    pub fn serve_trusted_host_frames(&self) -> Result<bool> {
+        if let Some(serve) = self.value("serve")
+            && serve.as_dict().is_none()
+        {
+            return Err(self.bad(
+                "serve",
+                "[serve]",
+                format!("must be a table, not {}", kind_of(&serve)),
+            ));
+        }
+        let Some(v) = self.value("serve.trusted_host_frames") else {
+            return Ok(false);
+        };
+        let bad = |what: String| self.bad("serve.trusted_host_frames", "[serve]", what);
+        let Some(on) = v.to_bool() else {
+            return Err(bad(format!(
+                "trusted_host_frames must be true or false, not {}",
+                shown(&v)
+            )));
+        };
+        if on && self.serve_trusted_hosts()?.is_empty() {
+            return Err(bad(
+                "trusted_host_frames = true needs trusted_hosts to name the host the shell is served on"
+                    .to_string(),
+            ));
+        }
+        Ok(on)
+    }
+
+    /// `[serve] autostart`: whether a client that finds no daemon for the
+    /// home starts one itself (`true` when absent). A home whose daemon a
+    /// supervisor runs (launchd, a process supervisor) sets it to `false`:
+    /// a client then waits for the supervised daemon and never starts a
+    /// second one beside it, nor replaces it with its own build.
+    ///
+    /// # Errors
+    /// `Invalid { code: "bad_config" }` naming the file (or the variable)
+    /// and the key when `[serve]` is not a table or the key is not a
+    /// boolean. A client then starts no daemon.
+    pub fn serve_autostart(&self) -> Result<bool> {
+        if let Some(serve) = self.value("serve")
+            && serve.as_dict().is_none()
+        {
+            return Err(self.bad(
+                "serve",
+                "[serve]",
+                format!("must be a table, not {}", kind_of(&serve)),
+            ));
+        }
+        let Some(v) = self.value("serve.autostart") else {
+            return Ok(true);
+        };
+        v.to_bool().ok_or_else(|| {
+            self.bad(
+                "serve.autostart",
+                "[serve]",
+                format!("autostart must be true or false, not {}", shown(&v)),
+            )
+        })
+    }
+
+    /// `[serve] apps_file`: the apps home declares (`crate::apps`), read
+    /// from that file (an absolute path, or `~/…`); none when the key is
+    /// absent or the file does not exist.
+    ///
+    /// # Errors
+    /// `Invalid { code: "bad_config" }` naming the file (or the variable)
+    /// and the key when `[serve]` is not a table or the key is not an
+    /// absolute path; [`crate::apps::Apps::load`]'s. The daemon does not
+    /// start on it.
+    pub fn serve_apps(&self) -> Result<crate::apps::Apps> {
+        if let Some(serve) = self.value("serve")
+            && serve.as_dict().is_none()
+        {
+            return Err(self.bad(
+                "serve",
+                "[serve]",
+                format!("must be a table, not {}", kind_of(&serve)),
+            ));
+        }
+        let Some(v) = self.value("serve.apps_file") else {
+            return Ok(crate::apps::Apps::default());
+        };
+        let bad = |what: String| self.bad("serve.apps_file", "[serve]", what);
+        let path = match v.as_str() {
+            Some(p) if p.starts_with('/') => std::path::PathBuf::from(p),
+            Some(p) if p.starts_with("~/") => match std::env::var_os("HOME") {
+                Some(h) if !h.is_empty() => std::path::PathBuf::from(h).join(&p[2..]),
+                _ => return Err(bad("apps_file names ~ but HOME is not set".to_string())),
+            },
+            _ => {
+                return Err(bad(format!(
+                    "apps_file must be an absolute path or ~/…, not {}",
+                    shown(&v)
+                )));
+            }
+        };
+        crate::apps::Apps::load(&path)
+    }
+
+    /// `[serve] routed_artifacts`: the artifacts whose comments another
+    /// daemon reads and answers (such as an adapter that hands each comment
+    /// to one chosen agent over its own transport), so Clax sends them to no
+    /// agent session and no agent owns their threads
+    /// (`clax_store::Store::set_routed_artifacts`). Empty when absent;
+    /// `["*"]` routes every artifact.
+    ///
+    /// # Errors
+    /// `Invalid { code: "bad_config" }` naming the file (or the variable)
+    /// and the key when `[serve]` is not a table or `routed_artifacts` is
+    /// neither `["*"]` nor a list of at most 256 artifact IDs. The daemon
+    /// does not start on it.
+    pub fn serve_routed_artifacts(&self) -> Result<RoutedArtifacts> {
+        if let Some(serve) = self.value("serve")
+            && serve.as_dict().is_none()
+        {
+            return Err(self.bad(
+                "serve",
+                "[serve]",
+                format!("must be a table, not {}", kind_of(&serve)),
+            ));
+        }
+        let Some(v) = self.value("serve.routed_artifacts") else {
+            return Ok(RoutedArtifacts::Listed(Vec::new()));
+        };
+        if let Some([only]) = v.as_array()
+            && only.as_str() == Some("*")
+        {
+            return Ok(RoutedArtifacts::All);
+        }
+        let ids: Option<Vec<crate::ArtifactId>> = v.as_array().and_then(|l| {
+            l.iter()
+                .map(|i| i.as_str().and_then(|i| crate::ArtifactId::parse(i).ok()))
+                .collect()
+        });
+        match ids.filter(|i| i.len() <= 256) {
+            Some(ids) => Ok(RoutedArtifacts::Listed(ids)),
+            None => Err(self.bad(
+                "serve.routed_artifacts",
+                "[serve]",
+                format!(
+                    "routed_artifacts must be [\"*\"] or list at most 256 artifact IDs such as \"f4s6pxhbs8bg\", not {}",
+                    shown(&v)
+                ),
+            )),
+        }
     }
 
     /// `[sample]`: the default when absent.
@@ -603,8 +1053,9 @@ impl HomeConfig {
     /// mistyped value, leaves `api_key_env` or a model ID empty, sets a
     /// `base_url` or a `price_catalog_url` (other than empty or `off`) that
     /// [`base_url_ok`] refuses, or sets a count, cap or
-    /// price outside its range ([`BotConfig`]), or a `[bot.web]` value its
-    /// field's documentation refuses ([`BotWeb`]). The caller turns ClaxBot
+    /// price outside its range ([`BotConfig`]), or a `[bot.web]` or
+    /// `[bot.payments]` value its field's documentation refuses
+    /// ([`BotWeb`], [`BotPayments`]). The caller turns ClaxBot
     /// off; it never stops the daemon.
     pub fn bot(&self) -> Result<BotConfig> {
         let b: BotConfig = self.table("bot")?;
@@ -687,7 +1138,189 @@ impl HomeConfig {
         if let Some((key, what)) = bot_web_problem(&b.web) {
             return Err(bad(key, what));
         }
+        if let Some((key, what)) = bot_payments_problem(&b.payments) {
+            return Err(bad(key, what));
+        }
         Ok(b)
+    }
+
+    /// `[sign]`: the chitin CLI the owner signs messages through, with a
+    /// passkey, from the `/sign` page (`clax_server::routes::sign`):
+    /// `chitin` (required: the CLI's path), `as` (the chitin title the
+    /// messages are queued as and approved for, default `bobby`) and
+    /// `state_dir` (passed to chitin as `CHITIN_STATE_DIR`; unset leaves
+    /// chitin's own default), `confirm_to` (the chitin title a held browser
+    /// confirmation is queued to, as an item for `as` to approve or decline
+    /// with a passkey, `clax_server::confirm_chitin`; default `clax`, the
+    /// declared daemon peer) and `confirm` (`false` queues none). `None`
+    /// without a `[sign]` table: the page and its routes answer 404, and no
+    /// confirmation is queued.
+    ///
+    /// # Errors
+    /// `Invalid { code: "bad_config" }` naming the file (or the variable)
+    /// and the key when `[sign]` is not a table, `chitin` is missing or not
+    /// a non-empty string, `as` or `confirm_to` is not a chitin title (1 to
+    /// 128 of letters, digits, `.`, `_` and `-`, starting with a letter or
+    /// digit), `state_dir` is not a non-empty string, `confirm` is not a
+    /// boolean, or any other key is set. The daemon does not start on it.
+    pub fn sign(&self) -> Result<Option<SignConfig>> {
+        let Some(table) = self.value("sign") else {
+            return Ok(None);
+        };
+        let Some(dict) = table.as_dict() else {
+            return Err(self.bad(
+                "sign",
+                "[sign]",
+                format!("must be a table, not {}", kind_of(&table)),
+            ));
+        };
+        if let Some(k) = dict
+            .keys()
+            .find(|k| !["chitin", "as", "state_dir", "confirm", "confirm_to"].contains(&k.as_str()))
+        {
+            return Err(self.bad(
+                "sign",
+                "[sign]",
+                format!("has no key {k:?} (chitin, as, state_dir, confirm, confirm_to)"),
+            ));
+        }
+        let path = |key: &str| -> Result<Option<String>> {
+            match self.value(&format!("sign.{key}")) {
+                None => Ok(None),
+                Some(v) => match v.as_str().filter(|p| !p.is_empty() && !p.contains('\0')) {
+                    Some(p) => Ok(Some(p.to_string())),
+                    None => Err(self.bad(
+                        &format!("sign.{key}"),
+                        "[sign]",
+                        format!("{key} must be a path, not {}", shown(&v)),
+                    )),
+                },
+            }
+        };
+        let Some(chitin) = path("chitin")? else {
+            return Err(self.bad(
+                "sign",
+                "[sign]",
+                "needs chitin, the path of the chitin CLI".to_string(),
+            ));
+        };
+        let state_dir = path("state_dir")?;
+        let as_title = match self.value("sign.as") {
+            None => "bobby".to_string(),
+            Some(v) => match v.as_str().filter(|t| valid_chitin_title(t)) {
+                Some(t) => t.to_string(),
+                None => {
+                    return Err(self.bad(
+                        "sign.as",
+                        "[sign]",
+                        format!(
+                            "as must be a chitin title such as \"bobby\", not {}",
+                            shown(&v)
+                        ),
+                    ));
+                }
+            },
+        };
+        let confirm_to = match self.value("sign.confirm_to") {
+            None => "clax".to_string(),
+            Some(v) => match v.as_str().filter(|t| valid_chitin_title(t)) {
+                Some(t) => t.to_string(),
+                None => {
+                    return Err(self.bad(
+                        "sign.confirm_to",
+                        "[sign]",
+                        format!(
+                            "confirm_to must be a chitin title such as \"clax\", not {}",
+                            shown(&v)
+                        ),
+                    ));
+                }
+            },
+        };
+        let confirm = match self.value("sign.confirm") {
+            None => true,
+            Some(v) => v.to_bool().ok_or_else(|| {
+                self.bad(
+                    "sign.confirm",
+                    "[sign]",
+                    format!("confirm must be true or false, not {}", shown(&v)),
+                )
+            })?,
+        };
+        Ok(Some(SignConfig {
+            chitin,
+            as_title,
+            state_dir,
+            confirm_to: confirm.then_some(confirm_to),
+        }))
+    }
+
+    /// `[github]`: GitHub sign-in on a local Clax (a hosted one sets it in
+    /// `[hosted]`): `client_id` (a GitHub OAuth App's), `client_secret_env`
+    /// (the environment variable its secret is read from at start,
+    /// [`GITHUB_CLIENT_SECRET_ENV`] when absent; the secret is never in a
+    /// file), `origins` (the origins the OAuth App's callback URL may name,
+    /// each `https://`, or `http://` on localhost; absent, the daemon's own
+    /// `http://localhost:<port>`), and, for tests, `api_base` and
+    /// `oauth_base`. `None` without the table, or with a blank `client_id`.
+    /// Read from config.toml only ([`FILE_ONLY_TABLES`]).
+    ///
+    /// # Errors
+    /// `Invalid { code: "bad_config" }` naming the file and the key when
+    /// `[github]` is not a table, has an unknown key or a mistyped value,
+    /// names an origin [`hosted_origin`] refuses, an empty
+    /// `client_secret_env`, or is set beside `[hosted]`. The daemon does
+    /// not start on it.
+    pub fn github(&self) -> Result<Option<LocalGitHubConfig>> {
+        if self.value("github").is_none() {
+            return Ok(None);
+        }
+        let t: GitHubTable = self.table("github")?;
+        let bad = |key: &str, what: String| self.bad(&format!("github.{key}"), "[github]", what);
+        if self.value("hosted").is_some() {
+            return Err(self.bad(
+                "github",
+                "[github]",
+                "is for a local Clax: a hosted one sets github_client_id in [hosted]".to_string(),
+            ));
+        }
+        let Some(client_id) = t
+            .client_id
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty())
+        else {
+            return Ok(None);
+        };
+        let client_secret_env = t
+            .client_secret_env
+            .unwrap_or_else(|| GITHUB_CLIENT_SECRET_ENV.into());
+        if client_secret_env.trim().is_empty() {
+            return Err(bad(
+                "client_secret_env",
+                "client_secret_env is empty".into(),
+            ));
+        }
+        let mut origins = Vec::new();
+        for o in t.origins.unwrap_or_default() {
+            let Some(n) = hosted_origin(&o) else {
+                return Err(bad(
+                    "origins",
+                    format!(
+                        "each origin must be an https:// origin with no path, or http:// on localhost, 127.0.0.1 or [::1], not \"{o}\""
+                    ),
+                ));
+            };
+            if !origins.contains(&n) {
+                origins.push(n);
+            }
+        }
+        Ok(Some(LocalGitHubConfig {
+            client_id,
+            client_secret_env,
+            origins,
+            api_base: t.api_base,
+            oauth_base: t.oauth_base,
+        }))
     }
 
     /// `[questions] terminal_after_s` (spec 2026-10-06-agent-questions-and-inbox
@@ -960,7 +1593,85 @@ fn bad_file(path: &Path, e: &dyn std::fmt::Display) -> CoreError {
 }
 
 /// Keys `[serve]` understands; any other key there is logged and ignored.
-const SERVE_KEYS: &[&str] = &["port"];
+const SERVE_KEYS: &[&str] = &[
+    "port",
+    "trusted_hosts",
+    "tailscale_identity",
+    "owner_tailscale_login",
+    "owner_tailscale_nodes",
+    "tailscale_cli",
+    "trusted_host_frames",
+    "routed_artifacts",
+    "apps_file",
+    "autostart",
+];
+
+/// The owner's tailnet devices (`[serve] owner_tailscale_nodes`) and the
+/// CLI that names a request's device (`[serve] tailscale_cli`), from
+/// [`HomeConfig::serve_owner_tailscale_devices`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnerTailnetDevices {
+    /// Node stable IDs or MagicDNS names, as written.
+    pub nodes: Vec<String>,
+    /// The `tailscale` CLI, a path or a name found on `PATH`.
+    pub tailscale: String,
+}
+
+/// `[serve] routed_artifacts`, from [`HomeConfig::serve_routed_artifacts`]:
+/// the artifacts whose comments go to no agent session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoutedArtifacts {
+    /// The artifacts listed (none when the key is absent or empty).
+    Listed(Vec<crate::ArtifactId>),
+    /// Every artifact, live pages included (`routed_artifacts = ["*"]`).
+    All,
+}
+
+impl RoutedArtifacts {
+    /// Whether no artifact is routed.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        matches!(self, RoutedArtifacts::Listed(ids) if ids.is_empty())
+    }
+}
+
+/// `[sign]`, from [`HomeConfig::sign`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignConfig {
+    /// The chitin CLI's path.
+    pub chitin: String,
+    /// The chitin title messages are queued as and approved for.
+    pub as_title: String,
+    /// `CHITIN_STATE_DIR` for chitin; `None` for chitin's default.
+    pub state_dir: Option<String>,
+    /// The chitin title a held browser confirmation is queued to, for
+    /// `as_title` to approve or decline with a passkey
+    /// (`clax_server::confirm_chitin`); `None` queues none (`confirm =
+    /// false`).
+    pub confirm_to: Option<String>,
+}
+
+/// A chitin title: 1 to 128 of ASCII letters, digits, `.`, `_` and `-`,
+/// starting with a letter or digit (chitin's own rule).
+pub fn valid_chitin_title(t: &str) -> bool {
+    let b = t.as_bytes();
+    !b.is_empty()
+        && b.len() <= 128
+        && b[0].is_ascii_alphanumeric()
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(c))
+}
+
+/// A tailnet node stable ID (`nikWRyfT1721CNTRL`) or MagicDNS name
+/// (`phone.example.ts.net`, a trailing dot allowed).
+pub fn valid_tailnet_node(n: &str) -> bool {
+    let n = n.strip_suffix('.').unwrap_or(n);
+    !n.is_empty()
+        && n.len() <= 253
+        && n.as_bytes()[0].is_ascii_alphanumeric()
+        && n.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b'-')
+}
 
 /// `[sample]`: the `sample` capability's provider, key variable, models, and cap.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -1124,6 +1835,159 @@ pub struct BotConfig {
     /// only when this says it takes them. Read from the file and the
     /// environment alone.
     pub model_takes_images: bool,
+    /// `[bot.payments]`: whether the instance sells credits
+    /// ([`BotPayments`]).
+    pub payments: BotPayments,
+}
+
+/// `[bot.payments]`: whether and through whom the instance sells ClaxBot's
+/// credits, and what one purchase buys. Off by default.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct BotPayments {
+    pub provider: PaymentsProvider,
+    /// The environment variable the daemon reads the provider's key from
+    /// (default `STRIPE_TEST_KEY`); not empty.
+    pub key_env: String,
+    /// The credits one purchase grants: 1 to 1,000,000,000 (default 1,000).
+    pub pack_credits: u64,
+    /// Its price, in the currency's minor unit: 1 to 99,999,999 (default
+    /// 1,000).
+    pub amount_minor: u64,
+    /// The ISO 4217 code, three lowercase letters (default `usd`).
+    pub currency: String,
+    /// The line the provider's page shows; not empty.
+    pub label: String,
+    /// `[[bot.payments.packs]]`: the packs offered side by side, at most
+    /// [`MAX_PACKS`], each a different number of credits. Empty (the
+    /// default): the one pack `pack_credits`, `amount_minor` and `label`
+    /// name ([`BotPayments::packs_sold`]).
+    pub packs: Vec<BotPack>,
+}
+
+/// One `[[bot.payments.packs]]` entry: `credits` for `amount_minor` of
+/// `[bot.payments] currency`, shown as `label`. The ranges are
+/// `pack_credits`', `amount_minor`'s and `label`'s.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BotPack {
+    pub credits: u64,
+    pub amount_minor: u64,
+    pub label: String,
+}
+
+/// The most packs `[[bot.payments.packs]]` may list.
+pub const MAX_PACKS: usize = 6;
+
+impl BotPayments {
+    /// The packs sold, in their configured order: `packs`, or when it is
+    /// empty the one pack of `pack_credits`, `amount_minor` and `label`.
+    #[must_use]
+    pub fn packs_sold(&self) -> Vec<BotPack> {
+        if self.packs.is_empty() {
+            vec![BotPack {
+                credits: self.pack_credits,
+                amount_minor: self.amount_minor,
+                label: self.label.clone(),
+            }]
+        } else {
+            self.packs.clone()
+        }
+    }
+}
+
+impl Default for BotPayments {
+    fn default() -> Self {
+        BotPayments {
+            provider: PaymentsProvider::Off,
+            key_env: "STRIPE_TEST_KEY".into(),
+            pack_credits: 1000,
+            amount_minor: 1000,
+            currency: "usd".into(),
+            label: "1,000 ClaxBot tokens".into(),
+            packs: Vec::new(),
+        }
+    }
+}
+
+/// Who the instance sells credits through.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PaymentsProvider {
+    /// Nobody: the instance sells none.
+    #[default]
+    Off,
+    /// The in-process provider, every checkout of which is paid at once:
+    /// for development and tests, as it gives credits away.
+    Fake,
+    /// Stripe, with a test-mode key.
+    StripeTest,
+}
+
+/// What in `p` its fields' documentation refuses: the key, and why.
+pub fn bot_payments_problem(p: &BotPayments) -> Option<(&'static str, String)> {
+    if p.key_env.trim().is_empty() {
+        return Some(("payments.key_env", "payments.key_env is empty".into()));
+    }
+    if p.label.trim().is_empty() {
+        return Some(("payments.label", "payments.label is empty".into()));
+    }
+    if p.currency.len() != 3 || !p.currency.bytes().all(|b| b.is_ascii_lowercase()) {
+        return Some((
+            "payments.currency",
+            format!(
+                "payments.currency must be three lowercase letters, not \"{}\"",
+                p.currency
+            ),
+        ));
+    }
+    for (key, v, hi) in [
+        ("payments.pack_credits", p.pack_credits, 1_000_000_000),
+        ("payments.amount_minor", p.amount_minor, 99_999_999),
+    ] {
+        if !(1..=hi).contains(&v) {
+            return Some((key, format!("{key} must be from 1 to {hi}, not {v}")));
+        }
+    }
+    if p.packs.len() > MAX_PACKS {
+        return Some((
+            "payments.packs",
+            format!(
+                "payments.packs lists at most {MAX_PACKS} packs, not {}",
+                p.packs.len()
+            ),
+        ));
+    }
+    for (i, pack) in p.packs.iter().enumerate() {
+        let n = i + 1;
+        if pack.label.trim().is_empty() {
+            return Some((
+                "payments.packs",
+                format!("payments.packs pack {n}: label is empty"),
+            ));
+        }
+        for (what, v, hi) in [
+            ("credits", pack.credits, 1_000_000_000),
+            ("amount_minor", pack.amount_minor, 99_999_999),
+        ] {
+            if !(1..=hi).contains(&v) {
+                return Some((
+                    "payments.packs",
+                    format!("payments.packs pack {n}: {what} must be from 1 to {hi}, not {v}"),
+                ));
+            }
+        }
+        if p.packs[..i].iter().any(|q| q.credits == pack.credits) {
+            return Some((
+                "payments.packs",
+                format!(
+                    "payments.packs pack {n}: another pack already sells {} credits",
+                    pack.credits
+                ),
+            ));
+        }
+    }
+    None
 }
 
 /// tokenulator.dev's price catalog, `[bot] price_catalog_url`'s default.
@@ -1165,6 +2029,7 @@ impl Default for BotConfig {
             web: BotWeb::default(),
             price_catalog_url: PRICE_CATALOG_URL.into(),
             model_takes_images: false,
+            payments: BotPayments::default(),
         }
     }
 }
@@ -1706,6 +2571,29 @@ pub struct GitHubConfig {
 /// [`GitHubConfig::client_secret_env`] when absent.
 pub const GITHUB_CLIENT_SECRET_ENV: &str = "GITHUB_CLIENT_SECRET";
 
+/// `[github]`, from [`HomeConfig::github`]: GitHub sign-in on a local Clax.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalGitHubConfig {
+    pub client_id: String,
+    /// The environment variable the client secret is read from.
+    pub client_secret_env: String,
+    /// The origins a sign-in may start and return on, normalized; empty for
+    /// the daemon's own `http://localhost:<port>`.
+    pub origins: Vec<String>,
+    pub api_base: Option<String>,
+    pub oauth_base: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GitHubTable {
+    client_id: Option<String>,
+    client_secret_env: Option<String>,
+    origins: Option<Vec<String>>,
+    api_base: Option<String>,
+    oauth_base: Option<String>,
+}
+
 /// [`HostedConfig::setup_secret_env`] when absent.
 pub const SETUP_SECRET_ENV: &str = "CLAX_SETUP_SECRET";
 
@@ -1854,6 +2742,30 @@ pub fn bin_path_ok(path: &str) -> bool {
 /// [`bin_path_ok`]: `bin = "<path>"`.
 pub fn bin_line(path: &str) -> String {
     format!("bin = \"{path}\"")
+}
+
+/// Whether `name` may be listed in `[serve] trusted_hosts`: a DNS name of
+/// dot-separated labels (letters, digits and inner hyphens, 1 to 63 bytes
+/// each, 253 in all) whose last label is not all digits, with no scheme,
+/// port, path, trailing dot or wildcard. `localhost`, `*.localhost` (the
+/// artifact origins) and IP addresses are refused: the API's own rule
+/// already decides those.
+pub fn trusted_host_ok(name: &str) -> bool {
+    let label_ok = |l: &str| {
+        (1..=63).contains(&l.len())
+            && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+    };
+    let lower = name.to_ascii_lowercase();
+    name.len() <= 253
+        && name.split('.').all(label_ok)
+        && !name
+            .rsplit('.')
+            .next()
+            .is_some_and(|last| last.bytes().all(|b| b.is_ascii_digit()))
+        && lower != "localhost"
+        && !lower.ends_with(".localhost")
 }
 
 /// Whether `url` may receive the API key: `https://` with a host, or
@@ -2514,6 +3426,75 @@ mod tests {
     }
 
     #[test]
+    fn bot_payments_is_off_unless_configured() {
+        let p = under("", &[]).bot().unwrap().payments;
+        assert_eq!(p, BotPayments::default());
+        assert_eq!(p.provider, PaymentsProvider::Off);
+        let p = under(
+            "[bot.payments]\nprovider = \"stripe_test\"\npack_credits = 5\namount_minor = 250\ncurrency = \"eur\"\nlabel = \"5 credits\"\n",
+            &[("CLAX_BOT__PAYMENTS__KEY_ENV", "MY_STRIPE_KEY")],
+        )
+        .bot()
+        .unwrap()
+        .payments;
+        assert_eq!(
+            p,
+            BotPayments {
+                provider: PaymentsProvider::StripeTest,
+                key_env: "MY_STRIPE_KEY".into(),
+                pack_credits: 5,
+                amount_minor: 250,
+                currency: "eur".into(),
+                label: "5 credits".into(),
+                packs: Vec::new(),
+            }
+        );
+        // The single-pack keys are a list of one.
+        assert_eq!(
+            p.packs_sold(),
+            vec![BotPack {
+                credits: 5,
+                amount_minor: 250,
+                label: "5 credits".into()
+            }]
+        );
+        let p = under("", &[("CLAX_BOT__PAYMENTS__PROVIDER", "fake")])
+            .bot()
+            .unwrap()
+            .payments;
+        assert_eq!(p.provider, PaymentsProvider::Fake);
+    }
+
+    #[test]
+    fn bot_payments_packs_are_offered_in_their_order() {
+        let p = under(
+            "[bot.payments]\nprovider = \"fake\"\n\
+             [[bot.payments.packs]]\ncredits = 1000\namount_minor = 1000\nlabel = \"1,000 credits\"\n\
+             [[bot.payments.packs]]\ncredits = 5000\namount_minor = 5000\nlabel = \"5,000 credits\"\n\
+             [[bot.payments.packs]]\ncredits = 10000\namount_minor = 10000\nlabel = \"10,000 credits\"\n",
+            &[],
+        )
+        .bot()
+        .unwrap()
+        .payments;
+        let sold = p.packs_sold();
+        assert_eq!(
+            sold.iter()
+                .map(|k| (k.credits, k.amount_minor))
+                .collect::<Vec<_>>(),
+            [(1000, 1000), (5000, 5000), (10000, 10000)]
+        );
+        assert_eq!(sold[1].label, "5,000 credits");
+        let many: String = (1..=MAX_PACKS + 1)
+            .map(|n| {
+                format!("[[bot.payments.packs]]\ncredits = {n}\namount_minor = 1\nlabel = \"x\"\n")
+            })
+            .collect();
+        let e = under(&many, &[]).bot().unwrap_err().to_string();
+        assert!(e.contains("at most 6 packs"), "{e}");
+    }
+
+    #[test]
     fn known_hosts_name_their_catalog_provider() {
         let g = "https://generativelanguage.googleapis.com/v1beta";
         assert_eq!(ModelApi::Gemini.catalog_provider(g), Some("google"));
@@ -2564,6 +3545,20 @@ mod tests {
             "[bot.web.fetch]\nurl_rule = \"open\"\n",
             "[bot.web.fetch]\nallowlist = [\"Example.com\"]\n",
             "[bot.web.fetch]\nallowlist = [\"a.com\", \"a.com\"]\n",
+            "[bot.payments]\nprovider = \"stripe\"\n",
+            "[bot.payments]\nkey_env = \" \"\n",
+            "[bot.payments]\npack_credits = 0\n",
+            "[bot.payments]\namount_minor = 0\n",
+            "[bot.payments]\ncurrency = \"USD\"\n",
+            "[bot.payments]\nlabel = \"\"\n",
+            "[bot.payments]\nkey = \"x\"\n",
+            "[[bot.payments.packs]]\ncredits = 0\namount_minor = 1\nlabel = \"x\"\n",
+            "[[bot.payments.packs]]\ncredits = 1\namount_minor = 0\nlabel = \"x\"\n",
+            "[[bot.payments.packs]]\ncredits = 1\namount_minor = 1\nlabel = \" \"\n",
+            "[[bot.payments.packs]]\ncredits = 1\namount_minor = 1\n",
+            "[[bot.payments.packs]]\ncredits = 1\namount_minor = 1\nlabel = \"x\"\nid = \"a\"\n",
+            "[[bot.payments.packs]]\ncredits = 1\namount_minor = 1\nlabel = \"x\"\n\
+             [[bot.payments.packs]]\ncredits = 1\namount_minor = 2\nlabel = \"y\"\n",
         ] {
             let c = with(&format!("{t}[serve]\nport = 7481\n"));
             let e = c.bot().unwrap_err();
@@ -2874,6 +3869,42 @@ mod tests {
     }
 
     #[test]
+    fn serve_canonical_origin_is_a_bare_https_origin() {
+        assert_eq!(with("").serve_canonical_origin().unwrap(), None);
+        assert_eq!(
+            with("[serve]\nport = 7481\n")
+                .serve_canonical_origin()
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            with("[serve]\ncanonical_origin = \"https://Clax.Example/\"\n")
+                .serve_canonical_origin()
+                .unwrap()
+                .as_deref(),
+            Some("https://clax.example")
+        );
+        for t in [
+            "[serve]\ncanonical_origin = \"http://clax.example\"\n",
+            "[serve]\ncanonical_origin = \"http://localhost:7480\"\n",
+            "[serve]\ncanonical_origin = \"https://localhost\"\n",
+            "[serve]\ncanonical_origin = \"https://LocalHost:7480\"\n",
+            "[serve]\ncanonical_origin = \"https://127.0.0.1:7480\"\n",
+            "[serve]\ncanonical_origin = \"https://[::1]:7480\"\n",
+            "[serve]\ncanonical_origin = \"https://clax.example/app\"\n",
+            "[serve]\ncanonical_origin = \"clax.example\"\n",
+            "[serve]\ncanonical_origin = 7\n",
+            "serve = 7481\n",
+        ] {
+            let e = with(t).serve_canonical_origin().unwrap_err().to_string();
+            assert!(
+                e.contains("config.toml") && e.contains("[serve]"),
+                "{t}: {e}"
+            );
+        }
+    }
+
+    #[test]
     fn out_of_range_or_mistyped_ports_are_errors_naming_the_file_and_key() {
         for t in [
             "[serve]\nport = 0\n",
@@ -2884,6 +3915,364 @@ mod tests {
             "serve = 7481\n",
         ] {
             let e = with(t).serve_port().unwrap_err().to_string();
+            assert!(
+                e.contains("config.toml") && e.contains("[serve]"),
+                "{t}: {e}"
+            );
+        }
+    }
+
+    #[test]
+    fn trusted_hosts_are_empty_by_default_and_read_lowercased_once_each() {
+        for t in [
+            "",
+            "[serve]\nport = 7481\n",
+            "[serve]\ntrusted_hosts = []\n",
+        ] {
+            assert!(with(t).serve_trusted_hosts().unwrap().is_empty(), "{t}");
+        }
+        let c = with(
+            "[serve]\nport = 7480\ntrusted_hosts = [\"Phobos.tail556f5b.ts.net\", \"phobos\", \"phobos.tail556f5b.ts.net\"]\n",
+        );
+        assert_eq!(
+            c.serve_trusted_hosts().unwrap(),
+            ["phobos.tail556f5b.ts.net", "phobos"]
+        );
+        assert_eq!(c.serve_port().unwrap(), Some(7480));
+        // The environment sets it as it does any other key.
+        let c = under(
+            "",
+            &[(
+                "CLAX_SERVE__TRUSTED_HOSTS",
+                "[\"phobos.tail556f5b.ts.net\"]",
+            )],
+        );
+        assert_eq!(
+            c.serve_trusted_hosts().unwrap(),
+            ["phobos.tail556f5b.ts.net"]
+        );
+    }
+
+    #[test]
+    fn the_owner_tailscale_login_is_exact_and_needs_tailscale_identity() {
+        const ON: &str =
+            "[serve]\ntrusted_hosts = [\"phobos.tail556f5b.ts.net\"]\ntailscale_identity = true\n";
+        for t in ["", "[serve]\nport = 7481\n", ON] {
+            assert_eq!(with(t).serve_owner_tailscale_login().unwrap(), None, "{t}");
+        }
+        assert_eq!(
+            with(&format!(
+                "{ON}owner_tailscale_login = \"bdelanghe@github\"\n"
+            ))
+            .serve_owner_tailscale_login()
+            .unwrap()
+            .as_deref(),
+            Some("bdelanghe@github")
+        );
+        for t in [
+            "[serve]\nowner_tailscale_login = \"bdelanghe@github\"\n".to_string(),
+            "[serve]\ntrusted_hosts = [\"phobos.tail556f5b.ts.net\"]\nowner_tailscale_login = \"bdelanghe@github\"\n".to_string(),
+            format!("{ON}owner_tailscale_login = \"\"\n"),
+            format!("{ON}owner_tailscale_login = \"*\"\n"),
+            format!("{ON}owner_tailscale_login = \"*@github\"\n"),
+            format!("{ON}owner_tailscale_login = \"a b\"\n"),
+            format!("{ON}owner_tailscale_login = 1\n"),
+            format!("{ON}owner_tailscale_login = [\"bdelanghe@github\"]\n"),
+        ] {
+            let e = with(&t).serve_owner_tailscale_login().unwrap_err().to_string();
+            assert!(e.contains("config.toml") && e.contains("[serve]"), "{t}: {e}");
+        }
+    }
+
+    #[test]
+    fn trusted_host_frames_are_off_by_default_and_need_trusted_hosts() {
+        for t in [
+            "",
+            "[serve]\nport = 7481\n",
+            "[serve]\ntrusted_host_frames = false\n",
+        ] {
+            assert!(!with(t).serve_trusted_host_frames().unwrap(), "{t}");
+        }
+        assert!(
+            with("[serve]\ntrusted_hosts = [\"phobos.tail556f5b.ts.net\"]\ntrusted_host_frames = true\n")
+                .serve_trusted_host_frames()
+                .unwrap()
+        );
+        for t in [
+            "[serve]\ntrusted_host_frames = true\n",
+            "[serve]\ntrusted_hosts = []\ntrusted_host_frames = true\n",
+            "[serve]\ntrusted_hosts = [\"phobos.tail556f5b.ts.net\"]\ntrusted_host_frames = \"yes\"\n",
+        ] {
+            let e = with(t).serve_trusted_host_frames().unwrap_err().to_string();
+            assert!(
+                e.contains("config.toml") && e.contains("[serve]"),
+                "{t}: {e}"
+            );
+        }
+    }
+
+    #[test]
+    fn autostart_is_on_by_default_and_must_be_a_boolean() {
+        for t in ["", "[serve]\nport = 7481\n", "[serve]\nautostart = true\n"] {
+            assert!(with(t).serve_autostart().unwrap(), "{t}");
+        }
+        assert!(
+            !with("[serve]\nautostart = false\n")
+                .serve_autostart()
+                .unwrap()
+        );
+        for t in ["[serve]\nautostart = \"no\"\n", "serve = 1\n"] {
+            let e = with(t).serve_autostart().unwrap_err().to_string();
+            assert!(e.contains("config.toml") && e.contains("serve"), "{t}: {e}");
+        }
+    }
+
+    #[test]
+    fn routed_artifacts_are_none_by_default_and_must_be_artifact_ids() {
+        for t in [
+            "",
+            "[serve]\nport = 7481\n",
+            "[serve]\nrouted_artifacts = []\n",
+        ] {
+            assert!(with(t).serve_routed_artifacts().unwrap().is_empty(), "{t}");
+        }
+        let RoutedArtifacts::Listed(ids) = with("[serve]\nrouted_artifacts = [\"f4s6pxhbs8bg\"]\n")
+            .serve_routed_artifacts()
+            .unwrap()
+        else {
+            panic!("a listed id is not All");
+        };
+        assert_eq!(
+            ids.iter().map(|i| i.as_str()).collect::<Vec<_>>(),
+            ["f4s6pxhbs8bg"]
+        );
+        assert_eq!(
+            with("[serve]\nrouted_artifacts = [\"*\"]\n")
+                .serve_routed_artifacts()
+                .unwrap(),
+            RoutedArtifacts::All
+        );
+        for t in [
+            "[serve]\nrouted_artifacts = \"f4s6pxhbs8bg\"\n",
+            "[serve]\nrouted_artifacts = [\"not an id\"]\n",
+            "[serve]\nrouted_artifacts = [7]\n",
+            "[serve]\nrouted_artifacts = \"*\"\n",
+            "[serve]\nrouted_artifacts = [\"*\", \"f4s6pxhbs8bg\"]\n",
+        ] {
+            let e = with(t).serve_routed_artifacts().unwrap_err().to_string();
+            assert!(
+                e.contains("config.toml") && e.contains("routed_artifacts"),
+                "{t}: {e}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_local_clax_turns_github_sign_in_on_with_a_github_table() {
+        assert_eq!(with("").github().unwrap(), None);
+        assert_eq!(
+            with("[github]\nclient_id = \" \"\n").github().unwrap(),
+            None
+        );
+        assert_eq!(
+            with("[github]\nclient_id = \"Iv1.abc\"\n")
+                .github()
+                .unwrap(),
+            Some(LocalGitHubConfig {
+                client_id: "Iv1.abc".into(),
+                client_secret_env: GITHUB_CLIENT_SECRET_ENV.into(),
+                origins: vec![],
+                api_base: None,
+                oauth_base: None,
+            })
+        );
+        let c = with(
+            "[github]\nclient_id = \"x\"\nclient_secret_env = \"MY_GH\"\norigins = [\"https://box.tail1.ts.net/\", \"http://localhost:7480\", \"https://box.tail1.ts.net\"]\napi_base = \"http://127.0.0.1:9\"\noauth_base = \"http://127.0.0.1:9\"\n",
+        )
+        .github()
+        .unwrap()
+        .unwrap();
+        assert_eq!(c.client_secret_env, "MY_GH");
+        assert_eq!(
+            c.origins,
+            vec!["https://box.tail1.ts.net", "http://localhost:7480"]
+        );
+        assert_eq!(c.api_base.as_deref(), Some("http://127.0.0.1:9"));
+        for bad in [
+            "[github]\nclient_id = \"x\"\nclient_secret = \"s\"\n",
+            "[github]\nclient_id = \"x\"\norigins = [\"http://box.example\"]\n",
+            "[github]\nclient_id = \"x\"\norigins = [\"https://box.example/path\"]\n",
+            "[github]\nclient_id = \"x\"\nclient_secret_env = \" \"\n",
+            "github = 3\n",
+            "[github]\nclient_id = \"x\"\n[hosted]\npublic_origin = \"https://clax.example\"\n",
+        ] {
+            let e = with(bad).github().unwrap_err().to_string();
+            assert!(e.contains("[github]"), "{bad}: {e}");
+        }
+    }
+
+    #[test]
+    fn github_is_read_from_the_file_only() {
+        let c = under("", &[("CLAX_GITHUB__CLIENT_ID", "x")]);
+        assert_eq!(c.github().unwrap(), None);
+        assert_eq!(c.ignored_env(), ["CLAX_GITHUB__CLIENT_ID"]);
+    }
+
+    #[test]
+    fn sign_needs_the_chitin_cli_and_a_title() {
+        assert_eq!(with("").sign().unwrap(), None);
+        assert_eq!(
+            with("[sign]\nchitin = \"/nix/store/x-chitin/bin/chitin\"\n")
+                .sign()
+                .unwrap(),
+            Some(SignConfig {
+                chitin: "/nix/store/x-chitin/bin/chitin".into(),
+                as_title: "bobby".into(),
+                state_dir: None,
+                confirm_to: Some("clax".into()),
+            })
+        );
+        assert_eq!(
+            with("[sign]\nchitin = \"chitin\"\nconfirm_to = \"clax-confirm\"\n")
+                .sign()
+                .unwrap()
+                .and_then(|s| s.confirm_to),
+            Some("clax-confirm".into())
+        );
+        assert_eq!(
+            with("[sign]\nchitin = \"chitin\"\nconfirm = false\n")
+                .sign()
+                .unwrap()
+                .and_then(|s| s.confirm_to),
+            None
+        );
+        assert_eq!(
+            with("[sign]\nchitin = \"chitin\"\nas = \"alex\"\nstate_dir = \"/Users/bobby/.local/state/chitin\"\n")
+                .sign()
+                .unwrap()
+                .map(|s| (s.as_title, s.state_dir)),
+            Some(("alex".into(), Some("/Users/bobby/.local/state/chitin".into())))
+        );
+        for t in [
+            "sign = 1\n",
+            "[sign]\nas = \"bobby\"\n",
+            "[sign]\nchitin = \"\"\n",
+            "[sign]\nchitin = \"chitin\"\nas = \"-x\"\n",
+            "[sign]\nchitin = \"chitin\"\nas = \"a b\"\n",
+            "[sign]\nchitin = \"chitin\"\nstate_dir = 1\n",
+            "[sign]\nchitin = \"chitin\"\ntitle = \"bobby\"\n",
+            "[sign]\nchitin = \"chitin\"\nconfirm_to = \"a b\"\n",
+            "[sign]\nchitin = \"chitin\"\nconfirm = \"yes\"\n",
+        ] {
+            let e = with(t).sign().unwrap_err().to_string();
+            assert!(
+                e.contains("config.toml") && e.contains("[sign]"),
+                "{t}: {e}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_owner_tailscale_nodes_need_the_owner_login_and_name_nodes() {
+        const OWNER: &str = "[serve]\ntrusted_hosts = [\"phobos.tail556f5b.ts.net\"]\ntailscale_identity = true\nowner_tailscale_login = \"bdelanghe@github\"\n";
+        assert_eq!(with(OWNER).serve_owner_tailscale_devices().unwrap(), None);
+        assert_eq!(
+            with(&format!(
+                "{OWNER}owner_tailscale_nodes = [\"nikWRyfT1721CNTRL\", \"orthrus.tail556f5b.ts.net.\"]\n"
+            ))
+            .serve_owner_tailscale_devices()
+            .unwrap(),
+            Some(OwnerTailnetDevices {
+                nodes: vec![
+                    "nikWRyfT1721CNTRL".to_string(),
+                    "orthrus.tail556f5b.ts.net.".to_string()
+                ],
+                tailscale: "tailscale".to_string(),
+            })
+        );
+        assert_eq!(
+            with(&format!(
+                "{OWNER}owner_tailscale_nodes = [\"n2iLEJE4NG11CNTRL\"]\ntailscale_cli = \"/run/current-system/sw/bin/tailscale\"\n"
+            ))
+            .serve_owner_tailscale_devices()
+            .unwrap()
+            .map(|d| d.tailscale),
+            Some("/run/current-system/sw/bin/tailscale".to_string())
+        );
+        for t in [
+            "[serve]\nowner_tailscale_nodes = [\"nikWRyfT1721CNTRL\"]\n".to_string(),
+            format!("{OWNER}owner_tailscale_nodes = []\n"),
+            format!("{OWNER}owner_tailscale_nodes = \"nikWRyfT1721CNTRL\"\n"),
+            format!("{OWNER}owner_tailscale_nodes = [\"*\"]\n"),
+            format!("{OWNER}owner_tailscale_nodes = [\"a b\"]\n"),
+            format!("{OWNER}owner_tailscale_nodes = [\".phone\"]\n"),
+            format!("{OWNER}owner_tailscale_nodes = [1]\n"),
+            format!(
+                "{OWNER}owner_tailscale_nodes = [\"nikWRyfT1721CNTRL\"]\ntailscale_cli = \"\"\n"
+            ),
+        ] {
+            let e = with(&t)
+                .serve_owner_tailscale_devices()
+                .unwrap_err()
+                .to_string();
+            assert!(
+                e.contains("config.toml") && e.contains("[serve]"),
+                "{t}: {e}"
+            );
+        }
+    }
+
+    #[test]
+    fn tailscale_identity_is_off_by_default_and_needs_trusted_hosts() {
+        for t in [
+            "",
+            "[serve]\nport = 7481\n",
+            "[serve]\ntrusted_hosts = [\"phobos.tail556f5b.ts.net\"]\n",
+            "[serve]\ntailscale_identity = false\n",
+        ] {
+            assert!(!with(t).serve_tailscale_identity().unwrap(), "{t}");
+        }
+        let on = with(
+            "[serve]\ntrusted_hosts = [\"phobos.tail556f5b.ts.net\"]\ntailscale_identity = true\n",
+        );
+        assert!(on.serve_tailscale_identity().unwrap());
+        for t in [
+            "[serve]\ntailscale_identity = true\n",
+            "[serve]\ntrusted_hosts = []\ntailscale_identity = true\n",
+            "[serve]\ntrusted_hosts = [\"*\"]\ntailscale_identity = true\n",
+            "[serve]\ntrusted_hosts = [\"phobos.tail556f5b.ts.net\"]\ntailscale_identity = \"yes\"\n",
+            "[serve]\ntrusted_hosts = [\"phobos.tail556f5b.ts.net\"]\ntailscale_identity = 1\n",
+            "serve = 1\n",
+        ] {
+            let e = with(t).serve_tailscale_identity().unwrap_err().to_string();
+            assert!(
+                e.contains("config.toml") && e.contains("[serve]"),
+                "{t}: {e}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bad_trusted_host_is_an_error_naming_the_file_and_key() {
+        for t in [
+            "[serve]\ntrusted_hosts = \"phobos.tail556f5b.ts.net\"\n",
+            "[serve]\ntrusted_hosts = [1]\n",
+            "[serve]\ntrusted_hosts = [\"\"]\n",
+            "[serve]\ntrusted_hosts = [\"*\"]\n",
+            "[serve]\ntrusted_hosts = [\"*.tail556f5b.ts.net\"]\n",
+            "[serve]\ntrusted_hosts = [\"https://phobos.tail556f5b.ts.net\"]\n",
+            "[serve]\ntrusted_hosts = [\"phobos.tail556f5b.ts.net:443\"]\n",
+            "[serve]\ntrusted_hosts = [\"phobos.tail556f5b.ts.net/\"]\n",
+            "[serve]\ntrusted_hosts = [\"phobos.tail556f5b.ts.net.\"]\n",
+            "[serve]\ntrusted_hosts = [\"ok.example\", \"bad host\"]\n",
+            "[serve]\ntrusted_hosts = [\"localhost\"]\n",
+            "[serve]\ntrusted_hosts = [\"7q3k9mzx2b4t.LOCALHOST\"]\n",
+            "[serve]\ntrusted_hosts = [\"100.64.0.1\"]\n",
+            "[serve]\ntrusted_hosts = [\"[::1]\"]\n",
+            "[serve]\ntrusted_hosts = [\"-a.example\"]\n",
+            "serve = 1\n",
+        ] {
+            let e = with(t).serve_trusted_hosts().unwrap_err().to_string();
             assert!(
                 e.contains("config.toml") && e.contains("[serve]"),
                 "{t}: {e}"

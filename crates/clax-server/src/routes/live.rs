@@ -107,7 +107,7 @@ fn page_json(
         "page_url": format!("{}{}", p.origin, p.path),
         "title": title,
         "current_version": current_version,
-        "url": format!("{}/a/{}", s.browser_base.trim_end_matches('/'), p.artifact_id),
+        "url": format!("{}/a/{}", s.public_base(), p.artifact_id),
         "merged": pattern.is_some(),
         "pattern": pattern,
     })

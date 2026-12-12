@@ -68,7 +68,7 @@ pub enum ApprovalsCmd {
 
 /// The People link of the daemon `c` talks to.
 fn people_link(c: &Client) -> String {
-    c.browser_url("/people")
+    c.public_url("/people")
 }
 
 /// The refusal of a change M20 reserves for a browser: `what` (a sentence
@@ -171,7 +171,7 @@ pub fn approvals(cli: &crate::Cli, home: &Home, cmd: Option<&ApprovalsCmd>) -> a
         "approvals": a["approvals"],
         "requests": r["requests"],
         "open": r["open"],
-        "people": c.browser_url("/people"),
+        "people": c.public_url("/people"),
     });
     super::print(cli, out, |j| {
         let name = |v: &Value| term::clean_line(v["author"]["name"].as_str().unwrap_or("?"));

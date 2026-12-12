@@ -53,6 +53,32 @@ async fn as_lan(
     next.run(req).await
 }
 
+/// Where a test daemon configured for `bind` listens: the same-family
+/// loopback for an unspecified `bind`, else `bind`.
+fn loopback_for(bind: IpAddr) -> IpAddr {
+    match bind {
+        IpAddr::V4(a) if a.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(a) if a.is_unspecified() => IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+        other => other,
+    }
+}
+
+/// This machine's own non-loopback IPv4 address, for a test that must
+/// reach a daemon from it (connecting a UDP socket sends nothing). `None`
+/// off Linux: a listener on a LAN address raises the macOS firewall's
+/// dialog for every rebuilt test binary, so those tests run on Linux (CI)
+/// and skip on a Mac. Every other LAN test fakes its peer with
+/// [`LAN_HEADER`].
+pub fn real_lan_ipv4() -> Option<IpAddr> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.connect("10.255.255.255:1").ok()?;
+    let ip = sock.local_addr().ok()?.ip();
+    (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+}
+
 /// A listener on an ephemeral port of `bind`, and for an IPv4 `bind` a
 /// socket bound, not listening, to the same port on `[::1]`.
 ///
@@ -341,7 +367,8 @@ pub struct TestServer {
     pub drafts: Arc<clax_core::drafts::Drafts>,
     /// The server's presence registry.
     pub presence: Arc<clax_core::presence::Presence>,
-    /// The address the listener is bound to (may be unspecified, e.g. `0.0.0.0`).
+    /// The address the listener is bound to: a loopback address, unless
+    /// [`TestServer::spawn_on_every_interface`] made it (`0.0.0.0`).
     pub addr: SocketAddr,
     /// The journal state the status route reports; no appender runs unless
     /// a test starts one with it.
@@ -409,11 +436,23 @@ impl TestServer {
         Self::spawn_on(IpAddr::V4(Ipv4Addr::LOCALHOST), f).await
     }
 
-    /// Like `spawn_with`, listening on `bind`. `base` targets `bind`, or the
-    /// same-family loopback when `bind` is unspecified.
+    /// Like `spawn_with`, configured to listen on `bind`. `base` targets
+    /// `bind`, or the same-family loopback when `bind` is unspecified, where
+    /// the daemon listens on that loopback only (no firewall prompt on a
+    /// Mac); a test reaches it from the LAN with [`TestServer::lan`].
     pub async fn spawn_on(bind: IpAddr, f: impl FnOnce(&mut AppState)) -> TestServer {
         let dir = tempfile::tempdir().unwrap();
         Self::start(dir, bind, Arc::new(SystemClock), f, false, None).await
+    }
+
+    /// A daemon that really listens on every interface (`0.0.0.0`), for the
+    /// few tests that reach it at this machine's own LAN address
+    /// ([`crate::real_lan_ipv4`], which is `None` off Linux, so on a Mac
+    /// these tests skip and no listener raises the firewall's dialog).
+    pub async fn spawn_on_every_interface(f: impl FnOnce(&mut AppState)) -> TestServer {
+        let dir = tempfile::tempdir().unwrap();
+        let bind = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
+        Self::start_listening(dir, bind, bind, Arc::new(SystemClock), f, false, None).await
     }
 
     /// [`TestServer::spawn_on`] with the shutdown route
@@ -688,9 +727,30 @@ impl TestServer {
     /// on one connection when its flag says so
     /// ([`TestServer::spawn_on_one_connection`]), else on the pool
     /// ([`TestServer::spawn_on_pool_with_content`]).
+    ///
+    /// A daemon asked for every interface (`0.0.0.0`, `::`) still listens on
+    /// the same-family loopback ([`loopback_for`]): it keeps `bind` as its
+    /// configured address, so the LAN rules apply, and a test speaks from the
+    /// LAN through [`LAN_HEADER`] ([`TestServer::lan`]). Only
+    /// [`TestServer::spawn_on_every_interface`] listens on every interface.
     async fn start(
         dir: impl Into<Arc<tempfile::TempDir>>,
         bind: IpAddr,
+        clock: Arc<dyn Clock>,
+        f: impl FnOnce(&mut AppState),
+        shutdown: bool,
+        content: Option<(Arc<dyn clax_core::content::ContentStore>, bool)>,
+    ) -> TestServer {
+        Self::start_listening(dir, bind, loopback_for(bind), clock, f, shutdown, content).await
+    }
+
+    /// [`TestServer::start`] listening on `listen` (a loopback address, or for
+    /// [`TestServer::spawn_on_every_interface`] `bind` itself).
+    #[allow(clippy::too_many_arguments)]
+    async fn start_listening(
+        dir: impl Into<Arc<tempfile::TempDir>>,
+        bind: IpAddr,
+        listen_on: IpAddr,
         clock: Arc<dyn Clock>,
         f: impl FnOnce(&mut AppState),
         shutdown: bool,
@@ -718,7 +778,7 @@ impl TestServer {
             }
         });
         let token = "test-token".to_string();
-        let (listener, v6_twin) = listen(bind).await;
+        let (listener, v6_twin) = listen(listen_on).await;
         let addr = listener.local_addr().unwrap();
         let port = addr.port();
         let started_at = store.now();
@@ -743,6 +803,11 @@ impl TestServer {
             terminal_after_s: clax_core::config::TERMINAL_AFTER_S,
             bind,
             port,
+            // None; tests of trusted hosts set them with `spawn_with`.
+            trusted_hosts: Vec::new(),
+            tailscale_identity: false,
+            owner_tailscale_login: None,
+            trusted_host_frames: false,
             hosted: None,
             // The checkout's web UI; tests of the shell serve their own
             // with `spawn_with_web`.
@@ -788,6 +853,7 @@ impl TestServer {
         clax_http::git_remotes::listen(&state);
         clax_server::linked::listen(&state);
         clax_server::routes::remote_requests::resume(&state);
+        clax_server::confirm_chitin::listen(&state);
         let events = state.events.clone();
         let store = state.store.clone();
         let working = state.working.clone();
@@ -1325,6 +1391,7 @@ impl TestServer {
             stream: Box::pin(stream),
             buf: String::new(),
             keep_ready: false,
+            cause: None,
         }
     }
 }

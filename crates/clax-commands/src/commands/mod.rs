@@ -39,7 +39,7 @@ pub mod versions;
 use crate::client::Client;
 
 pub fn daemon_json(c: &Client) -> serde_json::Value {
-    serde_json::json!({"running": true, "port": c.info.port, "pid": c.info.pid, "url": c.browser_url("/"), "version": c.info.version, "commit": c.info.commit, "bind": c.info.bind})
+    serde_json::json!({"running": true, "port": c.info.port, "pid": c.info.pid, "url": c.public_url("/"), "version": c.info.version, "commit": c.info.commit, "bind": c.info.bind})
 }
 
 pub fn print(

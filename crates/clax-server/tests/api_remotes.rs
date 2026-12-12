@@ -834,15 +834,17 @@ async fn a_pages_assets_are_uploaded_and_its_references_rewritten() {
     assert_eq!(s, 200, "{v}");
     assert_eq!(v["pushed"], json!([{"n": 3, "remote_n": 3}]));
     assert_eq!(public.ts.store.list_assets(&rid_id).unwrap().len(), 1);
-    // The by-hand harness is another Clax's alone: not the daemon token's,
-    // nor an agent token minted on People for an agent.
+    // The by-hand harness is another Clax's and the daemon's own token's
+    // (a program of this machine under no harness, such as `clax queue
+    // work`): never an agent token minted on People for an agent.
     let (s, v) = owner_post(
         &local,
         "/api/sessions",
         json!({"harness": "clax", "cwd": ""}),
     )
     .await;
-    assert_eq!((s, code(&v)), (400, "invalid_args"), "{v}");
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(v["session"]["harness"], "clax", "{v}");
     let (s, minted) = public
         .browser(
             reqwest::Method::POST,

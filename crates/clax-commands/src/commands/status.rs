@@ -178,7 +178,7 @@ fn working(c: &Client) -> Vec<Value> {
                 "session_id": w["session_id"],
                 "artifact_id": aid,
                 "title": titles.get(&aid),
-                "url": c.browser_url(&format!("/a/{aid}")),
+                "url": c.public_url(&format!("/a/{aid}")),
                 "thread_ids": thread_ids,
                 "threads": threads,
                 "message": w["message"],

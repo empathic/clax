@@ -267,7 +267,12 @@ fn own(
 ) -> Result<Option<Resolved>, ApiError> {
     let base = match &s.hosted {
         Some(h) => h.origin.clone(),
-        None => s.browser_base.clone(),
+        // A URL on the canonical origin is this daemon's own, as one on
+        // its loopback name is.
+        None => match s.canonical_origin.as_deref() {
+            Some(c) if c == u.origin().ascii_serialization() => c.to_string(),
+            _ => s.browser_base.clone(),
+        },
     };
     let origin = u.origin().ascii_serialization();
     let scheme_differs = url::Url::parse(&base).is_ok_and(|b| b.scheme() != u.scheme());

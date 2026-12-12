@@ -17,6 +17,56 @@ const botDaemon = (fake: { base: string }) => startDaemon({
   env: { CLAX_E2E_BOT_KEY: "sk-ant-e2e-not-a-real-key-0000" },
 });
 
+test("a person out of credits buys more from the banner, and ClaxBot runs for them again", async ({ page }) => {
+  const fake = await fakeMessages([finishTurn("Rounded to cents.")]);
+  // The in-process provider: its page is the return address, paid at once.
+  const d = await startDaemon({
+    config: `[sample]\napi_key_env = "CLAX_E2E_UNSET_KEY"\n[bot]\nbase_url = "${fake.base}"\napi_key_env = "CLAX_E2E_BOT_KEY"\nfree_weekly_credits = 0\n[bot.payments]\nprovider = "fake"\n`,
+    env: { CLAX_E2E_BOT_KEY: "sk-ant-e2e-not-a-real-key-0000" },
+  });
+  try {
+    const { artifact } = await publish(d.base, d.token, "Buy credits", { "index.html": "<main><h2>Totals</h2></main>" });
+    const t = await postThread(d.base, artifact.id, "The totals row should round to cents.");
+    const openCard = async () => {
+      await openArtifact(page, d.base, artifact.id, 1);
+      if (!(await page.locator("aside.sidebar").isVisible())) await page.getByRole("button", { name: /Threads/ }).first().click();
+      const card = page.locator(`.thread-card[data-thread="${t.id}"]`);
+      await card.getByRole("button", { name: "Choose the agent" }).click();
+      return card;
+    };
+    // The Send menu says why ClaxBot cannot run, and links to buying.
+    let card = await openCard();
+    const clax = card.getByRole("group", { name: "Clax" });
+    await expect(clax.getByRole("menuitemradio", { name: /ClaxBot/ })).toHaveAttribute("aria-disabled", "true");
+    await expect(clax.getByRole("menuitem", { name: "Buy credits" })).toHaveAttribute("href", "/settings/buy");
+
+    // So does the gallery's banner.
+    await page.goto(d.base);
+    await page.getByRole("alert").filter({ hasText: "This Clax gives no weekly credits." }).getByRole("link", { name: "Buy credits" }).click();
+    await page.getByRole("button", { name: "Continue to payment, $10.00" }).click();
+
+    // Back on Buy ClaxBot credits: confirmed, with the balance.
+    await expect(page.getByRole("status").filter({ hasText: "Payment complete. 1,000 credits were added. You now have 1,000 bought credits." })).toBeVisible();
+    await expect(page).toHaveURL(`${d.base}/settings/buy`);
+
+    // ClaxBot runs for them, out of what they bought.
+    card = await openCard();
+    const bot = card.getByRole("group", { name: "Clax" }).getByRole("menuitemradio", { name: /ClaxBot/ });
+    await expect(bot).toContainText("1,000 credits left");
+    await bot.click();
+    await card.getByRole("button", { name: "Send to ClaxBot" }).click();
+    await expect(page.getByRole("complementary", { name: "ClaxBot" }).locator(".st")).toHaveText("Finished");
+    const me = await (await fetch(`${d.base}/api/me/bot`, { headers: { authorization: `Bearer ${d.token}` } })).json() as { week: { purchased_milli: number } };
+    expect(me.week.purchased_milli).toBeLessThan(1_000_000);
+    await page.goto(d.base);
+    // With credits bought, a week that gives none shows no banner.
+    await expect(page.getByText("This Clax gives no weekly credits.")).toHaveCount(0);
+  } finally {
+    await d.stop();
+    await fake.stop();
+  }
+});
+
 test("a Send to ClaxBot runs on the daemon and the run panel follows it to its end", async ({ page }) => {
   const fake = await fakeMessages([
     scriptTurn("tu_1", "Read the page", "const a = await clax.artifact.get();\nreturn a.title;", "Reading the page first."),

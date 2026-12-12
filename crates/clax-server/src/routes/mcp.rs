@@ -38,7 +38,8 @@ pub fn router(state: &AppState) -> Router<AppState> {
         state.browser_base.clone(),
         None,
         state.home.log_path(),
-    );
+    )
+    .with_public_base(state.canonical_origin.as_deref().map(str::to_string));
     // The daemon's own authority joins the loopback names, so a daemon bound to
     // a specific address (`serve --bind <ip>`) can serve /mcp at that address.
     let own = state

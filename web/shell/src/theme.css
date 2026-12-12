@@ -236,6 +236,9 @@ code { font: 12.5px var(--mono); background: var(--hover); border: 1px solid var
 .topbar button.comment[aria-pressed="true"] .kc { color: var(--you-ink); border-color: currentColor; }
 .topbar button.threads[aria-pressed="true"] { background: var(--hover); }
 .cnt { font: 500 11px/18px var(--mono); min-width: 18px; height: 18px; border-radius: 9px; background: var(--you); color: var(--on-you); text-align: center; padding: 0 5px; }
+.threads-n { font: 500 11px/18px var(--mono); color: var(--muted); }
+.threads-n + .cnt { display: inline-block; margin-left: 6px; }
+.threads-n .sr, .cnt .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .more-slot { flex: none; width: 32px; }
 .phone-tabs { display: none; }
 @media (max-width: 700px) {

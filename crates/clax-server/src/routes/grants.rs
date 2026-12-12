@@ -214,7 +214,7 @@ fn lan_address(s: &AppState) -> Result<IpAddr, ApiError> {
     let not_on_lan = |msg: &str| ApiError::new(StatusCode::CONFLICT, "not_on_lan", msg.to_string());
     if s.bind.is_loopback() {
         return Err(not_on_lan(
-            "Clax listens on this machine only: restart it with `clax serve --bind 0.0.0.0` to invite people",
+            "Clax listens on this machine only: restart it with `clax serve --bind 0.0.0.0` to invite people on your LAN, or invite from Clax opened under one of its `[serve] trusted_hosts` names",
         ));
     }
     if let Some(ip) = s.lan_host {
@@ -242,21 +242,64 @@ fn lan_address(s: &AppState) -> Result<IpAddr, ApiError> {
     .ok_or_else(|| not_on_lan("this machine has no LAN address"))
 }
 
+/// The name the owner's request arrived under when that is one of the
+/// home's `[serve] trusted_hosts` (and not an artifact's site): a front on
+/// this machine that keeps its name and ends TLS, such as `tailscale
+/// serve`. A machine that can reach that name connects through it, over
+/// `https`, so an invite made there names it. `None` on a hosted daemon, on
+/// any other host, and for a request with no `Host` or several.
+fn trusted_front(s: &AppState, headers: &axum::http::HeaderMap) -> Option<String> {
+    if s.hosted.is_some() {
+        return None;
+    }
+    let mut hosts = headers.get_all(axum::http::header::HOST).iter();
+    let (Some(Ok(host)), None) = (hosts.next().map(|h| h.to_str()), hosts.next()) else {
+        return None;
+    };
+    (clax_http::auth::trusted_host(host, &s.trusted_hosts)
+        && clax_http::host::artifact_host(host).is_none())
+    .then(|| host.to_ascii_lowercase())
+}
+
+/// The address a local daemon's invite names, and whether it is reached
+/// over TLS: `https://<name>` when the owner asked through a trusted front
+/// ([`trusted_front`]), else `http://<LAN address>:<port>`
+/// ([`lan_address`]).
+///
+/// # Errors
+/// 409 `not_on_lan` when neither exists: the daemon listens on loopback
+/// only and the request named no trusted host.
+fn invite_base(s: &AppState, headers: &axum::http::HeaderMap) -> Result<(String, bool), ApiError> {
+    if let Some(host) = trusted_front(s, headers) {
+        return Ok((format!("https://{host}"), true));
+    }
+    Ok((
+        match lan_address(s)? {
+            IpAddr::V6(ip) => format!("http://[{ip}]:{}", s.port),
+            IpAddr::V4(ip) => format!("http://{ip}:{}", s.port),
+        },
+        false,
+    ))
+}
+
 /// `POST /api/people/invites` (owner, browser) `{name | viewer | me,
 /// rights?}` → 201 `{invite: {id, command, expires_at}}` (spec §6.2).
+/// A local daemon's invite also says `encrypted`: whether its command
+/// names an `https` address ([`invite_base`]).
 /// Without `rights`, a hosted daemon gives the new person the GitHub
 /// members' own space
 /// ([`clax_store::github::member_rights`]); a local daemon the
 /// collaborator preset. The
 /// command carries the code, shown this once. 409 `not_on_lan` when the
-/// daemon listens on loopback only; on a hosted daemon, 403
-/// `new_people_only` for `viewer`.
+/// daemon listens on loopback only and the request did not arrive under a
+/// trusted host; on a hosted daemon, 403 `new_people_only` for `viewer`.
 pub async fn create_invite(
     State(s): State<AppState>,
     d: clax_http::agent::DeniedToGrants,
     _o: SameOrigin,
     caller: Caller,
     audit: DeferredAudit,
+    headers: axum::http::HeaderMap,
     req: Result<Json<InviteBody>, JsonRejection>,
 ) -> Result<Response, ApiError> {
     d.refuse_agents()?;
@@ -290,13 +333,11 @@ pub async fn create_invite(
     // a time.
     let own_space = rights.is_none() && s.hosted.is_some();
     // A hosted daemon's invite is redeemed in the browser, at its public
-    // origin (`/join/<code>`); a local one's by `clax connect` on the LAN.
+    // origin (`/join/<code>`); a local one's by `clax connect`, through the
+    // trusted front the owner asked under or else on the LAN.
     let base = match &s.hosted {
         Some(_) => None,
-        None => Some(match lan_address(&s)? {
-            IpAddr::V6(ip) => format!("http://[{ip}]:{}", s.port),
-            IpAddr::V4(ip) => format!("http://{ip}:{}", s.port),
-        }),
+        None => Some(invite_base(&s, &headers)?),
     };
     let state = s.clone();
     let (invite, code) = s
@@ -322,8 +363,9 @@ pub async fn create_invite(
         "person": {"public_id": invite.person, "display_name": invite.person_name},
     });
     match (&base, &s.hosted) {
-        (Some(base), _) => {
-            view["command"] = json!(format!("clax connect {base}/i/{}", code.expose()))
+        (Some((base, encrypted)), _) => {
+            view["command"] = json!(format!("clax connect {base}/i/{}", code.expose()));
+            view["encrypted"] = json!(encrypted);
         }
         (None, Some(h)) => {
             let url = format!("{}/join/{}", h.origin, code.expose());

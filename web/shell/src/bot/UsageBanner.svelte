@@ -4,13 +4,15 @@
   // The usage banner (spec 2026-10-21-claxbot §7.4, §11.4): from 80 % of the
   // week's credits a warning that ClaxBot keeps working until the limit;
   // at the limit, that ClaxBot is paused until the reset (pages, comments
-  // and local agents keep working), with how to ask an admin for a lift.
+  // and local agents keep working), with where to buy credits where the
+  // instance sells them, and how to ask an admin for a lift where it does not.
   // An unenforced person sees the numbers, never the pause.
   import type { MeBot } from "./api";
-  import { banner } from "./meter";
+  import { banner, buyEntry } from "./meter";
 
   let { me }: { me: MeBot | null } = $props();
   const b = $derived(banner(me));
+  const buy = $derived(buyEntry(me));
   let asking = $state(false);
 </script>
 
@@ -19,8 +21,12 @@
     <span class="ic" aria-hidden="true">{b.kind === "exhausted" ? "⛔" : "⚠︎"}</span>
     <p><b>{b.text}</b> {b.detail}</p>
     {#if b.kind === "exhausted"}
-      <button type="button" class="ghost" aria-expanded={asking} aria-controls="bbanner-ask" onclick={() => { asking = !asking; }}>Ask an admin for a lift</button>
-      {#if asking}<p id="bbanner-ask" class="ask">An admin can raise your weekly credits under Settings › Roles &amp; ClaxBot access. Tell one what you need ClaxBot for this week; <a href="/settings/claxbot">Your ClaxBot</a> shows what you have used.</p>{/if}
+      {#if buy}
+        <a class="buy" href={buy.href}>{buy.text}</a>
+      {:else}
+        <button type="button" class="ghost" aria-expanded={asking} aria-controls="bbanner-ask" onclick={() => { asking = !asking; }}>Ask an admin for a lift</button>
+        {#if asking}<p id="bbanner-ask" class="ask">An admin can raise your weekly credits under Settings › Roles &amp; ClaxBot access. Tell one what you need ClaxBot for this week; <a href="/settings/claxbot">Your ClaxBot</a> shows what you have used.</p>{/if}
+      {/if}
     {/if}
   </div>
 {/if}

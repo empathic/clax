@@ -285,7 +285,8 @@ pub async fn redeem(
     if s.hosted.is_some() {
         return ApiError::not_found().into_response();
     }
-    if !clax_http::auth::request_host_allowed(&headers, &uri, &extensions)
+    // No trusted host: a login link opens only on this machine's own names.
+    if !clax_http::auth::request_host_allowed(&headers, &uri, &extensions, &[])
         || !clax_http::identity::from_this_machine(&headers, clax_http::auth::conn_of(&extensions))
     {
         return ApiError::forbidden(

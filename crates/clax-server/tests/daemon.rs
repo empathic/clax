@@ -1,7 +1,7 @@
 use clax_core::Home;
 use clax_core::daemon::{
-    DaemonInfo, DaemonLock, pid_alive, port_held, read_daemon_info, retry_interrupted,
-    write_daemon_info,
+    DaemonInfo, DaemonLock, FileLock, ServeLock, ServeRole, pid_alive, port_held, read_daemon_info,
+    retry_interrupted, write_daemon_info,
 };
 use clax_server::serve::{EmbeddedControl, ServeConfig, StopOn, serve};
 use clax_testkit::{recv_within, until, within};
@@ -123,10 +123,16 @@ async fn serve_picks_a_free_port_writes_info_and_shuts_down_on_request() {
         sample: std::sync::Arc::new(clax_sample::Sampler::disabled()),
         web: clax_testkit::web_ui(),
         hosted: None,
+        trusted_hosts: Vec::new(),
+        tailscale_identity: false,
         require_credential: false,
+        inherited: None,
+        auto_started: false,
         stop: StopOn::Signals,
         embed: None,
         quickstart: false,
+        owner_tailscale_login: None,
+        trusted_host_frames: false,
     };
     let handle = tokio::spawn(serve(cfg, Some(tx)));
     let info = rx.await.unwrap();
@@ -165,11 +171,67 @@ fn config_on(home: &Home, port: u16) -> ServeConfig {
         sample: std::sync::Arc::new(clax_sample::Sampler::disabled()),
         web: clax_testkit::web_ui(),
         hosted: None,
+        trusted_hosts: Vec::new(),
+        tailscale_identity: false,
         require_credential: false,
+        inherited: None,
+        auto_started: false,
         stop: StopOn::Signals,
         embed: None,
         quickstart: false,
+        owner_tailscale_login: None,
+        trusted_host_frames: false,
     }
+}
+
+#[tokio::test]
+async fn serve_serves_the_socket_it_was_handed_and_leaves_it_open() {
+    let _sigterm = no_sigterm().await;
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at(dir.path().join("ax"));
+    // launchd's socket: the daemon gets its own descriptor of it, and the
+    // holder keeps it listening once the daemon has stopped.
+    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = held.local_addr().unwrap().port();
+    let mut cfg = config_on(&home, 0);
+    cfg.inherited = Some(held.try_clone().unwrap());
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let handle = tokio::spawn(serve(cfg, Some(tx)));
+    let info = rx.await.unwrap();
+    assert_eq!(info.port, port);
+    assert_eq!(read_daemon_info(&home).unwrap().port, port);
+    let client = reqwest::Client::new();
+    let res = client
+        .get(format!("http://127.0.0.1:{port}/healthz"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let res = client
+        .post(format!("http://127.0.0.1:{port}/api/admin/shutdown"))
+        .bearer_auth(&info.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 202);
+    by(20, "the daemon stops", handle).await.unwrap().unwrap();
+    // A connection made after the daemon stopped waits for the next one.
+    let _c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    assert!(held.accept().is_ok());
+}
+
+#[tokio::test]
+async fn serve_refuses_a_handed_socket_off_its_bind_address() {
+    let Ok(held) = std::net::TcpListener::bind("[::1]:0") else {
+        return; // No IPv6 loopback here.
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at(dir.path().join("ax"));
+    let mut cfg = config_on(&home, 0);
+    cfg.inherited = Some(held);
+    let err = serve(cfg, None).await.unwrap_err();
+    assert!(err.to_string().contains("not 127.0.0.1"), "{err}");
+    assert!(read_daemon_info(&home).is_none());
 }
 
 /// Starts a daemon asked for `port`, returns the port it took, and stops it.
@@ -263,10 +325,16 @@ async fn shutdown_completes_while_an_sse_client_stays_connected() {
         sample: std::sync::Arc::new(clax_sample::Sampler::disabled()),
         web: clax_testkit::web_ui(),
         hosted: None,
+        trusted_hosts: Vec::new(),
+        tailscale_identity: false,
         require_credential: false,
+        inherited: None,
+        auto_started: false,
         stop: StopOn::Signals,
         embed: None,
         quickstart: false,
+        owner_tailscale_login: None,
+        trusted_host_frames: false,
     };
     let handle = tokio::spawn(serve(cfg, Some(tx)));
     let info = rx.await.unwrap();
@@ -311,10 +379,16 @@ async fn serve_exits_when_daemon_json_is_deleted() {
         sample: std::sync::Arc::new(clax_sample::Sampler::disabled()),
         web: clax_testkit::web_ui(),
         hosted: None,
+        trusted_hosts: Vec::new(),
+        tailscale_identity: false,
         require_credential: false,
+        inherited: None,
+        auto_started: false,
         stop: StopOn::Signals,
         embed: None,
         quickstart: false,
+        owner_tailscale_login: None,
+        trusted_host_frames: false,
     };
     let handle = tokio::spawn(serve(cfg, Some(tx)));
     rx.await.unwrap();
@@ -343,10 +417,16 @@ async fn reaper_ends_idle_sessions_whose_process_is_gone() {
         sample: std::sync::Arc::new(clax_sample::Sampler::disabled()),
         web: clax_testkit::web_ui(),
         hosted: None,
+        trusted_hosts: Vec::new(),
+        tailscale_identity: false,
         require_credential: false,
+        inherited: None,
+        auto_started: false,
         stop: StopOn::Signals,
         embed: None,
         quickstart: false,
+        owner_tailscale_login: None,
+        trusted_host_frames: false,
     };
     let handle = tokio::spawn(serve(cfg, Some(tx)));
     let info = rx.await.unwrap();
@@ -450,6 +530,31 @@ struct Embedded {
 }
 
 async fn embedded(home: &Home) -> Embedded {
+    let (d, ready) = start_embedded(config_on(home, 0));
+    d.served(ready.await.unwrap())
+}
+
+/// An [`Embedded`] daemon that has not answered yet.
+struct Pending {
+    stop: tokio::sync::watch::Sender<bool>,
+    trim: tokio::sync::mpsc::Sender<std::sync::mpsc::Sender<clax_store::TrimReport>>,
+    handle: tokio::task::JoinHandle<anyhow::Result<()>>,
+}
+
+impl Pending {
+    fn served(self, info: DaemonInfo) -> Embedded {
+        Embedded {
+            stop: self.stop,
+            trim: self.trim,
+            info,
+            handle: self.handle,
+        }
+    }
+}
+
+/// Starts the daemon `cfg` describes, stopped by its control in place of
+/// `cfg.stop`; the receiver gets its record once it serves.
+fn start_embedded(cfg: ServeConfig) -> (Pending, tokio::sync::oneshot::Receiver<DaemonInfo>) {
     let (stop, stop_rx) = tokio::sync::watch::channel(false);
     let (trim, trim_rx) = tokio::sync::mpsc::channel(1);
     let cfg = ServeConfig {
@@ -457,17 +562,11 @@ async fn embedded(home: &Home) -> Embedded {
             stop: stop_rx,
             trim: trim_rx,
         }),
-        ..config_on(home, 0)
+        ..cfg
     };
     let (tx, rx) = tokio::sync::oneshot::channel();
     let handle = tokio::spawn(serve(cfg, Some(tx)));
-    let info = rx.await.unwrap();
-    Embedded {
-        stop,
-        trim,
-        info,
-        handle,
-    }
+    (Pending { stop, trim, handle }, rx)
 }
 
 async fn healthz(port: u16) -> reqwest::StatusCode {
@@ -498,6 +597,225 @@ async fn an_embedded_daemon_stops_on_its_control_and_removes_daemon_json() {
         read_daemon_info(&home).is_none(),
         "daemon.json removed on clean exit"
     );
+}
+
+#[tokio::test]
+async fn a_second_daemon_on_a_home_exits_before_opening_its_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at(dir.path().join("ax"));
+    let first = embedded(&home).await;
+    let (_stop, stop_rx) = tokio::sync::watch::channel(false);
+    let (_trim, trim_rx) = tokio::sync::mpsc::channel(1);
+    let second = ServeConfig {
+        stop: StopOn::Embedded(EmbeddedControl {
+            stop: stop_rx,
+            trim: trim_rx,
+        }),
+        ..config_on(&home, 0)
+    };
+    let e = by(60, "the second daemon gives up", serve(second, None))
+        .await
+        .expect_err("the second daemon refuses the home");
+    let e = format!("{e:#}");
+    assert!(e.contains("another clax daemon"), "{e}");
+    assert!(e.contains(&format!("pid {}", first.info.pid)), "{e}");
+    assert_eq!(
+        read_daemon_info(&home).map(|i| i.port),
+        Some(first.info.port),
+        "daemon.json still names the first"
+    );
+    assert_eq!(healthz(first.info.port).await, 200);
+    stop_embedded(first).await;
+}
+
+#[tokio::test]
+async fn a_daemon_starts_once_the_one_before_it_has_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at(dir.path().join("ax"));
+    let first = embedded(&home).await;
+    // The successor starts while its predecessor still serves, as under a
+    // supervisor's restart, and waits for it.
+    let h = home.clone();
+    let next = tokio::spawn(async move { embedded(&h).await });
+    lull(500).await;
+    assert!(!next.is_finished(), "the successor waits for the lock");
+    stop_embedded(first).await;
+    let next = by(30, "the successor starts", next).await.unwrap();
+    assert_eq!(read_daemon_info(&home).unwrap().port, next.info.port);
+    stop_embedded(next).await;
+}
+
+/// `fut`'s output within `secs` seconds of real time, or a panic naming
+/// `what`: for a bound a test asserts (how soon one daemon hands the home
+/// to another), not a hang guard ([`within`]).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the bound on a handover between two daemons is what the test checks"
+)]
+async fn by<F: std::future::IntoFuture>(secs: u64, what: &str, fut: F) -> F::Output {
+    let bound = std::time::Duration::from_secs(secs);
+    tokio::time::timeout(bound, fut)
+        .await
+        .unwrap_or_else(|_| panic!("{what}: not within {bound:?}"))
+}
+
+/// Lets `ms` of real time pass so that something which must NOT happen has
+/// had its chance to: there is no condition to wait on for an absence.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "an absence has no condition to wait on: the test lets real time pass and then checks nothing happened"
+)]
+async fn lull(ms: u64) {
+    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+}
+
+/// The config of a daemon handed `held` as launchd's socket.
+fn supervised_on(home: &Home, held: &std::net::TcpListener) -> ServeConfig {
+    ServeConfig {
+        inherited: Some(held.try_clone().unwrap()),
+        ..config_on(home, 0)
+    }
+}
+
+#[tokio::test]
+async fn a_supervised_daemon_takes_the_home_from_an_auto_started_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at(dir.path().join("ax"));
+    // A client's stray holds the home first, as when it won the lock while
+    // the supervised daemon restarted.
+    let (stray, ready) = start_embedded(ServeConfig {
+        auto_started: true,
+        ..config_on(&home, 0)
+    });
+    let stray_info = ready.await.unwrap();
+    assert_eq!(
+        ServeLock::holder(&home).map(|h| (h.role, h.port)),
+        Some((ServeRole::AutoStarted, Some(stray_info.port)))
+    );
+    let Pending {
+        stop: _stray_stop,
+        trim: _stray_trim,
+        handle: stray_handle,
+    } = stray;
+    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = held.local_addr().unwrap().port();
+    let (supervised, ready) = start_embedded(supervised_on(&home, &held));
+    let info = by(15, "the supervised daemon serves", ready).await.unwrap();
+    assert_eq!(info.port, port);
+    by(5, "the stray exits", stray_handle)
+        .await
+        .unwrap()
+        .expect("the stray stopped cleanly");
+    assert_eq!(healthz(port).await, 200);
+    assert_eq!(read_daemon_info(&home).unwrap().port, port);
+    assert_eq!(
+        ServeLock::holder(&home).map(|h| (h.role, h.port)),
+        Some((ServeRole::Supervised, Some(port)))
+    );
+    stop_embedded(supervised.served(info)).await;
+}
+
+#[tokio::test]
+async fn a_supervised_daemon_does_not_take_the_home_from_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at(dir.path().join("ax"));
+    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = held.local_addr().unwrap().port();
+    let (first, ready) = start_embedded(supervised_on(&home, &held));
+    let first = first.served(ready.await.unwrap());
+    let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let (second, _ready) = start_embedded(supervised_on(&home, &other));
+    let e = within("the second supervised daemon gives up", second.handle)
+        .await
+        .unwrap()
+        .expect_err("the second supervised daemon refuses the home");
+    let e = format!("{e:#}");
+    assert!(e.contains("another clax daemon (supervised"), "{e}");
+    assert_eq!(healthz(port).await, 200);
+    assert_eq!(read_daemon_info(&home).unwrap().port, port);
+    stop_embedded(first).await;
+}
+
+#[tokio::test]
+async fn an_auto_started_daemon_gives_up_at_once_to_a_supervised_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at(dir.path().join("ax"));
+    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = held.local_addr().unwrap().port();
+    let (first, ready) = start_embedded(supervised_on(&home, &held));
+    let first = first.served(ready.await.unwrap());
+    let (stray, _ready) = start_embedded(ServeConfig {
+        auto_started: true,
+        ..config_on(&home, 0)
+    });
+    // Well inside the 10 s a daemon waits out a holder that is draining.
+    let e = by(
+        5,
+        "the stray gives up without waiting out the lock",
+        stray.handle,
+    )
+    .await
+    .unwrap()
+    .expect_err("the stray refuses the home");
+    assert!(format!("{e:#}").contains("supervised"), "{e:#}");
+    assert_eq!(healthz(port).await, 200);
+    stop_embedded(first).await;
+}
+
+#[tokio::test]
+async fn a_supervised_daemon_ends_a_stray_whose_lock_has_no_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at(dir.path().join("ax"));
+    home.ensure_dirs().unwrap();
+    // A stray of a build that wrote no record in serve.lock: a `clax
+    // serve` by its command line (a script named clax), which daemon.json
+    // names on a port where nothing answers, so only SIGTERM ends it. The
+    // test holds the empty lock for it and lets go once it has exited.
+    let script = dir.path().join("clax");
+    std::fs::write(&script, "trap 'exit 0' TERM\nwhile :; do sleep 0.1; done\n").unwrap();
+    let mut stray = std::process::Command::new("/bin/sh")
+        .arg(&script)
+        .args(["serve", "--foreground", "--port", "7480"])
+        .spawn()
+        .unwrap();
+    let dead_port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    write_daemon_info(
+        &home,
+        &DaemonInfo {
+            port: dead_port,
+            pid: stray.id(),
+            token: "t".into(),
+            started_at: "now".into(),
+            bind: "127.0.0.1".into(),
+            version: "0.0.1".into(),
+            exe: None,
+            commit: None,
+        },
+    )
+    .unwrap();
+    let lock = FileLock::try_exclusive(std::fs::File::create(home.serve_lock()).unwrap())
+        .unwrap()
+        .expect("the stray's lock");
+    assert_eq!(ServeLock::holder(&home), None, "no record");
+    let exited = tokio::task::spawn_blocking(move || {
+        let status = stray.wait().unwrap();
+        drop(lock);
+        status
+    });
+    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = held.local_addr().unwrap().port();
+    let (supervised, ready) = start_embedded(supervised_on(&home, &held));
+    let info = by(15, "the supervised daemon serves", ready).await.unwrap();
+    assert_eq!(info.port, port);
+    assert!(
+        exited.await.unwrap().success(),
+        "the stray ended on SIGTERM"
+    );
+    assert_eq!(read_daemon_info(&home).unwrap().port, port);
+    stop_embedded(supervised.served(info)).await;
 }
 
 #[tokio::test]
@@ -580,6 +898,10 @@ async fn a_serve_that_fails_after_its_core_started_stops_the_core() {
             sample: std::sync::Arc::new(clax_sample::Sampler::disabled()),
             web: clax_testkit::web_ui(),
             hosted: None,
+            trusted_hosts: Vec::new(),
+            tailscale_identity: false,
+            owner_tailscale_login: None,
+            trusted_host_frames: false,
             require_credential: false,
             bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
             port: 0,
@@ -658,6 +980,10 @@ async fn a_stopped_core_leaves_no_task_of_its_linked_sync() {
             sample: std::sync::Arc::new(clax_sample::Sampler::disabled()),
             web: clax_testkit::web_ui(),
             hosted: None,
+            trusted_hosts: Vec::new(),
+            tailscale_identity: false,
+            owner_tailscale_login: None,
+            trusted_host_frames: false,
             require_credential: false,
             bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
             port: 0,

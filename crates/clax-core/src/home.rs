@@ -55,6 +55,11 @@ impl Home {
     pub fn daemon_lock(&self) -> PathBuf {
         self.root.join("daemon.lock")
     }
+    /// Held by the one daemon serving the home, from before it opens the
+    /// database until it exits ([`crate::daemon::ServeLock`]).
+    pub fn serve_lock(&self) -> PathBuf {
+        self.root.join("serve.lock")
+    }
     pub fn log_path(&self) -> PathBuf {
         self.root.join("logs").join("daemon.log")
     }
@@ -119,6 +124,22 @@ impl Home {
     /// first use (`clax_store::secrets::Kek::load_or_create`).
     pub fn kek_path(&self) -> PathBuf {
         self.root.join("secrets").join("kek")
+    }
+
+    /// `push/` (0700): Web Push to the owner's devices
+    /// ([`crate::webpush`]).
+    pub fn push_dir(&self) -> PathBuf {
+        self.root.join("push")
+    }
+    /// `push/vapid.key` (0600): the daemon's VAPID key, PKCS#8, made on
+    /// first use.
+    pub fn push_vapid_key(&self) -> PathBuf {
+        self.push_dir().join("vapid.key")
+    }
+    /// `push/subscriptions.json` (0600): the owner's devices' push
+    /// subscriptions.
+    pub fn push_subscriptions(&self) -> PathBuf {
+        self.push_dir().join("subscriptions.json")
     }
 
     /// Makes the root (mode 0700 on unix), `logs/` and `artifacts/`.

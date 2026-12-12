@@ -792,9 +792,14 @@ impl Event<'_> {
                 .map(Obj::Person)
                 .or(Some(Obj::Install)),
             Some(K::ViewAudit | K::AdminProvider | K::AdminSettings) => Some(Obj::Install),
-            Some(K::AdminRole | K::AdminFlag | K::AdminCredits | K::BotRefused | K::MeWeb) => {
-                self.str("person").map(Obj::Person)
-            }
+            Some(
+                K::AdminRole
+                | K::AdminFlag
+                | K::AdminCredits
+                | K::CreditsPurchase
+                | K::BotRefused
+                | K::MeWeb,
+            ) => self.str("person").map(Obj::Person),
             Some(K::BotSurfaceRegistered) => self.str("registered_by").map(Obj::Person),
             Some(K::AdminKey) => Some(self.str("person").map_or(Obj::Install, Obj::Person)),
             Some(K::AdminCostLine) => self.str("line").map(Obj::CostLine),
@@ -1543,6 +1548,11 @@ impl Event<'_> {
                 self.show("person"),
                 credits(self.body.get("lift_from")),
                 credits(self.body.get("lift_to"))
+            ),
+            Some(K::CreditsPurchase) => format!(
+                "Person {} bought {} credits",
+                self.show("person"),
+                credits(self.body.get("credits_milli"))
             ),
             Some(K::AdminSettings) => {
                 let fields: Vec<&str> = match self.body.get("fields") {

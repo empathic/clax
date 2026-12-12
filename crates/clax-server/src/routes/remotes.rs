@@ -834,7 +834,7 @@ pub async fn push(
                         Json(json!({
                             "status": "approval_pending",
                             "question_id": qid,
-                            "inbox_url": format!("{}/inbox?q={qid}", s.browser_base),
+                            "inbox_url": format!("{}/inbox?q={qid}", s.public_base()),
                             "remote": remote_view(&remote),
                         })),
                     )

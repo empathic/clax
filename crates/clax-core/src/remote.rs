@@ -86,11 +86,14 @@ impl RemoteError {
     }
 }
 
-/// A daemon's address as `clax connect` takes it: `http://<IP>:<port>`,
-/// optionally with an invite's `/i/<code>`.
+/// A daemon's address as `clax connect` takes it: `http://<IP>:<port>` on
+/// the LAN, or `https://<name>` for a daemon behind a TLS front that keeps
+/// its own name (one of the daemon's `[serve] trusted_hosts`, such as
+/// `tailscale serve`), optionally with an invite's `/i/<code>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DaemonUrl {
-    /// `http://<IP literal>[:<port>]`, no trailing slash.
+    /// `http://<IP literal>[:<port>]` or `https://<DNS name>[:<port>]`, no
+    /// trailing slash.
     pub base: String,
     /// The `Host` requests name: the URL's authority.
     pub host: String,
@@ -100,17 +103,22 @@ pub struct DaemonUrl {
 
 impl DaemonUrl {
     /// Parses `raw`: an `http` URL whose host is an IP literal (the
-    /// daemon's host rule accepts only those from the LAN), with no path
-    /// but `/` or `/i/<code>`, no query, fragment or credentials.
+    /// daemon's host rule accepts only those from the LAN), or an `https`
+    /// URL whose host is a DNS name other than `localhost` (a name the
+    /// daemon's `[serve] trusted_hosts` lists, where a front ends TLS), with
+    /// no path but `/` or `/i/<code>`, no query, fragment or credentials.
+    /// Never `http` to a name (nothing would say whose machine answered) nor
+    /// `https` to an IP address (no certificate names one).
     ///
     /// # Errors
     /// A sentence saying what is wrong.
     pub fn parse(raw: &str) -> Result<DaemonUrl, String> {
         let u = url::Url::parse(raw.trim())
             .map_err(|e| format!("'{raw}' is not a URL ({e}): give http://<IP>:<port>"))?;
-        if u.scheme() != "http" {
+        let scheme = u.scheme();
+        if scheme != "http" && scheme != "https" {
             return Err(format!(
-                "'{raw}' is not an http:// URL: Clax daemons serve http://<IP>:<port>"
+                "'{raw}' is neither an http:// nor an https:// URL: Clax daemons serve http://<IP>:<port>, or https://<name> behind a front such as tailscale serve"
             ));
         }
         if !u.username().is_empty() || u.password().is_some() {
@@ -123,15 +131,28 @@ impl DaemonUrl {
                 "'{raw}' has a query or fragment: give http://<IP>:<port>"
             ));
         }
-        let host = match u.host() {
-            Some(url::Host::Ipv4(ip)) => IpAddr::V4(ip).to_string(),
-            Some(url::Host::Ipv6(ip)) => format!("[{ip}]"),
-            Some(url::Host::Domain(d)) => {
+        let host = match (scheme, u.host()) {
+            ("http", Some(url::Host::Ipv4(ip))) => IpAddr::V4(ip).to_string(),
+            ("http", Some(url::Host::Ipv6(ip))) => format!("[{ip}]"),
+            ("http", Some(url::Host::Domain(d))) => {
                 return Err(format!(
-                    "'{d}' is a host name: name the daemon by its IP address, as the invite shows (http://<IP>:<port>)"
+                    "'{d}' is a host name: name the daemon by its IP address, as the invite shows (http://<IP>:<port>), or by https://<name> when the invite shows that"
                 ));
             }
-            None => return Err(format!("'{raw}' names no host")),
+            (_, Some(url::Host::Domain(d)))
+                if d == "localhost" || d.ends_with(".localhost") || d.ends_with('.') =>
+            {
+                return Err(format!(
+                    "'{d}' names this machine: give the name the owner's daemon is served under, as the invite shows (https://<name>)"
+                ));
+            }
+            (_, Some(url::Host::Domain(d))) => d.to_string(),
+            (_, Some(_)) => {
+                return Err(format!(
+                    "'{raw}' names an IP address over https: give http://<IP>:<port> on the LAN, or the name the daemon is served under (https://<name>)"
+                ));
+            }
+            (_, None) => return Err(format!("'{raw}' names no host")),
         };
         let authority = match u.port() {
             Some(p) => format!("{host}:{p}"),
@@ -149,15 +170,16 @@ impl DaemonUrl {
             },
         };
         Ok(DaemonUrl {
-            base: format!("http://{authority}"),
+            base: format!("{scheme}://{authority}"),
             host: authority,
             invite,
         })
     }
 
-    /// Whether `base`'s host is an IP literal (what `clax doctor` checks of
-    /// `remote.json`).
-    pub fn is_ip_literal(base: &str) -> bool {
+    /// Whether `base` is an address [`DaemonUrl::parse`] takes: an IP
+    /// literal over `http`, or a DNS name over `https` (what `clax doctor`
+    /// checks of `remote.json`).
+    pub fn is_address(base: &str) -> bool {
         DaemonUrl::parse(base).is_ok()
     }
 }
@@ -165,7 +187,7 @@ impl DaemonUrl {
 /// `remote.json`: the daemon this machine is connected to and its grant.
 #[derive(Clone)]
 pub struct RemoteConfig {
-    /// `http://<IP>:<port>`.
+    /// `http://<IP>:<port>` or `https://<name>` ([`DaemonUrl`]).
     pub url: String,
     pub grant_id: String,
     /// `cxg_…`: `Authorization: Clax-Grant`.
@@ -303,7 +325,11 @@ impl RemoteConfig {
 
     /// The `Host` its requests name.
     pub fn host(&self) -> String {
-        self.url.trim_start_matches("http://").to_string()
+        self.url
+            .strip_prefix("https://")
+            .or_else(|| self.url.strip_prefix("http://"))
+            .unwrap_or(&self.url)
+            .to_string()
     }
 }
 
@@ -1562,8 +1588,47 @@ mod tests {
         ] {
             assert!(DaemonUrl::parse(bad).is_err(), "{bad}");
         }
-        assert!(DaemonUrl::is_ip_literal("http://10.0.0.2:7480"));
-        assert!(!DaemonUrl::is_ip_literal("http://box.lan:7480"));
+        assert!(DaemonUrl::is_address("http://10.0.0.2:7480"));
+        assert!(!DaemonUrl::is_address("http://box.lan:7480"));
+    }
+
+    #[test]
+    fn daemon_urls_are_names_over_https_and_never_over_http() {
+        let u = DaemonUrl::parse("https://box.example.ts.net/i/K7QF-M2XD-9PLA").unwrap();
+        assert_eq!(u.base, "https://box.example.ts.net");
+        assert_eq!(u.host, "box.example.ts.net");
+        assert_eq!(u.invite.as_deref(), Some("K7QF-M2XD-9PLA"));
+        let u = DaemonUrl::parse("https://Box.Example.ts.net:8443/").unwrap();
+        assert_eq!(
+            (u.base.as_str(), u.host.as_str(), u.invite),
+            (
+                "https://box.example.ts.net:8443",
+                "box.example.ts.net:8443",
+                None
+            )
+        );
+        for bad in [
+            "https://localhost",
+            "https://box.localhost:7480",
+            "https://box.example.ts.net.",
+            "https://[fe80::1]",
+            "https://10.0.0.2",
+            "https://box.example.ts.net/x",
+            "https://u:p@box.example.ts.net",
+            "ftp://box.example.ts.net",
+        ] {
+            assert!(DaemonUrl::parse(bad).is_err(), "{bad}");
+        }
+        assert!(DaemonUrl::is_address("https://box.example.ts.net"));
+        let cfg = |url: &str| RemoteConfig {
+            url: url.to_string(),
+            ..config()
+        };
+        assert_eq!(
+            cfg("https://box.example.ts.net").host(),
+            "box.example.ts.net"
+        );
+        assert_eq!(cfg("http://10.0.0.2:7480").host(), "10.0.0.2:7480");
     }
 
     fn home() -> (tempfile::TempDir, Home) {

@@ -915,8 +915,10 @@ async fn golden_now() -> Value {
 /// `pending_capabilities`, say what of its declaration its owner approved,
 /// on every install. An artifact's `content_security_policy` says what
 /// `Content-Security-Policy` Clax sends on its own content, on every
-/// install.
-pub const ADDITIVE_KEYS: [&str; 27] = [
+/// install. A participant agent's `active_at` is when it was last
+/// active (it keeps a just-active agent among the People panel's), on
+/// every install.
+pub const ADDITIVE_KEYS: [&str; 28] = [
     "owner",
     "taken_by",
     "name",
@@ -944,6 +946,7 @@ pub const ADDITIVE_KEYS: [&str; 27] = [
     "may_approve",
     "pending_capabilities",
     "content_security_policy",
+    "active_at",
 ];
 
 /// Whether `v`, the value of item 6's key `key` that the golden lacks, is
@@ -961,7 +964,8 @@ pub const ADDITIVE_KEYS: [&str; 27] = [
 /// artifact's `capabilities_in_force` a declaration, `may_approve` true and
 /// `pending_capabilities` null (the golden's artifacts declare nothing
 /// that needs approval); an artifact's `content_security_policy` `self`
-/// (every artifact made before the setting is).
+/// (every artifact made before the setting is); a participant agent's
+/// `active_at` null or a time.
 pub fn solo_value(key: &str, v: &Value, owner: &str) -> bool {
     let owners_agent = |a: &Value| {
         a.is_null()
@@ -994,6 +998,7 @@ pub fn solo_value(key: &str, v: &Value, owner: &str) -> bool {
         "may_approve" => *v == json!(true),
         "pending_capabilities" => v.is_null(),
         "content_security_policy" => *v == json!("self"),
+        "active_at" => v.is_null() || v.as_str().is_some_and(|t| !t.is_empty()),
         _ => false,
     }
 }

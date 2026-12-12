@@ -27,7 +27,7 @@ class FakePort {
   last<T extends WorkerToPanel["t"]>(t: T) { return this.sent.filter(m => m.t === t).at(-1) as Extract<WorkerToPanel, { t: T }> | undefined; }
 }
 
-function harness(answer: () => unknown = () => ({ unread: 2, questions: [question(Q2, B, "2026-10-07T10:02:00Z"), question(Q1, A, "2026-10-07T10:01:00Z")], latest: [] })) {
+function harness(answer: () => unknown = () => ({ unread: 2, waiting: 1, questions: [question(Q2, B, "2026-10-07T10:02:00Z"), question(Q1, A, "2026-10-07T10:01:00Z")], latest: [] })) {
   const hub: { id: string; msg: TabMsg | "detach" }[] = [];
   const calls: string[] = [];
   const timers: { fn: () => void; ms: number; live: boolean }[] = [];
@@ -52,7 +52,7 @@ describe("WorkerInbox", () => {
     const port = new FakePort();
     h.inbox.attach(port as never);
     // Told at once (nothing known yet), and nothing subscribed before the daemon answered.
-    expect(port.sent[0]).toEqual({ t: "inbox", owner: null, unread: 0, questions: [] });
+    expect(port.sent[0]).toEqual({ t: "inbox", owner: null, unread: 0, waiting: 0, questions: [] });
     expect(h.hub).toEqual([]);
     await h.settle();
     expect(h.calls).toEqual(["GET /api/inbox/summary"]);
@@ -78,7 +78,7 @@ describe("WorkerInbox", () => {
     await h.settle();
     expect(h.hub).toEqual([]);
     expect(h.inbox.owner).toBe(false);
-    expect(port.last("inbox")).toEqual({ t: "inbox", owner: false, unread: 0, questions: [] });
+    expect(port.last("inbox")).toEqual({ t: "inbox", owner: false, unread: 0, waiting: 0, questions: [] });
     expect(h.timers).toEqual([]);
   });
 
@@ -174,13 +174,14 @@ describe("WorkerInbox", () => {
     expect(h.inbox.forPage(A).map(q => q.id)).toEqual([Q3]);
     expect(h.inbox.forPage(B).map(q => q.id)).toEqual([Q2]);
     expect(h.inbox.forPage("9s5n1pza4d6w")).toEqual([]);
-    h.inbox.apply("inbox_item", { topic: "inbox", item: item(Q3, 12), unread: 7 });
+    h.inbox.apply("inbox_item", { topic: "inbox", item: item(Q3, 12), unread: 7, waiting: 3 });
     expect(h.inbox.unread).toBe(7);
-    expect(p1.last("inbox-event")).toEqual({ t: "inbox-event", item: item(Q3, 12), unread: 7 });
+    expect(h.inbox.waiting).toBe(3);
+    expect(p1.last("inbox-event")).toEqual({ t: "inbox-event", item: item(Q3, 12), unread: 7, waiting: 3 });
     // A bulk mark: ids null, so what the panels show is fetched again.
-    h.inbox.apply("inbox_read", { topic: "inbox", ids: null, read: true, unread: 0 });
+    h.inbox.apply("inbox_read", { topic: "inbox", ids: null, read: true, unread: 0, waiting: 0 });
     expect(h.inbox.unread).toBe(0);
-    expect(p2.last("inbox-event")).toEqual({ t: "inbox-event", item: null, unread: 0 });
+    expect(p2.last("inbox-event")).toEqual({ t: "inbox-event", item: null, unread: 0, waiting: 0 });
   });
 
   it("passes a page's filter and cursor to the daemon, and its count to the panels", async () => {
@@ -213,6 +214,6 @@ describe("WorkerInbox", () => {
     expect(h.hub.at(-1)).toEqual({ id: HUB_ID, msg: { t: "topics", topics: ["questions", "inbox"] } });
     h.inbox.fromHub({ t: "refused", topic: "inbox", code: "forbidden" });
     expect(h.hub.at(-1)).toEqual({ id: HUB_ID, msg: "detach" });
-    expect(p3.last("inbox")).toEqual({ t: "inbox", owner: false, unread: 2, questions: [] });
+    expect(p3.last("inbox")).toEqual({ t: "inbox", owner: false, unread: 2, waiting: 1, questions: [] });
   });
 });

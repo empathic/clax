@@ -18,8 +18,9 @@ export type AskFirsts = (aid: string, threads: string[]) => Promise<(string | nu
 export const firstsVia: { ask: AskFirsts | null } = { ask: null };
 
 /** `person`: "Sam's agent" for another person's agent, else null; `line`,
- * a built-in agent's availability, and `off` while it is not available. */
-export type SendItem = { handle: string; name: string; person: string | null; first: string | null; line?: string; off?: boolean };
+ * a built-in agent's availability, and `off` while it is not available;
+ * `buy`, where to buy the credits it lacks. */
+export type SendItem = { handle: string; name: string; person: string | null; first: string | null; line?: string; off?: boolean; buy?: AgentView["buy"] };
 export type SendGroup = { label: string; mine: boolean; agents: SendItem[] };
 
 /** The live `agents` in groups, each by its name (else `names`', else its
@@ -29,7 +30,7 @@ export type SendGroup = { label: string; mine: boolean; agents: SendItem[] };
  * unknown, where the owner's agents are taken as yours. `firsts` is the
  * thread's `approves_first` (null: the owner). */
 export function sendGroups(agents: AgentView[], me: string | null | undefined, firsts: (string | null)[] = [], names?: Map<string, string>): SendGroup[] {
-  const clax: SendGroup[] = agents.some(a => a.builtin) ? [{ label: "Clax", mine: false, agents: agents.filter(a => a.builtin).map(a => ({ handle: a.handle, name: a.name ?? a.handle, person: null, first: null, line: a.line, off: !a.live })) }] : [];
+  const clax: SendGroup[] = agents.some(a => a.builtin) ? [{ label: "Clax", mine: false, agents: agents.filter(a => a.builtin).map(a => ({ handle: a.handle, name: a.name ?? a.handle, person: null, first: null, line: a.line, off: !a.live, ...(a.buy ? { buy: a.buy } : {}) })) }] : [];
   const groups = new Map<string, SendGroup & { owner: boolean }>();
   for (const a of agents.filter(x => x.live && !x.builtin)) {
     const p = a.person;

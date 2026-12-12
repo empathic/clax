@@ -52,15 +52,17 @@ export const inboxPage = () => import("../q/InboxPage.svelte");
 export const summary = () => import("../q/GallerySummary.svelte");
 
 /** The gallery shell's pages besides the gallery and the inbox, each its own chunk. */
-export type Page = "tags" | "queues" | "settings" | "inspect" | "people" | "admin" | "me" | "audit";
+export type Page = "tags" | "queues" | "reports" | "settings" | "inspect" | "people" | "admin" | "me" | "audit";
 const PAGES: Partial<Record<Page, () => Promise<{ default: unknown }>>> = {
   tags: () => import("./TagsPage.svelte"),
+  // `/queues`, and `/queues/<qid>[/<tid>]`: the page shows a queue's or a report's view in place.
   queues: () => import("../queues/Queues.svelte"),
+  reports: () => import("../queues/Reports.svelte"),
   settings: () => import("../settings/Settings.svelte"),
   inspect: () => import("../inspect/InspectPage.svelte"),
 };
 
-/** `/tags`, `/queues`, `/settings` (with its screens, `/settings/<screen>`) and
+/** `/tags`, `/queues`, `/reports`, `/settings` (with its screens, `/settings/<screen>`) and
  * `/inspect/<id>` (a clax's Inspect page): mounts
  * that page (its own chunk) at the end of `target`, following the page's
  * stream; `ready` is called once the page shows its first data, `failed`

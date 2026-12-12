@@ -124,7 +124,15 @@ fn agent_session(st: &Store, c: &Caller) -> clax_core::Result<Session> {
     let Some(sid) = c.session().map(str::to_string) else {
         return Err(no_session());
     };
-    let sid = publishing_session(st, &Some(sid), grant)?.ok_or_else(no_session)?;
+    // A by-hand session publishes as its person and so is no publishing
+    // session, but one the daemon's own token registered (`clax queue
+    // work`, under no harness) works a queue as any agent session does.
+    // Another Clax's by-hand session, a grant's, still has none here.
+    let named = Some(sid);
+    if publishing_session(st, &named, grant)?.is_none() && grant.is_some() {
+        return Err(no_session());
+    }
+    let sid = named.ok_or_else(no_session)?;
     st.get_session(&sid)?.ok_or(CoreError::NotFound)
 }
 
@@ -264,6 +272,7 @@ pub async fn claim(
         })
         .await?;
     announce_report(&s, &lease.report.queue_id, &lease.report.id).await;
+    s.events.publish(Event::Queues);
     Ok(Json(json!(lease)))
 }
 
@@ -381,6 +390,7 @@ pub async fn release(
             })
             .await?;
         announce_report(&s, &qid, &tid).await;
+        s.events.publish(Event::Queues);
         return Ok(Json(json!({"report": report})));
     }
     let b: ReleaseBody = if raw.iter().all(u8::is_ascii_whitespace) {
@@ -396,6 +406,7 @@ pub async fn release(
             st.release_as_person(&ctx, &qid, &t, &name, public_id.as_deref(), b.note)
         })
         .await?;
+    s.events.publish(Event::Queues);
     let released = woken.is_some();
     if let Some(woken) = woken {
         super::queue_reporter::wake_watchers(&s, woken).await;
@@ -490,6 +501,7 @@ pub async fn reply(
             Ok(json!({"comment": c, "report": report}))
         })
         .await?;
+    s.events.publish(Event::Queues);
     Ok((StatusCode::CREATED, Json(out)).into_response())
 }
 
@@ -533,6 +545,7 @@ pub async fn resolve(
             Ok(report)
         })
         .await?;
+    s.events.publish(Event::Queues);
     Ok(Json(json!({"report": report})))
 }
 

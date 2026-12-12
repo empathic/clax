@@ -1418,6 +1418,9 @@ fn level(l: Option<DbLevel>) -> Option<&'static str> {
 pub struct ClaxTools {
     client: DaemonClient,
     browser_base: String,
+    /// `[serve] canonical_origin` of the local daemon: where the links a
+    /// result hands the person point ([`Self::person_base`]).
+    public_base: Option<String>,
     session: Option<Session>,
     log_path: PathBuf,
     plugin_version: Option<String>,
@@ -1531,6 +1534,7 @@ impl ClaxTools {
         ClaxTools {
             client,
             browser_base: browser_base.trim_end_matches('/').to_string(),
+            public_base: None,
             session,
             log_path,
             plugin_version: None,
@@ -1564,6 +1568,15 @@ impl ClaxTools {
     /// that changes history (spec §9.3).
     pub fn with_git(mut self, git: crate::git::GitCapture) -> ClaxTools {
         self.git = Some(git);
+        self
+    }
+
+    /// These tools naming `canonical` (`[serve] canonical_origin`; `None`
+    /// changes nothing) in the links their results hand the person. The
+    /// daemon is still reached, and a login link still minted, at the
+    /// browser base, and a remote Clax keeps its own address.
+    pub fn with_public_base(mut self, canonical: Option<String>) -> ClaxTools {
+        self.public_base = canonical;
         self
     }
 
@@ -1819,6 +1832,17 @@ impl ClaxTools {
             .unwrap_or_else(|| self.browser_base.clone())
     }
 
+    /// The origin of a link for the person ([`clax_core::daemon::public_base`]):
+    /// the canonical origin of a local daemon that has one, else
+    /// [`Self::browser_base`]. Not a remote's.
+    fn person_base(&self) -> String {
+        let canonical = self
+            .public_base
+            .as_deref()
+            .filter(|_| !self.client.is_remote());
+        clax_core::daemon::public_base(canonical, &self.browser_base())
+    }
+
     /// The error result for `e`. The daemon's `remote_sign_in_required`
     /// (a connected remote refused its token, on a remote artifact's
     /// route) is the error a URL on an instance this Clax is not connected
@@ -1997,7 +2021,7 @@ impl ClaxTools {
     }
 
     fn artifact_url(&self, id: &str) -> String {
-        format!("{}/a/{id}", self.browser_base())
+        format!("{}/a/{id}", self.person_base())
     }
 
     /// `p` as given when absolute, else joined to the session's working
@@ -2735,7 +2759,7 @@ impl ClaxTools {
             let asset = &res["asset"];
             assets.push(json!({
                 "id": asset["id"],
-                "url": absolute_asset_url(&self.browser_base(), &id, res["url"].as_str().unwrap_or_default()),
+                "url": absolute_asset_url(&self.person_base(), &id, res["url"].as_str().unwrap_or_default()),
                 "content_type": asset["content_type"],
                 "size": asset["size"],
             }));
@@ -3823,7 +3847,7 @@ impl ClaxTools {
             out["opened"] = json!(opened);
         }
         if v["status"] == "open" {
-            let url = format!("{}/inbox?remote_request={id}", self.browser_base());
+            let url = format!("{}/inbox?remote_request={id}", self.person_base());
             out["tell_terminal"] = json!(format!(
                 "Asked in Clax to connect {}: {url}",
                 v["name"].as_str().unwrap_or("the instance")
@@ -4081,7 +4105,7 @@ impl ClaxTools {
     /// Where the person finds question view `q` in Clax: its thread, else
     /// its artifact, else its place in the inbox.
     fn place_url(&self, q: &Value) -> String {
-        let base = self.browser_base();
+        let base = self.person_base();
         match (q["artifact"]["id"].as_str(), q["thread"]["id"].as_str()) {
             (Some(a), Some(t)) => format!("{base}/a/{a}?thread={t}"),
             (Some(a), None) => format!("{base}/a/{a}"),
@@ -5825,6 +5849,40 @@ mod tests {
         let m = remote["message"].as_str().unwrap();
         assert!(!m.contains("owner's machine") && !m.contains("log"), "{m}");
         assert!(m.contains("Clax did not respond"), "{m}");
+    }
+
+    #[test]
+    fn links_for_the_person_name_the_canonical_origin_when_set_and_the_daemon_stays_local() {
+        let tools = || {
+            ClaxTools::new(
+                DaemonClient::new("http://127.0.0.1:9".into(), "t".into(), None),
+                "http://localhost:9".into(),
+                None,
+                PathBuf::from("log"),
+            )
+        };
+        let q = json!({"id": "q1", "status": "open", "in_terminal": false,
+            "artifact": {"id": "a1"}, "thread": {"id": "t1", "open": true}});
+        let wta = json!({"surface": "clax", "where": {"thread_id": "t1", "artifact_id": "a1"},
+            "confidence": "clear", "why": "w"});
+        // Unset: as before.
+        let off = tools().with_public_base(None);
+        assert_eq!(off.artifact_url("a1"), "http://localhost:9/a/a1");
+        assert_eq!(
+            off.ask_result(&q, 0, &wta)["tell_terminal"],
+            "Asked in Clax: http://localhost:9/a/a1?thread=t1"
+        );
+        // Set: the person's links move, the browser base (where the daemon
+        // is reached and a login link is minted) does not.
+        let on = tools().with_public_base(Some("https://clax.example.com".into()));
+        assert_eq!(on.artifact_url("a1"), "https://clax.example.com/a/a1");
+        assert_eq!(on.browser_base(), "http://localhost:9");
+        let r = on.ask_result(&q, 0, &wta);
+        assert_eq!(r["url"], "https://clax.example.com/a/a1?thread=t1");
+        assert_eq!(
+            r["tell_terminal"],
+            "Asked in Clax: https://clax.example.com/a/a1?thread=t1"
+        );
     }
 
     #[test]

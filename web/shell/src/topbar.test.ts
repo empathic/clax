@@ -77,8 +77,8 @@ describe("the version control", () => {
 });
 
 describe("Echo top bar parts", () => {
-  it("Inbox links to /inbox with the unread count, hidden at 0, and shows to the owner only", async () => {
-    let summary: [number, unknown] = [200, { unread: 3, questions: [], latest: [] }];
+  it("Inbox links to /inbox with the count of what waits on the caller, not of what is unread, hidden at 0, and shows to the owner only", async () => {
+    let summary: [number, unknown] = [200, { unread: 12, waiting: 3, questions: [], latest: [] }];
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(summary[1]), { status: summary[0] })));
     const feed = new InboxFeed();
     await feed.summary();
@@ -86,8 +86,11 @@ describe("Echo top bar parts", () => {
     const a = m.root.querySelector<HTMLAnchorElement>("a.inbox-link")!;
     expect(a.getAttribute("href")).toBe("/inbox");
     expect(a.querySelector(".count")!.textContent).toBe("3");
-    expect(a.getAttribute("aria-label")).toBe("Inbox, 3 unread");
-    flush(() => { feed.unread = 0; });
+    expect(a.getAttribute("aria-label")).toBe("Inbox, 3 waiting on you");
+    // Unread items that ask nothing leave the bubble as it is.
+    flush(() => { feed.unread = 20; });
+    expect(a.querySelector(".count")!.textContent).toBe("3");
+    flush(() => { feed.forYou = 0; });
     expect(a.querySelector(".count")).toBeNull();
     expect(a.getAttribute("aria-label")).toBe("Inbox");
     summary = [403, {}];
@@ -336,6 +339,24 @@ describe("Echo top bar parts", () => {
     expect(threads.getAttribute("aria-pressed")).toBe("true");
     flush(() => page.click());
     expect(onPage).toHaveBeenCalledOnce();
+    m.unmount();
+  });
+
+  it("phone tabs say the open threads' count plainly and put only the threads that need a person in the bubble", () => {
+    const props = { panel: false, open: 9, need: 0, onPage() {}, onThreads() {} };
+    const m = mount(PhoneTabs, props);
+    const threads = m.root.querySelector<HTMLButtonElement>('button[data-shell-control="threads"]')!;
+    // Nothing waits on a person: the count is plain text and there is no bubble.
+    expect(threads.textContent).toBe("Threads 9 open");
+    expect(threads.querySelector(".threads-n")!.textContent).toBe("9 open");
+    expect(threads.querySelector(".cnt")).toBeNull();
+    m.update({ ...props, need: 2 });
+    expect(threads.textContent).toBe("Threads 9 open, 2 need you");
+    m.update({ ...props, need: 1 });
+    expect(threads.textContent).toBe("Threads 9 open, 1 needs you");
+    // The bubble shows the number alone; the words around it are for a screen reader.
+    const shown = Array.from(threads.querySelector(".cnt")!.childNodes).filter(n => n.nodeType === Node.TEXT_NODE).map(n => n.textContent).join("");
+    expect(shown).toBe("1");
     m.unmount();
   });
 });

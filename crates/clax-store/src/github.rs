@@ -68,6 +68,27 @@ impl GitHubUser {
     }
 }
 
+/// The GitHub account a login named when access was given by that login
+/// (a share, a queue invite): GitHub's own answer for it (`GET
+/// /users/<login>`), which the server asks before the store keeps
+/// anything. A pending grant binds to this account, by `id`, at its
+/// sign-in, whatever its login is by then, and never to a later holder of
+/// the login.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitHubAccount {
+    /// The numeric user ID.
+    pub id: i64,
+    /// The login as GitHub spells it (any case; an `@` is dropped).
+    pub login: String,
+}
+
+/// The SQL condition a pending grant's row (with columns `github_id` and
+/// `github_login`) meets to bind to the account whose ID is `?1` and
+/// lowercased login `?2` at its sign-in: one given to the account's ID,
+/// or one given by login alone before migration 80 (`github_id` NULL,
+/// legacy) to the login it signs in with.
+pub(super) const BINDS_TO: &str = "(github_id = ?1 OR (github_id IS NULL AND github_login = ?2))";
+
 /// The GitHub account linked to a viewer row, as People shows it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct GitHubLink {
@@ -127,7 +148,7 @@ fn linked(tx: &Transaction<'_>, github_id: i64) -> Result<Option<(String, bool, 
 
 /// Links `user` to viewer row `viewer_id` (moving the account's link, and
 /// refreshing its login, name and avatar), noting the sign-in, and binds
-/// the shares waiting for the account's login to that row
+/// the shares waiting for the account ([`BINDS_TO`]) to that row
 /// ([`super::shares::bind_github_shares`]) and its queue invites to its
 /// person, the owner's as the owner ([`Store::bind_queue_invites`],
 /// recorded under `ctx`). Returns how many shares it bound.
@@ -147,7 +168,7 @@ fn link(
              signed_in_at = excluded.signed_in_at",
         params![user.id, viewer_id, user.login, user.name, user.avatar_url, now],
     )?;
-    let shares = super::shares::bind_github_shares(tx, &user.login, viewer_id)?;
+    let shares = super::shares::bind_github_shares(tx, user, viewer_id)?;
     let (owner, public_id): (bool, String) = tx.query_row(
         "SELECT owner, public_id FROM viewers WHERE id = ?1",
         params![viewer_id],
@@ -158,8 +179,70 @@ fn link(
     } else {
         public_id.as_str()
     };
-    st.bind_queue_invites(tx, ctx, &user.login, member)?;
+    st.bind_queue_invites(tx, ctx, user, member)?;
     Ok(shares)
+}
+
+/// Makes a person for `user` in `tx`, with `rights`, named after the
+/// account (the first of [`name_candidates`] free), and links the account
+/// to it ([`link`]). Returns its viewer row's ID.
+///
+/// # Errors
+/// `name_taken` when no name is free.
+fn new_person(
+    st: &Store,
+    tx: &Transaction<'_>,
+    ctx: &AuditCtx,
+    user: &GitHubUser,
+    rights: &Rights,
+) -> Result<String> {
+    let mut name = None;
+    for candidate in name_candidates(user) {
+        match super::people::check_person_name(tx, &candidate, None) {
+            Ok(n) => {
+                name = Some(n);
+                break;
+            }
+            Err(e) if matches!(code_of(&e), Some("name_taken" | "invalid_name")) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let Some(name) = name else {
+        return Err(CoreError::invalid(
+            "name_taken",
+            format!("no name for {} is free here", user.login),
+        ));
+    };
+    let id = new_ulid();
+    tx.execute(
+        "INSERT INTO viewers (id, public_id, display_name, created_at, person, rights_json)
+         VALUES (?1, ?2, ?3, ?4, 1, ?5)",
+        params![
+            id,
+            new_public_id(),
+            name,
+            st.now(),
+            super::people::write_rights(rights)
+        ],
+    )?;
+    // A new person: not `*unconnected` (multi-person M14, M17).
+    st.visibility_changed();
+    link(st, tx, ctx, user, &id)?;
+    Ok(id)
+}
+
+/// Whether a pending queue invite or artifact share would bind to GitHub
+/// account `user` ([`BINDS_TO`]): what lets a new account sign up on a
+/// local Clax.
+fn invited(tx: &Transaction<'_>, user: &GitHubUser) -> Result<bool> {
+    Ok(tx.query_row(
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM queue_member_invites WHERE {BINDS_TO})
+                 OR EXISTS (SELECT 1 FROM artifact_shares WHERE viewer_id IS NULL AND {BINDS_TO})"
+        ),
+        params![user.id, user.login.to_ascii_lowercase()],
+        |r| r.get(0),
+    )?)
 }
 
 /// The names a new person for `user` may take, in order: the profile's
@@ -254,7 +337,6 @@ impl Store {
             return Ok((signed, GitHubOutcome::Owner));
         }
         self.with_tx(|tx| {
-            let now = self.now();
             if let Some((viewer_id, _, is_blocked)) = linked(tx, user.id)? {
                 if is_blocked {
                     return Err(blocked());
@@ -266,40 +348,72 @@ impl Store {
                 let signed = self.signed_in(tx, ctx, &viewer_id, SignInVia::GitHub, &extra)?;
                 return Ok((signed, GitHubOutcome::Returning));
             }
-            let mut name = None;
-            for candidate in name_candidates(user) {
-                match super::people::check_person_name(tx, &candidate, None) {
-                    Ok(n) => {
-                        name = Some(n);
-                        break;
-                    }
-                    Err(e) if matches!(code_of(&e), Some("name_taken" | "invalid_name")) => {}
-                    Err(e) => return Err(e),
-                }
-            }
-            let Some(name) = name else {
-                return Err(CoreError::invalid(
-                    "name_taken",
-                    format!("no name for {} is free here", user.login),
-                ));
-            };
-            let id = new_ulid();
-            tx.execute(
-                "INSERT INTO viewers (id, public_id, display_name, created_at, person, rights_json)
-                 VALUES (?1, ?2, ?3, ?4, 1, ?5)",
-                params![
-                    id,
-                    new_public_id(),
-                    name,
-                    now,
-                    super::people::write_rights(&member_rights())
-                ],
-            )?;
-            // A new person: not `*unconnected` (multi-person M14, M17).
-            self.visibility_changed();
-            link(self, tx, ctx, user, &id)?;
+            let id = new_person(self, tx, ctx, user, &member_rights())?;
             let signed = self.signed_in(tx, ctx, &id, SignInVia::GitHub, &extra)?;
             Ok((signed, GitHubOutcome::New))
+        })
+    }
+
+    /// Signs a local Clax's browser in as GitHub account `user`'s person
+    /// (`[github]`; the hosted sign-in is [`Store::github_sign_in`]):
+    /// the person the account is linked to, its login, name and avatar
+    /// refreshed, or, at its first sign-in, a person made now with no
+    /// rights of their own ([`Rights::default`]: what they reach is what is
+    /// shared with them and the queues they are members of), only when a
+    /// pending queue invite or artifact share was given to the account
+    /// (by its ID, or, for one given before migration 80, its login:
+    /// [`BINDS_TO`]). Either way the shares and queue invites waiting for
+    /// the account bind to that person, as on a hosted Clax. Never the owner: no login makes the
+    /// account the owner's here. Returns the person's public ID, a new
+    /// `clax_viewer` cookie naming them (kept as its hash) and how they
+    /// were found.
+    ///
+    /// # Errors
+    /// (nothing changed) `github_owner_account` for an account linked to
+    /// the owner's row; `github_blocked` for a blocked account or a revoked
+    /// person's; `github_not_invited` for a new account no pending invite or
+    /// share binds to; `name_taken` when no name for a new person is free.
+    pub fn github_sign_in_local(
+        &self,
+        ctx: &AuditCtx,
+        user: &GitHubUser,
+    ) -> Result<(String, clax_core::secret::Secret, GitHubOutcome)> {
+        self.with_tx(|tx| {
+            let (viewer_id, outcome) = match linked(tx, user.id)? {
+                Some((_, true, _)) => {
+                    return Err(CoreError::invalid(
+                        "github_owner_account",
+                        "this GitHub account is linked to the owner, who does not sign in with GitHub on a local Clax",
+                    ));
+                }
+                Some((_, _, true)) => return Err(blocked()),
+                Some((viewer_id, false, false)) => {
+                    if link(self, tx, ctx, user, &viewer_id)? > 0 {
+                        self.visibility_changed();
+                    }
+                    (viewer_id, GitHubOutcome::Returning)
+                }
+                None => {
+                    if !invited(tx, user)? {
+                        return Err(CoreError::invalid(
+                            "github_not_invited",
+                            format!(
+                                "no queue invite or share here names {}: only an added GitHub login signs up on a local Clax",
+                                user.login
+                            ),
+                        ));
+                    }
+                    let id = new_person(self, tx, ctx, user, &Rights::default())?;
+                    (id, GitHubOutcome::New)
+                }
+            };
+            let public_id: String = tx.query_row(
+                "SELECT public_id FROM viewers WHERE id = ?1",
+                params![viewer_id],
+                |r| r.get(0),
+            )?;
+            let cookie = super::viewers::issue_cookie_in(self, tx, &viewer_id)?;
+            Ok((public_id, cookie, outcome))
         })
     }
 

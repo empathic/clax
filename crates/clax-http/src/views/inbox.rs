@@ -582,10 +582,48 @@ fn ended_view(st: &Store, i: &ItemRow) -> clax_core::Result<Value> {
 /// What one batch of committed changes comes to for one recipient
 /// (`None`: the owner).
 enum Announce {
-    /// Each changed item's view, oldest first, and the unread count.
-    Items(Option<String>, Vec<Value>, u32),
-    /// Refetch what you show, and the unread count.
-    Refetch(Option<String>, u32),
+    /// Each changed item's view, oldest first, and the counts.
+    Items(Option<String>, Vec<Value>, Counts),
+    /// Refetch what you show, and the counts.
+    Refetch(Option<String>, Counts),
+}
+
+/// A recipient's counts after a change: their unread items, and those that
+/// wait on them.
+#[derive(Clone, Copy)]
+struct Counts {
+    unread: u32,
+    waiting: u32,
+}
+
+/// Most waiting items counted: the count stops there.
+pub const WAITING_CAP: u32 = 10_000;
+
+/// How many of `recipient`'s items wait on them (`None`: the owner's), as
+/// `GET /api/inbox?waiting=1` lists them, leaving out the items about the
+/// artifacts `hidden`; at most [`WAITING_CAP`].
+pub fn waiting_count(
+    db: &Store,
+    recipient: Option<&str>,
+    hidden: &[String],
+) -> clax_core::Result<u32> {
+    db.inbox_count(
+        &clax_store::inbox::InboxQuery {
+            recipient: recipient.map(str::to_string),
+            waiting: true,
+            out_of_reach: hidden.to_vec(),
+            ..Default::default()
+        },
+        WAITING_CAP,
+    )
+}
+
+/// `recipient`'s [`Counts`] now.
+fn counts(db: &Store, recipient: Option<&str>, hidden: &[String]) -> clax_core::Result<Counts> {
+    Ok(Counts {
+        unread: db.inbox_unread_but(recipient, hidden)?,
+        waiting: waiting_count(db, recipient, hidden)?,
+    })
 }
 
 /// The events for `changes`, for the recipients in `held` (the recipient
@@ -605,8 +643,8 @@ fn announcement(
         for r in db.inbox_recipients_of(&seqs)? {
             if held.contains(recipient_key(r.as_deref())) {
                 let hidden = out_of_reach(db, r.as_deref(), hosted)?;
-                let unread = db.inbox_unread_but(r.as_deref(), &hidden)?;
-                out.push(Announce::Refetch(r, unread));
+                let n = counts(db, r.as_deref(), &hidden)?;
+                out.push(Announce::Refetch(r, n));
             }
         }
         return Ok(out);
@@ -630,8 +668,8 @@ fn announcement(
         if rows.is_empty() {
             continue;
         }
-        let unread = db.inbox_unread_but(r.as_deref(), &hidden)?;
-        out.push(Announce::Items(r, views(db, &rows, hosted)?, unread));
+        let n = counts(db, r.as_deref(), &hidden)?;
+        out.push(Announce::Items(r, views(db, &rows, hosted)?, n));
     }
     Ok(out)
 }
@@ -648,10 +686,29 @@ fn announcement(
 /// It also ends a person's streams once the person is no longer connected
 /// (revoked), at the visibility generation's bump that the revocation makes
 /// (spec M17): their browser is then no one's inbox (§6.4). Returns the
-/// two tasks' handles.
+/// tasks' handles.
+///
+/// On a local daemon the same changes go to [`crate::web_push::announce`],
+/// which pushes what waits on the owner to the owner's subscribed devices,
+/// whether or not a stream holds the topic.
 pub fn listen(s: &AppState) -> Vec<clax_rt::JoinHandle<()>> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<InboxChange>>();
+    #[cfg(not(target_arch = "wasm32"))]
+    let (push_tx, pusher) = {
+        let (push_tx, mut push_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<InboxChange>>();
+        let st = s.clone();
+        let pusher = clax_rt::spawn(async move {
+            while let Some(changes) = push_rx.recv().await {
+                crate::web_push::announce(&st, changes).await;
+            }
+        });
+        (push_tx, pusher)
+    };
     s.store.set_inbox_listener(Box::new(move |c| {
+        #[cfg(not(target_arch = "wasm32"))]
+        if c.iter().any(|x| x.made) {
+            let _ = push_tx.send(c.clone());
+        }
         let _ = tx.send(c);
     }));
     let st = s.clone();
@@ -671,20 +728,22 @@ pub fn listen(s: &AppState) -> Vec<clax_rt::JoinHandle<()>> {
                 Ok(batches) => {
                     for b in batches {
                         match b {
-                            Announce::Refetch(recipient, unread) => {
+                            Announce::Refetch(recipient, n) => {
                                 st.events.publish(Event::InboxRead {
                                     ids: None,
                                     read: true,
-                                    unread,
+                                    unread: n.unread,
+                                    waiting: n.waiting,
                                     recipient,
                                 })
                             }
-                            Announce::Items(recipient, views, unread) => {
+                            Announce::Items(recipient, views, n) => {
                                 for mut item in views {
                                     crate::views::approval::fill_card_docs(&st, &mut item).await;
                                     st.events.publish(Event::InboxItem {
                                         item,
-                                        unread,
+                                        unread: n.unread,
+                                        waiting: n.waiting,
                                         recipient: recipient.clone(),
                                     });
                                 }
@@ -714,6 +773,9 @@ pub fn listen(s: &AppState) -> Vec<clax_rt::JoinHandle<()>> {
             }
         }
     });
+    #[cfg(not(target_arch = "wasm32"))]
+    return vec![announcer, revoker, pusher];
+    #[cfg(target_arch = "wasm32")]
     vec![announcer, revoker]
 }
 

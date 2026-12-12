@@ -1,6 +1,6 @@
 import { render as renderComponent } from "@testing-library/svelte";
 import { flushSync, tick } from "svelte";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Anchor } from "../../bridge/src/protocol";
 import type { RenderResult } from "../../bridge/src/clip";
 import type { NewReport, Reopening, Verification } from "../../sdk/src/reporter";
@@ -10,6 +10,8 @@ import type { FlattenDeps, Surface } from "./annotate";
 import type { CaptureDeps } from "./capture";
 import { PAGE_ANCHOR, POLL_MS, type ReporterApi, Session, type Timers } from "./model";
 import Overlay from "./Overlay.svelte";
+import { PluginHost } from "../../sdk/src/plugin";
+import { browser, classic, logs, presentations } from "./plugins";
 import type { Picked, Picker } from "./picker";
 import { settled } from "../../shell/src/test/settled";
 
@@ -94,7 +96,7 @@ const capture: CaptureDeps = {
   renderViewport: async (): Promise<RenderResult> => { screens++; return { png: new Uint8Array([137, 80, 78, 71]).buffer, omitted: [], at: { x: 0, y: 0, w: 800, h: 600 }, scale: 1 }; },
 };
 const session = () => new Session({ context: () => { contexts++; return { release: { version: "0.6.0", commit: "f7e862ab0" }, flags: { claxbot: true }, app: { view: "cart" } }; }, metadata: () => ({ build: "7" }), recorder: { lines: () => lines, count: () => 1, stop: () => {} }, now: () => when }, window);
-const props = (over: Record<string, unknown> = {}) => ({ client, doc: document, host, picker: pickerOf(), externalId: "shop-cart", session: session(), capture, flatten, timers, ...over });
+const props = (over: Record<string, unknown> = {}) => ({ client, doc: document, host, picker: pickerOf(), externalId: "shop-cart", session: session(), capture, flatten, timers, plugins: new PluginHost(classic()), ...over });
 
 beforeEach(() => {
   urls.createObjectURL = () => "blob:clip";
@@ -154,10 +156,14 @@ const click = (b: HTMLElement | undefined | null) => { if (!b) throw new Error("
 const key = (k: string, target: EventTarget = document.body) => { target.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, composed: true })); flushSync(); };
 
 describe("the overlay", () => {
-  it("starts Element mode from the launcher's mode bar, and Cancel or Escape ends it", () => {
+  it("starts Element mode from the launcher's mode bar, and Cancel or Escape ends it", async () => {
     expect(q(".launcher")).not.toBeNull();
     click(button("Report"));
     expect(modes).toEqual([true]);
+    // The hint is said once the bar is there (a live region filled after it mounts).
+    expect(q('.modebar [role="status"]')?.textContent).toBe("");
+    await tick();
+    flushSync();
     expect(q(".modebar")?.textContent).toMatch(/Click what your report is about/);
     expect(q('.modebar button[aria-pressed="true"]')?.textContent).toMatch(/Element/);
     click(button("Cancel"));
@@ -291,6 +297,8 @@ describe("the overlay", () => {
     const json = details.querySelector("pre.context")!.textContent!;
     expect(JSON.parse(json)).toMatchObject({ v: 1, captured_at: when.toISOString(), release: { version: "0.6.0", commit: "f7e862ab0" }, flags: { claxbot: true }, app: { view: "cart" }, capture: { mode: "element", method: "dom" } });
     expect(details.textContent).toMatch(/Recent errors are not sent/);
+    // How long a report is kept is said where what's sent is.
+    expect(details.textContent).toMatch(/Kept until deleted/);
     click(q('input[aria-label="Include recent errors (1)"]'));
     expect(details.querySelector(".diag")?.textContent).toMatch(/TypeError: total is undefined/);
   });
@@ -460,6 +468,8 @@ describe("the overlay", () => {
     expect(focused()).toBe("Area");
     press("ArrowRight");
     press("ArrowRight");
+    expect(focused()).toBe("Your reports");
+    press("ArrowRight");
     expect(focused()).toBe("Cancel");
     press("ArrowRight");
     expect(focused()).toBe("Element");
@@ -520,6 +530,185 @@ describe("the overlay", () => {
     await settle();
     expect(q(".panel")).not.toBeNull();
     expect(q('.panel li.open')?.textContent).toMatch(/Wrong/);
+  });
+
+  it("opens Your reports from the mode bar, and has no such button when reports are off", async () => {
+    click(button("Report"));
+    flushSync();
+    expect(q(".modebar")).not.toBeNull();
+    pages.push({ reports: [report("t9", ["Wrong"])], next: null });
+    click(button("Your reports"));
+    await settle();
+    expect(q(".modebar")).toBeNull();
+    expect(q(".panel")).not.toBeNull();
+    view.unmount();
+    view = mount(Overlay as never, props({ reports: "off" }), host);
+    click(button("Report"));
+    flushSync();
+    expect([...host.querySelectorAll(".modebar button")].map(b => b.textContent)).not.toContain("Your reports");
+  });
+
+  it("opens Your reports from the mode bar with R", async () => {
+    click(button("Report"));
+    flushSync();
+    pages.push({ reports: [report("t9", ["Wrong"])], next: null });
+    key("r");
+    await settle();
+    expect(q(".modebar")).toBeNull();
+    expect(q(".panel")).not.toBeNull();
+  });
+
+  it("reads Your reports in a full view: each report a heading, with its page and dates; Escape goes back", async () => {
+    pages.push({ reports: [report("t9", ["Wrong"])], next: null });
+    click(button("Report"));
+    flushSync();
+    click(button("Your reports"));
+    await settle();
+    click(button("Full view"));
+    flushSync();
+    expect(q(".panel.full")).not.toBeNull();
+    expect(q(".panel h4 button.row")).not.toBeNull();
+    click(q(".panel h4 button.row") as HTMLElement);
+    flushSync();
+    expect(q(".by")?.textContent).toMatch(/Filed by/);
+    key("Escape", q(".panel") as HTMLElement);
+    await settle();
+    expect(q(".panel.full")).toBeNull();
+    expect(q(".panel")).not.toBeNull();
+    expect(nameOf(document.activeElement!)).toBe("Full view");
+  });
+
+  it("Full view: the clip with Fit/1x/2x, the anchor line, Conversation and Context, refetching the clip no more than once across a poll", async () => {
+    const ctx = {
+      v: 1 as const, captured_at: "2026-10-29T07:12:03.120Z",
+      environment: {
+        user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        platform: "MacIntel", viewport: { w: 1024, h: 768, dpr: 2 }, color_scheme: "dark" as const,
+        url: "https://shop.example/cart?step=2", title: "Shopping cart",
+      },
+    };
+    let clipCalls = 0;
+    client.clipUrl = async (id: string) => { clipCalls++; return `blob:clip-${id}`; };
+    const withClip = () => report("t9", ["Wrong total"], { has_clip: true, context: ctx });
+    pages.push({ reports: [withClip()], next: null });
+    view.unmount();
+    view = mount(Overlay as never, props(), host);
+    click(button("Report"));
+    flushSync();
+    click(button("Your reports"));
+    await settle();
+    click(button("Full view"));
+    flushSync();
+    click(q(".panel h4 button.row") as HTMLElement);
+    flushSync();
+    await settle();
+    expect(clipCalls).toBe(1);
+    expect([...view.root.querySelectorAll(".zoom button")].map(b => b.textContent?.trim())).toEqual(["Fit", "1×", "2×"]);
+    const img = q<HTMLImageElement>(".clipbox img");
+    expect(img?.src).toContain("blob:clip-t9");
+    expect(img?.alt).toMatch(/Element: Total: \$12/);
+    expect(q(".anchor")?.textContent).toMatch(/On Element: Total: \$12/);
+    expect([...q(".panel")!.querySelectorAll("h5")].map(h => h.textContent)).toEqual(["Conversation", "Context"]);
+    expect(q(".thread .c")).toBeNull();
+    expect(q(".ctx")?.textContent).toMatch(/Captured/);
+    expect(q(".ctx")?.textContent).toMatch(/Chrome 131/);
+    expect(q(".ctx")?.textContent).toMatch(/1024 × 768 @2x · dark/);
+    expect(q(".ctx")?.textContent).toMatch(/Shopping cart/);
+    // Zoom is a plain toggle, not a refetch.
+    click([...view.root.querySelectorAll(".zoom button")].find(b => b.textContent?.trim() === "1×") as HTMLElement);
+    expect(clipCalls).toBe(1);
+    // "Your reports" polls every POLL_MS; the same report (a new object) must not refetch the clip.
+    pages.push({ reports: [withClip()], next: null });
+    timers.fire(POLL_MS);
+    await settle();
+    expect(clipCalls).toBe(1);
+  });
+
+  it("shows no clip in Full view when the client exposes no clipUrl, even with has_clip", async () => {
+    pages.push({ reports: [report("t9", ["Wrong total"], { has_clip: true })], next: null });
+    click(button("Report"));
+    flushSync();
+    click(button("Your reports"));
+    await settle();
+    click(button("Full view"));
+    flushSync();
+    click(q(".panel h4 button.row") as HTMLElement);
+    flushSync();
+    await settle();
+    expect(q(".clip")).toBeNull();
+  });
+
+  it("turns the full view on and off with F, but not while typing a reply", async () => {
+    pages.push({ reports: [report("t9", ["Wrong"])], next: null });
+    click(button("Report"));
+    flushSync();
+    click(button("Your reports"));
+    await settle();
+    const panel = q(".panel") as HTMLElement;
+    key("f", panel);
+    await settle();
+    expect(q(".panel.full")).not.toBeNull();
+    const field = document.createElement("textarea");
+    q(".panel")!.append(field);
+    key("f", field);
+    await settle();
+    expect(q(".panel.full")).not.toBeNull();
+    field.remove();
+    key("f", q(".panel") as HTMLElement);
+    await settle();
+    expect(q(".panel.full")).toBeNull();
+  });
+
+  it("groups Your reports by where each stands, newest first in a group, and opens any number at once", async () => {
+    const a = { ...report("t1", ["Old open"]), state: "open" as const, created_at: "2026-11-01T00:00:00Z" };
+    const b = { ...report("t2", ["New open"]), state: "open" as const, created_at: "2026-11-05T00:00:00Z" };
+    const c = { ...report("t3", ["Done"]), state: "resolved" as const, created_at: "2026-11-06T00:00:00Z" };
+    pages.push({ reports: [a, c, b], next: null });
+    click(button("Report"));
+    flushSync();
+    click(button("Your reports"));
+    await settle();
+    expect([...host.querySelectorAll(".panel h3.group")].map(h => h.textContent?.replace(/\s+\d+$/, ""))).toEqual(["Open", "Closed"]);
+    const rows = [...host.querySelectorAll<HTMLButtonElement>(".panel button.row")];
+    expect(rows.map(r => r.querySelector(".sum")?.textContent)).toEqual(["New open", "Old open", "Done"]);
+    click(rows[0]);
+    flushSync();
+    click(rows[2]);
+    flushSync();
+    expect(host.querySelectorAll('.panel button.row[aria-expanded="true"]').length).toBe(2);
+  });
+
+  it("holds the host page still while the full view is open, and gives its scroll back after", async () => {
+    pages.push({ reports: [report("t9", ["Wrong"])], next: null });
+    document.documentElement.style.overflow = "";
+    click(button("Report"));
+    flushSync();
+    click(button("Your reports"));
+    await settle();
+    click(button("Full view"));
+    flushSync();
+    expect(document.documentElement.style.overflow).toBe("hidden");
+    click(button("Back to panel"));
+    flushSync();
+    expect(document.documentElement.style.overflow).toBe("");
+  });
+
+  it("tells the host whether a report is under way, once per change", async () => {
+    view.unmount();
+    const told: boolean[] = [];
+    view = mount(Overlay as never, props({ onActive: (on: boolean) => told.push(on) }), host);
+    flushSync();
+    expect(told).toEqual([false]);
+    click(button("Report"));
+    flushSync();
+    expect(told).toEqual([false, true]);
+    // Picking, and the form after the pick, are one report under way: nothing new is told.
+    onPick(picked(async () => new Uint8Array([1]).buffer));
+    await settle();
+    expect(told).toEqual([false, true]);
+    click(button("Cancel"));
+    await settle();
+    expect(told).toEqual([false, true, false]);
   });
 
   /** Files a report "Wrong" from an element pick, started by `start` (the launcher's Report by default). */
@@ -629,6 +818,45 @@ describe("the overlay", () => {
     expect(button("Your reports")).toBeDefined();
   });
 
+  it('with reports: "off", the launcher is Report alone: no Your reports, no panel, no polling, and a send still files', async () => {
+    view.unmount();
+    let asked = 0;
+    client.badge = async () => { asked++; return { waiting: 0, report_ids: [] }; };
+    const r = renderComponent(Overlay as never, { props: props({ reports: "off" }) as never, target: host });
+    flushSync();
+    await settle();
+    const api = r.component as unknown as { showReports(): void };
+    const at = (s: string) => host.querySelector(s);
+    expect(at(".reports-btn")).toBeNull();
+    expect([...at(".launcher")!.querySelectorAll("button")].map(nameOf)).toEqual(["Report"]);
+    api.showReports();
+    await settle();
+    expect(at(".panel")).toBeNull();
+    (at(".report-btn") as HTMLButtonElement).click();
+    flushSync();
+    onPick(picked(async () => new ArrayBuffer(0)));
+    await settle();
+    const t = at(".composer textarea") as HTMLTextAreaElement;
+    t.value = "Off but still filed";
+    t.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+    [...host.querySelectorAll("button")].find(b => nameOf(b) === "Send")!.click();
+    flushSync();
+    await settle();
+    expect(filed.map(f => f.body)).toEqual(["Off but still filed"]);
+    expect(at(".filed")?.textContent).not.toMatch(/Your reports/);
+    expect(at(".panel")).toBeNull();
+    expect(listed).toBe(0);
+    expect(asked).toBe(0);
+    expect(timers.pending()).not.toContain(POLL_MS);
+    r.unmount();
+    view = mount(Overlay as never, props(), host);
+  });
+
+  it('with reports: "button" (the default), Your reports sits beside Report', () => {
+    expect([...q(".launcher")!.querySelectorAll("button")].map(nameOf)).toEqual(["Your reports", "Report"]);
+  });
+
   it("files the page's URL with its query and without its fragment", async () => {
     const was = location.href;
     history.replaceState(null, "", "/leave?team=7#req-2");
@@ -640,6 +868,72 @@ describe("the overlay", () => {
       click(button("Send"));
       await settle();
       expect(filed[0].url).toBe(`${location.origin}/leave?team=7`);
+    } finally {
+      history.replaceState(null, "", was);
+    }
+  });
+
+  it("drops a kept draft's screenshot when the app moves to another page, names the page a screenshot is of, and never sends one of a page left", async () => {
+    const was = location.href;
+    history.replaceState(null, "", "/dashboard");
+    try {
+      click(button("Report"));
+      onPick(picked(async () => new Uint8Array([1]).buffer));
+      await settle();
+      expect(q(".composer .of")?.textContent).toBe("Of /dashboard.");
+      type("The diff is empty");
+      click(button("Your reports"));
+      await settle();
+      // The app's own route change: pushState, no event.
+      history.pushState(null, "", "/pr/12/files");
+      click(q('[aria-label="Close your reports"]'));
+      click(button("Send"));
+      await settle();
+      expect(filed).toEqual([]);
+      expect(q(".composer .annotator img")).toBeNull();
+      expect(q(".composer .of")).toBeNull();
+      expect(view.root.textContent).toContain("The page changed, so the screenshot of /dashboard was dropped.");
+      expect(q<HTMLTextAreaElement>(".composer textarea")?.value).toBe("The diff is empty");
+      click(button("Send"));
+      await settle();
+      expect(filed[0]).toMatchObject({ url: `${location.origin}/pr/12/files`, body: "The diff is empty" });
+      expect(filed[0].clip ?? null).toBeNull();
+    } finally {
+      history.replaceState(null, "", was);
+    }
+  });
+
+  it("keeps the screenshot when only the query changes (a filter, a tab): the same page", async () => {
+    const was = location.href;
+    history.replaceState(null, "", "/dashboard");
+    try {
+      click(button("Report"));
+      onPick(picked(async () => new Uint8Array([1]).buffer));
+      await settle();
+      history.replaceState(null, "", "/dashboard?tab=open");
+      type("Counts are off");
+      click(button("Send"));
+      await settle();
+      expect(filed).toHaveLength(1);
+      expect(filed[0].clip).toBeTruthy();
+    } finally {
+      history.replaceState(null, "", was);
+    }
+  });
+
+  it("drops a capture that ends after the app moved to another page", async () => {
+    const was = location.href;
+    history.replaceState(null, "", "/dashboard");
+    try {
+      let finish!: (b: ArrayBuffer) => void;
+      click(button("Report"));
+      onPick(picked(() => new Promise<ArrayBuffer>(ok => { finish = ok; })));
+      await settle();
+      history.pushState(null, "", "/pr/12/files");
+      finish(new Uint8Array([1]).buffer);
+      await settle();
+      expect(q(".composer .annotator img")).toBeNull();
+      expect(view.root.textContent).toContain("the screenshot of /dashboard was dropped");
     } finally {
       history.replaceState(null, "", was);
     }
@@ -707,7 +1001,7 @@ describe("the overlay", () => {
     type("Keep me");
     click(button("Send"));
     await settle();
-    expect(q("[role=alert]")?.textContent).toMatch(/Not sent: Clax could not be reached/);
+    expect(q("[role=alert]")?.textContent).toMatch(/Not sent: The feedback service could not be reached/);
     expect(q<HTMLTextAreaElement>(".composer textarea")?.value).toBe("Keep me");
     expect(button("Send")?.disabled).toBe(false);
   });
@@ -719,6 +1013,29 @@ describe("the overlay", () => {
     click(button("Cancel"));
     expect(q(".composer")).toBeNull();
     expect(document.activeElement).toBe(q(".report-btn"));
+  });
+
+  it("with no launcher, gives focus back to the host's own trigger that opened it", async () => {
+    view.unmount();
+    const r = renderComponent(Overlay as never, { props: props({ launcher: false }) as never, target: host });
+    flushSync();
+    const trigger = document.createElement("button");
+    trigger.textContent = "Feedback";
+    document.body.append(trigger);
+    try {
+      trigger.focus();
+      (r.component as unknown as { report(o?: { mode?: string }): void }).report({ mode: "note" });
+      flushSync();
+      await settle();
+      const t = host.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+      expect(document.activeElement).toBe(t);
+      t.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      flushSync();
+      expect(host.querySelector(".composer")).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+    } finally {
+      trigger.remove();
+    }
   });
 
   it("Escape in the composer drops the draft and gives focus back to Report", async () => {
@@ -1059,5 +1376,216 @@ describe("the overlay", () => {
       document.removeEventListener("mousedown", page, true);
       outside.remove();
     }
+  });
+});
+
+describe("the dialog (Addendum 10: Changeling's Send feedback as the reference) and white label (Addendum 11)", () => {
+  // Changeling's own words, as its container gives them: the code names no one.
+  const copy = {
+    title: "Send feedback",
+    intro: "Tell Changeling’s operators what went wrong or what you would like. Your report goes to Changeling’s feedback queue, where the operators and their agents read and answer it.",
+    retention: "Reports are kept until an operator deletes them.",
+    reportsLabel: "Your reports",
+    reportsUrl: "https://changeling.example/feedback",
+  };
+  const open = async (over: Record<string, unknown> = {}) => {
+    view.unmount();
+    // The host's own data (its flags) is the host's words: this one names no vendor, so what is left is the overlay's.
+    const neutral = new Session({ context: () => ({ release: { version: "0.6.0" }, flags: { beta: true } }), recorder: { lines: () => lines, count: () => 1, stop: () => {} }, now: () => when }, window);
+    const r = renderComponent(Overlay as never, { props: props({ session: neutral, launcher: false, presentation: "dialog", plugins: new PluginHost([...classic(), presentations()]), copy, ...over }) as never, target: host });
+    flushSync();
+    (r.component as unknown as { report(o?: { mode?: string }): void }).report({ mode: "note" });
+    await settle();
+    return r;
+  };
+  /** Every string a reader or a curious user meets: text, attributes (names and values), and accessible names. */
+  const everything = (root: Element) => {
+    const out: string[] = [root.textContent ?? ""];
+    for (const el of [root, ...root.querySelectorAll("*")]) {
+      out.push(el.localName);
+      for (const a of el.attributes) out.push(a.name, a.value);
+      if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) out.push(el.placeholder, el.value);
+    }
+    return out;
+  };
+
+  it("lays out the reference dialog: heading, intro, What happened?, Attach, What will be sent, retention, Cancel / Send feedback", async () => {
+    const r = await open();
+    try {
+      const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+      expect(dialog.getAttribute("aria-modal")).toBe("true");
+      expect(host.querySelector(`#${dialog.getAttribute("aria-labelledby")}`)?.textContent).toBe("Send feedback");
+      expect(host.querySelector(`#${dialog.getAttribute("aria-describedby")}`)?.textContent).toBe(copy.intro);
+      expect([...host.querySelectorAll(".head button, .head a")].map(b => b.textContent?.trim())).toEqual(["Close · Esc", "Your reports ↗"]);
+      const yours = host.querySelector<HTMLAnchorElement>(".head a")!;
+      expect([yours.href, yours.target, yours.rel]).toEqual([copy.reportsUrl, "_blank", "noreferrer"]);
+      const note = host.querySelector<HTMLTextAreaElement>("#cx-note")!;
+      expect(host.querySelector(`label[for="cx-note"]`)?.textContent).toBe("What happened?");
+      expect(note.placeholder).toBe("What you did, what you expected, what you saw");
+      expect(host.querySelector("fieldset.attach legend")?.textContent).toBe("Attach");
+      expect(host.querySelector("fieldset.attach")?.textContent).toMatch(/A screenshot of this page.*Pick an element on the page.*without one, the report is about the whole page/s);
+      const sendBtn = [...host.querySelectorAll<HTMLButtonElement>(".actions button")];
+      expect(sendBtn.map(b => b.textContent)).toEqual(["Cancel", "Send feedback"]);
+      expect(sendBtn[1].disabled).toBe(true);
+      expect(host.querySelector(".retention")?.textContent).toBe(copy.retention);
+      note.value = "The total is wrong";
+      note.dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+      expect(sendBtn[1].disabled).toBe(false);
+      const sent = host.querySelector<HTMLElement>('section[aria-labelledby="cx-sending-title"]')!;
+      expect(sent.querySelector("h3")?.textContent).toBe("What will be sent");
+      const rows = Object.fromEntries([...sent.querySelectorAll("dt")].map(dt => [dt.textContent, dt.nextElementSibling?.textContent]));
+      expect(rows).toMatchObject({ Note: "The total is wrong", Page: location.href.replace(/#.*$/, ""), Version: "0.6.0", Screenshot: "Not attached", Element: "None: the whole page" });
+    } finally { r.unmount(); }
+  });
+
+  it("without a reports URL, opens Your reports in its own view; without copy, says nothing of whose it is", async () => {
+    const r = await open({ copy: {} });
+    try {
+      expect(host.querySelector(".head a")).toBeNull();
+      expect(host.querySelector<HTMLButtonElement>(".head .yours-btn")?.textContent).toBe("Your reports");
+      expect(host.querySelector(".intro")).toBeNull();
+      expect(host.querySelector('[role="dialog"]')?.hasAttribute("aria-describedby")).toBe(false);
+      expect(host.querySelector(".retention")).toBeNull();
+    } finally { r.unmount(); }
+  });
+
+  it("matches Changeling's dialog (Addendum 1): the screenshot an unticked opt-in, the log lines listed, a Browser row", async () => {
+    const logLines = [{ at: "2026-11-03T12:00:00Z", level: "warn" as const, text: "slow render" }, { at: "2026-11-03T12:00:01Z", level: "error" as const, text: "fetch failed" }];
+    const r = await open({ plugins: new PluginHost([...classic(), presentations(), logs({ source: () => logLines }), browser()]) });
+    try {
+      const shot = [...host.querySelectorAll<HTMLLabelElement>("fieldset.attach label")].find(l => l.textContent?.trim() === "A screenshot of this page")!;
+      const box = shot.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+      expect(box.checked).toBe(false);
+      expect(host.querySelector(".listing")).toBeNull();
+      const logBox = host.querySelector<HTMLInputElement>('input[aria-label="The app\'s recent log lines"]')!;
+      expect(logBox.checked).toBe(false);
+      logBox.click();
+      await settle();
+      expect(host.querySelector(".listing")?.textContent).toBe("warn slow render\nerror fetch failed");
+      const rows = Object.fromEntries([...host.querySelectorAll(".sending dt")].map(dt => [dt.textContent, dt.nextElementSibling?.textContent]));
+      expect(rows.Browser).toContain(navigator.userAgent);
+      expect(rows.Screenshot).toBe("Not attached");
+      // Ticking the screenshot takes one: the mode bar opens.
+      box.click();
+      await settle();
+      expect(host.querySelector(".modebar")).not.toBeNull();
+    } finally { r.unmount(); }
+  });
+
+  it("with an install (Addendum 2): its one-line lede names where the report goes in the install's words, Your reports goes to the reporter page, and none of it says Clax", async () => {
+    const queueInfo = { name: "Changeling's feedback queue", page: "https://feedback.example/queues/q1", reporterPage: "https://feedback.example/reporter/q1" };
+    const wording = { productName: null, reportLabel: "Send feedback", queueLabel: "Goes to" };
+    const r = await open({ queueInfo, wording, copy: { retention: copy.retention } });
+    try {
+      const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+      const lede = host.querySelector(`#${dialog.getAttribute("aria-describedby")}`)!;
+      expect(lede.textContent).toBe("Goes to Changeling's feedback queue");
+      expect(lede.classList.contains("queue-line")).toBe(true);
+      expect(host.querySelector(".intro")).toBeNull();
+      const yours = host.querySelector<HTMLAnchorElement>(".head a.yours-btn")!;
+      expect([yours.href, yours.textContent]).toEqual([queueInfo.reporterPage, "Your reports ↗"]);
+      expect(host.querySelector(".composer")!.getAttribute("aria-label")).toBe("New report");
+      expect(everything(host).filter(s => /clax/i.test(s))).toEqual([]);
+    } finally { r.unmount(); }
+    // The install's reports_button off: no Your reports in the dialog's header.
+    const off = await open({ queueInfo, wording, reports: "off" });
+    try {
+      expect(host.querySelector(".head .yours-btn")).toBeNull();
+      expect([...host.querySelectorAll(".head button, .head a")].map(b => b.textContent?.trim())).toEqual(["Close · Esc"]);
+    } finally { off.unmount(); }
+  });
+
+  it("never names Clax: no 'clax' in its text, element names, attributes or accessible names, in the dialog, its notices, or Your reports", async () => {
+    client.clipUrl = async (id: string) => `blob:clip-${id}`;
+    pages.push({ reports: [report("t9", ["The total is wrong"], {
+      has_clip: true,
+      context: {
+        v: 1, captured_at: "2026-10-29T07:12:03.120Z",
+        environment: { user_agent: "Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36", platform: "MacIntel", viewport: { w: 1024, h: 768, dpr: 1 }, color_scheme: "light", url: "https://shop.example/cart", title: "Cart" },
+      },
+    })], next: null });
+    const r = await open();
+    try {
+      const comp = r.component as unknown as { showReports(): void };
+      const note = host.querySelector<HTMLTextAreaElement>("#cx-note")!;
+      note.value = "The total is wrong";
+      note.dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+      const strings = everything(host);
+      host.querySelector<HTMLFormElement>(".composer")!.requestSubmit();
+      await settle();
+      strings.push(...everything(host));
+      comp.showReports();
+      await settle();
+      // The Full view, expanded on the fixture report above: its clip, anchor line and Context render too.
+      const fullBtn = [...host.querySelectorAll("button")].find(b => b.textContent?.includes("Full view"));
+      fullBtn?.click();
+      flushSync();
+      (host.querySelector(".panel h4 button.row") as HTMLElement | null)?.click();
+      flushSync();
+      await settle();
+      strings.push(...everything(host));
+      // A failure's words too.
+      client.fileReport = async () => { throw Object.assign(new Error("offline"), { code: "network" }); };
+      (r.component as unknown as { report(o?: { mode?: string }): void }).report({ mode: "note" });
+      await settle();
+      const n = host.querySelector<HTMLTextAreaElement>("#cx-note");
+      if (n) { n.value = "again"; n.dispatchEvent(new Event("input", { bubbles: true })); await settle(); host.querySelector<HTMLFormElement>(".composer")?.requestSubmit(); await settle(); }
+      strings.push(...everything(host));
+      expect(strings.join("\n")).toMatch(/Send feedback/);
+      expect(strings.filter(s => /clax/i.test(s))).toEqual([]);
+    } finally { r.unmount(); }
+  });
+});
+
+describe("the overlay of an install", () => {
+  const queueInfo = { name: "Changelist bugs", page: "https://clax.example/queues/q1", reporterPage: "https://clax.example/reporter/q1" };
+  const remount = (over: Record<string, unknown>) => { view.unmount(); view = mount(Overlay as never, props(over), host); };
+
+  it("names its queue at the top of the Report panel, in its words, as the note's description", async () => {
+    remount({ queueInfo, wording: { productName: "Acme", reportLabel: "Feedback", queueLabel: "Sends to" } });
+    expect(button("Report")).toBeUndefined();
+    click(button("Feedback"));
+    key("s");
+    await settle();
+    const form = q<HTMLFormElement>(".composer")!;
+    expect(form.getAttribute("aria-label")).toBe("Acme: New report");
+    // The line is the panel's first child, so nothing above it moves it.
+    expect(form.firstElementChild?.className).toContain("queue-line");
+    const line = q("#cx-queue")!;
+    expect(line.textContent).toBe("Sends to Changelist bugs");
+    expect(q<HTMLAnchorElement>("#cx-queue a")!.href).toBe(queueInfo.reporterPage);
+    expect(q(".composer textarea")!.getAttribute("aria-describedby")).toBe("cx-queue");
+    expect(form.textContent).not.toMatch(/Clax/);
+  });
+
+  it("opens the reporter's view through a fresh view link", async () => {
+    const opened: { opener: unknown; location: { href: string }; close(): void } = { opener: window, location: { href: "" }, close: () => {} };
+    const open = vi.spyOn(window, "open").mockReturnValue(opened as unknown as Window);
+    remount({ queueInfo, client: { ...client, viewLink: async () => "https://clax.example/reporter/q1/enter?code=cxrc_1" } });
+    click(button("Report"));
+    key("s");
+    await settle();
+    click(q("#cx-queue a"));
+    await settle();
+    expect(open).toHaveBeenCalledWith("about:blank", "_blank");
+    expect(opened.location.href).toBe("https://clax.example/reporter/q1/enter?code=cxrc_1");
+    expect(opened.opener).toBeNull();
+    open.mockRestore();
+  });
+
+  it("names no queue without an install, and offers no Element mode with the picker off", async () => {
+    expect(q("#cx-queue")).toBeNull();
+    remount({ elementPicker: false });
+    click(button("Report"));
+    await tick();
+    flushSync();
+    expect(q('.modebar button[aria-pressed="true"]')?.textContent).toMatch(/Area/);
+    expect([...view.root.querySelectorAll(".modebar .modes button")].map(b => nameOf(b))).toEqual(["Area", "Screen"]);
+    key("e");
+    expect(q('.modebar button[aria-pressed="true"]')?.textContent).toMatch(/Area/);
+    expect(modes.at(-1)).toBe(true);
+    expect(areas.at(-1)).toBe(true);
   });
 });

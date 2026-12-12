@@ -5,6 +5,9 @@
 //! - `/…`: the current version's files (`/` is its `index.html`),
 //!   revalidated on every load, with an `ETag`.
 //! - `/_clax/v/<n>/…`: version `n`'s files, for review of older versions.
+//! - `/_clax/v/latest/…`: the current version's files, as `/…` serves
+//!   them (revalidated, never immutable), so a page's relative paths
+//!   resolve under it as under a numbered version.
 //! - `/_clax/draft/<agent>/<token>/…`: a draft revision
 //!   ([`super::drafts`]), its token its capability.
 //! - `/_clax/blob/<asset ID>`: an asset of this artifact, and no other's.
@@ -226,6 +229,20 @@ fn version(seg: &str) -> Result<u32, ApiError> {
         .ok_or_else(ApiError::not_found)
 }
 
+/// The version segment that names whichever version is current.
+const LATEST: &str = "latest";
+
+/// The version a segment names, and whether it is the current one served
+/// as the site's root serves it: `latest` is the current version
+/// (revalidated: its files change with the next version); a number in its
+/// one form is that version (immutable); anything else is 404.
+async fn version_of(s: &AppState, id: &ArtifactId, seg: &str) -> Result<(u32, bool), ApiError> {
+    if seg == LATEST {
+        return Ok((current_of(s, id).await?, true));
+    }
+    Ok((version(seg)?, false))
+}
+
 /// The artifact's current version: 404 when it does not exist (or has none).
 async fn current_of(s: &AppState, id: &ArtifactId) -> Result<u32, ApiError> {
     let id = id.clone();
@@ -304,17 +321,23 @@ async fn serve_file(
     served
 }
 
-/// `/_clax/v/<n>`: the version's root, with its slash.
+/// `/_clax/v/<n>` (or `/_clax/v/latest`): the version's root, with its
+/// slash, so the page's relative paths resolve under it.
 async fn version_slash(
     d: DeniedToGrants,
     p: Result<Path<String>, PathRejection>,
 ) -> Result<Redirect, ApiError> {
     d.refuse_agents()?;
-    let n = version(&param(p)?)?;
+    let seg = param(p)?;
+    if seg == LATEST {
+        return Ok(Redirect::permanent(&format!("{LATEST}/")));
+    }
+    let n = version(&seg)?;
     Ok(Redirect::permanent(&format!("{n}/")))
 }
 
-/// `/_clax/v/<n>/`: version `n`'s `index.html`.
+/// `/_clax/v/<n>/`: version `n`'s `index.html`; `/_clax/v/latest/`: the
+/// current version's, as `/` serves it.
 async fn version_index(
     State(s): State<AppState>,
     d: DeniedToGrants,
@@ -323,12 +346,13 @@ async fn version_index(
     p: Result<Path<String>, PathRejection>,
 ) -> Result<Response, ApiError> {
     d.refuse_agents()?;
-    let n = version(&param(p)?)?;
-    content::serve_version(&s, site.artifact.clone(), n, INDEX.into(), false, &req).await
+    let (n, current) = version_of(&s, &site.artifact, &param(p)?).await?;
+    content::serve_version(&s, site.artifact.clone(), n, INDEX.into(), current, &req).await
 }
 
-/// `/_clax/v/<n>/<path>`: a file of version `n`; `index.html` redirects to
-/// the version's root.
+/// `/_clax/v/<n>/<path>`: a file of version `n` (of the current version
+/// under `latest`, revalidated); `index.html` redirects to the version's
+/// root.
 async fn version_file(
     State(s): State<AppState>,
     d: DeniedToGrants,
@@ -337,12 +361,12 @@ async fn version_file(
     p: Result<Path<(String, String)>, PathRejection>,
 ) -> Result<Response, ApiError> {
     d.refuse_agents()?;
-    let (n, rel) = param(p)?;
-    let n = version(&n)?;
+    let (seg, rel) = param(p)?;
+    let (n, current) = version_of(&s, &site.artifact, &seg).await?;
     if rel == INDEX {
         return Ok(Redirect::permanent("./").into_response());
     }
-    serve_file(&s, &site.artifact, n, rel, false, &req).await
+    serve_file(&s, &site.artifact, n, rel, current, &req).await
 }
 
 /// `/_clax/draft/<agent>/<token>`: the draft's root, with its slash.

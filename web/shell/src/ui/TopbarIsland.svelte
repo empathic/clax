@@ -3,7 +3,9 @@
   // this artifact's count of calls to Claude today, first; the roster and the
   // working summary, loaded after the first paint, which opens the people
   // panel (its own lazy chunk, holding the viewer's name); Reload when what
-  // the page uses changed under it; Comment, Threads, the version control
+  // the page uses changed under it; Comment, Threads (the open threads'
+  // count as plain text and, in the bubble, the count of those that wait on
+  // a person, view/needs.svelte.ts: "Threads 9 open, 2 need you"), the version control
   // (`Latest ▾`, or a split button whose main part reads `Reload for latest`
   // once a newer version is out, or `v12 of 46` on an older version, and
   // goes to the latest, beside the ▾ that opens its changelog menu), Share
@@ -44,6 +46,7 @@
   import { getToken } from "../api";
   import { COMMENTS_OFF } from "../failure";
   import { type ArtifactController, commentsOff, viewReady } from "../view/artifact-controller";
+  import { needs, needsYou } from "../view/needs.svelte";
   import { analyticsOpen, botOpen, clone, cloneOpen, forkButton, inspectable, legal, moreMenu, permissions, permissionsOpen, publish, publishOpen, share, shareOpen, usage, who } from "./more-menu.svelte";
   import SampleCount from "./SampleCount.svelte";
   import { feedbackMenu } from "../feedback/slot.svelte";
@@ -85,7 +88,7 @@
   <button class="comment" data-shell-control="comment" aria-pressed={s.commenting} disabled={s.deleted || !!live || !!s.spectator || off || s.showDraft !== null}
     title={live ? "Comment on the live page with the Clax extension" : s.spectator ? "Commenting is paused while you're viewing" : off ? COMMENTS_OFF : s.showDraft !== null ? "Comments go on published versions" : undefined}
     onclick={() => ctl.toggleComment()}>Comment <span class="kc" aria-hidden="true">C</span></button>
-  <button class="threads hide-sm" data-shell-control="threads" aria-pressed={s.panel} onclick={() => ctl.togglePanel()}>Threads <span class="cnt">{ctl.openCount(s)}</span></button>
+  <button class="threads hide-sm" data-shell-control="threads" aria-pressed={s.panel} onclick={() => ctl.togglePanel()}>Threads <span class="threads-n">{ctl.openCount(s)}<span class="sr">{" open"}</span></span>{#if needs.count}<span class="cnt"><span class="sr">{", "}</span>{needs.count}<span class="sr">{` ${needsYou(needs.count)}`}</span></span>{/if}</button>
   <VersionMenu {shown} {latest} newer={s.deleted ? null : s.newer} onLatest={s.deleted ? undefined : () => ctl.reloadLatest()} live={!!live} dot={s.decided?.dot ?? false} open={s.menu === "versions"} onToggle={() => ctl.openMenu("versions")}
     input={() => ({ versions: s.data.versions, latest, shown, now: new Date(), threads: s.threads, numbers: ctl.numbers(s), me: s.me?.public_id ?? null, live: !!live })}
     hrefFor={n => ctl.here(n === latest ? null : n, s)} onChoose={n => { ctl.closeMenu(); ctl.chooseVersion(n); }} />

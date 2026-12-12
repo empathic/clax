@@ -786,13 +786,13 @@ describe("Panel: a join not finished", () => {
 describe("Panel for the owner's questions and inbox", () => {
   const NOW = new Date("2026-10-07T10:00:00.000Z");
   const AID = "7q3k9mzx2b4t";
-  function owner(over: { owner?: boolean | null; unread?: number; pages?: (m: InboxReqLike) => unknown } = {}) {
+  function owner(over: { owner?: boolean | null; unread?: number; waiting?: number; pages?: (m: InboxReqLike) => unknown } = {}) {
     const base = link(state());
     const asked: InboxReqLike[] = [];
     const items = new Set<(i: InboxItem | null) => void>();
     const l = {
       ...base,
-      inbox: { owner: over.owner === undefined ? true : over.owner, unread: over.unread ?? 2 },
+      inbox: { owner: over.owner === undefined ? true : over.owner, unread: over.unread ?? 2, waiting: over.waiting ?? 1 },
       questions: null as unknown as PanelQuestions,
       async ask(m: InboxReqLike) {
         asked.push(m);
@@ -862,11 +862,11 @@ describe("Panel for the owner's questions and inbox", () => {
     expect(screen.queryByRole("tablist")).toBeNull();
   });
 
-  it("switches between Page and Inbox (with its unread count) by click and by arrow keys", async () => {
-    const { l } = owner({ unread: 4 });
+  it("switches between Page and Inbox (with the count of what waits on the person) by click and by arrow keys", async () => {
+    const { l } = owner({ unread: 9, waiting: 4 });
     render(Panel, { props: { link: l as never, now: NOW } });
     const page = screen.getByRole("tab", { name: "Page" });
-    const inbox = screen.getByRole("tab", { name: "Inbox, 4 unread" });
+    const inbox = screen.getByRole("tab", { name: "Inbox, 4 waiting on you" });
     expect(page.getAttribute("aria-selected")).toBe("true");
     expect([page.getAttribute("aria-controls"), inbox.getAttribute("aria-controls")]).toEqual(["ptab-page-panel", "ptab-inbox-panel"]);
     expect(screen.getByRole("tabpanel").id).toBe("ptab-page-panel");

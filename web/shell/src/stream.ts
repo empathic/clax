@@ -19,7 +19,11 @@
 // frozen). It takes them again (with a `ready`) when it shows; so does a page
 // hidden for good or in the back/forward cache. A hub that is lost again
 // before saying anything is joined again after a backoff, and a shared
-// worker that fails before saying anything is not asked for again. The
+// worker that fails before saying anything is not asked for again; nor is
+// one whose hub says Clax cannot be reached before its stream was ever up
+// while the page itself reaches Clax (a browser whose shared workers get
+// no network: every fetch of theirs fails, as in the Claude desktop app's
+// browser pane), and the page joins a fallback hub instead. The
 // token never goes in a URL: on a local daemon the hub's requests carry the
 // events cookie a login set and the session's proof each tab's `hello`
 // hands the hub (`owner-proof.ts`).
@@ -38,10 +42,10 @@ import { getToken } from "./api";
 import { isProofKey, ownerProof } from "./owner-proof";
 import { after } from "./clock";
 import { STREAM_DOWN, connTrouble, noticeFor } from "./conn-notice";
-import { onBack } from "./reach";
-import type { Trouble } from "./trouble";
+import { PROBE_PATH, onBack } from "./reach";
+import { type Trouble, answered } from "./trouble";
 import { visibility } from "./visibility";
-import { backoff } from "./lifecycle";
+import { STUCK_MS, backoff } from "./lifecycle";
 import { onHost } from "./transport";
 import type { HubMsg, TabMsg } from "./stream-hub";
 
@@ -65,8 +69,9 @@ export const DEAD_MS = 35_000;
 export const TOKEN_WAIT_MS = 3000;
 
 /** The page's line to the hub; `pinged` when the hub's pings show it alive;
- * `leader` when it is a leader tab's (which may be this tab's own hub). */
-export type Link = { send(m: TabMsg): void; close(): void; pinged?: boolean; leader?: boolean };
+ * `leader` when it is a leader tab's (which may be this tab's own hub);
+ * `shared` when the hub runs in the shared worker. */
+export type Link = { send(m: TabMsg): void; close(): void; pinged?: boolean; leader?: boolean; shared?: boolean };
 /** Makes a link that hands the hub's messages to `on`, and calls `lost`
  * when it can tell the hub is gone. */
 export type LinkMaker = (on: (m: HubMsg) => void, lost: () => void) => Promise<Link>;
@@ -142,6 +147,7 @@ export const workerLink: LinkMaker = async (on, lost) => {
   addEventListener("storage", stored);
   return {
     pinged: true,
+    shared: true,
     send: m => {
       if (closed) return;
       if (m.t === "topics") topics = m;
@@ -158,6 +164,20 @@ export const workerLink: LinkMaker = async (on, lost) => {
     },
   };
 };
+
+/** Whether the page's own request of `PROBE_PATH` hears Clax answer. */
+async function pageReachesClax(): Promise<boolean> {
+  const ac = new AbortController();
+  const stop = setTimeout(() => ac.abort(), STUCK_MS);
+  try {
+    const res = await fetch(PROBE_PATH, { cache: "no-store", signal: ac.signal });
+    return (await answered(res, PROBE_PATH)) === null;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(stop);
+  }
+}
 
 /** A tab's `hello`, naming its Web Lock `lock` (if any) and the origin's
  * owner browser session proof (if any), which the hub sends with its
@@ -303,6 +323,10 @@ export class EventStream {
   private notifyHandlers = new Set<(data: Record<string, unknown>) => void>();
   /** What this link's hub was last told about focus; null until it is told (each new link). */
   private focusSent: boolean | null = null;
+  /** This link's hub has said its stream is up. */
+  private upOnLink = false;
+  /** The shared worker link whose reach the page is checking. */
+  private checking: Link | null = null;
 
   constructor(private readonly win: Window = window, private readonly makeLink: LinkMaker = bestLink) {}
 
@@ -488,6 +512,7 @@ export class EventStream {
       this.link = link;
       this.sent = "";
       this.focusSent = null;
+      this.upOnLink = false;
       if (this.wantReconnect) { this.wantReconnect = false; link.send({ t: "reconnect", caller: this.caller }); }
       this.sync();
       this.onFocus();
@@ -567,7 +592,30 @@ export class EventStream {
     this.why = undefined;
     if (!this.noticeTimer) this.showDown();
     this.link?.send({ t: "wake" });
+    // A shared worker whose stream was never up may get no network at all.
+    this.checkWorker();
   };
+
+  /** The shared worker's hub says Clax cannot be reached, and its stream
+   * was never up: the page asks Clax itself, and when Clax answers, the
+   * worker is cut off (`cutOff`). */
+  private checkWorker(): void {
+    const link = this.link;
+    if (!link?.shared || this.upOnLink || this.checking === link) return;
+    this.checking = link;
+    void pageReachesClax().then(yes => {
+      if (this.checking === link) this.checking = null;
+      if (yes && this.link === link && !this.upOnLink) this.cutOff(link);
+    });
+  }
+
+  /** The page reaches Clax and the shared worker's hub does not (its
+   * fetches fail): this page uses the fallbacks from now on, and joins one
+   * at once. */
+  private cutOff(link: Link): void {
+    workerBroken = true;
+    this.lost(link);
+  }
 
   private showDown(): void {
     if (!this.down || this.gone) return;
@@ -576,6 +624,7 @@ export class EventStream {
   }
 
   private markUp(): void {
+    this.upOnLink = true;
     clearTimeout(this.noticeTimer);
     this.noticeTimer = undefined;
     connTrouble("stream", false, STREAM_DOWN, this.win.document);
@@ -610,7 +659,13 @@ export class EventStream {
       }
       case "resync": this.tell(w => w.topics.has(m.topic), { type: "resync", topic: m.topic }); break;
       case "refused": this.tell(w => w.topics.has(m.topic), { type: "refused", topic: m.topic, code: m.code }); break;
-      case "status": if (m.up) this.markUp(); else this.markDown(m.why); break;
+      case "status":
+        if (m.up) this.markUp();
+        else {
+          this.markDown(m.why);
+          if (m.why === "unreachable") this.checkWorker();
+        }
+        break;
       case "notify": for (const f of [...this.notifyHandlers]) f(m.data); break;
       // Answered, so a hub that cannot watch this tab's Web Lock keeps it.
       case "ping": this.link?.send({ t: "ping" }); break;

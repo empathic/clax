@@ -58,7 +58,7 @@
   import { type Component, onDestroy, onMount, tick } from "svelte";
   import { type Artifact, type AttentionSummary, type TagRef, deleteArtifact, getToken, listArtifacts, patchArtifact, tokenUnsure } from "../api";
   import type { MeBot } from "../bot/api";
-  import { banner } from "../bot/meter";
+  import { MOVED, banner, saysUsage } from "../bot/meter";
   import { reasonText, unreached } from "../trouble";
   import { loadWait } from "../reach";
   import { REQUEST_STUCK, connTrouble } from "../conn-notice";
@@ -144,13 +144,22 @@
   // ClaxBot's usage banner (from 80 % of the week's credits), from the header's answer.
   // Its own chunk, loaded only for a banner to show, which the content's
   // first render waits for: it is never inserted above content on screen.
-  const ban = $derived(hdr?.bot ? banner(hdr.bot as unknown as MeBot) : null);
+  // A later answer (`clax:bot-changed`, bot/me.ts `refresh`: a purchase
+  // confirmed, a key set) takes the header's place.
+  let botNow = $state<MeBot | null>(null);
+  const bot = $derived(botNow ?? (hdr?.bot as unknown as MeBot | null | undefined));
+  const botChanged = (e: Event) => { botNow = (e as CustomEvent<MeBot>).detail; };
+  // Where the page is: Settings moves between its screens in place, and two of them say what the banner would.
+  let at = $state(location.pathname);
+  const moved = () => { at = location.pathname; };
+  const ban = $derived(bot && !saysUsage(at) ? banner(bot) : null);
   let Banner = $state<Component<{ me: MeBot }> | null>(null);
   // The banner's chunk is in, or none is needed: a page beside the gallery may show.
   let bannerIn = $state(false);
   let bannerLoad: Promise<void> | null = null;
   const loadBanner = (h: Header) => (bannerLoad ??= banner(h.bot as unknown as MeBot) ? import("../bot/UsageBanner.svelte").then(m => { Banner = m.default; }, () => {}) : Promise.resolve());
-  const unread = $derived(Q ? Q.inboxFeed().unread : hdr?.summary?.unread ?? 0);
+  // Inbox's count in the header: what waits on the caller, not what is unread.
+  const unread = $derived(Q ? Q.inboxFeed().forYou : hdr?.summary?.waiting ?? 0);
   // A page beside the gallery mounts into `pageHost`, shown in the
   // skeleton's place once it has its first data. Until then it is laid out
   // (so what it focuses takes focus) with no height, before the skeleton.
@@ -278,6 +287,8 @@
 
   onMount(() => {
     addEventListener("clax:people-gone", recheck);
+    addEventListener("clax:bot-changed", botChanged);
+    addEventListener(MOVED, moved);
     const headerP = hdr ? Promise.resolve(hdr) : gatherHeader(boot, io, tokenP);
     // The links' remembered width held their slot until now (the inline clax-shape script).
     void headerP.then(h => { if (destroyed) return; hdr = h; void loadBanner(h).then(() => { bannerIn = true; }); document.documentElement.style.removeProperty("--sk-links"); headerIn(h); });
@@ -303,7 +314,7 @@
       if (artifacts) cancelLive = afterPaint(live);
     });
   });
-  onDestroy(() => { destroyed = true; cancelLive?.(); cancelKeep?.(); removeEventListener("pagehide", keep); removeEventListener("click", keep, true); removeEventListener("clax:people-gone", recheck); unPage?.(); life.dispose(); sync?.stop(); Q?.stop(); });
+  onDestroy(() => { destroyed = true; cancelLive?.(); cancelKeep?.(); removeEventListener("pagehide", keep); removeEventListener("click", keep, true); removeEventListener("clax:people-gone", recheck); removeEventListener("clax:bot-changed", botChanged); removeEventListener(MOVED, moved); unPage?.(); life.dispose(); sync?.stop(); Q?.stop(); });
   // The footer is the page's own (view/gallery-frame.ts `FOOTER_HTML`,
   // kept in place under the gallery so it never moves): a hosted Clax's
   // Terms of Service and Privacy Policy go before its link to the source.
@@ -321,11 +332,11 @@
 
 <header class="gbar">
   <a href="/" class="home" aria-label="Gallery"><Mark /></a><h1>Clax</h1><span class="sub hide-sm">{hdr ? `${hdr.site ? location.host : "local artifacts"}${me ? ` · seen as ${me}` : ""}` : ""}</span>
-  <GalleryLinks current={inbox ? "inbox" : sub} inbox={!!hasInbox} {unread} queues={!!hdr?.queues} feedback={!!hdr && readConfig(hdr.feedback) !== null} member={!!hdr?.member} bot={hdr?.bot as MeBot | null | undefined} Menu={feedbackMenu.current} />
+  <GalleryLinks current={inbox ? "inbox" : sub} inbox={!!hasInbox} {unread} queues={!!hdr?.queues} feedback={!!hdr && readConfig(hdr.feedback) !== null} member={!!hdr?.member} {bot} Menu={feedbackMenu.current} />
   {#if listing}<input type="search" class="search" placeholder="Search artifacts" aria-label="Search artifacts" value={query} oninput={e => { query = e.currentTarget.value; }} />{/if}
   <ThemeSwitch />
 </header>
-{#snippet usage()}{#if ban && Banner && hdr?.bot}<Banner me={hdr.bot as unknown as MeBot} />{/if}{/snippet}
+{#snippet usage()}{#if ban && Banner && bot}<Banner me={bot} />{/if}{/snippet}
 {#snippet trouble()}<p class="empty" role="alert">This page could not load. <button type="button" class="ghost" onclick={() => location.reload()}>Reload to try again</button></p>{/snippet}
 <main class="gal" aria-busy={pending ? "true" : undefined}>
   {#if !listing && revealed}{@render usage()}{/if}

@@ -16,7 +16,7 @@ import { readJson, unreached } from "../trouble";
 import { loadWait, onBack } from "../reach";
 import { APPROVE_FAILED, ARTIFACT_FAILED, COPY_FAILED, LOAD_FAILED, OPEN_FAILED, PART_FAILED, POST_FAILED, REOPEN_FAILED, RESOLVE_FAILED, SEND_FAILED, SHEET_FAILED, failureText, report, scopedNotice } from "../failure";
 import { nav } from "../nav";
-import { type SiteHosts, artifactOrigin, pageSrc, startSrc } from "../origin";
+import { type SiteHosts, artifactOrigin, frameOrigin, isPathFrame, pageSrc, startSrc } from "../origin";
 import { appQuery, inspectQuery, parseShellPath, shellPath } from "../route";
 import { type Thread, type Viewer, addComment, createThread, currentViewer, fetchThread, getViewer, listThreads, onViewer, reopenThread, resolveThread, seedViewer, sendBatch, sendToAgent, upsert } from "../threads";
 import { after } from "../clock";
@@ -36,8 +36,9 @@ import type { FrameHost } from "./frame-host";
 import { reportKey } from "../feedback/slot.svelte";
 import { type KeyAction, holdKeysAcrossLoad, keyAction, keysHeldAtLoad, pageKeyAction } from "./keys";
 import { keyboardTrail } from "./trail";
+
 import { type Ask, promptQueue } from "./prompt-queue";
-import { defaultTarget, rememberTarget } from "./send-target";
+import { autoSendOn, defaultTarget, rememberAutoSend, rememberTarget } from "./send-target";
 import { Store } from "./store";
 import { type ThreadChange, ThreadSync } from "./thread-sync";
 import { setUrl, validHash } from "./url";
@@ -46,6 +47,13 @@ import type { LiveUi, LiveView } from "./live-view";
 import type { AgentView, Working } from "./working-model";
 import type { DraftChanged, DraftView } from "./draft-model";
 import type { Drafts } from "./drafts";
+
+/** The viewer's light/dark choice, as the shell's switch left it on the shell's
+ * root (`theme-model.ts` `applyChoice`); null while following the system. */
+const shellTheme = (): "light" | "dark" | null => {
+  const t = document.documentElement.dataset.theme;
+  return t === "light" || t === "dark" ? t : null;
+};
 
 /** `file` is the page the frame opens on, from the shell URL (`index.html` when it names none). */
 /** How long a reopen asked of an unnamed viewer waits for its name. */
@@ -137,6 +145,9 @@ export type ViewState = {
   /** The agent handle every Send goes to (`defaultTarget`, or the viewer's
    * pick); null when no agent is live, and a Send then goes without `to`. */
   sendTo: string | null;
+  /** Auto-send is on: a thread this viewer creates is sent at once to the
+   * agent a Send would name (`autoSendOn`, `threadCreated`). */
+  autoSend: boolean;
   /** This artifact's calls to Claude today and the cap, once the owner's
    * browser has asked the daemon (null until then, and on a LAN view). */
   sampleCalls: { n: number; cap: number | null } | null;
@@ -451,7 +462,7 @@ export class ArtifactController {
       threads: [], resolved: {}, draft: null, selected: null, hovered: null, busy: 0,
       notice: null, hint: null, me: null, ask: null, file: startFile, sheet: null, working: [], attention: null,
       decided: null, rally: false, menu: null, askName: null, looked: {}, presence: [], shareWhere: readShareWhere(),
-      agents: [], selection: EMPTY_SELECTION, batchNote: "", batchBusy: false, sendTo: null, sampleCalls: null,
+      agents: [], selection: EMPTY_SELECTION, batchNote: "", batchBusy: false, sendTo: null, autoSend: autoSendOn(id), sampleCalls: null,
       spectator: null, viewing: null,
       drafts: [], showDraft: null, draftChanged: null, tags: null, blocked: [], blockedDismissed: false, policy: null,
     });
@@ -745,7 +756,7 @@ export class ArtifactController {
    * @internal */
   send(m: ShellToBridge): void {
     if (!this.gate.open && m.type !== "clax:storage-access" && m.type !== "clax:greet") return;
-    if (this.s.origin) sendToFrame(this.frameWin(), this.s.origin, m);
+    if (this.s.origin) sendToFrame(this.frameWin(), frameOrigin(this.s.origin), m);
   }
 
   /** Runs when the artifact and its site become known, before the frame
@@ -828,7 +839,8 @@ export class ArtifactController {
     if (!draft) this.frame.show(startSrc(s.origin, this.pageAt(this.startFile)), `${this.shown()}`);
     const el = this.frame.el;
     if (!el || el === before) return;
-    this.hs = { el, phase: "start", tries: 0, page: !draft };
+    // A frame on a path has no handshake: it opens on the page itself.
+    this.hs = { el, phase: isPathFrame(s.origin) ? "code" : "start", tries: 0, page: !draft };
     if (!draft && this.startHash) this.pendingFragment = this.startHash;
   }
 
@@ -1001,6 +1013,7 @@ export class ArtifactController {
     this.life.defer(onViewer(v => this.set({ me: v })));
     if (boot) {
       seedViewer(boot.viewer);
+      this.versionsPartial = boot.versions_complete === false;
       this.set({ threads: boot.threads });
       this.loaded(boot.artifact, boot.attention ?? null);
     } else {
@@ -1021,6 +1034,16 @@ export class ArtifactController {
     this.life.timeout(() => this.openStream(), STREAM_WAIT_MS);
   }
 
+  /** @internal Whether `data.versions` holds only the bootstrap's newest few. */
+  versionsPartial = false;
+  /** @internal The artifact's full version list, fetched on the stream's
+   * first `ready` when the bootstrap carried only the newest few. */
+  completeVersions(versions: Loaded["versions"]): void {
+    if (!this.versionsPartial || this.disposed) return;
+    this.versionsPartial = false;
+    this.set(s => ({ data: s.data ? { ...s.data, versions } : s.data }));
+  }
+
   /** @internal (also app mode's auto-follow: a newer version loaded in place) */
   loaded(d: Loaded, attention: Attention | null = d.attention ?? null): void {
     if (this.disposed) return;
@@ -1028,7 +1051,7 @@ export class ArtifactController {
     // serves them on this host's name under `localhost`.
     if (this.s.origin === undefined) {
       const site = d.site ?? this.init.boot?.site ?? localSite();
-      this.set({ origin: artifactOrigin(this.id, site), elsewhere: site.domain === "localhost" && !/^(localhost|127\.0\.0\.1)$/.test(location.hostname) });
+      this.set({ origin: artifactOrigin(this.id, site), elsewhere: !site.path && site.domain === "localhost" && !/^(localhost|127\.0\.0\.1)$/.test(location.hostname) });
     }
     this.latestKnown = Math.max(this.latestKnown, d.artifact.current_version);
     // The stream opens after the load starts: a working delta already heard is newer.
@@ -1185,6 +1208,11 @@ export class ArtifactController {
   }
 
   private listen(): void {
+    // The shell's light/dark switch reaches the page too (the page contract's
+    // `data-theme`), once it greeted; a page that greets later gets it in its welcome.
+    const themes = new MutationObserver(() => { if (this.gate.open) this.send({ type: "clax:theme", theme: shellTheme() }); });
+    themes.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    this.life.defer(() => themes.disconnect());
     const onMessage = (e: MessageEvent) => this.hear(e);
     addEventListener("message", onMessage);
     // Whether the pointer is over the content frame (the shell sees a
@@ -1374,7 +1402,7 @@ export class ArtifactController {
    * release attestation (see `clax:pick-start`). */
   private onMessage(e: MessageEvent, waited = false): void {
     if (this.disposed) return;
-    const origin = this.s.origin ?? "";
+    const origin = frameOrigin(this.s.origin ?? "");
     const hs = this.hs;
     if (hs?.phase === "start" && hs.el === this.frame?.el) {
       const st = acceptSiteState(e, this.frameWin(), origin);
@@ -1416,7 +1444,7 @@ export class ArtifactController {
           this.send({ type: "clax:hash", hash: this.pendingFragment });
           this.pendingFragment = null;
         }
-        this.send({ type: "clax:welcome", mode: this.s.commenting ? "comment" : "view", ...this.app?.welcome(greeted, m.again === true) });
+        this.send({ type: "clax:welcome", mode: this.s.commenting ? "comment" : "view", ...this.app?.welcome(greeted, m.again === true), ...(shellTheme() ? { theme: shellTheme()! } : {}) });
         this.resolveAll();
         this.sendFocus();
         this.liveView?.hello();
@@ -2059,6 +2087,23 @@ export class ArtifactController {
   sendUnsent(claimed: readonly string[] = []): Promise<void> { return this.sendIds(unsent(this.s.threads, claimed).map(t => t.id)); }
   /** The agent picker: every Send goes to `handle` from now on, remembered for this artifact. */
   chooseTarget(handle: string): void { rememberTarget(this.id, handle); this.set({ sendTo: handle }); }
+  /** Turns auto-send on or off for this artifact, remembered for it. */
+  setAutoSend(on: boolean): void { rememberAutoSend(this.id, on); this.set({ autoSend: on }); }
+  /** A thread this viewer just created (a spot's composer, or the whole
+   * artifact's box): with auto-send on, it is sent at once to the agent a
+   * Send would name, the chosen target else this viewer's own most recent
+   * live agent (`ownTarget`, as the sidebar's Send takes it), which becomes
+   * the target. With no agent to name it stays plain: an auto-send never
+   * goes out without `to`. The menu's module loads only for this. */
+  threadCreated(t: Thread): void {
+    if (!this.s.autoSend || this.s.spectator || t.sent_to_agent || t.status !== "open") return;
+    void import("./send-menu").then(({ ownTarget, sendsFor }) => {
+      const to = this.s.sendTo ?? ownTarget(this.s.agents, sendsFor(this.s.agents, this.s.me));
+      if (!to || this.disposed) return;
+      if (to !== this.s.sendTo) this.chooseTarget(to);
+      this.sendThread(t);
+    });
+  }
   /** Resolves an open thread; reopens a resolved one, as the daemon lets
    * the owner shell (its token) or a named viewer. A viewer with neither is
    * asked for its name (the people menu, `askName`), and the thread reopens
@@ -2099,6 +2144,7 @@ export class ArtifactController {
       this.changeThreads(ts => upsert(ts, thread));
       this.set({ selected: thread.id, draft: null, panel: true });
       this.app?.posted(thread);
+      this.threadCreated(thread);
     } catch (e) {
       void report(Promise.reject(e), POST_FAILED, this.noticeFor(POST_FAILED));
       // A hosted daemon's visitor comments once named (a guest): the people

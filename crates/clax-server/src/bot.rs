@@ -626,7 +626,7 @@ impl BotHost for ServerHost {
             }
             Ok(RequestContext {
                 artifact: ArtifactMeta {
-                    url: Some(format!("{}/a/{}", me.state.browser_base, a.id)),
+                    url: Some(format!("{}/a/{}", me.state.public_base(), a.id)),
                     id: a.id,
                     title: a.title,
                     description: a.description,
@@ -1281,6 +1281,10 @@ pub fn driver_with_web(
             let hub: Arc<dyn clax_http::bot_joins::JoinedSurfaces> = state.bot_surfaces.clone();
             hub
         }),
+        // What the host set on the state before the driver is installed.
+        payments: state.bot.payments.clone(),
+        webhook_secret: state.bot.webhook_secret.clone(),
+        packs: state.bot.packs.clone(),
     });
     driver
 }

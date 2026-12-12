@@ -22,6 +22,20 @@ describe("InboxRow", () => {
     m.unmount();
   });
 
+  it("names the act asked only where the row is listed as waiting", () => {
+    const words = (kind: Parameters<typeof item>[0], asks: boolean) => {
+      const m = mount(InboxRow, { item: item(kind), now, asks, onOpen: vi.fn(), onToggle: vi.fn() });
+      const w = m.root.querySelector(".ask")?.textContent ?? null;
+      m.unmount();
+      return w;
+    };
+    expect(words("reply", true)).toBe("Reply:");
+    expect(words("question", true)).toBe("Answer:");
+    expect(words("approval", true)).toBe("Decide:");
+    expect(words("version", true)).toBeNull();
+    expect(words("reply", false)).toBeNull();
+  });
+
   it("tags an item on a linked thread with its remote, and names a remote reply's author there", () => {
     const m = mount(InboxRow, { item: item("reply", { agent: null, linked: { remote: "clax.dev", unlinked: false, author: "Ada (on clax.dev)" } }), now, onOpen: vi.fn(), onToggle: vi.fn() });
     expect(m.root.querySelector(".title")!.textContent).toBe("Ada (on clax.dev) replied on Quarterly Review clax.dev");

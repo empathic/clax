@@ -250,7 +250,7 @@ describe("Gallery", { timeout: MOUNT_TIMEOUT_MS }, () => {
     const qs = [1, 2, 3].map(n => view({ id: `Q${n}`, created_at: `2026-10-07T09:0${n}:00.000Z` }));
     FakeWorker.all = [];
     vi.stubGlobal("SharedWorker", FakeWorker);
-    stubApi(200, "ok", { summary: { unread: 5, questions: qs, latest: [item("reply")] }, questions: qs });
+    stubApi(200, "ok", { summary: { unread: 5, waiting: 3, questions: qs, latest: [item("reply")] }, questions: qs });
     const root = await mountGallery();
     (await workerWith("inbox", "questions")).live(["inbox", "questions"]);
     const sum = await waitFor(() => root.querySelector<HTMLElement>(".inbox-sum:not([hidden]) .qcard") && root.querySelector<HTMLElement>(".inbox-sum"), "the inbox summary");
@@ -261,8 +261,8 @@ describe("Gallery", { timeout: MOUNT_TIMEOUT_MS }, () => {
     const more = [...sum.querySelectorAll<HTMLAnchorElement>("a.more")];
     expect(more.map(a => [a.textContent, a.getAttribute("href")])).toEqual([["1 more question in the inbox", "/inbox?kind=question"], ["1 more in the inbox", "/inbox"]]);
     expect([...sum.querySelectorAll(".irow")].map(r => r.getAttribute("data-item"))).toEqual([item("reply").id]);
-    // And Inbox in the header, with the count.
-    expect(root.querySelector(".gbar .inbox-link .count")!.textContent).toBe("5");
+    // And Inbox in the header, with the count of what waits on the person, not of what is unread.
+    expect(root.querySelector(".gbar .inbox-link .count")!.textContent).toBe("3");
   });
 
   it("shows no summary when nothing is unread", async () => {
@@ -567,6 +567,25 @@ describe("the gallery's pending states", { timeout: MOUNT_TIMEOUT_MS }, () => {
     expect(states.filter(s => !/cards 0/.test(s))).toEqual(["busy - skeleton 0 status 1 cards 2 banner 1 summary 0"]);
     expect(main.firstElementChild!.className).toContain("bbanner");
     expect(document.querySelector(".gbar .bot-meter.warn")).not.toBeNull();
+  });
+
+  it("takes the banner away and shows bought credits in the header once ClaxBot's answer changes", async () => {
+    stubApi(403);
+    const plain = globalThis.fetch as (u: string, i?: RequestInit) => Promise<Response>;
+    const { meBot, week } = await import("./bot/fixtures");
+    let now = meBot({ week: week({ spent_milli: 0, weekly_milli: 0, exhausted: true }) });
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => (url === "/api/me/bot" ? new Response(JSON.stringify(now)) : plain(url, init))));
+    const { main } = await mountAt("/");
+    await waitFor(() => main.querySelector(".bbanner.out"), "the banner");
+    const meter = () => document.querySelector(".gbar .bot-meter")!;
+    expect(meter().className).toBe("bot-meter out");
+    now = meBot({ week: week({ spent_milli: 0, weekly_milli: 0, purchased_milli: 1_000_000 }) });
+    const { refresh } = await import("./bot/me");
+    await refresh();
+    await waitFor(() => !main.querySelector(".bbanner"), "the banner to go");
+    expect(meter().className).toBe("bot-meter");
+    expect(meter().querySelector(".long")!.textContent).toBe("ClaxBot · 1,000 bought · no weekly credits");
+    expect(meter().getAttribute("aria-label")).toBe("ClaxBot: 1,000 bought credits left, no weekly credits");
   });
 
   it("brings Inbox into the header, and not the summary over the cards, when the owner's browser is known only after them", async () => {

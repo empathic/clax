@@ -87,7 +87,7 @@ describe("the questions in the artifact view", () => {
   it("puts Inbox in the top bar, fills the sidebar's slot each time it mounts, and marks the threads controls while a question is open", async () => {
     vi.resetModules();
     const q = view();
-    vi.stubGlobal("fetch", vi.fn(async (url: string) => new Response(JSON.stringify(url.startsWith("/api/inbox/summary") ? { unread: 4, questions: [q], latest: [] } : { questions: [q], open: 1 }))));
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => new Response(JSON.stringify(url.startsWith("/api/inbox/summary") ? { unread: 4, waiting: 1, questions: [q], latest: [] } : { questions: [q], open: 1 }))));
     document.head.innerHTML = `<title>Quarterly Review</title><link rel="icon" href="/_clax/mark.svg">`;
     document.body.innerHTML = `<div class="page"><header class="topbar"><a class="home"></a><div class="ttl"></div><div class="island"></div></header><aside class="sidebar"><div class="questions-slot"></div></aside><div class="phone-tabs"><button>Page</button><button>Threads</button></div></div>`;
     const qmod = await import("./index");
@@ -100,10 +100,11 @@ describe("the questions in the artifact view", () => {
     const bar = document.querySelector(".topbar")!;
     const link = bar.querySelector(".inbox-link")!;
     expect(link.nextElementSibling).toBe(bar.querySelector(".island"));
-    expect(link.querySelector(".count")!.textContent).toBe("4");
+    // Four unread, one of which (the question) waits on the person: Inbox counts that one.
+    expect(link.querySelector(".count")!.textContent).toBe("1");
     // And at the end of the phone's tab bar, which shows it at phone width in place of the top bar's.
     expect(document.querySelector(".phone-tabs")!.lastElementChild!.matches("a.inbox-link")).toBe(true);
-    expect(document.title).toBe("(4) Quarterly Review");
+    expect(document.title).toBe("(1) Quarterly Review");
     expect(document.querySelectorAll(".sidebar .questions-slot .qcard")).toHaveLength(1);
     expect(document.documentElement.hasAttribute("data-questions")).toBe(true);
     expect([...stream.on.keys()].sort()).toEqual(["inbox", "questions"]);

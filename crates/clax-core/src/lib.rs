@@ -8,9 +8,11 @@
 pub mod analytics;
 pub mod anchor;
 pub mod antigravity;
+pub mod apps;
 pub mod audit;
 pub mod brief;
 pub mod capabilities;
+pub mod cause;
 pub mod changelog;
 pub mod clips;
 pub mod config;
@@ -36,6 +38,7 @@ pub mod gitctx;
 pub mod home;
 pub mod icon;
 pub mod ids;
+pub mod install;
 pub mod live;
 pub mod live_layers;
 pub mod manifest;
@@ -65,6 +68,7 @@ pub mod time;
 pub mod visibility;
 pub mod wake;
 pub mod webauthn;
+pub mod webpush;
 pub mod working;
 pub mod wrap;
 

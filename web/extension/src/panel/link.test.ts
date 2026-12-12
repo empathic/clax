@@ -45,15 +45,15 @@ describe("PanelLink", () => {
     link = new PanelLink(2, ENV(f));
     const p = f.ports[0];
     const q = { id: "01J9Q0000000000000000000AA", status: "open", artifact: { id: "7q3k9mzx2b4t" }, created_at: "2026-10-07T09:00:00Z" };
-    p.onMessage.fire({ t: "inbox", owner: true, unread: 3, questions: [q] });
-    expect(link.inbox).toEqual({ owner: true, unread: 3 });
+    p.onMessage.fire({ t: "inbox", owner: true, unread: 3, waiting: 1, questions: [q] });
+    expect(link.inbox).toEqual({ owner: true, unread: 3, waiting: 1 });
     expect(link.questions.byArtifact("7q3k9mzx2b4t").map(x => x.id)).toEqual([q.id]);
     const heard: unknown[] = [];
     const off = link.onItem(i => heard.push(i));
-    p.onMessage.fire({ t: "inbox-event", item: { id: "x" }, unread: 4 });
-    p.onMessage.fire({ t: "inbox-event", item: null, unread: 0 });
+    p.onMessage.fire({ t: "inbox-event", item: { id: "x" }, unread: 4, waiting: 2 });
+    p.onMessage.fire({ t: "inbox-event", item: null, unread: 0, waiting: 0 });
     off();
-    p.onMessage.fire({ t: "inbox-event", item: null, unread: 1 });
+    p.onMessage.fire({ t: "inbox-event", item: null, unread: 1, waiting: 1 });
     expect(heard).toEqual([{ id: "x" }, null]);
     expect(link.inbox.unread).toBe(1);
     // A closed question leaves the open list (its card says what closed it for a moment).
@@ -70,7 +70,7 @@ describe("PanelLink", () => {
     await settle();
     const p = f.ports[0];
     const q = { id: "01J9Q0000000000000000000AA", status: "open", artifact: null, created_at: "2026-10-07T09:00:00Z" };
-    p.onMessage.fire({ t: "inbox", owner: true, unread: 1, questions: [q] });
+    p.onMessage.fire({ t: "inbox", owner: true, unread: 1, waiting: 1, questions: [q] });
     const done = link.questions.answer(q.id, { answers: [{ selected: [], text: "Yes" }] });
     const sent = p.sent.at(-1) as { t: string; req: number };
     expect(sent).toEqual({ t: "q-answer", req: sent.req, questionId: q.id, body: { answers: [{ selected: [], text: "Yes" }] } });
@@ -240,5 +240,30 @@ describe("PanelLink", () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(f.ports).toHaveLength(2);
     expect(f.ports[1].sent).toEqual([{ t: "watch-tab", tabId: 7 }, { t: "visible", on: false }]);
+  });
+});
+
+describe("PanelLink's queues", () => {
+  it("watches the queues while any listener does, hears each ping, asks a request's data, and watches again (reading again) after the worker restarts", async () => {
+    vi.useFakeTimers();
+    const f = fakes();
+    link = new PanelLink(0, ENV(f));
+    const p = f.ports[0];
+    const heard = vi.fn();
+    const off = link.onQueuePing(heard);
+    expect(p.sent).toContainEqual({ t: "queue-watch", on: true });
+    p.onMessage.fire({ t: "queue-ping" });
+    expect(heard).toHaveBeenCalledTimes(1);
+    const asked = link.queue({ t: "queue-list" });
+    const sent = p.sent.at(-1) as { t: string; req: number };
+    expect(sent).toEqual({ t: "queue-list", req: sent.req });
+    p.onMessage.fire({ t: "queue-data", req: sent.req, data: { queues: [] } });
+    expect(await asked).toEqual({ queues: [] });
+    p.onDisconnect.fire();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(f.ports[1].sent).toContainEqual({ t: "queue-watch", on: true });
+    expect(heard).toHaveBeenCalledTimes(2);
+    off();
+    expect(f.ports[1].sent.at(-1)).toEqual({ t: "queue-watch", on: false });
   });
 });
