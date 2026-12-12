@@ -488,7 +488,7 @@ take = [
   "crates/clax-server/src/routes/site.rs#fded038868ac",
   "crates/clax-server/src/routes/site.rs#134aeb736bff",
   "crates/clax-server/src/routes/site.rs#7cf57ed786a1",
-  "crates/clax-server/tests/api_site.rs#49022457170f",
+  "crates/clax-server/tests/api_site.rs#aee555baa71a",
 ]
 prose = """
 ## Why
