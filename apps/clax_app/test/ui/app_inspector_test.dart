@@ -518,6 +518,43 @@ void main() {
     expect(find.text(s.runs), findsOneWidget);
   });
 
+  testWidgets('Overview shows Add to Home screen only when pinning is supported', (
+    tester,
+  ) async {
+    final s = _seed();
+    final pinned = <(String, String?)>[];
+    await _pump(
+      tester,
+      AppInspector(
+        api: s.api,
+        aid: s.runs,
+        canPinShortcut: () async => true,
+        onPinShortcut: (app, svg) async {
+          pinned.add((app.id, svg));
+          return true;
+        },
+      ),
+    );
+    final button = find.byKey(const ValueKey('inspector-pin-shortcut'));
+    expect(button, findsOneWidget);
+    expect(find.text('Add to Home screen'), findsOneWidget);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(pinned, [(s.runs, null)]);
+
+    await _pump(
+      tester,
+      AppInspector(
+        key: const ValueKey('no-pin'),
+        api: s.api,
+        aid: s.runs,
+        canPinShortcut: () async => false,
+        onPinShortcut: (app, svg) async => false,
+      ),
+    );
+    expect(find.byKey(const ValueKey('inspector-pin-shortcut')), findsNothing);
+  });
+
   test('highlight marks comments, strings, numbers and keywords', () {
     final js = highlight(['/* a', 'b */ const x = "s"; // c'], CodeLanguage.js);
     expect(js[0].single.kind, TokenKind.comment);
