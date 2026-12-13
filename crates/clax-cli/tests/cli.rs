@@ -893,6 +893,46 @@ fn publish_follows_the_publish_tools_rules() {
 }
 
 #[test]
+fn publish_says_which_root_contract_a_page_that_named_none_was_given() {
+    let e = Env::new();
+    let index = write(
+        e.dir.path(),
+        "index.html",
+        "<title>Plain</title><p>page</p>",
+    );
+    e.cmd()
+        .args(["publish", "--port", "0"])
+        .arg(&index)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "warning: no contract was declared, so this version is served under \"clax@1.0\"",
+        ));
+    // One that names its contract is told nothing, and --json carries the
+    // warnings as the daemon gave them.
+    e.cmd()
+        .args(["publish", "--contract", "clax@1.0", "--title", "Named"])
+        .arg(&index)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("warning:").not());
+    let out = e
+        .cmd()
+        .args(["publish", "--json", "--title", "Json"])
+        .arg(&index)
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        v["warnings"][0]
+            .as_str()
+            .is_some_and(|w| w.contains("served under \"clax@1.0\"")),
+        "{v}"
+    );
+    e.stop();
+}
+
+#[test]
 fn doctor_lists_the_new_checks() {
     let e = Env::new();
     for n in ["stale_files", "assets"] {

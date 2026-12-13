@@ -226,6 +226,7 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &Args) -> anyhow::Result<()> {
             "addressed": res["addressed"],
             "tags": res["tags"],
             "tags_error": res.get("tags_error"),
+            "warnings": res["warnings"],
         }),
         |j| {
             let mut text = format!(
@@ -245,6 +246,12 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &Args) -> anyhow::Result<()> {
             if let Some(tags) = j["tags"].as_array().filter(|t| !t.is_empty()) {
                 let names: Vec<&str> = tags.iter().filter_map(|t| t.as_str()).collect();
                 text.push_str(&format!("\ntags: {}", names.join(", ")));
+            }
+            // What the daemon says of the version it made: a root contract
+            // it worked out, an argument it did not follow, calls the
+            // version is not served.
+            for w in j["warnings"].as_array().into_iter().flatten() {
+                text.push_str(&format!("\nwarning: {}", w.as_str().unwrap_or_default()));
             }
             text
         },
