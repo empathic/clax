@@ -315,6 +315,7 @@ mod l10 {
         ("queues::members", NoArtifact),
         ("queues::responders", NoArtifact),
         ("queues::put_responders", NoArtifact),
+        ("queues::redeem_responders", NoArtifact),
         ("queues::people", NoArtifact),
         ("queues::policy", NoArtifact),
         ("queues::set_policy", NoArtifact),

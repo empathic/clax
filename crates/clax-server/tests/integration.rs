@@ -166,6 +166,8 @@ mod api_queue_reporter;
 mod api_queue_requests;
 #[cfg(any(not(clax_split), clax_split = "api_queues"))]
 mod api_queues;
+#[cfg(any(not(clax_split), clax_split = "api_redeem_responders"))]
+mod api_redeem_responders;
 #[cfg(any(not(clax_split), clax_split = "api_quickstart"))]
 mod api_quickstart;
 #[cfg(any(not(clax_split), clax_split = "api_remote_artifacts"))]

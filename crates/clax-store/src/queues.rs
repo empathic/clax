@@ -2003,13 +2003,13 @@ impl Store {
         let json = serde_json::to_string(rs).expect("responders serialise");
         self.with_tx(|tx| {
             queue_in(tx, qid)?.ok_or(CoreError::NotAMember)?;
-            if let Some((intent, _)) = signed {
-                if intent_used(tx, intent)? {
-                    return Err(CoreError::invalid(
-                        "intent_used",
-                        format!("chitin intent {intent} has already been redeemed"),
-                    ));
-                }
+            if let Some((intent, _)) = signed
+                && intent_used(tx, intent)?
+            {
+                return Err(CoreError::invalid(
+                    "intent_used",
+                    format!("chitin intent {intent} has already been redeemed"),
+                ));
             }
             tx.execute(
                 "INSERT INTO queue_responders (queue_id, responders_json, updated_at) VALUES (?1, ?2, ?3)
