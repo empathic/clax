@@ -902,7 +902,7 @@ async fn a_publish_with_clax_json_declares_from_it() {
 }
 
 #[tokio::test]
-async fn a_capabilities_argument_that_differs_from_clax_json_is_refused() {
+async fn a_capabilities_argument_that_differs_from_clax_json_is_not_followed() {
     let ts = TestServer::spawn().await;
     let files = || {
         json!({"index.html": {"content": "<p>"},
@@ -915,14 +915,23 @@ async fn a_capabilities_argument_that_differs_from_clax_json_is_refused() {
         json!({"capabilities": {"user": {}}, "files": files()}),
     )
     .await;
-    assert_eq!(
-        (s, v["error"]["code"].as_str()),
-        (400, Some("manifest_mismatch")),
-        "{v}"
+    // The file is the declaration, and the publisher is told the argument
+    // was not followed: a Clax from before each version went up under its
+    // own declaration sends the page's current capabilities beside an
+    // earlier version's clax.json.
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(v["artifact"]["capabilities"], json!({"db": {}}), "{v}");
+    let said = v["warnings"][0].as_str().expect("told");
+    assert!(
+        said.starts_with("the capabilities argument was not followed"),
+        "{said}"
     );
-    let list: serde_json::Value = ts.get("/api/artifacts").await.json().await.unwrap();
-    assert_eq!(list["artifacts"], json!([]), "nothing is published");
-    // The same declaration, or none (null is none), agrees with the file.
+    assert!(
+        said.contains("\"user\" is in the argument alone, \"db\" is in clax.json alone"),
+        "{said}"
+    );
+    // The same declaration, or none (null is none), agrees with the file,
+    // and nothing is said.
     let (s, v) = publish_body(
         &ts,
         None,
@@ -931,6 +940,7 @@ async fn a_capabilities_argument_that_differs_from_clax_json_is_refused() {
     )
     .await;
     assert_eq!(s, 201, "{v}");
+    assert!(v.get("warnings").is_none(), "{v}");
     let aid = v["artifact"]["id"].as_str().unwrap().to_string();
     let (s, v) = publish_body(
         &ts,

@@ -1352,6 +1352,14 @@ async fn a_pushed_first_clax_root_is_anyones_and_a_move_between_clax_roots_the_m
     f.write("index.html", "<p>rae under 2.0</p>");
     refused("Rae's page under clax@2.0").await;
     assert_eq!(stored().contract_version, "clax@1.0");
+    // Off the clax@ root, by a clax.json that names none or by removing
+    // it, is the maker's too: the version would be of the legacy root.
+    f.write("clax.json", r#"{"capabilities": {}}"#);
+    f.write("index.html", "<p>rae, no root</p>");
+    refused("Rae's page, clax.json naming no root").await;
+    f.git.text(&f.clone, &["rm", "-q", "clax.json"]).await;
+    refused("Rae's page, no clax.json").await;
+    assert_eq!(stored().contract_version, "clax@1.0");
     // The root in force is the person's to push, clax.json rewritten or not.
     f.write(
         "clax.json",

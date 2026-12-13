@@ -113,6 +113,9 @@ pub struct ValidatedPublish {
     /// written as sent when it names a `contract`, and with the root in
     /// force written into it when it names none.
     pub rendered_manifest: bool,
+    /// What the publisher is told with the version made, in the answer's
+    /// `warnings`: an argument the publish did not follow.
+    pub warnings: Vec<String>,
     /// The note after [`crate::working::clean_line`].
     pub note: Option<String>,
     /// The note was cut to [`crate::changelog::MAX_NOTE_CHARS`].
@@ -704,8 +707,12 @@ fn apart(argument: &serde_json::Value, file: &serde_json::Value) -> String {
 /// validated) and its files, as a root contract and capabilities:
 ///
 /// - a `clax.json` among them ([`crate::manifest::MANIFEST_PATH`]) is the
-///   declaration: it must parse and its `capabilities` validate, and each
-///   argument given must equal what the file names (else 400
+///   declaration: it must parse and its `capabilities` validate. A
+///   `capabilities` argument that differs from the file's is not
+///   followed, and the publisher is told so (the third value): a Clax
+///   from before each version went up under its own declaration sends an
+///   artifact's current capabilities beside an earlier version's file. A
+///   `contract` argument must equal the root the file names (else 400
 ///   `manifest_mismatch`); a file naming no `contract` takes the
 ///   argument's, and the store writes the root in force into it;
 /// - arguments without one: `capabilities` writes it
@@ -730,21 +737,22 @@ fn declaration(
     argument: Option<serde_json::Value>,
     contract: Option<crate::contract::Version>,
     files: &mut BTreeMap<String, FileChange>,
-) -> Result<(Option<crate::contract::Version>, Option<serde_json::Value>)> {
+) -> Result<(
+    Option<crate::contract::Version>,
+    Option<serde_json::Value>,
+    Option<String>,
+)> {
     use crate::manifest::{MANIFEST_PATH, Manifest, parse, render};
     match (files.get(MANIFEST_PATH), argument) {
         (Some(FileChange::Put(f)), argument) => {
             let m = parse(&f.bytes)?;
             crate::capabilities::validate(&m.capabilities)?;
-            if let Some(a) = argument.filter(|a| *a != m.capabilities) {
-                return Err(CoreError::invalid(
-                    "manifest_mismatch",
-                    format!(
-                        "the capabilities argument and the clax.json file sent with it declare different capabilities ({}): send clax.json alone, or the same declaration in both",
-                        apart(&a, &m.capabilities)
-                    ),
-                ));
-            }
+            let overruled = argument.filter(|a| *a != m.capabilities).map(|a| {
+                format!(
+                    "the capabilities argument was not followed: it differs from the clax.json file sent with it ({}), and clax.json is the declaration. Send clax.json alone, or the same declaration in both",
+                    apart(&a, &m.capabilities)
+                )
+            });
             if let (Some(c), Some(f)) = (contract, m.contract)
                 && c != f
             {
@@ -758,7 +766,7 @@ fn declaration(
                     ),
                 ));
             }
-            Ok((m.contract.or(contract), Some(m.capabilities)))
+            Ok((m.contract.or(contract), Some(m.capabilities), overruled))
         }
         (_, Some(capabilities)) => {
             let m = Manifest {
@@ -772,10 +780,10 @@ fn declaration(
                     content_type: content_type_for(MANIFEST_PATH),
                 }),
             );
-            Ok((contract, Some(m.capabilities)))
+            Ok((contract, Some(m.capabilities), None))
         }
-        (Some(FileChange::Remove), None) => Ok((contract, Some(serde_json::json!({})))),
-        (None, None) => Ok((contract, None)),
+        (Some(FileChange::Remove), None) => Ok((contract, Some(serde_json::json!({})), None)),
+        (None, None) => Ok((contract, None, None)),
     }
 }
 
@@ -882,7 +890,7 @@ pub fn validate(req: PublishRequest) -> Result<ValidatedPublish> {
             files.get(crate::manifest::MANIFEST_PATH),
             Some(FileChange::Put(_))
         );
-    let (contract, capabilities) = declaration(req.capabilities, contract, &mut files)?;
+    let (contract, capabilities, overruled) = declaration(req.capabilities, contract, &mut files)?;
     Ok(ValidatedPublish {
         title: req.title,
         description: req.description,
@@ -893,6 +901,7 @@ pub fn validate(req: PublishRequest) -> Result<ValidatedPublish> {
         contract,
         files,
         rendered_manifest,
+        warnings: overruled.into_iter().collect(),
         note,
         note_truncated,
         addresses,
@@ -1021,27 +1030,30 @@ mod tests {
         let mut r = manifest(r#"{"capabilities": {"db": {}}}"#);
         r.capabilities = Some(json!({"db": {}}));
         assert!(validate(r).is_ok(), "an equal argument agrees");
-        let mut r = manifest(r#"{"capabilities": {"db": {}}}"#);
-        r.capabilities = Some(json!({}));
-        assert!(matches!(
-            validate(r).unwrap_err(),
-            CoreError::Invalid {
-                code: "manifest_mismatch",
-                ..
-            }
-        ));
-        // The refusal names each capability the two differ in.
+        assert!(
+            validate(manifest(r#"{"capabilities": {"db": {}}}"#))
+                .unwrap()
+                .warnings
+                .is_empty()
+        );
+        // An argument that differs is not followed: the file declares, and
+        // the publisher is told each capability the two differ in.
         let mut r = manifest(r#"{"capabilities": {"db": {}, "user": {}}}"#);
         r.capabilities = Some(json!({"user": {"scopes": ["profile"]}, "artifact": {}}));
-        let CoreError::Invalid { code, message, .. } = validate(r).unwrap_err() else {
-            panic!("not refused as invalid");
+        let p = validate(r).unwrap();
+        assert_eq!(p.capabilities, Some(json!({"db": {}, "user": {}})));
+        let [said] = &p.warnings[..] else {
+            panic!("{:?}", p.warnings);
         };
-        assert_eq!(code, "manifest_mismatch");
         assert!(
-            message.contains(
+            said.starts_with("the capabilities argument was not followed"),
+            "{said}"
+        );
+        assert!(
+            said.contains(
                 r#"("artifact" is in the argument alone, "user" differs, "db" is in clax.json alone)"#
             ),
-            "{message}"
+            "{said}"
         );
         let mut r = manifest(r#"{"contract": "clax@1.0", "capabilities": {}}"#);
         r.contract = Some("clax@1.1".into());

@@ -204,7 +204,7 @@ async fn publish_declares_through_clax_json_and_writes_it_from_capabilities() {
         .publish(Parameters(PublishArgs {
             id: Some(id.clone()),
             if_version: Some(1),
-            capabilities: Some(serde_json::json!({})),
+            contract: Some("clax@1.1".into()),
             files: file(r#"{"contract": "clax@1.0", "capabilities": {"db": {}}}"#),
             ..html("Manifest", "<p>2")
         }))

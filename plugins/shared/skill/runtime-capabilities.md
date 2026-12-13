@@ -64,9 +64,10 @@ replaces the stored one, omitting it (and any `clax.json`) keeps it, and
 `{}` clears it. Every new version names the contract: a new page names
 it (in `clax.json` or as `contract`), a later publish naming neither
 carries the previous version's, and a version that would be left without
-one is given one (the publish's `warnings` say which). A `capabilities`
-or `contract` argument that differs from what the `clax.json` sent with it
-names is refused (`manifest_mismatch`). A capability's config may name its
+one is given one (the publish's `warnings` say which). With a `clax.json`
+sent, the file is the declaration: a `capabilities` argument that differs
+from it is not followed (the `warnings` say so), and a `contract` argument
+that differs from the one it names is refused (`manifest_mismatch`). A capability's config may name its
 `version`, `"<major>.<minor>"`: written against that major, needing at
 least that minor, as `{"db": {"version": "1.0"}}`. Omitted, it is `1.0`,
 the capability's first version, never the latest: declare one only to opt

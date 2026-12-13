@@ -254,7 +254,7 @@ Arguments:
 | `label` | string | no | Short name for this version, at most 60 characters. |
 | `note` | string | no | This version's change note for the person, at most 280 characters (longer is cut, with `note_truncated: true`). |
 | `addresses` | array of thread IDs | no | Threads of this artifact this version addresses (at most 50). Linking does not resolve them. |
-| `capabilities` | object | no | The page's runtime capabilities declaration, as a full set (below). Clax writes it as the version's `clax.json`; with a `clax.json` in `files`, it must equal that file's. |
+| `capabilities` | object | no | The page's runtime capabilities declaration, as a full set (below). Clax writes it as the version's `clax.json`; with a `clax.json` in `files`, that file is the declaration: send the same here, or the file alone. |
 | `contract` | string | no | The root contract the page is written against, `clax@<major>.<minor>` such as `clax@1.0` (below). Omitted carries the previous version's `clax.json`, and a version with none to carry is given one (below); with a `clax.json` in `files` that names one it must equal that file's `contract`. The legacy root is named `claude@0.3`. |
 | `tags` | array of strings | no | Existing tags (names or IDs, see "Tags") to add to the artifact once published. |
 
@@ -268,8 +268,10 @@ The declaration is also a file: `clax.json` at the artifact's root,
 contract, which every new version declares; below), versioned, read, forked and pushed like any
 other. A publish whose `files` carry `clax.json` declares what it says;
 other top-level keys, or a file that is not such an object, are 400
-`invalid_manifest`, and a `capabilities` argument that differs from it is
-400 `manifest_mismatch` (equal, omitted or `null` agree). A publish with
+`invalid_manifest`. A `capabilities` argument that differs from it is not
+followed: the file is the declaration, and the answer's `warnings` say
+so, naming each capability the two differ in (equal, omitted or `null`
+agree, and say nothing). A publish with
 `capabilities` and no `clax.json` gets one, written by the daemon
 (two-space indented JSON with a trailing newline). Naming neither carries the
 previous version's `clax.json` forward with its declaration, and
@@ -8124,9 +8126,10 @@ replaces the stored one, omitting it (and any `clax.json`) keeps it, and
 `{}` clears it. Every new version names the contract: a new page names
 it (in `clax.json` or as `contract`), a later publish naming neither
 carries the previous version's, and a version that would be left without
-one is given one (the publish's `warnings` say which). A `capabilities`
-or `contract` argument that differs from what the `clax.json` sent with it
-names is refused (`manifest_mismatch`). A capability's config may name its
+one is given one (the publish's `warnings` say which). With a `clax.json`
+sent, the file is the declaration: a `capabilities` argument that differs
+from it is not followed (the `warnings` say so), and a `contract` argument
+that differs from the one it names is refused (`manifest_mismatch`). A capability's config may name its
 `version`, `"<major>.<minor>"`: written against that major, needing at
 least that minor, as `{"db": {"version": "1.0"}}`. Omitted, it is `1.0`,
 the capability's first version, never the latest: declare one only to opt

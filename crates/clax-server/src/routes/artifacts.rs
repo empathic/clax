@@ -1814,6 +1814,9 @@ struct LegacyScan {
     /// The publish declares no root, by the `contract` argument or a
     /// `clax.json`: an artifact's first version is then given one.
     undeclared: bool,
+    /// What the publish's own check has to tell the publisher
+    /// (`ValidatedPublish::warnings`).
+    said: Vec<String>,
 }
 
 impl LegacyScan {
@@ -1833,6 +1836,7 @@ impl LegacyScan {
                     Some(FileChange::Put(_))
                 ),
             undeclared: p.contract.is_none(),
+            said: p.warnings.clone(),
         }
     }
 
@@ -1856,7 +1860,8 @@ impl LegacyScan {
 /// previous version are read too when the publish put `clax.json`, passed
 /// the `contract` argument, or found the stored root legacy (a page moving
 /// off the legacy runtime does one of these), and otherwise were read when
-/// the version that last declared the root was. Before it, for an
+/// the version that last declared the root was. Before it, what the
+/// publish's own check said (an argument it did not follow), and, for an
 /// artifact's first version whose publish declared no root, the root it
 /// was given and how to choose another
 /// ([`clax_core::contract::inferred_notice`]). Empty when there is
@@ -1868,7 +1873,7 @@ async fn legacy_warnings(
     version: &clax_core::model::Version,
 ) -> clax_core::Result<Vec<String>> {
     let id = ArtifactId::parse(&artifact.id)?;
-    let mut out = Vec::new();
+    let mut out = scan.said;
     if scan.undeclared
         && version.n == 1
         && let Some(root) = st.version_root(&id, 1).await?

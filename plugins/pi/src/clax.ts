@@ -66,7 +66,7 @@ const PublishArgs = Type.Object({
   description: opt(str("One-line description.")),
   icon: opt(str("One generic word for the icon, such as chart or map.")),
   label: opt(str("Short label for this version.")),
-  capabilities: opt(Type.Record(Type.String(), Type.Unknown(), { description: "Runtime capabilities the page declares, written as the version's `clax.json`; with a `clax.json` in `files`, it must equal that file's." })),
+  capabilities: opt(Type.Record(Type.String(), Type.Unknown(), { description: "Runtime capabilities the page declares, written as the version's `clax.json`; with a `clax.json` in `files`, that file is the declaration: send the same here, or the file alone." })),
   contract: opt(str("The root contract the page is written against, such as `clax@1.0`; omitted carries the previous version's `clax.json`, and a new page that names none, here or in a `clax.json` in `files`, is given one (`clax@1.0`, or the legacy `claude@0.3` when it calls `window.claude`); with a `clax.json` in `files` that names one, it must equal that file's `contract`.")),
   note: opt(str("A short change note for the person, at most 280 characters.")),
   addresses: opt(Type.Array(Type.String(), { description: "IDs of the comment threads this version addresses." })),

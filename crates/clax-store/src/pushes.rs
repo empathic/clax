@@ -412,7 +412,7 @@ impl Store {
     /// The declaration pushed `changes` make through `clax.json` (see the
     /// [module docs](self)), by `person` (`None`: the owner), as a root
     /// contract and capabilities: the file's `contract` (`None`: the
-    /// version has none, and is refused) and `capabilities` when the
+    /// version names none, and is of the legacy root) and `capabilities` when the
     /// commit changes it, no root
     /// and `{}` when it removes it, neither when it leaves it as it was.
     ///
@@ -420,9 +420,10 @@ impl Store {
     /// `invalid_manifest` or `invalid_capabilities` for a file that is not
     /// a valid manifest; `admin_only` for a change of `id`'s declaration
     /// (its capabilities, or a move from the `clax@` root it stores to
-    /// another: [`clax_core::contract::changes_root`]; a legacy artifact's
-    /// first `clax@` root is no change) by a person who does not administer
-    /// it.
+    /// another, or off it to the legacy root, named or by a `clax.json`
+    /// that names none: [`clax_core::contract::changes_root`]; a legacy
+    /// artifact's first `clax@` root is no change) by a person who does not
+    /// administer it.
     fn pushed_declaration(
         &self,
         id: &ArtifactId,
@@ -443,7 +444,13 @@ impl Store {
             }
         };
         let current = self.get_artifact(id)?.ok_or(CoreError::NotFound)?;
+        // A tree whose `clax.json` names no root, or has none, is a
+        // version of the legacy root: on a page that stores a `clax@` one,
+        // a move off it, as naming the legacy root is.
+        let off_clax = contract.is_none()
+            && clax_core::contract::parse_root(&current.contract_version).is_some();
         let changes_declaration = caps != current.capabilities
+            || off_clax
             || clax_core::contract::changes_root(contract, &current.contract_version);
         if changes_declaration && !self.push_administers(id, person)? {
             return Err(CoreError::invalid(
@@ -564,6 +571,7 @@ impl Store {
             contract,
             files: changes,
             rendered_manifest: false,
+            warnings: Vec::new(),
             note,
             note_truncated,
             addresses: Vec::new(),

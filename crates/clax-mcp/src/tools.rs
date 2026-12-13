@@ -108,7 +108,8 @@ pub struct PublishArgs {
     /// Short label for this version.
     pub label: Option<String>,
     /// Runtime capabilities the page declares, written as the version's
-    /// `clax.json`; with a `clax.json` in `files`, it must equal that file's.
+    /// `clax.json`; with a `clax.json` in `files`, that file is the
+    /// declaration: send the same here, or the file alone.
     pub capabilities: Option<Value>,
     /// The root contract the page is written against, such as `clax@1.0`;
     /// omitted carries the previous version's `clax.json`, and a new page

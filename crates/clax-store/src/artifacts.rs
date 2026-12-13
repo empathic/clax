@@ -1792,6 +1792,7 @@ impl Store {
             contract: None,
             files,
             rendered_manifest: false,
+            warnings: Vec::new(),
             note: Some(
                 declaration
                     .note
@@ -3628,6 +3629,7 @@ mod tests {
             contract: None,
             files: BTreeMap::new(),
             rendered_manifest: false,
+            warnings: Vec::new(),
             note: None,
             note_truncated: false,
             addresses: Vec::new(),
