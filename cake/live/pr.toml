@@ -43,7 +43,8 @@ title = "feat(clax-store): schema migrations 73-80: ClaxBot credits, orders and 
 take = [
   "crates/clax-store/.qual",
   "crates/clax-store/src/migrations.rs",
-  "crates/clax-store/src/queues.rs#3a1f6ace26de",
+  "crates/clax-store/src/queues.rs#e74b122978d7",
+  "crates/clax-store/src/queues.rs#4018cbfb27a0",
   "crates/clax-store/src/queues/installs.rs#9bf02e71f28b",
   "crates/clax-store/src/viewers.rs#4359e91cd284",
   "crates/clax-store/src/viewers.rs#3df4ba57e0f1",
