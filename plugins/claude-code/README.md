@@ -151,7 +151,9 @@ binary differ.
   `/clax:serve [--bind 0.0.0.0|stop|status]`, `/clax:doctor`,
   `/clax:comments [ID]` (read an artifact's threads and act on those sent
   to the agent), `/clax:watch [ID] [off]` (follow an artifact, or stop),
-  `/clax:wait [ID]` (wait for comments and act on each as it arrives).
+  `/clax:wait [ID]` (wait for comments and act on each as it arrives),
+  `/clax:steward [IDs|all] [stop]` (watch artifacts and route each comment
+  sent to the agent to a subagent, so the conversation stays free).
   `/clax:extension` sets up the Clax Chrome extension (see below).
 
 ## The Chrome extension

@@ -266,7 +266,7 @@ PY
 then pass "the Claude Code plugin reports Clax tool call IDs (call-id); Codex and Grok do not"
 else fail "the Claude Code PostToolUse call-id hook is missing or misconfigured (audit spec §6.7)"; fi
 
-for f in plugins/claude-code/commands/comments.md plugins/claude-code/commands/watch.md plugins/claude-code/commands/wait.md plugins/claude-code/commands/extension.md; do
+for f in plugins/claude-code/commands/comments.md plugins/claude-code/commands/watch.md plugins/claude-code/commands/wait.md plugins/claude-code/commands/steward.md plugins/claude-code/commands/extension.md; do
     [ -f "$f" ] || fail "$f is missing"
 done
 
