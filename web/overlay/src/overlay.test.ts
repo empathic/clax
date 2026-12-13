@@ -268,6 +268,19 @@ describe("the overlay", () => {
     expect("clip" in filed[1]).toBe(false);
   });
 
+  it("hides the screenshot preview while Include screenshot is unticked", async () => {
+    click(button("Report"));
+    onPick(picked(async () => new Uint8Array([1]).buffer));
+    await settle();
+    expect(q(".annotator")).not.toBeNull();
+    click(q('input[aria-label="Include screenshot"]'));
+    await settle();
+    expect(q(".annotator")).toBeNull();
+    click(q('input[aria-label="Include screenshot"]'));
+    await settle();
+    expect(q(".annotator")).not.toBeNull();
+  });
+
   it("sends recent errors only when ticked", async () => {
     click(button("Report"));
     onPick(picked(async () => new Uint8Array([1]).buffer));

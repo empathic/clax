@@ -1052,10 +1052,10 @@
       {:else}
         <p class="quote">{draft.anchor ? quoteOf(draft.anchor) : "What the page shows"}</p>
       {/if}
-      {#if clipUrl && AnnotatorUi}
+      {#if clipUrl && draft.includeClip && AnnotatorUi}
         <AnnotatorUi src={clipUrl} alt={draft.anchor ? "Screenshot of the picked part of the page" : "Screenshot of the page"} shapes={draft.shapes} scale={draft.capture?.scale ?? 1}
           pick={draft.capture?.pick ?? null} {tools} onChange={(s: Shape[]) => { if (draft) { draft.shapes = s; draft.marksNote = null; } }} />
-      {:else if clipUrl}
+      {:else if clipUrl && draft.includeClip}
         <img class="shot" src={clipUrl} alt={draft.anchor ? "Screenshot of the picked part of the page" : "Screenshot of the page"} />
       {:else if status}
         <p class="muted small" role="status">{status}</p>
