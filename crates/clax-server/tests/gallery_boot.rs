@@ -391,7 +391,11 @@ async fn a_page_another_sites_link_opens_is_the_page_a_typed_address_opens() {
             let html = res.text().await.unwrap();
             // The shell alone: what it shows, its own requests fetch.
             assert!(!html.contains("Secret plans"), "{path} from {site}: {html}");
-            assert!(block(&html).is_none(), "{path} from {site}: {:?}", block(&html));
+            assert!(
+                block(&html).is_none(),
+                "{path} from {site}: {:?}",
+                block(&html)
+            );
         }
     }
     // Only a page the browser itself navigates to: not a frame of another
