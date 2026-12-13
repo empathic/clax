@@ -67,6 +67,12 @@
           CLAX_WEB_DIST_DIR = "${clax-web}/dist";
           CLAX_EXTENSION_DIST_DIR = "${clax-web}/dist-extension";
 
+          # The commit `/healthz` and `clax version` report (clax-cli's
+          # build.rs): the sandbox has no git, so without this the build
+          # says `unknown` and `/healthz` answers `"commit": null`. A dirty
+          # tree has no `self.rev` and stays `unknown`.
+          CLAX_BUILD_COMMIT = self.rev or "unknown";
+
           # The workspace's gates (`just ci`) run the tests, some of which
           # bind ports and spawn daemons; a package build does not.
           doCheck = false;
