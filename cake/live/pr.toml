@@ -572,6 +572,28 @@ On a local daemon, "Live updates paused. Reconnecting…" never cleared. Bobby a
 Independent of the other slices: based on main. Not run locally; CI is the proof.
 """
 
+[[slice]]
+id = "11:reporter-badge-open-only"
+base = "main"
+title = "fix(store): the reporter badge counts only open reports"
+take = [
+  "crates/clax-store/src/queues.rs#2342d0318aed",
+  "crates/clax-store/src/queues.rs#0ab71dbf5f14",
+  "crates/clax-store/src/queues.rs#7202976a5678",
+  "crates/clax-store/src/queues/tests.rs#6021adcc657f",
+]
+prose = """
+## Why
+Bobby reads a host's Feedback badge ("9+") as "needs you". It counted any report of his with a comment he had not read, including resolved and verified ones. So an agent's closing note, or the fix comment on a report he had already verified, kept the badge up when nothing waited for him.
+
+## What changes
+- `crates/clax-store/src/queues.rs`: `Store::reporter_badge` counts only open reports, meaning a fix waiting for his verdict or an unread reply on an open report. The `Badge` and `reporter_badge` docs say so.
+- `crates/clax-store/src/queues/tests.rs`: `badge_leaves_out_resolved_and_verified_reports`. A replied report and a fixed one count; once resolved and verified, the badge is empty.
+
+## Note
+Independent of the other slices: based on main. Not run locally; CI is the proof.
+"""
+
 [fridge]
 take = ["**"]
 why = "not planned yet: the rest of the flattened wip/bdelanghe (tailnet identity, web app, queue pages, extension, inbox, invites), docs/contract.md and docs/usage.md's pay prose (fused with unrelated doc drift), the config.rs test hunk noted at the top of this file (fused with unrelated trusted_hosts/github/sign entries), the non-pay qualifier records in crates/clax-store/src/.qual, crates/clax-http/src/.qual and crates/clax-server/src/routes/.qual (kept as their own hunks, apart from the pay records), and `clax queue work` (offered to Ben Barber, not served)."

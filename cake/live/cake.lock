@@ -1,63 +1,68 @@
-plan_sha256 = "1d515397866e37c54380686b6e799a37632bfddac86405da64a15f3435535b88"
-base = "32f8b7fb3dccd5785550d9b5fdc210cf33f1dd7c"
-wip = "d5997db33a351cc70a8dd6e50f83ef8efae231eb"
-final_tree = "99c352b33437a7ea23a717b2272e457a2b02d6ac"
+plan_sha256 = "7c291d724a9220063b8e72d93032fdac8005226ffa2de046853ade9c674e9f6c"
+base = "02b35824a09148b8521b10ba9183873f05121f61"
+wip = "40c5b17b12b2d7cb696c32776bdf62847b35d471"
+final_tree = "bf870b90a555c088d4263ef8405f4bcd5b955036"
 
 [[steps]]
 owner = "00:clax-store-schema-72-80"
-tree = "2b3df9fbbcb83866aa1269b383056a807a986206"
+tree = "0080f71eb2a3af04bd8f122309d163ac7dacf06c"
 baked = 1796841343
 
 [[steps]]
 owner = "01:claxbot-credits-orders"
-tree = "bbe615f648d8af777cdd05c7f0f6524299754436"
+tree = "afb8919e117cd0817d98a64f1741c4cf7e6a760d"
 baked = 1796841343
 
 [[steps]]
 owner = "02:claxbot-provider"
-tree = "fc6f6d43d8548fd80b29239c1255485b30028c0f"
+tree = "88b733663350d0e0797cec7acc40a8007541585f"
 baked = 1796841343
 
 [[steps]]
 owner = "03:claxbot-webhook"
-tree = "11c3e8d67086b6618fe95b92d2bd9eed8dabfeeb"
+tree = "992e9678abaf088f3c9f87c6f53d03149f5bd1b3"
 baked = 1796841343
 
 [[steps]]
 owner = "04:claxbot-routes"
-tree = "4311fa105ec393d14ce47993c306b39480774f99"
+tree = "4fc549507307d119b9a5da6b89e95dd192a4ebee"
 baked = 1796841343
 
 [[steps]]
 owner = "05:claxbot-buy-usage"
-tree = "5aaf80caccd3cfca7f651a3f6c8879ecbdaf36f2"
+tree = "d2954d742880b66f3a086a0a20b2f85a10292b6a"
 baked = 1796913539
 
 [[steps]]
 owner = "06:serve-canonical-origin"
-tree = "3f7ea5678cf1c81155d1ebf4dec17804578a8d12"
+tree = "ad9c9783905bb5c3cebe18ac8bf5ae9730273bf3"
 baked = 1796880434
 
 [[steps]]
 owner = "07:testkit-loopback-lan"
-tree = "6ae609cc2264e0eecf9a90e93424e593177c7522"
+tree = "32ee74ad9260e7b898d933dd881786569341e6fe"
 baked = 1796926625
 
 [[steps]]
 owner = "08:site-version-latest"
-tree = "1e4ebcebf8d43980c032d2631ed321aa7e778ba7"
+tree = "d5ae8af42719dcf6d8b41690d1b28083353639d0"
 baked = 1797011396
 
 [[steps]]
 owner = "09:site-open-raw-local-owner"
-tree = "b569347e7cc8408050f1daa3112635258163dc34"
+tree = "177b666bf4c88e427d460f107a1281e211ba5268"
 baked = 1797015851
 
 [[steps]]
 owner = "10:stream-shared-worker-no-network"
-tree = "0362cb1c8e39ee871ce39f1e2a121b64075252b1"
+tree = "54a1d2daed77c385f9c6ed7f3476c36d1e9b7af7"
 baked = 1797016309
 
 [[steps]]
+owner = "11:reporter-badge-open-only"
+tree = "867a6526d3fae87aff10228e7fa3eda728b0f498"
+baked = 1797185797
+
+[[steps]]
 owner = "fridge"
-tree = "99c352b33437a7ea23a717b2272e457a2b02d6ac"
+tree = "bf870b90a555c088d4263ef8405f4bcd5b955036"
