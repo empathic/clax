@@ -2027,6 +2027,41 @@ fn badge_counts_fix_proposed_and_unseen_replies() {
 }
 
 #[test]
+fn badge_leaves_out_resolved_and_verified_reports() {
+    let (_d, st, clock) = clocked();
+    let qid = queue(&st, ReportersSee::Own);
+    let resolved = file(&st, &qid, Some("emp-1"), Some("resolved"));
+    clock.advance(1);
+    st.report_reply(DAEMON, &qid, &resolved, &ana(), "Which invoice?")
+        .unwrap();
+    // The fix's own comment is unread, and counts while the fix waits.
+    let (verified, _) = fixed(&st, &qid);
+    assert_eq!(
+        st.reporter_badge(&qid, "emp-1").unwrap().report_ids,
+        [resolved.clone(), verified.clone()]
+    );
+    st.resolve_report(DAEMON, &qid, &resolved, &ana(), ResolveReason::Duplicate)
+        .unwrap();
+    st.verify_report(
+        DAEMON,
+        &qid,
+        &verified,
+        Verdict::Reporter("emp-1"),
+        None,
+        None,
+    )
+    .unwrap();
+    // Neither needs anything from the reporter, read or not.
+    assert_eq!(
+        st.reporter_badge(&qid, "emp-1").unwrap(),
+        Badge {
+            waiting: 0,
+            report_ids: vec![]
+        }
+    );
+}
+
+#[test]
 fn mark_seen_clears_reply_badge_but_not_fix_proposed() {
     let (_d, st, clock) = clocked();
     let qid = queue(&st, ReportersSee::Own);

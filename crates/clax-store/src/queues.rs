@@ -296,9 +296,9 @@ impl Verdict<'_> {
     }
 }
 
-/// What waits for a reporter ([`Store::reporter_badge`]): its reports with
-/// a fix waiting for its verdict, or with a reply it has not read, oldest
-/// first.
+/// What waits for a reporter ([`Store::reporter_badge`]): its open reports
+/// with a fix waiting for its verdict, or with a reply it has not read,
+/// oldest first. Resolved and verified reports never count.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct Badge {
     /// How many reports wait (`report_ids.len()`).
@@ -3865,7 +3865,9 @@ impl Store {
     /// fix waits for its verdict (`fix_proposed`), or that hold a comment
     /// not its own made no earlier than it last read the report
     /// ([`Store::mark_reporter_seen`]; any, before it ever did), oldest
-    /// first.
+    /// first. Only open reports count: a resolved or verified one needs
+    /// nothing from the reporter, so a late comment on it does not raise the
+    /// badge.
     ///
     /// # Errors
     /// [`CoreError::NotAMember`] for no such queue.
@@ -3876,7 +3878,8 @@ impl Store {
                 .prepare_cached(
                     "SELECT t.id FROM threads t JOIN artifacts a ON a.id = t.artifact_id
                      WHERE a.deleted_at IS NULL AND t.queue_id = ?1 AND t.reporter_id = ?2
-                       AND ((t.status = 'open' AND t.report_phase = 'fix_proposed')
+                       AND t.status = 'open'
+                       AND (t.report_phase = 'fix_proposed'
                          OR EXISTS (SELECT 1 FROM comments c WHERE c.thread_id = t.id
                               AND c.reporter_id IS NOT ?2 AND NOT c.triage_only
                               AND (t.reporter_seen_at IS NULL OR c.created_at >= t.reporter_seen_at)))
