@@ -62,6 +62,7 @@
   import ModeBar from "./ModeBar.svelte";
   import type { Mode } from "./options";
   import type { Picked, Picker } from "./picker";
+  import { type ModelContextLike, type ReporterCommands, registerTools, reporterTools } from "./webmcp";
   import type { DialogCopy } from "./options";
   import Preview from "./Preview.svelte";
   import Reports from "./Reports.svelte";
@@ -272,7 +273,23 @@
     const made = makePicker(onPick, () => closeBar(), what => { outlined = what; });
     picker = made;
     void openLinked();
-    return () => made.destroy();
+    // The same actions as WebMCP tools, for an agent in this browser
+    // (`webmcp.ts`): the lifecycle's commands, signed as the buttons are.
+    const commands: ReporterCommands = {
+      file: r => lifecycle.file(r),
+      reply: (id, body) => lifecycle.reply(id, body),
+      verify: (id, v) => lifecycle.verify(id, v),
+      reopen: (id, r) => lifecycle.reopen(id, r),
+      myReports: cursor => client.myReports(cursor),
+      ...(client.report ? { report: (id: string) => client.report!(id) } : {}),
+    };
+    const offered = reporterTools(commands, {
+      page: () => ({ url: pageUrl(doc), title: doc.title }),
+      externalId,
+      context: () => session.verdictContext(),
+    }).filter(t => canFile || t.name !== "clax_file_report");
+    const unregisterTools = registerTools((win.navigator as Navigator & { modelContext?: ModelContextLike }).modelContext, offered);
+    return () => { unregisterTools(); made.destroy(); };
   });
   let destroyed = false;
   onDestroy(() => {
