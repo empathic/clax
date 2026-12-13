@@ -74,6 +74,22 @@ fn file(st: &Store, qid: &str, reporter: Option<&str>, external_id: Option<&str>
     .id
 }
 
+#[test]
+fn a_report_filed_in_a_trace_names_it_for_its_claim() {
+    let (_d, st) = store();
+    let qid = queue(&st, ReportersSee::Own);
+    let untraced = file(&st, &qid, None, Some("ext-1"));
+    let tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    let traced = clax_core::cause::Carried {
+        cause: "req-1".into(),
+        traceparent: Some(tp.into()),
+    }
+    .with(|| file(&st, &qid, None, Some("ext-2")));
+    assert_eq!(st.report_traceparent(&traced).unwrap().as_deref(), Some(tp));
+    assert_eq!(st.report_traceparent(&untraced).unwrap(), None);
+    assert_eq!(st.report_traceparent("no-such-thread").unwrap(), None);
+}
+
 fn clocked() -> (tempfile::TempDir, Store, Arc<ManualClock>) {
     let clock = Arc::new(ManualClock::at("2026-10-27T12:00:00Z"));
     let (d, st) = store_with_clock(clock.clone());

@@ -265,15 +265,38 @@ pub async fn claim(
     let (qid, tid) = path(p)?;
     member(&s, &a, &qid).await?;
     let caller = a.caller.clone();
-    let lease = s
-        .store_call(move |st| {
-            let sess = agent_session(st, &caller)?;
-            st.claim(&ctx, &qid, &tid, &sess.id)
-        })
-        .await?;
-    announce_report(&s, &lease.report.queue_id, &lease.report.id).await;
-    s.events.publish(Event::Queues);
-    Ok(Json(json!(lease)))
+    let report = tid.clone();
+    let claimed = async {
+        let lease = s
+            .store_call(move |st| {
+                let sess = agent_session(st, &caller)?;
+                st.claim(&ctx, &qid, &tid, &sess.id)
+            })
+            .await?;
+        announce_report(&s, &lease.report.queue_id, &lease.report.id).await;
+        s.events.publish(Event::Queues);
+        Ok::<_, ApiError>(Json(json!(lease)))
+    };
+    in_report_trace(&s, &report, claimed).await
+}
+
+/// Runs `f` in the trace of the request that filed report `tid`
+/// ([`Store::report_traceparent`]), so what it records and the chitin
+/// messages it sends join the click that made the report. Runs it as it
+/// is when the filing was not traced, or the request has no cause.
+async fn in_report_trace<T>(
+    s: &AppState,
+    tid: &str,
+    f: impl std::future::Future<Output = Result<T, ApiError>>,
+) -> Result<T, ApiError> {
+    let t = tid.to_string();
+    let filed = s.store_call(move |st| st.report_traceparent(&t)).await?;
+    match (clax_core::cause::current(), filed) {
+        (Some(cause), Some(tp)) => {
+            clax_core::cause::scope_traced(cause, Some(tp.into()), f).await
+        }
+        _ => f.await,
+    }
 }
 
 /// `POST /api/queues/<qid>/watch` → 204: the agent's session watches the

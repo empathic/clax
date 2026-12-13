@@ -2512,6 +2512,23 @@ impl Store {
         })
     }
 
+    /// The `traceparent` of the request that filed report `tid`, when that
+    /// request was traced: read back from the report's `thread.open`
+    /// record, where [`clax_core::cause::traceparent`] put it. A claim made
+    /// under it joins the trace of the click that filed the report.
+    pub fn report_traceparent(&self, tid: &str) -> Result<Option<String>> {
+        self.with_read(|c| {
+            Ok(c.query_row(
+                "SELECT json_extract(body, '$.traceparent') FROM audit_events
+                 WHERE kind = 'thread.open' AND thread_id = ?1 ORDER BY seq LIMIT 1",
+                params![tid],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten())
+        })
+    }
+
     /// Session `sid` claims report `tid` of queue `qid` for [`LEASE_SECS`]
     /// and becomes the thread's owner. A session that holds the live lease
     /// already gets it again, renewed; otherwise a new lease, with a fence
