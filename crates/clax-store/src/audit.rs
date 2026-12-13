@@ -294,6 +294,12 @@ pub(crate) fn envelope(ctx: &AuditCtx) -> serde_json::Map<String, serde_json::Va
             serde_json::to_value(call).expect("serialisable call header"),
         );
     }
+    // The trace of the request that made the change (a report filed from a
+    // traced click, its claim, its fix, its verdict), so the record joins
+    // the spans and chitin messages of that trace.
+    if let Some(tp) = clax_core::cause::traceparent() {
+        body.insert("traceparent".into(), tp.as_ref().into());
+    }
     body
 }
 

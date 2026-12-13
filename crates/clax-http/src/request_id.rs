@@ -88,9 +88,24 @@ pub async fn layer(mut req: Request, next: Next) -> Response {
     );
     #[cfg(not(target_arch = "wasm32"))]
     crate::otel::accept_parent(&span, req.headers());
+    // What a hand-off to another process continues: this request's own
+    // span when it is exported, else the caller's well-formed traceparent.
+    #[cfg(not(target_arch = "wasm32"))]
+    let own = crate::otel::traceparent_of(&span);
+    #[cfg(target_arch = "wasm32")]
+    let own: Option<String> = None;
+    let traceparent: Option<Arc<str>> = own
+        .or_else(|| {
+            req.headers()
+                .get("traceparent")
+                .and_then(|v| v.to_str().ok())
+                .filter(|tp| trace_id(tp).is_some())
+                .map(str::to_owned)
+        })
+        .map(Into::into);
     let started = clax_rt::wall::Instant::now();
     let cause: Arc<str> = id.as_str().into();
-    let mut res = clax_core::cause::scope(cause, next.run(req))
+    let mut res = clax_core::cause::scope_traced(cause, traceparent, next.run(req))
         .instrument(span.clone())
         .await;
     span.record("status", res.status().as_u16());
@@ -136,6 +151,31 @@ mod tests {
                 }),
             )
             .layer(axum::middleware::from_fn(layer))
+    }
+
+    #[tokio::test]
+    async fn a_callers_traceparent_is_carried_for_hand_offs_and_a_bad_one_is_not() {
+        let app = Router::new()
+            .route(
+                "/",
+                get(|| async {
+                    clax_core::cause::traceparent()
+                        .map(|c| c.to_string())
+                        .unwrap_or_default()
+                }),
+            )
+            .layer(axum::middleware::from_fn(layer));
+        let tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        let req = |v: &str| {
+            Request::get("/")
+                .header("traceparent", v)
+                .body(Body::empty())
+                .unwrap()
+        };
+        let res = app.clone().oneshot(req(tp)).await.unwrap();
+        assert_eq!(body(res).await, tp);
+        let res = app.oneshot(req(&tp.to_ascii_uppercase())).await.unwrap();
+        assert_eq!(body(res).await, "");
     }
 
     async fn body(res: Response) -> String {

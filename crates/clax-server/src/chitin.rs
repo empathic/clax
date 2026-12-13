@@ -62,6 +62,9 @@ pub struct Doorbell {
     pub kind: &'static str,
     pub subject: String,
     pub dataref: Option<String>,
+    /// The `traceparent` of the request that caused the change, passed to
+    /// `chitin` as `TRACEPARENT` so the chitin record joins that trace.
+    pub traceparent: Option<String>,
 }
 
 /// `c:` and the first 24 hex digits of the SHA-256 of comment ID `id`.
@@ -93,6 +96,7 @@ pub fn doorbell(ev: &Event, announced: &mut HashSet<String>) -> Option<Doorbell>
                 kind: "comment",
                 subject: format!("t-{tid}"),
                 dataref: comments[0]["id"].as_str().map(comment_ref),
+                traceparent: None,
             })
         }
         Event::Comment {
@@ -108,6 +112,7 @@ pub fn doorbell(ev: &Event, announced: &mut HashSet<String>) -> Option<Doorbell>
                 kind: "reply",
                 subject: format!("t-{thread_id}"),
                 dataref: comment["id"].as_str().map(comment_ref),
+                traceparent: None,
             })
         }
         Event::ThreadResolved {
@@ -119,6 +124,7 @@ pub fn doorbell(ev: &Event, announced: &mut HashSet<String>) -> Option<Doorbell>
             kind: "resolved",
             subject: format!("t-{thread_id}"),
             dataref: None,
+            traceparent: None,
         }),
         _ => None,
     }
@@ -141,6 +147,12 @@ async fn publish_with(
     if let Some(r) = &d.dataref {
         cmd.args(["--dataref", r]);
     }
+    // chitin's env carrier for a message with no parent: the daemon's own
+    // `TRACEPARENT`, if it has one, is never passed on.
+    match &d.traceparent {
+        Some(tp) => cmd.env("TRACEPARENT", tp),
+        None => cmd.env_remove("TRACEPARENT"),
+    };
     cmd.args([d.topic.as_str(), d.kind, d.subject.as_str()])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -184,9 +196,10 @@ pub fn listen(s: &AppState) -> Vec<clax_rt::JoinHandle<()>> {
                 }
                 Err(_) => return,
             };
-            let Some(d) = doorbell(&ev.event, &mut announced) else {
+            let Some(mut d) = doorbell(&ev.event, &mut announced) else {
                 continue;
             };
+            d.traceparent = ev.traceparent.as_deref().map(str::to_owned);
             if let Err(e) = publish(&p, &d, PUBLISH_TIMEOUT).await {
                 tracing::warn!(topic = %d.topic, kind = d.kind, error = %e, "chitin publish failed");
             }
@@ -219,6 +232,7 @@ mod tests {
                 kind: "comment",
                 subject: "t-t1".into(),
                 dataref: Some(comment_ref("c1")),
+                traceparent: None,
             }
         );
         assert_eq!(d.dataref.as_deref().map(str::len), Some(2 + 24));
@@ -301,7 +315,10 @@ mod tests {
         let bin = dir.path().join("chitin");
         std::fs::write(
             &bin,
-            format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n", out.display()),
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" \"tp=${{TRACEPARENT-unset}}\" > {}\n",
+                out.display()
+            ),
         )
         .unwrap();
         use std::os::unix::fs::PermissionsExt;
@@ -310,16 +327,26 @@ mod tests {
             bin,
             title: "clax".into(),
         };
-        let d = Doorbell {
+        let mut d = Doorbell {
             topic: "clax.thread.a1".into(),
             kind: "reply",
             subject: "t-t1".into(),
             dataref: Some("c:00".into()),
+            traceparent: None,
         };
         publish(&p, &d, PUBLISH_TIMEOUT).await.unwrap();
         assert_eq!(
             std::fs::read_to_string(&out).unwrap(),
-            "publish\n--as\nclax\n--dataref\nc:00\nclax.thread.a1\nreply\nt-t1\n"
+            "publish\n--as\nclax\n--dataref\nc:00\nclax.thread.a1\nreply\nt-t1\ntp=unset\n"
+        );
+        // The request's trace goes to chitin in its env carrier.
+        let tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        d.traceparent = Some(tp.into());
+        publish(&p, &d, PUBLISH_TIMEOUT).await.unwrap();
+        assert!(
+            std::fs::read_to_string(&out)
+                .unwrap()
+                .ends_with(&format!("t-t1\ntp={tp}\n"))
         );
     }
 
@@ -334,6 +361,7 @@ mod tests {
             kind: "reply",
             subject: "s".into(),
             dataref: None,
+            traceparent: None,
         };
         assert!(publish(&p, &d, PUBLISH_TIMEOUT).await.is_err());
     }

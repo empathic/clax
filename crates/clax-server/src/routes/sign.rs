@@ -77,6 +77,11 @@ pub(crate) async fn chitin(c: &SignConfig, args: &[&str]) -> Result<String, ApiE
     if let Some(dir) = &c.state_dir {
         cmd.env("CHITIN_STATE_DIR", dir);
     }
+    // The message joins the trace of the request that queued it.
+    match clax_core::cause::traceparent() {
+        Some(tp) => cmd.env("TRACEPARENT", tp.as_ref()),
+        None => cmd.env_remove("TRACEPARENT"),
+    };
     let failed = |what: String| {
         tracing::warn!(%what, "chitin");
         ApiError::new(StatusCode::BAD_GATEWAY, "chitin_failed", what)

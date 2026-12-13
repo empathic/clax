@@ -98,6 +98,18 @@ pub fn accept_parent(span: &tracing::Span, headers: &HeaderMap) {
     let _ = span.set_parent(cx);
 }
 
+/// The W3C `traceparent` naming `span`, when the export is on and the span
+/// has a valid context: the value a hand-off to another process (a `chitin`
+/// run) carries, so its spans are children of this one.
+pub fn traceparent_of(span: &tracing::Span) -> Option<String> {
+    if !ACTIVE.load(Ordering::Relaxed) {
+        return None;
+    }
+    let mut carrier = std::collections::HashMap::new();
+    TraceContextPropagator::new().inject_context(&span.context(), &mut carrier);
+    carrier.remove("traceparent")
+}
+
 struct Headers<'a>(&'a HeaderMap);
 
 impl Extractor for Headers<'_> {
@@ -142,12 +154,14 @@ mod tests {
             .with_simple_exporter(out.clone())
             .build();
         let (layer, guard) = install(provider);
+        let mut handed_on = None;
         tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
             let span = tracing::info_span!("request", "otel.kind" = "server");
             accept_parent(
                 &span,
                 &headers("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
             );
+            handed_on = traceparent_of(&span);
             span.in_scope(|| {});
             drop(span);
             let other = tracing::info_span!("request");
@@ -163,6 +177,17 @@ mod tests {
             "4bf92f3577b34da6a3ce929d0e0e4736"
         );
         assert_eq!(continued.parent_span_id.to_string(), "00f067aa0ba902b7");
+        // A hand-off continues the request's own span, not the caller's.
+        assert_eq!(
+            handed_on.as_deref(),
+            Some(
+                format!(
+                    "00-4bf92f3577b34da6a3ce929d0e0e4736-{}-01",
+                    continued.span_context.span_id()
+                )
+                .as_str()
+            )
+        );
         assert_eq!(continued.span_kind, opentelemetry::trace::SpanKind::Server);
         let own = &spans[1];
         assert_ne!(

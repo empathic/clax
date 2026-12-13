@@ -45,12 +45,12 @@ impl AppState {
         F: FnOnce(std::sync::Arc<Store>) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = clax_core::Result<T>> + clax_rt::SendOnNative + 'static,
     {
-        let cause = clax_core::cause::current();
+        let cause = clax_core::cause::carried();
         let f = move |s| {
             let fut = f(s);
             async move {
                 match cause {
-                    Some(c) => clax_core::cause::scope(c, fut).await,
+                    Some(c) => c.scope(fut).await,
                     None => fut.await,
                 }
             }
@@ -80,9 +80,9 @@ fn carry<T, F>(f: F) -> impl FnOnce(&Store) -> clax_core::Result<T> + Send + 'st
 where
     F: FnOnce(&Store) -> clax_core::Result<T> + Send + 'static,
 {
-    let cause = clax_core::cause::current();
+    let cause = clax_core::cause::carried();
     move |s| match cause {
-        Some(c) => clax_core::cause::with(c, || f(s)),
+        Some(c) => c.with(|| f(s)),
         None => f(s),
     }
 }

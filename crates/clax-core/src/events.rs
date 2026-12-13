@@ -390,6 +390,10 @@ pub struct Stamped {
     /// The id of the request the event was published because of
     /// ([`crate::cause`]); `None` when it was published outside any.
     pub cause: Option<Arc<str>>,
+    /// The `traceparent` of that request's span, when it was traced
+    /// ([`crate::cause::traceparent`]): what a hand-off to another process
+    /// passes on so the trace continues there. Not in [`Stamped::json`].
+    pub traceparent: Option<Arc<str>>,
 }
 
 impl Stamped {
@@ -468,6 +472,7 @@ impl EventBus {
             id: ring.last,
             event,
             cause: crate::cause::current(),
+            traceparent: crate::cause::traceparent(),
         };
         if ring.recent.len() == EVENT_BUS_CAPACITY {
             ring.recent.pop_front();
