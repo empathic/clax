@@ -357,6 +357,70 @@ async fn a_host_the_api_refuses_or_another_sites_load_gets_no_block() {
     }
 }
 
+/// A link to a page of Clax's opens it wherever the link was: a tab another
+/// site's page opened keeps that site as its initiator through every
+/// reload, so it would be refused for as long as it lived.
+#[tokio::test]
+async fn a_page_another_sites_link_opens_is_the_page_a_typed_address_opens() {
+    let dist = dist();
+    let ts = TestServer::spawn_with_web(dist.path()).await;
+    let made = ts
+        .publish("Secret plans", &[("index.html", "<p>x</p>")])
+        .await;
+    let page = format!("/a/{}", made["artifact"]["id"].as_str().unwrap());
+    let cookie = ts.owner_cookie();
+    let load = async |path: &str, method: reqwest::Method, site: &str, dest: &str| {
+        ts.client
+            .request(method, format!("{}{path}", ts.base))
+            .header("accept", "text/html")
+            .header(COOKIE, &cookie)
+            .header("sec-fetch-site", site)
+            .header("sec-fetch-mode", "navigate")
+            .header("sec-fetch-dest", dest)
+            .send()
+            .await
+            .unwrap()
+    };
+    let get = reqwest::Method::GET;
+    let typed = load(&page, get.clone(), "none", "document").await;
+    assert_eq!(typed.status(), 200);
+    for path in ["/", page.as_str()] {
+        for site in ["cross-site", "same-site"] {
+            let res = load(path, get.clone(), site, "document").await;
+            assert_eq!(res.status(), 200, "{path} from {site}");
+            let html = res.text().await.unwrap();
+            // The shell alone: what it shows, its own requests fetch.
+            assert!(!html.contains("Secret plans"), "{path} from {site}: {html}");
+            assert!(block(&html).is_none(), "{path} from {site}: {:?}", block(&html));
+        }
+    }
+    // Only a page the browser itself navigates to: not a frame of another
+    // site's page, a form it posts, or a request of the API.
+    for (path, method, dest) in [
+        (page.as_str(), get.clone(), "iframe"),
+        (page.as_str(), get.clone(), "empty"),
+        (page.as_str(), reqwest::Method::POST, "document"),
+        ("/api/artifacts", get.clone(), "document"),
+    ] {
+        for site in ["cross-site", "same-site"] {
+            let res = load(path, method.clone(), site, dest).await;
+            assert_eq!(res.status(), 401, "{method} {path} as {dest} from {site}");
+        }
+    }
+    // And only with a session: no cookie is no credential.
+    let res = ts
+        .client
+        .get(format!("{}{page}", ts.base))
+        .header("accept", "text/html")
+        .header("sec-fetch-site", "cross-site")
+        .header("sec-fetch-mode", "navigate")
+        .header("sec-fetch-dest", "document")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 401);
+}
+
 #[tokio::test]
 async fn hostile_titles_stay_data_and_the_etag_covers_the_block() {
     let dist = dist();

@@ -585,6 +585,39 @@ pub fn session_counts(headers: &HeaderMap, extensions: &axum::http::Extensions) 
         && from_own_origin(headers)
 }
 
+/// Whether a request is the browser itself going to one of the daemon's
+/// pages, whatever page held the link: a `GET` or `HEAD` of a path outside
+/// the API (`/api…`) and `/mcp…` that the browser says is a navigation of
+/// a top-level document (`Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest:
+/// document`, which no page's script can set). Not a frame of another
+/// page, a form it posts, or anything it fetches.
+pub fn page_navigation(method: &Method, path: &str, headers: &HeaderMap) -> bool {
+    let says =
+        |name: &str, want: &str| headers.get(name).and_then(|v| v.to_str().ok()) == Some(want);
+    matches!(*method, Method::GET | Method::HEAD)
+        && page_path(path)
+        && says("sec-fetch-mode", "navigate")
+        && says("sec-fetch-dest", "document")
+}
+
+/// Whether a request's owner browser session, live or unproven, opens the
+/// daemon's pages to a navigation another site's page started
+/// ([`page_navigation`]): on [`session_counts`]'s terms but where the link
+/// was. A tab keeps the page that opened it as its initiator through every
+/// reload, so a link to one of Clax's pages would otherwise show the
+/// refusal for as long as the tab lived, where the same address typed
+/// shows the page. The session still does not count for the request
+/// ([`session_counts`]): its answer is the shell alone, with nothing of
+/// the owner's in it, and what the shell shows its own requests fetch.
+fn navigated_with_a_session(req: &Request) -> bool {
+    let (h, ext) = (req.headers(), req.extensions());
+    (ext.get::<OwnerSession>().is_some() || ext.get::<UnprovenSession>().is_some())
+        && page_navigation(req.method(), req.uri().path(), h)
+        && !crate::auth::is_grant_request(h)
+        && crate::identity::from_this_machine(h, crate::auth::conn_of(ext))
+        && from_own_origin(h)
+}
+
 /// Whether a request names no `Origin`, or the daemon's own
 /// (`http://<Host>`): a browser too old to send `Sec-Fetch-Site` still
 /// sends another page's origin with its cross-origin requests.
@@ -803,14 +836,16 @@ code { background: var(--code); color: var(--fg); padding: .1rem .35rem; border-
 </html>
 "#;
 
+/// Whether `path` is outside the API (`/api…`) and `/mcp…`: a page's.
+fn page_path(path: &str) -> bool {
+    path != "/api" && !path.starts_with("/api/") && path != "/mcp" && !path.starts_with("/mcp/")
+}
+
 /// Whether a request is a browser's page load: a `GET` or `HEAD` that
 /// accepts `text/html`, of a path outside the API (`/api…`) and `/mcp…`.
 pub fn page_load(method: &Method, path: &str, headers: &HeaderMap) -> bool {
     matches!(*method, Method::GET | Method::HEAD)
-        && path != "/api"
-        && !path.starts_with("/api/")
-        && path != "/mcp"
-        && !path.starts_with("/mcp/")
+        && page_path(path)
         && headers
             .get(header::ACCEPT)
             .and_then(|v| v.to_str().ok())
@@ -850,7 +885,9 @@ fn refuse(method: &Method, path: &str, headers: &HeaderMap) -> Response {
 /// site host's routes. A credential is an owner browser session
 /// ([`OwnerSession`]) that counts for the request ([`session_counts`]);
 /// for a browser's page load alone ([`page_load`]), a live session's cookie
-/// without its proof ([`UnprovenSession`]) on the same terms; an
+/// without its proof ([`UnprovenSession`]) on the same terms; for the
+/// browser's own navigation to a page, either session whatever page held
+/// the link ([`navigated_with_a_session`]); an
 /// `Authorization` the later layers check (the token, an agent credential
 /// of another machine with its `Clax-Signature`, the extension's), the
 /// token as `?token=` where a route takes it ([`query_token`]), or a
@@ -870,6 +907,7 @@ pub async fn gate(State(s): State<AppState>, req: Request, next: Next) -> Respon
         || (req.extensions().get::<UnprovenSession>().is_some()
             && session_counts(req.headers(), req.extensions())
             && page_load(req.method(), req.uri().path(), req.headers()))
+        || navigated_with_a_session(&req)
     {
         return next.run(req).await;
     }

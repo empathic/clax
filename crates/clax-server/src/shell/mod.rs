@@ -247,7 +247,8 @@ pub fn bare_gallery(s: &clax_http::state::AppState, req: &HeaderMap) -> Result<R
 /// page load that carries an owner browser session's cookie without its
 /// proof ([`clax_http::local_trust::UnprovenSession`]): every navigation of
 /// a local owner's browser, whose shell then reads the data with the proof
-/// (`web/shell/src/owner-proof.ts`). A store error
+/// (`web/shell/src/owner-proof.ts`), and a load another site's page started
+/// ([`gallery::answers_as_shell`]). A store error
 /// or a store slower than the API's timeout also gives the bare entry, and
 /// the shell loads the data itself.
 ///
@@ -273,21 +274,13 @@ pub async fn artifact_page(
         return entry(&s, &req, "artifact.html");
     };
     let template = String::from_utf8_lossy(&f.data).into_owned();
-    // A hosted daemon's gate checked the host already ([`clax_http::hosted::gate`]).
-    let host_ok = clax_http::auth::request_host_allowed(&req, &uri, &extensions)
-        || extensions
-            .get::<clax_http::hosted::HostedRequest>()
-            .is_some();
-    // An owner browser session's cookie without its proof passed the gate
-    // for the page load alone: the page carries no data, and the shell
-    // loads it with the proof.
-    let unproven = extensions
-        .get::<clax_http::local_trust::UnprovenSession>()
-        .is_some()
-        && extensions
-            .get::<clax_http::local_trust::OwnerSession>()
-            .is_none();
-    let injected = if host_ok && !unproven {
+    // The data is what the shell's own requests would be answered: not for
+    // a host the API refuses, an owner browser session's cookie without
+    // its proof, which passed the gate for the page load alone, or a load
+    // another site's page started, which passed it for the navigation
+    // alone (`clax_http::local_trust::gate`). Each gets the page with no
+    // data, and the shell loads it with requests of its own.
+    let injected = if gallery::answers_as_shell(&req, &uri, &extensions) {
         within(
             s.request_timeout,
             boot::assemble(&s, route, uri.query(), &req, &extensions),

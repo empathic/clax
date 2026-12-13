@@ -12296,6 +12296,15 @@ was made; and a run's end, sent until it is acknowledged.
   agent or terminal: ask your agent to open Clax, or run `clax open`
   (`clax login` for a link)". So reaching the port
   mints no viewer, writes no comment and sends nothing to an agent.
+  An owner browser session counts for a request another site's page did
+  not start (`Sec-Fetch-Site` `same-origin` or `none`, or none sent). The
+  browser's own navigation to one of the daemon's pages (a `GET` outside
+  `/api` and `/mcp`, with `Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest:
+  document`) passes with a session wherever its link was, so an address
+  shows the same page typed, reloaded or followed from another site: the
+  answer is the shell with no data in it, and the shell's own requests
+  fetch what it shows. A frame, a posted form and every API request
+  another site's page starts stay refused.
 - `GET /api/token` hands the token to the shell of a browser of the
   owner's: a request carrying a live owner browser session, cookie and
   proof, from this machine. Anyone else gets 401, whatever its peer,
