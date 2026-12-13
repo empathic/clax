@@ -844,6 +844,145 @@ pub async fn put_responders(
     Ok(Json(json!({ "responders": rs })))
 }
 
+/// The chitin job a responders intent is signed for: an intent signed for
+/// any other job is not redeemed here.
+pub const RESPONDERS_JOB: &str = "clax.queue.responders";
+
+/// What a responders intent's request file holds, as the requester hashed
+/// it with `chitin approval-text --job clax.queue.responders`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RespondersRequest {
+    action: String,
+    queue_id: String,
+    responders: Vec<clax_core::queue::Responder>,
+}
+
+/// `POST /api/queues/<qid>/responders/redeem` body: the approved chitin
+/// intent's 12-hex `intent` id, the chitin seat that queued it
+/// (`requester`), and `request`, the exact bytes it was signed over.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RedeemBody {
+    intent: String,
+    requester: String,
+    request: String,
+}
+
+/// `POST /api/queues/<qid>/responders/redeem {intent, requester, request}`
+/// → `{responders, intent}`: the owner's agent sets queue `qid`'s
+/// responders, a person-only change ([`put_responders`]), on the strength
+/// of a chitin intent the owner approved with their Secure Enclave key or a
+/// passkey it endorsed. `request` is JSON `{action:
+/// "queue.responders.put", queue_id, responders}`; the intent's text begins
+/// with the `chitin approval-text --job clax.queue.responders` block over
+/// those exact bytes. `chitin verify` checks the signature, the job, the
+/// requester and the bytes, and spends the intent's nonce; Clax then sets
+/// the responders parsed from the same bytes, records `queue.update {op:
+/// "responders", intent, requester}`, and refuses that intent ever after.
+/// 400 `invalid_request` for a request for another action or queue (no
+/// nonce spent), `invalid_responders` as [`put_responders`],
+/// `intent_used` for an intent redeemed before; 403 `token_required`
+/// without the daemon token, `intent_refused` when chitin refuses it; 404
+/// on a hosted Clax or one without `[sign]`.
+pub async fn redeem_responders(
+    State(s): State<AppState>,
+    d: DeniedToGrants,
+    _o: SameOrigin,
+    ctx: AuditCtx,
+    qid: Result<Path<String>, PathRejection>,
+    req: Result<Json<RedeemBody>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let c = super::sign::config(&s)?.clone();
+    if !d.holds_token() {
+        return Err(ApiError::forbidden(
+            "token_required",
+            "a signed intent is redeemed with the daemon token, by the owner's agent",
+        ));
+    }
+    let qid = path(qid)?;
+    let b = body(req)?;
+    let bad = |m: String| ApiError::new(StatusCode::BAD_REQUEST, "invalid_request", m);
+    if b.intent.len() != 12 || !b.intent.bytes().all(|x| matches!(x, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(bad("intent must be a chitin intent id, 12 lowercase hex".into()));
+    }
+    if !clax_core::config::valid_chitin_title(&b.requester) {
+        return Err(bad("requester must be a chitin title".into()));
+    }
+    // Parse first, verify the same bytes, act on what was parsed: the file
+    // chitin hashes is never read back.
+    let r: RespondersRequest = serde_json::from_str(&b.request)
+        .map_err(|e| bad(format!("request is not a responders request: {e}")))?;
+    if r.action != "queue.responders.put" || r.queue_id != qid {
+        return Err(bad(format!(
+            "request is {} for queue {}, not queue.responders.put for {qid}",
+            r.action, r.queue_id
+        )));
+    }
+    {
+        let (q, rs, intent) = (qid.clone(), r.responders.clone(), b.intent.clone());
+        s.store_call(move |st| {
+            if st.intent_redeemed(&intent)? {
+                return Err(CoreError::invalid(
+                    "intent_used",
+                    format!("chitin intent {intent} has already been redeemed"),
+                ));
+            }
+            let grants: Vec<String> = st.service_grants(&q)?.into_iter().map(|g| g.id).collect();
+            clax_core::queue::check_responders(&rs, &grants)
+        })
+        .await?;
+    }
+    let file = request_file(s.home.root(), &b.intent, b.request.as_bytes())
+        .map_err(|e| {
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                format!("could not write the request file: {e}"),
+            )
+        })?;
+    let fp = file.to_string_lossy().into_owned();
+    let mut args = vec![
+        "verify", &b.intent, "--as", &c.as_title, "--job", RESPONDERS_JOB,
+        "--requester", &b.requester, "--request-file", &fp, "--json",
+    ];
+    if let Some(k) = &c.pubkey {
+        args.extend(["--pubkey", k.as_str()]);
+    }
+    let verified = super::sign::chitin(&c, &args).await;
+    let _ = std::fs::remove_file(&file);
+    if let Err(e) = verified {
+        tracing::warn!(intent = %b.intent, queue = %qid, why = %e.message, "signed intent refused");
+        return Err(ApiError::forbidden(
+            "intent_refused",
+            format!("chitin refused intent {}: {}", b.intent, e.message),
+        ));
+    }
+    let (intent, requester) = (b.intent.clone(), b.requester);
+    let rs = s
+        .store_call(move |st| {
+            st.set_responders_signed(&ctx, &qid, &r.responders, &intent, &requester)?;
+            st.responders(&qid)
+        })
+        .await?;
+    Ok(Json(json!({ "responders": rs, "intent": b.intent })))
+}
+
+/// Writes `bytes` to a new 0600 file under `<home>/intents` (0700) for
+/// `chitin verify` to hash: a directory only the daemon's user writes.
+fn request_file(home: &std::path::Path, intent: &str, bytes: &[u8]) -> std::io::Result<std::path::PathBuf> {
+    use std::io::Write as _;
+    use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
+    let dir = home.join("intents");
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    let p = dir.join(format!("{intent}-{:016x}.json", rand::random::<u64>()));
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&p)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    Ok(p)
+}
+
 /// `GET /api/admin/queues` and `PUT /api/admin/queues`'s answer: whether a
 /// member who administers nothing makes queues, and where that comes from
 /// (`default`: on for a local Clax, off for a hosted one; `db`: an

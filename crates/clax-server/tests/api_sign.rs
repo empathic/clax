@@ -43,6 +43,7 @@ async fn signing(dir: Option<&Path>) -> TestServer {
             as_title: "bobby".into(),
             state_dir: Some("/state/chitin".into()),
             confirm_to: None,
+            pubkey: None,
         })
     });
     TestServer::spawn_with(move |s| {

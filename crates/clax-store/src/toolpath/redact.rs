@@ -427,6 +427,10 @@ fn body_class(kind: &str, field: &str) -> Class {
             "queue_id" | "origins" | "reporters_see" | "op" | "member" | "role" | "grant_id"
             | "grant_origins",
         ) => Safe,
+        // A responders change made on a signed chitin intent: the intent's
+        // 12-hex id, and the chitin seat that queued it.
+        ("queue.update", "intent") => Safe,
+        ("queue.update", "requester") => Name,
         (
             "queue.claim" | "queue.release",
             "queue_id" | "thread_id" | "session" | "lease_id" | "fence" | "expires_at" | "reason",

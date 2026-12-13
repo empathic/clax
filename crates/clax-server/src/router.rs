@@ -174,6 +174,10 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
             get(queues::responders).put(queues::put_responders),
         )
         .route(
+            "/api/queues/{qid}/responders/redeem",
+            post(queues::redeem_responders),
+        )
+        .route(
             "/api/queues/{qid}/members/{public_id}",
             put(queues::put_member).delete(queues::delete_member),
         )

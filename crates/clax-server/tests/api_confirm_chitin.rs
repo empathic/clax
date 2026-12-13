@@ -113,6 +113,7 @@ async fn rig(clock: Option<Arc<ManualClock>>, pending: Option<&str>) -> Rig {
         as_title: "bobby".into(),
         state_dir: Some(dir.path().join("state").to_string_lossy().into_owned()),
         confirm_to: Some("clax".into()),
+        pubkey: None,
     });
     let f = move |s: &mut clax_http::state::AppState| s.sign = Some(sign);
     let ts = match clock {
@@ -281,6 +282,7 @@ async fn without_confirm_to_nothing_is_queued() {
         as_title: "bobby".into(),
         state_dir: Some(dir.path().to_string_lossy().into_owned()),
         confirm_to: None,
+        pubkey: None,
     });
     let ts = TestServer::spawn_with(move |s| s.sign = Some(sign)).await;
     ts.register_session("claude", "c-1").await;

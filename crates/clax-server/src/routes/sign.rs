@@ -45,7 +45,7 @@ pub const MAX_TEXT: usize = 800;
 /// How long one chitin run may take.
 const CHITIN_TIMEOUT: Duration = Duration::from_secs(20);
 
-fn config(s: &AppState) -> Result<&SignConfig, ApiError> {
+pub(crate) fn config(s: &AppState) -> Result<&SignConfig, ApiError> {
     match (&s.hosted, &s.sign) {
         (None, Some(c)) => Ok(c),
         _ => Err(ApiError::not_found()),

@@ -1176,12 +1176,15 @@ impl HomeConfig {
         };
         if let Some(k) = dict
             .keys()
-            .find(|k| !["chitin", "as", "state_dir", "confirm", "confirm_to"].contains(&k.as_str()))
+            .find(|k| {
+                !["chitin", "as", "state_dir", "confirm", "confirm_to", "pubkey"]
+                    .contains(&k.as_str())
+            })
         {
             return Err(self.bad(
                 "sign",
                 "[sign]",
-                format!("has no key {k:?} (chitin, as, state_dir, confirm, confirm_to)"),
+                format!("has no key {k:?} (chitin, as, state_dir, confirm, confirm_to, pubkey)"),
             ));
         }
         let path = |key: &str| -> Result<Option<String>> {
@@ -1205,6 +1208,22 @@ impl HomeConfig {
             ));
         };
         let state_dir = path("state_dir")?;
+        let pubkey = match self.value("sign.pubkey") {
+            None => None,
+            Some(v) => match v.as_str().filter(|k| valid_spki_base64(k)) {
+                Some(k) => Some(k.to_string()),
+                None => {
+                    return Err(self.bad(
+                        "sign.pubkey",
+                        "[sign]",
+                        format!(
+                            "pubkey must be the owner's SPKI public key in base64, not {}",
+                            shown(&v)
+                        ),
+                    ));
+                }
+            },
+        };
         let as_title = match self.value("sign.as") {
             None => "bobby".to_string(),
             Some(v) => match v.as_str().filter(|t| valid_chitin_title(t)) {
@@ -1252,6 +1271,7 @@ impl HomeConfig {
             as_title,
             state_dir,
             confirm_to: confirm.then_some(confirm_to),
+            pubkey,
         }))
     }
 
@@ -1649,6 +1669,21 @@ pub struct SignConfig {
     /// (`clax_server::confirm_chitin`); `None` queues none (`confirm =
     /// false`).
     pub confirm_to: Option<String>,
+    /// The owner's public key (SPKI, base64) that a redeemed chitin intent
+    /// must be signed by, passed to `chitin verify --pubkey`; `None` trusts
+    /// chitin's seats file for it.
+    pub pubkey: Option<String>,
+}
+
+/// An SPKI public key in base64: 40 to 1024 of the base64 alphabet, `=`
+/// only as padding at the end.
+pub fn valid_spki_base64(k: &str) -> bool {
+    let body = k.trim_end_matches('=');
+    (40..=1024).contains(&k.len())
+        && k.len() - body.len() <= 2
+        && body
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
 }
 
 /// A chitin title: 1 to 128 of ASCII letters, digits, `.`, `_` and `-`,
@@ -4130,6 +4165,7 @@ mod tests {
                 as_title: "bobby".into(),
                 state_dir: None,
                 confirm_to: Some("clax".into()),
+                pubkey: None,
             })
         );
         assert_eq!(

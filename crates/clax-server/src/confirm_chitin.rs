@@ -600,6 +600,7 @@ mod tests {
             as_title: "bobby".into(),
             state_dir: None,
             confirm_to: Some("clax".into()),
+            pubkey: None,
         };
         let v = view("x".repeat(300).as_str(), json!([]));
         // A chitin without the brief gets none: it would read --ask as the recipient.
