@@ -84,13 +84,14 @@ pub fn may_edit_settings(st: &clax_store::Store, caller: &Caller) -> Result<(), 
 /// the owner writes one there (admins set theirs on the provider page,
 /// in the database, which the environment's key is never sent to; spec
 /// §8.1). `bot.price_catalog_url` too: it names a host the daemon fetches
-/// from. Admins change the rest of `[bot]` and `[questions]`.
+/// from; and `[bot.payments]`, which decides what credits cost. Admins
+/// change the rest of `[bot]` and `[questions]`.
 pub fn owner_only_setting(key: &str) -> bool {
     key == "bin"
         || key == "bot.base_url"
         || key == "bot.price_catalog_url"
         || key.ends_with("_env")
-        || ["serve.", "sample.", "hosted.", "toolpath."]
+        || ["serve.", "sample.", "hosted.", "toolpath.", "bot.payments."]
             .iter()
             .any(|t| key.starts_with(t))
         || !(key.starts_with("bot.") || key.starts_with("questions."))
