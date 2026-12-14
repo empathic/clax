@@ -29,6 +29,8 @@ changes), then
   Worker Loader sandbox (below), on the instance's object;
 - `node test-bot.mjs`: a ClaxBot run driven by the instance's alarm
   against a scripted Messages API on 127.0.0.1 (below), across a restart;
+- `node test-payments.mjs`: ClaxBot's credits bought through a stand-in for
+  Stripe on 127.0.0.1, and its signed webhook, across a restart;
 - `node test-feedback.mjs`: clax.dev's own feedback path over HTTP on a
   hosted instance, from the config and token routes to the overlay's
   same-origin reporter reads (`docs/feedback.md`, "What is clax.dev's own");
@@ -381,6 +383,8 @@ npx wrangler queues subscription create clax-artifacts-events --source artifacts
 | `CLAX_INSTANCE` | empty | The instance object's name (`default`) |
 | `CLAX_LIVE_PEOPLE_SEATS`, `CLAX_LIVE_GUEST_SEATS`, `CLAX_LIVE_AGENT_SEATS`, `CLAX_LIVE_SEAT_IDLE_S` | empty | Live seats per artifact and the idle release; empty takes 100, 20, 20 and 180 s |
 | `CLAX_TEST_ROUTES`, `CLAX_TEST_WEB`, `REPO_DEV_ROUTES` | `0` | Test-only routes, and ClaxBot's scripted web source; never `1` on a deploy |
+| `CLAX_BOT_PAYMENTS` | empty | The `[bot.payments]` table as JSON (`src/payments.rs`); empty sells no credits |
+| `CLAX_TEST_STRIPE_BASE` | empty | Tests only, with `CLAX_TEST_ROUTES`: a stand-in for Stripe on 127.0.0.1 |
 | `CLAX_TEST_RESUME_AFTER_MS`, `CLAX_TEST_ANALYTICS_BATCH_MS` | empty | Tests only, with `CLAX_TEST_ROUTES`: how far ahead ClaxBot keeps the alarm, and how old a batch of page views is written |
 | `CLAX_DIAG_ROUTES` | `0`; `1` (`deploy.mjs --diag`) only until the smoke is green | `/_diag/` for the owner token (`src/diag.rs`): what the platform's bindings answer |
 | `GITHUB_CLIENT_ID` | the OAuth App's client ID (`deploy.mjs --github-client-id`) | GitHub sign-in; off without it or without `GITHUB_CLIENT_SECRET` |
@@ -409,7 +413,17 @@ and the instance's API are the site's paths there (`src/lib.rs`).
 npx wrangler secret put SETUP_SECRET   # what /setup takes, once, to make the owner
 npx wrangler secret put CLAX_TOKEN     # the owner's bearer token for the CLI (optional)
 npx wrangler secret put CLAX_KEK       # ClaxBot's key-encryption key: 64 hex digits (openssl rand -hex 32)
+npx wrangler secret put STRIPE_TEST_KEY        # to sell credits: a restricted Stripe test-mode key (CLAX_BOT_PAYMENTS' key_env)
+npx wrangler secret put STRIPE_WEBHOOK_SECRET  # and the signing secret of its webhook endpoint
 ```
+
+Selling credits also takes the `CLAX_BOT_PAYMENTS` var. The webhook
+endpoint, in Stripe test mode, is `<PUBLIC_ORIGIN>/_clax/stripe/webhook`,
+sent `checkout.session.completed` and
+`checkout.session.async_payment_succeeded`. Make it with `api_version`
+`2026-09-30.endive`, the version the requests name (`STRIPE_API_VERSION`);
+an endpoint without one gets events rendered at the account's default
+version. `deploy.mjs` uploads neither secret.
 
 `deploy.mjs` generates and uploads both on the first deploy. `CLAX_KEK`,
 ClaxBot's key-encryption key (64 hex digits), it never makes (but for a

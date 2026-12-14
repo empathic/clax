@@ -705,6 +705,7 @@ CRATES = {
     },
     "crates/clax-testkit": {
         "bins": {
+            "claxbot_usage_seed": "src/bin/claxbot_usage_seed.rs",
             "fake_host": "src/bin/fake_host.rs"
         },
         "default_features": [],
