@@ -19,7 +19,10 @@
 //! these: its browsers sign in through [`crate::hosted`].
 
 use super::Store;
+use crate::access_grants::{END_HOLDER_ENDED, EVENT_SIGNIN, OWNER, browser_holder};
 use clax_core::Result;
+use clax_core::audit::{AuditCtx, Via};
+use clax_core::grants::Caps;
 use clax_core::secret::{self, Secret, sha256_hex};
 use rusqlite::{OptionalExtension, params};
 
@@ -111,7 +114,7 @@ impl Store {
     ///
     /// # Errors
     /// The store's.
-    pub fn open_owner_session(&self) -> Result<OpenedOwnerSession> {
+    pub fn open_owner_session(&self, via: Via) -> Result<OpenedOwnerSession> {
         let cookie = secret::token(OWNER_SESSION_PREFIX);
         let proof = secret::token(OWNER_PROOF_PREFIX);
         let live = LiveOwnerSession {
@@ -128,6 +131,19 @@ impl Store {
                 "INSERT INTO owner_browser_sessions (sha256, proof_sha256, created_at, expires_at)
                  VALUES (?1, ?2, ?3, ?4)",
                 params![live.sha256, live.proof_sha256, self.now(), live.expires_at],
+            )?;
+            // What the session may do is this grant and nothing else: the
+            // owner's, of all the owner holds, for as long as the session.
+            let ctx = crate::viewers::owner_ctx_in(tx, via)?;
+            self.ensure_root_grant_in(tx, &ctx)?;
+            self.issue_grant_in(
+                tx,
+                &ctx,
+                OWNER,
+                &browser_holder(&live.sha256),
+                &Caps::All,
+                EVENT_SIGNIN,
+                Some(&live.expires_at),
             )?;
             Ok(())
         })?;
@@ -167,8 +183,9 @@ impl Store {
     ///
     /// # Errors
     /// The store's.
-    pub fn end_owner_session(&self, sha256: &str) -> Result<bool> {
+    pub fn end_owner_session(&self, ctx: &AuditCtx, sha256: &str) -> Result<bool> {
         self.with_tx(|tx| {
+            self.end_grants_of_in(tx, ctx, &browser_holder(sha256), END_HOLDER_ENDED)?;
             Ok(tx.execute(
                 "UPDATE owner_browser_sessions SET ended_at = ?2 WHERE sha256 = ?1 AND ended_at IS NULL",
                 params![sha256, self.now()],
@@ -181,8 +198,9 @@ impl Store {
     ///
     /// # Errors
     /// The store's.
-    pub fn end_all_owner_sessions(&self) -> Result<usize> {
+    pub fn end_all_owner_sessions(&self, ctx: &AuditCtx) -> Result<usize> {
         self.with_tx(|tx| {
+            self.end_grants_of_kind_in(tx, ctx, "browser:", END_HOLDER_ENDED)?;
             Ok(tx.execute(
                 "UPDATE owner_browser_sessions SET ended_at = ?1
                  WHERE ended_at IS NULL AND expires_at > ?1",
@@ -233,16 +251,22 @@ mod tests {
     fn an_owner_session_lives_until_it_ends_or_expires() {
         let clock = Arc::new(ManualClock::at("2026-10-29T10:00:00Z"));
         let (_d, st) = store(clock.clone());
-        let opened = st.open_owner_session().unwrap();
+        let opened = st.open_owner_session(Via::Shell).unwrap();
         let (cookie, proof, live) = (opened.cookie, opened.proof, opened.live);
         assert!(cookie.expose().starts_with(OWNER_SESSION_PREFIX));
         assert!(proof.expose().starts_with(OWNER_PROOF_PREFIX));
         assert_eq!(live.sha256, cookie.sha256_hex());
         assert_eq!(live.proof_sha256, proof.sha256_hex());
         assert_eq!(st.live_owner_sessions().unwrap(), vec![live.clone()]);
-        let other = st.open_owner_session().unwrap().live;
-        assert!(st.end_owner_session(&live.sha256).unwrap());
-        assert!(!st.end_owner_session(&live.sha256).unwrap());
+        let other = st.open_owner_session(Via::Shell).unwrap().live;
+        assert!(
+            st.end_owner_session(&AuditCtx::DAEMON, &live.sha256)
+                .unwrap()
+        );
+        assert!(
+            !st.end_owner_session(&AuditCtx::DAEMON, &live.sha256)
+                .unwrap()
+        );
         assert_eq!(st.live_owner_sessions().unwrap(), vec![other]);
         clock.advance(OWNER_SESSION_TTL_SECS);
         assert!(st.live_owner_sessions().unwrap().is_empty());
@@ -252,15 +276,15 @@ mod tests {
     fn ending_every_owner_session_leaves_none_live() {
         let clock = Arc::new(ManualClock::at("2026-10-29T10:00:00Z"));
         let (_d, st) = store(clock);
-        let a = st.open_owner_session().unwrap().live;
-        st.open_owner_session().unwrap();
-        assert!(st.end_owner_session(&a.sha256).unwrap());
+        let a = st.open_owner_session(Via::Shell).unwrap().live;
+        st.open_owner_session(Via::Shell).unwrap();
+        assert!(st.end_owner_session(&AuditCtx::DAEMON, &a.sha256).unwrap());
         assert_eq!(
-            st.end_all_owner_sessions().unwrap(),
+            st.end_all_owner_sessions(&AuditCtx::DAEMON).unwrap(),
             1,
             "the one still live"
         );
         assert!(st.live_owner_sessions().unwrap().is_empty());
-        assert_eq!(st.end_all_owner_sessions().unwrap(), 0);
+        assert_eq!(st.end_all_owner_sessions(&AuditCtx::DAEMON).unwrap(), 0);
     }
 }

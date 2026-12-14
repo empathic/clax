@@ -244,10 +244,7 @@ pub fn bare_gallery(s: &clax_http::state::AppState, req: &HeaderMap) -> Result<R
 /// ([`clax_http::auth::request_host_allowed`], checked before anything is read):
 /// a request whose `Host` the API would refuse (a DNS name rebound to this
 /// machine) gets the bare entry, whose own API calls then fail. So does a
-/// page load that carries an owner browser session's cookie without its
-/// proof ([`clax_http::local_trust::UnprovenSession`]): every navigation of
-/// a local owner's browser, whose shell then reads the data with the proof
-/// (`web/shell/src/owner-proof.ts`). A store error
+/// load another site's page started ([`gallery::answers_as_shell`]). A store error
 /// or a store slower than the API's timeout also gives the bare entry, and
 /// the shell loads the data itself.
 ///
@@ -273,21 +270,11 @@ pub async fn artifact_page(
         return entry(&s, &req, "artifact.html");
     };
     let template = String::from_utf8_lossy(&f.data).into_owned();
-    // A hosted daemon's gate checked the host already ([`clax_http::hosted::gate`]).
-    let host_ok = clax_http::auth::request_host_allowed(&req, &uri, &extensions)
-        || extensions
-            .get::<clax_http::hosted::HostedRequest>()
-            .is_some();
-    // An owner browser session's cookie without its proof passed the gate
-    // for the page load alone: the page carries no data, and the shell
-    // loads it with the proof.
-    let unproven = extensions
-        .get::<clax_http::local_trust::UnprovenSession>()
-        .is_some()
-        && extensions
-            .get::<clax_http::local_trust::OwnerSession>()
-            .is_none();
-    let injected = if host_ok && !unproven {
+    // The data is what the shell's own requests would be answered: not for
+    // a host the API refuses or a load another site's page started. Each
+    // gets the page with no data, and the shell loads it with requests of
+    // its own.
+    let injected = if gallery::answers_as_shell(&req, &uri, &extensions) {
         within(
             s.request_timeout,
             boot::assemble(&s, route, uri.query(), &req, &extensions),
@@ -296,19 +283,135 @@ pub async fn artifact_page(
     } else {
         None
     };
+    Ok(artifact_entry(&s, &req, &template, injected.as_ref()))
+}
+
+/// `template` (the built `artifact.html`) as the artifact page, with
+/// `injected` at its markers or with none.
+fn artifact_entry(
+    s: &clax_http::state::AppState,
+    req: &HeaderMap,
+    template: &str,
+    injected: Option<&boot::Injected>,
+) -> Response {
     let page = boot::with_embed_meta(
-        &boot::inject(&template, injected.as_ref()),
+        &boot::inject(template, injected),
         s.embed.as_ref(),
-        &embedded_transport(&s),
+        &embedded_transport(s),
     );
-    let mut res = http_cache::html(&req, &page);
+    let mut res = http_cache::html(req, &page);
     let h = res.headers_mut();
     h.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static(PRIVATE_REVALIDATE),
     );
     h.insert(header::VARY, HeaderValue::from_static("Cookie"));
-    Ok(unframeable(res))
+    unframeable(res)
+}
+
+/// The answer of [`bare_pages`]' fallback: the address is no page of the
+/// shell's.
+#[derive(Clone, Copy)]
+struct NoShellPage;
+
+/// The shell's pages ([`route`]'s table) as a router that answers each
+/// with its entry and no data, reading no store: the app's own page,
+/// the same for everyone ([`app_for_known_browser`]). Any other address
+/// is answered [`NoShellPage`].
+pub fn bare_pages(state: &clax_http::state::AppState) -> axum::Router {
+    use axum::extract::State;
+    use axum::routing::get;
+    type S = clax_http::state::AppState;
+    fn private(mut res: Response) -> Response {
+        let h = res.headers_mut();
+        h.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static(PRIVATE_REVALIDATE),
+        );
+        h.insert(header::VARY, HeaderValue::from_static("Cookie"));
+        res
+    }
+    let gallery =
+        |State(s): State<S>, h: HeaderMap| async move { entry(&s, &h, "index.html").map(private) };
+    let artifact = |State(s): State<S>, h: HeaderMap| async move {
+        match s.web.get("artifact.html") {
+            Some(f) => Ok(artifact_entry(
+                &s,
+                &h,
+                &String::from_utf8_lossy(&f.data),
+                None,
+            )),
+            None => entry(&s, &h, "artifact.html"),
+        }
+    };
+    let get_in_clax = |State(s): State<S>| async move { get_page::bare_page(&s) };
+    // Named in full: the route guards read every `route` call written
+    // with a path literal (`crate::routes::guards`).
+    let mut r = axum::Router::new();
+    for p in route::GALLERY_PAGES {
+        r = axum::Router::route(r, p, get(gallery));
+    }
+    for p in route::ARTIFACT_PAGES {
+        r = axum::Router::route(r, p, get(artifact));
+    }
+    for p in route::GET_PAGES {
+        r = axum::Router::route(r, p, get(get_in_clax));
+    }
+    r.fallback(|| async {
+        let mut res = StatusCode::NOT_FOUND.into_response();
+        res.extensions_mut().insert(NoShellPage);
+        res
+    })
+    .with_state(state.clone())
+}
+
+/// Middleware of a local daemon, around its gate: what a browser sees when
+/// the gate refuses its page load for want of a credential
+/// ([`clax_http::local_trust::NoCredential`]). A browser that holds a live
+/// session's cookie ([`clax_http::local_trust::KnownBrowser`]) gets the
+/// app's own page for an address of the shell's (`bare`, [`bare_pages`]):
+/// the same file for everyone, with nothing read from the store, which
+/// then asks with the session's proof (`web/shell/src/owner-proof.ts`).
+/// Every navigation of a local owner's browser is such a load: it carries
+/// the owner cookie and never the proof. It admits nothing: the request
+/// was refused, and the answer is a page anyone's browser may hold.
+pub async fn app_for_known_browser(
+    axum::extract::State(bare): axum::extract::State<axum::Router>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    use tower::ServiceExt as _;
+    // Only a page load is answered with a page: a refused write or fetch
+    // keeps its refusal.
+    let known = req
+        .extensions()
+        .get::<clax_http::local_trust::KnownBrowser>()
+        .is_some()
+        && clax_http::local_trust::page_load(req.method(), req.uri().path(), req.headers());
+    let again = known.then(|| {
+        let mut again = axum::extract::Request::new(axum::body::Body::empty());
+        *again.method_mut() = req.method().clone();
+        *again.uri_mut() = req.uri().clone();
+        *again.headers_mut() = req.headers().clone();
+        again
+    });
+    let res = next.run(req).await;
+    let Some(again) = again else {
+        return res;
+    };
+    if res
+        .extensions()
+        .get::<clax_http::local_trust::NoCredential>()
+        .is_none()
+    {
+        return res;
+    }
+    let Ok(page) = bare.oneshot(again).await;
+    if page.extensions().get::<NoShellPage>().is_some() {
+        res
+    } else {
+        page
+    }
 }
 
 /// The bootstrap `assemble` makes, or none (logged) when it fails or takes

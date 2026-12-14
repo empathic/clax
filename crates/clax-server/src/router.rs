@@ -822,6 +822,8 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
     };
     let api_slow =
         with_timeout(api_slow, state.publish_timeout).layer(clax_http::http_cache::compression());
+    // The shell's pages are also listed in `shell::route`'s table, which a
+    // guard holds to these (`shell::tests`).
     let shell_routes = Router::new()
         .route("/", get(shell::gallery_page))
         .route("/inbox", get(shell::gallery_page))
@@ -1296,6 +1298,19 @@ fn wrap(state: AppState, inner: axum::Router) -> axum::Router {
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             clax_http::local_trust::gate,
+        ))
+        // Around the gate: a page load it refuses a browser that holds a
+        // session's cookie is answered with the app's own page
+        // (`shell::app_for_known_browser`). Outside that, each request
+        // is left only a session mark that counts
+        // (`local_trust::bind_session`).
+        .layer(axum::middleware::from_fn_with_state(
+            shell::bare_pages(&state),
+            shell::app_for_known_browser,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            clax_http::local_trust::bind_session,
         ));
     let r = if hosted {
         r.layer(axum::middleware::from_fn_with_state(

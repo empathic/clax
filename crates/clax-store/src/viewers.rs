@@ -322,6 +322,26 @@ fn owner_row(c: &rusqlite::Connection) -> rusqlite::Result<Option<(Viewer, bool)
     .optional()
 }
 
+/// The owner acting through `via`, as an audit context: by the owner
+/// row's public ID, or Clax itself where the owner has no row yet (no
+/// browser of the owner's has been one before).
+pub(crate) fn owner_ctx_in(c: &rusqlite::Connection, via: Via) -> Result<AuditCtx> {
+    Ok(match owner_row(c)? {
+        Some((owner, _)) => AuditCtx {
+            actor: Actor::Owner {
+                public_id: owner.public_id,
+            },
+            via,
+            git: GitField::Absent,
+            call: None,
+        },
+        None => AuditCtx {
+            via,
+            ..AuditCtx::DAEMON
+        },
+    })
+}
+
 /// Names the owner's row `owner_id` `name` (a [`checked_name`]; `None`
 /// clears it) in `tx`, and returns the row.
 ///

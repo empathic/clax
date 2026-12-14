@@ -279,7 +279,13 @@ async fn an_owner_session_survives_a_restart_and_ends_when_revoked() {
     let proof = ts.owner_proof();
     assert_eq!(token_status(&again, &cookie, Some(&proof)).await, 200);
     let hash = clax_core::secret::sha256_hex(&value);
-    assert!(again.state.owner_sessions.end(&again.store, &hash).unwrap());
+    assert!(
+        again
+            .state
+            .owner_sessions
+            .end(&again.store, &clax_core::audit::AuditCtx::DAEMON, &hash)
+            .unwrap()
+    );
     assert_eq!(token_status(&again, &cookie, Some(&proof)).await, 401);
 }
 
@@ -317,7 +323,10 @@ async fn a_token_holder_reads_whether_a_browser_is_signed_in() {
         401,
         "a browser session alone"
     );
-    ts.state.owner_sessions.end_all(&ts.store).unwrap();
+    ts.state
+        .owner_sessions
+        .end_all(&ts.store, &clax_core::audit::AuditCtx::DAEMON)
+        .unwrap();
     assert!(!signed_in().await, "every session ended");
     let browser = unfollowed();
     let path = login_path(&ts, "/").await;

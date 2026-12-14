@@ -2677,6 +2677,29 @@ pub const MIGRATIONS: &[&str] = &[
     CREATE INDEX inbox_by_thread ON inbox_items(thread_id) WHERE thread_id IS NOT NULL;
     CREATE INDEX inbox_by_question ON inbox_items(question_id) WHERE question_id IS NOT NULL;
     CREATE INDEX inbox_by_request ON inbox_items(request_id) WHERE request_id IS NOT NULL;",
+    // 73 (`ACCESS_GRANTS_MIGRATION`): the grant graph (`crate::access_grants`):
+    // every permission a recorded edge from a granter to a grantee, with
+    // the access it carries, the grant it derives from, the event that
+    // issued it, and when it expires or ended. A party holds what the live
+    // grants reaching it from the instance convey and nothing else. The
+    // migration makes the table alone: the grants an earlier build's
+    // sessions implied are issued when a local daemon next loads them
+    // (`Store::backfill_browser_grants`).
+    //
+    // `access_grants` is the migration's mark (`MARKS_AFTER_APP`).
+    "CREATE TABLE access_grants (
+        id TEXT PRIMARY KEY,
+        granter TEXT NOT NULL CHECK (granter <> ''),
+        grantee TEXT NOT NULL CHECK (grantee <> '' AND grantee <> 'instance'),
+        access_json TEXT NOT NULL,
+        parent TEXT REFERENCES access_grants(id),
+        event TEXT NOT NULL,
+        issued_at TEXT NOT NULL,
+        expires_at TEXT,
+        ended_at TEXT,
+        end_reason TEXT
+    );
+    CREATE INDEX access_grants_live ON access_grants(grantee) WHERE ended_at IS NULL;",
 ];
 
 /// The ClaxBot migration, as a schema version (spec
@@ -2783,8 +2806,12 @@ pub const QUEUE_MAKERS_MIGRATION: u32 = QUEUE_REQUESTS_MIGRATION + 1;
 
 /// The migration that adds queue members waiting for their GitHub
 /// sign-in (`queue_member_invites`) and the inbox's `access` kind, as a
-/// schema version, and this build's last.
+/// schema version.
 pub const QUEUE_ACCESS_MIGRATION: u32 = QUEUE_MAKERS_MIGRATION + 1;
+
+/// The migration that adds the grant graph (`access_grants`), as a schema
+/// version, and this build's last.
+pub const ACCESS_GRANTS_MIGRATION: u32 = QUEUE_ACCESS_MIGRATION + 1;
 
 /// The audit journal's migration, as a schema version (the
 /// `user_version` it leaves).
@@ -2944,11 +2971,11 @@ const APP_MIGRATION_MARKS: [Mark<'static>; 8] = [
 
 /// What each migration after the app's leaves in the schema, in order:
 /// ClaxBot's ([`CLAXBOT_MIGRATION`]), then [`LEGACY_PATHS_MIGRATION`] to
-/// [`QUEUE_ACCESS_MIGRATION`]. They follow the app's in every
+/// [`ACCESS_GRANTS_MIGRATION`]. They follow the app's in every
 /// numbering, so a later numbering that takes a main migration below the
 /// app's moves them with the app's, and adoption tells how many of them a
 /// database holds by these marks, as it does the app's.
-const MARKS_AFTER_APP: [Mark<'static>; 23] = [
+const MARKS_AFTER_APP: [Mark<'static>; 24] = [
     Mark::Table("person_roles"),
     Mark::Column("artifacts", "legacy_paths"),
     Mark::Table("app_data_moved"),
@@ -2972,6 +2999,7 @@ const MARKS_AFTER_APP: [Mark<'static>; 23] = [
     Mark::Table("queue_requests"),
     Mark::Index("queue_members_in_order"),
     Mark::Table("queue_member_invites"),
+    Mark::Table("access_grants"),
 ];
 
 /// Brings a database written by an earlier `flutter-app` build, which
@@ -6063,7 +6091,12 @@ mod tests {
             super::QUEUE_MAKERS_MIGRATION + 1
         );
         assert!(MIGRATIONS[first + 30].contains("CREATE TABLE queue_member_invites ("));
-        assert_eq!(MIGRATIONS.len() as u32, super::QUEUE_ACCESS_MIGRATION);
+        assert_eq!(
+            super::ACCESS_GRANTS_MIGRATION,
+            super::QUEUE_ACCESS_MIGRATION + 1
+        );
+        assert!(MIGRATIONS[first + 31].contains("CREATE TABLE access_grants ("));
+        assert_eq!(MIGRATIONS.len() as u32, super::ACCESS_GRANTS_MIGRATION);
     }
 
     #[test]
@@ -6233,7 +6266,8 @@ mod tests {
             // The schema as it was at 67 (without 68's analytics and 69's
             // queue requests), with an artifact.
             c.execute_batch(
-                "DROP TABLE queue_member_invites;
+                "DROP TABLE access_grants;
+                 DROP TABLE queue_member_invites;
                  DROP INDEX queue_members_in_order;
                  ALTER TABLE queue_service_grants DROP COLUMN origins_json;
                  ALTER TABLE report_fixes DROP COLUMN verified_origin;
@@ -6256,7 +6290,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::QUEUE_ACCESS_MIGRATION);
+        assert_eq!(user_version(&c), super::ACCESS_GRANTS_MIGRATION);
         let setting: String = c
             .query_row("SELECT analytics FROM artifacts", [], |r| r.get(0))
             .unwrap();
@@ -6303,7 +6337,8 @@ mod tests {
             // The schema as it was at 70: the owner's queue, a person's
             // with a triage member, and a row the person's maker had.
             c.execute_batch(
-                "DROP TABLE queue_member_invites;
+                "DROP TABLE access_grants;
+                 DROP TABLE queue_member_invites;
                  DROP INDEX queue_members_in_order;
                  INSERT INTO queues (id, name, person, origins_json, created_at)
                  VALUES ('q_owner', 'Mine', NULL, '[]', '2026-11-01'),
@@ -6317,7 +6352,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::QUEUE_ACCESS_MIGRATION);
+        assert_eq!(user_version(&c), super::ACCESS_GRANTS_MIGRATION);
         let rows: Vec<(String, String, String, String)> = c
             .prepare(
                 "SELECT queue_id, person, role, created_at FROM queue_members
@@ -6352,7 +6387,8 @@ mod tests {
             // inbox as migration 70 made it), with an inbox item of each
             // kind it took and a queue with members.
             c.execute_batch(&format!(
-                "DROP TABLE queue_member_invites;
+                "DROP TABLE access_grants;
+                 DROP TABLE queue_member_invites;
                  PRAGMA user_version = {};",
                 super::QUEUE_ACCESS_MIGRATION - 1
             ))
@@ -6435,7 +6471,7 @@ mod tests {
         assert_eq!(was.0.len(), 11);
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::QUEUE_ACCESS_MIGRATION);
+        assert_eq!(user_version(&c), super::ACCESS_GRANTS_MIGRATION);
         assert_eq!(before(&c), was, "every item and member kept");
         c.execute(
             "INSERT INTO inbox_items (id, kind, key, recipient, created_at)
@@ -6510,7 +6546,8 @@ mod tests {
         assert_eq!(super::QUEUE_REQUESTS_MIGRATION, 70);
         assert_eq!(super::QUEUE_MAKERS_MIGRATION, 71);
         assert_eq!(super::QUEUE_ACCESS_MIGRATION, 72);
-        assert_eq!(user_version(&c), super::QUEUE_ACCESS_MIGRATION);
+        assert_eq!(super::ACCESS_GRANTS_MIGRATION, 73);
+        assert_eq!(user_version(&c), super::ACCESS_GRANTS_MIGRATION);
         assert!(super::JOBS_TABLES.contains(&"job_step_marks"));
         for table in super::JOBS_TABLES {
             assert_eq!(table_count(&c, table), 1, "{table}");
@@ -7290,7 +7327,7 @@ mod tests {
 
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::QUEUE_ACCESS_MIGRATION);
+        assert_eq!(user_version(&c), super::ACCESS_GRANTS_MIGRATION);
         assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         for table in [
             "legal_agreements",
@@ -7796,7 +7833,7 @@ mod tests {
         drop(Store::open(&home).unwrap());
         let (cols, before) = {
             let c = Connection::open(home.db_path()).unwrap();
-            assert_eq!(user_version(&c), super::QUEUE_ACCESS_MIGRATION);
+            assert_eq!(user_version(&c), super::ACCESS_GRANTS_MIGRATION);
             (columns_of(&c), every_row(&c))
         };
 
@@ -7804,8 +7841,8 @@ mod tests {
         let c = Connection::open(home.db_path()).unwrap();
         assert_eq!(
             user_version(&c),
-            super::QUEUE_ACCESS_MIGRATION + 1,
-            "ClaxBot's 50 and the migrations 51 to 72 after it are one later now"
+            super::ACCESS_GRANTS_MIGRATION + 1,
+            "ClaxBot's 50 and the migrations 51 to 73 after it are one later now"
         );
         assert_eq!(shape_of(&c), fresh, "the later build's schema");
         assert_eq!(rows_in(&c, &cols), before, "every row kept");
@@ -7824,7 +7861,7 @@ mod tests {
             "ok"
         );
         let copied = Connection::open(&copy).unwrap();
-        assert_eq!(user_version(&copied), super::QUEUE_ACCESS_MIGRATION);
+        assert_eq!(user_version(&copied), super::ACCESS_GRANTS_MIGRATION);
         assert_eq!(
             every_row(&copied),
             before,
@@ -7838,7 +7875,7 @@ mod tests {
         crate::migrate_with(&mut c, &later).unwrap();
         assert_eq!(
             (user_version(&c), schema_of(&c), every_row(&c)),
-            (super::QUEUE_ACCESS_MIGRATION + 1, schema, rows)
+            (super::ACCESS_GRANTS_MIGRATION + 1, schema, rows)
         );
     }
 
@@ -8112,7 +8149,7 @@ mod tests {
     fn every_installed_home_opens_at_the_last_migration_keeping_every_table_and_row() {
         let fresh = fresh_shape();
         let last = MIGRATIONS.len() as u32;
-        assert_eq!(last, super::QUEUE_ACCESS_MIGRATION);
+        assert_eq!(last, super::ACCESS_GRANTS_MIGRATION);
         for (name, fixtures) in installed_homes() {
             let dir = tempfile::tempdir().unwrap();
             let home = Home::at(dir.path().join("ax"));
@@ -8733,7 +8770,7 @@ mod tests {
 
         let st = opened_after_the_runs(&home);
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::QUEUE_ACCESS_MIGRATION);
+        assert_eq!(user_version(&c), super::ACCESS_GRANTS_MIGRATION);
         assert_eq!(shape_of(&c), fresh_shape(), "a fresh database's schema");
         assert_eq!(
             run_indexes(&c),
@@ -9009,7 +9046,7 @@ mod tests {
         );
         drop(opened_after_the_runs(&home));
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::QUEUE_ACCESS_MIGRATION);
+        assert_eq!(user_version(&c), super::ACCESS_GRANTS_MIGRATION);
         let before = every_row(&c);
         let set = |sql: &str| {
             c.execute(
@@ -9099,7 +9136,7 @@ mod tests {
             .query_row([], |r| r.get::<_, i64>(0))
             .unwrap();
         crate::migrate_with(&mut c, &super::NUMBERING).unwrap();
-        assert_eq!(user_version(&c), super::QUEUE_ACCESS_MIGRATION);
+        assert_eq!(user_version(&c), super::ACCESS_GRANTS_MIGRATION);
         let finished: i64 = c
             .prepare_cached("SELECT count(*) FROM bot_runs WHERE status = 'finished'")
             .unwrap()
@@ -9421,7 +9458,7 @@ mod tests {
 
         let st = opened_after_the_runs(&home);
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::QUEUE_ACCESS_MIGRATION);
+        assert_eq!(user_version(&c), super::ACCESS_GRANTS_MIGRATION);
         assert_eq!(shape_of(&c), fresh_shape(), "a fresh database's schema");
         assert_eq!(
             rows_in(&c, &cols),
@@ -9681,7 +9718,7 @@ mod tests {
         drop(at_64_with_runs(&home));
         drop(opened_after_the_runs(&home));
         let mut c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::QUEUE_ACCESS_MIGRATION);
+        assert_eq!(user_version(&c), super::ACCESS_GRANTS_MIGRATION);
         let (schema, rows) = (schema_of(&c), every_row(&c));
         let before = super::Numbering {
             migrations: &MIGRATIONS[..super::RUN_BINDINGS_MIGRATION as usize],
@@ -9692,7 +9729,7 @@ mod tests {
             matches!(
                 refused,
                 Err(clax_core::CoreError::SchemaNewer { found, known })
-                    if found == super::QUEUE_ACCESS_MIGRATION
+                    if found == super::ACCESS_GRANTS_MIGRATION
                         && known == super::RUN_BINDINGS_MIGRATION
             ),
             "{refused:?}"

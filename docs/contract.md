@@ -12297,6 +12297,26 @@ was made; and a run's end, sent until it is acknowledged.
   agent or terminal: ask your agent to open Clax, or run `clax open`
   (`clax login` for a link)". So reaching the port
   mints no viewer, writes no comment and sends nothing to an agent.
+  An owner browser session is a holder of the grant graph: its cookie and
+  proof say which holder asks, and what it may do is what the live grants
+  reaching it convey. A sign-in issues the owner's grant of all the owner
+  holds to the session (and the install's grant to the owner when none
+  stands); a sign-out or `clax logout` ends it. Each grant issued is
+  journaled `grant.issue` (`grant_id`, `granter`, `grantee`, `access`,
+  `event`, `expires_at`) and each one ended `grant.revoke` (`grant_id`,
+  `by`). A session no live grant
+  reaches is no session, whatever cookie and proof it presents. A
+  session's proof holds for a request from this machine that another
+  site's page did not start (`Sec-Fetch-Site` `same-origin` or `none`, or
+  none sent) and that names no `Origin` but the daemon's own; the rule is
+  the same for every address and every kind of request. A session that
+  does not prove itself on a request is no credential for it. A page load
+  refused for want of a credential, from a browser that holds a live
+  session's cookie, is answered with the app's own page for an address of
+  the shell's: the same file for everyone, with no data in it, whose own
+  requests then carry the proof. So an address shows the same page typed,
+  reloaded or followed from another site. The daemon token and the
+  in-process app's frame are not yet holders of the graph.
 - `GET /api/token` hands the token to the shell of a browser of the
   owner's: a request carrying a live owner browser session, cookie and
   proof, from this machine. Anyone else gets 401, whatever its peer,

@@ -3,6 +3,37 @@
 
 use clax_core::ArtifactId;
 
+/// The route patterns of the shell's pages, by the entry each is served
+/// with: what a refused browser is shown the app's own page for
+/// ([`super::app_for_known_browser`]). A test holds them to the routes the
+/// router gives the page handlers.
+pub const GALLERY_PAGES: &[&str] = &[
+    "/",
+    "/inbox",
+    "/people",
+    "/queues",
+    "/queues/{qid}",
+    "/queues/{qid}/{tid}",
+    "/tags",
+    "/admin",
+    "/settings",
+    "/settings/{screen}",
+    "/me",
+    "/audit",
+    // A clax's Inspect page.
+    "/inspect/{aid}",
+];
+/// `/a/<id>[/v/<n>][/<file>]`: the shell reads the version and page from
+/// the path.
+pub const ARTIFACT_PAGES: &[&str] = &[
+    "/a/{aid}",
+    "/a/{aid}/",
+    "/a/{aid}/v/{n}",
+    "/a/{aid}/{*rest}",
+];
+/// The Get in Clax page: `get` is reserved among an artifact's file paths.
+pub const GET_PAGES: &[&str] = &["/a/{aid}/get", "/a/{aid}/get/"];
+
 /// What a shell path names.
 #[derive(Debug, PartialEq)]
 pub enum ShellRoute {

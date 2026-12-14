@@ -23,8 +23,10 @@
 //! - Cookies ignore ports, `localStorage` does not: a browser sends the
 //!   owner cookie to every server on the daemon's host name it is
 //!   navigated to, but only the daemon's own origin reads the proof. A
-//!   cookie without its proof is no credential except for a page load
-//!   ([`gate`]), which the shell's routes serve bare of data.
+//!   cookie without its proof is no credential. A page load refused
+//!   for want of one is answered with the app's own page, bare of data,
+//!   when the browser holds a session's cookie ([`KnownBrowser`]), and
+//!   that page asks again with the proof.
 //! - [`sessions`] marks a request carrying a live session's cookie and its
 //!   proof with [`OwnerSession`], and one carrying the cookie alone with
 //!   [`UnprovenSession`]. [`crate::identity::Identity`] reads the mark into
@@ -45,19 +47,34 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
+use clax_core::audit::AuditCtx;
+use clax_core::grants::Caps;
 use clax_core::secret::{Secret, sha256_hex};
 use clax_core::working::Clock;
 use clax_store::Store;
+use clax_store::access_grants::browser_holder;
 use clax_store::browser_login::OpenedOwnerSession;
 use clax_store::browser_login::{OWNER_SESSION_PREFIX, OWNER_SESSION_TTL_SECS};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-/// One live session as [`OwnerSessions`] keeps it: its expiry and its
-/// proof's SHA-256 (lowercase hex).
+/// One live session as [`OwnerSessions`] keeps it: its expiry, its
+/// proof's SHA-256 (lowercase hex), and what its holder holds under the
+/// live grants ([`Store::holder_caps`]), read when it was loaded or opened
+/// and again at every [`OwnerSessions::reevaluate`].
 struct Live {
     expires: DateTime<Utc>,
     proof_sha256: String,
+    caps: Caps,
+}
+
+impl Live {
+    /// Whether the session stands for anything at `now`: within its time,
+    /// and its holder holds something. A session's secrets prove which
+    /// holder asks and no more; one no grant reaches is no session.
+    fn stands(&self, now: DateTime<Utc>) -> bool {
+        self.expires > now && !self.caps.is_none()
+    }
 }
 
 /// The live owner browser sessions, by their cookie's SHA-256 (lowercase
@@ -94,14 +111,19 @@ impl OwnerSessions {
     /// The store's.
     pub fn load(st: &Store) -> clax_core::Result<OwnerSessions> {
         let s = OwnerSessions::new(st.clock());
+        // A session an earlier build opened is granted what it had.
+        st.backfill_browser_grants()?;
+        let grants = st.live_grants()?;
         let mut map = s.map.write().unwrap_or_else(PoisonError::into_inner);
         for live in st.live_owner_sessions()? {
             if let Some(at) = parse(&live.expires_at) {
+                let caps = clax_core::grants::caps(&browser_holder(&live.sha256), &grants);
                 map.insert(
                     live.sha256,
                     Live {
                         expires: at,
                         proof_sha256: live.proof_sha256,
+                        caps,
                     },
                 );
             }
@@ -118,7 +140,36 @@ impl OwnerSessions {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .get(sha256)
-            .is_some_and(|l| l.expires > now)
+            .is_some_and(|l| l.stands(now))
+    }
+
+    /// What the session whose cookie's SHA-256 is `sha256` holds under the
+    /// live grants: nothing for one that is not live.
+    pub fn caps(&self, sha256: &str) -> Caps {
+        let now = self.clock.now();
+        self.map
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(sha256)
+            .filter(|l| l.stands(now))
+            .map_or_else(Caps::none, |l| l.caps.clone())
+    }
+
+    /// Reads again from `st` what every session holds, after a grant
+    /// changed other than by a session opening or ending. A session that
+    /// holds nothing from then on is live no longer, and the streams
+    /// opened with it end ([`OwnerSessions::ended`]).
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn reevaluate(&self, st: &Store) -> clax_core::Result<()> {
+        let _w = self.writing();
+        let grants = st.live_grants()?;
+        for (sha256, l) in self.map_mut().iter_mut() {
+            l.caps = clax_core::grants::caps(&browser_holder(sha256), &grants);
+        }
+        self.ends.send_modify(|n| *n += 1);
+        Ok(())
     }
 
     /// Whether the session whose cookie's SHA-256 is `sha256` is live and
@@ -142,7 +193,7 @@ impl OwnerSessions {
             .unwrap_or_else(PoisonError::into_inner)
             .values()
             .any(|l| {
-                l.expires > now
+                l.stands(now)
                     && clax_core::secret::constant_time_eq(
                         l.proof_sha256.as_bytes(),
                         presented.as_bytes(),
@@ -156,7 +207,7 @@ impl OwnerSessions {
     fn proven_by(&self, sha256: &str, proof_sha256: impl FnOnce() -> String) -> bool {
         let now = self.clock.now();
         let map = self.map.read().unwrap_or_else(PoisonError::into_inner);
-        let Some(l) = map.get(sha256).filter(|l| l.expires > now) else {
+        let Some(l) = map.get(sha256).filter(|l| l.stands(now)) else {
             return false;
         };
         clax_core::secret::constant_time_eq(l.proof_sha256.as_bytes(), proof_sha256().as_bytes())
@@ -178,7 +229,11 @@ impl OwnerSessions {
     /// The store's.
     pub fn open(&self, st: &Store) -> clax_core::Result<OpenedOwnerSession> {
         let _w = self.writing();
-        let opened = st.open_owner_session()?;
+        // The owner's, through the browser that redeems the login.
+        let opened = st.open_owner_session(clax_core::audit::Via::Shell)?;
+        // Opening a session may issue the install's grant to the owner
+        // anew, which every session's holding hangs from: read them all.
+        let grants = st.live_grants()?;
         let now = self.clock.now();
         let mut map = self.map_mut();
         map.retain(|_, l| l.expires > now);
@@ -188,8 +243,12 @@ impl OwnerSessions {
                 Live {
                     expires: at,
                     proof_sha256: opened.live.proof_sha256.clone(),
+                    caps: Caps::none(),
                 },
             );
+        }
+        for (sha256, l) in map.iter_mut() {
+            l.caps = clax_core::grants::caps(&browser_holder(sha256), &grants);
         }
         drop(map);
         Ok(opened)
@@ -216,7 +275,7 @@ impl OwnerSessions {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .values()
-            .any(|l| l.expires > now)
+            .any(|l| l.stands(now))
     }
 
     /// Ends, in `st` and here, every live session whose proof is among
@@ -230,7 +289,13 @@ impl OwnerSessions {
     ///
     /// # Errors
     /// The store's.
-    pub fn retire(&self, st: &Store, keep: &str, proofs: &[&str]) -> clax_core::Result<usize> {
+    pub fn retire(
+        &self,
+        st: &Store,
+        ctx: &AuditCtx,
+        keep: &str,
+        proofs: &[&str],
+    ) -> clax_core::Result<usize> {
         let _w = self.writing();
         let presented: Vec<String> = proofs.iter().map(|p| sha256_hex(p)).collect();
         let gone: Vec<String> = self
@@ -248,7 +313,7 @@ impl OwnerSessions {
             .collect();
         let mut ended = 0;
         for k in &gone {
-            if st.end_owner_session(k)? {
+            if st.end_owner_session(ctx, k)? {
                 ended += 1;
             }
             self.map_mut().remove(k);
@@ -265,9 +330,9 @@ impl OwnerSessions {
     ///
     /// # Errors
     /// The store's.
-    pub fn end(&self, st: &Store, sha256: &str) -> clax_core::Result<bool> {
+    pub fn end(&self, st: &Store, ctx: &AuditCtx, sha256: &str) -> clax_core::Result<bool> {
         let _w = self.writing();
-        let ended = st.end_owner_session(sha256)?;
+        let ended = st.end_owner_session(ctx, sha256)?;
         self.map_mut().remove(sha256);
         self.ends.send_modify(|n| *n += 1);
         Ok(ended)
@@ -280,9 +345,9 @@ impl OwnerSessions {
     ///
     /// # Errors
     /// The store's.
-    pub fn end_all(&self, st: &Store) -> clax_core::Result<usize> {
+    pub fn end_all(&self, st: &Store, ctx: &AuditCtx) -> clax_core::Result<usize> {
         let _w = self.writing();
-        let ended = st.end_all_owner_sessions()?;
+        let ended = st.end_all_owner_sessions(ctx)?;
         self.map_mut().clear();
         self.ends.send_modify(|n| *n += 1);
         Ok(ended)
@@ -346,6 +411,10 @@ pub struct OwnerSession {
     pub session: Option<String>,
     pub owner: bool,
     pub events: bool,
+    /// What the session's holder holds under the live grants
+    /// ([`OwnerSessions::caps`]): never nothing, since a session that
+    /// holds nothing is not live.
+    pub caps: Caps,
 }
 
 impl OwnerSession {
@@ -357,6 +426,9 @@ impl OwnerSession {
             session: None,
             owner: true,
             events: false,
+            // Not yet a holder of the grant graph: the frame is the
+            // owner's by being in the owner's own app.
+            caps: Caps::All,
         }
     }
 }
@@ -375,12 +447,20 @@ fn cookie_values<'a>(headers: &'a HeaderMap, name: &'a str) -> impl Iterator<Ite
 
 /// Marks a request that carries a live owner browser session's cookie
 /// without that session's proof (`session` is the cookie's SHA-256): no
-/// credential, except that [`gate`] lets a browser's page load through
-/// (the shell's routes serve it bare of data).
+/// credential ([`bind_session`] removes it, leaving [`KnownBrowser`]).
 #[derive(Clone, Debug)]
 pub struct UnprovenSession {
     pub session: String,
 }
+
+/// Marks a request from a browser that holds a live owner browser session's
+/// cookie, where that session does not speak for the owner on this
+/// request ([`bind_session`] sets it as it removes the session's own
+/// mark). It is no credential and opens nothing: it only says which page a
+/// refused page load is answered with, the app's own, which then asks with
+/// the session's proof, in place of [`COLD_BROWSER_PAGE`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KnownBrowser;
 
 /// The header the shell sends an owner browser session's proof in.
 pub const PROOF_HEADER: &str = "x-clax-owner-proof";
@@ -534,10 +614,18 @@ fn live_session_hashing(
     };
     let (owner_proven, events_proven) = (proven(&owner), proven(&events));
     if owner_proven.is_some() || events_proven.is_some() {
+        let owner = owner_proven.is_some();
+        let events = events_proven.is_some();
+        let session = owner_proven.or(events_proven);
+        // The proof says which holder asks; what it may do is its grants'.
+        let caps = session
+            .as_deref()
+            .map_or_else(Caps::none, |h| sessions.caps(h));
         return Some(Ok(OwnerSession {
-            owner: owner_proven.is_some(),
-            events: events_proven.is_some(),
-            session: owner_proven.or(events_proven),
+            owner,
+            events,
+            session,
+            caps,
         }));
     }
     let live = |hs: &[String]| hs.iter().find(|h| sessions.is_live(h)).cloned();
@@ -571,17 +659,18 @@ pub async fn sessions(State(s): State<AppState>, mut req: Request, next: Next) -
 /// Whether a request's owner browser session mark ([`OwnerSession`])
 /// stands for the owner's browser: the request names no agent credential
 /// of another machine, comes from this machine
-/// ([`crate::identity::from_this_machine`]), and was not fetched by
-/// another site's page ([`crate::viewer::fetched_from_elsewhere`]: an
-/// artifact's `<id>.localhost` page or another localhost port, which send
-/// the `SameSite=Lax` owner cookie as the same site), nor names an
-/// `Origin` other than the daemon's own. [`gate`] and
-/// [`crate::identity::Identity::from_parts`] both apply it, so a mark that
-/// does not count is no credential at all.
+/// ([`crate::identity::from_this_machine`]), was not started by another
+/// site's page ([`crate::caller::Initiator::elsewhere`]: an artifact's
+/// `<id>.localhost` page or another localhost port, which send the
+/// `SameSite=Lax` owner cookie as the same site), and names no `Origin`
+/// other than the daemon's own. It is the one rule of what a session is
+/// worth, the same for every address: [`bind_session`] removes a mark
+/// that does not count, and [`gate`] and
+/// [`crate::identity::Identity::from_parts`] each apply it again.
 pub fn session_counts(headers: &HeaderMap, extensions: &axum::http::Extensions) -> bool {
     !crate::auth::is_grant_request(headers)
         && crate::identity::from_this_machine(headers, crate::auth::conn_of(extensions))
-        && !crate::viewer::fetched_from_elsewhere(headers)
+        && !crate::caller::Initiator::of(headers).elsewhere()
         && from_own_origin(headers)
 }
 
@@ -805,6 +894,8 @@ code { background: var(--code); color: var(--fg); padding: .1rem .35rem; border-
 
 /// Whether a request is a browser's page load: a `GET` or `HEAD` that
 /// accepts `text/html`, of a path outside the API (`/api…`) and `/mcp…`.
+/// It decides no access: only whether a refusal is a page or JSON
+/// ([`refuse`]).
 pub fn page_load(method: &Method, path: &str, headers: &HeaderMap) -> bool {
     matches!(*method, Method::GET | Method::HEAD)
         && path != "/api"
@@ -817,11 +908,17 @@ pub fn page_load(method: &Method, path: &str, headers: &HeaderMap) -> bool {
             .is_some_and(|a| a.contains("text/html"))
 }
 
-/// The refusal [`gate`] answers a request with no credential: 401
-/// `no_credential`; for a browser's page load, [`COLD_BROWSER_PAGE`].
+/// Marks the response [`refuse`] answers: the request carried no
+/// credential.
+#[derive(Clone, Copy, Debug)]
+pub struct NoCredential;
+
+/// The refusal [`gate`] answers a request with no credential, marked
+/// [`NoCredential`]: 401 `no_credential`; for a browser's page load,
+/// [`COLD_BROWSER_PAGE`].
 fn refuse(method: &Method, path: &str, headers: &HeaderMap) -> Response {
-    if page_load(method, path, headers) {
-        return (
+    let mut res = if page_load(method, path, headers) {
+        (
             StatusCode::UNAUTHORIZED,
             [
                 (header::CONTENT_TYPE, "text/html; charset=utf-8"),
@@ -835,22 +932,54 @@ fn refuse(method: &Method, path: &str, headers: &HeaderMap) -> Response {
             ],
             COLD_BROWSER_PAGE,
         )
-            .into_response();
+            .into_response()
+    } else {
+        ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "no_credential",
+            "this needs a credential: ask your agent to open Clax, or run `clax open` (`clax login` for a link)",
+        )
+        .into_response()
+    };
+    res.extensions_mut().insert(NoCredential);
+    res
+}
+
+/// Middleware of a local daemon, after [`sessions`] and before [`gate`]:
+/// leaves on each request only a session mark that speaks for the owner
+/// ([`session_counts`]). A live session that does not, and a cookie
+/// without its proof ([`UnprovenSession`]), are removed, and the request
+/// is marked [`KnownBrowser`] in their place. After it an
+/// [`OwnerSession`] mark is always one that counts, and no route decides
+/// again what one that does not is worth. A hosted daemon's requests and
+/// a site host's carry no owner browser session and pass as they are.
+pub async fn bind_session(State(s): State<AppState>, mut req: Request, next: Next) -> Response {
+    if s.hosted.is_none() && req.extensions().get::<crate::host::SiteRequest>().is_none() {
+        bind(&mut req);
     }
-    ApiError::new(
-        StatusCode::UNAUTHORIZED,
-        "no_credential",
-        "this needs a credential: ask your agent to open Clax, or run `clax open` (`clax login` for a link)",
-    )
-    .into_response()
+    next.run(req).await
+}
+
+/// [`bind_session`]'s rule on `req`.
+fn bind(req: &mut Request) {
+    let counts = req.extensions().get::<OwnerSession>().is_some()
+        && session_counts(req.headers(), req.extensions());
+    if counts {
+        return;
+    }
+    let x = req.extensions_mut();
+    let live = x.remove::<OwnerSession>().is_some();
+    if x.remove::<UnprovenSession>().is_some() || live {
+        x.insert(KnownBrowser);
+    }
 }
 
 /// Middleware of a local daemon, before every route: a request that
 /// carries no credential reaches only [`open_to_anyone`]'s paths and a
 /// site host's routes. A credential is an owner browser session
-/// ([`OwnerSession`]) that counts for the request ([`session_counts`]);
-/// for a browser's page load alone ([`page_load`]), a live session's cookie
-/// without its proof ([`UnprovenSession`]) on the same terms; an
+/// ([`OwnerSession`]) that counts for the request ([`session_counts`])
+/// and whose holder holds something under the live grants
+/// ([`OwnerSessions::caps`]); an
 /// `Authorization` the later layers check (the token, an agent credential
 /// of another machine with its `Clax-Signature`, the extension's), the
 /// token as `?token=` where a route takes it ([`query_token`]), or a
@@ -859,17 +988,20 @@ fn refuse(method: &Method, path: &str, headers: &HeaderMap) -> Response {
 /// request from the extension's origin passes to the extension gateway,
 /// which admits it only with a live credential.
 /// Anything else is refused ([`refuse`]): reaching the port alone makes
-/// no viewer, writes no comment, and sends nothing to an agent. A hosted
-/// daemon's requests pass: its own gate decides ([`crate::hosted::gate`]).
+/// no viewer, writes no comment, and sends nothing to an agent. The rule
+/// is the same for every address and every kind of request: a session's
+/// cookie without its proof, or one another site's page is using, is no
+/// credential for anything. A hosted daemon's requests pass: its own gate
+/// decides ([`crate::hosted::gate`]).
 pub async fn gate(State(s): State<AppState>, req: Request, next: Next) -> Response {
     if s.hosted.is_some()
         || req.extensions().get::<crate::host::SiteRequest>().is_some()
         || open_to_anyone(req.uri().path())
-        || (req.extensions().get::<OwnerSession>().is_some()
+        || (req
+            .extensions()
+            .get::<OwnerSession>()
+            .is_some_and(|m| !m.caps.is_none())
             && session_counts(req.headers(), req.extensions()))
-        || (req.extensions().get::<UnprovenSession>().is_some()
-            && session_counts(req.headers(), req.extensions())
-            && page_load(req.method(), req.uri().path(), req.headers()))
     {
         return next.run(req).await;
     }
@@ -942,6 +1074,7 @@ mod tests {
             Live {
                 expires: parse("2026-10-30T10:00:00Z").unwrap(),
                 proof_sha256: sha256_hex("cxp_proof00000000000000000000000000000000000000"),
+                caps: Caps::All,
             },
         );
         let proof = Some("cxp_proof00000000000000000000000000000000000000");
@@ -983,6 +1116,7 @@ mod tests {
             Live {
                 expires: parse("2026-10-30T10:00:00Z").unwrap(),
                 proof_sha256: sha256_hex("cxp_proof00000000000000000000000000000000000000"),
+                caps: Caps::All,
             },
         );
         let mut h = HeaderMap::new();
@@ -1076,7 +1210,7 @@ mod tests {
             };
             let ender = {
                 let (sessions, st) = (sessions.clone(), st.clone());
-                std::thread::spawn(move || sessions.end_all(&st).unwrap())
+                std::thread::spawn(move || sessions.end_all(&st, &AuditCtx::DAEMON).unwrap())
             };
             opener.join().unwrap();
             ender.join().unwrap();
@@ -1095,13 +1229,13 @@ mod tests {
         let ended_b = sessions.ended(b.clone());
         tokio::pin!(ended_a, ended_b);
         assert!(futures::poll!(ended_a.as_mut()).is_pending());
-        sessions.end(&st, &a).unwrap();
+        sessions.end(&st, &AuditCtx::DAEMON, &a).unwrap();
         ended_a.await;
         assert!(
             futures::poll!(ended_b.as_mut()).is_pending(),
             "another session's end"
         );
-        sessions.end_all(&st).unwrap();
+        sessions.end_all(&st, &AuditCtx::DAEMON).unwrap();
         ended_b.await;
         sessions.ended("not-a-session".into()).await;
     }
@@ -1166,6 +1300,7 @@ mod tests {
             Live {
                 expires: parse("2026-10-30T10:00:00Z").unwrap(),
                 proof_sha256: sha256_hex("cxp_proof00000000000000000000000000000000000000"),
+                caps: Caps::All,
             },
         );
         let mut h = HeaderMap::new();
@@ -1224,6 +1359,7 @@ mod tests {
                 Live {
                     expires: parse("2026-10-30T10:00:00Z").unwrap(),
                     proof_sha256: sha256_hex(p),
+                    caps: Caps::All,
                 },
             );
         }
@@ -1254,6 +1390,7 @@ mod tests {
             Live {
                 expires: parse("2026-10-30T10:00:00Z").unwrap(),
                 proof_sha256: sha256_hex(&proof),
+                caps: Caps::All,
             },
         );
         let mut h = HeaderMap::new();
@@ -1309,6 +1446,7 @@ mod tests {
         let ended = sessions
             .retire(
                 &st,
+                &AuditCtx::DAEMON,
                 &now.live.sha256,
                 &[
                     now.proof.expose(),
@@ -1391,5 +1529,168 @@ mod tests {
         ] {
             assert!(!open_to_anyone(p), "{p}");
         }
+    }
+
+    /// A session's secrets prove which holder asks; what it may do is its
+    /// grants'. With the grant gone the same cookie and proof are no
+    /// session at all.
+    #[test]
+    fn a_session_no_grant_reaches_is_no_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = clax_core::Home::at(dir.path().join("ax"));
+        let st = Store::open(&home).unwrap();
+        let sessions = OwnerSessions::load(&st).unwrap();
+        let a = sessions.open(&st).unwrap();
+        let b = sessions.open(&st).unwrap();
+        let proves = |o: &OpenedOwnerSession| sessions.proves(&o.live.sha256, o.proof.expose());
+        assert!(proves(&a) && proves(&b));
+        assert!(sessions.caps(&a.live.sha256).is_all());
+        // The owner's grant to one browser revoked: that browser alone.
+        let to_a = st
+            .live_grants()
+            .unwrap()
+            .into_iter()
+            .find(|g| g.grantee == browser_holder(&a.live.sha256))
+            .unwrap();
+        assert!(st.revoke_access_grant(&AuditCtx::DAEMON, &to_a.id).unwrap());
+        sessions.reevaluate(&st).unwrap();
+        assert!(!proves(&a) && !sessions.is_live(&a.live.sha256));
+        assert!(sessions.caps(&a.live.sha256).is_none());
+        assert!(proves(&b));
+        // The install's grant to the owner revoked: no browser holds
+        // anything, though each one's own grant still stands.
+        let root = st
+            .live_grants()
+            .unwrap()
+            .into_iter()
+            .find(|g| g.granter == clax_core::grants::INSTANCE)
+            .unwrap();
+        assert!(st.revoke_access_grant(&AuditCtx::DAEMON, &root.id).unwrap());
+        sessions.reevaluate(&st).unwrap();
+        assert!(!proves(&b) && !sessions.any_live());
+        // A daemon that starts then loads no session that stands.
+        assert!(!OwnerSessions::load(&st).unwrap().any_live());
+    }
+
+    /// A request's session mark: none, the cookie without its proof, or a
+    /// live session.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Mark {
+        None,
+        Unproven,
+        Live,
+    }
+
+    /// The extensions of a request from `peer` carrying `mark`.
+    fn marked(mark: Mark, peer: &str) -> axum::http::Extensions {
+        let mut x = axum::http::Extensions::new();
+        x.insert(axum::extract::ConnectInfo(crate::auth::Conn {
+            peer: peer.parse().unwrap(),
+            local: "127.0.0.1:7480".parse().unwrap(),
+        }));
+        match mark {
+            Mark::None => {}
+            Mark::Unproven => {
+                x.insert(UnprovenSession {
+                    session: "s".into(),
+                });
+            }
+            Mark::Live => {
+                x.insert(OwnerSession {
+                    session: Some("s".into()),
+                    owner: true,
+                    events: false,
+                    caps: Caps::All,
+                });
+            }
+        }
+        x
+    }
+
+    /// Every way a session's mark can arrive: the page that started the
+    /// request, what it is for (a navigation, a frame, a fetch), the
+    /// method, the `Origin`, a grant's `Authorization`, the peer.
+    #[test]
+    fn what_a_session_is_worth_is_one_rule_for_every_request() {
+        let sites = [
+            None,
+            Some("none"),
+            Some("same-origin"),
+            Some("same-site"),
+            Some("cross-site"),
+        ];
+        let intents = [
+            (Some("navigate"), Some("document")),
+            (Some("navigate"), Some("iframe")),
+            (Some("cors"), Some("empty")),
+            (None, None),
+        ];
+        let origins = [
+            None,
+            Some("http://localhost:7480"),
+            Some("http://evil.example"),
+        ];
+        let mut asked = 0;
+        for mark in [Mark::None, Mark::Unproven, Mark::Live] {
+            for site in sites {
+                for (mode, dest) in intents {
+                    for method in [Method::GET, Method::POST] {
+                        for path in ["/", "/a/7q3k9mzx2b4t", "/api/artifacts"] {
+                            for origin in origins {
+                                for grant in [false, true] {
+                                    for peer in ["127.0.0.1:50000", "192.168.1.30:50000"] {
+                                        let mut req = Request::new(axum::body::Body::empty());
+                                        *req.method_mut() = method.clone();
+                                        *req.uri_mut() = path.parse().unwrap();
+                                        *req.extensions_mut() = marked(mark, peer);
+                                        let h = req.headers_mut();
+                                        h.insert(header::HOST, "localhost:7480".parse().unwrap());
+                                        let mut put = |k: &'static str, v: Option<&str>| {
+                                            if let Some(v) = v {
+                                                h.insert(k, v.parse().unwrap());
+                                            }
+                                        };
+                                        put("sec-fetch-site", site);
+                                        put("sec-fetch-mode", mode);
+                                        put("sec-fetch-dest", dest);
+                                        put("origin", origin);
+                                        put("accept", Some("text/html,*/*"));
+                                        put("authorization", grant.then_some("Clax-Grant g"));
+                                        bind(&mut req);
+                                        let x = req.extensions();
+                                        let case = format!(
+                                            "{mark:?} {method} {path} site={site:?} mode={mode:?} dest={dest:?} origin={origin:?} grant={grant} peer={peer}"
+                                        );
+                                        asked += 1;
+                                        // The owner's word: a live session, from this
+                                        // machine, that no other site's page is using.
+                                        // Nothing about the address or the kind of
+                                        // request changes it.
+                                        let owner = mark == Mark::Live
+                                            && !grant
+                                            && peer.starts_with("127.")
+                                            && origin != Some("http://evil.example")
+                                            && !matches!(site, Some("same-site" | "cross-site"));
+                                        assert_eq!(
+                                            x.get::<OwnerSession>().is_some(),
+                                            owner,
+                                            "{case}"
+                                        );
+                                        // Nothing else of a session is left to read.
+                                        assert!(x.get::<UnprovenSession>().is_none(), "{case}");
+                                        assert_eq!(
+                                            x.get::<KnownBrowser>().is_some(),
+                                            mark != Mark::None && !owner,
+                                            "{case}"
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(asked, 3 * 5 * 4 * 2 * 3 * 3 * 2 * 2);
     }
 }

@@ -298,7 +298,10 @@ impl Identity {
         let session = extensions
             .get::<crate::local_trust::OwnerSession>()
             .filter(|_| crate::local_trust::session_counts(headers, extensions));
-        let browser = match session {
+        // The owner's browser is one granted all the owner holds. A
+        // session granted less speaks for the owner on no route, until
+        // routes ask for the capability they need.
+        let browser = match session.filter(|m| m.caps.is_all()) {
             Some(m) if m.session.is_some() => Browser::Session,
             Some(_) => Browser::InProcess,
             None if !id.grant_header
@@ -1002,6 +1005,7 @@ mod tests {
             session: Some("h".into()),
             owner: true,
             events: false,
+            caps: clax_core::grants::Caps::All,
         });
         assert_eq!(session.browser, Browser::Session);
         assert!(session.owner_browser() && session.browser.may_answer());

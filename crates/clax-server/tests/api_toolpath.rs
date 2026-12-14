@@ -1695,8 +1695,12 @@ async fn a_claim_that_retires_the_cli_owner_resolves_its_records() {
         .login_with(&format!("clax_viewer={}", chrome.cookie))
         .await;
     assert_eq!(res.status(), 200);
-    let claim = events_since(&ts, seq);
-    assert_eq!(kinds(&claim), ["viewer.claim"]);
+    // The login is journaled too: the owner's grant to the new session,
+    // issued before the claim.
+    let login = events_since(&ts, seq);
+    assert_eq!(kinds(&login), ["grant.issue", "viewer.claim"]);
+    assert_eq!(login[0].body["event"], "signin");
+    let claim = &login[1..];
     assert_eq!(
         claim[0].body["from_public_id"],
         cli.as_str(),

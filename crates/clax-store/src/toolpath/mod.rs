@@ -765,7 +765,8 @@ impl Event<'_> {
                 | K::GrantDeny
                 | K::GrantRevoke
                 | K::GrantToken
-                | K::GrantNarrow,
+                | K::GrantNarrow
+                | K::GrantIssue,
             ) => self.str("grant_id").map(Obj::Grant),
             Some(K::PersonRights | K::PersonRevoke | K::PersonReinstate) => {
                 self.str("person").map(Obj::Person)
@@ -1311,6 +1312,13 @@ impl Event<'_> {
                     "Revoked"
                 },
                 self.show("grant_id")
+            ),
+            Some(K::GrantIssue) => format!(
+                "Granted {} to {} (grant {}, at {})",
+                self.show("access"),
+                self.show("grantee"),
+                self.show("grant_id"),
+                self.show("event")
             ),
             Some(K::GrantNarrow) => format!("Narrowed grant {}", self.show("grant_id")),
             Some(K::PersonRights) => format!("Set the rights of person {}", self.show("person")),

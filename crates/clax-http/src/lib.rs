@@ -2,7 +2,8 @@
 //! store calls off the async runtime (`blocking`), the error answer
 //! (`ApiError`), the browser confirmation of the decisions that matter
 //! (`confirm`), who a request speaks for (`auth`, `identity`, `agent`,
-//! `grant_auth`, `db_caller`, `viewer`, `extension`), the middleware
+//! `grant_auth`, `db_caller`, `viewer`, `extension`), where a request was
+//! started (`caller`), the middleware
 //! (`host`, `http_cache`, `live_access`, the audit context and journal),
 //! the body limits and shared headers, the listener's socket options
 //! (`conn`), the addresses that name this machine (`loopback`), the
@@ -21,6 +22,7 @@ pub mod bot;
 pub mod bot_joins;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod bot_surfaces;
+pub mod caller;
 pub mod confirm;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod conn;
