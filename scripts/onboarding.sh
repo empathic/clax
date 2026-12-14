@@ -26,15 +26,27 @@ cd "$(dirname "$0")/.."
 usage() { echo "usage: just onboarding [--keep] [--as-clax-dev] [--port <8788-8797>]" >&2; exit 2; }
 fresh=1
 as_clax_dev=""
+stand_in_port=""
 stand_in_args=(--no-reel)
 while [ $# -gt 0 ]; do
     case "$1" in
         --keep) fresh=""; shift ;;
         --as-clax-dev) as_clax_dev=1; stand_in_args+=(--as-clax-dev); shift ;;
-        --port) [ $# -ge 2 ] || usage; stand_in_args+=(--port "$2"); shift 2 ;;
+        --port)
+            [ $# -ge 2 ] || usage
+            case "$2" in 878[89] | 879[0-7]) ;; *) usage ;; esac
+            stand_in_port="$2"
+            stand_in_args+=(--port "$2")
+            shift 2
+            ;;
         *) usage ;;
     esac
 done
+# Before anything is deleted: the stand-in cannot start on a taken port.
+if [ -n "$stand_in_port" ] && nc -z localhost "$stand_in_port" >/dev/null 2>&1; then
+    echo "clax onboarding: port $stand_in_port is taken; pass another --port, or none for the first free one" >&2
+    exit 1
+fi
 
 watch_settings
 if [ -n "$fresh" ]; then
