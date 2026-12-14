@@ -778,14 +778,19 @@ async fn a_sign_in_nobody_answered_holds_nothing_off() {
     let code = user_code(&local.home, &public.origin);
     // The approval page was closed: the code runs out, and the next ask
     // opens a new one.
-    public.clock.advance(clax_store::device::DEVICE_TTL_SECS + 1);
+    public
+        .clock
+        .advance(clax_store::device::DEVICE_TTL_SECS + 1);
     let again = ok(&t, "connect_instance", ask).await;
     assert_eq!(
         (&again["status"], &again["call_again"]),
         (&json!("open"), &json!(true)),
         "{again}"
     );
-    assert!(again.get("opened").is_some(), "a new approval page: {again}");
+    assert!(
+        again.get("opened").is_some(),
+        "a new approval page: {again}"
+    );
     assert_ne!(user_code(&local.home, &public.origin), code);
 }
 
