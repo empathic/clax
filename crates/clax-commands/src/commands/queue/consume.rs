@@ -34,8 +34,6 @@ const PR: &str =
 const WAIT_SECS: u64 = 50;
 /// The largest clip read.
 const MAX_CLIP_BYTES: usize = 16 * 1024 * 1024;
-/// How often the claim is renewed while the agent works.
-const RENEW_EVERY: Duration = Duration::from_secs(120);
 
 #[derive(clap::Args)]
 pub struct ConsumeArgs {
@@ -77,6 +75,9 @@ pub struct ConsumeArgs {
     /// Print the prompt these flags make, and exit.
     #[arg(long)]
     pub print_prompt: bool,
+    /// Seconds between renewals of the claim while `claude` works.
+    #[arg(long, hide = true, default_value_t = 120)]
+    pub renew_secs: u64,
     /// Arguments for `claude`, after `--`.
     #[arg(last = true, value_name = "CLAUDE_ARGS")]
     pub claude_args: Vec<String>,
@@ -171,9 +172,18 @@ pub fn ended(status: Result<ExitStatus, String>, file: Option<String>) -> Ended 
     }
 }
 
-/// The consumer calls that post `e`, in order: each call's path below the
-/// report and its body. A reply is posted, then the claim released.
-pub fn calls(e: &Ended) -> Vec<(&'static str, Value)> {
+/// The consumer calls that post `e` under the lease of `fence`, in order:
+/// each call's path below the report and its body. A reply is posted, then
+/// the claim released.
+pub fn calls(e: &Ended, fence: u64) -> Vec<(&'static str, Value)> {
+    let mut out = posts(e);
+    for (_, b) in &mut out {
+        b["fence"] = json!(fence);
+    }
+    out
+}
+
+fn posts(e: &Ended) -> Vec<(&'static str, Value)> {
     match e {
         Ended::Outcome(Outcome::Fix {
             summary,
@@ -306,19 +316,41 @@ fn open(cli: &crate::Cli, home: &Home, a: &ConsumeArgs) -> anyhow::Result<(Clien
 /// with `extra` arguments: Claude Code in print mode in the current
 /// directory, with `dir` added to the directories it may use and named in
 /// `CLAX_REPORT_DIR`. `CLAX_CLAUDE_BIN` names another program.
-fn claude(prompt: &str, dir: &Path, extra: &[String]) -> Command {
-    let bin = std::env::var_os("CLAX_CLAUDE_BIN")
-        .filter(|b| !b.is_empty())
-        .unwrap_or_else(|| "claude".into());
-    let mut c = Command::new(bin);
+fn claude(prompt: &str, dir: &Path, extra: &[String]) -> anyhow::Result<Command> {
+    use std::os::fd::AsFd;
+    let mut c = Command::new(claude_bin());
     c.arg("--add-dir")
         .arg(dir)
         .arg("-p")
         .arg(prompt)
         .args(extra)
         .env("CLAX_REPORT_DIR", dir)
-        .stdin(Stdio::null());
-    c
+        .env_remove("CLAX_CONSUMER_TOKEN")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(std::io::stderr().as_fd().try_clone_to_owned()?));
+    Ok(c)
+}
+
+/// The program run as `claude`: `CLAX_CLAUDE_BIN`, else `claude`.
+fn claude_bin() -> std::ffi::OsString {
+    std::env::var_os("CLAX_CLAUDE_BIN")
+        .filter(|b| !b.is_empty())
+        .unwrap_or_else(|| "claude".into())
+}
+
+/// Whether `bin` names a file that can run: as a path, or found on `PATH`.
+fn runnable(bin: &std::ffi::OsStr) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let runs = |p: &Path| {
+        p.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
+    let p = Path::new(bin);
+    if p.components().count() > 1 {
+        return runs(p);
+    }
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|d| runs(&d.join(p))))
 }
 
 /// What the run's wait hears: the agent's exit, or Ctrl-C.
@@ -412,87 +444,129 @@ fn write_files(c: &Client, k: &Consumer, r: &Value, dir: &Path) -> anyhow::Resul
     Ok(())
 }
 
-/// Works report `tid`: claims it, writes its files, runs `claude` on them
-/// while renewing the claim, and posts the outcome. Answers how it ended.
-///
-/// # Errors
-/// A refused call, a file that cannot be written, or [`Interrupted`].
-fn work(
-    c: &Client,
-    k: &Consumer,
-    tid: &str,
-    plan: &Plan,
-    extra: &[String],
-    ctrl_c: &Listening,
-) -> anyhow::Result<Ended> {
-    let lease = c.post(&k.report(tid, "/claim"), &json!({}))?;
-    let dir = fresh_dir(tid)?;
-    let worked = run_on(c, k, tid, &lease["report"], &dir, plan, extra, ctrl_c);
-    let _ = std::fs::remove_dir_all(&dir);
-    worked
+/// How working a report ended: an outcome posted, or the claim lost while
+/// `claude` ran (it was stopped, and nothing posted).
+enum Worked {
+    Posted(Ended),
+    Lost(String),
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Whether `e` is the instance's refusal of a claim or a lease for good:
+/// taken, lost, never held, or no longer the consumer's to see.
+fn gone(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Refused>()
+        .is_some_and(|r| matches!(r.status, 401 | 404 | 409))
+}
+
+/// Works report `tid`: claims it, writes its files, runs `claude` on them
+/// while renewing the claim, and posts the outcome. `None` when the claim
+/// is refused (another process of the consumer took it).
+///
+/// # Errors
+/// A refused call, a file that cannot be written, `claude` that does not
+/// start (the claim released to retry), or [`Interrupted`].
+fn work(c: &Client, k: &Consumer, tid: &str, w: &Working<'_>) -> anyhow::Result<Option<Worked>> {
+    let lease = match c.post(&k.report(tid, "/claim"), &json!({})) {
+        Ok(l) => l,
+        Err(e) if w.skip_taken && gone(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let fence = lease["fence"].as_u64().unwrap_or_default();
+    let dir = fresh_dir(tid)?;
+    let worked = run_on(c, k, tid, &lease["report"], fence, &dir, w);
+    let _ = std::fs::remove_dir_all(&dir);
+    worked.map(Some)
+}
+
+/// What every report is worked with.
+struct Working<'a> {
+    plan: &'a Plan,
+    extra: &'a [String],
+    renew_every: Duration,
+    ctrl_c: &'a Listening,
+    /// A refused claim is another process's: go on.
+    skip_taken: bool,
+}
+
 fn run_on(
     c: &Client,
     k: &Consumer,
     tid: &str,
     report: &Value,
+    fence: u64,
     dir: &Path,
-    plan: &Plan,
-    extra: &[String],
-    ctrl_c: &Listening,
-) -> anyhow::Result<Ended> {
+    w: &Working<'_>,
+) -> anyhow::Result<Worked> {
     write_files(c, k, report, dir)?;
-    let text = prompt(plan, &k.queue, tid, &dir.to_string_lossy());
-    let mut cmd = claude(&text, dir, extra);
+    let text = prompt(w.plan, &k.queue, tid, &dir.to_string_lossy());
+    let mut cmd = claude(&text, dir, w.extra)?;
     {
         // Its own process group: a terminal's Ctrl-C reaches this process
         // alone, which stops it by its PID.
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    let (tx, heard) = mpsc::channel();
-    let status = match cmd.spawn() {
-        Err(e) => Err(e.to_string()),
-        Ok(mut child) => {
-            let pid = child.id();
-            let exited = tx.clone();
-            std::thread::spawn(move || {
-                let _ = exited.send(Heard::Exited(child.wait()));
-            });
-            *ctrl_c.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
-            let status = loop {
-                match heard.recv_timeout(RENEW_EVERY) {
-                    Ok(Heard::Exited(s)) => break s.map_err(|e| e.to_string()),
-                    Ok(Heard::Interrupted) => {
-                        let _ = nix::sys::signal::kill(
-                            nix::unistd::Pid::from_raw(pid as i32),
-                            nix::sys::signal::Signal::SIGTERM,
-                        );
-                        while !matches!(heard.recv(), Ok(Heard::Exited(_)) | Err(_)) {}
-                        *ctrl_c.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                        let _ = c.post(&k.report(tid, "/release"), &json!({"retry": true}));
-                        return Err(Interrupted.into());
-                    }
-                    Err(RecvTimeoutError::Timeout) => {
-                        if let Err(e) = c.post(&k.report(tid, "/renew"), &json!({})) {
-                            eprintln!("clax queue consume: renewing the claim on {tid}: {e:#}");
-                        }
-                    }
-                    Err(RecvTimeoutError::Disconnected) => break Err("lost the run".into()),
-                }
-            };
-            *ctrl_c.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            status
+    let release = |retry: bool| {
+        c.post(
+            &k.report(tid, "/release"),
+            &json!({"retry": retry, "fence": fence}),
+        )
+    };
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            let _ = release(true);
+            bail!("cannot run {}: {e}", claude_bin().to_string_lossy());
         }
     };
+    let pid = child.id();
+    let stop = || {
+        let _ = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(pid as i32),
+            nix::sys::signal::Signal::SIGTERM,
+        );
+    };
+    let (tx, heard) = mpsc::channel();
+    let exited = tx.clone();
+    std::thread::spawn(move || {
+        let _ = exited.send(Heard::Exited(child.wait()));
+    });
+    *w.ctrl_c.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+    let wait_exit = || while !matches!(heard.recv(), Ok(Heard::Exited(_)) | Err(_)) {};
+    let status = loop {
+        match heard.recv_timeout(w.renew_every) {
+            Ok(Heard::Exited(s)) => break s.map_err(|e| e.to_string()),
+            Ok(Heard::Interrupted) => {
+                stop();
+                wait_exit();
+                *w.ctrl_c.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                let _ = release(true);
+                return Err(Interrupted.into());
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                match c.post(&k.report(tid, "/renew"), &json!({"fence": fence})) {
+                    Ok(_) => {}
+                    Err(e) if gone(&e) => {
+                        stop();
+                        wait_exit();
+                        *w.ctrl_c.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                        return Ok(Worked::Lost(format!("{e:#}")));
+                    }
+                    Err(e) => {
+                        eprintln!("clax queue consume: renewing the claim on {tid}: {e:#}");
+                    }
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => break Err("lost the run".into()),
+        }
+    };
+    *w.ctrl_c.lock().unwrap_or_else(|e| e.into_inner()) = None;
     let file = std::fs::read_to_string(dir.join("outcome.json")).ok();
     let e = ended(status, file);
-    for (tail, body) in calls(&e) {
+    for (tail, body) in calls(&e, fence) {
         c.post(&k.report(tid, tail), &body)?;
     }
-    Ok(e)
+    Ok(Worked::Posted(e))
 }
 
 fn read_file(p: &Path) -> anyhow::Result<String> {
@@ -515,8 +589,22 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &ConsumeArgs) -> anyhow::Result<()>
     if let Some(r) = &a.report {
         check_id(r, "report")?;
     }
+    let bin = claude_bin();
+    if !runnable(&bin) {
+        bail!(
+            "cannot find {}: install Claude Code, or set CLAX_CLAUDE_BIN to its path",
+            bin.to_string_lossy()
+        );
+    }
     let (c, k) = open(cli, home, a)?;
     let ctrl_c = listen();
+    let w = Working {
+        plan: &plan,
+        extra: &a.claude_args,
+        renew_every: Duration::from_secs(a.renew_secs.max(1)),
+        ctrl_c: &ctrl_c,
+        skip_taken: a.report.is_none(),
+    };
     loop {
         let tid = match &a.report {
             Some(r) => r.clone(),
@@ -525,8 +613,9 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &ConsumeArgs) -> anyhow::Result<()>
                 None => continue,
             },
         };
-        let e = match work(&c, &k, &tid, &plan, &a.claude_args, &ctrl_c) {
-            Ok(e) => e,
+        let worked = match work(&c, &k, &tid, &w) {
+            Ok(Some(worked)) => worked,
+            Ok(None) => continue,
             Err(err) if err.is::<Interrupted>() => {
                 eprintln!("clax queue consume: {err}");
                 std::process::exit(130);
@@ -534,6 +623,24 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &ConsumeArgs) -> anyhow::Result<()>
             Err(err) => return Err(err),
         };
         let url = c.browser_url(&format!("/queues/{}/{tid}", k.queue));
+        let e = match worked {
+            Worked::Posted(e) => e,
+            Worked::Lost(why) => {
+                if cli.json {
+                    println!(
+                        "{}",
+                        json!({"report": tid, "url": url, "outcome": "lost", "failed": why})
+                    );
+                } else {
+                    println!("lost the claim: {}", term::clean_line(&url));
+                    eprintln!("clax queue consume: {}", term::clean_line(&why));
+                }
+                if a.report.is_some() || a.once {
+                    return Ok(());
+                }
+                continue;
+            }
+        };
         if cli.json {
             let mut line = json!({"report": tid, "url": url});
             match &e {
@@ -639,10 +746,10 @@ mod tests {
             ),
         );
         assert_eq!(
-            calls(&fix),
+            calls(&fix, 3),
             [(
                 "/fix",
-                json!({"summary": "Rounds the total", "url": "https://x/pull/1"})
+                json!({"summary": "Rounds the total", "url": "https://x/pull/1", "fence": 3})
             )]
         );
         let reply = ended(
@@ -650,17 +757,20 @@ mod tests {
             Some(r#"{"outcome":"reply","body":"Which order?"}"#.into()),
         );
         assert_eq!(
-            calls(&reply),
+            calls(&reply, 3),
             [
-                ("/comments", json!({"body": "Which order?"})),
-                ("/release", json!({}))
+                ("/comments", json!({"body": "Which order?", "fence": 3})),
+                ("/release", json!({"fence": 3}))
             ]
         );
         let release = ended(
             ok(),
             Some(r#"{"outcome":"release","note":"No repro"}"#.into()),
         );
-        assert_eq!(calls(&release), [("/release", json!({"note": "No repro"}))]);
+        assert_eq!(
+            calls(&release, 3),
+            [("/release", json!({"note": "No repro", "fence": 3}))]
+        );
 
         for (status, file, why) in [
             (ok(), None, "claude wrote no outcome.json"),
@@ -686,11 +796,36 @@ mod tests {
                 panic!("{e:?}");
             };
             assert!(got.starts_with(why), "{got}");
-            let posted = calls(&e);
+            let posted = calls(&e, 3);
             assert_eq!(posted.len(), 1);
             assert_eq!(posted[0].0, "/release");
             assert!(posted[0].1["note"].as_str().unwrap().contains(why));
         }
+    }
+
+    #[test]
+    fn a_claim_or_lease_refused_for_good_is_gone_and_a_transport_error_is_not() {
+        let refused = |status| {
+            anyhow::Error::from(Refused {
+                status,
+                code: "x".into(),
+                message: "y".into(),
+            })
+        };
+        for status in [401, 404, 409] {
+            assert!(gone(&refused(status)), "{status}");
+        }
+        assert!(!gone(&refused(503)));
+        assert!(!gone(&anyhow!("connection reset")));
+    }
+
+    #[test]
+    fn claude_is_runnable_by_path_or_on_path() {
+        assert!(runnable(std::ffi::OsStr::new("/bin/sh")));
+        assert!(!runnable(std::ffi::OsStr::new("/nowhere/claude")));
+        assert!(!runnable(std::ffi::OsStr::new(
+            "no-such-program-for-clax-tests"
+        )));
     }
 
     #[test]

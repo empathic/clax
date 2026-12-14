@@ -605,13 +605,17 @@ fn create_as_an_agent_files_a_request_and_takes_the_grant_once_approved() {
 }
 
 /// A stand-in for `claude`: run as `claude --add-dir DIR -p PROMPT
-/// OUTCOME`, it checks the report's files are in `$CLAX_REPORT_DIR` and
-/// writes OUTCOME there as `outcome.json`.
+/// OUTCOME`, it checks the report's files are in `$CLAX_REPORT_DIR` and no
+/// consumer token reached it, says something on stdout, and writes OUTCOME
+/// there as `outcome.json`; with OUTCOME `block` it runs until stopped.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
+test -z "$CLAX_CONSUMER_TOKEN" || exit 7
 test -f "$CLAX_REPORT_DIR/report.json" || exit 3
 test -f "$CLAX_REPORT_DIR/clip.png" || exit 4
 test -f "$CLAX_REPORT_DIR/diagnostics.jsonl" || exit 5
 test "$2" = "$CLAX_REPORT_DIR" || exit 6
+echo "claude: working"
+if [ "$5" = block ]; then exec tail -f /dev/null; fi
 printf '%s' "$5" > "$CLAX_REPORT_DIR/outcome.json"
 "#;
 
@@ -710,10 +714,14 @@ fn consume_with_a_token_needs_no_daemon_and_releases_what_it_cannot_post() {
         "{note}"
     );
 
-    // A reply is posted, then the claim released.
+    // Sent again, it is offered again; a reply is posted, then the claim
+    // released. With --json, stdout holds the outcome's line alone.
+    d.queue(&["send", &tid, "--to", "laptop"]);
+    let mut json_args = vec!["--json"];
+    json_args.extend_from_slice(&args);
     let out = d.consume(
         &elsewhere,
-        &args,
+        &json_args,
         r#"{"outcome":"reply","body":"Which invoice total?"}"#,
     );
     assert!(
@@ -721,7 +729,10 @@ fn consume_with_a_token_needs_no_daemon_and_releases_what_it_cannot_post() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(String::from_utf8_lossy(&out.stdout).starts_with("replied: "));
+    let line: Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stdout)));
+    assert_eq!(line["outcome"], "reply", "{line}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("claude: working"));
     let r = d.report(&tid);
     assert_eq!(r["state"], "open");
     assert_eq!(
@@ -732,6 +743,7 @@ fn consume_with_a_token_needs_no_daemon_and_releases_what_it_cannot_post() {
     // The token reaches nothing but its consumer's calls.
     let out = clax(&elsewhere)
         .args(["queue", "consume", "--report", &tid, "--url", &d.base()])
+        .env("CLAX_CLAUDE_BIN", d.fake_claude())
         .env(
             "CLAX_CONSUMER_TOKEN",
             format!("cxk_{}.{}.nope", d.queue, d.queue),
@@ -774,4 +786,83 @@ fn consume_prints_its_prompt() {
     assert!(text.contains("`<report directory>/outcome.json`"), "{text}");
     assert!(text.contains("open a pull request"), "{text}");
     assert!(text.trim_end().ends_with("Use pnpm, not npm."), "{text}");
+}
+
+#[test]
+fn consume_without_claude_claims_nothing() {
+    let d = Daemon::start();
+    let tid = d.file("Invoice 4821", "The total is wrong");
+    d.queue(&["consumer", "add", "ci", "--auto"]);
+    let missing = d.dir.path().join("nowhere").join("claude");
+    let out = clax(&d.home())
+        .env("CLAX_CLAUDE_BIN", &missing)
+        .args(["queue", "consume", "--queue", &d.queue, "--once"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains(&*missing.to_string_lossy()), "{err}");
+    let r = d.report(&tid);
+    assert_eq!(r["state"], "open", "{r}");
+    assert_eq!(r["comments"].as_array().unwrap().len(), 1, "{r}");
+    let v = d.queue_json(&["consumer", "ls"]);
+    assert_eq!(v["consumers"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn consume_stops_claude_when_its_claim_is_gone_and_posts_nothing() {
+    let d = Daemon::start();
+    let tid = d.file("Invoice 4821", "The total is wrong");
+    d.queue(&["consumer", "add", "ci", "--auto"]);
+    let mut child = clax(&d.home())
+        .env("CLAX_CLAUDE_BIN", d.fake_claude())
+        .args(["queue", "consume", "--queue", &d.queue, "--report", &tid])
+        .args(["--renew-secs", "1", "--", "block"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _stop = Stop(child.id());
+    let err = BufReader::new(child.stderr.take().unwrap());
+    let (said, lines) = channel();
+    std::thread::spawn(move || {
+        for l in err.lines().map_while(Result::ok) {
+            let _ = said.send(l);
+        }
+    });
+    while !clax_testkit::recv_within("claude starts", &lines).contains("claude: working") {}
+    let r = d
+        .http()
+        .post(format!(
+            "{}/api/queues/{}/reports/{tid}/release",
+            d.base(),
+            d.queue
+        ))
+        .bearer_auth(d.token())
+        .json(&json!({}))
+        .send()
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let (exited, ended) = channel();
+    std::thread::spawn(move || {
+        let _ = exited.send(child.wait_with_output());
+    });
+    let out = clax_testkit::recv_within("consume exits", &ended).unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.starts_with("lost the claim: "), "{stdout}");
+    let r = d.report(&tid);
+    assert_eq!(r["state"], "open", "{r}");
+    assert!(r["fixes"].as_array().is_none_or(Vec::is_empty), "{r}");
+    let last = r["comments"].as_array().unwrap().last().unwrap().clone();
+    assert_ne!(last["author_name"], "ci", "{last}");
+}
+
+/// Ends process `0` (SIGTERM) when dropped, should a test fail first.
+struct Stop(u32);
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        let _ = Command::new("kill").arg(self.0.to_string()).status();
+    }
 }
