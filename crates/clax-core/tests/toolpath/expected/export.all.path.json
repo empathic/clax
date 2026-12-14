@@ -3600,7 +3600,7 @@
               "v": 1,
               "via": "shell"
             },
-            "description": "Sent report 01JB9T00000000000000000001 to no consumer",
+            "description": "Sent report 01JB9T00000000000000000001 to consumer 01JBQK00000000000000000001",
             "refs": [
               {
                 "href": "clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697/a/k3m9q2w8x1ab",

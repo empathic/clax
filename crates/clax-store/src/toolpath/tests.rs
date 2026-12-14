@@ -354,6 +354,20 @@ pub(super) fn segment(h: &History, closed: bool) -> String {
 const LAST_SEQ: i64 = 134;
 
 #[test]
+fn a_send_withholding_its_consumers_name_still_says_it_went_to_one() {
+    let h = history();
+    let at = h.rows.iter().position(|r| r.kind == "queue.send").unwrap();
+    let no_names = Redaction {
+        no_names: true,
+        ..Redaction::NONE
+    };
+    let steps = render_chain(&h.rows, &h.env, &no_names);
+    let text = steps[at]["meta"]["description"].as_str().unwrap();
+    assert!(!text.contains("no consumer"), "{text}");
+    assert!(!text.contains("ci-fixer"), "{text}");
+}
+
+#[test]
 fn a_cloudflare_token_change_is_not_called_a_model_key() {
     let h = history();
     let mut row = h
