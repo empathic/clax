@@ -18,10 +18,9 @@
 //! marked ([`refuse`]) and used no more, until a new sign-in replaces it.
 //!
 //! A client that signs in itself ([`PendingSignIn`]) keeps the device code
-//! it waits on in `pending.json`, and when it last put the approval page
-//! in front of the person in `asked.json` ([`held_off`]): an ask that was
-//! denied, or never answered, holds further asks to that origin off for
-//! [`HOLD_OFF_S`].
+//! it waits on in `pending.json`, and a sign-in the person denied in
+//! `asked.json` ([`held_off`]): it holds further asks to that origin off
+//! for [`HOLD_OFF_S`]. One never answered runs out and holds nothing off.
 //!
 //! Tokens and device codes are [`Secret`]s: nothing here prints or logs
 //! one.
@@ -532,8 +531,8 @@ struct Asked {
 }
 
 /// Until when the clients start no sign-in to `origin`, when one they
-/// started was denied or never answered less than [`HOLD_OFF_S`] before
-/// `now`; `None` when they may.
+/// started was denied less than [`HOLD_OFF_S`] before `now`; `None` when
+/// they may.
 pub fn held_off(home: &Home, origin: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     let path = dir(home, origin)?.join(ASKED);
     let a: Asked = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
@@ -541,9 +540,9 @@ pub fn held_off(home: &Home, origin: &str, now: DateTime<Utc>) -> Option<DateTim
     (a.version == FILE_VERSION && now < until).then_some(until)
 }
 
-/// Notes that a client put a sign-in to `origin` in front of the person at
-/// `now`: until it is approved ([`clear_hold_off`]), no other is started
-/// for [`HOLD_OFF_S`].
+/// Notes that the person denied a sign-in to `origin` at `now`: until one
+/// is approved ([`clear_hold_off`]), no other is started for
+/// [`HOLD_OFF_S`].
 ///
 /// # Errors
 /// The I/O error.

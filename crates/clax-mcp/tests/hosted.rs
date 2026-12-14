@@ -745,14 +745,15 @@ async fn a_denied_sign_in_holds_new_ones_off_for_a_day() {
         (&json!("dismissed"), &json!(false)),
         "{denied}"
     );
-    // No new approval page for a day, whichever tool asks.
+    // No new approval page for a day from the denial, whichever tool asks.
     let held = ok(&t, "connect_instance", ask.clone()).await;
     assert_eq!(held["status"], "not_now", "{held}");
     assert!(
         held["until"]
             .as_str()
             .unwrap()
-            .starts_with("2026-10-13T10:00:00")
+            .starts_with("2026-10-13T10:00:06"),
+        "{held}"
     );
     let url = format!("{}/a/7q3k9mzx2b4t", public.origin);
     let (v, failed) = call(&t, "read", json!({"url_or_id": url})).await;
@@ -764,6 +765,28 @@ async fn a_denied_sign_in_holds_new_ones_off_for_a_day() {
     let later = ok(&t, "connect_instance", ask).await;
     assert_eq!(later["status"], "open", "{later}");
     assert!(clax_core::hosted::PendingSignIn::load(&local.home, &public.origin).is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_nobody_answered_holds_nothing_off() {
+    let public = Public::new().await;
+    let local = TestServer::spawn().await;
+    let t = tools_with_public(&local, &public, "cc-10");
+    let ask = json!({"url_or_origin": public.origin, "timeout_s": 1});
+    let asked = ok(&t, "connect_instance", ask.clone()).await;
+    assert_eq!(asked["status"], "open", "{asked}");
+    let code = user_code(&local.home, &public.origin);
+    // The approval page was closed: the code runs out, and the next ask
+    // opens a new one.
+    public.clock.advance(clax_store::device::DEVICE_TTL_SECS + 1);
+    let again = ok(&t, "connect_instance", ask).await;
+    assert_eq!(
+        (&again["status"], &again["call_again"]),
+        (&json!("open"), &json!(true)),
+        "{again}"
+    );
+    assert!(again.get("opened").is_some(), "a new approval page: {again}");
+    assert_ne!(user_code(&local.home, &public.origin), code);
 }
 
 /// A fake hosted Clax at `origin`: `answer` gives each request's status,

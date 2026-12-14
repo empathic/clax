@@ -1,5 +1,6 @@
 //! `connect_instance`: an agent asks its person to connect another Clax
-//! instance and waits for the answer; the person answers in their browser.
+//! instance, says its code, and waits for the answer; the person answers in
+//! their browser.
 
 use clax_mcp::tools::{ClaxTools, ConnectInstanceArgs, Opener};
 use clax_testkit::TestServer;
@@ -22,29 +23,18 @@ async fn call(t: &ClaxTools, args: Value) -> (bool, Value) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn connect_instance_asks_once_and_waits_for_the_answer() {
+async fn connect_instance_asks_at_once_then_waits_for_the_answer() {
     let (local, clock) = TestServer::spawn_question_clock().await;
     let public = Public::new().await;
     let t = Arc::new(agent_tools(&local, "ci-1").await);
     let url = format!("{}/a/7q3k9mzx2b4t", public.origin);
-    // Unanswered within its wait: the agent is told to call again.
-    let asking = {
-        let (t, url) = (t.clone(), url.clone());
-        tokio::spawn(async move {
-            call(
-                &t,
-                json!({"url_or_origin": url, "reason": "to read the plan", "timeout_s": 1}),
-            )
-            .await
-        })
-    };
-    clock.wait_for(Duration::from_secs(1), 1).await;
-    clock.fire(Duration::from_secs(1));
-    let (err, v) = asking.await.unwrap();
+    // The call that asks ends at once, so the agent can say the code.
+    let ask = json!({"url_or_origin": url, "reason": "to read the plan", "timeout_s": 1});
+    let (err, v) = call(&t, ask.clone()).await;
     assert!(!err, "{v}");
     assert_eq!(
-        (&v["status"], &v["call_again"]),
-        (&json!("open"), &json!(true)),
+        (&v["status"], &v["call_again"], &v["waited_s"]),
+        (&json!("open"), &json!(true), &json!(0)),
         "{v}"
     );
     let id = v["request_id"].as_str().unwrap().to_string();
@@ -57,6 +47,23 @@ async fn connect_instance_asks_once_and_waits_for_the_answer() {
             && line.ends_with(&format!("/inbox?connect={id}")),
         "{v}"
     );
+    // The same call again waits; unanswered within its wait, it says to
+    // call again, with the same line.
+    let again = {
+        let t = t.clone();
+        tokio::spawn(async move { call(&t, ask).await })
+    };
+    clock.wait_for(Duration::from_secs(1), 1).await;
+    clock.fire(Duration::from_secs(1));
+    let (err, w) = again.await.unwrap();
+    assert!(!err, "{w}");
+    assert_eq!(
+        (&w["status"], &w["call_again"], &w["request_id"]),
+        (&json!("open"), &json!(true), &json!(id)),
+        "{w}"
+    );
+    assert_eq!(w["tell_terminal"], v["tell_terminal"], "{w}");
+    assert!(w.get("opened").is_none(), "{w}");
     // The person says Never, in their browser.
     let (s, a) = json_of(
         local
@@ -132,13 +139,8 @@ async fn connect_instance_opens_its_card_in_a_signed_in_browser() {
             .with_opener(Opener::Program(opener))
             .with_open_wait(Duration::from_secs(30)),
     );
-    let asking = {
-        let (t, url) = (t.clone(), format!("{}/a/7q3k9mzx2b4t", public.origin));
-        tokio::spawn(async move { call(&t, json!({"url_or_origin": url, "timeout_s": 1})).await })
-    };
-    clock.wait_for(Duration::from_secs(1), 1).await;
-    clock.fire(Duration::from_secs(1));
-    let (err, v) = asking.await.unwrap();
+    let url = format!("{}/a/7q3k9mzx2b4t", public.origin);
+    let (err, v) = call(&t, json!({"url_or_origin": url, "timeout_s": 1})).await;
     assert!(!err, "{v}");
     assert_eq!(v["opened"], true, "{v}");
     assert!(

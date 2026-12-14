@@ -431,9 +431,9 @@ You sign in once per hosted Clax, the first time something needs it, and
 the daemon publishes with the same sign-in. For clax.dev the approval page
 opens in your browser and the agent tells you the code that page shows:
 check that they match and approve, and the page you gave the agent opens.
-A sign-in you deny, or
-leave unanswered, is not offered again for a day; `clax remote add` still
-works. For any other address the agent asks with `connect_instance`:
+A sign-in you deny is not offered again for a day (`clax remote add`
+still works); one you leave unanswered runs out after 10 minutes, and the
+agent can ask again. For any other address the agent asks with `connect_instance`:
 
 1. Your browser opens on the request: "Let <agent> work on <name>?", with
    the agent's reason, the page, and the code the other instance will

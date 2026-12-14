@@ -1481,8 +1481,9 @@ the local daemon. Pi's tools do not: they use **Remote artifacts**, below.
   sign-in, so a later call polls the same code (`POST
   /api/hosted/device/token`) for as long as `ask` waits, `sign_in_pending`
   while the person has not decided, and opens no second page.
-  One that was denied, or never answered, holds new ones to that origin
-  off for 24 hours (`sign_in_held_off`). For any other address the tools
+  One that was denied holds new ones to that origin off for 24 hours
+  (`sign_in_held_off`); one never answered runs out after 10 minutes, and
+  the next call starts another. For any other address the tools
   answer `remote_sign_in_required`, and `connect_instance` asks the
   person in their own Clax (**Connection requests**).
 
@@ -1720,7 +1721,9 @@ naming the code it shows; call again with the same arguments),
 not be started or polled is the error `sign_in_failed`, with `origin`.
 
 For any other address, the MCP tool `connect_instance {url_or_origin |
-request_id, reason?, timeout_s?}` posts the request and
+request_id, reason?, timeout_s?}` posts the request and returns at once,
+`open` with `request_id`, so the agent can write its `tell_terminal` line
+in chat. A call with that `request_id`, or the same address again,
 waits for its answer in polls of at
 most 50 s (up to `timeout_s`: 600 by default, 50 under Codex), returning
 the route's answer with `waited_s` and `call_again`; while it is open,

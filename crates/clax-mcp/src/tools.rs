@@ -1603,7 +1603,7 @@ impl SignedIn {
             SignedIn::HeldOff(until) => (
                 "sign_in_held_off",
                 format!(
-                    "A sign-in on {origin} was denied or not answered, so no new one is started for a day. {by_hand}"
+                    "A sign-in on {origin} was denied, so no new one is started for a day. {by_hand}"
                 ),
                 json!({"call_again": false, "until": until}),
             ),
@@ -1914,8 +1914,9 @@ impl ClaxTools {
     /// and waits up to `wait_s` for the person's approval on its own page.
     /// A sign-in that still waits ([`clax_core::hosted::PendingSignIn`]) is
     /// waited on again; a new one opens the approval page in the person's
-    /// browser, once, and no other is started for
-    /// [`clax_core::hosted::HOLD_OFF_S`] unless the person approves it.
+    /// browser, once. After one the person denied, no other is started for
+    /// [`clax_core::hosted::HOLD_OFF_S`]; one never answered runs out and
+    /// holds nothing off.
     /// Approving opens `page` when it is a page there ([`approval_url`]).
     /// A new sign-in answers at once, still waiting, with the page's code
     /// for the agent to say; no result names the page's address or the
@@ -1947,10 +1948,7 @@ impl ClaxTools {
                     Ok(p) => p,
                     Err(e) => return SignedIn::Failed(e),
                 };
-                if let Err(e) = p
-                    .save(home)
-                    .and_then(|()| signin::hold_off(home, origin, now))
-                {
+                if let Err(e) = p.save(home) {
                     return SignedIn::Failed(format!("the sign-in could not be kept: {e}"));
                 }
                 let url = approval_url(&p.verification_url, page);
@@ -1974,6 +1972,7 @@ impl ClaxTools {
                 Polled::Waiting => {}
                 Polled::Denied => {
                     PendingSignIn::remove(home, origin);
+                    let _ = signin::hold_off(home, origin, self.clock.now());
                     return SignedIn::Denied;
                 }
                 Polled::Expired => {
@@ -4405,9 +4404,22 @@ impl ClaxTools {
             .await
     }
 
+    /// Adds to `out`, an open request's result, its page's `url` and the
+    /// line to write in chat (`tell_terminal`, [`connect_line`]).
+    fn open_request_line(&self, out: &mut Value, id: &str) {
+        let url = format!("{}/inbox?connect={id}", self.browser_base());
+        out["tell_terminal"] = json!(connect_line(
+            out["name"].as_str().unwrap_or("the instance"),
+            out["user_code"].as_str(),
+            &url
+        ));
+        out["url"] = json!(url);
+    }
+
     /// `connect_instance` (spec 2026-10-29-remote-instances §3): asks the
-    /// person to connect the Clax instance `url_or_origin` is on (or keeps
-    /// waiting on `request_id`), then waits for their answer up to
+    /// person to connect the Clax instance `url_or_origin` is on, and
+    /// answers at once with the open request; a call with its `request_id`,
+    /// or a second with the same address, waits for their answer up to
     /// `timeout_s` ([`DaemonClient::remote_request_wait_up_to`]).
     async fn do_connect_instance(&self, a: ConnectInstanceArgs) -> Outcome {
         // The public Clax, and a hosted Clax this machine is signed in to
@@ -4439,7 +4451,6 @@ impl ClaxTools {
             .timeout_s
             .unwrap_or_else(|| default_ask_wait(&session.harness))
             .clamp(MIN_WAIT_S, max_ask_wait(&session.harness));
-        let mut opened = None;
         let id = match (a.url_or_origin.as_deref(), a.request_id) {
             (Some(url), None) => {
                 let v = self
@@ -4457,20 +4468,38 @@ impl ClaxTools {
                     return Ok(out);
                 }
                 let id = v["request"]["id"].as_str().unwrap_or_default().to_string();
-                {
+                let asked_before = {
                     let mut pages = self.connect_pages.lock().expect("connect_pages lock");
-                    pages.insert(id.clone(), url.to_string());
+                    let before = pages.insert(id.clone(), url.to_string()).is_some();
                     while pages.len() > ASK_SURFACE_CAP {
                         pages.pop_first();
                     }
+                    before
+                };
+                if !asked_before {
+                    // The request's own page opens in the person's browser,
+                    // signed in to this Clax, when it is made: no terminal
+                    // step. The call ends here, so the agent can write the
+                    // code in chat; its next call waits.
+                    let card = format!("/inbox?connect={id}");
+                    let opened = self
+                        .open_url(&format!("{}{card}", self.browser_base()), Some(&card))
+                        .await;
+                    let mut out = json!({
+                        "request_id": id,
+                        "status": "open",
+                        "origin": v["request"]["origin"],
+                        "name": v["request"]["name"],
+                        "call_again": true,
+                        "waited_s": 0,
+                        "opened": opened,
+                    });
+                    if let Some(code) = v["user_code"].as_str() {
+                        out["user_code"] = json!(code);
+                    }
+                    self.open_request_line(&mut out, &id);
+                    return Ok(out);
                 }
-                // The request's own page opens in the person's browser,
-                // signed in to this Clax, when it is made: no terminal step.
-                let card = format!("/inbox?connect={id}");
-                opened = Some(
-                    self.open_url(&format!("{}{card}", self.browser_base()), Some(&card))
-                        .await,
-                );
                 id
             }
             (None, Some(id)) if clax_core::is_ulid(&id) => id,
@@ -4493,17 +4522,8 @@ impl ClaxTools {
             })?;
         let mut out = v.clone();
         out["waited_s"] = json!(started.elapsed().as_secs());
-        if let Some(opened) = opened {
-            out["opened"] = json!(opened);
-        }
         if v["status"] == "open" {
-            let url = format!("{}/inbox?connect={id}", self.browser_base());
-            out["tell_terminal"] = json!(connect_line(
-                v["name"].as_str().unwrap_or("the instance"),
-                v["user_code"].as_str(),
-                &url
-            ));
-            out["url"] = json!(url);
+            self.open_request_line(&mut out, &id);
         } else {
             let page = self
                 .connect_pages
@@ -5785,7 +5805,7 @@ impl ClaxTools {
     }
 
     #[tool(
-        description = "Ask the person to connect this Clax to another Clax instance, so you can work on a page there (a `url_or_id` another tool refused with `remote_sign_in_required`). Pass `url_or_origin` (the page's URL, or the instance's origin) and a short `reason`; the request opens in the person's browser (and shows in their inbox and in your thread), and they approve on the other instance, or answer Not now or Never. Waits for the answer (up to `timeout_s`): `status` is `connected` (with `remote`, and for an artifact's URL `watch`: you are watching it, so you show there and what is sent to you there reaches you; call the refused tool again), `dismissed`, `muted`, `not_now` (with `until`), `expired`, or `open` with `call_again` (call again with `request_id`; write the `tell_terminal` line in chat: it links the request and names the code the instance's approval page will show, for the person to compare). When `open` has no `request_id`, the person is answering on the instance's own approval page and no card is shown here (clax.dev, where these tools reach it directly): its `tell_terminal` line names the code that page shows, for the person to compare; write it in chat, then call again with the same arguments. You never see a token.",
+        description = "Ask the person to connect this Clax to another Clax instance, so you can work on a page there (a `url_or_id` another tool refused with `remote_sign_in_required`). Pass `url_or_origin` (the page's URL, or the instance's origin) and a short `reason`; the request opens in the person's browser (and shows in their inbox and in your thread), and they approve on the other instance, or answer Not now or Never. The call that asks returns at once, `status` `open` with `call_again`: write its `tell_terminal` line in chat (it links the request and names the code the instance's approval page will show, for the person to compare), then call again with `request_id`, which waits for the answer (up to `timeout_s`): `status` is `connected` (with `remote`, and for an artifact's URL `watch`: you are watching it, so you show there and what is sent to you there reaches you; call the refused tool again), `dismissed`, `muted`, `not_now` (with `until`), `expired`, or `open` with `call_again` again. When `open` has no `request_id`, the person is answering on the instance's own approval page and no card is shown here (clax.dev, where these tools reach it directly): its `tell_terminal` line names the code that page shows, for the person to compare; write it in chat, then call again with the same arguments. You never see a token.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
