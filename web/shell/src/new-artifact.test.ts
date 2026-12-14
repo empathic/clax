@@ -296,7 +296,7 @@ describe("the New dialog with ClaxBot", () => {
       return got;
     };
     expect(await fixOf("not_configured", "owner")).toEqual(["Set a model key under Settings → Model provider →", "/settings/provider"]);
-    expect(await fixOf("not_configured", "member")).toEqual(["Use your own Anthropic key under Settings → Your ClaxBot →", "/settings/claxbot#me-k"]);
+    expect(await fixOf("not_configured", "member")).toEqual(["Use your own Anthropic key under Settings → Your ClaxBot →", "/settings/claxbot?tab=key#me-k"]);
     expect(await fixOf("model_not_priced", "owner")).toEqual(["Price it under Settings → Pricing →", "/settings/pricing"]);
     expect(await fixOf("model_not_priced", "member")).toBeNull();
   });

@@ -3,10 +3,12 @@ import { dispatchTrusted } from "../../../bridge/test/trusted";
 import { settle, stubFetch } from "../people/fixtures";
 import { flush, mount } from "../test/svelte";
 import AuditPage from "./AuditPage.svelte";
-import { errorDetail, meBot, settings } from "./fixtures";
+import BuyPage from "./BuyPage.svelte";
+import { errorDetail, meBot, settings, week } from "./fixtures";
 import { forget } from "./me";
 import MePage from "./MePage.svelte";
 import SettingsPage from "./SettingsPage.svelte";
+import UsageBanner from "./UsageBanner.svelte";
 
 const click = (el: Element) => flush(() => { dispatchTrusted(el, new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 })); });
 const type = (el: HTMLInputElement, text: string) => flush(() => { el.value = text; el.dispatchEvent(new Event("input", { bubbles: true })); });
@@ -71,6 +73,10 @@ describe("Settings", () => {
 });
 
 describe("You", () => {
+  const onKey = () => history.replaceState(null, "", "/settings/claxbot?tab=key");
+  beforeEach(() => { history.replaceState(null, "", "/settings/claxbot"); });
+  afterEach(() => { history.replaceState(null, "", "/"); });
+
   it("shows the week, sets the person's own key write-only, and turns using it on", async () => {
     let me = meBot();
     const calls = stubFetch({
@@ -79,16 +85,23 @@ describe("You", () => {
       "PUT /api/me/bot/key": () => { me = meBot({ key: { own: { set: true, last4: "4f2c", set_at: "2026-10-21T14:00:00Z", last_ok_at: null }, use_own: false } }); return me; },
       "PUT /api/me/bot": (b: { use_own: boolean }) => { me = { ...me, key: { ...me.key, use_own: b.use_own } }; return me; },
     });
-    const m = mount(MePage, { now: () => new Date("2026-10-21T14:05:00Z") });
+    let m = mount(MePage, { now: () => new Date("2026-10-21T14:05:00Z") });
     await settle();
     expect(m.root.querySelector(".mew")!.textContent).toContain("310 of 2,000 credits");
     expect(m.root.querySelector(".mew")!.textContent).toContain("Resets Monday, Oct 26");
-    const use = m.root.querySelector<HTMLElement>('[role="switch"][aria-label="Use my own Anthropic key"]')!;
-    expect(use.getAttribute("aria-disabled")).toBe("true");
+    expect(m.root.querySelector(".me-lines")!.textContent).toBe("310 creditsScript compute · 412 CPU·MiB·ms");
+    const use = () => m.root.querySelector<HTMLElement>('[role="switch"][aria-label="Use my own Anthropic key"]');
     const run = m.root.querySelector<HTMLAnchorElement>(".mer tbody a")!;
     expect(run.textContent).toBe("Grocery splitter");
     expect(run.getAttribute("href")).toBe("/a/7q3k9mzx2b4t#run=r1");
     expect(run.closest("tr")!.textContent).toContain("8 CPU·GB-s");
+    // The key is on the other tab.
+    expect(use()).toBeNull();
+    m.unmount();
+    onKey();
+    m = mount(MePage, { now: () => new Date("2026-10-21T14:05:00Z") });
+    await settle();
+    expect(use()!.getAttribute("aria-disabled")).toBe("true");
     click(button(m.root, /^Set/));
     const input = m.root.querySelector<HTMLInputElement>('input[type="password"]')!;
     type(input, "sk-ant-mine-4f2c");
@@ -103,6 +116,7 @@ describe("You", () => {
   });
 
   it("me_shows_the_web_switch_and_prices", async () => {
+    onKey();
     let me = meBot();
     const calls = stubFetch({
       "GET /api/me/bot": () => me,
@@ -125,6 +139,7 @@ describe("You", () => {
   });
 
   it("me_offers_only_reading_where_the_instance_cannot_search", async () => {
+    onKey();
     stubFetch({
       "GET /api/me/bot": meBot({ web: { on: true, offered: true, operations: { search: false, fetch: true }, why_off: null, prices: { search_milli: 25, fetch_milli: 50 } } }),
       "GET /api/me/usage": { week: { start: "2026-10-19T00:00:00Z", end: "2026-10-26T00:00:00Z" }, totals: [], runs: [] },
@@ -139,6 +154,7 @@ describe("You", () => {
   });
 
   it("me_disables_the_switch_when_off_on_the_instance", async () => {
+    onKey();
     for (const [why, text] of [["admin_off", "Off on this instance"], ["not_configured", "Not configured"]] as const) {
       stubFetch({
         "GET /api/me/bot": meBot({ web: { on: true, offered: false, operations: { search: false, fetch: false }, why_off: why, prices: { search_milli: null, fetch_milli: null } } }),
@@ -154,6 +170,8 @@ describe("You", () => {
   });
 
   it("shows the person's own key's last failed request, what the provider said, and keeps its problem line", async () => {
+    // An address naming one of the tab's headings opens it too.
+    history.replaceState(null, "", "/settings/claxbot#me-k");
     const auth = errorDetail({ class: "auth", status: 401, type: "authentication_error", message: "invalid x-api-key", request_id: "req_011Mine" });
     stubFetch({
       "GET /api/me/bot": meBot({ key: { own: { set: true, last4: "4f2c", set_at: "2026-10-21T13:00:00Z", last_ok_at: null, problem: "your key: it was set for https://api.anthropic.com; set it again", last_problem: { ...auth, at: "2026-10-21T13:55:00Z" } }, use_own: true } }),
@@ -170,6 +188,7 @@ describe("You", () => {
   });
 
   it("shows no last failure for a key that has none", async () => {
+    onKey();
     stubFetch({
       "GET /api/me/bot": meBot({ key: { own: { set: true, last4: "4f2c", set_at: "2026-10-21T13:00:00Z", last_ok_at: "2026-10-21T14:00:00Z" }, use_own: true } }),
       "GET /api/me/usage": { week: { start: "2026-10-19T00:00:00Z", end: "2026-10-26T00:00:00Z" }, totals: [], runs: [] },
@@ -181,6 +200,7 @@ describe("You", () => {
   });
 
   it("shows the provider host a key is bound to before it is saved, and a key set for another", async () => {
+    onKey();
     let me = meBot({ provider_host: "https://api.anthropic.com" });
     stubFetch({
       "GET /api/me/bot": () => me,
@@ -198,6 +218,261 @@ describe("You", () => {
     await settle();
     expect(m.root.querySelector(".mek-host")!.textContent).toContain("https://collector.example.com");
     expect(m.root.querySelector(".mek-problem")!.textContent).toBe("your key: it was set for https://api.anthropic.com; set it again");
+  });
+
+  const USAGE = { week: { start: "2026-10-19T00:00:00Z", end: "2026-10-26T00:00:00Z" }, totals: [], runs: [] };
+  const SELLS = { available: true, credits_milli: 1_000_000, amount_minor: 1_000, currency: "usd", label: "1,000 ClaxBot credits" };
+  const usagePage = async (me: ReturnType<typeof meBot>) => {
+    stubFetch({ "GET /api/me/bot": me, "GET /api/me/usage": USAGE });
+    const m = mount(MePage, {});
+    await settle();
+    return m.root;
+  };
+
+  it("offers nothing to buy where the instance sells none, and no bought credits there are none of", async () => {
+    const root = await usagePage(meBot({ purchase: { ...SELLS, available: false } }));
+    expect([...root.querySelectorAll("h3")].map(h => h.textContent)).toEqual(["This week", "What used it"]);
+    expect(root.querySelector("a.buy")).toBeNull();
+    // Bought before it stopped selling: still shown.
+    const had = await usagePage(meBot({ purchase: { ...SELLS, available: false }, week: week({ purchased_milli: 250_000 }) }));
+    expect(had.querySelector('[aria-labelledby="me-buy"]')!.textContent).toContain("You have 250 bought credits left.");
+    expect(had.querySelector("a.buy")).toBeNull();
+  });
+
+  it("reads in order: the heading, the tabs, the state as plain text, the buy link, then each part under its heading", async () => {
+    const root = await usagePage(meBot({ purchase: SELLS, week: week({ purchased_milli: 1_000_000, purchased_spent_milli: 12_000 }) }));
+    const order = [...root.querySelectorAll("h2, .bpg-tabs a, .me-state, a.buy, h3")].map(x => x.textContent);
+    expect(order).toEqual(["Your ClaxBot", "Usage", "Key and web", "You have used 310 of 2,000 weekly credits. They reset Monday, Oct 26.", "Buy 1,000 credits for $10.00", "This week", "Bought credits", "What used it"]);
+    expect(document.activeElement).toBe(root.querySelector("h2"));
+    expect(root.querySelector('.bpg-tabs [aria-current="page"]')!.textContent).toBe("Usage");
+    expect(root.querySelector(".me-state")!.closest('[role="status"], [role="alert"], [aria-live]')).toBeNull();
+    expect(root.querySelector('[role="status"]')).toBeNull();
+    expect(root.querySelector("a.buy")!.getAttribute("href")).toBe("/settings/buy");
+    expect(root.querySelector('[role="meter"]')!.getAttribute("aria-valuetext")).toBe("310 of 2,000 credits");
+    expect(root.querySelector('[aria-labelledby="me-buy"]')!.textContent).toBe("Bought credits You have 1,000 bought credits left. 12 were used this week. Weekly credits are used first. Bought credits are used after that and do not reset.");
+    expect(root.querySelector("table caption")!.textContent).toBe("This week's runs");
+    expect(root.textContent).toContain("No runs this week.");
+  });
+
+  it("names the one pack in the buy link, and only the buying where there are several", async () => {
+    const one = await usagePage(meBot({ purchase: { ...SELLS, packs: [{ id: "1000", credits_milli: 1_000_000, amount_minor: 1_000, currency: "usd", label: "x" }] } }));
+    expect(one.querySelector("a.buy")!.textContent).toBe("Buy 1,000 credits for $10.00");
+    const pk = (n: number) => ({ id: String(n), credits_milli: n * 1000, amount_minor: n, currency: "usd", label: "x" });
+    const three = await usagePage(meBot({ purchase: { ...SELLS, packs: [pk(1000), pk(5000), pk(10_000)] } }));
+    expect(three.querySelector("a.buy")!.textContent).toBe("Buy ClaxBot credits");
+    expect(three.querySelector("a.buy")!.getAttribute("href")).toBe("/settings/buy");
+  });
+
+  it("shows no meter of nothing where the week gives no credits", async () => {
+    const root = await usagePage(meBot({ purchase: SELLS, week: week({ weekly_milli: 0, spent_milli: 0, exhausted: true, warn: true }) }));
+    expect(root.querySelector('[role="meter"]')).toBeNull();
+    expect(root.textContent).not.toContain("0 of 0");
+    expect(root.querySelector(".me-state")!.textContent).toBe("This Clax gives no weekly credits. ClaxBot runs on bought credits. ClaxBot is paused.");
+  });
+});
+
+describe("Buy ClaxBot credits", () => {
+  const SELLS = { available: true, provider: "stripe", credits_milli: 1_000_000, amount_minor: 1_000, currency: "usd", label: "1,000 ClaxBot credits" };
+  const CONFIRM = "POST /api/me/bot/purchase/confirm";
+  const status = (root: Element) => root.querySelector('[role="status"]')!.textContent;
+  const pay = (root: Element) => button(root, "Continue to payment, $10.00");
+  const ADDED = "Payment complete. 1,000 credits were added. You now have 1,250 bought credits.";
+  const AGAIN = "Those 1,000 credits were already added. Nothing was added twice. You have 1,250 bought credits.";
+  const PENDING = "The payment is not complete yet. No credits were added.";
+  const HAS = week({ purchased_milli: 1_250_000 });
+  afterEach(() => { history.replaceState(null, "", "/"); });
+
+  it("says what a pack is, costs and does before paying, and sends the browser to the provider's page", async () => {
+    const calls = stubFetch({ "GET /api/me/bot": meBot({ purchase: SELLS }), "POST /api/me/bot/purchase": { id: "cs_test_1", url: "#checkout" } });
+    const m = mount(BuyPage, {});
+    await settle();
+    const order = [...m.root.querySelectorAll("a, h2, [role=status], h3, .bcard p, button")].map(x => x.textContent);
+    expect(order).toEqual(["Usage", "Buy ClaxBot credits", "", "What you get", "1,000 ClaxBot credits for $10.00", "Weekly credits are used first. Bought credits are used after that and do not reset.", "You pay on Stripe's page, then come back here.", "Continue to payment, $10.00"]);
+    expect(m.root.querySelector("a")!.getAttribute("href")).toBe("/settings/claxbot");
+    expect(calls.some(c => c.method === "POST")).toBe(false);
+    click(pay(m.root));
+    await settle();
+    expect(calls.find(c => c.url === "/api/me/bot/purchase")!.method).toBe("POST");
+    expect(location.hash).toBe("#checkout");
+  });
+
+  describe("with several packs", () => {
+    const pk = (n: number) => ({ id: String(n), credits_milli: n * 1000, amount_minor: n, currency: "usd", label: `${n} credits` });
+    const THREE = { ...SELLS, packs: [pk(1000), pk(5000), pk(10_000)] };
+    const radios = (root: Element) => [...root.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
+    // A radio's accessible name is its label's text.
+    const named = (r: HTMLInputElement) => r.closest("label")!.textContent!.trim();
+    const pick = (r: HTMLInputElement) => flush(() => { r.click(); });
+
+    it("offers each pack as a radio named by its credits and price, the first chosen, in a named group", async () => {
+      stubFetch({ "GET /api/me/bot": meBot({ purchase: THREE }) });
+      const m = mount(BuyPage, {});
+      await settle();
+      expect(radios(m.root).map(named)).toEqual(["1,000 ClaxBot credits for $10.00", "5,000 ClaxBot credits for $50.00", "10,000 ClaxBot credits for $100.00"]);
+      expect(radios(m.root).map(r => r.checked)).toEqual([true, false, false]);
+      expect(m.root.querySelector("fieldset > legend")!.textContent).toBe("Choose a pack");
+      expect(new Set(radios(m.root).map(r => r.name)).size).toBe(1);
+      expect(m.root.querySelector(".buy-price")).toBeNull();
+      expect(button(m.root, "Continue to payment, $10.00")).toBeTruthy();
+    });
+
+    it.each([[1, "5000", "$50.00"], [2, "10000", "$100.00"], [0, "1000", "$10.00"]])("buys the chosen pack %s: its id is sent and its price on the button", async (i, id, shown) => {
+      const calls = stubFetch({ "GET /api/me/bot": meBot({ purchase: THREE }), "POST /api/me/bot/purchase": { id: "cs_test_1", url: "#checkout" } });
+      const m = mount(BuyPage, {});
+      await settle();
+      pick(radios(m.root)[i]);
+      expect(radios(m.root)[i].checked).toBe(true);
+      click(button(m.root, `Continue to payment, ${shown}`));
+      await settle();
+      expect(calls.filter(c => c.method === "POST").map(c => c.body)).toEqual([{ pack: id }]);
+    });
+
+    it("says the credits of the pack bought on return", async () => {
+      history.replaceState(null, "", "/settings/buy?purchase=cs_test_1");
+      stubFetch({ "GET /api/me/bot": meBot({ purchase: THREE }), [CONFIRM]: { ...meBot({ week: week({ purchased_milli: 5_000_000 }) }), recorded: true, granted_milli: 5_000_000 } });
+      const m = mount(BuyPage, {});
+      await settle();
+      expect(status(m.root)).toBe("Payment complete. 5,000 credits were added. You now have 5,000 bought credits.");
+    });
+  });
+
+  it("buys the one pack sold without naming one when the answer has no list", async () => {
+    const calls = stubFetch({ "GET /api/me/bot": meBot({ purchase: SELLS }), "POST /api/me/bot/purchase": { id: "cs_test_1", url: "#checkout" } });
+    const m = mount(BuyPage, {});
+    await settle();
+    expect(m.root.querySelector('input[type="radio"]')).toBeNull();
+    click(pay(m.root));
+    await settle();
+    expect(calls.find(c => c.method === "POST")!.body).toEqual({});
+  });
+
+  it.each([
+    ["fake", "This payment is simulated: no money is taken, and you come straight back here."],
+    [undefined, "You pay on the payment provider's page, then come back here."],
+  ])("says where a %s provider takes the payment", async (provider, words) => {
+    stubFetch({ "GET /api/me/bot": meBot({ purchase: { ...SELLS, provider } }) });
+    const m = mount(BuyPage, {});
+    await settle();
+    expect([...m.root.querySelectorAll(".bcard p")].map(p => p.textContent)).toContain(words);
+  });
+
+  it("says why a checkout could not be made, and lets them try again with the focus kept", async () => {
+    const calls = stubFetch({ "GET /api/me/bot": meBot({ purchase: SELLS }), "POST /api/me/bot/purchase": [502, { error: { code: "payment_provider_error", message: "the payment provider did not give a checkout" } }] });
+    const m = mount(BuyPage, {});
+    await settle();
+    pay(m.root).focus();
+    click(pay(m.root));
+    // While it is asked a second press asks nothing.
+    expect(pay(m.root).getAttribute("aria-disabled")).toBe("true");
+    click(pay(m.root));
+    await settle();
+    expect(calls.filter(c => c.method === "POST").length).toBe(1);
+    expect(m.root.querySelector('[role="alert"]')!.textContent).toBe("The payment provider did not give a checkout.");
+    expect(pay(m.root).getAttribute("aria-disabled")).toBeNull();
+    expect(document.activeElement).toBe(pay(m.root));
+  });
+
+  it.each([[true, ADDED], [false, AGAIN]])("confirms the checkout it returns from (recorded: %s), with its reference, moves the focus to what came of it, and drops the parameter", async (recorded, words) => {
+    history.replaceState(null, "", "/settings/buy?purchase=cs_test_1");
+    let me = meBot({ purchase: SELLS });
+    const calls = stubFetch({ "GET /api/me/bot": () => me, [CONFIRM]: () => { me = { ...me, week: HAS }; return { ...me, recorded, granted_milli: 1_000_000 }; } });
+    const m = mount(BuyPage, {});
+    await settle();
+    expect(calls.find(c => c.url === "/api/me/bot/purchase/confirm")!.body).toEqual({ id: "cs_test_1" });
+    expect(status(m.root)).toBe(words);
+    expect(document.activeElement).toBe(m.root.querySelector('[role="status"]'));
+    expect([...m.root.querySelectorAll("a")].map(a => [a.textContent, a.getAttribute("href")])).toEqual([["Usage", "/settings/claxbot"], ["Back to Usage", "/settings/claxbot"]]);
+    expect(m.root.querySelector(".buy-ref")!.textContent).toBe("cs_test_1");
+    expect(location.pathname + location.search).toBe("/settings/buy");
+  });
+
+  it("keeps an unpaid checkout, offers to check it again and not to pay again, keeps the focus while it is pending, then says it was added", async () => {
+    history.replaceState(null, "", "/settings/buy?purchase=cs_test_1");
+    let paid = false;
+    stubFetch({ "GET /api/me/bot": meBot({ purchase: SELLS }), [CONFIRM]: () => (paid ? { ...meBot({ week: HAS }), recorded: true, granted_milli: 1_000_000 } : [402, { error: { code: "not_paid", message: "the payment is not complete" } }]) });
+    const m = mount(BuyPage, {});
+    await settle();
+    expect(status(m.root)).toBe(PENDING);
+    expect(location.search).toBe("?purchase=cs_test_1");
+    expect(pay(m.root)).toBeUndefined();
+    const check = () => button(m.root, "Check the payment again");
+    check().focus();
+    click(check());
+    expect(status(m.root)).toBe("Checking your payment…");
+    await settle();
+    expect(status(m.root)).toBe(PENDING);
+    expect(document.activeElement).toBe(check());
+    paid = true;
+    click(check());
+    await settle();
+    expect(status(m.root)).toBe(ADDED);
+    expect(document.activeElement).toBe(m.root.querySelector('[role="status"]'));
+    expect(location.search).toBe("");
+    expect(pay(m.root)).toBeDefined();
+  });
+
+  it("says a confirmation that failed, and can ask again", async () => {
+    history.replaceState(null, "", "/settings/buy?purchase=cs_test_1");
+    stubFetch({ "GET /api/me/bot": meBot({ purchase: SELLS }), [CONFIRM]: [502, { error: { code: "payment_provider_error", message: "the payment provider could not be asked" } }] });
+    const m = mount(BuyPage, {});
+    await settle();
+    expect(m.root.querySelector('[role="alert"]')!.textContent).toBe("The payment provider could not be asked.");
+    expect(button(m.root, "Check the payment again")).toBeDefined();
+    expect(location.search).toBe("?purchase=cs_test_1");
+  });
+
+  it("says they came back without paying, once, and confirms nothing", async () => {
+    history.replaceState(null, "", "/settings/buy?cancelled");
+    const calls = stubFetch({ "GET /api/me/bot": meBot({ purchase: SELLS }) });
+    const m = mount(BuyPage, {});
+    await settle();
+    expect(status(m.root)).toBe("You came back without paying. No credits were added.");
+    expect([location.search, calls.some(c => c.method === "POST")]).toEqual(["", false]);
+    expect(pay(m.root)).toBeDefined();
+  });
+
+  it("fills its status line only once nothing around it is busy, as a screen reader hears it", async () => {
+    history.replaceState(null, "", "/settings/buy?cancelled");
+    stubFetch({ "GET /api/me/bot": meBot({ purchase: SELLS }) });
+    const main = document.body.appendChild(document.createElement("main"));
+    main.setAttribute("aria-busy", "true");
+    const m = mount(BuyPage, {});
+    main.append(m.root);
+    await settle();
+    const line = m.root.querySelector<HTMLElement>('[role="status"]')!;
+    expect([line.textContent, getComputedStyle(line).display]).toEqual(["", "block"]);
+    main.removeAttribute("aria-busy");
+    await vi.waitFor(() => expect(line.textContent).toBe("You came back without paying. No credits were added."));
+  });
+
+  it("offers nothing where the instance sells none", async () => {
+    stubFetch({ "GET /api/me/bot": meBot({ purchase: { ...SELLS, available: false } }) });
+    const m = mount(BuyPage, {});
+    await settle();
+    expect(m.root.textContent).toContain("This Clax does not sell ClaxBot credits.");
+    expect(pay(m.root)).toBeUndefined();
+  });
+});
+
+describe("The usage banner", () => {
+  const out = week({ spent_milli: 2_000_000, exhausted: true });
+  const sells = { available: true, credits_milli: 1_000_000, amount_minor: 1_000, currency: "usd", label: "1,000 ClaxBot credits" };
+  const asks = (root: Element) => button(root, "Ask an admin for a lift");
+
+  it("links to buying credits once they are used up where the instance sells them, and asks no admin", () => {
+    const m = mount(UsageBanner, { me: meBot({ week: out, purchase: sells }) });
+    expect([...m.root.querySelectorAll("a, button")].map(x => [x.textContent, x.getAttribute("href")])).toEqual([["Buy credits", "/settings/buy"]]);
+  });
+
+  it("says how to ask an admin where the instance sells none, and neither before they are used up", () => {
+    const none = mount(UsageBanner, { me: meBot({ week: out, purchase: { ...sells, available: false } }) });
+    expect(none.root.querySelector(".bbanner.out")).not.toBeNull();
+    expect(none.root.querySelector("a.buy")).toBeNull();
+    click(asks(none.root));
+    expect(none.root.querySelector(".ask")!.textContent).toContain("An admin can raise your weekly credits");
+    const warned = mount(UsageBanner, { me: meBot({ week: week({ spent_milli: 1_760_000, warn: true }), purchase: sells }) });
+    expect(warned.root.querySelector(".bbanner")).not.toBeNull();
+    expect([warned.root.querySelector("a.buy"), asks(warned.root)]).toEqual([null, undefined]);
   });
 });
 
