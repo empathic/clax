@@ -57,7 +57,11 @@ mod api_claxbot;
 #[cfg(any(not(clax_split), clax_split = "api_claxbot_payment_contract"))]
 mod api_claxbot_packs;
 #[cfg(any(not(clax_split), clax_split = "api_claxbot_payment_contract"))]
+mod api_claxbot_pay_states;
+#[cfg(any(not(clax_split), clax_split = "api_claxbot_payment_contract"))]
 mod api_claxbot_payment_contract;
+#[cfg(any(not(clax_split), clax_split = "api_claxbot_purchase"))]
+mod api_claxbot_purchase;
 #[cfg(any(not(clax_split), clax_split = "api_claxbot_run"))]
 mod api_claxbot_run;
 #[cfg(any(not(clax_split), clax_split = "api_client_imports"))]

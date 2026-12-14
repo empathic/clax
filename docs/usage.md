@@ -280,7 +280,7 @@ the screens that are theirs.
 | You | Account | Who this browser is signed in as, sign-in links for your other devices, your devices, signing out (a hosted Clax) |
 | | Agents & machines | Your agents and the machines they run on, what each may do, who reaches them, and, on a hosted Clax, your agent tokens |
 | | Shared links | The pages shared by link and what each link allows (a hosted Clax) |
-| | Your ClaxBot | Your credits this week, your own model key, web access, your runs |
+| | Your ClaxBot | Usage: your credits this week, buying more where the instance sells them, your runs. Key and web: your own model key, web access |
 | | Confirmations | Whether confirming takes a passkey, and your passkeys (a Clax on your machine) |
 | People | People | The owner's: invites, connection requests, guests, each person's rights, machines and agents, revoked people |
 | | Roles & ClaxBot access | Admins', with ClaxBot: who is an admin, who may use ClaxBot, weekly credits |

@@ -793,9 +793,14 @@ impl Event<'_> {
                 .map(Obj::Person)
                 .or(Some(Obj::Install)),
             Some(K::ViewAudit | K::AdminProvider | K::AdminSettings) => Some(Obj::Install),
-            Some(K::AdminRole | K::AdminFlag | K::AdminCredits | K::BotRefused | K::MeWeb) => {
-                self.str("person").map(Obj::Person)
-            }
+            Some(
+                K::AdminRole
+                | K::AdminFlag
+                | K::AdminCredits
+                | K::CreditsPurchase
+                | K::BotRefused
+                | K::MeWeb,
+            ) => self.str("person").map(Obj::Person),
             Some(K::BotSurfaceRegistered) => self.str("registered_by").map(Obj::Person),
             Some(K::AdminKey) => Some(self.str("person").map_or(Obj::Install, Obj::Person)),
             Some(K::AdminCostLine) => self.str("line").map(Obj::CostLine),
@@ -1552,6 +1557,11 @@ impl Event<'_> {
                 credits(self.body.get("lift_from")),
                 credits(self.body.get("lift_to"))
             ),
+            Some(K::CreditsPurchase) => format!(
+                "Person {} bought {} credits",
+                self.show("person"),
+                credits(self.body.get("credits_milli"))
+            ),
             Some(K::AdminSettings) => {
                 let fields: Vec<&str> = match self.body.get("fields") {
                     Some(Value::Array(f)) => f.iter().filter_map(Value::as_str).collect(),
@@ -1602,6 +1612,53 @@ impl Event<'_> {
                     "Changed the {} of cost line {}",
                     and_list(&fields),
                     self.show("line")
+                )
+            }
+            Some(K::AdminPacksDraft) => format!(
+                "Saved a draft of pack catalog {} ({} packs)",
+                self.show("version"),
+                self.show("packs")
+            ),
+            Some(K::AdminPacksPublish) => format!(
+                "Published pack catalog {}{}",
+                self.show("version"),
+                if self.body.get("confirmed_large").and_then(Value::as_bool) == Some(true) {
+                    ", confirming a large change"
+                } else {
+                    ""
+                }
+            ),
+            Some(K::AdminPacksDiscard) => {
+                format!("Discarded draft pack catalog {}", self.show("version"))
+            }
+            Some(K::AdminRefund) => {
+                let shortfall = self.body.get("shortfall_milli").and_then(Value::as_i64);
+                format!(
+                    "Refunded order {} for person {}, clawing back {} credits{}",
+                    self.show("order"),
+                    self.show("person"),
+                    credits(self.body.get("clawed_back_milli")),
+                    match shortfall {
+                        Some(s) if s > 0 => format!(
+                            " ({} already spent and not clawed back)",
+                            credits(self.body.get("shortfall_milli"))
+                        ),
+                        _ => String::new(),
+                    }
+                )
+            }
+            Some(K::AdminCreditsAdjust) => {
+                let delta = self
+                    .body
+                    .get("delta_milli")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                format!(
+                    "{} person {} credits by {}: {}",
+                    if delta < 0 { "Lowered" } else { "Raised" },
+                    self.show("person"),
+                    credits(Some(&Value::from(delta.abs()))),
+                    self.show("reason")
                 )
             }
             Some(K::ExternalCreate) => match self.str("external_id") {

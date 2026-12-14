@@ -19,17 +19,22 @@ pub enum Flag {
     Claxbot,
     /// ClaxBot meters the person's usage but never stops them for credits.
     ClaxbotUnenforced,
+    /// The person may buy ClaxBot credits, while the instance sells them
+    /// (`[bot.payments]`). On for the owner, off for everyone else, until
+    /// an admin sets it.
+    ClaxbotBuy,
 }
 
 impl Flag {
     /// Every flag.
-    pub const ALL: &'static [Flag] = &[Flag::Claxbot, Flag::ClaxbotUnenforced];
+    pub const ALL: &'static [Flag] = &[Flag::Claxbot, Flag::ClaxbotUnenforced, Flag::ClaxbotBuy];
 
     /// The flag's stored name.
     pub fn as_str(self) -> &'static str {
         match self {
             Flag::Claxbot => "claxbot",
             Flag::ClaxbotUnenforced => "claxbot_unenforced",
+            Flag::ClaxbotBuy => "claxbot_buy",
         }
     }
 
@@ -45,7 +50,9 @@ impl Flag {
             .ok_or_else(|| {
                 CoreError::invalid(
                     "unknown_flag",
-                    format!("no flag is named '{s}': the flags are claxbot and claxbot_unenforced"),
+                    format!(
+                        "no flag is named '{s}': the flags are claxbot, claxbot_unenforced and claxbot_buy"
+                    ),
                 )
             })
     }
@@ -62,6 +69,7 @@ impl Flag {
 pub struct Flags {
     pub claxbot: bool,
     pub claxbot_unenforced: bool,
+    pub claxbot_buy: bool,
 }
 
 impl Flags {
@@ -70,6 +78,7 @@ impl Flags {
         match flag {
             Flag::Claxbot => self.claxbot,
             Flag::ClaxbotUnenforced => self.claxbot_unenforced,
+            Flag::ClaxbotBuy => self.claxbot_buy,
         }
     }
 
@@ -77,6 +86,7 @@ impl Flags {
         match flag {
             Flag::Claxbot => self.claxbot = v,
             Flag::ClaxbotUnenforced => self.claxbot_unenforced = v,
+            Flag::ClaxbotBuy => self.claxbot_buy = v,
         }
     }
 }
@@ -88,6 +98,7 @@ pub(crate) fn flags_in(c: &Connection, person: &str) -> Result<Flags> {
     let mut flags = Flags {
         claxbot: Flag::Claxbot.default_for(person),
         claxbot_unenforced: Flag::ClaxbotUnenforced.default_for(person),
+        claxbot_buy: Flag::ClaxbotBuy.default_for(person),
     };
     let mut q = c.prepare_cached("SELECT flag, value FROM person_flags WHERE person = ?1")?;
     let rows = q.query_map(params![person], |r| {
@@ -175,6 +186,7 @@ mod tests {
             Flags {
                 claxbot: true,
                 claxbot_unenforced: false,
+                claxbot_buy: true,
             }
         );
         assert_eq!(
@@ -182,6 +194,7 @@ mod tests {
             Flags {
                 claxbot: false,
                 claxbot_unenforced: false,
+                claxbot_buy: false,
             }
         );
     }
@@ -233,6 +246,7 @@ mod tests {
             Flags {
                 claxbot: false,
                 claxbot_unenforced: false,
+                claxbot_buy: false,
             }
         );
         let Err(CoreError::Invalid { code, message }) = Flag::parse("feedback") else {
@@ -240,7 +254,7 @@ mod tests {
         };
         assert_eq!(code, "unknown_flag");
         assert!(
-            message.ends_with("the flags are claxbot and claxbot_unenforced"),
+            message.ends_with("the flags are claxbot, claxbot_unenforced and claxbot_buy"),
             "{message}"
         );
     }

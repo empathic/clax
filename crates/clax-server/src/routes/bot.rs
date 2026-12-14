@@ -6,7 +6,7 @@
 //!   /api/me/bot {use_own}`, `PUT /api/me/bot/key {key}` and `DELETE
 //!   /api/me/bot/key` change their own key and answer the same. A key is
 //!   write-only: no answer carries it.
-//! - `GET /api/me/flags` → `{flags: {claxbot, claxbot_unenforced}}`:
+//! - `GET /api/me/flags` → `{flags: {claxbot, claxbot_unenforced, claxbot_buy}}`:
 //!   the caller's own flags, each person's defaults filled in (spec
 //!   2026-10-29-feedback-loop-design §10.3).
 //! - `GET /api/me/usage?week=<time>` → their runs and line totals of the
@@ -223,11 +223,38 @@ pub fn me_view(
         },
         "week": st.week_usage_now(person)?,
         "web": web_view(st, bot, person)?,
+        "purchase": purchase_view(bot, flags.claxbot_buy),
     });
     if let Some(code) = refused {
         v["unavailable_reason"] = json!(unavailable(code));
     }
     Ok(v)
+}
+
+/// What the instance sells: `packs`, in order, each `{id, credits_milli,
+/// amount_minor, currency, label}`; the first pack's fields are repeated
+/// at the top for a page that knows one pack. `available` while the
+/// instance sells and `may_buy` (the person's `claxbot_buy` flag).
+fn purchase_view(bot: &clax_http::bot::Bot, may_buy: bool) -> Value {
+    let pack = |p: &clax_http::bot::Pack| {
+        json!({
+            "id": p.id,
+            "credits_milli": p.credits_milli,
+            "amount_minor": p.amount_minor,
+            "currency": p.currency,
+            "label": p.label,
+        })
+    };
+    let first = bot.packs.first().cloned().unwrap_or_default();
+    json!({
+        "available": bot.payments.is_some() && may_buy,
+        "provider": bot.payments.as_ref().map(|p| p.name()),
+        "credits_milli": first.credits_milli,
+        "amount_minor": first.amount_minor,
+        "currency": first.currency,
+        "label": first.label,
+        "packs": bot.packs.iter().map(pack).collect::<Vec<_>>(),
+    })
 }
 
 /// The caller's person key on a `/api/me` route.

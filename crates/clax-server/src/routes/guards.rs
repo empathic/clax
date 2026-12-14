@@ -78,6 +78,7 @@ mod l10 {
     /// The handlers of the routes the path rule does not cover.
     const GUARDS: &[(&str, Guard)] = &[
         ("token::token", NoArtifact),
+        ("buy_return::get", NoArtifact),
         ("login::redeem", NoArtifact),
         ("get_page::apple_app_site_association", NoArtifact),
         ("get_page::assetlinks", NoArtifact),
@@ -438,6 +439,7 @@ mod l10 {
             "remote_artifacts" => include_str!("remote_artifacts.rs"),
             "room" => include_str!("room.rs"),
             "live_layers" => include_str!("live_layers.rs"),
+            "buy_return" => include_str!("buy_return.rs"),
             "login" => include_str!("login.rs"),
             "access" => include_str!("access.rs"),
             "confirmations" => include_str!("confirmations.rs"),

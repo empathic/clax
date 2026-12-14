@@ -159,7 +159,9 @@ turn.
   instance key, change provider endpoint and models, test the connection.
 - **Flags** (per person, generic table, known names validated):
   `claxbot` (may use ClaxBot; default off except the owner, on) and
-  `claxbot_unenforced` (meter, never block; default off).
+  `claxbot_unenforced` (meter, never block; default off) and
+  `claxbot_buy` (may buy credits while the instance sells them; default
+  off except the owner, on).
 - Everyone else sees only their own usage, keys, runs and audit events.
 
 ## 6. Code mode
@@ -394,8 +396,8 @@ audit route.
 - `GET /api/me/bot` → `{enabled, unenforced, available, unavailable_reason?: "no_flag"|"no_credits"|"not_configured"|"model_not_priced", role: "owner"|"admin"|"member", can_export, estimate_milli: {low, high}|null, provider_host: string|null, key: {own: {set,last4,set_at,set_by,last_ok_at,host,problem}|null, use_own}, week: {start, end, weekly_milli, lift_milli, spent_milli, warn, exhausted}}`. `provider_host` is the origin (scheme, host, port) of the provider in effect, which a key set now is bound to and only ever sent to (§8.1); a stored key's `host` is the one it was set for, and `problem` says when that is not the provider in effect (`your key: it was set for <host>; set it again`), when ClaxBot is unavailable `not_configured` for the person. `weekly_milli` is the whole allowance (free tier plus lift). `role` is the caller's (the shell shows Admin from it); `can_export` whether `GET /api/toolpath/export` admits the caller (the audit page's Export Toolpath); `estimate_milli` the typical credits of one run for the caller, the New dialog's line: the 25th to 75th percentile of the credits of their last 20 finished runs, else of the instance's recent finished runs, else a fixed default range from the settings.
 - `PUT /api/me/bot/key {key}` / `DELETE /api/me/bot/key` / `PUT /api/me/bot {use_own}` → the same as `GET /api/me/bot`
 - `GET /api/me/usage?week=<start>` → `{week: {start, end}, runs: [{id, artifact_id, artifact_title, started_at, status, scripts, cpu_gb_s, tokens, key_source, credits_milli, lines: [{line, label, unit, qty, credits_milli}]}], totals: [{line, label, unit, qty, credits_milli}]}`
-- `GET /api/admin/people` → `[{person, name, role, flags{claxbot, claxbot_unenforced}, key_source, week{weekly_milli, lift_milli, spent_milli}, tokens_week, runs_week, refused_week}]` (admins; a bare array). `key_source` is the key the person's next run would use. `refused_week` counts the week's `bot.refused` events for the person (§9.1).
-- `PUT /api/admin/people/<person>/flags {claxbot?, claxbot_unenforced?}` (admins) → the person
+- `GET /api/admin/people` → `[{person, name, role, flags{claxbot, claxbot_unenforced, claxbot_buy}, key_source, week{weekly_milli, lift_milli, spent_milli}, tokens_week, runs_week, refused_week}]` (admins; a bare array). `key_source` is the key the person's next run would use. `refused_week` counts the week's `bot.refused` events for the person (§9.1).
+- `PUT /api/admin/people/<person>/flags {claxbot?, claxbot_unenforced?, claxbot_buy?}` (admins) → the person
 - `PUT /api/admin/people/<person>/role {role: "admin"|"member"}` (owner only → else 403 `owner_only`) → the person
 - `PUT /api/admin/people/<person>/credits {lift_milli, reason}` (admins) → the person
 - `GET/PUT /api/admin/provider` → `{provider:"anthropic", base_url, models{default,quick,complex}, key{set,last4,set_at,set_by,last_ok_at}, caps{max_steps, max_run_credits, max_run_minutes, max_tokens, concurrency}, sources{field: "default"|"db"|"file"|"env:NAME"}}`; `sources` keys are dotted (`base_url`, `key`, `models.default`, `caps.max_steps`); `PUT` takes any of `{base_url, models{…}, caps{…}}`

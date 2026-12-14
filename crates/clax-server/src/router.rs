@@ -4,6 +4,7 @@
 //! testkit's delay middleware are here too.
 
 use crate::integrations::feedback as feedback_integration;
+use crate::routes::buy_return;
 use crate::routes::{
     access, admin, analytics, app_bundles, app_drafts, approvals, artifacts, assets, audit_trail,
     bot, client_imports, confirmations, connect, content, discovery, docs, drafts, extension,
@@ -900,6 +901,7 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
         .route("/_clax/blob/{asset_id}", get(assets::blob))
         .route("/connect/b/{code}", get(connect::browser_link))
         .route("/login", get(login::redeem))
+        .route("/_clax/buy/return", get(buy_return::get))
         .route("/_blob/{aid}/{asset_id}", get(assets::scoped_blob))
         .route("/site-signin", get(site_signin::page))
         .route(

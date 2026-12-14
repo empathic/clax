@@ -7179,6 +7179,8 @@ router), and a test fails when it differs:
 | `PUT /api/me/bot` | Denied | yes: 403 `not_for_agents` |
 | `DELETE /api/me/bot/key` | Denied | yes: 403 `not_for_agents` |
 | `PUT /api/me/bot/key` | Denied | yes: 403 `not_for_agents` |
+| `POST /api/me/bot/purchase` | Denied | yes: 403 `not_for_agents` |
+| `POST /api/me/bot/purchase/confirm` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/me/flags` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/me/usage` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/passkeys` | Denied | yes: 403 `not_for_agents` |
@@ -9829,6 +9831,15 @@ complex = "claude-opus-5-5"
 cpu_ms = 2000                   # 1 to 600,000
 memory_mib = 64                 # 1 to 4,096
 max_calls = 200                 # 1 to 100,000
+
+[bot.payments]
+provider = "off"                # or "stripe_test", or "fake" (development: credits cost nothing)
+key_env = "STRIPE_TEST_KEY"     # the variable that holds the provider's key
+pack_credits = 1000             # what one purchase grants; 1 to 1,000,000,000
+amount_minor = 1000             # its price in the currency's minor unit; 1 to 99,999,999
+currency = "usd"                # ISO 4217, three lowercase letters
+label = "1,000 ClaxBot tokens"  # the line the provider's page shows
+min_minor_per_credit = 0        # the least amount_minor per whole credit an admin catalog pack may price at; 0: no floor
 ```
 
 `api` names the wire API the provider at `base_url` speaks, and the key's
@@ -10404,8 +10415,9 @@ the body below.
 | `view.audit` | `filters` | the audit view opened or filtered |
 | `view.usage` | `subject_person, week?` | a usage page opened |
 | `admin.role` | `person, role (admin), op (grant\|remove)` | the owner granted or removed admin |
-| `admin.flag` | `person, flag (claxbot\|claxbot_unenforced), value` | a flag changed |
+| `admin.flag` | `person, flag (claxbot\|claxbot_unenforced\|claxbot_buy), value` | a flag changed |
 | `admin.credits` | `person, lift_from, lift_to, reason` | a person's weekly lift changed |
+| `credits.purchase` | `person, provider, provider_ref, credits_milli, amount_minor, currency` | a person's purchase of credits was recorded |
 | `admin.provider` | `fields[]` (the setting keys that changed), `values{key: value}` (their new values; none is a secret) | ClaxBot's provider, models or caps changed |
 | `admin.key` | `scope (instance\|own), op (set\|clear\|use_own), last4, person?` (an own key's person), `value` (with `use_own`: whether the key is now in use) | a model key set or cleared, or an own key put in or out of use; never the key |
 | `admin.cost_line` | `line, op (create\|update\|delete), fields{label?, unit?, cost_micro_usd?, margin_bp?, fixed_credits_milli?, applies?, source?, model?}`; `line` `*instance` with `fields{credit_price_micro_usd?, free_weekly_milli?}` for the price and free tier | a cost line or the instance's pricing changed |
@@ -10422,7 +10434,7 @@ and read marks, and daemon start and stop are not recorded.
 
 The audit view reads these events through kind groups: `views`
 (`view.*`), `bot` (`bot.*`), `admin` (`admin.*`), `credits`
-(`admin.credits`, `admin.cost_line`) and `changes` (every other kind).
+(`admin.credits`, `admin.cost_line`, `credits.purchase`) and `changes` (every other kind).
 An admin (the owner included) reads every event; anyone else reads the
 events they acted in (as themselves, through their agents, or through
 ClaxBot acting for them), the events on artifacts they made, the events
@@ -10770,7 +10782,9 @@ owner's public ID is.
   row; only the owner grants or removes `admin`, recorded as `admin.role`.
   A revoked person is a member, whatever row is left.
 - **Flags** (`person_flags`): `claxbot` (on for the owner, off for anyone
-  else until set) and `claxbot_unenforced` (off); other names are refused
+  else until set), `claxbot_unenforced` (off) and `claxbot_buy` (may buy
+  credits while the instance sells them; on for the owner, off for anyone
+  else until set); other names are refused
   (`unknown_flag`), and a stored row of another name is ignored. Each
   change is an `admin.flag`.
 - **Settings** (`bot_settings`): `base_url`, `models.default|quick|complex`,
@@ -10827,7 +10841,14 @@ lines that apply always (compute, requests, storage, the fee) charge on
 either key. A week runs from Monday 00:00 UTC to the next; a person's
 weekly credits are `free_weekly_milli` plus their lift (`credit_lifts`,
 set by admins, recorded as `admin.credits`); a row's `free_milli` is the
-part of it that fell within them, the rest being paid. A row marked
+part of it that fell within them, the rest being paid. A purchase a
+payment provider confirmed (`credit_purchases`, one row per provider and
+its reference for the purchase, recorded once however often it is
+reported, as `credits.purchase`) adds to the person's purchased balance,
+which does not reset with the week: a charge draws on it only once the
+week's allowance is spent, a row's `purchased_milli` being the part drawn
+from it, and a person is out of credits only when the allowance and the
+balance are both spent. A row marked
 `absorbed` keeps its cost and charges no credits: a model call a step made
 again (after a crash, a lost claim or a cut stream), whose cost the
 instance bears; the usage report sums them as `absorbed_micro_usd`. Such a
@@ -10931,7 +10952,7 @@ handle, `*system` as "Clax".
 | `POST /api/me/bot/purchase/confirm {id}` | the same; reads checkout `id` back from the provider and, once paid, records the purchase against its order (the same person, provider, credits, amount and currency), once however often it is asked; answers the `GET /api/me/bot` view with `recorded` and `granted_milli`, the credits its order grants (added now, or before when `recorded` is false). 402 `not_paid`, 403 `not_yours` (another person's checkout), 400 `unknown_order`, `order_mismatch` (a checkout that is not its order's), 502 `payment_provider_error` | `credits.purchase` |
 | `POST /_clax/stripe/webhook` | the payment provider, by its signature over the raw body (`Stripe-Signature`, at most five minutes old); a paid `checkout.session.completed` or `checkout.session.async_payment_succeeded` records its purchase against its order once, with the event's ID, and answers `{recorded}`, `false` for an event delivered again or a second one about the same payment; an event that is refused is not kept, so it is read anew when delivered again; any other event is acknowledged. The event's `api_version` is not checked: an event is read by its fields, and one without them grants nothing. 400 `bad_signature`, `bad_event` (an event that cannot be read, or has no ID), `unknown_order`, `order_mismatch`, `event_mismatch` (an event recorded about another checkout or as another kind), 503 `payments_not_configured` without a signing secret | `credits.purchase` |
 | `GET /api/me/usage?week=` | the same; on a hosted Clax a run's `artifact_title` is `null` once its artifact is out of the caller's reach (its cost rows stay) | `view.usage` |
-| `GET /api/me/flags` → `{flags: {claxbot, claxbot_unenforced}}` (each person's defaults filled in) | the same, their own; agents 403 `not_for_agents` | — |
+| `GET /api/me/flags` → `{flags: {claxbot, claxbot_unenforced, claxbot_buy}}` (each person's defaults filled in) | the same, their own; agents 403 `not_for_agents` | — |
 | `GET /api/agents` | as before; ClaxBot is listed first (`handle: "claxbot"`, `builtin: true`, `live`, or `unavailable: no_flag\|no_credits\|not_configured\|model_not_priced`) where the caller may send | — |
 | `POST /api/bot/runs {thread_ids, artifact_id}`; a send or batch with `to: "claxbot"`; `POST /api/artifacts:new` with `build: "claxbot"`; a person's comment on a thread whose last run ended | the sender (a person, or their agent: the run acts for that person); SameOrigin | `bot.run_start`, or `bot.refused` and 403 `no_flag`, `credits_exhausted`, `not_configured` or `model_not_priced` before any model call |
 | `GET /api/bot/runs?artifact=`, `GET /api/bot/runs/<id>`, `GET /api/bot/runs/<id>/events` | the person a run acts for, admins, and anyone who may read its artifact (read-only); a live page's runs the owner's alone; on a hosted Clax an admin as below | `view.run` |

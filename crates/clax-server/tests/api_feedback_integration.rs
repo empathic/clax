@@ -304,7 +304,7 @@ async fn every_signed_in_person_reports_with_no_flag() {
     );
     assert_eq!(
         v["context"]["flags"],
-        json!({"claxbot": false, "claxbot_unenforced": false}),
+        json!({"claxbot": false, "claxbot_unenforced": false, "claxbot_buy": false}),
         "{v}"
     );
     assert_eq!(
@@ -454,14 +454,14 @@ async fn me_flags_lists_own_flags() {
     assert_eq!(status, 200);
     assert_eq!(
         v,
-        json!({"flags": {"claxbot": false, "claxbot_unenforced": false}})
+        json!({"flags": {"claxbot": false, "claxbot_unenforced": false, "claxbot_buy": false}})
     );
     // The owner's are the owner's defaults.
     let (status, v) = get(ts.owner_cookie()).await;
     assert_eq!(status, 200);
     assert_eq!(
         v,
-        json!({"flags": {"claxbot": true, "claxbot_unenforced": false}})
+        json!({"flags": {"claxbot": true, "claxbot_unenforced": false, "claxbot_buy": true}})
     );
     // Agents are refused.
     let res = client()
