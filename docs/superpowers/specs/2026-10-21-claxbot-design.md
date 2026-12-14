@@ -44,7 +44,16 @@ admins grant lifts. No payments in v0.
 - D9. Usage-based pricing with a free tier. v0: no Stripe, but usage
   monitoring, a per-user limit that is displayed, the UX of going over,
   and enforcement, plus a separate per-user **unenforced** flag (meters,
-  never blocks).
+  never blocks). Amended 2026-12-11 and decided by the owner the same day
+  (ClaxBot pay, cake slices 01-05): a person may buy more credits once
+  the week's allowance is spent. `[bot.payments]` is off by default and the owner's
+  alone; its providers are Stripe Checkout in **test mode only** (a live
+  key is refused) and an in-process fake for development. Purchased
+  credits do not reset with the week and are spent after the allowance
+  (`crates/clax-store/src/credits.rs`). A purchase is an order first, and
+  is granted once, by the provider's signed webhook
+  (`docs/contract.md`, "`config.toml`" and `POST /_clax/stripe/webhook`).
+  Live payments are a later decision.
 - D10. A **credit** is the unit of spend. It is spent on script CPU×RAM
   time, model tokens, and any other underlying cost. Every credit must be
   attributable to an underlying cost, with meaningful margin.

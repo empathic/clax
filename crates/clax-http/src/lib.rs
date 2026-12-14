@@ -65,4 +65,6 @@ pub mod viewer;
 pub mod views;
 pub mod wrap_cache;
 
+pub mod payments;
+
 pub use state::AppState;

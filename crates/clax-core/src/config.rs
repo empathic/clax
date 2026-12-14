@@ -603,8 +603,9 @@ impl HomeConfig {
     /// mistyped value, leaves `api_key_env` or a model ID empty, sets a
     /// `base_url` or a `price_catalog_url` (other than empty or `off`) that
     /// [`base_url_ok`] refuses, or sets a count, cap or
-    /// price outside its range ([`BotConfig`]), or a `[bot.web]` value its
-    /// field's documentation refuses ([`BotWeb`]). The caller turns ClaxBot
+    /// price outside its range ([`BotConfig`]), or a `[bot.web]` or
+    /// `[bot.payments]` value its field's documentation refuses
+    /// ([`BotWeb`], [`BotPayments`]). The caller turns ClaxBot
     /// off; it never stops the daemon.
     pub fn bot(&self) -> Result<BotConfig> {
         let b: BotConfig = self.table("bot")?;
@@ -685,6 +686,9 @@ impl HomeConfig {
             }
         }
         if let Some((key, what)) = bot_web_problem(&b.web) {
+            return Err(bad(key, what));
+        }
+        if let Some((key, what)) = bot_payments_problem(&b.payments) {
             return Err(bad(key, what));
         }
         Ok(b)
@@ -1124,6 +1128,159 @@ pub struct BotConfig {
     /// only when this says it takes them. Read from the file and the
     /// environment alone.
     pub model_takes_images: bool,
+    /// `[bot.payments]`: whether the instance sells credits
+    /// ([`BotPayments`]).
+    pub payments: BotPayments,
+}
+
+/// `[bot.payments]`: whether and through whom the instance sells ClaxBot's
+/// credits, and what one purchase buys. Off by default.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct BotPayments {
+    pub provider: PaymentsProvider,
+    /// The environment variable the daemon reads the provider's key from
+    /// (default `STRIPE_TEST_KEY`); not empty.
+    pub key_env: String,
+    /// The credits one purchase grants: 1 to 1,000,000,000 (default 1,000).
+    pub pack_credits: u64,
+    /// Its price, in the currency's minor unit: 1 to 99,999,999 (default
+    /// 1,000).
+    pub amount_minor: u64,
+    /// The ISO 4217 code, three lowercase letters (default `usd`).
+    pub currency: String,
+    /// The line the provider's page shows; not empty.
+    pub label: String,
+    /// `[[bot.payments.packs]]`: the packs offered side by side, at most
+    /// [`MAX_PACKS`], each a different number of credits. Empty (the
+    /// default): the one pack `pack_credits`, `amount_minor` and `label`
+    /// name ([`BotPayments::packs_sold`]).
+    pub packs: Vec<BotPack>,
+}
+
+/// One `[[bot.payments.packs]]` entry: `credits` for `amount_minor` of
+/// `[bot.payments] currency`, shown as `label`. The ranges are
+/// `pack_credits`', `amount_minor`'s and `label`'s.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BotPack {
+    pub credits: u64,
+    pub amount_minor: u64,
+    pub label: String,
+}
+
+/// The most packs `[[bot.payments.packs]]` may list.
+pub const MAX_PACKS: usize = 6;
+
+impl BotPayments {
+    /// The packs sold, in their configured order: `packs`, or when it is
+    /// empty the one pack of `pack_credits`, `amount_minor` and `label`.
+    #[must_use]
+    pub fn packs_sold(&self) -> Vec<BotPack> {
+        if self.packs.is_empty() {
+            vec![BotPack {
+                credits: self.pack_credits,
+                amount_minor: self.amount_minor,
+                label: self.label.clone(),
+            }]
+        } else {
+            self.packs.clone()
+        }
+    }
+}
+
+impl Default for BotPayments {
+    fn default() -> Self {
+        BotPayments {
+            provider: PaymentsProvider::Off,
+            key_env: "STRIPE_TEST_KEY".into(),
+            pack_credits: 1000,
+            amount_minor: 1000,
+            currency: "usd".into(),
+            label: "1,000 ClaxBot tokens".into(),
+            packs: Vec::new(),
+        }
+    }
+}
+
+/// Who the instance sells credits through.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PaymentsProvider {
+    /// Nobody: the instance sells none.
+    #[default]
+    Off,
+    /// The in-process provider, every checkout of which is paid at once:
+    /// for development and tests, as it gives credits away.
+    Fake,
+    /// Stripe, with a test-mode key.
+    StripeTest,
+}
+
+/// What in `p` its fields' documentation refuses: the key, and why.
+pub fn bot_payments_problem(p: &BotPayments) -> Option<(&'static str, String)> {
+    if p.key_env.trim().is_empty() {
+        return Some(("payments.key_env", "payments.key_env is empty".into()));
+    }
+    if p.label.trim().is_empty() {
+        return Some(("payments.label", "payments.label is empty".into()));
+    }
+    if p.currency.len() != 3 || !p.currency.bytes().all(|b| b.is_ascii_lowercase()) {
+        return Some((
+            "payments.currency",
+            format!(
+                "payments.currency must be three lowercase letters, not \"{}\"",
+                p.currency
+            ),
+        ));
+    }
+    for (key, v, hi) in [
+        ("payments.pack_credits", p.pack_credits, 1_000_000_000),
+        ("payments.amount_minor", p.amount_minor, 99_999_999),
+    ] {
+        if !(1..=hi).contains(&v) {
+            return Some((key, format!("{key} must be from 1 to {hi}, not {v}")));
+        }
+    }
+    if p.packs.len() > MAX_PACKS {
+        return Some((
+            "payments.packs",
+            format!(
+                "payments.packs lists at most {MAX_PACKS} packs, not {}",
+                p.packs.len()
+            ),
+        ));
+    }
+    for (i, pack) in p.packs.iter().enumerate() {
+        let n = i + 1;
+        if pack.label.trim().is_empty() {
+            return Some((
+                "payments.packs",
+                format!("payments.packs pack {n}: label is empty"),
+            ));
+        }
+        for (what, v, hi) in [
+            ("credits", pack.credits, 1_000_000_000),
+            ("amount_minor", pack.amount_minor, 99_999_999),
+        ] {
+            if !(1..=hi).contains(&v) {
+                return Some((
+                    "payments.packs",
+                    format!("payments.packs pack {n}: {what} must be from 1 to {hi}, not {v}"),
+                ));
+            }
+        }
+        if p.packs[..i].iter().any(|q| q.credits == pack.credits) {
+            return Some((
+                "payments.packs",
+                format!(
+                    "payments.packs pack {n}: another pack already sells {} credits",
+                    pack.credits
+                ),
+            ));
+        }
+    }
+    None
 }
 
 /// tokenulator.dev's price catalog, `[bot] price_catalog_url`'s default.
@@ -1165,6 +1322,7 @@ impl Default for BotConfig {
             web: BotWeb::default(),
             price_catalog_url: PRICE_CATALOG_URL.into(),
             model_takes_images: false,
+            payments: BotPayments::default(),
         }
     }
 }
@@ -2514,6 +2672,75 @@ mod tests {
     }
 
     #[test]
+    fn bot_payments_is_off_unless_configured() {
+        let p = under("", &[]).bot().unwrap().payments;
+        assert_eq!(p, BotPayments::default());
+        assert_eq!(p.provider, PaymentsProvider::Off);
+        let p = under(
+            "[bot.payments]\nprovider = \"stripe_test\"\npack_credits = 5\namount_minor = 250\ncurrency = \"eur\"\nlabel = \"5 credits\"\n",
+            &[("CLAX_BOT__PAYMENTS__KEY_ENV", "MY_STRIPE_KEY")],
+        )
+        .bot()
+        .unwrap()
+        .payments;
+        assert_eq!(
+            p,
+            BotPayments {
+                provider: PaymentsProvider::StripeTest,
+                key_env: "MY_STRIPE_KEY".into(),
+                pack_credits: 5,
+                amount_minor: 250,
+                currency: "eur".into(),
+                label: "5 credits".into(),
+                packs: Vec::new(),
+            }
+        );
+        // The single-pack keys are a list of one.
+        assert_eq!(
+            p.packs_sold(),
+            vec![BotPack {
+                credits: 5,
+                amount_minor: 250,
+                label: "5 credits".into()
+            }]
+        );
+        let p = under("", &[("CLAX_BOT__PAYMENTS__PROVIDER", "fake")])
+            .bot()
+            .unwrap()
+            .payments;
+        assert_eq!(p.provider, PaymentsProvider::Fake);
+    }
+
+    #[test]
+    fn bot_payments_packs_are_offered_in_their_order() {
+        let p = under(
+            "[bot.payments]\nprovider = \"fake\"\n\
+             [[bot.payments.packs]]\ncredits = 1000\namount_minor = 1000\nlabel = \"1,000 credits\"\n\
+             [[bot.payments.packs]]\ncredits = 5000\namount_minor = 5000\nlabel = \"5,000 credits\"\n\
+             [[bot.payments.packs]]\ncredits = 10000\namount_minor = 10000\nlabel = \"10,000 credits\"\n",
+            &[],
+        )
+        .bot()
+        .unwrap()
+        .payments;
+        let sold = p.packs_sold();
+        assert_eq!(
+            sold.iter()
+                .map(|k| (k.credits, k.amount_minor))
+                .collect::<Vec<_>>(),
+            [(1000, 1000), (5000, 5000), (10000, 10000)]
+        );
+        assert_eq!(sold[1].label, "5,000 credits");
+        let many: String = (1..=MAX_PACKS + 1)
+            .map(|n| {
+                format!("[[bot.payments.packs]]\ncredits = {n}\namount_minor = 1\nlabel = \"x\"\n")
+            })
+            .collect();
+        let e = under(&many, &[]).bot().unwrap_err().to_string();
+        assert!(e.contains("at most 6 packs"), "{e}");
+    }
+
+    #[test]
     fn known_hosts_name_their_catalog_provider() {
         let g = "https://generativelanguage.googleapis.com/v1beta";
         assert_eq!(ModelApi::Gemini.catalog_provider(g), Some("google"));
@@ -2564,6 +2791,20 @@ mod tests {
             "[bot.web.fetch]\nurl_rule = \"open\"\n",
             "[bot.web.fetch]\nallowlist = [\"Example.com\"]\n",
             "[bot.web.fetch]\nallowlist = [\"a.com\", \"a.com\"]\n",
+            "[bot.payments]\nprovider = \"stripe\"\n",
+            "[bot.payments]\nkey_env = \" \"\n",
+            "[bot.payments]\npack_credits = 0\n",
+            "[bot.payments]\namount_minor = 0\n",
+            "[bot.payments]\ncurrency = \"USD\"\n",
+            "[bot.payments]\nlabel = \"\"\n",
+            "[bot.payments]\nkey = \"x\"\n",
+            "[[bot.payments.packs]]\ncredits = 0\namount_minor = 1\nlabel = \"x\"\n",
+            "[[bot.payments.packs]]\ncredits = 1\namount_minor = 0\nlabel = \"x\"\n",
+            "[[bot.payments.packs]]\ncredits = 1\namount_minor = 1\nlabel = \" \"\n",
+            "[[bot.payments.packs]]\ncredits = 1\namount_minor = 1\n",
+            "[[bot.payments.packs]]\ncredits = 1\namount_minor = 1\nlabel = \"x\"\nid = \"a\"\n",
+            "[[bot.payments.packs]]\ncredits = 1\namount_minor = 1\nlabel = \"x\"\n\
+             [[bot.payments.packs]]\ncredits = 1\namount_minor = 2\nlabel = \"y\"\n",
         ] {
             let c = with(&format!("{t}[serve]\nport = 7481\n"));
             let e = c.bot().unwrap_err();
