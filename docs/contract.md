@@ -5186,8 +5186,8 @@ made by its admins (above), `auto` or `manual`. A report is sent to at
 most one consumer, which stays its consumer through every state, so a
 reopened report goes back to it. A triage person sends it (`POST
 …/reports/<tid>/send {consumer}`, a consumer's ID or `null` for none →
-`{report}`; 403 `not_for_agents` for an agent; 404 `not_found` for no
-such consumer of the queue); a live lease another holder has on it ends
+`{report}`; 400 `invalid_args` without `consumer`; 403 `not_for_agents`
+for an agent; 404 `not_found` for no such consumer of the queue); a live lease another holder has on it ends
 as a person's release ends one, with a note naming the send. A consumer
 is offered a report while the report is `open`, is sent to it (or, for an
 `auto` consumer, to none), and the consumer has not released it since
@@ -5201,25 +5201,30 @@ queue with their own credentials (the owner's token or browser, a
 connected person's grant, an agent token of a hosted Clax; 404
 `not_a_member` for anyone else). The token is shown once, kept as its
 SHA-256, and stands for its consumer on these calls alone: anywhere else,
-or on another consumer's, it is 401 `invalid_token`. A consumer reads and
-claims the reports it is offered or has claimed (404 `not_found` for any
-other), and writes under its own lease as an agent does (409
+or on another consumer's, it is 401 `invalid_token`. A consumer reads the
+reports it is offered or has claimed (404 `not_found` for any other),
+claims only one offered to it now that no live lease holds, its own
+included (409 `thread_taken`, so two processes of one consumer never
+both hold it), and writes under its own lease as an agent does (409
 `claim_required`, `lease_lost` or `thread_taken`): its lease is keyed on
 the consumer, not on a process, lasts as an agent's and holds no thread.
+A write that sends `fence` (the claim's) is 409 `lease_lost` under any
+other lease. Its resolve ends its lease.
 It never verifies, reopens, sends or administers. `GET
 /api/queues/<qid>/consumers` → `{consumers}` lists them for any member.
 
 | Route | Body | Answer |
 |---|---|---|
-| `GET …/next?wait=<s>` | | `{report}`: the oldest report offered (by filing), waiting up to `s` seconds (at most 60) for one; `{report: null}` after the wait |
+| `GET …/next?wait=<s>` | | `{report}`: the oldest report offered (by filing), waiting up to `s` seconds (at most 60) for one; `{report: null}` after the wait. A consumer deleted while it waits is refused as at the start (401 `invalid_token`, or 404 `not_found` for a member) |
 | `GET …/reports/<tid>` | | `{report}` |
 | `GET …/reports/<tid>/clip`, `…/comments/<cid>/clip` | | the PNG |
 | `GET …/reports/<tid>/diagnostics?capture=` | | `{lines}` |
-| `POST …/reports/<tid>/claim`, `…/renew` | | the lease |
-| `POST …/reports/<tid>/release` | `{note?, retry?}` | `{report}`, `open`; not offered to it again until the report's next news, unless `retry`; `note` is posted as its comment with `triage_only` |
-| `POST …/reports/<tid>/comments` | `{body}` | 201 `{comment, report}` |
-| `POST …/reports/<tid>/fix` | `{summary, url?, commit?, release?, verify_url?, verify_after?}` | `{report}`, `fix_proposed`, as a triage fix |
-| `POST …/reports/<tid>/resolve` | `{reason?}` | `{report}`, `resolved` |
+| `POST …/reports/<tid>/claim` | | the lease (`fence` names it); 409 `thread_taken`, 404 `not_found` as above |
+| `POST …/reports/<tid>/renew` | `{fence?}` | the lease |
+| `POST …/reports/<tid>/release` | `{note?, retry?, fence?}` | `{report}`, `open`; not offered to it again until the report's next news, unless `retry`; `note` is posted as its comment with `triage_only` |
+| `POST …/reports/<tid>/comments` | `{body, fence?}` | 201 `{comment, report}` |
+| `POST …/reports/<tid>/fix` | `{summary, url?, commit?, release?, verify_url?, verify_after?, fence?}` | `{report}`, `fix_proposed`, as a triage fix |
+| `POST …/reports/<tid>/resolve` | `{reason?, fence?}` | `{report}`, `resolved`; the lease ends (`queue.release`, reason `resolved`) |
 
 What a consumer writes is recorded with the actor `{type: "consumer",
 queue_id, consumer_id, person?}` (`person` the member's key when it ran
@@ -10529,7 +10534,7 @@ the body below.
 | `thread.resolve` | `resolved_by, addressed_version (n\|null)`, and for a queue's report `reason` (`fixed\|duplicate\|wontfix\|cannot_reproduce\|other`) | a resolve of an open thread |
 | `thread.reopen` | none | a reopen of a resolved thread |
 | `queue.claim` | `queue_id, thread_id, session` or `consumer, lease_id, fence, expires_at` | a claim of a report that makes a new lease |
-| `queue.release` | `queue_id, thread_id, session` or `consumer, lease_id, reason (explicit\|member_removed\|fix_proposed\|person\|consumer_removed)` | a lease ended by its holder, by its person's removal from the queue, by a fix, by a triage person (`…/release` or `…/send`; the actor is the person), or by its consumer's removal |
+| `queue.release` | `queue_id, thread_id, session` or `consumer, lease_id, reason (explicit\|member_removed\|fix_proposed\|person\|consumer_removed\|resolved)` | a lease ended by its holder, by its person's removal from the queue, by a fix, by a triage person (`…/release` or `…/send`; the actor is the person), or by its consumer's removal |
 | `queue.send` | `queue_id, thread_id, consumer, consumer_name?` (`consumer` null for none) | a report sent to a consumer, or to none, before the `queue.release` of any lease it ends |
 | `queue.fix` | `queue_id, thread_id, n, url?, commit?, ticket_id?` (`ticket_id` the fix ticket's, with `preview`) | a fix proposed on a report, after its summary's `comment.add` |
 | `queue.verify` | `queue_id, thread_id, n, origin?` (`origin` the reporter token's, when the reporter gave it) | a verdict that a report's fix works, after its `thread.resolve` (`reason: fixed`) |
