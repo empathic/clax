@@ -1,0 +1,1974 @@
+{
+  "pay": {
+    "$description": "a user paying with Stripe for credits they can spend",
+    "stripe-only": {
+      "$description": "Money comes in only through Stripe hosted Checkout and Stripe-signed events within tolerance; test keys until launch, live keys refused"
+    },
+    "stripe-staging": {
+      "$type": "environment",
+      "$description": "pay.stripe-staging is how the staging Worker comes to sell test credits: the deploy takes STRIPE_TEST_KEY and STRIPE_WEBHOOK_SECRET from the staging environment's secrets, refuses a key that is not sk_test_/rk_test_ or a secret that is not whsec_, sets CLAX_BOT_PAYMENTS (stripe_test), and never does so for production",
+      "$value": [
+        {
+          "type": "file",
+          "path": "crates/clax-worker/deploy-lib.mjs"
+        },
+        {
+          "type": "file",
+          "path": "crates/clax-worker/deploy.mjs"
+        },
+        {
+          "type": "file",
+          "path": "crates/clax-worker/deploy-lib.test.mjs"
+        },
+        {
+          "type": "file",
+          "path": ".github/workflows/staging.yml"
+        }
+      ]
+    },
+    "grant-once": {
+      "$description": "Each order grants its credits exactly once, whatever order checkout, refusal, payment and events arrive in; unknown or other users' checkouts grant nothing; bought credits are spent after the weekly allowance and never reset"
+    },
+    "usage-visible": {
+      "$description": "A user sees the bought credits they have left and spent this week, and can buy where they run out, seeing the new balance on the same load"
+    },
+    "admin-read-only": {
+      "$description": "Owners and admins see orders, payment events and credits, read-only, with every read audited"
+    },
+    "bought-credits": {
+      "$type": "ledger",
+      "$description": "pay.bought-credits is the purchased-credits balance: the credit_purchases table, the purchased part of each usage row and week, the credits.purchase audit kind, and how history and toolpath show a purchase",
+      "$value": [
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-core/src/audit/mod.rs",
+          "query": "((enum_item name: (type_identifier) @n (#eq? @n \"KindGroup\")) @target (#match? @target \"\\\\bpurchase\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-core/src/audit/mod.rs",
+          "query": "((function_item name: (identifier) @n (#eq? @n \"contains\")) @target (#match? @target \"\\\\bpurchase\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-core/src/audit/mod.rs",
+          "query": "((function_item name: (identifier) @n (#eq? @n \"kind_groups_partition_by_prefix\")) @target (#match? @target \"\\\\bpurchase\\\\b\"))"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-core/src/audit/mod.rs",
+          "exact": "    AdminPacksDraft = \"admin.packs_draft\",\n    AdminPacksPublish = \"admin.packs_publish\",\n    AdminPacksDiscard = \"admin.packs_discard\",\n    AdminRefund = \"admin.refund\",\n    AdminCreditsAdjust = \"admin.credits_adjust\",\n    CreditsPurchase = \"credits.purchase\",\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-core/src/audit/mod.rs",
+          "exact": "            \"credits.purchase\",\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-core/tests/toolpath/expected/export.all.path.json",
+          "exact": "        },\n        {\n          \"change\": {\n            \"clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697/u/u_77c0zz\": {\n              \"structural\": {\n                \"amount_minor\": 1000,\n                \"credits_milli\": 1000000,\n                \"currency\": \"usd\",\n                \"person\": \"u_77c0zz\",\n                \"provider\": \"stripe\",\n                \"provider_ref\": \"cs_test_a1B2c3D4e5F6g7H8\",\n                \"type\": \"clax.credits.purchase\"\n              }\n            }\n          },\n          \"meta\": {\n            \"clax\": {\n              \"backfilled\": false,\n              \"clax_commit\": \"abc1234def5678abc1234def5678abc1234def56\",\n              \"clax_version\": \"0.3.1\",\n              \"install\": \"6a1f0c3e9b2d4785a0c1e2f3d4b5a697\",\n              \"kind\": \"credits.purchase\",\n              \"seq\": 133,\n              \"system_reason\": \"daemon\",\n              \"v\": 1,\n              \"via\": \"daemon\"\n            },\n            \"description\": \"Person u_77c0zz bought 1000 credits\"\n          },\n          \"step\": {\n            \"actor\": \"tool:clax/0.3.1\",\n            \"id\": \"e000000000133\",\n            \"parents\": [\n              \"e000000000132\"\n            ],\n            \"timestamp\": \"2026-10-06T14:09:48.133Z\"\n          }\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-core/tests/toolpath/expected/export.journal.path.json",
+          "exact": "        },\n        {\n          \"change\": {\n            \"clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697/u/u_77c0zz\": {\n              \"structural\": {\n                \"amount_minor\": 1000,\n                \"credits_milli\": 1000000,\n                \"currency\": \"usd\",\n                \"person\": \"u_77c0zz\",\n                \"provider\": \"stripe\",\n                \"provider_ref\": \"cs_test_a1B2c3D4e5F6g7H8\",\n                \"type\": \"clax.credits.purchase\"\n              }\n            }\n          },\n          \"meta\": {\n            \"clax\": {\n              \"backfilled\": false,\n              \"clax_commit\": \"abc1234def5678abc1234def5678abc1234def56\",\n              \"clax_version\": \"0.3.1\",\n              \"install\": \"6a1f0c3e9b2d4785a0c1e2f3d4b5a697\",\n              \"kind\": \"credits.purchase\",\n              \"seq\": 133,\n              \"system_reason\": \"daemon\",\n              \"v\": 1,\n              \"via\": \"daemon\"\n            },\n            \"description\": \"Person u_77c0zz bought 1000 credits\"\n          },\n          \"step\": {\n            \"actor\": \"tool:clax/0.3.1\",\n            \"id\": \"e000000000133\",\n            \"parents\": [\n              \"e000000000132\"\n            ],\n            \"timestamp\": \"2026-10-06T14:09:48.133Z\"\n          }\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-core/tests/toolpath/expected/export.no-names.path.json",
+          "exact": "        },\n        {\n          \"change\": {\n            \"clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697/u/u_77c0zz\": {\n              \"structural\": {\n                \"amount_minor\": 1000,\n                \"credits_milli\": 1000000,\n                \"currency\": \"usd\",\n                \"person\": \"u_77c0zz\",\n                \"provider\": \"stripe\",\n                \"provider_ref\": \"cs_test_a1B2c3D4e5F6g7H8\",\n                \"type\": \"clax.credits.purchase\"\n              }\n            }\n          },\n          \"meta\": {\n            \"clax\": {\n              \"backfilled\": false,\n              \"clax_commit\": \"abc1234def5678abc1234def5678abc1234def56\",\n              \"clax_version\": \"0.3.1\",\n              \"install\": \"6a1f0c3e9b2d4785a0c1e2f3d4b5a697\",\n              \"kind\": \"credits.purchase\",\n              \"seq\": 133,\n              \"system_reason\": \"daemon\",\n              \"v\": 1,\n              \"via\": \"daemon\"\n            },\n            \"description\": \"Person u_77c0zz bought 1000 credits\"\n          },\n          \"step\": {\n            \"actor\": \"tool:clax/0.3.1\",\n            \"id\": \"e000000000133\",\n            \"parents\": [\n              \"e000000000132\"\n            ],\n            \"timestamp\": \"2026-10-06T14:09:48.133Z\"\n          }\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-core/tests/toolpath/expected/export.no-paths.path.json",
+          "exact": "        },\n        {\n          \"change\": {\n            \"clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697/u/u_77c0zz\": {\n              \"structural\": {\n                \"amount_minor\": 1000,\n                \"credits_milli\": 1000000,\n                \"currency\": \"usd\",\n                \"person\": \"u_77c0zz\",\n                \"provider\": \"stripe\",\n                \"provider_ref\": \"cs_test_a1B2c3D4e5F6g7H8\",\n                \"type\": \"clax.credits.purchase\"\n              }\n            }\n          },\n          \"meta\": {\n            \"clax\": {\n              \"backfilled\": false,\n              \"clax_commit\": \"abc1234def5678abc1234def5678abc1234def56\",\n              \"clax_version\": \"0.3.1\",\n              \"install\": \"6a1f0c3e9b2d4785a0c1e2f3d4b5a697\",\n              \"kind\": \"credits.purchase\",\n              \"seq\": 133,\n              \"system_reason\": \"daemon\",\n              \"v\": 1,\n              \"via\": \"daemon\"\n            },\n            \"description\": \"Person u_77c0zz bought 1000 credits\"\n          },\n          \"step\": {\n            \"actor\": \"tool:clax/0.3.1\",\n            \"id\": \"e000000000133\",\n            \"parents\": [\n              \"e000000000132\"\n            ],\n            \"timestamp\": \"2026-10-06T14:09:48.133Z\"\n          }\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-core/tests/toolpath/expected/export.no-text.path.json",
+          "exact": "        },\n        {\n          \"change\": {\n            \"clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697/u/u_77c0zz\": {\n              \"structural\": {\n                \"amount_minor\": 1000,\n                \"credits_milli\": 1000000,\n                \"currency\": \"usd\",\n                \"person\": \"u_77c0zz\",\n                \"provider\": \"stripe\",\n                \"provider_ref\": \"cs_test_a1B2c3D4e5F6g7H8\",\n                \"type\": \"clax.credits.purchase\"\n              }\n            }\n          },\n          \"meta\": {\n            \"clax\": {\n              \"backfilled\": false,\n              \"clax_commit\": \"abc1234def5678abc1234def5678abc1234def56\",\n              \"clax_version\": \"0.3.1\",\n              \"install\": \"6a1f0c3e9b2d4785a0c1e2f3d4b5a697\",\n              \"kind\": \"credits.purchase\",\n              \"seq\": 133,\n              \"system_reason\": \"daemon\",\n              \"v\": 1,\n              \"via\": \"daemon\"\n            },\n            \"description\": \"Person u_77c0zz bought 1000 credits\"\n          },\n          \"step\": {\n            \"actor\": \"tool:clax/0.3.1\",\n            \"id\": \"e000000000133\",\n            \"parents\": [\n              \"e000000000132\"\n            ],\n            \"timestamp\": \"2026-10-06T14:09:48.133Z\"\n          }\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-core/tests/toolpath/expected/export.none.path.json",
+          "exact": "        },\n        {\n          \"change\": {\n            \"clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697/u/u_77c0zz\": {\n              \"structural\": {\n                \"amount_minor\": 1000,\n                \"credits_milli\": 1000000,\n                \"currency\": \"usd\",\n                \"person\": \"u_77c0zz\",\n                \"provider\": \"stripe\",\n                \"provider_ref\": \"cs_test_a1B2c3D4e5F6g7H8\",\n                \"type\": \"clax.credits.purchase\"\n              }\n            }\n          },\n          \"meta\": {\n            \"clax\": {\n              \"backfilled\": false,\n              \"clax_commit\": \"abc1234def5678abc1234def5678abc1234def56\",\n              \"clax_version\": \"0.3.1\",\n              \"install\": \"6a1f0c3e9b2d4785a0c1e2f3d4b5a697\",\n              \"kind\": \"credits.purchase\",\n              \"seq\": 133,\n              \"system_reason\": \"daemon\",\n              \"v\": 1,\n              \"via\": \"daemon\"\n            },\n            \"description\": \"Person u_77c0zz bought 1000 credits\"\n          },\n          \"step\": {\n            \"actor\": \"tool:clax/0.3.1\",\n            \"id\": \"e000000000133\",\n            \"parents\": [\n              \"e000000000132\"\n            ],\n            \"timestamp\": \"2026-10-06T14:09:48.133Z\"\n          }\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-core/tests/toolpath/expected/segment.path.jsonl",
+          "exact": "{\"Step\":{\"change\":{\"clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697/u/u_77c0zz\":{\"structural\":{\"amount_minor\":1000,\"credits_milli\":1000000,\"currency\":\"usd\",\"person\":\"u_77c0zz\",\"provider\":\"stripe\",\"provider_ref\":\"cs_test_a1B2c3D4e5F6g7H8\",\"type\":\"clax.credits.purchase\"}}},\"meta\":{\"clax\":{\"backfilled\":false,\"clax_commit\":\"abc1234def5678abc1234def5678abc1234def56\",\"clax_version\":\"0.3.1\",\"install\":\"6a1f0c3e9b2d4785a0c1e2f3d4b5a697\",\"kind\":\"credits.purchase\",\"seq\":133,\"system_reason\":\"daemon\",\"v\":1,\"via\":\"daemon\"},\"description\":\"Person u_77c0zz bought 1000 credits\"},\"step\":{\"actor\":\"tool:clax/0.3.1\",\"id\":\"e000000000133\",\"parents\":[\"e000000000132\"],\"timestamp\":\"2026-10-06T14:09:48.133Z\"}}}\n{\"Head\":{\"step_id\":\"e000000000133\"}}\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-core/tests/toolpath/expected/segment.sealed.path.json",
+          "exact": "        },\n        {\n          \"change\": {\n            \"clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697/u/u_77c0zz\": {\n              \"structural\": {\n                \"amount_minor\": 1000,\n                \"credits_milli\": 1000000,\n                \"currency\": \"usd\",\n                \"person\": \"u_77c0zz\",\n                \"provider\": \"stripe\",\n                \"provider_ref\": \"cs_test_a1B2c3D4e5F6g7H8\",\n                \"type\": \"clax.credits.purchase\"\n              }\n            }\n          },\n          \"meta\": {\n            \"clax\": {\n              \"backfilled\": false,\n              \"clax_commit\": \"abc1234def5678abc1234def5678abc1234def56\",\n              \"clax_version\": \"0.3.1\",\n              \"install\": \"6a1f0c3e9b2d4785a0c1e2f3d4b5a697\",\n              \"kind\": \"credits.purchase\",\n              \"seq\": 133,\n              \"system_reason\": \"daemon\",\n              \"v\": 1,\n              \"via\": \"daemon\"\n            },\n            \"description\": \"Person u_77c0zz bought 1000 credits\"\n          },\n          \"step\": {\n            \"actor\": \"tool:clax/0.3.1\",\n            \"id\": \"e000000000133\",\n            \"parents\": [\n              \"e000000000132\"\n            ],\n            \"timestamp\": \"2026-10-06T14:09:48.133Z\"\n          }\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-core/tests/toolpath/expected/steps.json",
+          "exact": "  },\n  {\n    \"change\": {\n      \"clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697/u/u_77c0zz\": {\n        \"structural\": {\n          \"amount_minor\": 1000,\n          \"credits_milli\": 1000000,\n          \"currency\": \"usd\",\n          \"person\": \"u_77c0zz\",\n          \"provider\": \"stripe\",\n          \"provider_ref\": \"cs_test_a1B2c3D4e5F6g7H8\",\n          \"type\": \"clax.credits.purchase\"\n        }\n      }\n    },\n    \"meta\": {\n      \"clax\": {\n        \"backfilled\": false,\n        \"clax_commit\": \"abc1234def5678abc1234def5678abc1234def56\",\n        \"clax_version\": \"0.3.1\",\n        \"install\": \"6a1f0c3e9b2d4785a0c1e2f3d4b5a697\",\n        \"kind\": \"credits.purchase\",\n        \"seq\": 133,\n        \"system_reason\": \"daemon\",\n        \"v\": 1,\n        \"via\": \"daemon\"\n      },\n      \"description\": \"Person u_77c0zz bought 1000 credits\"\n    },\n    \"step\": {\n      \"actor\": \"tool:clax/0.3.1\",\n      \"id\": \"e000000000133\",\n      \"parents\": [\n        \"e000000000132\"\n      ],\n      \"timestamp\": \"2026-10-06T14:09:48.133Z\"\n    }\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-core/tests/toolpath/history.json",
+          "exact": "  },\n  {\n   \"seq\": 133,\n   \"at\": \"2026-10-06T14:09:48.133Z\",\n   \"kind\": \"credits.purchase\",\n   \"actor\": {\n    \"type\": \"system\",\n    \"reason\": \"daemon\"\n   },\n   \"ids\": {\n    \"artifact\": null,\n    \"artifact2\": null,\n    \"thread\": null,\n    \"session\": null,\n    \"question\": null,\n    \"call\": null,\n    \"origin\": null\n   },\n   \"body\": {\n    \"v\": 1,\n    \"clax_version\": \"0.3.1\",\n    \"clax_commit\": \"abc1234def5678abc1234def5678abc1234def56\",\n    \"via\": \"daemon\",\n    \"person\": \"u_77c0zz\",\n    \"provider\": \"stripe\",\n    \"provider_ref\": \"cs_test_a1B2c3D4e5F6g7H8\",\n    \"credits_milli\": 1000000,\n    \"amount_minor\": 1000,\n    \"currency\": \"usd\"\n   },\n   \"backfilled\": false\n"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/src/routes/bot.rs",
+          "query": "(struct_item name: (type_identifier) @n (#eq? @n \"PurchaseBody\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/tests/integration.rs",
+          "query": "(mod_item name: (identifier) @n (#eq? @n \"api_claxbot_purchase\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/audit_query.rs",
+          "query": "((function_item name: (identifier) @n (#eq? @n \"group_sql\")) @target (#match? @target \"\\\\bpurchase\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/credits.rs",
+          "query": "(function_item name: (identifier) @n (#eq? @n \"purchased_in\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/credits.rs",
+          "query": "((function_item name: (identifier) @n (#eq? @n \"charge_in\")) @target (#match? @target \"\\\\bpurchased\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/credits.rs",
+          "query": "(function_item name: (identifier) @n (#eq? @n \"record_purchase_in\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/credits.rs",
+          "query": "((struct_item name: (type_identifier) @n (#eq? @n \"UsageRow\")) @target (#match? @target \"\\\\bpurchased\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/credits.rs",
+          "query": "((function_item name: (identifier) @n (#eq? @n \"row_to_usage\")) @target (#match? @target \"\\\\bpurchased_milli\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/credits.rs",
+          "query": "((struct_item name: (type_identifier) @n (#eq? @n \"WeekUsage\")) @target (#match? @target \"\\\\bpurchased\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/credits.rs",
+          "query": "((impl_item !trait type: (type_identifier) @n (#eq? @n \"WeekUsage\")) @target (#match? @target \"\\\\bcredits\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/credits.rs",
+          "query": "(struct_item name: (type_identifier) @n (#eq? @n \"Purchase\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/credits.rs",
+          "query": "(struct_item name: (type_identifier) @n (#eq? @n \"NewPurchase\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/credits.rs",
+          "query": "((function_item name: (identifier) @n (#eq? @n \"spent_in\")) @target (#match? @target \"\\\\bpurchased_milli\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/credits.rs",
+          "query": "((function_item name: (identifier) @n (#eq? @n \"week_usage_in\")) @target (#match? @target \"\\\\bpurchased\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/credits.rs",
+          "query": "(function_item name: (identifier) @n (#eq? @n \"record_purchase\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/credits.rs",
+          "query": "(function_item name: (identifier) @n (#eq? @n \"purchases_of\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/credits.rs",
+          "query": "(function_item name: (identifier) @n (#eq? @n \"bought\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/credits.rs",
+          "query": "(function_item name: (identifier) @n (#eq? @n \"purchased_credits_are_spent_after_the_allowance_and_outlast_the_week\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/credits.rs",
+          "query": "(function_item name: (identifier) @n (#eq? @n \"a_purchase_reported_twice_is_recorded_once_and_a_wrong_one_refused\")) @target"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-store/src/credits.rs",
+          "exact": "//! # Purchased credits\n//!\n//! A purchase a payment provider confirmed ([`Store::record_paid_order`])\n//! adds to the person's purchased balance, which does not reset with the\n//! week. A charge draws on it only once the week's allowance is spent: a\n//! row's `purchased_milli` is the part of its credits that came from the\n//! balance. The balance is the sum of the person's purchases less the sum\n//! of their rows' `purchased_milli` ([`WeekUsage::purchased_milli`]), and\n//! a person is out of credits only when both the allowance and the balance\n//! are spent.\n//!\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-store/src/credits.rs",
+          "exact": "    free_milli, key_source, week, at, base_qty, absorbed, estimated, rate_source, purchased_milli\";\n"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/toolpath/mod.rs",
+          "query": "(match_arm pattern: (_) @n (#eq? @n \"Some(\\n                K::AdminRole\\n                | K::AdminFlag\\n                | K::AdminCredits\\n                | K::CreditsPurchase\\n                | K::BotRefused\\n                | K::MeWeb,\\n            )\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/toolpath/mod.rs",
+          "query": "(match_arm pattern: (_) @n (#eq? @n \"Some(K::CreditsPurchase)\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/toolpath/mod.rs",
+          "query": "(match_arm pattern: (_) @n (#eq? @n \"Some(K::AdminPacksDraft)\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/toolpath/mod.rs",
+          "query": "(match_arm pattern: (_) @n (#eq? @n \"Some(K::AdminPacksPublish)\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/toolpath/mod.rs",
+          "query": "(match_arm pattern: (_) @n (#eq? @n \"Some(K::AdminPacksDiscard)\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/toolpath/mod.rs",
+          "query": "(match_arm pattern: (_) @n (#eq? @n \"Some(K::AdminRefund)\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/toolpath/mod.rs",
+          "query": "(match_arm pattern: (_) @n (#eq? @n \"Some(K::AdminCreditsAdjust)\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/toolpath/redact.rs",
+          "query": "(match_arm pattern: (_) @n (#eq? @n \"(\\n            \\\"credits.purchase\\\",\\n            \\\"person\\\" | \\\"provider\\\" | \\\"provider_ref\\\" | \\\"credits_milli\\\" | \\\"amount_minor\\\" | \\\"currency\\\",\\n        )\")) @target"
+        },
+        {
+          "type": "quote",
+          "path": "docs/contract.md",
+          "exact": "\n[bot.payments]\nprovider = \"off\"                # or \"stripe_test\", or \"fake\" (development: credits cost nothing)\nkey_env = \"STRIPE_TEST_KEY\"     # the variable that holds the provider's key\npack_credits = 1000             # what one purchase grants; 1 to 1,000,000,000\namount_minor = 1000             # its price in the currency's minor unit; 1 to 99,999,999\ncurrency = \"usd\"                # ISO 4217, three lowercase letters\nlabel = \"1,000 ClaxBot tokens\"  # the line the provider's page shows\nmin_minor_per_credit = 0        # the least amount_minor per whole credit an admin catalog pack may price at; 0: no floor\n"
+        },
+        {
+          "type": "quote",
+          "path": "docs/contract.md",
+          "exact": "| `credits.purchase` | `person, provider, provider_ref, credits_milli, amount_minor, currency` | a person's purchase of credits was recorded |\n"
+        },
+        {
+          "type": "quote",
+          "path": "docs/contract.md",
+          "exact": "(`admin.credits`, `admin.cost_line`, `credits.purchase`) and `changes` (every other kind).\n"
+        },
+        {
+          "type": "quote",
+          "path": "docs/contract.md",
+          "exact": "part of it that fell within them, the rest being paid. A purchase a\npayment provider confirmed (`credit_purchases`, one row per provider and\nits reference for the purchase, recorded once however often it is\nreported, as `credits.purchase`) adds to the person's purchased balance,\nwhich does not reset with the week: a charge draws on it only once the\nweek's allowance is spent, a row's `purchased_milli` being the part drawn\nfrom it, and a person is out of credits only when the allowance and the\nbalance are both spent. A row marked\n"
+        }
+      ]
+    },
+    "orders": {
+      "$type": "ledger",
+      "$description": "pay.orders is the order ledger: the credit_orders and payment_events tables and the store code that writes an order before checkout and grants it once when paid",
+      "$value": [
+        {
+          "type": "file",
+          "path": "crates/clax-store/src/orders.rs"
+        }
+      ]
+    },
+    "migrations": {
+      "$type": "schema",
+      "$description": "pay.migrations is the pay migrations, their version constants and schema marks, ordered before the other migrations on wip",
+      "$value": [
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/migrations.rs",
+          "query": "(const_item name: (identifier) @n (#eq? @n \"MIGRATIONS\") value: (reference_expression value: (array_expression (string_literal) @target (#match? @target \"CREATE TABLE (credit_purchases|credit_orders|payment_events|pack_catalogs)[ (]\"))))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/migrations.rs",
+          "query": "(const_item name: (identifier) @n (#eq? @n \"PURCHASES_MIGRATION\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/migrations.rs",
+          "query": "(const_item name: (identifier) @n (#eq? @n \"ORDERS_MIGRATION\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/migrations.rs",
+          "query": "(const_item name: (identifier) @n (#eq? @n \"PAYMENT_EVENTS_MIGRATION\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/migrations.rs",
+          "query": "(const_item name: (identifier) @n (#eq? @n \"PACK_CATALOG_MIGRATION\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/migrations.rs",
+          "query": "(const_item name: (identifier) @n (#eq? @n \"MARKS_AFTER_APP\") value: (reference_expression value: (array_expression (call_expression arguments: (arguments (string_literal) @s (#match? @s \"^\\\"(credit_purchases|credit_orders|payment_events|pack_catalogs)\\\"$\"))) @target)))"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-store/src/migrations.rs",
+          "exact": "const MARKS_AFTER_APP: &[Mark<'static>] = &["
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-store/src/migrations.rs",
+          "exact": "        // preview fixes' to 69, the queue requests' to 70, the queue makers' to\n        // 71, the queue access's to 72, the access grants' to 73, the\n        // purchased credits' to 74, the orders' to 75, the payment events'\n        // to 76, the pack catalog's to 77, the tailnet login's to 78, the\n        // reporter view's to 79, the installs' to 80, the responders' to 81\n        // and the GitHub IDs' to 82."
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-store/src/migrations.rs",
+          "exact": "let marks = APP_MIGRATION_MARKS.iter().chain(MARKS_AFTER_APP);"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/migrations.rs",
+          "query": "(function_item name: (identifier) @f (#match? @f \"^(the_app_migrations_follow_mains_in_this_order|a_fresh_database_reaches_77)$\") body: (block (expression_statement (macro_invocation macro: (identifier) @m (#eq? @m \"assert_eq\") (token_tree . \"(\" . (_) . \"::\" . (identifier) @id (#match? @id \"^(PURCHASES|ORDERS|PAYMENT_EVENTS|PACK_CATALOG)_MIGRATION$\")))) @target))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/migrations.rs",
+          "query": "(function_item name: (identifier) @f (#match? @f \"^(the_app_migrations_follow_mains_in_this_order|a_fresh_database_reaches_77)$\") body: (block (expression_statement (macro_invocation macro: (identifier) @m (#eq? @m \"assert\") (token_tree (token_tree (string_literal) @s (#match? @s \"CREATE TABLE (credit_purchases|credit_orders|payment_events|pack_catalogs) [(]\"))))) @target))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/migrations.rs",
+          "query": "(const_item name: (identifier) @n (#eq? @n \"TAILSCALE_LOGIN_MIGRATION\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/migrations.rs",
+          "query": "(function_item name: (identifier) @n (#eq? @n \"adopt_wip_queues\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/migrations.rs",
+          "query": "(const_item name: (identifier) @n (#eq? @n \"WIP_BEFORE_GRANTS_MARKS\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/migrations.rs",
+          "query": "(function_item name: (identifier) @n (#eq? @n \"a_wip_database_from_before_the_grants_no_build_made_is_refused_unchanged\")) @target"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-store/src/migrations.rs",
+          "exact": "                \"DROP TABLE payment_events;\n                 DROP TABLE credit_orders;\n                 DROP TABLE access_grants;\n                 DROP TABLE credit_purchases;\n                 ALTER TABLE usage_rows DROP COLUMN purchased_milli;\n                 DROP INDEX artifact_shares_of_github_id;\n                 ALTER TABLE artifact_shares DROP COLUMN github_id;\n                 ALTER TABLE artifact_shares DROP COLUMN github_login_shown;\n",
+          "prefix": "            // 68 either), with an artifact.\n            c.execute_batch(\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-store/src/migrations.rs",
+          "exact": "                \"DROP TABLE payment_events;\n                 DROP TABLE credit_orders;\n                 DROP TABLE access_grants;\n                 DROP TABLE credit_purchases;\n                 ALTER TABLE usage_rows DROP COLUMN purchased_milli;\n                 DROP INDEX artifact_shares_of_github_id;\n                 ALTER TABLE artifact_shares DROP COLUMN github_id;\n                 ALTER TABLE artifact_shares DROP COLUMN github_login_shown;\n",
+          "prefix": "            // with a triage member, and a row the person's maker had.\n            c.execute_batch(\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-store/src/migrations.rs",
+          "exact": "                \"DROP TABLE payment_events;\n                 DROP TABLE credit_orders;\n                 DROP TABLE access_grants;\n                 DROP TABLE credit_purchases;\n                 ALTER TABLE usage_rows DROP COLUMN purchased_milli;\n                 DROP INDEX artifact_shares_of_github_id;\n                 ALTER TABLE artifact_shares DROP COLUMN github_id;\n                 ALTER TABLE artifact_shares DROP COLUMN github_login_shown;\n",
+          "prefix": "            c.execute_batch(&format!(\n"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/migrations.rs",
+          "query": "(function_item name: (identifier) @n (#eq? @n \"adopt_wip_before_grants\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/migrations.rs",
+          "query": "(function_item name: (identifier) @n (#eq? @n \"wip_before_grants_database\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/migrations.rs",
+          "query": "(function_item name: (identifier) @n (#eq? @n \"a_wip_database_from_before_the_grants_is_renumbered_and_keeps_its_rows\")) @target"
+        }
+      ]
+    },
+    "stripe-checkout": {
+      "$type": "provider",
+      "$description": "pay.stripe-checkout is the payment provider behind one interface (Stripe Checkout, the in-process fake and the Worker's stand-in for Stripe) with the [bot.payments] settings and packs that say what a checkout sells",
+      "$value": [
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-core/src/config.rs",
+          "query": "(field_declaration name: (field_identifier) @n (#eq? @n \"payments\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-core/src/config.rs",
+          "query": "(struct_item name: (type_identifier) @n (#eq? @n \"BotPayments\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-core/src/config.rs",
+          "query": "(struct_item name: (type_identifier) @n (#eq? @n \"BotPack\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-core/src/config.rs",
+          "query": "(const_item name: (identifier) @n (#eq? @n \"MAX_PACKS\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-core/src/config.rs",
+          "query": "(impl_item !trait type: (type_identifier) @n (#eq? @n \"BotPayments\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-core/src/config.rs",
+          "query": "(impl_item trait: (type_identifier) @t (#eq? @t \"Default\") type: (type_identifier) @n (#eq? @n \"BotPayments\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-core/src/config.rs",
+          "query": "(enum_item name: (type_identifier) @n (#eq? @n \"PaymentsProvider\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-core/src/config.rs",
+          "query": "(function_item name: (identifier) @n (#eq? @n \"bot_payments_problem\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-core/src/config.rs",
+          "query": "(function_item name: (identifier) @n (#eq? @n \"bot_payments_is_off_unless_configured\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-core/src/config.rs",
+          "query": "(function_item name: (identifier) @n (#eq? @n \"bot_payments_packs_are_offered_in_their_order\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-core/src/config.rs",
+          "query": "((function_item name: (identifier) @n (#eq? @n \"a_bad_bot_table_is_bad_config_naming_the_file_and_table\")) @target (#match? @target \"\\\\bpacks\\\\b\"))"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-core/src/config.rs",
+          "exact": "    /// price outside its range ([`BotConfig`]), or a `[bot.web]` or\n    /// `[bot.payments]` value its field's documentation refuses\n    /// ([`BotWeb`], [`BotPayments`]). The caller turns ClaxBot\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-core/src/config.rs",
+          "exact": "        if let Some((key, what)) = bot_payments_problem(&b.payments) {\n            return Err(bad(key, what));\n        }\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-core/src/config.rs",
+          "exact": "    fn default() -> Self {\n        BotConfig {\n            enabled: true,\n            api: ModelApi::Anthropic,\n            api_key_env: \"ANTHROPIC_API_KEY\".into(),\n            base_url: \"https://api.anthropic.com\".into(),\n            max_tokens: 32000,\n            max_steps: 40,\n            max_run_credits: 200,\n            max_run_minutes: 30,\n            concurrency: 4,\n            per_person_concurrency: 1,\n            free_weekly_credits: 2000,\n            credit_price_micro_usd: 10_000,\n            models: BotModels::default(),\n            script: BotScript::default(),\n            web: BotWeb::default(),\n            price_catalog_url: PRICE_CATALOG_URL.into(),\n            model_takes_images: false,\n            payments: BotPayments::default(),\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-http/BUILD.bazel",
+          "exact": "\n# Stripe's published example, for the Worker's payments test.\ncopy_to_bin(\n    name = \"checkout_session\",\n    srcs = [\"src/payments/checkout.session.json\"],\n    visibility = [\"//crates/clax-worker:__pkg__\"],\n)\n"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-http/src/bot.rs",
+          "query": "(field_declaration name: (field_identifier) @n (#eq? @n \"payments\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-http/src/bot.rs",
+          "query": "(field_declaration name: (field_identifier) @n (#eq? @n \"webhook_secret\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-http/src/bot.rs",
+          "query": "(field_declaration name: (field_identifier) @n (#eq? @n \"packs\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-http/src/bot.rs",
+          "query": "(field_declaration name: (field_identifier) @n (#eq? @n \"min_minor_per_credit\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-http/src/bot.rs",
+          "query": "(type_item name: (type_identifier) @n (#eq? @n \"Payments\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-http/src/bot.rs",
+          "query": "(struct_item name: (type_identifier) @n (#eq? @n \"Pack\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-http/src/bot.rs",
+          "query": "(function_item name: (identifier) @n (#eq? @n \"packs_of\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-http/src/bot.rs",
+          "query": "(function_item name: (identifier) @n (#eq? @n \"sellable_packs\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-http/src/bot.rs",
+          "query": "(impl_item trait: (type_identifier) @t (#eq? @t \"Default\") type: (type_identifier) @n (#eq? @n \"Pack\")) @target"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-http/src/bot.rs",
+          "exact": "            payments: None,\n            webhook_secret: None,\n            packs: vec![Pack::default()],\n            min_minor_per_credit: 0,\n"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-http/src/lib.rs",
+          "query": "(mod_item name: (identifier) @n (#eq? @n \"payments\")) @target"
+        },
+        {
+          "type": "file",
+          "path": "crates/clax-http/src/payments.rs"
+        },
+        {
+          "type": "file",
+          "path": "crates/clax-http/src/payments/checkout.session.json"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-server/src/bot.rs",
+          "exact": "        // What the host set on the state before the driver is installed.\n        payments: state.bot.payments.clone(),\n        webhook_secret: state.bot.webhook_secret.clone(),\n        packs: state.bot.packs.clone(),\n        min_minor_per_credit: state.bot.min_minor_per_credit,\n"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/src/core.rs",
+          "query": "((function_item name: (identifier) @n (#eq? @n \"local_bot\")) @target (#match? @target \"\\\\bpacks\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/src/core.rs",
+          "query": "(function_item name: (identifier) @n (#eq? @n \"payments_of\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/src/core.rs",
+          "query": "(mod_item name: (identifier) @n (#eq? @n \"payments_tests\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/src/routes/bot.rs",
+          "query": "(function_item name: (identifier) @n (#eq? @n \"payments\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/src/routes/bot.rs",
+          "query": "(function_item name: (identifier) @n (#eq? @n \"payment_failed\")) @target"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-server/src/routes/guards.rs",
+          "exact": "        (\"admin::payments\", Bot),\n        (\"admin::packs\", Bot),\n        (\"admin::save_packs_draft\", Bot),\n        (\"admin::discard_packs_draft\", Bot),\n        (\"admin::publish_packs\", Bot),\n"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/src/routes/settings.rs",
+          "query": "((function_item name: (identifier) @n (#eq? @n \"owner_only_setting\")) @target (#match? @target \"\\\\bpayments\\\\b\"))"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-server/tests/api_claxbot.rs",
+          "exact": "        \"bot.payments.provider\",\n        \"bot.payments.amount_minor\",\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-server/tests/api_claxbot.rs",
+          "exact": "    assert_eq!(field(\"bot.payments.provider\")[\"editable\"], false);\n"
+        },
+        {
+          "type": "file",
+          "path": "crates/clax-server/tests/api_claxbot_packs.rs"
+        },
+        {
+          "type": "file",
+          "path": "crates/clax-server/tests/api_claxbot_payment_contract.rs"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/tests/integration.rs",
+          "query": "(mod_item name: (identifier) @n (#eq? @n \"api_claxbot_packs\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/tests/integration.rs",
+          "query": "(mod_item name: (identifier) @n (#eq? @n \"api_claxbot_payment_contract\")) @target"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-worker/BUILD.bazel",
+          "exact": "    \"fake-stripe.test.mjs\",\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-worker/BUILD.bazel",
+          "exact": "    \"test-payments.mjs\",\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-worker/BUILD.bazel",
+          "exact": "    ) + [\n        \"stripe-checkout-sessions.json\",\n        \"wrangler.jsonc\",\n    ],\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-worker/BUILD.bazel",
+          "exact": "# The stand-in for Stripe the next test buys from (fake-stripe.mjs):\n# node --test crates/clax-worker/fake-stripe.test.mjs, as a Bazel test.\njs_test(\n    name = \"fake_stripe_test\",\n    data = [\n        \":scripts\",\n        \"//crates/clax-http:checkout_session\",\n    ],\n    entry_point = \":fake-stripe.test_mjs\",\n    node_options = [\"--test\"],\n    patch_node_fs = False,\n)\n\n# ClaxBot's credits bought through that stand-in, which answers with Stripe's\n# published example (test-payments.mjs).\njs_test(\n    name = \"payments_test\",\n    args = [\"--no-build\"],\n    data = [\n        \":bundle\",\n        \":node_modules\",\n        \":scripts\",\n        \"//crates/clax-http:checkout_session\",\n        \"//web:dist\",\n    ],\n    entry_point = \":test-payments_mjs\",\n    env = {\"CLAX_WORKER_BUNDLE\": \"$(rootpath :bundle)\"},\n    patch_node_fs = False,\n    tags = [\"cpu:2\"],\n    timeout = \"long\",\n)\n\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-worker/README.md",
+          "exact": "- `node test-payments.mjs`: ClaxBot's credits bought through a stand-in for\n  Stripe on 127.0.0.1, and its signed webhook, across a restart;\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-worker/README.md",
+          "exact": "| `CLAX_BOT_PAYMENTS` | empty | The `[bot.payments]` table as JSON (`src/payments.rs`); empty sells no credits |\n| `CLAX_TEST_STRIPE_BASE` | empty | Tests only, with `CLAX_TEST_ROUTES`: a stand-in for Stripe on 127.0.0.1 |\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-worker/README.md",
+          "exact": "npx wrangler secret put STRIPE_TEST_KEY        # to sell credits: a restricted Stripe test-mode key (CLAX_BOT_PAYMENTS' key_env)\nnpx wrangler secret put STRIPE_WEBHOOK_SECRET  # and the signing secret of its webhook endpoint\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-worker/README.md",
+          "exact": "Selling credits also takes the `CLAX_BOT_PAYMENTS` var. The webhook\nendpoint, in Stripe test mode, is `<PUBLIC_ORIGIN>/_clax/stripe/webhook`,\nsent `checkout.session.completed` and\n`checkout.session.async_payment_succeeded`. Make it with `api_version`\n`2026-09-30.endive`, the version the requests name (`STRIPE_API_VERSION`);\nan endpoint without one gets events rendered at the account's default\nversion. Only `deploy.mjs --ci --staging` uploads them (and sets the var),\nfrom the environment's `STRIPE_TEST_KEY` and `STRIPE_WEBHOOK_SECRET`, and only\na `sk_test_`/`rk_test_` key and a `whsec_` secret; no other deploy does.\n\n"
+        },
+        {
+          "type": "file",
+          "path": "crates/clax-worker/fake-stripe.mjs"
+        },
+        {
+          "type": "file",
+          "path": "crates/clax-worker/fake-stripe.test.mjs"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-worker/package.json",
+          "exact": "    \"test:payments\": \"node test-payments.mjs\",\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-worker/src/instance.rs",
+          "exact": "    let sells = crate::payments::config_of(&var(env, \"CLAX_BOT_PAYMENTS\")).unwrap_or_else(|e| {\n        worker::console_error!(\"CLAX_BOT_PAYMENTS is refused, ClaxBot sells no credits: {e}\");\n        clax_core::config::BotPayments::default()\n    });\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-worker/src/instance.rs",
+          "exact": "        // The provider's webhook signing secret, a Worker secret like\n        // CLAX_KEK; unset, the webhook answers 503.\n        webhook_secret: Some(secret(env, \"STRIPE_WEBHOOK_SECRET\")).filter(|s| !s.is_empty()),\n        payments: crate::payments::provider(\n            &sells,\n            |name| secret(env, name),\n            crate::payments::test_base(\n                &var(env, \"CLAX_TEST_STRIPE_BASE\"),\n                var(env, \"CLAX_TEST_ROUTES\") == \"1\",\n            ),\n        ),\n        packs: clax_http::bot::packs_of(&sells),\n        min_minor_per_credit: sells.min_minor_per_credit,\n"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-worker/src/lib.rs",
+          "query": "(mod_item name: (identifier) @n (#eq? @n \"payments\")) @target"
+        },
+        {
+          "type": "file",
+          "path": "crates/clax-worker/src/payments.rs"
+        },
+        {
+          "type": "file",
+          "path": "crates/clax-worker/stripe-checkout-sessions.json"
+        },
+        {
+          "type": "file",
+          "path": "crates/clax-worker/test-payments.mjs"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-worker/wrangler.jsonc",
+          "exact": "  // STRIPE_WEBHOOK_SECRET, the signing secret of the payment provider's\n  // webhook endpoint (POST /_clax/stripe/webhook, src/instance.rs), is a\n  // secret the same way; unset, the endpoint answers 503 and no purchase is\n  // recorded from it. A Stripe test-mode secret only.\n  // CLAX_BOT_PAYMENTS, a var, is the daemon's [bot.payments] table as JSON\n  // ({\"provider\":\"stripe_test\",...}; src/payments.rs); unset, no credits are\n  // sold. The key is the secret its key_env names (STRIPE_TEST_KEY), a\n  // Stripe test-mode key.\n"
+        },
+        {
+          "type": "quote",
+          "path": "docs/contract.md",
+          "exact": "`sample.*`, `hosted.*`, `toolpath.*`, `bot.payments.*`) reads `editable: false` for them and\n"
+        },
+        {
+          "type": "quote",
+          "path": "docs/usage.md",
+          "exact": "Every setting in `config.toml` can also come from the environment: `CLAX_<TABLE>__<KEY>`, a double underscore for each level (`CLAX_SERVE__PORT=7481`, `CLAX_SAMPLE__MAX_TOKENS=8000`, `CLAX_BOT__MODELS__DEFAULT=claude-opus-5-5`), which overrides the file, which overrides the defaults (`[hosted]` alone is read from the file only). An invalid table turns off only what it configures; `clax doctor` warns about it. The `[bot]` table configures ClaxBot (its provider, models, caps and credits; `docs/contract.md`, \"`config.toml`\"). The local daemon's `GET /api/settings` lists every setting with the value in effect and where it came from (`default`, `file` or `env:<NAME>`), and the value pending the next start when the file now differs, and `PUT /api/settings` writes the ones the file holds back into `config.toml`, keeping its comments; the owner and the admins the owner names may use either, and a change takes effect when the daemon next starts. ClaxBot runs in the daemon once a model key is set: `[bot] api_key_env` names the variable it reads the instance key from (`ANTHROPIC_API_KEY`), or an admin sets one in Settings, Model provider; its runs, credits and audit are in Settings (Your ClaxBot, the ClaxBot screens and the Audit log) (`docs/contract.md`, \"ClaxBot routes\"). ClaxBot speaks Anthropic's Messages API by default; `[bot] api = \"openai\"` (Chat Completions, as Mistral and Subconscious serve it, `base_url = \"https://api.mistral.ai/v1\"`) or `api = \"gemini\"` (`base_url = \"https://generativelanguage.googleapis.com/v1beta\"`) points it at another provider, as does the API picker under Provider. A model a run uses is priced, unit by unit, by its rate card (its four token lines, each at cost plus margin or at fixed credits per million tokens), else by tokenulator.dev's price catalog for the provider in effect (which the daemon fetches once a day from `[bot] price_catalog_url`, tokenulator.dev's by default; `off` turns it off), else by the instance's default rates; a price no admin set is an estimate (with \"Require an explicit price\" set, a model without a rate card is refused instead). Settings, Pricing shows each model's credits per million tokens and where each rate comes from, flags a rate card whose cost drifted from the catalog's, and edits, adds (by hand or from tokenulator.dev) and removes rate cards, the default rates and the catalog's refresh; the model pickers under Provider show each listed model's price, and say when one is only estimated. A `[bot]` value set in the file or the environment overrides the admin pages' one and shows read-only there. `[bot.payments]` (off by default, the owner's alone) lets people buy more credits from Your ClaxBot, through Stripe in test mode; `docs/contract.md` lists its keys.\n"
+        },
+        {
+          "type": "quote",
+          "path": "scripts/worker-checks.sh",
+          "exact": "# restart, fake-stripe.test.mjs, the stand-in for Stripe, test-payments.mjs,\n# credits bought through it,\n# and test-feedback.mjs, clax.dev's own feedback path over HTTP.\n"
+        },
+        {
+          "type": "quote",
+          "path": "scripts/worker-checks.sh",
+          "exact": "node --test fake-stripe.test.mjs\nnode test-payments.mjs --no-build\n"
+        }
+      ]
+    },
+    "stripe-webhook": {
+      "$type": "endpoint",
+      "$description": "pay.stripe-webhook is the signed webhook: the Stripe-Signature check, the reading of a paid event, the webhook route and its pass through the hosted sign-in wall",
+      "$value": [
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-http/src/hosted.rs",
+          "query": "((function_item name: (identifier) @n (#eq? @n \"anonymous_write\")) @target (#match? @target \"\\\\bstripe\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-http/src/lib.rs",
+          "query": "(mod_item name: (identifier) @n (#eq? @n \"stripe_webhook\")) @target"
+        },
+        {
+          "type": "file",
+          "path": "crates/clax-http/src/stripe_webhook.rs"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-server/src/router.rs",
+          "exact": "    // Buying credits: a checkout at the payment provider, and its\n    // confirmation on return.\n    let r = r\n        .route(\"/api/me/bot/purchase\", post(bot::purchase_start))\n        .route(\"/api/me/bot/purchase/confirm\", post(bot::purchase_confirm));\n    // The payment provider's signed webhook; on the Worker too.\n    let r = r.route(\"/_clax/stripe/webhook\", post(bot::stripe_webhook));\n"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/src/routes/bot.rs",
+          "query": "(function_item name: (identifier) @n (#eq? @n \"stripe_webhook\")) @target"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-server/src/routes/guards.rs",
+          "exact": "        (\"bot::purchase_start\", Bot),\n        (\"bot::purchase_confirm\", Bot),\n        (\"bot::stripe_webhook\", NoArtifact),\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-server/src/routes/guards.rs",
+          "exact": "        (\n            \"bot::purchase_start\",\n            \"writes an order and makes a checkout at the payment provider; nothing is granted until it is paid, recorded as credits.purchase\",\n        ),\n        (\n            \"bot::stripe_webhook\",\n            \"the payment provider's signed event, of no caller: the purchase is recorded as credits.purchase by system:daemon\",\n        ),\n"
+        },
+        {
+          "type": "file",
+          "path": "crates/clax-server/tests/common/mod.rs"
+        },
+        {
+          "type": "quote",
+          "path": "docs/contract.md",
+          "exact": "| `GET /_clax/buy/return` | Denied | no |\n| `GET /_clax/containers/{id}/{file}` | Denied | no |\n| `POST /_clax/stripe/webhook` | Denied | no |\n"
+        },
+        {
+          "type": "quote",
+          "path": "docs/contract.md",
+          "exact": "| `POST /api/me/bot/purchase` | the same, for themselves; writes an order of one pack (`[bot.payments]`), makes a checkout for it at the payment provider and answers `{id, url}`: the browser goes to `url` and comes back to `/settings/buy?purchase=<id>`, or to `/settings/buy?cancelled` when the person leaves without paying (on a local daemon by way of `GET /_clax/buy/return`, a page that holds no data and goes on to `/settings/buy`, since a page load another site makes carries no owner session). 503 `payments_not_configured` while the instance sells none; 403 `no_flag` while the caller's `claxbot_buy` flag is off (either way `purchase.available` in `GET /api/me/bot` is false); 502 `payment_provider_error`. Asked again within ten minutes, before that order is paid or refused, it is the same order and checkout | — |\n| `POST /api/me/bot/purchase/confirm {id}` | the same; reads checkout `id` back from the provider and, once paid, records the purchase against its order (the same person, provider, credits, amount and currency), once however often it is asked; answers the `GET /api/me/bot` view with `recorded` and `granted_milli`, the credits its order grants (added now, or before when `recorded` is false). 402 `not_paid`, 403 `not_yours` (another person's checkout), 400 `unknown_order`, `order_mismatch` (a checkout that is not its order's), 502 `payment_provider_error` | `credits.purchase` |\n| `POST /_clax/stripe/webhook` | the payment provider, by its signature over the raw body (`Stripe-Signature`, at most five minutes old); a paid `checkout.session.completed` or `checkout.session.async_payment_succeeded` records its purchase against its order once, with the event's ID, and answers `{recorded}`, `false` for an event delivered again or a second one about the same payment; an event that is refused is not kept, so it is read anew when delivered again; any other event is acknowledged. The event's `api_version` is not checked: an event is read by its fields, and one without them grants nothing. 400 `bad_signature`, `bad_event` (an event that cannot be read, or has no ID), `unknown_order`, `order_mismatch`, `event_mismatch` (an event recorded about another checkout or as another kind), 503 `payments_not_configured` without a signing secret | `credits.purchase` |\n"
+        },
+        {
+          "type": "quote",
+          "path": "docs/superpowers/specs/2026-10-21-claxbot-design.md",
+          "exact": "  never blocks). Amended 2026-12-11 and decided by the owner the same day\n  (ClaxBot pay, cake slices 01-05): a person may buy more credits once\n  the week's allowance is spent. `[bot.payments]` is off by default and the owner's\n  alone; its providers are Stripe Checkout in **test mode only** (a live\n  key is refused) and an in-process fake for development. Purchased\n  credits do not reset with the week and are spent after the allowance\n  (`crates/clax-store/src/credits.rs`). A purchase is an order first, and\n  is granted once, by the provider's signed webhook\n  (`docs/contract.md`, \"`config.toml`\" and `POST /_clax/stripe/webhook`).\n  Live payments are a later decision.\n"
+        }
+      ]
+    },
+    "purchase-routes": {
+      "$type": "endpoint",
+      "$description": "pay.purchase-routes is the purchase round trip: the start and confirm routes, the page a checkout returns to, the flag that lets a user buy, the Buy page, and the scenarios and demo that walk it",
+      "$value": [
+        {
+          "type": "quote",
+          "path": "crates/clax-server/src/integrations/feedback.rs",
+          "exact": "///              \"flags\": {\"claxbot\": true, \"claxbot_unenforced\": false, \"claxbot_buy\": true},\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-server/src/router.rs",
+          "exact": "use crate::routes::buy_return;\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-server/src/router.rs",
+          "exact": "        .route(\"/_clax/buy/return\", get(buy_return::get))\n"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/src/routes/bot.rs",
+          "query": "(function_item name: (identifier) @n (#eq? @n \"purchase_view\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/src/routes/bot.rs",
+          "query": "(function_item name: (identifier) @n (#eq? @n \"chosen_pack\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/src/routes/bot.rs",
+          "query": "(function_item name: (identifier) @n (#eq? @n \"purchase_start\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/src/routes/bot.rs",
+          "query": "(struct_item name: (type_identifier) @n (#eq? @n \"ConfirmBody\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/src/routes/bot.rs",
+          "query": "(function_item name: (identifier) @n (#eq? @n \"purchase_confirm\")) @target"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-server/src/routes/bot.rs",
+          "exact": "//! - `GET /api/me/flags` → `{flags: {claxbot, claxbot_unenforced, claxbot_buy}}`:\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-server/src/routes/bot.rs",
+          "exact": "        \"purchase\": purchase_view(bot, flags.claxbot_buy),\n"
+        },
+        {
+          "type": "file",
+          "path": "crates/clax-server/src/routes/buy_return.rs"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/src/routes/guards.rs",
+          "query": "(match_arm pattern: (_) @n (#eq? @n \"\\\"buy_return\\\"\")) @target"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-server/src/routes/guards.rs",
+          "exact": "        (\"buy_return::get\", NoArtifact),\n"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/src/routes/mod.rs",
+          "query": "(mod_item name: (identifier) @n (#eq? @n \"buy_return\")) @target"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-server/tests/api_claxbot.rs",
+          "exact": "        json!({\"claxbot\": true, \"claxbot_unenforced\": false, \"claxbot_buy\": true})\n"
+        },
+        {
+          "type": "file",
+          "path": "crates/clax-server/tests/api_claxbot_pay_states.rs"
+        },
+        {
+          "type": "file",
+          "path": "crates/clax-server/tests/api_claxbot_purchase.rs"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/tests/api_feedback_integration.rs",
+          "query": "((function_item name: (identifier) @n (#eq? @n \"me_flags_lists_own_flags\")) @target (#match? @target \"\\\\bclaxbot_buy\\\\b\"))"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-server/tests/api_feedback_integration.rs",
+          "exact": "        json!({\"claxbot\": false, \"claxbot_unenforced\": false, \"claxbot_buy\": false}),\n"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/tests/integration.rs",
+          "query": "(mod_item name: (identifier) @n (#eq? @n \"api_claxbot_pay_states\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/flags.rs",
+          "query": "((enum_item name: (type_identifier) @n (#eq? @n \"Flag\")) @target (#match? @target \"\\\\bbuy\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/flags.rs",
+          "query": "((const_item name: (identifier) @n (#eq? @n \"ALL\")) @target (#match? @target \"\\\\bClaxbotBuy\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/flags.rs",
+          "query": "((function_item name: (identifier) @n (#eq? @n \"as_str\")) @target (#match? @target \"\\\\bClaxbotBuy\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/flags.rs",
+          "query": "((function_item name: (identifier) @n (#eq? @n \"parse\")) @target (#match? @target \"\\\\bclaxbot_buy\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/flags.rs",
+          "query": "((struct_item name: (type_identifier) @n (#eq? @n \"Flags\")) @target (#match? @target \"\\\\bclaxbot_buy\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/flags.rs",
+          "query": "((function_item name: (identifier) @n (#eq? @n \"get\")) @target (#match? @target \"\\\\bClaxbotBuy\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/flags.rs",
+          "query": "((function_item name: (identifier) @n (#eq? @n \"set\")) @target (#match? @target \"\\\\bClaxbotBuy\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/flags.rs",
+          "query": "((function_item name: (identifier) @n (#eq? @n \"flags_in\")) @target (#match? @target \"\\\\bClaxbotBuy\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/flags.rs",
+          "query": "((function_item name: (identifier) @n (#eq? @n \"defaults_are_on_for_the_owner_alone\")) @target (#match? @target \"\\\\bclaxbot_buy\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/flags.rs",
+          "query": "((function_item name: (identifier) @n (#eq? @n \"an_earlier_builds_feedback_row_is_ignored_and_refused_as_a_name\")) @target (#match? @target \"\\\\bclaxbot_buy\\\\b\"))"
+        },
+        {
+          "type": "quote",
+          "path": "docs/contract.md",
+          "exact": "| `POST /api/me/bot/purchase` | Denied | yes: 403 `not_for_agents` |\n| `POST /api/me/bot/purchase/confirm` | Denied | yes: 403 `not_for_agents` |\n"
+        },
+        {
+          "type": "quote",
+          "path": "docs/contract.md",
+          "exact": "| `admin.flag` | `person, flag (claxbot\\|claxbot_unenforced\\|claxbot_buy), value` | a flag changed |\n"
+        },
+        {
+          "type": "quote",
+          "path": "docs/contract.md",
+          "exact": "  else until set), `claxbot_unenforced` (off) and `claxbot_buy` (may buy\n  credits while the instance sells them; on for the owner, off for anyone\n  else until set); other names are refused\n"
+        },
+        {
+          "type": "quote",
+          "path": "docs/contract.md",
+          "exact": "| `GET /api/me/flags` → `{flags: {claxbot, claxbot_unenforced, claxbot_buy}}` (each person's defaults filled in) | the same, their own; agents 403 `not_for_agents` | — |\n"
+        },
+        {
+          "type": "quote",
+          "path": "docs/superpowers/specs/2026-10-21-claxbot-design.md",
+          "exact": "  `claxbot_unenforced` (meter, never block; default off) and\n  `claxbot_buy` (may buy credits while the instance sells them; default\n  off except the owner, on).\n"
+        },
+        {
+          "type": "quote",
+          "path": "docs/superpowers/specs/2026-10-21-claxbot-design.md",
+          "exact": "- `GET /api/admin/people` → `[{person, name, role, flags{claxbot, claxbot_unenforced, claxbot_buy}, key_source, week{weekly_milli, lift_milli, spent_milli}, tokens_week, runs_week, refused_week}]` (admins; a bare array). `key_source` is the key the person's next run would use. `refused_week` counts the week's `bot.refused` events for the person (§9.1).\n- `PUT /api/admin/people/<person>/flags {claxbot?, claxbot_unenforced?, claxbot_buy?}` (admins) → the person\n"
+        },
+        {
+          "type": "quote",
+          "path": "docs/usage.md",
+          "exact": "| | Your ClaxBot | Usage: your credits this week, buying more where the instance sells them, your runs. Key and web: your own model key, web access |\n"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/e2e/claxbot-daemon.spec.ts",
+          "query": "(expression_statement (call_expression function: (identifier) @f (#eq? @f \"test\") arguments: (arguments . (string) @n (#eq? @n \"\\\"a person out of credits buys more from the banner, and ClaxBot runs for them again\\\"\")))) @target"
+        },
+        {
+          "type": "file",
+          "path": "web/e2e/demo-claxbot-buy.spec.ts"
+        },
+        {
+          "type": "file",
+          "path": "web/playwright.demo.config.ts"
+        },
+        {
+          "type": "file",
+          "path": "web/shell/src/bot/BuyPage.svelte"
+        },
+        {
+          "type": "file",
+          "path": "web/shell/src/purchase-states-cases.json"
+        },
+        {
+          "type": "file",
+          "path": "web/shell/src/purchase-states.test.ts"
+        }
+      ]
+    },
+    "usage-banner": {
+      "$type": "page-part",
+      "$description": "pay.usage-banner is every place a user who runs out is offered the Buy page: the usage banner, the meter, the Send menu and the Settings entry",
+      "$value": [
+        {
+          "type": "quote",
+          "path": "web/shell/index.html",
+          "exact": "<script id=\"clax-shape\">(function(){try{var d=document,r=d.documentElement,k=r.dataset.page,p=location.pathname.replace(/^\\/(queues|settings|inspect)\\/.+/,\"/$1\"),m={},b=null,q={},t=[],s=r.style,f=function(v){return typeof v==\"number\"&&v>0&&v<1/0},c=function(v,z){return typeof v==\"number\"&&v>=0&&v<1/0?Math.min(v|0,12):z},g=function(x){return x in q?q[x]:m[x]};if(k!=\"gallery\"&&k!=\"page\")return;try{m=JSON.parse(localStorage.getItem(\"clax.shape\"))[p]||{}}catch(e){}try{if(performance.getEntriesByType(\"navigation\")[0].type!=\"back_forward\")b=JSON.parse(d.getElementById(\"clax-boot\").textContent)}catch(e){}var S=b&&b.v==1&&b.status||{},B=b&&b.bot,W=B&&B.week,A,T,n=0,i,w=m.w===innerWidth,N,R;if(S.bot==200)q.ban=!!(B&&B.enabled&&W&&(W.weekly_milli>0?W.exhausted||!(W.purchased_milli>0)&&(W.warn||W.spent_milli/W.weekly_milli>=.8):W.exhausted&&!B.unenforced));else if(S.bot)q.ban=!1;if(/^\\/settings\\/(claxbot|buy)$/.test(location.pathname))q.ban=!1;if(k==\"gallery\"){if(S.artifacts==200&&S.attention&&b.artifacts){A=b.artifacts.artifacts||[];T=S.attention==200&&b.attention&&b.attention.artifacts||{};q.tb=!1;A.forEach(function(a){var z=T[a.id];if(z&&(z.addressed.length||z.new_replies.length||z.seen!==null&&a.current_version>z.seen))n++;if(a.tags&&a.tags.length)q.tb=!0});i=S.viewer==200&&b.viewer&&b.viewer.may_create===!0?1:0;q.empty=!A.length;q.tile=i;q.need=n&&n+i;q.rest=A.length-n+(n?0:i)}if(b&&b.inbox===!1)q.sum=!1;else if(b&&b.inbox===!0&&S.summary==200&&S.questions==200)q.sum=!!(b.summary&&b.summary.unread>0||(b.questions&&b.questions.questions||[]).length)}[\"ban\",\"sum\",\"tb\"].forEach(function(x){if(x in q?q[x]:f(m[x])){t.push(x);if(w&&f(m[x]))s.setProperty(\"--sk-\"+x,m[x]+\"px\")}});if(w&&f(m.links))s.setProperty(\"--sk-links\",m.links+\"px\");N=c(g(\"need\"),0);R=c(g(\"rest\"),-1);if(R>=0)t.push(\"known\");if(/[?&]tag=/.test(location.search))t.push(\"flat\"),N=0;if(g(\"empty\")===!0){t.push(\"empty\");if(g(\"tile\"))t.push(\"tile\")}if(N){t.push(\"need\");if(w&&N===c(m.need,-1)&&f(m.nh))s.setProperty(\"--sk-nh\",m.nh+\"px\")}r.dataset.sk=t.join(\" \");var e=d.createElement(\"style\");e.textContent=\".gskel .sk-need .sk-c:nth-child(n+\"+(N+1)+\"),.gskel .sk-rest .sk-c:nth-child(n+\"+(R<0?7:R+1)+\"){display:none}\";d.head.appendChild(e)}catch(e){}})()</script>\n"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/api.ts",
+          "exact": "  /** Set by the shell: where to buy the credits ClaxBot lacks. */\n  buy?: { text: string; href: string };\n"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/bot/UsageBanner.svelte",
+          "exact": "  // and local agents keep working), with where to buy credits where the\n  // instance sells them, and how to ask an admin for a lift where it does not.\n"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/bot/UsageBanner.svelte",
+          "exact": "  import { banner, buyEntry } from \"./meter\";\n"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/bot/UsageBanner.svelte",
+          "exact": "  const buy = $derived(buyEntry(me));\n"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/bot/UsageBanner.svelte",
+          "exact": "      {#if buy}\n        <a class=\"buy\" href={buy.href}>{buy.text}</a>\n      {:else}\n        <button type=\"button\" class=\"ghost\" aria-expanded={asking} aria-controls=\"bbanner-ask\" onclick={() => { asking = !asking; }}>Ask an admin for a lift</button>\n        {#if asking}<p id=\"bbanner-ask\" class=\"ask\">An admin can raise your weekly credits under Settings › Roles &amp; ClaxBot access. Tell one what you need ClaxBot for this week; <a href=\"/settings/claxbot\">Your ClaxBot</a> shows what you have used.</p>{/if}\n      {/if}\n"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/meter.ts",
+          "query": "((function_declaration name: (identifier) @n (#eq? @n \"meter\")) @target (#match? @target \"\\\\bbought\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/meter.ts",
+          "query": "(lexical_declaration (variable_declarator name: (identifier) @n (#eq? @n \"buyEntry\"))) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/meter.ts",
+          "query": "(lexical_declaration (variable_declarator name: (identifier) @n (#eq? @n \"usedOf\"))) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/meter.ts",
+          "query": "(lexical_declaration (variable_declarator name: (identifier) @n (#eq? @n \"boughtFirst\"))) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/meter.ts",
+          "query": "(function_declaration name: (identifier) @n (#eq? @n \"meterText\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/meter.ts",
+          "query": "((function_declaration name: (identifier) @n (#eq? @n \"meterWords\")) @target (#match? @target \"\\\\bbought\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/meter.ts",
+          "query": "(lexical_declaration (variable_declarator name: (identifier) @n (#eq? @n \"MOVED\"))) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/meter.ts",
+          "query": "(lexical_declaration (variable_declarator name: (identifier) @n (#eq? @n \"saysUsage\"))) @target"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/bot/meter.ts",
+          "exact": " * the daemon), exhausted once spent reaches it. Bought credits left\n * (`purchased_milli`) count in `left`, and while there are any the meter\n * neither warns nor is exhausted. Unenforced, the meter\n"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/bot/meter.ts",
+          "exact": " * stops). A week that gives no credits is out of them without using any up,\n * and says so. On their own key it says what the credits paid for. */\n"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/bot/meter.ts",
+          "exact": "  if (!m.total && (me.unenforced || !m.exhausted)) return null;\n  if (!m.total) {\n    return { kind: \"exhausted\", text: \"This Clax gives no weekly credits.\", detail: `Your pages, comments and local agents keep working; ClaxBot is paused ${me.purchase?.available ? \"until you buy credits\" : \"until an admin raises your weekly credits\"}.${own}` };\n  }\n"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/run-panel.test.ts",
+          "query": "((expression_statement (call_expression function: (identifier) @f (#eq? @f \"describe\") arguments: (arguments . (string) @n (#eq? @n \"\\\"a Send to ClaxBot\\\"\")))) @target (#match? @target \"\\\\bbuy\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/send.svelte.ts",
+          "query": "((method_definition name: (property_identifier) @n (#eq? @n \"list\")) @target (#match? @target \"\\\\bbuy\\\\b\"))"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/bot/send.svelte.ts",
+          "exact": "import { availability, buyEntry } from \"./model\";\n"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/gallery.test.ts",
+          "query": "(expression_statement (call_expression function: (identifier) @f (#eq? @f \"it\") arguments: (arguments . (string) @n (#eq? @n \"\\\"takes the banner away and shows bought credits in the header once ClaxBot's answer changes\\\"\")))) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/send-menu.test.ts",
+          "query": "(expression_statement (call_expression function: (identifier) @f (#eq? @f \"it\") arguments: (arguments . (string) @n (#eq? @n \"\\\"links to buying credits under ClaxBot while it lacks them, reached by the arrow keys\\\"\")))) @target"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/settings/Settings.svelte",
+          "exact": "    buy: { load: () => import(\"../bot/BuyPage.svelte\") },\n"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/settings/Settings.svelte",
+          "exact": "    payments: { load: () => import(\"../bot/AdminPaymentsPage.svelte\") },\n"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/settings/context.ts",
+          "query": "((function_declaration name: (identifier) @n (#eq? @n \"context\")) @target (#match? @target \"\\\\bpurchase\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/settings/screens.test.ts",
+          "query": "((expression_statement (call_expression function: (identifier) @f (#eq? @f \"it\") arguments: (arguments . (string) @n (#eq? @n \"\\\"lists a local owner every screen but the hosted ones, in four groups\\\"\")))) @target (#match? @target \"\\\\bpacks\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/settings/screens.test.ts",
+          "query": "(expression_statement (call_expression function: (identifier) @f (#eq? @f \"it\") arguments: (arguments . (string) @n (#eq? @n \"\\\"shows buying ClaxBot credits where they are sold, a step of Your ClaxBot it never lists, and Your ClaxBot for it elsewhere\\\"\")))) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/settings/screens.ts",
+          "query": "((type_alias_declaration name: (type_identifier) @n (#eq? @n \"Ctx\")) @target (#match? @target \"\\\\bcredits\\\\b\"))"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/settings/screens.ts",
+          "exact": "      { title: \"Bought credits\", at: \"#me-buy\", words: \"buy balance purchase pay payment price pack\", when: c => !!c.sells },\n      { title: \"Use my own Anthropic key\", at: \"?tab=key#me-k\", words: \"model key api key byok\" },\n      { title: \"Your key's last failed request\", at: \"?tab=key#me-k\", words: \"model key error failure refused provider said\" },\n      { title: \"Let ClaxBot search and read the web\", at: \"?tab=key#me-web\", words: \"web search fetch\" },\n"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/settings/screens.ts",
+          "exact": "  {\n    id: \"buy\", group: \"You\", title: \"Buy ClaxBot credits\", line: \"What a pack costs, and paying for one.\", when: c => c.bot && !!c.sells, instead: \"claxbot\", step: true,\n    items: [],\n  },\n"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/settings/screens.ts",
+          "exact": "  {\n    // Listed under ClaxBot: groups keep the order of their first screen.\n    id: \"payments\", group: \"ClaxBot\", title: \"Payments\", line: \"Orders, payment events and bought credits, newest first.\", when: c => c.admin,\n    items: [\n      { title: \"Orders\", at: \"#pay-o\", words: \"checkout stripe paid refunded order\" },\n      { title: \"Payment events\", at: \"#pay-e\", words: \"webhook stripe event\" },\n      { title: \"Purchases\", at: \"#pay-p\", words: \"bought credits purchase\" },\n      { title: \"Balances\", at: \"#pay-b\", words: \"bought credits left balance\" },\n    ],\n  },\n  {\n    // Listed under ClaxBot: groups keep the order of their first screen.\n    id: \"packs\", group: \"ClaxBot\", title: \"Pack catalog\", line: \"The credit packs ClaxBot sells: draft them, then publish to put them on sale.\", when: c => c.admin,\n    items: [\n      { title: \"Draft\", at: \"#ap-d\", words: \"pack credits price label on sale add remove move up down\" },\n      { title: \"Preview: what the buy page would show\", at: \"#ap-p\", words: \"choose a pack\" },\n      { title: \"Published\", at: \"#ap-pub\", words: \"version catalog current\" },\n      { title: \"History\", at: \"#ap-h\", words: \"published by when note\" },\n    ],\n  },\n"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/ui/Gallery.svelte",
+          "exact": "  // A later answer (`clax:bot-changed`, bot/me.ts `refresh`: a purchase\n  // confirmed, a key set) takes the header's place.\n  let botNow = $state<MeBot | null>(null);\n  const bot = $derived(botNow ?? (hdr?.bot as unknown as MeBot | null | undefined));\n  const botChanged = (e: Event) => { botNow = (e as CustomEvent<MeBot>).detail; };\n  // Where the page is: Settings moves between its screens in place, and two of them say what the banner would.\n  let at = $state(location.pathname);\n  const moved = () => { at = location.pathname; };\n  const ban = $derived(bot && !saysUsage(at) ? banner(bot) : null);\n"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/ui/SendMenu.svelte",
+          "exact": "  // line; while it is not available it is listed, disabled, saying why,\n  // with a link to buy credits where that is what it lacks.\n"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/ui/SendMenu.svelte",
+          "exact": "        {#if a.off && a.buy}<a role=\"menuitem\" class=\"send-buy\" tabindex=\"-1\" href={a.buy.href}>{a.buy.text}</a>{/if}\n"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/ui/SendMenu.svelte",
+          "exact": "    .send-menu .send-buy { display: flex; align-items: center; min-height: 32px; padding: 0 12px; font: 400 13px var(--font); color: var(--fg); text-decoration: underline; }\n    @media (max-width: 700px) { .send-menu button, .send-menu .send-buy { min-height: 40px; } }\n"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/view/gallery-shape.test.ts",
+          "query": "((expression_statement (call_expression function: (identifier) @f (#eq? @f \"it\") arguments: (arguments . (string) @n (#eq? @n \"\\\"holds the usage banner's place as the banner decides it, on every page\\\"\")))) @target (#match? @target \"\\\\bbuy\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/view/send-menu.ts",
+          "query": "((type_alias_declaration name: (type_identifier) @n (#eq? @n \"SendItem\")) @target (#match? @target \"\\\\bbuy\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/view/send-menu.ts",
+          "query": "((lexical_declaration (variable_declarator name: (identifier) @n (#eq? @n \"clax\"))) @target (#match? @target \"\\\\bbuy\\\\b\"))"
+        }
+      ]
+    },
+    "usage-page": {
+      "$type": "page",
+      "$description": "pay.usage-page is where a user sees their usage and the credits left, purchased ones included: the You page, the bot API model, the usage seed and the usage docs",
+      "$value": [
+        {
+          "type": "file",
+          "path": "crates/clax-server/tests/api_claxbot_usage_seed.rs"
+        },
+        {
+          "type": "file",
+          "path": "crates/clax-testkit/src/bin/claxbot_usage_seed.rs"
+        },
+        {
+          "type": "file",
+          "path": "crates/clax-testkit/src/claxbot_usage.rs"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/bot/MePage.svelte",
+          "exact": "  // Settings, Your ClaxBot (spec 2026-10-21-claxbot D11, §7, §11.7), in two\n  // tabs. Usage (the default): where this person's credits stand, in a\n  // sentence; buying more, where the instance sells them; the week's meter;\n  // the bought credits; and what used them, by cost line and by run, each\n  // run linking to its artifact with its run panel open. Key and web\n  // (`?tab=key`, or an address naming one of its headings): the model key\n"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/bot/MePage.svelte",
+          "exact": "  import { BASE_UNITS, ORDER_OF_USE, UNITS, buyLink, credits, meter, resetDay, runStatus, tokens, usageState } from \"./model\";\n"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/bot/MePage.svelte",
+          "exact": "  const pack = $derived(me?.purchase?.available ? me.purchase : null);\n  const bought = $derived(me?.week.purchased_milli ?? 0);\n  const TABS = [{ id: \"usage\", label: \"Usage\", href: \"/settings/claxbot\" }, { id: \"key\", label: \"Key and web\", href: \"/settings/claxbot?tab=key\" }];\n  // Settings mounts the page afresh for another query, so the tab is the one it opened at.\n  const tab = new URLSearchParams(location.search).get(\"tab\") === \"key\" || /^#me-(k|web)$/.test(location.hash) ? \"key\" : \"usage\";\n"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/bot/MePage.svelte",
+          "exact": "  {:else if me && m && tab === \"usage\"}\n    <p class=\"me-state\">{usageState(me)}</p>\n    {#if pack}<p class=\"me-buy-p\"><a class=\"buy\" href=\"/settings/buy\">{buyLink(pack)}</a></p>{/if}\n"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/bot/MePage.svelte",
+          "exact": "    {#if pack || bought > 0}\n      <section class=\"bcard\" aria-labelledby=\"me-buy\">\n        <h3 id=\"me-buy\">Bought credits</h3>\n        <p>{`You have ${bought ? credits(bought) : \"no\"} bought credits${bought ? \" left\" : \"\"}.${me.week.purchased_spent_milli ? ` ${credits(me.week.purchased_spent_milli)} were used this week.` : \"\"}`}</p>\n        <p>{ORDER_OF_USE}</p>\n"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/bot/MePage.svelte",
+          "exact": "    .bpg .me-state { margin: 0; font-size: 15px; line-height: 1.5; max-width: 72ch; }\n    .bpg .me-buy-p { margin: 0; }\n    .bpg .me-buy-p a { text-decoration: underline; text-underline-offset: 2px; font-weight: 600; }\n    .bpg .me-lines { list-style: none; margin: 0 0 12px; padding: 0; }\n    .bpg .mer caption { text-align: start; font-size: 12.5px; font-weight: 600; color: var(--muted); padding: 0 8px 6px; }\n"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/api.ts",
+          "query": "((type_alias_declaration name: (type_identifier) @n (#eq? @n \"Week\")) @target (#match? @target \"\\\\bpurchased_milli\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/api.ts",
+          "query": "((type_alias_declaration name: (type_identifier) @n (#eq? @n \"MeBot\")) @target (#match? @target \"\\\\bpurchase\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/api.ts",
+          "query": "(type_alias_declaration name: (type_identifier) @n (#eq? @n \"MePurchase\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/api.ts",
+          "query": "(type_alias_declaration name: (type_identifier) @n (#eq? @n \"MePack\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/api.ts",
+          "query": "((type_alias_declaration name: (type_identifier) @n (#eq? @n \"AdminPerson\")) @target (#match? @target \"\\\\bbuy\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/api.ts",
+          "query": "(lexical_declaration (variable_declarator name: (identifier) @n (#eq? @n \"startPurchase\"))) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/api.ts",
+          "query": "(lexical_declaration (variable_declarator name: (identifier) @n (#eq? @n \"confirmPurchase\"))) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/api.ts",
+          "query": "(type_alias_declaration name: (type_identifier) @n (#eq? @n \"AdminPayments\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/api.ts",
+          "query": "(lexical_declaration (variable_declarator name: (identifier) @n (#eq? @n \"adminPayments\"))) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/fixtures.ts",
+          "query": "((lexical_declaration (variable_declarator name: (identifier) @n (#eq? @n \"adminPerson\"))) @target (#match? @target \"\\\\bclaxbot_buy\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/model.test.ts",
+          "query": "((expression_statement (call_expression function: (identifier) @f (#eq? @f \"describe\") arguments: (arguments . (string) @n (#eq? @n \"\\\"the week's meter\\\"\")))) @target (#match? @target \"\\\\bBuy\\\\b\"))"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/bot/model.test.ts",
+          "exact": "import { OWN_KEY_SPEND, actorLabel, after, applyEvent, availability, banner, buyEntry, callCost, credits, errorDetail, instanceProblemWords, stepLine, stopWords, fromText, margins, meter, meterWords, money, parseEvent, perUnitMilli, percent, price, rangeFrom, resetDay, runCost, runStatus, sections, tail, tokens, turnActivity, unavailableFix, unavailableText, usageState, webPrices, webSource } from \"./model\";\n"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/model.ts",
+          "query": "(lexical_declaration (variable_declarator name: (identifier) @n (#eq? @n \"ORDER_OF_USE\"))) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/model.ts",
+          "query": "(function_declaration name: (identifier) @n (#eq? @n \"usageState\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/model.ts",
+          "query": "(function_declaration name: (identifier) @n (#eq? @n \"price\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/model.ts",
+          "query": "(function_declaration name: (identifier) @n (#eq? @n \"packsOf\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/model.ts",
+          "query": "(lexical_declaration (variable_declarator name: (identifier) @n (#eq? @n \"packName\"))) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/model.ts",
+          "query": "(function_declaration name: (identifier) @n (#eq? @n \"buyLink\")) @target"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/bot/model.ts",
+          "exact": "import type { AdminUsage, BotCall, BotRun, BotStep, CostLine, ErrorDetail, KeySource, MeBot, MePack, MePurchase, PriceSummary, RateSource, RunEvent, RunStatus, SettingField, Source, TokenUnit, Unavailable, Unit, Week } from \"./api\";\nimport { OWN_KEY_SPEND, credits, meter, ownKey, resetDay } from \"./meter\";\n"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/bot/model.ts",
+          "exact": "export { type Banner, type Meter, OWN_KEY_SPEND, banner, buyEntry, credits, meter, meterWords, ownKey, resetDay } from \"./meter\";\n"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/pages.test.ts",
+          "query": "(lexical_declaration (variable_declarator name: (identifier) @n (#eq? @n \"USAGE\"))) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/pages.test.ts",
+          "query": "(lexical_declaration (variable_declarator name: (identifier) @n (#eq? @n \"usagePage\"))) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/pages.test.ts",
+          "query": "(expression_statement (call_expression function: (identifier) @f (#eq? @f \"it\") arguments: (arguments . (string) @n (#eq? @n \"\\\"offers nothing to buy where the instance sells none, and no bought credits there are none of\\\"\")))) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/pages.test.ts",
+          "query": "(expression_statement (call_expression function: (identifier) @f (#eq? @f \"it\") arguments: (arguments . (string) @n (#eq? @n \"\\\"reads in order: the heading, the tabs, the state as plain text, the buy link, then each part under its heading\\\"\")))) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/pages.test.ts",
+          "query": "(expression_statement (call_expression function: (identifier) @f (#eq? @f \"it\") arguments: (arguments . (string) @n (#eq? @n \"\\\"names the one pack in the buy link, and only the buying where there are several\\\"\")))) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/pages.test.ts",
+          "query": "(expression_statement (call_expression function: (identifier) @f (#eq? @f \"it\") arguments: (arguments . (string) @n (#eq? @n \"\\\"shows no meter of nothing where the week gives no credits\\\"\")))) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/pages.test.ts",
+          "query": "(expression_statement (call_expression function: (identifier) @f (#eq? @f \"describe\") arguments: (arguments . (string) @n (#eq? @n \"\\\"Buy ClaxBot credits\\\"\")))) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/pages.test.ts",
+          "query": "(expression_statement (call_expression function: (identifier) @f (#eq? @f \"describe\") arguments: (arguments . (string) @n (#eq? @n \"\\\"The usage banner\\\"\")))) @target"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/bot/pages.test.ts",
+          "exact": "import BuyPage from \"./BuyPage.svelte\";\nimport { errorDetail, meBot, settings, week } from \"./fixtures\";\n"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/bot/pages.test.ts",
+          "exact": "  const SELLS = { available: true, credits_milli: 1_000_000, amount_minor: 1_000, currency: \"usd\", label: \"1,000 ClaxBot credits\" };"
+        },
+        {
+          "type": "file",
+          "path": "web/shell/src/usage-seed-cases.json"
+        },
+        {
+          "type": "file",
+          "path": "web/shell/src/usage-seed.test.ts"
+        }
+      ]
+    },
+    "admin-payments": {
+      "$type": "page",
+      "$description": "pay.admin-payments is the admin side of payments: the payments report, refunds, the pack catalog, and the admin pages that show orders, payment events, purchases and balances",
+      "$value": [
+        {
+          "type": "quote",
+          "path": "crates/clax-server/src/router.rs",
+          "exact": "        .route(\"/api/admin/payments\", get(admin::payments))\n        .route(\"/api/admin/packs\", get(admin::packs))\n        .route(\n            \"/api/admin/packs/draft\",\n            put(admin::save_packs_draft).delete(admin::discard_packs_draft),\n        )\n        .route(\"/api/admin/packs/publish\", post(admin::publish_packs))\n"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/src/routes/admin.rs",
+          "query": "(function_item name: (identifier) @n (#eq? @n \"payments\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/src/routes/admin.rs",
+          "query": "((struct_item name: (type_identifier) @n (#eq? @n \"FlagsBody\")) @target (#match? @target \"\\\\bclaxbot_buy\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/src/routes/admin.rs",
+          "query": "((function_item name: (identifier) @n (#eq? @n \"set_flags\")) @target (#match? @target \"\\\\bClaxbotBuy\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/src/routes/admin.rs",
+          "query": "(function_item name: (identifier) @n (#eq? @n \"catalog_pack_json\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/src/routes/admin.rs",
+          "query": "(function_item name: (identifier) @n (#eq? @n \"catalog_json\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/src/routes/admin.rs",
+          "query": "(function_item name: (identifier) @n (#eq? @n \"packs\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/src/routes/admin.rs",
+          "query": "(struct_item name: (type_identifier) @n (#eq? @n \"CatalogPackBody\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/src/routes/admin.rs",
+          "query": "(impl_item trait: (_) @t (#eq? @t \"From<CatalogPackBody>\") type: (_) @n (#eq? @n \"clax_store::pack_catalog::CatalogPack\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/src/routes/admin.rs",
+          "query": "(struct_item name: (type_identifier) @n (#eq? @n \"SaveDraftBody\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/src/routes/admin.rs",
+          "query": "(function_item name: (identifier) @n (#eq? @n \"save_packs_draft\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/src/routes/admin.rs",
+          "query": "(function_item name: (identifier) @n (#eq? @n \"discard_packs_draft\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/src/routes/admin.rs",
+          "query": "(struct_item name: (type_identifier) @n (#eq? @n \"PublishPacksBody\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/src/routes/admin.rs",
+          "query": "(function_item name: (identifier) @n (#eq? @n \"publish_packs\")) @target"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-server/src/routes/admin.rs",
+          "exact": "// ---------------------------------------------------------------------------\n// Pack catalog\n// ---------------------------------------------------------------------------\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-server/src/routes/admin.rs",
+          "exact": "//!   /api/admin/people/<person>/flags {claxbot?, claxbot_unenforced?,\n//!   claxbot_buy?}`,\n"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-server/src/routes/admin.rs",
+          "exact": "//! - `GET /api/admin/payments`.\n//! - `GET /api/admin/packs` → `{published, draft, history}`, each catalog\n//!   `{version, published, created_by, created_at, published_by,\n//!   published_at, note, packs}`, a pack `{id, credits_milli,\n//!   amount_minor, currency, label, enabled}`. `PUT /api/admin/packs/draft\n//!   {packs, note?}` replaces the open draft, creating it if none is\n//!   open; `DELETE /api/admin/packs/draft` discards it (idempotent).\n//!   `POST /api/admin/packs/publish {version, confirm_large?}` publishes\n//!   it, or answers 409 `confirm_large_change {changes: [{pack_id,\n//!   reason}]}` when a price moved by more than half or a dropped pack\n//!   still has an open order, unless `confirm_large` is sent. What\n//!   ClaxBot sells is the published catalog once one exists\n//!   ([`clax_http::bot::sellable_packs`]); `[bot.payments] packs` until\n//!   then, and again after a discard leaves none published. Guard rails\n//!   (`below_floor`, `too_many_packs`, `invalid_pack`, `unknown_currency`,\n//!   `duplicate_pack_id`): [`clax_store::Store::save_draft`].\n"
+        },
+        {
+          "type": "file",
+          "path": "crates/clax-server/tests/api_clax_admin_payments.rs"
+        },
+        {
+          "type": "file",
+          "path": "crates/clax-server/tests/api_clax_pack_catalog.rs"
+        },
+        {
+          "type": "quote",
+          "path": "crates/clax-server/tests/api_claxbot.rs",
+          "exact": "        (Method::GET, \"/api/admin/payments\", Value::Null),\n"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/tests/integration.rs",
+          "query": "(mod_item name: (identifier) @n (#eq? @n \"api_clax_admin_payments\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-server/tests/integration.rs",
+          "query": "(mod_item name: (identifier) @n (#eq? @n \"api_clax_pack_catalog\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/lib.rs",
+          "query": "(mod_item name: (identifier) @n (#eq? @n \"payments_admin\")) @target"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "rust",
+          "grammar": "tree-sitter-rust@0.24.2",
+          "path": "crates/clax-store/src/lib.rs",
+          "query": "(mod_item name: (identifier) @n (#eq? @n \"payments_refunds\")) @target"
+        },
+        {
+          "type": "file",
+          "path": "crates/clax-store/src/pack_catalog.rs"
+        },
+        {
+          "type": "file",
+          "path": "crates/clax-store/src/payments_admin.rs"
+        },
+        {
+          "type": "file",
+          "path": "crates/clax-store/src/payments_refunds.rs"
+        },
+        {
+          "type": "quote",
+          "path": "docs/contract.md",
+          "exact": "| `GET /api/admin/packs` | Denied | yes: 403 `not_for_agents` |\n| `DELETE /api/admin/packs/draft` | Denied | yes: 403 `not_for_agents` |\n| `PUT /api/admin/packs/draft` | Denied | yes: 403 `not_for_agents` |\n| `POST /api/admin/packs/publish` | Denied | yes: 403 `not_for_agents` |\n| `GET /api/admin/payments` | Denied | yes: 403 `not_for_agents` |\n"
+        },
+        {
+          "type": "quote",
+          "path": "docs/contract.md",
+          "exact": "| `GET /api/admin/payments` | Denied | yes: 403 `not_for_agents` |\n",
+          "prefix": "| `POST /api/admin/shutdown` | Denied | no |\n"
+        },
+        {
+          "type": "quote",
+          "path": "docs/contract.md",
+          "exact": "`[bot.payments]` sells credits (\"ClaxBot routes\", `POST\n/api/me/bot/purchase`). `stripe_test` takes a Stripe test-mode key only\n(use a restricted one, with Checkout Sessions write); with none, or another,\nthe instance sells nothing. Every request to Stripe names the API version `2026-09-30.endive`. A Worker reads the same\ntable as JSON from its `CLAX_BOT_PAYMENTS` var and the key from the secret\n`key_env` names, and refuses `fake`.\n\nAn admin may replace what is sold with a published pack catalog (\"ClaxBot\nadmin routes\", `GET/PUT/POST/DELETE /api/admin/packs`), which `GET\n/api/me/bot` and `POST /api/me/bot/purchase` read instead of `pack_credits`,\n`amount_minor`, `label` and `packs` once one exists; those stay the fallback\nuntil the first publish, and again once a draft is discarded with no\ncatalog published.\n\n"
+        },
+        {
+          "type": "quote",
+          "path": "docs/contract.md",
+          "exact": "| `GET /api/admin/payments?offset=` | admins; pages of 50 orders, acted-on events and purchased-credit balances, each independently ordered; `more` says whether another page has records. Refunds are not represented. | `view.admin {page: payments}` |\n"
+        },
+        {
+          "type": "file",
+          "path": "web/shell/src/bot/AdminPacks.svelte"
+        },
+        {
+          "type": "file",
+          "path": "web/shell/src/bot/AdminPayments.svelte"
+        },
+        {
+          "type": "file",
+          "path": "web/shell/src/bot/AdminPaymentsPage.svelte"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/bot/AdminPeople.svelte",
+          "exact": "        <thead><tr><th>Person</th><th>Role</th><th>ClaxBot</th><th>Model key</th><th>Plan</th><th class=\"num\">Weekly credits</th><th>This week</th><th>Unenforced</th><th>Buys credits</th></tr></thead>\n"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/bot/AdminPeople.svelte",
+          "exact": "              <td data-l=\"Buys credits\"><Switch checked={p.flags.claxbot_buy} label={`Buying credits for ${name(p)}`} hideLabel busy={busy === p.person} onchange={on => act(p.person, () => setFlags(p.person, { claxbot_buy: on }))} /></td>\n"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/bot/AdminPeople.svelte",
+          "exact": "    <p class=\"note\">Unenforced: their use is metered and shown, and never stops a run. Buys credits: they may buy credits while this instance sells them.</p>\n"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/bot/AdminUsage.svelte",
+          "exact": "  import { type AdminUsage, type AdminPayments, adminUsage, adminPayments } from \"./api\";\n"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/bot/AdminUsage.svelte",
+          "exact": "  let payments = $state<AdminPayments | null>(null);\n  let paymentError = $state<string | null>(null);\n  let paymentOffset = $state(0);\n  const loadPayments = () => { paymentError = null; return adminPayments(paymentOffset).then(x => { payments = x; }, e => { paymentError = refusal(e); }); };\n  function paymentPage(by: number) { paymentOffset += by * 50; void loadPayments(); }\n"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/bot/AdminUsage.svelte",
+          "exact": "  onMount(() => { void Promise.all([load(), loadPayments()]).finally(release); });\n"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/bot/AdminUsage.svelte",
+          "exact": "<section class=\"bcard\" aria-labelledby=\"payments\">\n  <h3 id=\"payments\">Orders and payments</h3>\n  <p class=\"note\">Payment events are those recorded by Clax, not all delivery attempts. Refunds are not recorded here yet.</p>\n  {#if paymentError}<p class=\"err\" role=\"alert\">{paymentError}</p>{/if}\n  {#if payments}\n    <h4>Orders</h4>\n    <div class=\"scroll\"><table><thead><tr><th>When</th><th>Person</th><th>Order</th><th>State</th><th>Checkout</th><th>Price</th><th>Credits</th></tr></thead><tbody>\n      {#each payments.orders as o (o.id)}<tr><td>{o.at}</td><td>{o.person}</td><td>{o.id}</td><td>{o.state}</td><td>{o.provider} {o.provider_ref ?? \"—\"}</td><td>{o.amount_minor} {o.currency} minor units</td><td>{credits(o.credits_milli)}</td></tr>{:else}<tr><td colspan=\"7\">No orders on this page.</td></tr>{/each}\n    </tbody></table></div>\n    <h4>Recorded payment events</h4>\n    <div class=\"scroll\"><table><thead><tr><th>When</th><th>Provider</th><th>Event</th><th>Kind</th><th>Checkout</th></tr></thead><tbody>\n      {#each payments.events as e (`${e.provider}:${e.id}`)}<tr><td>{e.at}</td><td>{e.provider}</td><td>{e.id}</td><td>{e.kind}</td><td>{e.provider_ref}</td></tr>{:else}<tr><td colspan=\"5\">No recorded events on this page.</td></tr>{/each}\n    </tbody></table></div>\n    <h4>Purchased credits by person</h4>\n    <div class=\"scroll\"><table><thead><tr><th>Person</th><th>Granted</th><th>Spent</th><th>Remaining</th></tr></thead><tbody>\n      {#each payments.balances as b (b.person)}<tr><td>{b.person}</td><td>{credits(b.granted_milli)}</td><td>{credits(b.spent_milli)}</td><td>{credits(b.balance_milli)}</td></tr>{:else}<tr><td colspan=\"4\">No purchased balances on this page.</td></tr>{/each}\n    </tbody></table></div>\n    <div class=\"acts\"><button type=\"button\" disabled={paymentOffset === 0} onclick={() => paymentPage(-1)}>Previous</button><span>Page {paymentOffset / 50 + 1}</span><button type=\"button\" disabled={!payments.more} onclick={() => paymentPage(1)}>Next</button></div>\n  {:else if !paymentError}<p role=\"status\">Loading payments…</p>{/if}\n</section>\n\n"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/admin.test.ts",
+          "query": "((lexical_declaration (variable_declarator name: (identifier) @n (#eq? @n \"MIA\"))) @target (#match? @target \"\\\\bclaxbot_buy\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/admin.test.ts",
+          "query": "((expression_statement (call_expression function: (identifier) @f (#eq? @f \"it\") arguments: (arguments . (string) @n (#eq? @n \"\\\"lists people with their role, flags, key, credits and week, and the owner changes roles\\\"\")))) @target (#match? @target \"\\\\bBuying\\\\b\"))"
+        },
+        {
+          "type": "tree-sitter",
+          "language": "typescript",
+          "grammar": "tree-sitter-typescript@0.23.2",
+          "path": "web/shell/src/bot/admin.test.ts",
+          "query": "(expression_statement (call_expression function: (identifier) @f (#eq? @f \"it\") arguments: (arguments . (string) @n (#eq? @n \"\\\"shows recorded orders, events and purchased balances without claiming refunds\\\"\")))) @target"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/bot/admin.test.ts",
+          "exact": "    stubFetch({ \"GET /api/me/bot\": meBot({ role: \"admin\" }), \"GET /api/admin/usage\": usage(), \"GET /api/admin/payments?offset=0\": { orders: [], events: [], balances: [], more: false } });\n"
+        },
+        {
+          "type": "quote",
+          "path": "web/shell/src/bot/admin.test.ts",
+          "exact": "    stubFetch({ \"GET /api/admin/usage\": usage(), \"GET /api/admin/payments?offset=0\": { orders: [], events: [], balances: [], more: false } });\n"
+        },
+        {
+          "type": "file",
+          "path": "web/shell/src/bot/api-payments.ts"
+        }
+      ]
+    }
+  },
+  "dev": {
+    "$description": "working on clax: the tools a contributor runs",
+    "shell-runs-ci": {
+      "$type": "environment",
+      "$description": "dev.shell-runs-ci is the default nix dev shell (flake.nix's devShells.default, with flake.lock): it carries what scripts/bazel-test.sh --ci needs, Python 3.11+ for scripts/bazel-derive.py's tomllib and bazelisk",
+      "$value": [
+        {
+          "type": "file",
+          "path": "flake.nix"
+        },
+        {
+          "type": "file",
+          "path": "flake.lock"
+        }
+      ]
+    }
+  }
+}
