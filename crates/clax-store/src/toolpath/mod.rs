@@ -1664,9 +1664,10 @@ impl Event<'_> {
                 self.show("issued_by"),
                 self.show("for_person")
             ),
-            Some(K::QueueSend) => match self.str("consumer_name") {
-                Some(n) => format!("Sent report {} to consumer {n}", thread()),
-                None => format!("Sent report {} to no consumer", thread()),
+            Some(K::QueueSend) => match (self.str("consumer"), self.str("consumer_name")) {
+                (None, _) => format!("Sent report {} to no consumer", thread()),
+                (Some(_), Some(n)) => format!("Sent report {} to consumer {n}", thread()),
+                (Some(id), None) => format!("Sent report {} to consumer {id}", thread()),
             },
             Some(K::RemoteRequestAsk) => format!(
                 "Asked to connect to {} (request {})",
