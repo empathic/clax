@@ -9,13 +9,14 @@
 //! sent to it (or, for an `auto` consumer, to no consumer), and the
 //! consumer has not released it since the report's last news: a reporter's
 //! comment, a reopen, or a send. A lease that lapses unreleased leaves it
-//! offered. A consumer reads and claims the reports it is offered or has
-//! ever claimed, and writes to them under its own lease as an agent does.
+//! offered. A consumer reads the reports it is offered or has ever
+//! claimed, claims only one offered to it now, and writes to them under
+//! its own lease as an agent does.
 
 use super::super::threads::{AUTHOR_AGENT, NewComment};
 use super::{
-    LIVE_CLAIM, REPORT_SELECT, Visibility, check_lease_in, current_in, queue_in, queue_record,
-    report_artifact_in, report_in, report_row, reports_of,
+    LIVE_CLAIM, REPORT_SELECT, Visibility, check_fence_in, check_lease_in, current_in, queue_in,
+    queue_record, report_artifact_in, report_in, report_row, reports_of,
 };
 use crate::Store;
 use clax_core::audit::{AuditCtx, AuditKind};
@@ -50,7 +51,7 @@ fn consumer_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Consumer> {
     })
 }
 
-fn consumer_in(c: &Connection, qid: &str, cid: &str) -> Result<Option<Consumer>> {
+pub(super) fn consumer_in(c: &Connection, qid: &str, cid: &str) -> Result<Option<Consumer>> {
     Ok(c.prepare_cached(&format!(
         "{CONSUMER_SELECT} WHERE id = ?1 AND queue_id = ?2"
     ))?
@@ -68,6 +69,20 @@ pub(super) fn sees_in(c: &Connection, k: &Consumer, tid: &str, now: &str) -> Res
               AND (({OFFERED} AND NOT {LIVE_CLAIM})
                 OR EXISTS (SELECT 1 FROM queue_claims h WHERE h.thread_id = t.id
                   AND h.session_id = ?3)))"
+    ))?
+    .query_row(
+        params![k.queue_id, now, k.id, k.mode == ConsumerMode::Auto, tid],
+        |r| r.get(0),
+    )?)
+}
+
+/// Whether consumer `k` is offered report `tid` on `c` at `now`.
+pub(super) fn offered_in(c: &Connection, k: &Consumer, tid: &str, now: &str) -> Result<bool> {
+    Ok(c.prepare_cached(&format!(
+        "SELECT EXISTS(SELECT 1 FROM threads t JOIN artifacts a ON a.id = t.artifact_id
+            JOIN external_artifacts x ON x.artifact_id = t.artifact_id
+            WHERE a.deleted_at IS NULL AND t.queue_id = ?1 AND t.id = ?5
+              AND {OFFERED} AND NOT {LIVE_CLAIM})"
     ))?
     .query_row(
         params![k.queue_id, now, k.id, k.mode == ConsumerMode::Auto, tid],
@@ -338,13 +353,16 @@ impl Store {
         Ok((report, woken))
     }
 
-    /// The oldest report consumer `k` is offered, by when it was filed.
+    /// The oldest report consumer `kid` of queue `qid` is offered, by when
+    /// it was filed, read with the consumer as it is now.
     ///
     /// # Errors
-    /// Database errors.
-    pub fn next_for_consumer(&self, k: &Consumer) -> Result<Option<Report>> {
+    /// `NotFound` for no such consumer of a live queue.
+    pub fn next_for_consumer(&self, qid: &str, kid: &str) -> Result<Option<Report>> {
         let now = self.now();
         self.with_read(|c| {
+            queue_in(c, qid)?.ok_or(CoreError::NotFound)?;
+            let k = consumer_in(c, qid, kid)?.ok_or(CoreError::NotFound)?;
             let row = c
                 .prepare_cached(&format!(
                     "{REPORT_SELECT} AND {OFFERED} AND NOT {LIVE_CLAIM}
@@ -376,36 +394,43 @@ impl Store {
     }
 
     /// Consumer `k` claims report `tid` as [`Store::claim`] claims one for
-    /// a session, keyed by the consumer; it owns no thread. Recorded as
+    /// a session, keyed by the consumer; it owns no thread. It claims only a
+    /// report offered to it now, and no claim of it takes another: a
+    /// second process of the consumer is refused. Recorded as
     /// `queue.claim {queue_id, thread_id, consumer, lease_id, fence,
     /// expires_at}`.
     ///
     /// # Errors
-    /// [`Store::claim`]'s, and `NotFound` for a report it neither is
-    /// offered nor has claimed.
+    /// [`Store::claim`]'s; [`CoreError::ThreadTaken`] while any live lease
+    /// holds it, its own included; `NotFound` for a report not offered to
+    /// it, or a consumer that is gone.
     pub fn claim_as_consumer(&self, ctx: &AuditCtx, k: &Consumer, tid: &str) -> Result<Lease> {
         self.claim_by(ctx, &k.queue_id, tid, &k.id, Some(k))
     }
 
     /// Extends consumer `k`'s live lease on report `tid`, as
-    /// [`Store::renew`] does a session's.
+    /// [`Store::renew`] does a session's; with `fence`, only the lease it
+    /// names.
     ///
     /// # Errors
-    /// [`Store::renew`]'s, and `NotFound` for a report it does not see.
-    pub fn renew_as_consumer(&self, k: &Consumer, tid: &str) -> Result<Lease> {
+    /// [`Store::renew`]'s; `NotFound` for a report it does not see;
+    /// [`CoreError::LeaseLost`] under another fence.
+    pub fn renew_as_consumer(&self, k: &Consumer, tid: &str, fence: Option<u64>) -> Result<Lease> {
         self.consumer_report(k, tid)?;
-        self.renew(&k.queue_id, tid, &k.id)
+        self.renew_fenced(&k.queue_id, tid, &k.id, fence)
     }
 
     /// Consumer `k` releases its live lease on report `tid`: the report is
     /// open again, and not offered to `k` again until its next news unless
     /// `retry`. Its `note` (blank is none) is posted as its comment for the
     /// queue's members alone (`triage_only`). Recorded as `queue.release
-    /// {queue_id, thread_id, consumer, lease_id, reason: "explicit"}`.
+    /// {queue_id, thread_id, consumer, lease_id, reason: "explicit"}`. With
+    /// `fence`, only the lease it names.
     ///
     /// # Errors
     /// [`Store::check_lease`]'s; `NotFound` for a report it does not see;
-    /// `invalid_comment` for a bad note.
+    /// `invalid_comment` for a bad note; [`CoreError::LeaseLost`] under
+    /// another fence.
     pub fn release_as_consumer(
         &self,
         ctx: &AuditCtx,
@@ -413,6 +438,7 @@ impl Store {
         tid: &str,
         note: Option<String>,
         retry: bool,
+        fence: Option<u64>,
     ) -> Result<Report> {
         let qid = k.queue_id.as_str();
         self.consumer_report(k, tid)?;
@@ -422,6 +448,7 @@ impl Store {
         self.with_tx(|tx| {
             let aid = report_artifact_in(tx, qid, tid)?;
             check_lease_in(tx, tid, &k.id, &now)?;
+            check_fence_in(tx, tid, fence, &now)?;
             let cur = current_in(tx, tid, &now)?
                 .filter(|c| c.live && c.session_id == k.id)
                 .ok_or(CoreError::LeaseLost)?;

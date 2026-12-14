@@ -936,14 +936,21 @@ pub async fn reopen(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SendBody {
+    #[serde(deserialize_with = "present")]
     consumer: Option<String>,
+}
+
+/// A field that must be present, `null` or a string.
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Option::<String>::deserialize(d)
 }
 
 /// `POST /api/queues/<qid>/reports/<tid>/send {consumer}` → `{report}`: a
 /// triage person sends the report to consumer `consumer` of the queue, or
-/// with `null` to none. A live lease another holder has on it ends as a
-/// person's release ends one. A person's alone: 403 `not_for_agents` for
-/// an agent. 404 `not_found` for no such consumer of the queue.
+/// with `null` to none; 400 `invalid_args` without the key. A live lease
+/// another holder has on it ends as a person's release ends one. A
+/// person's alone: 403 `not_for_agents` for an agent. 404 `not_found` for
+/// no such consumer of the queue.
 pub async fn send(
     State(s): State<AppState>,
     d: DeniedToGrants,
@@ -951,11 +958,12 @@ pub async fn send(
     who: Identity,
     ctx: AuditCtx,
     p: Result<Path<(String, String)>, PathRejection>,
-    req: Result<Json<SendBody>, JsonRejection>,
+    raw: Bytes,
 ) -> Result<Json<Value>, ApiError> {
     let (qid, tid) = path(p)?;
     d.refuse_agents()?;
-    let b = body(req)?;
+    let b: SendBody = serde_json::from_slice(&raw)
+        .map_err(|e| ApiError::bad_request("invalid_args", e.to_string()))?;
     verdict_caller(&s, &d, &qid).await?;
     let (q, t) = (qid.clone(), tid.clone());
     let (report, woken) = s
