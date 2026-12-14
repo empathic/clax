@@ -270,8 +270,8 @@ Arguments:
 | `label` | string | no | Short name for this version, at most 60 characters. |
 | `note` | string | no | This version's change note for the person, at most 280 characters (longer is cut, with `note_truncated: true`). |
 | `addresses` | array of thread IDs | no | Threads of this artifact this version addresses (at most 50). Linking does not resolve them. |
-| `capabilities` | object | no | The page's runtime capabilities declaration, as a full set (below). Clax writes it as the version's `clax.json`; with a `clax.json` in `files`, it must equal that file's. |
-| `contract` | string | no | The root contract the page is written against, `clax@<major>.<minor>` such as `clax@1.0` (below). Omitted carries the previous version's `clax.json`; every new version declares one, here or in a `clax.json` in `files` (else `contract_required`), and with a `clax.json` in `files` it must equal that file's `contract`. |
+| `capabilities` | object | no | The page's runtime capabilities declaration, as a full set (below). Clax writes it as the version's `clax.json`; with a `clax.json` in `files`, that file is the declaration: send the same here, or the file alone. |
+| `contract` | string | no | The root contract the page is written against, `clax@<major>.<minor>` such as `clax@1.0` (below). Omitted carries the previous version's `clax.json`, and a version with none to carry is given one (below); with a `clax.json` in `files` that names one it must equal that file's `contract`. The legacy root is named `claude@0.3`. |
 | `tags` | array of strings | no | Existing tags (names or IDs, see "Tags") to add to the artifact once published. |
 
 On an update, an omitted `title`, `description`, `icon` or `capabilities`
@@ -284,8 +284,10 @@ The declaration is also a file: `clax.json` at the artifact's root,
 contract, which every new version declares; below), versioned, read, forked and pushed like any
 other. A publish whose `files` carry `clax.json` declares what it says;
 other top-level keys, or a file that is not such an object, are 400
-`invalid_manifest`, and a `capabilities` argument that differs from it is
-400 `manifest_mismatch` (equal, omitted or `null` agree). A publish with
+`invalid_manifest`. A `capabilities` argument that differs from it is not
+followed: the file is the declaration, and the answer's `warnings` say
+so, naming each capability the two differ in (equal, omitted or `null`
+agree, and say nothing). A publish with
 `capabilities` and no `clax.json` gets one, written by the daemon
 (two-space indented JSON with a trailing newline). Naming neither carries the
 previous version's `clax.json` forward with its declaration, and
@@ -304,12 +306,13 @@ removes it clears the declaration. A commit whose `clax.json` is not a
 manifest or does not validate, or that changes the declaration when its
 pusher does not administer the page, is no version
 (`version.push_refused`, reason `invalid_manifest`,
-`invalid_capabilities`, `contract_required` or `admin_only`) and stays in
+`invalid_capabilities` or `admin_only`) and stays in
 git; the event's `message` holds the refusal's words. On a page whose
 version below holds no `clax.json` (published before manifests, its
-capabilities in the artifact alone), a `contract_required` or
-`admin_only` refusal also names the `clax.json` that keeps those
-capabilities under `clax@1.0`.
+capabilities in the artifact alone), an `admin_only` refusal also names
+the `clax.json` that keeps those capabilities under `clax@1.0`. A commit
+whose tree has no `clax.json` naming a `contract` is a version served
+under the legacy root, as one published before root contracts is.
 
 A restore's `capabilities` is written as the restored version's
 `clax.json`. `clax.json` is in no content hash (`content_sha256`), so a version the
@@ -332,61 +335,72 @@ version, the daemon does not serve (a major it does not serve, or a minor
 above the one it serves) is 400 `contract_unsupported`, whose message names
 what was asked and the versions served.
 
-Every new version declares its root contract: its `clax.json` names a
+Every new version names its root contract: its `clax.json` names a
 `contract`, sent with it, written by the daemon from the `contract`
-argument, or carried forward from the previous version. A write that would
-make a version without one is refused 400 `contract_required`, whose
-message says how to declare (`"contract": "clax@1.0"` in `clax.json`, or
-the `contract` argument), and, when the page was written for the legacy
-runtime (its previous version declares none, or the files sent call
-`window.claude`, `claude.use(` or `claude.assetUrl`), that `clax@1.0`
-serves no `window.claude` and how to port the calls; nothing is
-published: a new artifact that declares none, a `clax.json` sent without
-`contract` (never rewritten), `"clax.json": null`, and a publish naming
-neither to an artifact whose current version declares none. A publish
-naming neither to an artifact whose current version declares one carries
-that `clax.json` forward, and a `capabilities` argument with no
-`contract` is written into it with that root. Every `clax.json` the
-daemon writes names the root in force, the declared one, else the
-previous version's: the file it renders from `capabilities`, and, for a
-`contract` argument with no `clax.json`, the previous version's file (or
-a new one declaring the artifact's capabilities) with that root written
-in. A capability `version` needs a root in force, declared with it or the
-previous version's (else 400 `invalid_manifest`). Moving an artifact from
-the `clax@` root it stores to another (`clax@1.0` to `clax@1.1` or
-`clax@2.0`) changes its declaration as a change of its capabilities does:
-it needs the publisher (or pusher) to administer the artifact, else 403
-`admin_only`. The person who made an artifact, and that person's agents,
-administer it; the owner and the owner's agents administer every
-artifact on a local Clax and, on a hosted one, those the owner made. A
-page published before root contracts naming its first `clax@` root is no
-such move: every new version must name one, so an editor names it, the
-page's capabilities as they are. The root in force, named or carried, is
-an editor's to publish.
+argument, carried forward from the previous version, or, when a write
+gives none of these, worked out by the daemon and written in. No write is
+refused for naming none:
+
+- a publish naming none to an artifact whose current version names one
+  carries that `clax.json` forward (a `capabilities` argument with no
+  `contract` is written into it with that root, and so is a `clax.json`
+  sent without `contract`, or `"clax.json": null`, which clears the
+  capabilities alone);
+- a publish naming none to an artifact whose current version names none
+  (published before root contracts, or such a version restored) stays on
+  the legacy root, which the new version's `clax.json` names:
+  `"contract": "claude@0.3"`;
+- a new artifact naming none is `clax@1.0`, or, when its page text (HTML,
+  JavaScript and SVG files) calls `window.claude`, `claude.use(` or
+  `claude.assetUrl`, `claude@0.3`. The publish's `warnings` say which root
+  it was given and how to choose another.
+
+`claude@0.3` is the legacy root by name: the claude.ai contract as Clax
+extended it (`0.3.0`), which the page runtime serves as a mapping over
+the latest `clax@` one, `window.claude` beside `window.clax`. A manifest
+or a `contract` argument may name it as it may a `clax@` root; it is
+always served, and its capabilities name no `version`. Every `clax.json`
+the daemon writes names the root in force, the declared one, else the
+previous version's, else the one worked out: the file it renders from
+`capabilities`, one sent naming no `contract`, and, for a write that sends
+no `clax.json`, the previous version's file (or a new one declaring the
+artifact's capabilities) with that root written in. A `clax.json` sent
+naming a `contract` is written as sent. A capability `version` needs a
+`clax@` root in force, declared with it or the previous version's (else
+400 `invalid_manifest`). Moving an artifact from the `clax@` root it
+stores to another (`clax@1.0` to `clax@1.1` or `clax@2.0`), or to the
+legacy root by name, changes its declaration as a change of its
+capabilities does: it needs the publisher (or pusher) to administer the
+artifact, else 403 `admin_only`. The person who made an artifact, and
+that person's agents, administer it; the owner and the owner's agents
+administer every artifact on a local Clax and, on a hosted one, those the
+owner made. A page published before root contracts naming its first
+`clax@` root is no such move: an editor names it, the page's capabilities
+as they are. The root in force, named or carried, is an editor's to
+publish.
 
 Each version is served under its own root, the `contract` its `clax.json`
 names, as the bridge tag's `data-contract`, from which the bridge chooses
 the page's globals ("Compatibility with claude.ai"). A version published
 before root contracts, with no `clax.json` or one naming no `contract`, is
-legacy and served as `0.3.0`, with `window.claude`, as it always was; no
-write but a restore makes a new one. Publishing under a new root leaves
+legacy and served as `0.3.0`, with `window.claude`, as it always was, and
+so is one that names `claude@0.3`. Publishing under a new root leaves
 earlier versions served as they were. A restore re-serves the restored
 version's files and declaration as they were, so it keeps that version's
 root, legacy included: restoring a legacy version makes a new version
 served `0.3.0`, with `window.claude`. A fork takes the source version's
-root too, but a legacy source is refused `contract_required`. The
+root too, the legacy one included. The
 artifact also records the root of its latest version (`0.3.0` for one
-whose versions all predate root contracts, or whose latest is a legacy
-version restored, so a publish to it that declares nothing has no root to
-carry and is refused). The Clax app is held to the
-same rule: its installs, updates, its agent's publishes and its drafts
-(`POST /api/drafts`, whose version 1 inherits no root from `of`) each
-declare one. Only a live page's snapshots, copies of a page elsewhere, are
-exempt from `contract_required`. A commit pushed
+whose latest version is of the legacy root, named or not). The Clax
+app's installs, updates, its agent's publishes and its drafts
+(`POST /api/drafts`, whose version 1 inherits no root from `of`) name
+theirs the same way. Only a live page's snapshots, copies of a page
+elsewhere, name none and are given none. A commit pushed
 with a `clax.json` declares its root the same way; one the daemon does not
-serve, and one whose tree has no `clax.json` naming a `contract`, are
-refused as other declarations are (`version.push_refused`, reason
-`contract_unsupported` or `contract_required`).
+serve is refused as other declarations are (`version.push_refused`,
+reason `contract_unsupported`), and one whose tree has no `clax.json`
+naming a `contract` is a version of the legacy root, as its tree is the
+version.
 
 The result also carries `note` and `addressed` (every thread linked to the
 new version: those named, plus those this session was marked working on for
@@ -567,12 +581,6 @@ Errors:
 - `contract_unsupported`: the root `contract`, or a capability's `version`,
   is one the daemon does not serve; the message names what was asked and
   the versions served (see `clax.json` above).
-- `contract_required`: the version would declare no root contract (a new
-  artifact declaring none, a `clax.json` sent without `contract`, or a
-  publish declaring nothing to a page whose current version declares
-  none); the message says how to declare. A fork of a version published
-  before root contracts is refused the same; a restore of one is not (it
-  keeps that version's legacy root).
 - `invalid_icon`: `icon.svg` breaks a rule of the icon subset ("Page
   contract"). The message is the sentence to act on; extra field `rule`
   names the rule: `too_large`, `not_xml`, `doctype`, `nesting`,
@@ -801,9 +809,9 @@ an agent of another machine lacking read is refused 403 `not_permitted`
 as every read is, and a person's browser 404; lacking `create`, 403
 `not_permitted`; a guest
 403 `not_permitted` (on a hosted daemon, 401 `sign_in_required`); a live
-page 400 `live_page`; a version that declares no root contract (published
-before root contracts) 400 `contract_required`, as the fork's version 1
-would not.
+page 400 `live_page`. A fork of a version that names no root contract
+(published before root contracts) is served under the legacy root, as
+that version is.
 
 ```json
 { "artifact_id": "9z1x4c7v2b5n", "url": "http://localhost:7480/a/9z1x4c7v2b5n", "version": 1,
@@ -811,7 +819,7 @@ would not.
   "feedback": [] }
 ```
 
-Errors: `invalid_id`, `not_found`, `unknown_version`, `not_permitted`, `contract_required`.
+Errors: `invalid_id`, `not_found`, `unknown_version`, `not_permitted`.
 
 ### publish_public
 
@@ -875,11 +883,14 @@ name one), `not_connected` (its sign-in is not finished), `remote_moved`
 `remote_version` and `pushed_version` say where each is; pass `mode`
 `fork` or `new`), `remote_unreachable`, `remote_signed_out` (its token was
 revoked there: the remote is marked `signed_out`, and every later push
-answers so until it is connected again), `remote_refused` (the public Clax's own refusal, in
-`remote_code`), `live_page`, `no_session`, `contract_required` (no
-version of the artifact declares a root contract, and a public copy
-starts at the first that does: publish one with `"contract": "clax@1.0"`
-first; refused before the owner is asked).
+answers so until it is connected again), `remote_refused` (the public
+Clax's own refusal of a version: `message` says in the person's words what
+happened and what to do, then quotes the remote; `version` is the local
+version refused, `remote_code` and `remote_message` the remote's own code
+and words), `remote_too_old` (the same, for a public Clax that runs a
+release from before what the version declares, such as one that does not
+know `contract` in `clax.json`: it needs an update, and nothing is wrong
+with the page), `live_page`, `no_session`.
 
 ### asset_upload
 
@@ -1743,19 +1754,13 @@ contract and publishes each later one in order;
 the link it records (`GET /api/artifacts/<id>/remotes` → `{links:
 [{remote_id, remote_name, origin, remote_artifact_id, url, pushed_n,
 remote_n, auto, behind, pushed_at}], remotes}`) makes each later push send
-only the versions not pushed yet, to the same public artifact. A version
-that declares no root contract (published before root contracts, or
-restored from one) stays local and is never sent: a public Clax makes no
-version without one, so a page whose early history predates root
-contracts goes public from its first rooted version (`pushed` names each
-local version `n` with the public `remote_n` it made, so `[{n: 3,
-remote_n: 1}]` for a page whose versions 1 and 2 are legacy), and the next
-rooted version after a legacy one is built on the last one sent. A push
-of a page none of whose versions declares one (in mode `app`, whose
-chosen version declares none) is refused 400 `contract_required` before
-the owner is asked or anything is sent: publish a version with
-`"contract": "clax@1.0"` in `clax.json` (or the `contract` argument)
-first. Each version
+only the versions not pushed yet, to the same public artifact (`pushed`
+names each local version `n` with the public `remote_n` it made). Each
+version goes under its own declaration, the `clax.json` among its files;
+one that names no root contract (published before root contracts, or
+restored from one) is sent with `contract` `claude@0.3`, and with the
+`capabilities` it was published under when it has no `clax.json`, so the
+public copy serves it under the legacy root as this Clax does. Each version
 carries its label, note and files (a path the version dropped is removed
 there); its publisher there is the person whose token this Clax holds, and
 its agent a session named as the local agent that published it (the
@@ -3219,6 +3224,19 @@ redeeming a one-use login code a holder of the token made:
   its `room` and `live` sockets close with code 4403 `revoked`. It narrows
   who acts as the owner, so it waits for no confirmation. `clax logout`
   calls it. 404 on a hosted daemon. A daemon restart ends none.
+- `GET /api/access/grants` (the token, by hand: 403 `not_for_agents` for
+  the owner's agents) → `{grants: [{id, granter, receiver, access, event,
+  issued_at, expires_at?, parent?}]}`: every live grant, oldest first;
+  `access` is `"*"` for everything, else an access array. `clax access
+  list` calls it. 404 on a hosted daemon.
+- `DELETE /api/access/grants/<id>` (the token, by hand: 403
+  `not_for_agents` for the owner's agents) → `{revoked: true}`: ends the
+  grant and every grant derived from it. Its receiver has less before the
+  answer: a browser session whose grant it was is signed out, and its
+  streams and sockets end as at `clax logout`. 404 `not_found` for a grant
+  that is not live; 400 `root_grant` for the install's grant to the owner
+  and `machine_grant` for this machine's own, which no request ends. `clax
+  access revoke <id>` calls it. 404 on a hosted daemon.
 - `POST /api/browser-login/retire` (an owner browser session: its cookie
   and, among the proofs `X-Clax-Owner-Proof` presents, its own) →
   `{kept, ended, dropped}`: keeps the session of the earliest presented
@@ -4209,8 +4227,8 @@ need the token:
   string or a publish's `{content, encoding, content_type}`) answers 201
   `{draft: {id, of, version, docs_copied, docs_truncated}}`: its version 1
   holds `files` and declares `contract` (or the `clax.json` among `files`
-  names one; a draft is a new version like any other, so with neither it
-  is 400 `contract_required`), and it starts with a copy of `of`'s documents as the owner reads
+  names one; a draft is a new artifact like any other, so with neither it
+  is given one), and it starts with a copy of `of`'s documents as the owner reads
   them, private `data/users/<id>/` subtrees left out, up to 2,000 documents
   or 8 MiB (`docs_truncated` says the copy stopped, or that `of`'s rules
   did not parse and nothing was copied). Writes its page makes land in the
@@ -7132,6 +7150,8 @@ router), and a test fails when it differs:
 | `GET /a/{aid}/v/{n}` | Denied | yes: 403 `not_for_agents` |
 | `GET /a/{aid}/{*rest}` | Denied | yes: 403 `not_for_agents` |
 | `GET /admin` | Denied | no |
+| `GET /api/access/grants` | Denied | yes: 403 `not_for_agents` |
+| `DELETE /api/access/grants/{id}` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/admin/people` | Denied | yes: 403 `not_for_agents` |
 | `PUT /api/admin/people/{person}/credits` | Denied | yes: 403 `not_for_agents` |
 | `PUT /api/admin/people/{person}/flags` | Denied | yes: 403 `not_for_agents` |
@@ -8120,10 +8140,11 @@ dark mode, and on a phone:
   `capability_disabled`: the app opens no WebSocket), so pages must handle
   `false` and errors and work without them. Declare no top-level `clax` of
   your own: it hides `window.clax`.
-- Every version declares the root contract its page is written against,
+- Every version names the root contract its page is written against,
   `clax@1.0`, as `"contract"` in its `clax.json` (a publish writes it from
-  its `contract` argument, and a later version carries the previous one's);
-  a version that would have none is refused `contract_required`.
+  its `contract` argument, and a later version carries the previous one's).
+  Name it: a new page that names none is given one, `clax@1.0`, or the
+  legacy `claude@0.3` (`window.claude`) when its text calls that.
 - Supporting files (stylesheets, scripts, images, data) are referenced with
   relative paths, for example `<link rel="stylesheet" href="style.css">`, and
   published under the same relative path in `files`. Do not use absolute
@@ -8245,12 +8266,13 @@ Declare the contract the page is written against and what it uses in
 or pass `contract` and the inner object as `capabilities` on `publish` and
 Clax writes the file. The `capabilities` object is the full set: passing it
 replaces the stored one, omitting it (and any `clax.json`) keeps it, and
-`{}` clears it. Every new version declares the contract: a new page names
+`{}` clears it. Every new version names the contract: a new page names
 it (in `clax.json` or as `contract`), a later publish naming neither
-carries the previous version's `clax.json`, and a version left without one
-is refused (`contract_required`). A `capabilities`
-or `contract` argument that differs from the `clax.json` sent with it is
-refused (`manifest_mismatch`). A capability's config may name its
+carries the previous version's, and a version that would be left without
+one is given one (the publish's `warnings` say which). With a `clax.json`
+sent, the file is the declaration: a `capabilities` argument that differs
+from it is not followed (the `warnings` say so), and a `contract` argument
+that differs from the one it names is refused (`manifest_mismatch`). A capability's config may name its
 `version`, `"<major>.<minor>"`: written against that major, needing at
 least that minor, as `{"db": {"version": "1.0"}}`. Omitted, it is `1.0`,
 the capability's first version, never the latest: declare one only to opt
@@ -8483,23 +8505,17 @@ plan for:
 
 A page written for claude.ai's runtime, `window.claude.use(name)`, and
 published before root contracts runs in Clax unchanged: its versions
-declare none. Every new version declares one (`contract_required` under
-publishing, above), under which `window.claude` is absent, so such a page
-moves to `window.clax` when it is next published. Nor can such a page
-publish itself: its own `publish` (`claude.use("self")` or
-`claude.use("artifact")`) rejects `invalid_content`, a code of 0.3.0's
-(where `window.clax.artifact` would reject `contract_required`), with
-the daemon's message, and the shell shows the viewer who may publish a
-notice that the version predates page contracts (a page made before them,
-or such a version restored) and an agent must move it to `clax@1.0`
-before it can save. Which globals the
+name none, and its new ones, its own publishes of itself among them, stay
+on the legacy root (`claude@0.3`, "publishing", above) until a publish
+names a `clax@` one, under which `window.claude` is absent, so the page's
+calls move to `window.clax` in that version. Which globals the
 bridge installs follows the page's root, its bridge tag's `data-contract`
 (`contract` under publishing, above):
 
 | `data-contract` | `window.clax` | `window.claude` |
 |---|---|---|
 | `clax@1.x` | root contract 1.x; each capability at its declared `version` (`1.0` when undeclared) | absent |
-| `0.3.0`, `0.2.61` or empty: every version published before the root contract existed (no new version declares none) | root contract 1.0; every capability at `1.0` | the polyfill, contract 0.3.0 |
+| `0.3.0`, `0.2.61` or empty: every version published before the root contract existed, and every version that names `claude@0.3` | root contract 1.0; every capability at `1.0` | the polyfill, contract 0.3.0 |
 
 Both exist before any page script runs. `window.claude` is read-only and
 non-configurable. `window.clax` is read-only but configurable, so a page's
@@ -12428,6 +12444,31 @@ was made; and a run's end, sent until it is acknowledged.
   agent or terminal: ask your agent to open Clax, or run `clax open`
   (`clax login` for a link)". So reaching the port
   mints no viewer, writes no comment and sends nothing to an agent.
+  What a credential may do is what recorded grants give it. A grant has
+  a granter, a receiver and the access it carries; a receiver's
+  capabilities are the union of what the live grants reaching it convey,
+  each within what its granter has, and a receiver no grant reaches has
+  none. The install grants the owner everything when a daemon first starts
+  on a home, and with it the owner grants everything to this machine's own
+  programs (the daemon token's) and to the Clax app's own frame; a browser
+  sign-in issues the owner's grant to that session, and a sign-out or `clax
+  logout` ends it. Each grant issued is journaled `grant.issue`
+  (`grant_id`, `granter`, `receiver`, `access`, `event`, `expires_at`) and
+  each one ended `grant.revoke` (`grant_id`, `by`). `clax access list`
+  shows the live grants and `clax access revoke <id>` ends one (below).
+  The token, a session's cookie and proof, and the app's frame each say
+  only which receiver asks: with its grant gone, the same credential is
+  none.
+  An owner browser session is its cookie and its proof, on a request from
+  this machine that names no `Origin` but the daemon's own; the rule is
+  the same for every address and every kind of request. A cookie without
+  its proof is no credential for anything. A page load refused for want of
+  a credential is answered, for an address of the shell's, with the app's
+  own page in place of the refusal's: the same file for everyone, with no
+  data in it, as its scripts are served to anyone. The app then asks with
+  the session's proof, or says how to open Clax when the browser holds
+  none. So an address shows the same page typed, reloaded or followed from
+  another site.
 - `GET /api/token` hands the token to the shell of a browser of the
   owner's: a request carrying a live owner browser session, cookie and
   proof, from this machine. Anyone else gets 401, whatever its peer,

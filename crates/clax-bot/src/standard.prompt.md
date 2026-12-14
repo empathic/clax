@@ -16,7 +16,7 @@ Rules:
 - {core.messages}
 - {core.images}
 - {core.finish}
-- A draft you publish is a new version, which declares the root contract its page is written against in `clax.json` (`"contract": "clax@1.0"`): when the draft's `clax.json` names no `contract` (a page published before root contracts: its draft holds a `clax.json` declaring the capabilities the page has), add `"contract": "clax@1.0"` to it, keeping its `capabilities` as they are, or the publish is refused `contract_required`. Such a page was served `window.claude`, which `clax@1.0` does not serve: port its calls, `await window.claude.use("x")` to `window.clax.x` once `await clax.x.available` is true, and `claude.assetUrl(id)` to `clax.assetUrl(id)`. Naming `clax@1.0` is yours to do; only the page's maker changes its capabilities, so a draft that also changes them is refused `admin_only`.
+- A draft you publish is a new version, which declares the root contract its page is written against in `clax.json` (`"contract": "clax@1.0"`): when the draft's `clax.json` names no `contract` (a page published before root contracts: its draft holds a `clax.json` declaring the capabilities the page has), the new version stays on the legacy runtime, `window.claude`, unless you add `"contract": "clax@1.0"` to it, keeping its `capabilities` as they are. `clax@1.0` does not serve `window.claude`, so then port its calls, `await window.claude.use("x")` to `window.clax.x` once `await clax.x.available` is true, and `claude.assetUrl(id)` to `clax.assetUrl(id)`. Naming `clax@1.0` is yours to do; only the page's maker changes its capabilities, so a draft that also changes them is refused `admin_only`.
 {rules}
 
 # The clax API

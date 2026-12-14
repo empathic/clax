@@ -6951,13 +6951,49 @@
             ],
             "timestamp": "2026-10-06T14:09:40.131Z"
           }
+        },
+        {
+          "change": {
+            "clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697/grant/acg_01JBQR00000000000000000003": {
+              "structural": {
+                "access": "*",
+                "event": "signin",
+                "expires_at": "2027-11-10T14:09:47.132Z",
+                "grant_id": "acg_01JBQR00000000000000000003",
+                "granter": "owner",
+                "receiver": "browser:5f2d7c1e9a4b3d8f6e0c2a7b9d4e1f3a5c8b6d0e2f4a7c9b1d3e5f7a9c0b2d4e",
+                "type": "clax.grant.issue"
+              }
+            }
+          },
+          "meta": {
+            "clax": {
+              "backfilled": false,
+              "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+              "clax_version": "0.3.1",
+              "install": "6a1f0c3e9b2d4785a0c1e2f3d4b5a697",
+              "kind": "grant.issue",
+              "seq": 132,
+              "v": 1,
+              "via": "shell"
+            },
+            "description": "Granted * to browser:5f2d7c1e9a4b3d8f6e0c2a7b9d4e1f3a5c8b6d0e2f4a7c9b1d3e5f7a9c0b2d4e (grant acg_01JBQR00000000000000000003, at signin)"
+          },
+          "step": {
+            "actor": "human:clax-owner",
+            "id": "e000000000132",
+            "parents": [
+              "e000000000131"
+            ],
+            "timestamp": "2026-10-06T14:09:47.132Z"
+          }
         }
       ],
       "path": {
         "base": {
           "uri": "clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697"
         },
-        "head": "e000000000131",
+        "head": "e000000000132",
         "id": "clax-install-6a1f0c3e"
       },
       "meta": {
@@ -7145,7 +7181,7 @@
       "clax_version": "0.3.1",
       "first_seq": 1,
       "install": "6a1f0c3e9b2d4785a0c1e2f3d4b5a697",
-      "last_seq": 131,
+      "last_seq": 132,
       "redaction": [],
       "selection": {
         "artifacts": [],

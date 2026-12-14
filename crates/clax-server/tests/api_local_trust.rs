@@ -279,7 +279,13 @@ async fn an_owner_session_survives_a_restart_and_ends_when_revoked() {
     let proof = ts.owner_proof();
     assert_eq!(token_status(&again, &cookie, Some(&proof)).await, 200);
     let hash = clax_core::secret::sha256_hex(&value);
-    assert!(again.state.owner_sessions.end(&again.store, &hash).unwrap());
+    assert!(
+        again
+            .state
+            .owner_sessions
+            .end(&again.store, &clax_core::audit::AuditCtx::DAEMON, &hash)
+            .unwrap()
+    );
     assert_eq!(token_status(&again, &cookie, Some(&proof)).await, 401);
 }
 
@@ -317,7 +323,10 @@ async fn a_token_holder_reads_whether_a_browser_is_signed_in() {
         401,
         "a browser session alone"
     );
-    ts.state.owner_sessions.end_all(&ts.store).unwrap();
+    ts.state
+        .owner_sessions
+        .end_all(&ts.store, &clax_core::audit::AuditCtx::DAEMON)
+        .unwrap();
     assert!(!signed_in().await, "every session ended");
     let browser = unfollowed();
     let path = login_path(&ts, "/").await;
@@ -407,14 +416,15 @@ async fn an_owner_session_fetched_by_another_site_is_no_credential() {
     };
     let before = viewers();
     // An artifact's `<id>.localhost` page or another localhost port is the
-    // same site, so the browser sends the Lax owner cookie with its fetches.
-    for site in ["same-site", "cross-site"] {
+    // same site, so the browser sends the Lax owner cookie with its
+    // fetches, and names its own origin on them.
+    for site in ["http://7q3k9mzx2b4t.localhost:7480", "http://evil.example"] {
         for path in ["/api/viewers/me", "/api/artifacts", "/api/token"] {
             let res = ts
                 .client
                 .get(format!("{}{path}", ts.base))
                 .header("cookie", ts.owner_cookie())
-                .header("sec-fetch-site", site)
+                .header("origin", site)
                 .send()
                 .await
                 .unwrap();
@@ -881,15 +891,25 @@ async fn a_cold_browser_gets_the_open_from_your_terminal_page() {
         .unwrap()
         .to_string();
     let html = "text/html,application/xhtml+xml";
-    for path in ["/".to_string(), format!("/a/{aid}"), "/inbox".to_string()] {
-        let res = ts
-            .client
+    let cold = |path: String| {
+        ts.client
             .get(format!("{}{path}", ts.base))
             .header("accept", html)
             .header("sec-fetch-site", "none")
             .send()
-            .await
-            .unwrap();
+    };
+    // An address of the shell's: the app's own page, which anyone may
+    // have and which holds nothing of the daemon's. The app says how to
+    // open Clax once its own requests are refused.
+    for path in ["/".to_string(), format!("/a/{aid}"), "/inbox".to_string()] {
+        let res = cold(path.clone()).await.unwrap();
+        assert_eq!(res.status(), 200, "{path}");
+        let page = res.text().await.unwrap();
+        assert!(!page.contains("Roadmap"), "{path}: nothing of the daemon's");
+    }
+    // Any other address: the page that says how.
+    for path in ["/no/such/page".to_string(), "/site-signin".to_string()] {
+        let res = cold(path.clone()).await.unwrap();
         assert_eq!(res.status(), 401, "{path}");
         assert!(
             res.headers()["content-type"]
@@ -924,49 +944,6 @@ async fn a_cold_browser_gets_the_open_from_your_terminal_page() {
             .unwrap()
             .contains("Open Clax through your agent or terminal")
     );
-}
-
-#[tokio::test]
-async fn a_device_sign_ins_way_back_from_another_clax_is_served_to_the_owners_browser() {
-    let ts = TestServer::spawn().await;
-    // A browser's navigation: the cookie, never the proof.
-    let browser = reqwest::Client::new();
-    let load = |path: &str, site: &str, dest: &str| {
-        browser
-            .get(format!("{}{path}", ts.base))
-            .header("cookie", ts.owner_cookie())
-            .header("accept", "text/html,application/xhtml+xml")
-            .header("sec-fetch-site", site)
-            .header("sec-fetch-mode", "navigate")
-            .header("sec-fetch-dest", dest)
-    };
-    let cold = |page: &str| page.contains("Open Clax through your agent or terminal");
-    // Sent on by the approval page of a Clax on another port or site.
-    for site in ["same-site", "cross-site"] {
-        for back in ["approved", "denied"] {
-            let path = format!("/inbox?connect=01M90ZCS54B7B0PYVNRWN4V922&clax_signin={back}");
-            let res = load(&path, site, "document").send().await.unwrap();
-            assert_eq!(res.status(), 200, "{site} {path}");
-            assert!(!cold(&res.text().await.unwrap()), "{site} {path}");
-        }
-    }
-    // Any other page that site sends the browser to, framed, or not a
-    // sign-in's answer, is not.
-    for (path, dest) in [
-        ("/inbox?connect=01M90ZCS54B7B0PYVNRWN4V922", "document"),
-        ("/inbox?clax_signin=yes", "document"),
-        ("/inbox?clax_signin=approved", "iframe"),
-    ] {
-        let res = load(path, "cross-site", dest).send().await.unwrap();
-        assert_eq!(res.status(), 401, "{path} {dest}");
-        assert!(cold(&res.text().await.unwrap()), "{path} {dest}");
-    }
-    // An API request is never a page load.
-    let res = load("/api/token?clax_signin=approved", "cross-site", "document")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(code_of(res).await, (401, "no_credential".into()));
 }
 
 #[tokio::test]

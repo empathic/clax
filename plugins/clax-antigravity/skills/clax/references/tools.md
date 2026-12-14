@@ -47,10 +47,11 @@ Arguments:
   "Runtime capabilities").
 - `contract` (string, optional): the root contract the page is written
   against, `clax@1.0`, written as `"contract"` in the version's `clax.json`.
-  A new artifact needs one, here or in a `clax.json` among `files`; an
-  update without one carries the previous version's, and an update of a
-  page published before root contracts must pass it, or the publish is
-  refused `contract_required`.
+  A new artifact names one, here or in a `clax.json` among `files`; an
+  update without one carries the previous version's. A page published
+  before root contracts stays on the legacy runtime (`claude@0.3`:
+  `window.claude`) until an update passes `clax@1.0`, with its calls
+  ported to `window.clax`.
 
 Returns `artifact_id`, `url` (for the person), `version` (the new version
 number), `title`, `files` (the published paths), `note`, `note_truncated`, and

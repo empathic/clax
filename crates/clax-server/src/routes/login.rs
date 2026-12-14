@@ -112,13 +112,19 @@ pub async fn end_all(
     State(s): State<AppState>,
     d: clax_http::agent::DeniedToGrants,
     _t: RequireToken,
+    audit: clax_http::audit::DeferredAudit,
 ) -> Result<Response, ApiError> {
     if s.hosted.is_some() {
         return Err(ApiError::not_found());
     }
     d.refuse_agents()?;
     let sessions = s.owner_sessions.clone();
-    let ended = s.store_call(move |st| sessions.end_all(st)).await?;
+    let ended = s
+        .store_call(move |st| {
+            let ctx = audit.resolve(st)?;
+            sessions.end_all(st, &ctx)
+        })
+        .await?;
     tracing::info!(ended, "ended every owner browser session");
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
@@ -150,6 +156,7 @@ pub async fn retire(
     d: clax_http::agent::DeniedToGrants,
     headers: HeaderMap,
     extensions: axum::http::Extensions,
+    audit: clax_http::audit::DeferredAudit,
 ) -> Result<Response, ApiError> {
     if s.hosted.is_some() {
         return Err(ApiError::not_found());
@@ -184,7 +191,8 @@ pub async fn retire(
     let ended = s
         .store_call(move |st| {
             let others: Vec<&str> = others.iter().map(String::as_str).collect();
-            sessions.retire(st, &keep, &others)
+            let ctx = audit.resolve(st)?;
+            sessions.retire(st, &ctx, &keep, &others)
         })
         .await?;
     if ended > 0 {

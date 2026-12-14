@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { advance, fence, quietEval, until } from "./time";
+import { crashMark, report, watchBrowser, watchContext } from "./crashes";
 
 export { fence, until } from "./time";
 
@@ -210,6 +211,7 @@ export async function signInTo(context: BrowserContext, base: string): Promise<v
 export async function trustContext(context: BrowserContext, threadsFirst = true): Promise<void> {
   liveContexts.add(context);
   context.once("close", () => liveContexts.delete(context));
+  watchContext(context);
   // The artifact view's sidebar opens on the thread list, where the specs
   // find their cards: only where no choice is stored, so a spec that picks
   // the timeline keeps it through a reload.
@@ -251,7 +253,7 @@ export function trustBrowser(browser: Browser): Browser {
  * sidebar opens on the thread list where no view is stored. Each test
  * closes, once it has ended, every browser context it opened
  * (`closesContexts`). */
-export const test = playwrightTest.extend<{ freshDaemon: Daemon; threadsFirst: boolean; closesContexts: void }, { daemon: Daemon }>({
+export const test = playwrightTest.extend<{ freshDaemon: Daemon; threadsFirst: boolean; closesContexts: void; reportsCrashes: void }, { daemon: Daemon }>({
   threadsFirst: [true, { option: true }],
   // The test's context is made from these options, so the choice is known
   // to the browser's `newContext` (`trustBrowser`) before it is made.
@@ -287,8 +289,17 @@ export const test = playwrightTest.extend<{ freshDaemon: Daemon; threadsFirst: b
     await use();
     await Promise.all(browser.contexts().filter(c => !before.has(c)).map(c => c.close()));
   }, { auto: true }],
+  /** Attaches `chromium-crash.txt` to a test whose browser lost a page's
+   * renderer, or itself, while it ran (e2e/crashes.ts). */
+  // oxlint-disable-next-line no-empty-pattern
+  reportsCrashes: [async ({}, use, testInfo) => {
+    const from = crashMark();
+    await use();
+    await report(testInfo, from);
+  }, { auto: true }],
   browser: [async ({ browser }, use) => {
     trustBrowser(browser);
+    await watchBrowser(browser);
     await use(browser);
   }, { scope: "worker" }],
   // Playwright reads a fixture's needs from its first parameter's pattern: none here.

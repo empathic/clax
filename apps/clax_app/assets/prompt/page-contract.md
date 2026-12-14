@@ -28,10 +28,11 @@ dark mode, and on a phone:
   `capability_disabled`: the app opens no WebSocket), so pages must handle
   `false` and errors and work without them. Declare no top-level `clax` of
   your own: it hides `window.clax`.
-- Every version declares the root contract its page is written against,
+- Every version names the root contract its page is written against,
   `clax@1.0`, as `"contract"` in its `clax.json` (a publish writes it from
-  its `contract` argument, and a later version carries the previous one's);
-  a version that would have none is refused `contract_required`.
+  its `contract` argument, and a later version carries the previous one's).
+  Name it: a new page that names none is given one, `clax@1.0`, or the
+  legacy `claude@0.3` (`window.claude`) when its text calls that.
 - Supporting files (stylesheets, scripts, images, data) are referenced with
   relative paths, for example `<link rel="stylesheet" href="style.css">`, and
   published under the same relative path in `files`. Do not use absolute

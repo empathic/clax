@@ -62,8 +62,8 @@ impl Sandbox for UnavailableSandbox {
 pub const ADMIN_ONLY: &str = "only the page's maker (on a local Clax, the owner too) changes its capabilities or moves it to another root contract: leave clax.json as it is";
 
 /// [`ADMIN_ONLY`] on a page whose current version names no root contract:
-/// its next version must name one (leaving `clax.json` as it is would be
-/// refused `contract_required`), and naming `clax@1.0` is the run's to do,
+/// left as it is, its next version stays on the legacy root, and naming
+/// `clax@1.0` is the run's to do,
 /// so the refusal says to keep the capabilities in force while doing so:
 /// those the draft's base `clax.json` declares, which a draft of a page
 /// that held none is given (`clax_bot::draft`).

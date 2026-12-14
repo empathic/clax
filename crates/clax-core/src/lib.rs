@@ -33,6 +33,7 @@ pub mod exit;
 pub mod extension;
 pub mod feedback;
 pub mod gitctx;
+pub mod grants;
 pub mod home;
 pub mod hosted;
 pub mod icon;

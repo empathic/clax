@@ -59,7 +59,7 @@ struct CreateBody {
 /// inherit_net?}`: a draft of the app `of` (or of a new app) whose version
 /// 1 holds `files` (each a string, or a publish's `{content, encoding,
 /// content_type}`) and declares `contract` (or the `clax.json` among
-/// `files` does; else 400 `contract_required`, as any new version),
+/// `files` does; else it is given one, as any new artifact is),
 /// with a copy of `of`'s documents (on a hosted daemon, at an app another
 /// person made, those the caller's level there reads, and none without
 /// `clax-db` `read` there). Its fetches use `of`'s network grants

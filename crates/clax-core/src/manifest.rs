@@ -14,9 +14,11 @@ pub const MANIFEST_PATH: &str = "clax.json";
 /// What a `clax.json` declares.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Manifest {
-    /// The root contract (`"contract": "clax@1.0"`); `None` when the file
-    /// names none: a version written with such a file is refused
-    /// `contract_required`, and one stored before root contracts is legacy.
+    /// The root contract (`"contract": "clax@1.0"`, or the legacy
+    /// `"claude@0.3"`, [`Version::LEGACY`]); `None` when the file names
+    /// none: a version stored with such a file is served as the legacy
+    /// root is, and a publish that sends one has the root in force
+    /// written into it.
     pub contract: Option<Version>,
     /// The `capabilities` object, as written.
     pub capabilities: Value,
@@ -56,8 +58,9 @@ pub fn parse(bytes: &[u8]) -> Result<Manifest> {
         None => None,
         Some(c) => Some(c.as_str().and_then(parse_root).ok_or_else(|| {
             bad(format!(
-                "clax.json's \"contract\" is \"clax@<major>.<minor>\", such as \"{}\"; {c} is not",
-                root_wire(Version::FIRST)
+                "clax.json's \"contract\" is \"clax@<major>.<minor>\", such as \"{}\", or \"{}\"; {c} is not",
+                root_wire(Version::FIRST),
+                crate::contract::LEGACY_ROOT
             ))
         })?),
     };

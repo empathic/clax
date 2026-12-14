@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NOT_CLAX, OFFLINE, STREAM_DOWN, connNoticeText } from "./conn-notice";
-import { DEAD_MS, EventStream, HIDDEN_MS, type Link, type LinkMaker, NOTICE_MS, type StreamEvent, TOKEN_WAIT_MS, leaderLink } from "./stream";
+import { DEAD_MS, EventStream, HIDDEN_MS, type Link, type LinkMaker, NOTICE_MS, type StreamEvent, TOKEN_WAIT_MS, leaderLink, workerLink } from "./stream";
 import { ownerBrowser } from "./owner";
 import { heard as reached } from "./reach";
 import { type HubMsg, PING_MS, type TabMsg } from "./stream-hub";
@@ -348,6 +348,46 @@ describe("EventStream", () => {
     expect(links.length).toBeGreaterThan(1);
     expect(links.length).toBeLessThanOrEqual(5);
     f.close();
+  });
+
+  it("makes no link for a page that left while it waited for its token, so none is open in the back/forward cache", async () => {
+    s.watch(["gallery"], () => {});
+    // The watch's sync runs first and starts the link, which waits on the
+    // token request (answered: one more turn); the page leaves before that.
+    await Promise.resolve();
+    page("pagehide", true);
+    await vi.advanceTimersByTimeAsync(TOKEN_WAIT_MS + 1000);
+    expect(links).toHaveLength(0);
+    page("pageshow", true);
+    await vi.advanceTimersByTimeAsync(TOKEN_WAIT_MS + 1000);
+    expect(links).toHaveLength(1);
+    expect(links[0].topics).toEqual(["gallery"]);
+  });
+
+  it("opens the shared worker's port only once it holds its tab's lock, in the task that hands the link over", async () => {
+    let made = 0;
+    class Worker {
+      port = { onmessage: null, postMessage() {}, start() {}, close() {}, addEventListener() {} };
+      constructor() { made++; }
+      addEventListener() {}
+    }
+    vi.stubGlobal("SharedWorker", Worker);
+    let grant!: () => void;
+    const locks = { request: (_name: string, cb: () => Promise<void>) => new Promise<void>(r => { grant = () => { void cb(); r(); }; }) };
+    const had = Object.getOwnPropertyDescriptor(navigator, "locks");
+    Object.defineProperty(navigator, "locks", { configurable: true, value: locks });
+    try {
+      let linked = false;
+      void workerLink(() => {}, () => {}).then(l => { linked = true; l.close(); });
+      await flush();
+      expect(made).toBe(0);
+      grant();
+      await flush();
+      expect([made, linked]).toEqual([1, true]);
+    } finally {
+      if (had) Object.defineProperty(navigator, "locks", had);
+      else delete (navigator as { locks?: unknown }).locks;
+    }
   });
 
   it("stops asking for the shared worker once it failed before answering", async () => {

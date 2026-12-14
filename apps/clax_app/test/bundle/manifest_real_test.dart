@@ -93,26 +93,20 @@ void main() {
   _appsDeclare();
 }
 
-/// The core holds the app to the root contract as it holds every writer:
-/// a session of the app's harness that names none is refused
-/// `contract_required` on a create and on a publish that leaves a version
-/// with none, a draft declares its own, and the shipped home bundle
-/// installs as a page served under `clax@1.0`, without the claude.ai
-/// polyfill.
+/// The core gives a write that names no root contract one, as it does for
+/// every writer: a new artifact is `clax@1.0`, and a publish that removes
+/// `clax.json` keeps the page's root, written into the version's file. A
+/// draft declares its own, and the shipped home bundle installs as a page
+/// served under `clax@1.0`, without the claude.ai polyfill.
 void _appsDeclare() => test(
-  'an app session declares the root contract, and the home app installs '
-  'served under clax@1.0',
+  'an app session that names no root contract is given one, and the home app '
+  'installs served under clax@1.0',
   () async {
     final a = await _Home.open('C', seed: 3);
-    Matcher required() => throwsA(
-      isA<ClaxApiError>().having((e) => e.code, 'code', 'contract_required'),
+    final plain = await a.api.createArtifact(
+      PublishRequest(title: 'Old', files: {'index.html': '<p>1</p>'}),
     );
-    await expectLater(
-      a.api.createArtifact(
-        PublishRequest(title: 'Old', files: {'index.html': '<p>1</p>'}),
-      ),
-      required(),
-    );
+    expect(plain.artifact.contract, 'clax@1.0');
     final made = await a.api.createArtifact(
       PublishRequest(
         title: 'Runs',
@@ -129,15 +123,19 @@ void _appsDeclare() => test(
       files: {'index.html': '<p>d</p>'},
     );
     expect(draft.version, 1);
-    await expectLater(
-      a.api.publish(
-        aid,
-        PublishRequest(
-          ifVersion: 1,
-          files: {'index.html': '<p>2</p>', 'clax.json': null},
-        ),
+    await a.api.publish(
+      aid,
+      PublishRequest(
+        ifVersion: 1,
+        files: {'index.html': '<p>2</p>', 'clax.json': null},
       ),
-      required(),
+    );
+    final kept = await a.api.getArtifact(aid);
+    expect(kept.artifact.currentVersion, 2);
+    expect(kept.artifact.contract, 'clax@1.0');
+    expect(
+      jsonDecode((await a.api.readFile(aid, 2, 'clax.json'))!),
+      containsPair('contract', 'clax@1.0'),
     );
 
     final home = File(appPath('assets/home/home.clax')).readAsBytesSync();
