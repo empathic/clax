@@ -7030,6 +7030,11 @@ router), and a test fails when it differs:
 | `GET /admin` | Denied | no |
 | `GET /api/access/grants` | Denied | yes: 403 `not_for_agents` |
 | `DELETE /api/access/grants/{id}` | Denied | yes: 403 `not_for_agents` |
+| `GET /api/admin/packs` | Denied | yes: 403 `not_for_agents` |
+| `DELETE /api/admin/packs/draft` | Denied | yes: 403 `not_for_agents` |
+| `PUT /api/admin/packs/draft` | Denied | yes: 403 `not_for_agents` |
+| `POST /api/admin/packs/publish` | Denied | yes: 403 `not_for_agents` |
+| `GET /api/admin/payments` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/admin/people` | Denied | yes: 403 `not_for_agents` |
 | `PUT /api/admin/people/{person}/credits` | Denied | yes: 403 `not_for_agents` |
 | `PUT /api/admin/people/{person}/flags` | Denied | yes: 403 `not_for_agents` |
@@ -7052,6 +7057,7 @@ router), and a test fails when it differs:
 | `GET /api/admin/queues` | Denied | yes: 403 `not_for_agents` |
 | `PUT /api/admin/queues` | Denied | yes: 403 `not_for_agents` |
 | `POST /api/admin/shutdown` | Denied | no |
+| `GET /api/admin/payments` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/admin/usage` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/admin/web` | Denied | yes: 403 `not_for_agents` |
 | `PUT /api/admin/web` | Denied | yes: 403 `not_for_agents` |
@@ -9842,6 +9848,20 @@ label = "1,000 ClaxBot tokens"  # the line the provider's page shows
 min_minor_per_credit = 0        # the least amount_minor per whole credit an admin catalog pack may price at; 0: no floor
 ```
 
+`[bot.payments]` sells credits ("ClaxBot routes", `POST
+/api/me/bot/purchase`). `stripe_test` takes a Stripe test-mode key only
+(use a restricted one, with Checkout Sessions write); with none, or another,
+the instance sells nothing. Every request to Stripe names the API version `2026-09-30.endive`. A Worker reads the same
+table as JSON from its `CLAX_BOT_PAYMENTS` var and the key from the secret
+`key_env` names, and refuses `fake`.
+
+An admin may replace what is sold with a published pack catalog ("ClaxBot
+admin routes", `GET/PUT/POST/DELETE /api/admin/packs`), which `GET
+/api/me/bot` and `POST /api/me/bot/purchase` read instead of `pack_credits`,
+`amount_minor`, `label` and `packs` once one exists; those stay the fallback
+until the first publish, and again once a draft is discarded with no
+catalog published.
+
 `api` names the wire API the provider at `base_url` speaks, and the key's
 header: `anthropic`, the Messages API (`POST {base_url}/v1/messages`,
 `x-api-key`); `openai`, OpenAI's Chat Completions as most other hosts
@@ -10963,6 +10983,7 @@ handle, `*system` as "Clax".
 | `GET`/`PUT /api/admin/provider`, `PUT`/`DELETE …/key`, `POST …/test`, `GET …/models` | admins | `view.admin {page: provider\|provider.test\|provider.models}`, `admin.provider`, `admin.key` (scope `instance`) |
 | `GET`/`PUT /api/admin/web`, `PUT`/`DELETE /api/admin/web/token`; the answer's `configured` is `{search, fetch}`, which operations the host's source can perform now (the Worker: both; a daemon: fetch always, search once a Cloudflare account ID and token are set); `unavailable` is null, or the reason web use is off whatever the credentials, with both of `configured` false: the instance's configured public origin or site domain names no host, so it could not refuse a fetch of its own hosts (the reason quotes the value, and holds for the life of the process), or the host found its source cannot run where it runs (a Worker whose AI binding throws under `wrangler dev --local`); the first holds over the second; `checking` is true while the host's check of its source is still running (the Worker waits for it at most 2 s before answering) | admins | `view.admin {page: web}`, `admin.provider`, `admin.key` (scope `cloudflare`) |
 | `GET`/`PUT /api/admin/pricing`, `POST`/`DELETE …/models`, `POST …/tokenulator`, `GET /api/admin/usage?week=` | admins | `view.admin {page: pricing\|usage}`, `admin.cost_line` |
+| `GET /api/admin/payments?offset=` | admins; pages of 50 orders, acted-on events and purchased-credit balances, each independently ordered; `more` says whether another page has records. Refunds are not represented. | `view.admin {page: payments}` |
 | `POST /api/admin/pricing/catalog/refresh` | admins | — (it replaces the cached public price catalog alone) |
 | `GET /api/audit?…`, `GET /api/audit/<seq>` | admins every event (on a hosted Clax every event but those naming an artifact out of their own reach), anyone else their scope (Toolpath journal, "Kinds"); a live page's events the owner's alone | `view.audit {filters}` |
 | `GET /api/toolpath/export` | the owner, and admins (live pages refused); on a hosted Clax each exports their own reach | — |

@@ -4,7 +4,8 @@
 //! models and the run caps; pricing; and the week's usage.
 //!
 //! - `GET /api/admin/people` → `[person]`; `PUT
-//!   /api/admin/people/<person>/flags {claxbot?, claxbot_unenforced?}`,
+//!   /api/admin/people/<person>/flags {claxbot?, claxbot_unenforced?,
+//!   claxbot_buy?}`,
 //!   `…/role {role}` (the owner alone: else 403 `owner_only`) and
 //!   `…/credits {lift_milli, reason}` → the person. `<person>` is a person
 //!   key, URL-encoded (`%2Aowner`).
@@ -52,6 +53,22 @@
 //!   `POST /api/admin/pricing/tokenulator {model, provider?}` refreshes it
 //!   and prices a model's token lines from it.
 //! - `GET /api/admin/usage?week=`.
+//! - `GET /api/admin/payments`.
+//! - `GET /api/admin/packs` → `{published, draft, history}`, each catalog
+//!   `{version, published, created_by, created_at, published_by,
+//!   published_at, note, packs}`, a pack `{id, credits_milli,
+//!   amount_minor, currency, label, enabled}`. `PUT /api/admin/packs/draft
+//!   {packs, note?}` replaces the open draft, creating it if none is
+//!   open; `DELETE /api/admin/packs/draft` discards it (idempotent).
+//!   `POST /api/admin/packs/publish {version, confirm_large?}` publishes
+//!   it, or answers 409 `confirm_large_change {changes: [{pack_id,
+//!   reason}]}` when a price moved by more than half or a dropped pack
+//!   still has an open order, unless `confirm_large` is sent. What
+//!   ClaxBot sells is the published catalog once one exists
+//!   ([`clax_http::bot::sellable_packs`]); `[bot.payments] packs` until
+//!   then, and again after a discard leaves none published. Guard rails
+//!   (`below_floor`, `too_many_packs`, `invalid_pack`, `unknown_currency`,
+//!   `duplicate_pack_id`): [`clax_store::Store::save_draft`].
 //!
 //! Who may: the owner and admins ([`clax_http::bot::may_admin`]); agents
 //! get 403 `not_for_agents`. Every page view is recorded as `view.admin
@@ -184,6 +201,8 @@ pub struct FlagsBody {
     claxbot: Option<bool>,
     #[serde(default)]
     claxbot_unenforced: Option<bool>,
+    #[serde(default)]
+    claxbot_buy: Option<bool>,
 }
 
 /// `PUT /api/admin/people/<person>/flags` (see the module documentation).
@@ -206,6 +225,7 @@ pub async fn set_flags(
             let changes: Vec<(Flag, bool)> = [
                 (Flag::Claxbot, b.claxbot),
                 (Flag::ClaxbotUnenforced, b.claxbot_unenforced),
+                (Flag::ClaxbotBuy, b.claxbot_buy),
             ]
             .into_iter()
             .filter_map(|(f, v)| v.map(|v| (f, v)))

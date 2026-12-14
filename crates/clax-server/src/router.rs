@@ -693,6 +693,13 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
             post(admin::refresh_catalog),
         )
         .route("/api/admin/usage", get(admin::usage))
+        .route("/api/admin/payments", get(admin::payments))
+        .route("/api/admin/packs", get(admin::packs))
+        .route(
+            "/api/admin/packs/draft",
+            put(admin::save_packs_draft).delete(admin::discard_packs_draft),
+        )
+        .route("/api/admin/packs/publish", post(admin::publish_packs))
         .route("/api/audit", get(audit_trail::list))
         .route("/api/audit/{seq}", get(audit_trail::get))
         .route("/api/remotes", get(remotes::list).post(remotes::add))

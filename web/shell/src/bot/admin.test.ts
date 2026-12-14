@@ -20,7 +20,7 @@ const button = (root: Element, text: string | RegExp) => [...root.querySelectorA
 
 const ALEX = adminPerson({ person: "p_alex", name: "Alex", role: "owner", key_source: "instance", week: { weekly_milli: 2_000_000, lift_milli: 0, spent_milli: 3_280_000 }, tokens_week: 9_400_000 });
 const SAM = adminPerson();
-const MIA = adminPerson({ person: "p_mia", name: "Mia", role: "admin", flags: { claxbot: false, claxbot_unenforced: true }, key_source: "instance" });
+const MIA = adminPerson({ person: "p_mia", name: "Mia", role: "admin", flags: { claxbot: false, claxbot_unenforced: true, claxbot_buy: false }, key_source: "instance" });
 
 beforeEach(() => { forget(); history.replaceState(null, "", "/settings/roles"); });
 afterEach(() => { vi.unstubAllGlobals(); document.body.replaceChildren(); });
@@ -35,7 +35,7 @@ describe("Admin", () => {
   });
 
   it("shows the screen its tab names, under that screen's name", async () => {
-    stubFetch({ "GET /api/me/bot": meBot({ role: "admin" }), "GET /api/admin/usage": usage() });
+    stubFetch({ "GET /api/me/bot": meBot({ role: "admin" }), "GET /api/admin/usage": usage(), "GET /api/admin/payments?offset=0": { orders: [], events: [], balances: [], more: false } });
     const m = mount(AdminPage, { tab: "usage" });
     await vi.waitFor(() => expect(m.root.textContent).toContain("Credits spent (paid)"));
     expect(m.root.querySelector("h2")!.textContent).toBe("Usage");
@@ -71,6 +71,9 @@ describe("Admin › People & flags", () => {
     click(m.root.querySelector('[role="switch"][aria-label="Unenforced limit for Mia"]')!);
     await settle();
     expect(calls.filter(c => c.method === "PUT").at(-1)).toEqual({ url: "/api/admin/people/p_mia/flags", method: "PUT", body: { claxbot_unenforced: false } });
+    click(m.root.querySelector('[role="switch"][aria-label="Buying credits for Mia"]')!);
+    await settle();
+    expect(calls.filter(c => c.method === "PUT").at(-1)).toEqual({ url: "/api/admin/people/p_mia/flags", method: "PUT", body: { claxbot_buy: true } });
   });
 
   it("puts a refused role change back in its select", async () => {
@@ -863,8 +866,21 @@ describe("Admin › Pricing", () => {
 });
 
 describe("Admin › Usage", () => {
+  it("shows recorded orders, events and purchased balances without claiming refunds", async () => {
+    stubFetch({ "GET /api/admin/usage": usage(), "GET /api/admin/payments?offset=0": {
+      orders: [{ id: "ord_1", person: "p_sam", provider: "stripe", provider_ref: "cs_test_1", at: "2026-12-15", state: "paid", amount_minor: 1000, currency: "usd", credits_milli: 1000000 }],
+      events: [{ id: "evt_1", provider: "stripe", provider_ref: "cs_test_1", kind: "checkout.session.completed", at: "2026-12-15" }],
+      balances: [{ person: "p_sam", granted_milli: 1000000, spent_milli: 250000, balance_milli: 750000 }], more: false
+    } });
+    const m = mount(AdminUsage, {});
+    await settle();
+    expect(m.root.textContent).toContain("ord_1");
+    expect(m.root.textContent).toContain("evt_1");
+    expect(m.root.textContent).toContain("750");
+    expect(m.root.textContent).toContain("Refunds are not recorded here yet");
+  });
   it("shows revenue, cost, the free tier's cost and the margin before and after it, by person and by line", async () => {
-    stubFetch({ "GET /api/admin/usage": usage() });
+    stubFetch({ "GET /api/admin/usage": usage(), "GET /api/admin/payments?offset=0": { orders: [], events: [], balances: [], more: false } });
     const m = mount(AdminUsage, {});
     await settle();
     const stats = m.root.querySelector(".stats")!.textContent!;

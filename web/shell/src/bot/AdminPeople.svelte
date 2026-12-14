@@ -81,7 +81,7 @@
     <h3 id="ap-h">People</h3>
     <div class="scroll">
       <table class="ap">
-        <thead><tr><th>Person</th><th>Role</th><th>ClaxBot</th><th>Model key</th><th>Plan</th><th class="num">Weekly credits</th><th>This week</th><th>Unenforced</th></tr></thead>
+        <thead><tr><th>Person</th><th>Role</th><th>ClaxBot</th><th>Model key</th><th>Plan</th><th class="num">Weekly credits</th><th>This week</th><th>Unenforced</th><th>Buys credits</th></tr></thead>
         <tbody>
           {#each people as p (p.person)}
             {@const m = meter({ ...p.week, start: "", end: "", warn: false, exhausted: false })}
@@ -112,12 +112,13 @@
               </td>
               <td data-l="This week"><div class="wk"><Meter {m} small label={`${name(p)}'s credits this week`} /><small>{credits(p.week.spent_milli)} · {tokens(p.tokens_week)} tok</small></div></td>
               <td data-l="Unenforced"><Switch checked={p.flags.claxbot_unenforced} label={`Unenforced limit for ${name(p)}`} hideLabel busy={busy === p.person} onchange={on => act(p.person, () => setFlags(p.person, { claxbot_unenforced: on }))} /></td>
+              <td data-l="Buys credits"><Switch checked={p.flags.claxbot_buy} label={`Buying credits for ${name(p)}`} hideLabel busy={busy === p.person} onchange={on => act(p.person, () => setFlags(p.person, { claxbot_buy: on }))} /></td>
             </tr>
           {/each}
         </tbody>
       </table>
     </div>
-    <p class="note">Unenforced: their use is metered and shown, and never stops a run.</p>
+    <p class="note">Unenforced: their use is metered and shown, and never stops a run. Buys credits: they may buy credits while this instance sells them.</p>
   </section>
 {:else if !err}
   <p class="note" role="status">Loading people…</p>

@@ -128,6 +128,7 @@ async fn admin_routes_admit_the_owner_and_admins_alone() {
         (Method::PUT, "/api/admin/provider", json!({})),
         (Method::GET, "/api/admin/pricing", Value::Null),
         (Method::GET, "/api/admin/usage", Value::Null),
+        (Method::GET, "/api/admin/payments", Value::Null),
         (Method::DELETE, "/api/admin/provider/key", Value::Null),
         (
             Method::PUT,
