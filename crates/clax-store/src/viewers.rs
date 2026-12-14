@@ -47,6 +47,13 @@ pub fn is_cookie(cookie: &str) -> bool {
     is_viewer_cookie(cookie) || is_ulid(cookie)
 }
 
+/// Whether `login` may name a viewer as its tailnet login
+/// ([`Store::tailscale_viewer`]): 1 to 256 bytes, with no whitespace or
+/// control character (a login such as `alex@github` or `alex@example.com`).
+pub fn is_tailscale_login(login: &str) -> bool {
+    (1..=256).contains(&login.len()) && !login.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
 /// Whether `cookie` is of the legacy form: a ULID.
 pub fn is_legacy_cookie(cookie: &str) -> bool {
     is_ulid(cookie)
@@ -278,6 +285,68 @@ impl Store {
             return Ok(None);
         }
         self.with_read(|c| Ok(viewer_by_cookie(self, c, cookie)?))
+    }
+
+    /// The viewer tailnet login `login` names (a `Tailscale-User-Login` that
+    /// `tailscale serve` set: the home's `[serve] tailscale_identity`), made
+    /// on first use with a new row ID and a public ID of its own that it
+    /// keeps for good: one viewer per login, never the owner's row, never
+    /// named by a cookie. Its display name is Tailscale's: `name`
+    /// (`Tailscale-User-Name`) when a viewer may take it ([`checked_name`],
+    /// [`check_viewer_name`]: not the owner's, a connected person's or a live
+    /// agent's), else the login when a viewer may take that, else none;
+    /// written only when it changes, so the name follows the tailnet's.
+    ///
+    /// # Errors
+    /// `invalid_viewer` for a login [`is_tailscale_login`] refuses; the
+    /// store's.
+    pub fn tailscale_viewer(&self, login: &str, name: Option<&str>) -> Result<Viewer> {
+        if !is_tailscale_login(login) {
+            return Err(CoreError::invalid(
+                "invalid_viewer",
+                "a tailnet login is 1 to 256 bytes with no space or control character",
+            ));
+        }
+        let select = format!("{VIEWER_SELECT} WHERE tailscale_login = ?1 AND owner = 0");
+        let pick = |tx: &rusqlite::Transaction<'_>, id: &str| -> Result<Option<String>> {
+            for n in [name, Some(login)].into_iter().flatten() {
+                if let Ok(Some(n)) = checked_name(n)
+                    && check_viewer_name(tx, id, n).is_ok()
+                {
+                    return Ok(Some(n.to_string()));
+                }
+            }
+            Ok(None)
+        };
+        self.with_tx(|tx| {
+            let found = tx
+                .query_row(&select, params![login], row_to_viewer)
+                .optional()?;
+            let v = match found {
+                Some(v) => v,
+                None => {
+                    let id = clax_core::new_ulid();
+                    tx.execute(
+                        "INSERT INTO viewers (id, public_id, created_at, minted_local, tailscale_login)
+                         VALUES (?1, ?2, ?3, 0, ?4)",
+                        params![id, new_public_id(), self.now(), login],
+                    )?;
+                    tx.query_row(&select, params![login], row_to_viewer)?
+                }
+            };
+            let want = pick(tx, &v.id)?;
+            if want == v.display_name {
+                return Ok(v);
+            }
+            tx.execute(
+                "UPDATE viewers SET display_name = ?2 WHERE id = ?1 AND owner = 0",
+                params![v.id, want],
+            )?;
+            Ok(Viewer {
+                display_name: want,
+                ..v
+            })
+        })
     }
 
     /// The viewer whose public ID is `public_id`; `None` for anything else,
