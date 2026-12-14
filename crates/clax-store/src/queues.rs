@@ -336,8 +336,9 @@ pub enum ReportWriter<'a> {
         name: String,
         public_id: Option<String>,
     },
-    /// A queue's consumer: it writes only under its own live lease.
-    Consumer(&'a Consumer),
+    /// A queue's consumer: it writes only under its own live lease, and
+    /// with a fence only under the lease that fence names.
+    Consumer(&'a Consumer, Option<u64>),
 }
 
 impl ReportWriter<'_> {
@@ -345,7 +346,7 @@ impl ReportWriter<'_> {
     pub fn session(&self) -> Option<&str> {
         match self {
             ReportWriter::Agent(s) => Some(&s.id),
-            ReportWriter::Person { .. } | ReportWriter::Consumer(_) => None,
+            ReportWriter::Person { .. } | ReportWriter::Consumer(..) => None,
         }
     }
 
@@ -354,8 +355,16 @@ impl ReportWriter<'_> {
     fn holder(&self) -> Option<&str> {
         match self {
             ReportWriter::Agent(s) => Some(&s.id),
-            ReportWriter::Consumer(k) => Some(&k.id),
+            ReportWriter::Consumer(k, _) => Some(&k.id),
             ReportWriter::Person { .. } => None,
+        }
+    }
+
+    /// The fence a consumer's write names.
+    fn fence(&self) -> Option<u64> {
+        match self {
+            ReportWriter::Consumer(_, f) => *f,
+            _ => None,
         }
     }
 }
@@ -609,6 +618,20 @@ fn check_reply_in(c: &Connection, qid: &str, tid: &str, sid: &str, now: &str) ->
                 Err(e)
             }
         }
+    }
+}
+
+/// `Ok` unless `fence` is given and is not the fence of report `tid`'s
+/// live lease at `now`.
+///
+/// # Errors
+/// [`CoreError::LeaseLost`] otherwise.
+fn check_fence_in(c: &Connection, tid: &str, fence: Option<u64>, now: &str) -> Result<()> {
+    match fence {
+        Some(f) if current_in(c, tid, now)?.is_none_or(|cur| !cur.live || cur.fence != f) => {
+            Err(CoreError::LeaseLost)
+        }
+        _ => Ok(()),
     }
 }
 
@@ -2432,10 +2455,20 @@ impl Store {
         self.with_tx(|tx| {
             let q = queue_in(tx, qid)?.ok_or(CoreError::NotAMember)?;
             let aid = report_artifact_in(tx, qid, tid)?;
-            if let Some(k) = consumer
-                && !consumers::sees_in(tx, k, tid, &now)?
-            {
-                return Err(CoreError::NotFound);
+            if let Some(k) = consumer {
+                let k = consumers::consumer_in(tx, qid, &k.id)?.ok_or(CoreError::NotFound)?;
+                if !consumers::sees_in(tx, &k, tid, &now)? {
+                    return Err(CoreError::NotFound);
+                }
+                settle_in(self, tx, tid, &now)?;
+                if let Some(cur) = current_in(tx, tid, &now)?.filter(|c| c.live) {
+                    return Err(CoreError::ThreadTaken {
+                        name: cur.holder_name,
+                    });
+                }
+                if !consumers::offered_in(tx, &k, tid, &now)? {
+                    return Err(CoreError::NotFound);
+                }
             }
             let s = standing_in(tx, tid)?;
             if state_of(&s.status, s.phase.as_deref(), false) == State::FixProposed {
@@ -2514,6 +2547,21 @@ impl Store {
     /// [`Store::check_lease`]'s, and [`CoreError::LeaseLost`] when `sid`
     /// holds no live lease on it.
     pub fn renew(&self, qid: &str, tid: &str, sid: &str) -> Result<Lease> {
+        self.renew_fenced(qid, tid, sid, None)
+    }
+
+    /// [`Store::renew`], and with `fence` only under the lease it names
+    /// ([`CoreError::LeaseLost`] under another).
+    ///
+    /// # Errors
+    /// [`Store::renew`]'s.
+    pub(crate) fn renew_fenced(
+        &self,
+        qid: &str,
+        tid: &str,
+        sid: &str,
+        fence: Option<u64>,
+    ) -> Result<Lease> {
         let now_utc = self.now_utc();
         let now = clax_core::time::stamp(now_utc);
         let expires_at = later(now_utc, LEASE_SECS);
@@ -2523,6 +2571,7 @@ impl Store {
             let q = queue_in(tx, qid)?.ok_or(CoreError::NotAMember)?;
             report_artifact_in(tx, qid, tid)?;
             check_lease_in(tx, tid, sid, &now)?;
+            check_fence_in(tx, tid, fence, &now)?;
             let cur = current_in(tx, tid, &now)?
                 .filter(|c| c.live && c.session_id == sid)
                 .ok_or(CoreError::LeaseLost)?;
@@ -2991,13 +3040,14 @@ impl Store {
                     via_page: false,
                 }
             }
-            ReportWriter::Consumer(k) => {
+            ReportWriter::Consumer(k, _) => {
                 self.check_lease(qid, tid, &k.id)?;
                 consumers::comment_of(k, body.to_string())
             }
         };
         let agent = by.session();
         let holder = by.holder();
+        let fence = by.fence();
         let now = self.now();
         let c = self.add_comment_then(ctx, tid, comment, |tx, _, _| {
             report_artifact_in(tx, qid, tid)?;
@@ -3005,6 +3055,7 @@ impl Store {
                 check_reply_in(tx, qid, tid, sid, &now)?;
             } else if let Some(kid) = holder {
                 check_lease_in(tx, tid, kid, &now)?;
+                check_fence_in(tx, tid, fence, &now)?;
             }
             if let Some(h) = holder {
                 check_not_taken_in(tx, tid, h)?;
@@ -3054,21 +3105,24 @@ impl Store {
                 format!("viewer:{}", public_id.as_deref().unwrap_or("anonymous")),
                 None,
             ),
-            ReportWriter::Consumer(k) => {
+            ReportWriter::Consumer(k, _) => {
                 self.check_lease(qid, tid, &k.id)?;
                 (format!("consumer:{}", k.name), None)
             }
         };
         let agent = by.holder();
+        let consumer = matches!(by, ReportWriter::Consumer(..));
+        let fence = by.fence();
         let now = self.now();
         let touched = self.with_tx(|tx| {
             queue_in(tx, qid)?.ok_or(CoreError::NotAMember)?;
-            report_artifact_in(tx, qid, tid)?;
+            let aid = report_artifact_in(tx, qid, tid)?;
             if let Some(sid) = agent {
                 check_lease_in(tx, tid, sid, &now)?;
+                check_fence_in(tx, tid, fence, &now)?;
                 check_not_taken_in(tx, tid, sid)?;
             }
-            self.resolve_thread_reason_in(
+            let touched = self.resolve_thread_reason_in(
                 tx,
                 ctx,
                 tid,
@@ -3076,7 +3130,11 @@ impl Store {
                 person.as_deref(),
                 Some(reason.as_str()),
                 |_, _| Ok(None),
-            )
+            )?;
+            if consumer {
+                end_lease_in(self, tx, ctx, qid, tid, &aid, &now, "resolved")?;
+            }
+            Ok(touched)
         })?;
         let thread = self.get_thread(tid)?.ok_or(CoreError::NotFound)?;
         let report = self
@@ -3285,16 +3343,17 @@ impl Store {
                 body: fix.summary.clone(),
                 via_page: false,
             },
-            ReportWriter::Consumer(k) => {
+            ReportWriter::Consumer(k, _) => {
                 self.check_lease(qid, tid, &k.id)?;
                 consumers::comment_of(k, fix.summary.clone())
             }
         };
+        let fence = fence.or(by.fence());
         let proposer = comment.author_name.clone();
         let agent = by.session();
         let holder = by.holder();
         let by_consumer = match by {
-            ReportWriter::Consumer(k) => Some(k.id.as_str()),
+            ReportWriter::Consumer(k, _) => Some(k.id.as_str()),
             _ => None,
         };
         let issuer = previews::Issuer::of(by);
@@ -3309,7 +3368,7 @@ impl Store {
                 check_lease_in(tx, tid, sid, &now)?;
                 check_not_taken_in(tx, tid, sid)?;
             }
-            if agent.is_some()
+            if holder.is_some()
                 && let Some(f) = fence
                 && current_in(tx, tid, &now)?.is_none_or(|cur| cur.fence != f)
             {

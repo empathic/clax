@@ -28,7 +28,9 @@ fn consumer(st: &Store, qid: &str, name: &str, mode: ConsumerMode) -> Consumer {
 
 /// The ID of the report `k` is offered next, if any.
 fn next(st: &Store, k: &Consumer) -> Option<String> {
-    st.next_for_consumer(k).unwrap().map(|r| r.id)
+    st.next_for_consumer(&k.queue_id, &k.id)
+        .unwrap()
+        .map(|r| r.id)
 }
 
 fn send(st: &Store, qid: &str, tid: &str, to: Option<&str>) {
@@ -127,10 +129,10 @@ fn a_released_report_waits_for_news_and_a_lapsed_lease_leaves_it_offered() {
 
     st.claim_as_consumer(DAEMON, &k, &tid).unwrap();
     clock.advance(1);
-    let w = ReportWriter::Consumer(&k);
+    let w = ReportWriter::Consumer(&k, None);
     st.report_reply(DAEMON, &qid, &tid, &w, "Which order?")
         .unwrap();
-    st.release_as_consumer(DAEMON, &k, &tid, None, false)
+    st.release_as_consumer(DAEMON, &k, &tid, None, false, None)
         .unwrap();
     assert_eq!(next(&st, &k), None, "released: not offered until news");
     assert_eq!(
@@ -152,7 +154,7 @@ fn a_released_report_waits_for_news_and_a_lapsed_lease_leaves_it_offered() {
 
     st.claim_as_consumer(DAEMON, &k, &tid).unwrap();
     clock.advance(1);
-    st.release_as_consumer(DAEMON, &k, &tid, Some("stuck".into()), false)
+    st.release_as_consumer(DAEMON, &k, &tid, Some("stuck".into()), false, None)
         .unwrap();
     assert_eq!(next(&st, &k), None);
     clock.advance(1);
@@ -165,7 +167,7 @@ fn a_released_report_waits_for_news_and_a_lapsed_lease_leaves_it_offered() {
 
     st.claim_as_consumer(DAEMON, &k, &tid).unwrap();
     clock.advance(1);
-    st.release_as_consumer(DAEMON, &k, &tid, None, true)
+    st.release_as_consumer(DAEMON, &k, &tid, None, true, None)
         .unwrap();
     assert_eq!(
         next(&st, &k).as_deref(),
@@ -185,7 +187,7 @@ fn a_reopen_is_news_and_a_consumers_fix_is_its_own() {
     let tid = file(&st, &qid, Some("emp-1"), Some("a"));
     send(&st, &qid, &tid, Some(&k.id));
     let lease = st.claim_as_consumer(DAEMON, &k, &tid).unwrap();
-    let w = ReportWriter::Consumer(&k);
+    let w = ReportWriter::Consumer(&k, None);
     let r = st
         .propose_fix(DAEMON, &qid, &tid, &w, fix("Rounds the total"))
         .unwrap();
@@ -231,7 +233,7 @@ fn a_consumer_writes_only_under_its_own_lease_and_sees_only_its_reports() {
     let qid = queue(&st);
     let k = consumer(&st, &qid, "fixer", ConsumerMode::Manual);
     let tid = file(&st, &qid, Some("emp-1"), Some("a"));
-    let w = ReportWriter::Consumer(&k);
+    let w = ReportWriter::Consumer(&k, None);
     assert!(matches!(
         st.claim_as_consumer(DAEMON, &k, &tid),
         Err(CoreError::NotFound)
@@ -272,7 +274,7 @@ fn a_consumer_writes_only_under_its_own_lease_and_sees_only_its_reports() {
         .send_report(DAEMON, &qid, &tid, Some(&k.id), "Ana", Some("u_ana"))
         .unwrap();
     assert!(woken.is_none(), "a send to its holder keeps the lease");
-    st.renew_as_consumer(&k, &tid).unwrap();
+    st.renew_as_consumer(&k, &tid, None).unwrap();
 
     clock.advance(LEASE_SECS + 1);
     st.claim(DAEMON, &qid, &tid, &sid).unwrap();
@@ -304,4 +306,119 @@ fn deleting_a_consumer_ends_its_lease_and_unsends_its_reports() {
         st.delete_consumer(DAEMON, &qid, &k.id),
         Err(CoreError::NotFound)
     ));
+}
+
+#[test]
+fn next_reads_the_consumer_afresh_and_refuses_one_deleted() {
+    let (_d, st, _c) = clocked();
+    let qid = queue(&st);
+    let k = consumer(&st, &qid, "fixer", ConsumerMode::Manual);
+    let tid = file(&st, &qid, Some("emp-1"), Some("a"));
+    st.set_consumer_mode(DAEMON, &qid, &k.id, ConsumerMode::Auto)
+        .unwrap();
+    assert_eq!(
+        next(&st, &k).as_deref(),
+        Some(tid.as_str()),
+        "its mode as it is now"
+    );
+    st.delete_consumer(DAEMON, &qid, &k.id).unwrap();
+    assert!(matches!(
+        st.next_for_consumer(&qid, &k.id),
+        Err(CoreError::NotFound)
+    ));
+}
+
+#[test]
+fn a_consumer_claims_only_what_it_is_offered_now_and_never_twice() {
+    let (_d, st, clock) = clocked();
+    let qid = queue(&st);
+    let k = consumer(&st, &qid, "fixer", ConsumerMode::Auto);
+    let other = consumer(&st, &qid, "other", ConsumerMode::Manual);
+    let tid = file(&st, &qid, Some("emp-1"), Some("a"));
+    st.claim_as_consumer(DAEMON, &k, &tid).unwrap();
+    assert!(
+        matches!(
+            st.claim_as_consumer(DAEMON, &k, &tid),
+            Err(CoreError::ThreadTaken { name }) if name == "fixer"
+        ),
+        "a second process of the consumer is refused"
+    );
+    clock.advance(1);
+    st.release_as_consumer(DAEMON, &k, &tid, None, true, None)
+        .unwrap();
+    clock.advance(1);
+    send(&st, &qid, &tid, Some(&other.id));
+    st.consumer_report(&k, &tid)
+        .expect("it still reads a report it held");
+    assert!(
+        matches!(
+            st.claim_as_consumer(DAEMON, &k, &tid),
+            Err(CoreError::NotFound)
+        ),
+        "a report sent to another consumer is not its to take back"
+    );
+}
+
+#[test]
+fn a_consumers_resolve_ends_its_lease() {
+    let (_d, st, clock) = clocked();
+    let qid = queue(&st);
+    let k = consumer(&st, &qid, "fixer", ConsumerMode::Auto);
+    let tid = file(&st, &qid, Some("emp-1"), Some("a"));
+    st.claim_as_consumer(DAEMON, &k, &tid).unwrap();
+    let w = ReportWriter::Consumer(&k, None);
+    st.resolve_report(DAEMON, &qid, &tid, &w, ResolveReason::Wontfix)
+        .unwrap();
+    clock.advance(1);
+    let (r, _) = st
+        .reopen_report(
+            DAEMON,
+            &qid,
+            &tid,
+            Verdict::Reporter("emp-1"),
+            "Still wrong".into(),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(r.state, State::Open);
+    assert_eq!(next(&st, &k).as_deref(), Some(tid.as_str()));
+    assert_eq!(audit(&st, "queue.release")[0]["reason"], "resolved");
+}
+
+#[test]
+fn a_write_with_another_leases_fence_is_lease_lost() {
+    let (_d, st, clock) = clocked();
+    let qid = queue(&st);
+    let k = consumer(&st, &qid, "fixer", ConsumerMode::Auto);
+    let tid = file(&st, &qid, Some("emp-1"), Some("a"));
+    let first = st.claim_as_consumer(DAEMON, &k, &tid).unwrap().fence;
+    clock.advance(LEASE_SECS + 1);
+    let second = st.claim_as_consumer(DAEMON, &k, &tid).unwrap().fence;
+    assert_eq!(second, first + 1);
+    let stale = ReportWriter::Consumer(&k, Some(first));
+    assert!(matches!(
+        st.report_reply(DAEMON, &qid, &tid, &stale, "late"),
+        Err(CoreError::LeaseLost)
+    ));
+    assert!(matches!(
+        st.propose_fix(DAEMON, &qid, &tid, &stale, fix("late")),
+        Err(CoreError::LeaseLost)
+    ));
+    assert!(matches!(
+        st.resolve_report(DAEMON, &qid, &tid, &stale, ResolveReason::Other),
+        Err(CoreError::LeaseLost)
+    ));
+    assert!(matches!(
+        st.renew_as_consumer(&k, &tid, Some(first)),
+        Err(CoreError::LeaseLost)
+    ));
+    assert!(matches!(
+        st.release_as_consumer(DAEMON, &k, &tid, None, false, Some(first)),
+        Err(CoreError::LeaseLost)
+    ));
+    let live = ReportWriter::Consumer(&k, Some(second));
+    st.report_reply(DAEMON, &qid, &tid, &live, "on it").unwrap();
+    st.renew_as_consumer(&k, &tid, Some(second)).unwrap();
 }

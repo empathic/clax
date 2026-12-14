@@ -7,10 +7,14 @@
 //!   [`MAX_CONSUMER_WAIT_SECS`]) for one; `{report: null}` after the wait.
 //! - `GET …/reports/<tid>` → `{report}`; `…/clip`, `…/comments/<cid>/clip`
 //!   → the PNG; `…/diagnostics?capture=` → `{lines}`.
-//! - `POST …/reports/<tid>/claim`, `…/renew` → the lease; `…/release
-//!   {note?, retry?}` → `{report}`; `…/comments {body}` → 201 `{comment,
+//! - `POST …/reports/<tid>/claim` → the lease, of a report offered to it
+//!   now that no live lease holds (409 `thread_taken` otherwise, its own
+//!   included); `…/renew {fence?}` → the lease; `…/release {note?, retry?,
+//!   fence?}` → `{report}`; `…/comments {body, fence?}` → 201 `{comment,
 //!   report}`; `…/fix {summary, url?, commit?, release?, verify_url?,
-//!   verify_after?}` → `{report}`; `…/resolve {reason?}` → `{report}`.
+//!   verify_after?, fence?}` → `{report}`; `…/resolve {reason?, fence?}` →
+//!   `{report}`, which ends its lease. A write with `fence` is 409
+//!   `lease_lost` under any other lease.
 //!
 //! A caller is the consumer through its token (`Authorization: Bearer
 //! cxk_…`, matched in front of every other credential layer by
@@ -218,7 +222,9 @@ pub struct NextQuery {
 }
 
 /// `GET …/next?wait=<s>` → `{report}`: the oldest report the consumer is
-/// offered, or after `s` seconds without one, `{report: null}`.
+/// offered, or after `s` seconds without one, `{report: null}`. Each read
+/// takes the consumer as it is then: one deleted meanwhile is refused as
+/// it would be at the call's start.
 pub async fn next(
     State(s): State<AppState>,
     k: ConsumerCall<ConsumerNext>,
@@ -226,12 +232,21 @@ pub async fn next(
 ) -> Result<Json<Value>, ApiError> {
     let Query(q) = q.map_err(|e| ApiError::bad_request("invalid_query", e.body_text()))?;
     let wait = Duration::from_secs(q.wait.min(MAX_CONSUMER_WAIT_SECS));
+    let token = k.person.is_none();
     let k = k.consumer;
     // Subscribed before the read: a change between the two is heard.
     let mut heard = s.events.subscribe();
     let read = |k: Consumer| {
         let s = s.clone();
-        async move { s.store_call(move |st| st.next_for_consumer(&k)).await }
+        async move {
+            match s
+                .store_call(move |st| st.next_for_consumer(&k.queue_id, &k.id))
+                .await
+            {
+                Err(e) if e.code == "not_found" && token => Err(invalid_token()),
+                r => r,
+            }
+        }
     };
     let mut found = read(k.clone()).await?;
     let deadline = clax_rt::time::Instant::now() + wait;
@@ -330,7 +345,7 @@ pub async fn diagnostics(
 }
 
 /// `POST …/reports/<tid>/claim` → the lease: the consumer claims a report
-/// it is offered or has claimed before, as an agent's session does.
+/// offered to it now that no live lease holds, its own included.
 pub async fn claim(
     State(s): State<AppState>,
     k: ConsumerCall<ConsumerClaim>,
@@ -348,16 +363,38 @@ pub async fn claim(
     Ok(Json(json!(lease)))
 }
 
-/// `POST …/reports/<tid>/renew` → the lease, extended; a heartbeat.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct RenewBody {
+    #[serde(default)]
+    fence: Option<u64>,
+}
+
+/// A body that may be empty: `T`'s default then.
+fn optional_body<T: serde::de::DeserializeOwned + Default>(
+    raw: &axum::body::Bytes,
+) -> Result<T, ApiError> {
+    if raw.iter().all(u8::is_ascii_whitespace) {
+        return Ok(T::default());
+    }
+    serde_json::from_slice(raw).map_err(|e| ApiError::bad_request("invalid_args", e.to_string()))
+}
+
+/// `POST …/reports/<tid>/renew {fence?}` → the lease, extended; a
+/// heartbeat. With `fence`, 409 `lease_lost` under another lease.
 pub async fn renew(
     State(s): State<AppState>,
     k: ConsumerCall<ConsumerRenew>,
     p: Result<Path<(String, String, String)>, PathRejection>,
+    raw: axum::body::Bytes,
 ) -> Result<Json<Value>, ApiError> {
     let (qid, _, tid) = path(p)?;
+    let b: RenewBody = optional_body(&raw)?;
     let k = k.consumer;
     let t = tid.clone();
-    let lease = s.store_call(move |st| st.renew_as_consumer(&k, &t)).await?;
+    let lease = s
+        .store_call(move |st| st.renew_as_consumer(&k, &t, b.fence))
+        .await?;
     announce_report(&s, &qid, &tid).await;
     Ok(Json(json!(lease)))
 }
@@ -369,6 +406,8 @@ pub struct ReleaseBody {
     note: Option<String>,
     #[serde(default)]
     retry: bool,
+    #[serde(default)]
+    fence: Option<u64>,
 }
 
 /// `POST …/reports/<tid>/release {note?, retry?}` → `{report}`: the
@@ -383,19 +422,14 @@ pub async fn release(
     raw: axum::body::Bytes,
 ) -> Result<Json<Value>, ApiError> {
     let (_, _, tid) = path(p)?;
-    let b: ReleaseBody = if raw.iter().all(u8::is_ascii_whitespace) {
-        ReleaseBody::default()
-    } else {
-        serde_json::from_slice(&raw)
-            .map_err(|e| ApiError::bad_request("invalid_args", e.to_string()))?
-    };
+    let b: ReleaseBody = optional_body(&raw)?;
     let ctx = k.ctx(audit);
     let k = k.consumer;
     let t = tid.clone();
     let an = Announcer::of(&s);
     let report = s
         .store_call(move |st| {
-            let report = st.release_as_consumer(&ctx, &k, &t, b.note, b.retry)?;
+            let report = st.release_as_consumer(&ctx, &k, &t, b.note, b.retry, b.fence)?;
             if let Err(e) = announce_comment(&an, st, &t, last_comment(&report).as_deref()) {
                 tracing::warn!(error = ?e, "announcing a consumer's release failed");
             }
@@ -409,6 +443,8 @@ pub async fn release(
 #[serde(deny_unknown_fields)]
 pub struct ReplyBody {
     body: String,
+    #[serde(default)]
+    fence: Option<u64>,
 }
 
 /// `POST …/reports/<tid>/comments {body}` → 201 `{comment, report}`: the
@@ -427,8 +463,13 @@ pub async fn reply(
     let an = Announcer::of(&s);
     let out = s
         .store_call(move |st| {
-            let (c, report) =
-                st.report_reply(&ctx, &qid, &tid, &ReportWriter::Consumer(&k), &b.body)?;
+            let (c, report) = st.report_reply(
+                &ctx,
+                &qid,
+                &tid,
+                &ReportWriter::Consumer(&k, b.fence),
+                &b.body,
+            )?;
             if let Err(e) = announce_comment(&an, st, &tid, Some(&c.id)) {
                 tracing::warn!(error = ?e, "announcing a consumer's reply failed");
             }
@@ -452,6 +493,8 @@ pub struct FixBody {
     verify_url: Option<String>,
     #[serde(default)]
     verify_after: Option<String>,
+    #[serde(default)]
+    fence: Option<u64>,
 }
 
 /// `POST …/reports/<tid>/fix {summary, url?, commit?, release?,
@@ -479,7 +522,8 @@ pub async fn fix(
                 verify_url: b.verify_url,
                 verify_after: b.verify_after,
             };
-            let report = st.propose_fix(&ctx, &qid, &tid, &ReportWriter::Consumer(&k), fix)?;
+            let report =
+                st.propose_fix(&ctx, &qid, &tid, &ReportWriter::Consumer(&k, b.fence), fix)?;
             if let Err(e) = announce_comment(&an, st, &tid, last_comment(&report).as_deref()) {
                 tracing::warn!(error = ?e, "announcing a consumer's fix failed");
             }
@@ -494,6 +538,8 @@ pub async fn fix(
 pub struct ResolveBody {
     #[serde(default)]
     reason: Option<ResolveReason>,
+    #[serde(default)]
+    fence: Option<u64>,
 }
 
 /// `POST …/reports/<tid>/resolve {reason?}` → `{report}`: the consumer's
@@ -506,20 +552,20 @@ pub async fn resolve(
     raw: axum::body::Bytes,
 ) -> Result<Json<Value>, ApiError> {
     let (qid, _, tid) = path(p)?;
-    let b: ResolveBody = if raw.iter().all(u8::is_ascii_whitespace) {
-        ResolveBody::default()
-    } else {
-        serde_json::from_slice(&raw)
-            .map_err(|e| ApiError::bad_request("invalid_args", e.to_string()))?
-    };
+    let b: ResolveBody = optional_body(&raw)?;
     let reason = b.reason.unwrap_or(ResolveReason::Other);
     let ctx = k.ctx(audit);
     let k = k.consumer;
     let an = Announcer::of(&s);
     let report = s
         .store_call(move |st| {
-            let (t, touched, report) =
-                st.resolve_report(&ctx, &qid, &tid, &ReportWriter::Consumer(&k), reason)?;
+            let (t, touched, report) = st.resolve_report(
+                &ctx,
+                &qid,
+                &tid,
+                &ReportWriter::Consumer(&k, b.fence),
+                reason,
+            )?;
             announce_resolved(&an, st, &ctx, &t, None, &touched);
             Ok(report)
         })

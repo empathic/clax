@@ -468,3 +468,89 @@ async fn next_waits_until_a_report_is_offered() {
         "{v}"
     );
 }
+
+#[tokio::test]
+async fn a_consumer_deleted_while_it_waits_is_refused_not_offered() {
+    let q = setup().await;
+    let (kid, token) = q.consumer("ci", "auto").await;
+    let sid = q.ts.register_session("claude", "h1").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let agent = |tail: &'static str| {
+        q.ts.authed(q.ts.client.post(format!(
+            "{}/api/queues/{}/reports/{}/{tail}",
+            q.ts.base, q.qid, q.tid
+        )))
+        .header("x-clax-session", &sid)
+        .send()
+    };
+    assert_eq!(agent("claim").await.unwrap().status(), 200);
+    let next = q.at(&kid, "/next?wait=50");
+    let before = q.ts.state.events.subscribers();
+    let waiting = q.with_token(&token, "GET", &next, json!(null), &[]);
+    let delete_then_release = async {
+        // The long poll is waiting before the consumer goes.
+        clax_testkit::until("the poll waits", || async {
+            (q.ts.state.events.subscribers() > before).then_some(())
+        })
+        .await;
+        let (s, _) = q
+            .owner(
+                "DELETE",
+                &format!("/api/queues/{}/consumers/{kid}", q.qid),
+                json!(null),
+            )
+            .await;
+        assert_eq!(s, 204);
+        assert_eq!(agent("release").await.unwrap().status(), 200);
+    };
+    let ((s, v), ()) = within("the refused poll", async {
+        tokio::join!(waiting, delete_then_release)
+    })
+    .await;
+    assert_eq!((s, code(&v)), (401, "invalid_token"), "{v}");
+}
+
+#[tokio::test]
+async fn a_send_names_its_consumer_or_null() {
+    let q = setup().await;
+    let (kid, _) = q.consumer("ci", "manual").await;
+    let send = format!("/api/queues/{}/reports/{}/send", q.qid, q.tid);
+    let (s, _) = q.owner("POST", &send, json!({"consumer": kid})).await;
+    assert_eq!(s, 200);
+    let (s, v) = q.owner("POST", &send, json!({})).await;
+    assert_eq!((s, code(&v)), (400, "invalid_args"), "{v}");
+    let (_, v) = q.owner("GET", &q.report(&kid, ""), json!(null)).await;
+    assert_eq!(
+        v["report"]["consumer"]["id"],
+        kid.as_str(),
+        "unchanged: {v}"
+    );
+}
+
+#[tokio::test]
+async fn a_consumers_write_names_its_lease_by_fence() {
+    let q = setup().await;
+    let (kid, token) = q.consumer("ci", "auto").await;
+    let call = |m: &'static str, path: String, body: Value| {
+        let (q, token) = (&q, token.clone());
+        async move { q.with_token(&token, m, &path, body, &[]).await }
+    };
+    let (s, v) = call("POST", q.report(&kid, "/claim"), json!({})).await;
+    assert_eq!(s, 200, "{v}");
+    let fence = v["fence"].as_u64().unwrap();
+    let (s, v) = call("POST", q.report(&kid, "/claim"), json!({})).await;
+    assert_eq!((s, code(&v)), (409, "thread_taken"), "{v}");
+    let (s, v) = call(
+        "POST",
+        q.report(&kid, "/comments"),
+        json!({"body": "late", "fence": fence + 1}),
+    )
+    .await;
+    assert_eq!((s, code(&v)), (409, "lease_lost"), "{v}");
+    let (s, v) = call("POST", q.report(&kid, "/renew"), json!({"fence": fence})).await;
+    assert_eq!(s, 200, "{v}");
+    let (s, v) = call("POST", q.report(&kid, "/release"), json!({"fence": fence})).await;
+    assert_eq!((s, &v["report"]["state"]), (200, &json!("open")), "{v}");
+}
