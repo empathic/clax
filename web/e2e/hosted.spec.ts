@@ -455,11 +455,11 @@ test("another machine's Clax signs in by device code: the page names it, warns w
     await owner.goto(verification_uri_complete);
     await expect(owner).toHaveURL(`${origin}/device`);
     await expect(owner.getByRole("heading", { name: "Connect a Clax" })).toBeVisible();
-    await expect(owner.locator(".signin")).toContainText("Clax on alex-laptop, from 203.0.113.9, asks to publish here as you, Ada.");
+    await expect(owner.locator(".signin")).toContainText("Clax on alex-laptop wants to work on your pages here as you, Ada.");
     await expect(owner.locator(".signin code")).toHaveText(user_code);
     await expect(owner.getByTestId("other-address")).toContainText("Approve only if you started this sign-in yourself");
     await shots(owner, "device-other-address");
-    // From the browser's own address: asked in fewer words, still with the code, and no warning.
+    // From the browser's own address: no warning.
     await owner.unroute("**/api/hosted/device/*");
     await owner.goto(verification_uri_complete);
     await expect(owner.locator(".signin")).toContainText("Clax on alex-laptop wants to work on your pages here as you, Ada.");

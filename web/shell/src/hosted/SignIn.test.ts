@@ -38,9 +38,9 @@ describe("the device approval page", () => {
     expect(text).toContain("change who can see or edit the pages you made and, as the owner, any page on this site");
   });
 
-  it("says another machine's Clax gets an agent token and shares nothing", async () => {
+  it("says another machine's Clax publishes privately and shares nothing", async () => {
     const text = (await approvalPage(null, false, null, null, false)).root.textContent ?? "";
-    expect(text).toContain("It gets an agent token of yours: what it publishes is yours, within your rights, and stays private until you share it.");
+    expect(text).toContain("What it publishes stays private until you share it.");
     expect(text).not.toContain("the Clax app");
     expect(text).not.toContain("change who can see or edit");
   });
@@ -68,7 +68,7 @@ describe("a device asking only to request a report queue", () => {
   it("keeps the whole sign-in's text without a scope", async () => {
     const m = await approvalPage(null, false, null, null, false);
     const text = m.root.textContent ?? "";
-    expect(text).toContain("Clax on Pixel, from 203.0.113.9, asks to publish here as you, Sam.");
+    expect(text).toContain("Clax on Pixel wants to work on your pages here as you, Sam.");
     expect(text).not.toContain("report queue");
     await press(m, "Approve");
     expect(m.root.textContent).toContain("Clax on Pixel is signed in as you.");
@@ -101,9 +101,8 @@ describe("returning to the Clax that asked", () => {
     expect(assign).toHaveBeenCalledWith("http://localhost:7480/a/x?publish=1&clax_signin=denied");
   });
 
-  it("asks_an_agents_own_sign_in_in_fewer_words_with_its_code", async () => {
+  it("asks_a_sign_in_with_its_code", async () => {
     const assign = vi.spyOn(nav, "assign").mockImplementation(() => {});
-    // The agent, or `clax remote add`, opened this page from this browser's address and gave the person the code.
     const m = await approvalPage(null, false, null);
     expect(m.root.textContent).toContain("Clax on Pixel wants to work on your pages here as you, Sam. Check that the code you were given is WXYZ-4821.");
     expect(m.root.textContent).not.toContain("203.0.113.9");
@@ -113,18 +112,12 @@ describe("returning to the Clax that asked", () => {
     expect(assign).not.toHaveBeenCalled();
   });
 
-  it("keeps_the_code_without_a_return_address_from_another_address", async () => {
-    const m = await approvalPage(null, false, null, null, false);
-    expect(m.root.textContent).toContain("Check that it shows the code WXYZ-4821.");
-    expect(m.root.textContent).not.toContain("takes you back to");
-  });
-
-  it("keeps_the_code_when_the_request_came_from_another_address", async () => {
+  it("warns_when_the_request_came_from_another_address", async () => {
     history.replaceState(null, "", "/device?code=WXYZ-4821");
     stubFetch({ "GET /api/hosted/me": me, "GET /api/hosted/device/WXYZ-4821": { ...waiting(null), same_address: false, return_to: to } });
     const m = mount(SignIn, {});
     await settle();
-    expect(m.root.textContent).toContain("Check that it shows the code WXYZ-4821.");
+    expect(m.root.textContent).toContain("Check that the code you were given is WXYZ-4821.");
     expect(m.root.querySelector('[data-testid="other-address"]')).not.toBeNull();
   });
 
@@ -198,11 +191,11 @@ describe("opening the page after Approve", () => {
     expect(assign).toHaveBeenCalledTimes(1);
   });
 
-  it("ignores_next_when_the_request_came_from_another_address", async () => {
+  it("opens_the_page_whatever_address_the_request_came_from", async () => {
     const m = await at(withNext(PAGE), { same_address: false });
     expect(m.root.querySelector('[data-testid="other-address"]')).not.toBeNull();
     await press(m, "Approve");
-    expect(assign).toHaveBeenLastCalledWith(`${LOOP}&clax_signin=approved`);
+    expect(assign).toHaveBeenLastCalledWith(PAGE);
   });
 
   it("keeps_next_through_the_github_sign_in", async () => {

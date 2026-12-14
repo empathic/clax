@@ -1296,13 +1296,11 @@ the same routes):
   (400 `limit_reached`). `client_kind` is `clax-app` (the Clax app) or
   absent; any other is 400 `invalid_args`.
 - `GET /device[?code=<user code>][&next=<path>]`: the approval page, the
-  shell's; it names the machine and the person it signs in as. For a
-  sign-in asked from another address than the browser's it also names that
-  address, warns, and asks the person to check the code the machine shows.
-  One asked from the browser's own address is asked in fewer words, and
-  approving opens `next` when it is a path on this origin. Every sign-in
-  shows the code to compare: the terminal's, the one the agent says, or
-  the one the person's own Clax showed them before it sent them here.
+  shell's; it names the machine and the person it signs in as, and shows
+  the code to compare with the one the person was given (the terminal's,
+  or the one the agent says). It warns when the sign-in was asked from
+  another address than the browser's. Approving opens `next` when it is a
+  path on this origin.
 - `GET /api/hosted/device/<user code>` (a member's browser) →
   `{client_name, peer_ip, client_kind, scope, created_at, expires_at,
   same_address}` (`same_address`: the sign-in asked from this browser's
