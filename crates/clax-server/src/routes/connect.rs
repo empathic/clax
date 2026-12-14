@@ -83,7 +83,7 @@ pub async fn browser_link(
     // `clax connect` opens the link from outside any page (`Sec-Fetch-Site:
     // none`); a page that sends a browser here (a link, a script) would
     // make that browser someone else's (login CSRF).
-    if clax_http::caller::Initiator::of(req.headers()).elsewhere() {
+    if clax_http::viewer::fetched_from_elsewhere(req.headers()) {
         return page(
             StatusCode::FORBIDDEN,
             "Open from clax connect",

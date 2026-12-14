@@ -480,11 +480,16 @@ impl AppState {
         // it first starts on a home; every other grant hangs from it. The
         // owner's browser sessions then hold what their grants convey, and
         // hear of every change to the graph.
-        if p.hosted.is_none() {
+        // A hosted daemon has no owner browser sessions and writes no
+        // grants: it reads neither.
+        let owner_sessions = if p.hosted.is_none() {
             p.store.ensure_root_grant()?;
-        }
-        let owner_sessions = Arc::new(crate::local_trust::OwnerSessions::load(&p.store)?);
-        owner_sessions.follow(&p.store);
+            let sessions = Arc::new(crate::local_trust::OwnerSessions::load(&p.store)?);
+            sessions.follow(&p.store);
+            sessions
+        } else {
+            Arc::new(crate::local_trust::OwnerSessions::new(p.store.clock()))
+        };
         let grant_auth = Arc::new(crate::grant_auth::GrantAuth::load(&p.store)?);
         let vis_gen = VisGen::install(&p.store);
         let app_data = crate::app_data_host::default_host(&p.store, &p.home);

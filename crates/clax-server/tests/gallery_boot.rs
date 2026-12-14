@@ -416,9 +416,6 @@ async fn a_page_another_sites_link_opens_is_the_page_a_typed_address_opens() {
         .await
         .unwrap();
     assert_eq!(res.status(), 401);
-    // An address that is no page of the shell's has no page to show.
-    let res = load("/no/such/page", get.clone(), "cross-site", "document").await;
-    assert_eq!(res.status(), 401);
     // With no cookie at all the answer is the same page: it is anyone's,
     // and holds nothing. The API still refuses.
     let none = |path: &str| {
@@ -438,6 +435,8 @@ async fn a_page_another_sites_link_opens_is_the_page_a_typed_address_opens() {
         "{html}"
     );
     assert_eq!(none("/api/artifacts").await.unwrap().status(), 401);
+    // An address that is no page of the shell's has no page to give.
+    assert_eq!(none("/no/such/page").await.unwrap().status(), 401);
 }
 
 #[tokio::test]
