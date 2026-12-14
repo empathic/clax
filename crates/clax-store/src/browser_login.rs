@@ -19,10 +19,10 @@
 //! these: its browsers sign in through [`crate::hosted`].
 
 use super::Store;
-use crate::access_grants::{END_HOLDER_ENDED, EVENT_SIGNIN, OWNER, browser_holder};
+use crate::access_grants::{END_HOLDER_ENDED, EVENT_SIGNIN};
 use clax_core::Result;
 use clax_core::audit::{AuditCtx, Via};
-use clax_core::grants::Caps;
+use clax_core::grants::{Caps, Party};
 use clax_core::secret::{self, Secret, sha256_hex};
 use rusqlite::{OptionalExtension, params};
 
@@ -134,13 +134,14 @@ impl Store {
             )?;
             // What the session may do is this grant and nothing else: the
             // owner's, of all the owner holds, for as long as the session.
+            // The grants of sessions past their time end as theirs begins.
+            self.end_expired_grants_in(tx)?;
             let ctx = crate::viewers::owner_ctx_in(tx, via)?;
-            self.ensure_root_grant_in(tx, &ctx)?;
             self.issue_grant_in(
                 tx,
                 &ctx,
-                OWNER,
-                &browser_holder(&live.sha256),
+                &Party::Owner,
+                &Party::Browser(live.sha256.clone()),
                 &Caps::All,
                 EVENT_SIGNIN,
                 Some(&live.expires_at),
@@ -185,7 +186,7 @@ impl Store {
     /// The store's.
     pub fn end_owner_session(&self, ctx: &AuditCtx, sha256: &str) -> Result<bool> {
         self.with_tx(|tx| {
-            self.end_grants_of_in(tx, ctx, &browser_holder(sha256), END_HOLDER_ENDED)?;
+            self.end_grants_of_in(tx, ctx, &Party::Browser(sha256.into()), END_HOLDER_ENDED)?;
             Ok(tx.execute(
                 "UPDATE owner_browser_sessions SET ended_at = ?2 WHERE sha256 = ?1 AND ended_at IS NULL",
                 params![sha256, self.now()],
@@ -200,7 +201,7 @@ impl Store {
     /// The store's.
     pub fn end_all_owner_sessions(&self, ctx: &AuditCtx) -> Result<usize> {
         self.with_tx(|tx| {
-            self.end_grants_of_kind_in(tx, ctx, "browser:", END_HOLDER_ENDED)?;
+            self.end_browser_grants_in(tx, ctx, END_HOLDER_ENDED)?;
             Ok(tx.execute(
                 "UPDATE owner_browser_sessions SET ended_at = ?1
                  WHERE ended_at IS NULL AND expires_at > ?1",

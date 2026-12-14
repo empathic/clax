@@ -26,9 +26,53 @@ use crate::rights::Rights;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-/// The party every chain of grants starts at: the install itself, which
-/// holds everything.
-pub const INSTANCE: &str = "instance";
+/// A party of the grant graph: who gives a grant, and who holds one.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Party {
+    /// The install itself: every chain of grants starts at it, and it
+    /// holds everything.
+    Instance,
+    /// The owner.
+    Owner,
+    /// An owner browser session, by its cookie's SHA-256 (lowercase hex).
+    Browser(String),
+    /// A party this build has no kind for, by the name it was stored
+    /// under: it holds what its grants convey, like any other.
+    Other(String),
+}
+
+impl Party {
+    /// The start of every owner browser session's name.
+    pub const BROWSER_PREFIX: &'static str = "browser:";
+
+    /// The name the party is stored and journaled under.
+    pub fn name(&self) -> String {
+        match self {
+            Party::Instance => "instance".into(),
+            Party::Owner => "owner".into(),
+            Party::Browser(sha256) => format!("{}{sha256}", Party::BROWSER_PREFIX),
+            Party::Other(name) => name.clone(),
+        }
+    }
+
+    /// The party stored under `name`.
+    pub fn parse(name: &str) -> Party {
+        match name {
+            "instance" => Party::Instance,
+            "owner" => Party::Owner,
+            _ => match name.strip_prefix(Party::BROWSER_PREFIX) {
+                Some(sha256) if !sha256.is_empty() => Party::Browser(sha256.into()),
+                _ => Party::Other(name.into()),
+            },
+        }
+    }
+}
+
+impl std::fmt::Display for Party {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.name())
+    }
+}
 
 /// What a grant carries, or a party holds: everything, or a rights array.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,21 +143,21 @@ impl Caps {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Grant {
     pub id: String,
-    pub granter: String,
-    pub grantee: String,
+    pub granter: Party,
+    pub grantee: Party,
     pub access: Caps,
     pub parent: Option<String>,
 }
 
 /// What `holder` holds under the live grants `live`: the module's rule.
 /// A grant whose parent is not among `live` conveys nothing.
-pub fn caps(holder: &str, live: &[Grant]) -> Caps {
-    if holder == INSTANCE {
+pub fn caps(holder: &Party, live: &[Grant]) -> Caps {
+    if *holder == Party::Instance {
         return Caps::All;
     }
     let conveyed: Vec<Caps> = live.iter().map(|g| conveys(g, live)).collect();
-    let mut held: BTreeMap<&str, Caps> = BTreeMap::new();
-    held.insert(INSTANCE, Caps::All);
+    let mut held: BTreeMap<&Party, Caps> = BTreeMap::new();
+    held.insert(&Party::Instance, Caps::All);
     // Each round carries what is held one grant further, so after as many
     // rounds as there are grants every path from the instance is counted:
     // one that visits a party twice conveys no more than the same path
@@ -121,21 +165,21 @@ pub fn caps(holder: &str, live: &[Grant]) -> Caps {
     for _ in 0..live.len() {
         let mut next = held.clone();
         for (g, conv) in live.iter().zip(&conveyed) {
-            if g.grantee == INSTANCE {
+            if g.grantee == Party::Instance {
                 continue;
             }
-            let Some(of_granter) = held.get(g.granter.as_str()) else {
+            let Some(of_granter) = held.get(&g.granter) else {
                 continue;
             };
             let given = conv.intersect(of_granter);
             if given.is_none() {
                 continue;
             }
-            let now = match next.get(g.grantee.as_str()) {
+            let now = match next.get(&g.grantee) {
                 Some(has) => has.union(&given),
                 None => given,
             };
-            next.insert(g.grantee.as_str(), now);
+            next.insert(&g.grantee, now);
         }
         if next == held {
             break;
@@ -177,23 +221,44 @@ mod tests {
         Caps::Some(Rights::preset(name).unwrap())
     }
 
+    const INSTANCE: &str = "instance";
+
     fn grant(id: &str, granter: &str, grantee: &str, access: Caps) -> Grant {
         Grant {
             id: id.into(),
-            granter: granter.into(),
-            grantee: grantee.into(),
+            granter: Party::parse(granter),
+            grantee: Party::parse(grantee),
             access,
             parent: None,
         }
     }
 
+    /// What the party named `holder` holds.
+    fn held(holder: &str, live: &[Grant]) -> Caps {
+        caps(&Party::parse(holder), live)
+    }
+
+    #[test]
+    fn a_party_is_stored_under_its_name_and_read_back() {
+        for p in [
+            Party::Instance,
+            Party::Owner,
+            Party::Browser("5f2d".into()),
+            Party::Other("machine:m1".into()),
+        ] {
+            assert_eq!(Party::parse(&p.name()), p);
+        }
+        // A browser with no session is no browser.
+        assert_eq!(Party::parse("browser:"), Party::Other("browser:".into()));
+    }
+
     #[test]
     fn a_holder_no_grant_reaches_holds_nothing() {
-        assert!(caps("browser", &[]).is_none());
+        assert!(held("browser", &[]).is_none());
         let live = [grant("g1", INSTANCE, "owner", Caps::All)];
-        assert!(caps("browser", &live).is_none());
-        assert!(caps("owner", &live).is_all());
-        assert!(caps(INSTANCE, &[]).is_all());
+        assert!(held("browser", &live).is_none());
+        assert!(held("owner", &live).is_all());
+        assert!(held(INSTANCE, &[]).is_all());
     }
 
     #[test]
@@ -204,11 +269,11 @@ mod tests {
             grant("g3", "person", "machine", Caps::All),
             grant("g4", "machine", "session", preset(PRESET_READER)),
         ];
-        assert_eq!(caps("person", &live), preset(PRESET_COLLABORATOR));
+        assert_eq!(held("person", &live), preset(PRESET_COLLABORATOR));
         // A grant of everything conveys what its granter holds, no more.
-        assert_eq!(caps("machine", &live), preset(PRESET_COLLABORATOR));
+        assert_eq!(held("machine", &live), preset(PRESET_COLLABORATOR));
         assert_eq!(
-            caps("session", &live),
+            held("session", &live),
             preset(PRESET_READER).intersect(&preset(PRESET_COLLABORATOR))
         );
     }
@@ -219,8 +284,8 @@ mod tests {
             grant("g1", "a", "b", Caps::All),
             grant("g2", "b", "a", Caps::All),
         ];
-        assert!(caps("a", &live).is_none());
-        assert!(caps("b", &live).is_none());
+        assert!(held("a", &live).is_none());
+        assert!(held("b", &live).is_none());
     }
 
     #[test]
@@ -231,7 +296,7 @@ mod tests {
             grant("g3", "owner", "session", preset(PRESET_COLLABORATOR)),
         ];
         assert_eq!(
-            caps("session", &live),
+            held("session", &live),
             preset(PRESET_READER).union(&preset(PRESET_COLLABORATOR))
         );
     }
@@ -243,10 +308,10 @@ mod tests {
             grant("g1", INSTANCE, "owner", Caps::All),
             to_browser.clone(),
         ];
-        assert!(caps("browser", &with_root).is_all());
+        assert!(held("browser", &with_root).is_all());
         // The owner's own grant gone: the browser's grant is unchanged and
         // conveys nothing.
-        assert!(caps("browser", &[to_browser]).is_none());
+        assert!(held("browser", &[to_browser]).is_none());
     }
 
     #[test]
@@ -258,7 +323,7 @@ mod tests {
             grant("g2", "owner", "browser", preset(PRESET_READER)),
             child.clone(),
         ];
-        assert_eq!(caps("shell", &live), preset(PRESET_READER));
+        assert_eq!(held("shell", &live), preset(PRESET_READER));
         // The parent ended: the child is among the live grants no longer
         // in effect, though its granter is still reached another way.
         let without = [
@@ -266,13 +331,13 @@ mod tests {
             grant("g9", "owner", "browser", Caps::All),
             child.clone(),
         ];
-        assert!(caps("shell", &without).is_none());
+        assert!(held("shell", &without).is_none());
         // A chain of parents that loops conveys nothing.
         let mut a = grant("a", INSTANCE, "x", Caps::All);
         a.parent = Some("b".into());
         let mut b = grant("b", INSTANCE, "x", Caps::All);
         b.parent = Some("a".into());
-        assert!(caps("x", &[a, b]).is_none());
+        assert!(held("x", &[a, b]).is_none());
     }
 
     #[test]
@@ -319,25 +384,25 @@ mod tests {
             for holder in &parties[1..] {
                 let mut want = Caps::none();
                 paths(
-                    INSTANCE,
-                    holder,
+                    &Party::Instance,
+                    &Party::parse(holder),
                     &live,
-                    &mut vec![INSTANCE],
+                    &mut vec![Party::Instance],
                     &Caps::All,
                     &mut want,
                 );
-                assert_eq!(caps(holder, &live), want, "{holder} under {live:?}");
+                assert_eq!(held(holder, &live), want, "{holder} under {live:?}");
             }
         }
     }
 
     /// Adds to `out` what each simple path of `live` from `at` to `to`
     /// conveys, given `so_far` conveyed up to `at`.
-    fn paths<'a>(
-        at: &'a str,
-        to: &str,
-        live: &'a [Grant],
-        seen: &mut Vec<&'a str>,
+    fn paths(
+        at: &Party,
+        to: &Party,
+        live: &[Grant],
+        seen: &mut Vec<Party>,
         so_far: &Caps,
         out: &mut Caps,
     ) {
@@ -345,11 +410,11 @@ mod tests {
             *out = out.union(so_far);
             return;
         }
-        for g in live.iter().filter(|g| g.granter == at) {
-            if seen.contains(&g.grantee.as_str()) {
+        for g in live.iter().filter(|g| g.granter == *at) {
+            if seen.contains(&g.grantee) {
                 continue;
             }
-            seen.push(&g.grantee);
+            seen.push(g.grantee.clone());
             paths(
                 &g.grantee,
                 to,

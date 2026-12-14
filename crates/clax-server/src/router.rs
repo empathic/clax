@@ -54,6 +54,36 @@ fn with_timeout(router: Router<AppState>, d: Duration) -> Router<AppState> {
 }
 
 /// Every route, unwrapped; `shutdown`, when given, mounts `/api/admin/shutdown`.
+/// The shell's pages: the gallery's, an artifact's, and the Get in Clax
+/// page. The one list of them: the daemon's routes are made from it, and
+/// so is what a refused browser is shown the app's own page for
+/// ([`shell::bare_pages`]).
+fn shell_pages() -> Router<AppState> {
+    Router::new()
+        .route("/", get(shell::gallery_page))
+        .route("/inbox", get(shell::gallery_page))
+        .route("/people", get(shell::gallery_page))
+        .route("/queues", get(shell::gallery_page))
+        .route("/queues/{qid}", get(shell::gallery_page))
+        .route("/queues/{qid}/{tid}", get(shell::gallery_page))
+        .route("/tags", get(shell::gallery_page))
+        .route("/admin", get(shell::gallery_page))
+        .route("/settings", get(shell::gallery_page))
+        .route("/settings/{screen}", get(shell::gallery_page))
+        .route("/me", get(shell::gallery_page))
+        .route("/audit", get(shell::gallery_page))
+        // A clax's Inspect page.
+        .route("/inspect/{aid}", get(shell::gallery_page))
+        .route("/a/{aid}", get(shell::artifact_page))
+        .route("/a/{aid}/", get(shell::artifact_page))
+        .route("/a/{aid}/v/{n}", get(shell::artifact_page))
+        // The Get in Clax page, before the file paths: `get` is reserved.
+        .route("/a/{aid}/get", get(get_page::page))
+        .route("/a/{aid}/get/", get(get_page::page))
+        // `/a/<id>[/v/<n>]/<file>`: the shell reads the version and page from the path.
+        .route("/a/{aid}/{*rest}", get(shell::artifact_page))
+}
+
 fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -> Router {
     // Hash the bridge bundle now, not on the first page served.
     shell::bridge_version(&*state.web);
@@ -822,29 +852,7 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
     };
     let api_slow =
         with_timeout(api_slow, state.publish_timeout).layer(clax_http::http_cache::compression());
-    // The shell's pages are also listed in `shell::route`'s table, which a
-    // guard holds to these (`shell::tests`).
-    let shell_routes = Router::new()
-        .route("/", get(shell::gallery_page))
-        .route("/inbox", get(shell::gallery_page))
-        .route("/people", get(shell::gallery_page))
-        .route("/queues", get(shell::gallery_page))
-        .route("/queues/{qid}", get(shell::gallery_page))
-        .route("/queues/{qid}/{tid}", get(shell::gallery_page))
-        .route("/tags", get(shell::gallery_page))
-        .route("/admin", get(shell::gallery_page))
-        .route("/settings", get(shell::gallery_page))
-        .route("/settings/{screen}", get(shell::gallery_page))
-        .route("/me", get(shell::gallery_page))
-        .route("/audit", get(shell::gallery_page))
-        // A clax's Inspect page.
-        .route("/inspect/{aid}", get(shell::gallery_page))
-        .route("/a/{aid}", get(shell::artifact_page))
-        .route("/a/{aid}/", get(shell::artifact_page))
-        .route("/a/{aid}/v/{n}", get(shell::artifact_page))
-        // The Get in Clax page, before the file paths: `get` is reserved.
-        .route("/a/{aid}/get", get(get_page::page))
-        .route("/a/{aid}/get/", get(get_page::page))
+    let shell_routes = shell_pages()
         // The Clax app's links, which need no session
         // (`clax_http::hosted::OWN_PAGES`); each checks the host itself.
         .route(
@@ -854,8 +862,6 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
         .route("/.well-known/assetlinks.json", get(get_page::assetlinks))
         // What this Clax is, for any caller (`clax_http::hosted::OWN_PAGES`).
         .route("/.well-known/clax", get(discovery::get))
-        // `/a/<id>[/v/<n>]/<file>`: the shell reads the version and page from the path.
-        .route("/a/{aid}/{*rest}", get(shell::artifact_page))
         .route("/_clax/{*path}", get(shell::static_file))
         // The gallery pages ask their routes for their first-load data
         // through the instance's own router (`shell::gallery`).
@@ -1305,7 +1311,7 @@ fn wrap(state: AppState, inner: axum::Router) -> axum::Router {
         // is left only a session mark that counts
         // (`local_trust::bind_session`).
         .layer(axum::middleware::from_fn_with_state(
-            shell::bare_pages(&state),
+            shell::bare_pages(shell_pages(), &state),
             shell::app_for_known_browser,
         ))
         .layer(axum::middleware::from_fn_with_state(

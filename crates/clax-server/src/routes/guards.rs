@@ -461,31 +461,6 @@ mod l10 {
         })
     }
 
-    /// The table a refused browser's page is answered from
-    /// (`crate::shell::route`) names exactly the routes the router gives
-    /// the shell's page handlers.
-    #[test]
-    fn the_shells_page_table_is_the_routers() {
-        use crate::shell::route;
-        let listed = |handler: &str| {
-            let mut paths: Vec<String> = routes(include_str!("../router.rs"))
-                .into_iter()
-                .filter(|(_, handlers)| handlers.contains(handler))
-                .map(|(path, _)| path)
-                .collect();
-            paths.sort();
-            paths
-        };
-        let table = |paths: &[&str]| {
-            let mut paths: Vec<String> = paths.iter().map(|p| p.to_string()).collect();
-            paths.sort();
-            paths
-        };
-        assert_eq!(listed("shell::gallery_page"), table(route::GALLERY_PAGES));
-        assert_eq!(listed("shell::artifact_page"), table(route::ARTIFACT_PAGES));
-        assert_eq!(listed("get_page::page"), table(route::GET_PAGES));
-    }
-
     /// Each `.route("<path>", <handlers>)` of `src`: the path and the
     /// handlers' text.
     pub(super) fn routes(src: &str) -> Vec<(String, String)> {

@@ -476,7 +476,15 @@ impl AppState {
             &p.store,
             p.clock.clone(),
         )?);
+        // A local daemon's install grants the owner everything, once, as
+        // it first starts on a home; every other grant hangs from it. The
+        // owner's browser sessions then hold what their grants convey, and
+        // hear of every change to the graph.
+        if p.hosted.is_none() {
+            p.store.ensure_root_grant()?;
+        }
         let owner_sessions = Arc::new(crate::local_trust::OwnerSessions::load(&p.store)?);
+        owner_sessions.follow(&p.store);
         let grant_auth = Arc::new(crate::grant_auth::GrantAuth::load(&p.store)?);
         let vis_gen = VisGen::install(&p.store);
         let app_data = crate::app_data_host::default_host(&p.store, &p.home);

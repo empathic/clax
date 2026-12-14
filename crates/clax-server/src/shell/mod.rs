@@ -314,55 +314,58 @@ fn artifact_entry(
 #[derive(Clone, Copy)]
 struct NoShellPage;
 
-/// The shell's pages ([`route`]'s table) as a router that answers each
-/// with its entry and no data, reading no store: the app's own page,
-/// the same for everyone ([`app_for_known_browser`]). Any other address
-/// is answered [`NoShellPage`].
-pub fn bare_pages(state: &clax_http::state::AppState) -> axum::Router {
-    use axum::extract::State;
-    use axum::routing::get;
-    type S = clax_http::state::AppState;
-    fn private(mut res: Response) -> Response {
-        let h = res.headers_mut();
-        h.insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static(PRIVATE_REVALIDATE),
-        );
-        h.insert(header::VARY, HeaderValue::from_static("Cookie"));
-        res
-    }
-    let gallery =
-        |State(s): State<S>, h: HeaderMap| async move { entry(&s, &h, "index.html").map(private) };
-    let artifact = |State(s): State<S>, h: HeaderMap| async move {
-        match s.web.get("artifact.html") {
+/// `pages` (the router's own list of the shell's pages) as a router that
+/// answers each with its entry and no data, reading no store: the app's
+/// own page, the same for everyone ([`app_for_known_browser`]). No page's
+/// handler runs: [`bare_page`] answers in its place. Any other address is
+/// answered [`NoShellPage`].
+pub fn bare_pages(
+    pages: axum::Router<clax_http::state::AppState>,
+    state: &clax_http::state::AppState,
+) -> axum::Router {
+    pages
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            bare_page,
+        ))
+        .fallback(|| async {
+            let mut res = StatusCode::NOT_FOUND.into_response();
+            res.extensions_mut().insert(NoShellPage);
+            res
+        })
+        .with_state(state.clone())
+}
+
+/// The entry of the page a request's path names, with no data: the Get in
+/// Clax page's, an artifact's, or the gallery's ([`route::parse_shell_path`]).
+async fn bare_page(
+    axum::extract::State(s): axum::extract::State<clax_http::state::AppState>,
+    req: axum::extract::Request,
+    _handler: axum::middleware::Next,
+) -> Response {
+    let h = req.headers();
+    let res = match route::parse_shell_path(req.uri().path()) {
+        route::ShellRoute::Get { .. } => Ok(get_page::bare_page(&s)),
+        route::ShellRoute::Artifact { .. } => match s.web.get("artifact.html") {
             Some(f) => Ok(artifact_entry(
                 &s,
-                &h,
+                h,
                 &String::from_utf8_lossy(&f.data),
                 None,
             )),
-            None => entry(&s, &h, "artifact.html"),
-        }
+            None => entry(&s, h, "artifact.html"),
+        },
+        route::ShellRoute::Gallery => entry(&s, h, "index.html").map(|mut res| {
+            let h = res.headers_mut();
+            h.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static(PRIVATE_REVALIDATE),
+            );
+            h.insert(header::VARY, HeaderValue::from_static("Cookie"));
+            res
+        }),
     };
-    let get_in_clax = |State(s): State<S>| async move { get_page::bare_page(&s) };
-    // Named in full: the route guards read every `route` call written
-    // with a path literal (`crate::routes::guards`).
-    let mut r = axum::Router::new();
-    for p in route::GALLERY_PAGES {
-        r = axum::Router::route(r, p, get(gallery));
-    }
-    for p in route::ARTIFACT_PAGES {
-        r = axum::Router::route(r, p, get(artifact));
-    }
-    for p in route::GET_PAGES {
-        r = axum::Router::route(r, p, get(get_in_clax));
-    }
-    r.fallback(|| async {
-        let mut res = StatusCode::NOT_FOUND.into_response();
-        res.extensions_mut().insert(NoShellPage);
-        res
-    })
-    .with_state(state.clone())
+    res.unwrap_or_else(IntoResponse::into_response)
 }
 
 /// Middleware of a local daemon, around its gate: what a browser sees when

@@ -48,11 +48,10 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use clax_core::audit::AuditCtx;
-use clax_core::grants::Caps;
+use clax_core::grants::{Caps, Party};
 use clax_core::secret::{Secret, sha256_hex};
 use clax_core::working::Clock;
 use clax_store::Store;
-use clax_store::access_grants::browser_holder;
 use clax_store::browser_login::OpenedOwnerSession;
 use clax_store::browser_login::{OWNER_SESSION_PREFIX, OWNER_SESSION_TTL_SECS};
 use std::collections::HashMap;
@@ -61,7 +60,8 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 /// One live session as [`OwnerSessions`] keeps it: its expiry, its
 /// proof's SHA-256 (lowercase hex), and what its holder holds under the
 /// live grants ([`Store::holder_caps`]), read when it was loaded or opened
-/// and again at every [`OwnerSessions::reevaluate`].
+/// and again after every change to the grant graph
+/// ([`OwnerSessions::follow`]).
 struct Live {
     expires: DateTime<Utc>,
     proof_sha256: String,
@@ -111,13 +111,11 @@ impl OwnerSessions {
     /// The store's.
     pub fn load(st: &Store) -> clax_core::Result<OwnerSessions> {
         let s = OwnerSessions::new(st.clock());
-        // A session an earlier build opened is granted what it had.
-        st.backfill_browser_grants()?;
         let grants = st.live_grants()?;
         let mut map = s.map.write().unwrap_or_else(PoisonError::into_inner);
         for live in st.live_owner_sessions()? {
             if let Some(at) = parse(&live.expires_at) {
-                let caps = clax_core::grants::caps(&browser_holder(&live.sha256), &grants);
+                let caps = clax_core::grants::caps(&Party::Browser(live.sha256.clone()), &grants);
                 map.insert(
                     live.sha256,
                     Live {
@@ -155,21 +153,43 @@ impl OwnerSessions {
             .map_or_else(Caps::none, |l| l.caps.clone())
     }
 
-    /// Reads again from `st` what every session holds, after a grant
-    /// changed other than by a session opening or ending. A session that
-    /// holds nothing from then on is live no longer, and the streams
-    /// opened with it end ([`OwnerSessions::ended`]).
+    /// Reads again from `st` what every session holds. The store calls it
+    /// after every committed change to the grant graph
+    /// ([`OwnerSessions::follow`]), before the write that made the change
+    /// returns, so no request that starts after a grant ends sees the
+    /// session it ended. A session that holds nothing from then on is live
+    /// no longer, and the streams opened with it end
+    /// ([`OwnerSessions::ended`]).
     ///
     /// # Errors
     /// The store's.
     pub fn reevaluate(&self, st: &Store) -> clax_core::Result<()> {
-        let _w = self.writing();
         let grants = st.live_grants()?;
         for (sha256, l) in self.map_mut().iter_mut() {
-            l.caps = clax_core::grants::caps(&browser_holder(sha256), &grants);
+            l.caps = clax_core::grants::caps(&Party::Browser(sha256.clone()), &grants);
         }
         self.ends.send_modify(|n| *n += 1);
         Ok(())
+    }
+
+    /// Has `st` tell these sessions of every change to the grant graph
+    /// ([`Store::set_grants_listener`], [`OwnerSessions::reevaluate`]). A
+    /// read that fails leaves every session holding nothing: a session is
+    /// never kept on what it held before a change no one could read.
+    pub fn follow(self: &Arc<Self>, st: &Store) {
+        let me = Arc::downgrade(self);
+        st.set_grants_listener(move |st| {
+            let Some(me) = me.upgrade() else {
+                return;
+            };
+            if let Err(e) = me.reevaluate(st) {
+                tracing::error!(error = ?e, "the grants could not be read: no session holds anything");
+                for l in me.map_mut().values_mut() {
+                    l.caps = Caps::none();
+                }
+                me.ends.send_modify(|n| *n += 1);
+            }
+        });
     }
 
     /// Whether the session whose cookie's SHA-256 is `sha256` is live and
@@ -231,9 +251,7 @@ impl OwnerSessions {
         let _w = self.writing();
         // The owner's, through the browser that redeems the login.
         let opened = st.open_owner_session(clax_core::audit::Via::Shell)?;
-        // Opening a session may issue the install's grant to the owner
-        // anew, which every session's holding hangs from: read them all.
-        let grants = st.live_grants()?;
+        let caps = st.holder_caps(&Party::Browser(opened.live.sha256.clone()))?;
         let now = self.clock.now();
         let mut map = self.map_mut();
         map.retain(|_, l| l.expires > now);
@@ -243,12 +261,9 @@ impl OwnerSessions {
                 Live {
                     expires: at,
                     proof_sha256: opened.live.proof_sha256.clone(),
-                    caps: Caps::none(),
+                    caps,
                 },
             );
-        }
-        for (sha256, l) in map.iter_mut() {
-            l.caps = clax_core::grants::caps(&browser_holder(sha256), &grants);
         }
         drop(map);
         Ok(opened)
@@ -1178,9 +1193,12 @@ mod tests {
         assert_eq!(proof_of(&Method::GET, &uri, &h), None);
     }
 
+    /// A store as a local daemon leaves it once it has started: the
+    /// install's grant to the owner issued.
     fn store() -> (tempfile::TempDir, Store) {
         let dir = tempfile::tempdir().unwrap();
         let st = Store::open(&clax_core::Home::at(dir.path().join("ax"))).unwrap();
+        st.ensure_root_grant().unwrap();
         (dir, st)
     }
 
@@ -1475,6 +1493,7 @@ mod tests {
         let clock = Arc::new(ManualClock::at("2026-10-29T10:00:00Z"));
         let st = Store::open_with_clock(&clax_core::Home::at(dir.path().join("ax")), clock.clone())
             .unwrap();
+        st.ensure_root_grant().unwrap();
         let sessions = OwnerSessions::load(&st).unwrap();
         let first = sessions.open(&st).unwrap();
         assert_eq!(sessions.len(), 1);
@@ -1533,43 +1552,50 @@ mod tests {
 
     /// A session's secrets prove which holder asks; what it may do is its
     /// grants'. With the grant gone the same cookie and proof are no
-    /// session at all.
+    /// session at all, from the moment the revoke returns.
     #[test]
     fn a_session_no_grant_reaches_is_no_session() {
         let dir = tempfile::tempdir().unwrap();
         let home = clax_core::Home::at(dir.path().join("ax"));
         let st = Store::open(&home).unwrap();
-        let sessions = OwnerSessions::load(&st).unwrap();
+        st.ensure_root_grant().unwrap();
+        let sessions = Arc::new(OwnerSessions::load(&st).unwrap());
+        sessions.follow(&st);
         let a = sessions.open(&st).unwrap();
         let b = sessions.open(&st).unwrap();
         let proves = |o: &OpenedOwnerSession| sessions.proves(&o.live.sha256, o.proof.expose());
         assert!(proves(&a) && proves(&b));
         assert!(sessions.caps(&a.live.sha256).is_all());
-        // The owner's grant to one browser revoked: that browser alone.
+        // The owner's grant to one browser revoked: that browser alone,
+        // with no one telling the sessions to look again.
         let to_a = st
             .live_grants()
             .unwrap()
             .into_iter()
-            .find(|g| g.grantee == browser_holder(&a.live.sha256))
+            .find(|g| g.grantee == Party::Browser(a.live.sha256.clone()))
             .unwrap();
         assert!(st.revoke_access_grant(&AuditCtx::DAEMON, &to_a.id).unwrap());
-        sessions.reevaluate(&st).unwrap();
         assert!(!proves(&a) && !sessions.is_live(&a.live.sha256));
         assert!(sessions.caps(&a.live.sha256).is_none());
         assert!(proves(&b));
-        // The install's grant to the owner revoked: no browser holds
-        // anything, though each one's own grant still stands.
-        let root = st
-            .live_grants()
-            .unwrap()
-            .into_iter()
-            .find(|g| g.granter == clax_core::grants::INSTANCE)
-            .unwrap();
-        assert!(st.revoke_access_grant(&AuditCtx::DAEMON, &root.id).unwrap());
-        sessions.reevaluate(&st).unwrap();
-        assert!(!proves(&b) && !sessions.any_live());
-        // A daemon that starts then loads no session that stands.
-        assert!(!OwnerSessions::load(&st).unwrap().any_live());
+        // A daemon that starts then loads the one that stands.
+        let again = OwnerSessions::load(&st).unwrap();
+        assert!(!again.is_live(&a.live.sha256) && again.is_live(&b.live.sha256));
+    }
+
+    /// On a home no daemon has started on, a session holds nothing: the
+    /// owner has no grant to give from.
+    #[test]
+    fn a_session_holds_nothing_before_the_install_grants_the_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = clax_core::Home::at(dir.path().join("ax"));
+        let st = Store::open(&home).unwrap();
+        let sessions = Arc::new(OwnerSessions::load(&st).unwrap());
+        sessions.follow(&st);
+        let a = sessions.open(&st).unwrap();
+        assert!(!sessions.proves(&a.live.sha256, a.proof.expose()));
+        st.ensure_root_grant().unwrap();
+        assert!(sessions.proves(&a.live.sha256, a.proof.expose()));
     }
 
     /// A request's session mark: none, the cookie without its proof, or a

@@ -2680,11 +2680,12 @@ pub const MIGRATIONS: &[&str] = &[
     // 73 (`ACCESS_GRANTS_MIGRATION`): the grant graph (`crate::access_grants`):
     // every permission a recorded edge from a granter to a grantee, with
     // the access it carries, the grant it derives from, the event that
-    // issued it, and when it expires or ended. A party holds what the live
-    // grants reaching it from the instance convey and nothing else. The
-    // migration makes the table alone: the grants an earlier build's
-    // sessions implied are issued when a local daemon next loads them
-    // (`Store::backfill_browser_grants`).
+    // issued it, and when it expires. A grant that ends leaves the table;
+    // the journal keeps that it was. A party holds what the live grants
+    // reaching it from the instance convey and nothing else. The
+    // migration makes the table alone: the install's grant to the owner
+    // and the grants an earlier build's sessions implied are issued when a
+    // local daemon next starts (`Store::ensure_root_grant`).
     //
     // `access_grants` is the migration's mark (`MARKS_AFTER_APP`).
     "CREATE TABLE access_grants (
@@ -2695,11 +2696,10 @@ pub const MIGRATIONS: &[&str] = &[
         parent TEXT REFERENCES access_grants(id),
         event TEXT NOT NULL,
         issued_at TEXT NOT NULL,
-        expires_at TEXT,
-        ended_at TEXT,
-        end_reason TEXT
+        expires_at TEXT
     );
-    CREATE INDEX access_grants_live ON access_grants(grantee) WHERE ended_at IS NULL;",
+    CREATE INDEX access_grants_by_grantee ON access_grants(grantee);
+    CREATE INDEX access_grants_by_parent ON access_grants(parent) WHERE parent IS NOT NULL;",
 ];
 
 /// The ClaxBot migration, as a schema version (spec
