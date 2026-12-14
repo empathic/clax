@@ -1,18 +1,11 @@
 #!/usr/bin/env bash
-# `just onboarding [--keep] [--as-clax-dev] [--port <8788-8797>]`: both sides of
+# `just onboarding [--keep] [--port <8788-8797>]`: both sides of
 # onboarding in one terminal. It starts clax.dev's stand-in
 # (demo/clax-dev-local.ts --no-reel, on --port when given) with its output in
 # target/onboarding/stand-in.log, shows that output until the stand-in is up
 # (its address and sign-in links), then runs this checkout's dev Clax in the
 # foreground (`just watch`). When that ends, it stops the stand-in by its
 # PID.
-#
-# Without --as-clax-dev the stand-in is any other hosted Clax: an agent asks
-# in the dev Clax before it connects, and the Start here page says so. With
-# it the stand-in is clax.dev: its pages read as clax.dev's (the stand-in's
-# own --as-clax-dev), and target/onboarding/public-origin names it for
-# `just dev <harness>`, whose debug build then signs in to it as an agent
-# does to clax.dev (CLAX_PUBLIC_ORIGIN). The file is removed on exit.
 #
 # Each run starts both sides over, as a new person meets them: the
 # stand-in's data (its own --fresh) and this checkout's dev home, which is
@@ -23,15 +16,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 . scripts/dev-home.sh
 
-usage() { echo "usage: just onboarding [--keep] [--as-clax-dev] [--port <8788-8797>]" >&2; exit 2; }
+usage() { echo "usage: just onboarding [--keep] [--port <8788-8797>]" >&2; exit 2; }
 fresh=1
-as_clax_dev=""
 stand_in_port=""
 stand_in_args=(--no-reel)
 while [ $# -gt 0 ]; do
     case "$1" in
         --keep) fresh=""; shift ;;
-        --as-clax-dev) as_clax_dev=1; stand_in_args+=(--as-clax-dev); shift ;;
         --port)
             [ $# -ge 2 ] || usage
             case "$2" in 878[89] | 879[0-7]) ;; *) usage ;; esac
@@ -66,17 +57,14 @@ if [ -n "$fresh" ]; then
 fi
 
 log="$PWD/target/onboarding/stand-in.log"
-public="$PWD/target/onboarding/public-origin"
 mkdir -p "${log%/*}"
 : >"$log"
-rm -f "$public"
 node demo/clax-dev-local.ts "${stand_in_args[@]}" >"$log" 2>&1 &
 stand_in=$!
 
 cleanup() {
     trap - EXIT
     trap '' INT TERM HUP
-    rm -f "$public"
     if kill -0 "$stand_in" 2>/dev/null; then
         echo "clax onboarding: stopping the stand-in (pid $stand_in)"
         kill "$stand_in" 2>/dev/null || true
@@ -112,19 +100,9 @@ until grep -qx 'Ctrl-C stops it\.' "$log"; do
     sleep 0.5
 done
 show
-if [ -n "$as_clax_dev" ]; then
-    # The port the stand-in took, which is the first free one without --port.
-    port="$(sed -n -e "/^Starting clax.dev's Worker on :/{" -e "s/^Starting clax.dev's Worker on :\([0-9]*\).*/\1/p" -e q -e "}" "$log")"
-    [ -n "$port" ] || { echo "clax onboarding: the stand-in's port is not in $log" >&2; exit 1; }
-    echo "http://localhost:$port" >"$public"
-fi
 echo
 echo "clax onboarding: the stand-in's further output goes to $log. It stops when the dev Clax below exits."
-if [ -n "$as_clax_dev" ]; then
-    echo "clax onboarding: the stand-in is clax.dev to its pages and to an agent started with \`just dev <harness>\`."
-else
-    echo "clax onboarding: the stand-in is any other hosted Clax (--as-clax-dev makes it clax.dev). Start an agent with \`just dev <harness>\`."
-fi
+echo "clax onboarding: start an agent with \`just dev <harness>\`."
 echo
 
 scripts/watch.sh

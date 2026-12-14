@@ -1788,8 +1788,8 @@ impl ClaxTools {
     /// asked first, since the public copy of an artifact it pushed is the
     /// local artifact, and a site address is its hosted Clax's. An ID alone
     /// is on the hosted Clax this session saw it on, else on one this home
-    /// is signed in to that holds it ([`Self::holder_of`]). A URL on the
-    /// public Clax this machine is not signed in to is one to sign in to.
+    /// is signed in to that holds it ([`Self::holder_of`]). A URL on a
+    /// hosted Clax this machine is not signed in to is one to sign in to.
     async fn place_of(&self, hosted: &crate::hosted::Hosted, address: &str) -> Place {
         use clax_core::hosted::SignIn;
         let home = hosted.home();
@@ -1826,23 +1826,24 @@ impl ClaxTools {
             return Place::Here;
         };
         let by_address = SignIn::of_url(home, address);
-        let public = u.origin().ascii_serialization() == hosted.public_origin();
-        if by_address.is_none() && !public && SignIn::all(home).is_empty() {
-            return Place::Here;
-        }
         let on = |s: SignIn| Place::On(Box::new(s));
         match self.client.resolve_url_if_running(address).await {
-            Some(v) if v["kind"] == "local" => Place::Here,
-            Some(v) if v["kind"] == "remote" => v["origin"]
-                .as_str()
-                .and_then(|o| SignIn::load(home, o))
-                .or(by_address)
-                .map_or(Place::Here, on),
-            _ => match by_address {
-                Some(s) => on(s),
-                None if public => Place::SignIn(hosted.public_origin().to_string()),
-                None => Place::Here,
-            },
+            Some(v) if v["kind"] == "local" => return Place::Here,
+            Some(v) if v["kind"] == "remote" => {
+                return v["origin"]
+                    .as_str()
+                    .and_then(|o| SignIn::load(home, o))
+                    .or(by_address)
+                    .map_or(Place::Here, on);
+            }
+            _ => {}
+        }
+        if let Some(s) = by_address {
+            return on(s);
+        }
+        match clax_core::config::hosted_origin(&u.origin().ascii_serialization()) {
+            Some(origin) if hosted.is_hosted_clax(&origin).await => Place::SignIn(origin),
+            _ => Place::Here,
         }
     }
 
@@ -1869,10 +1870,8 @@ impl ClaxTools {
     }
 
     /// The call made on the hosted Clax at `origin`: with its tools when
-    /// this machine is signed in there. The public Clax is signed in to
-    /// first ([`Self::sign_in`]), the call waiting for the person as `ask`
-    /// waits; any other hosted Clax is refused `remote_sign_in_required`,
-    /// naming `connect_instance`.
+    /// this machine is signed in there, signing in first when it is not
+    /// ([`Self::sign_in`]).
     async fn on_origin(
         &self,
         hosted: &crate::hosted::Hosted,
@@ -1881,14 +1880,6 @@ impl ClaxTools {
     ) -> Routed {
         if let Some(s) = clax_core::hosted::SignIn::load(hosted.home(), origin) {
             return Routed::On(Box::new(self.tools_on(hosted, &s)));
-        }
-        if origin != hosted.public_origin() {
-            let request = json!({"tool": "connect_instance",
-                "command": format!("clax remote request {origin}")});
-            let name = origin.split_once("://").map_or(origin, |(_, host)| host);
-            return Routed::Refused(Box::new(crate::target::sign_in_required(
-                origin, name, &request,
-            )));
         }
         match self
             .sign_in(hosted, origin, Some(address), self.sign_in_wait())
@@ -4422,16 +4413,18 @@ impl ClaxTools {
     /// or a second with the same address, waits for their answer up to
     /// `timeout_s` ([`DaemonClient::remote_request_wait_up_to`]).
     async fn do_connect_instance(&self, a: ConnectInstanceArgs) -> Outcome {
-        // The public Clax, and a hosted Clax this machine is signed in to
-        // already, answer on their own approval page. Any other address
-        // is the person's to connect, in their own Clax.
+        // A hosted Clax answers on its own approval page. Any other
+        // address is the person's to connect, in their own Clax.
         let direct = match (&self.hosted, &self.on, a.url_or_origin.as_deref()) {
-            (Some(hosted), None, Some(url)) => hosted_origin_of(url)
-                .filter(|o| {
-                    o == hosted.public_origin()
-                        || clax_core::hosted::SignIn::load(hosted.home(), o).is_some()
-                })
-                .map(|origin| (hosted, origin, url)),
+            (Some(hosted), None, Some(url)) => match hosted_origin_of(url) {
+                Some(o)
+                    if clax_core::hosted::SignIn::load(hosted.home(), &o).is_some()
+                        || hosted.is_hosted_clax(&o).await =>
+                {
+                    Some((hosted, o, url))
+                }
+                _ => None,
+            },
             _ => None,
         };
         if let Some((hosted, origin, url)) = direct {
@@ -4539,8 +4532,7 @@ impl ClaxTools {
         Ok(out)
     }
 
-    /// `connect_instance` for the public Clax, or a hosted Clax this
-    /// machine is signed in to: signed in to by these tools
+    /// `connect_instance` for a hosted Clax: signed in to by these tools
     /// ([`Self::sign_in`]). The result is `connect_instance`'s: `status`
     /// `connected` (watching `page`, as a connection request's is), `open`
     /// with `call_again` (call again with the same arguments), `dismissed`,
@@ -5805,7 +5797,7 @@ impl ClaxTools {
     }
 
     #[tool(
-        description = "Ask the person to connect this Clax to another Clax instance, so you can work on a page there (a `url_or_id` another tool refused with `remote_sign_in_required`). Pass `url_or_origin` (the page's URL, or the instance's origin) and a short `reason`; the request opens in the person's browser (and shows in their inbox and in your thread), and they approve on the other instance, or answer Not now or Never. The call that asks returns at once, `status` `open` with `call_again`: write its `tell_terminal` line in chat (it links the request and names the code the instance's approval page will show, for the person to compare), then call again with `request_id`, which waits for the answer (up to `timeout_s`): `status` is `connected` (with `remote`, and for an artifact's URL `watch`: you are watching it, so you show there and what is sent to you there reaches you; call the refused tool again), `dismissed`, `muted`, `not_now` (with `until`), `expired`, or `open` with `call_again` again. When `open` has no `request_id`, the person is answering on the instance's own approval page and no card is shown here (clax.dev, where these tools reach it directly): its `tell_terminal` line names the code that page shows, for the person to compare; write it in chat, then call again with the same arguments. You never see a token.",
+        description = "Ask the person to connect this Clax to another Clax instance, so you can work on a page there (a `url_or_id` another tool refused with `remote_sign_in_required`). Pass `url_or_origin` (the page's URL, or the instance's origin) and a short `reason`; the request opens in the person's browser (and shows in their inbox and in your thread), and they approve on the other instance, or answer Not now or Never. The call that asks returns at once, `status` `open` with `call_again`: write its `tell_terminal` line in chat (it links the request and names the code the instance's approval page will show, for the person to compare), then call again with `request_id`, which waits for the answer (up to `timeout_s`): `status` is `connected` (with `remote`, and for an artifact's URL `watch`: you are watching it, so you show there and what is sent to you there reaches you; call the refused tool again), `dismissed`, `muted`, `not_now` (with `until`), `expired`, or `open` with `call_again` again. When `open` has no `request_id`, the person is answering on the instance's own approval page and no card is shown here (a hosted Clax these tools reach directly): its `tell_terminal` line names the code that page shows, for the person to compare; write it in chat, then call again with the same arguments. You never see a token.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,

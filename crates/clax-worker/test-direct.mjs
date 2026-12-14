@@ -316,7 +316,7 @@ async function main() {
     check(refused.isError && refused.text.includes("invalid_token") && refused.text.includes(`clax remote add ${origin}`) && !refused.text.includes(issued.json.token), "the next call says to sign in again", refused.text.slice(0, 400));
     check(!existsSync(signIn) || (JSON.parse(readFileSync(signIn, "utf8")).refused === true && (statSync(signIn).mode & 0o777) === 0o600), "and the sign-in is marked refused");
     const byIdRefused = await shim.call("read", { url_or_id: aid });
-    check(byIdRefused.isError && byIdRefused.data.error?.code === "remote_sign_in_required" && byIdRefused.data.error?.origin === origin, "a call by its ID alone says to sign in again too", byIdRefused.text.slice(0, 400));
+    check(byIdRefused.isError && byIdRefused.data.error?.code === "sign_in_pending" && byIdRefused.data.error?.origin === origin, "a call by its ID alone starts a new sign-in there", byIdRefused.text.slice(0, 400));
     await shim.stop();
 
     summary.ok = true;

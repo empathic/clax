@@ -85,7 +85,7 @@ function runtime(copy: Copy): string {
       can: async () => true,
       highlight: async (control) => { show("Clax rings its " + control + " control"); return true; },
       commentMode: async (on) => { show("comment mode " + (on ? "on" : "off")); return true; },
-      address: async () => ({ origin, url: origin + "/a/" + copy.id, hosted: copy.hosted, public: origin === "https://clax.dev" }),
+      address: async () => ({ origin, url: origin + "/a/" + copy.id, hosted: copy.hosted }),
     },
   };
   for (const cap of Object.values(caps)) cap.available = Promise.resolve(true);

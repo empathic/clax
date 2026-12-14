@@ -73,7 +73,3 @@ export function hosted(): Promise<boolean> {
   return fetch("/api/hosted/me").then(r => r.ok, () => false);
 }
 
-/** Whether this browser talks to the public Clax, the one agents sign in to directly: the hosted daemon says so (`public`). */
-export function publicClax(): Promise<boolean> {
-  return fetch("/api/hosted/me").then(r => (r.ok ? r.json() : null)).then(m => m?.public === true, () => false);
-}

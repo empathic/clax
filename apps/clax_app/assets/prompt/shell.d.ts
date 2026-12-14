@@ -25,8 +25,7 @@
  *   `url`, this artifact's address there (`<origin>/a/<ID>`, the latest
  *   version), the one to give an agent to watch; `hosted`, whether that
  *   Clax is a hosted one (people sign in to it) and not a Clax on the
- *   viewer's machine; and `public`, whether it is the public Clax
- *   (clax.dev). It resolves `null` in the Clax app. The page cannot
+ *   viewer's machine. It resolves `null` in the Clax app. The page cannot
  *   learn the origin otherwise: its site sends no referrer, so
  *   `document.referrer` is empty.
  *
@@ -59,12 +58,11 @@ declare namespace ClaxShell {
     address(): Promise<Address | null>;
   }
 
-  /** `address()`'s answer: the framing Clax's origin, this artifact's address there, and whether that Clax is a hosted one and the public one. */
+  /** `address()`'s answer: the framing Clax's origin, this artifact's address there, and whether that Clax is a hosted one. */
   interface Address {
     origin: string;
     url: string;
     hosted: boolean;
-    public: boolean;
   }
 }
 

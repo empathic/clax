@@ -33,10 +33,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-/// The public Clax a person signs in to with no connection request: the
-/// origin the shell's Publish button uses.
-pub const PUBLIC_ORIGIN: &str = "https://clax.dev";
-
 /// A hosted Clax's routes a machine calls with no credential: starting a
 /// device sign-in, and polling it for its token.
 pub const DEVICE_CODE_PATH: &str = "/api/hosted/device/code";

@@ -428,7 +428,7 @@ made on this machine; make one on a hosted Clax with New in its gallery,
 choosing your agent.
 
 You sign in once per hosted Clax, the first time something needs it, and
-the daemon publishes with the same sign-in. For clax.dev the approval page
+the daemon publishes with the same sign-in. Its approval page
 opens in your browser and the agent tells you the code that page shows:
 check that they match and approve, and the page you gave the agent opens.
 A sign-in you deny is not offered again for a day (`clax remote add`
@@ -743,13 +743,9 @@ clax-dev-local --no-reel` (its output in `target/onboarding/stand-in.log`)
 and, once it is up, `just watch` on this checkout's dev home; exiting
 stops both. Each run starts both over, deleting the stand-in's data and this
 checkout's dev home; `--keep` keeps them, with their sign-in and connection.
-`--port` picks the stand-in's port. The stand-in is any other hosted Clax:
-an agent started with `just dev <harness>` asks in your own Clax before it
-connects, and the Start here page says so. `--as-clax-dev` makes it
-clax.dev: its pages read as clax.dev's, and that agent signs in on its
-approval page, as one does to clax.dev. Only a debug build and a stand-in on
-localhost can do this (`CLAX_PUBLIC_ORIGIN`, which `just dev` sets from
-`target/onboarding/public-origin`, and the stand-in's `AS_CLAX_DEV`).
+`--port` picks the stand-in's port. An agent started with `just dev
+<harness>` signs in to the stand-in on its approval page, as one does to
+clax.dev.
 
 **The Start here page: `just quickstart-preview`.** Serves `web/quickstart`
 from disk at http://localhost:8770/ (another free port when that one is

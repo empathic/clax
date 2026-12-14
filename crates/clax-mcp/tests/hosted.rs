@@ -234,7 +234,7 @@ async fn a_revoked_sign_in_is_used_no_more_and_says_to_sign_in_again() {
     let sign_in = public.sign_in_home(&local.home).await;
     let aid = public.publish().await;
     let url = format!("{}/a/{aid}", public.origin);
-    let t = tools(&local, "cc-3");
+    let t = tools_on_clock_of(&local, &public, "cc-3");
     ok(&t, "read", json!({"url_or_id": url})).await;
     let (s, v) = public
         .browser(
@@ -264,13 +264,25 @@ async fn a_revoked_sign_in_is_used_no_more_and_says_to_sign_in_again() {
         sign_in.token.expose()
     );
     assert!(t.hosted_tools().is_empty());
+    // The next call starts a new sign-in for the person to approve.
     let (v, failed) = call(&t, "read", json!({"url_or_id": url})).await;
     assert!(failed, "{v}");
-    assert_eq!(v["error"]["code"], "remote_sign_in_required", "{v}");
-    // Its ID alone too, and this machine's Clax is not asked for it.
+    assert_eq!(v["error"]["code"], "sign_in_pending", "{v}");
+    // Its ID alone names the same Clax, and this machine's Clax is not
+    // asked for it: denied there, the call says so.
+    let code = user_code(&local.home, &public.origin);
+    let (s, d) = public
+        .browser(
+            Method::POST,
+            &format!("/api/hosted/device/{code}/deny"),
+            json!({}),
+        )
+        .await;
+    assert!(matches!(s, 200 | 204), "{s}: {d}");
+    public.clock.advance(6);
     let (v, failed) = call(&t, "read", json!({"url_or_id": aid})).await;
     assert!(failed, "{v}");
-    assert_eq!(v["error"]["code"], "remote_sign_in_required", "{v}");
+    assert_eq!(v["error"]["code"], "sign_in_denied", "{v}");
     assert_eq!(v["error"]["origin"], json!(public.origin), "{v}");
     let listed = ok(&t, "list", json!({})).await;
     assert_eq!(listed["feedback"], json!([]), "{listed}");
@@ -494,8 +506,8 @@ async fn remotes_of(local: &TestServer) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-/// Tools whose public Clax is `public`, on its clock.
-fn tools_with_public(local: &TestServer, public: &Public, hsid: &str) -> ClaxTools {
+/// Tools on `public`'s clock.
+fn tools_on_clock_of(local: &TestServer, public: &Public, hsid: &str) -> ClaxTools {
     let endpoint = clax_mcp::client::Endpoint {
         base: local.base.clone(),
         browser_base: format!("http://localhost:{}", local.addr.port()),
@@ -506,7 +518,7 @@ fn tools_with_public(local: &TestServer, public: &Public, hsid: &str) -> ClaxToo
     ClaxTools::new(client, String::new(), None, local.home.log_path())
         .with_opener(Opener::Off)
         .with_clock(public.clock.clone())
-        .with_hosted(Hosted::new(local.home.clone()).with_public_origin(&public.origin))
+        .with_hosted(Hosted::new(local.home.clone()))
 }
 
 /// The user code of the sign-in to `origin` that waits in `home`, which
@@ -642,12 +654,12 @@ async fn a_hosted_clax_cannot_take_an_id_held_here() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_public_clax_is_signed_in_to_on_its_own_approval_page_once() {
+async fn a_hosted_clax_is_signed_in_to_on_its_own_approval_page_once() {
     let public = Public::new().await;
     let local = TestServer::spawn().await;
     let aid = public.publish().await;
     let url = format!("{}/a/{aid}", public.origin);
-    let t = tools_with_public(&local, &public, "cc-8");
+    let t = tools_on_clock_of(&local, &public, "cc-8");
 
     let asked = ok(
         &t,
@@ -725,7 +737,7 @@ async fn the_public_clax_is_signed_in_to_on_its_own_approval_page_once() {
 async fn a_denied_sign_in_holds_new_ones_off_for_a_day() {
     let public = Public::new().await;
     let local = TestServer::spawn().await;
-    let t = tools_with_public(&local, &public, "cc-9");
+    let t = tools_on_clock_of(&local, &public, "cc-9");
     let ask = json!({"url_or_origin": public.origin, "timeout_s": 1});
     let asked = ok(&t, "connect_instance", ask.clone()).await;
     assert_eq!(asked["status"], "open", "{asked}");
@@ -771,7 +783,7 @@ async fn a_denied_sign_in_holds_new_ones_off_for_a_day() {
 async fn a_sign_in_nobody_answered_holds_nothing_off() {
     let public = Public::new().await;
     let local = TestServer::spawn().await;
-    let t = tools_with_public(&local, &public, "cc-10");
+    let t = tools_on_clock_of(&local, &public, "cc-10");
     let ask = json!({"url_or_origin": public.origin, "timeout_s": 1});
     let asked = ok(&t, "connect_instance", ask.clone()).await;
     assert_eq!(asked["status"], "open", "{asked}");
@@ -903,12 +915,12 @@ async fn fake_that_approves_at_once() -> Fake {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_agent_cannot_sign_in_to_an_address_of_its_choosing() {
-    // Neither the public Clax nor one the person signed in to.
+async fn an_agent_signs_in_only_where_the_address_says_it_is_a_hosted_clax() {
+    // It answers a device sign-in, but does not say it is a Clax.
     let other = fake_that_approves_at_once().await;
     let public = Public::new().await;
     let local = TestServer::spawn().await;
-    let t = tools_with_public(&local, &public, "cc-12");
+    let t = tools_on_clock_of(&local, &public, "cc-12");
     let (v, _) = call(
         &t,
         "connect_instance",

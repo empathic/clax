@@ -9,9 +9,8 @@
 //! alone names its Clax for the rest of the session.
 //!
 //! The tools also sign this machine in themselves, by device code
-//! ([`post`]), to the public Clax ([`Hosted::public_origin`]) the first
-//! time a call needs it. Any other address is the local daemon's
-//! connection request, which the person answers in their own Clax.
+//! ([`post`]), to a hosted Clax ([`Hosted::is_hosted_clax`]) the first
+//! time a call needs it.
 
 use crate::render::Handover;
 use crate::tools::ClaxTools;
@@ -27,7 +26,6 @@ use std::sync::{Arc, Mutex};
 #[derive(Clone)]
 pub struct Hosted {
     home: Home,
-    public_origin: String,
     machine: String,
     state: Arc<Mutex<State>>,
 }
@@ -51,34 +49,35 @@ struct State {
     /// Every token the session's tools sent a hosted Clax, which no result
     /// repeats ([`Hosted::redact`]).
     tokens: Vec<Secret>,
+    /// Whether each origin that answered said it is a hosted Clax.
+    claxes: BTreeMap<String, bool>,
 }
 
 impl Hosted {
-    /// No hosted Clax reached yet. The public Clax is
-    /// [`clax_core::hosted::PUBLIC_ORIGIN`]; a debug build takes
-    /// `CLAX_PUBLIC_ORIGIN` in its place, so a stand-in is signed in to
-    /// as clax.dev is.
+    /// No hosted Clax reached yet.
     pub fn new(home: Home) -> Hosted {
-        #[cfg(debug_assertions)]
-        let dev = std::env::var("CLAX_PUBLIC_ORIGIN").ok();
-        #[cfg(not(debug_assertions))]
-        let dev: Option<String> = None;
         Hosted {
             home,
-            public_origin: dev
-                .map(|o| o.trim_end_matches('/').to_string())
-                .filter(|o| !o.is_empty())
-                .unwrap_or_else(|| clax_core::hosted::PUBLIC_ORIGIN.to_string()),
             machine: clax_core::hosted::machine_name(),
             state: Arc::default(),
         }
     }
 
-    /// With `origin` as the public Clax: the one hosted Clax the tools
-    /// sign in to without a connection request.
-    pub fn with_public_origin(mut self, origin: &str) -> Hosted {
-        self.public_origin = origin.to_string();
-        self
+    /// Whether `origin` says it is a hosted Clax (`GET /.well-known/clax`):
+    /// one the tools sign this machine in to. Its answer is kept for the
+    /// session; an origin that could not be reached is asked again.
+    pub async fn is_hosted_clax(&self, origin: &str) -> bool {
+        if let Some(known) = self.state().claxes.get(origin) {
+            return *known;
+        }
+        let Ok((status, v)) = get(origin, "/.well-known/clax").await else {
+            return false;
+        };
+        let hosted = status == 200
+            && serde_json::from_value::<clax_core::discovery::Discovery>(v)
+                .is_ok_and(|d| d.is_clax() && d.kind == "hosted");
+        self.state().claxes.insert(origin.to_string(), hosted);
+        hosted
     }
 
     /// The same home, for another agent session: nothing reached yet.
@@ -91,10 +90,6 @@ impl Hosted {
 
     pub fn home(&self) -> &Home {
         &self.home
-    }
-
-    pub fn public_origin(&self) -> &str {
-        &self.public_origin
     }
 
     pub fn machine(&self) -> &str {
@@ -243,13 +238,24 @@ impl Hosted {
 /// A sentence, when the hosted Clax cannot be reached or answers too much.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) async fn post(origin: &str, path: &str, body: &Value) -> Result<(u16, Value), String> {
+    let c = crate::client::http_client();
+    answer(origin, c.post(format!("{origin}{path}")).json(body)).await
+}
+
+/// `GET`s `path` on `origin`, as [`post`] sends.
+#[cfg(not(target_arch = "wasm32"))]
+async fn get(origin: &str, path: &str) -> Result<(u16, Value), String> {
+    answer(
+        origin,
+        crate::client::http_client().get(format!("{origin}{path}")),
+    )
+    .await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn answer(origin: &str, req: reqwest::RequestBuilder) -> Result<(u16, Value), String> {
     let unreachable = |e: reqwest::Error| format!("{origin} could not be reached: {e}");
-    let mut res = crate::client::http_client()
-        .post(format!("{origin}{path}"))
-        .json(body)
-        .send()
-        .await
-        .map_err(unreachable)?;
+    let mut res = req.send().await.map_err(unreachable)?;
     let status = res.status().as_u16();
     let mut bytes = Vec::new();
     while let Some(chunk) = res.chunk().await.map_err(unreachable)? {
@@ -270,6 +276,11 @@ pub(crate) async fn post(origin: &str, _path: &str, _body: &Value) -> Result<(u1
     Err(format!(
         "{origin} is signed in to from a native client only"
     ))
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn get(origin: &str, _path: &str) -> Result<(u16, Value), String> {
+    Err(format!("{origin} is asked from a native client only"))
 }
 
 /// Has agent token `token` revoke itself on the hosted Clax at `origin`.
