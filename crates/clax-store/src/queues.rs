@@ -454,6 +454,16 @@ pub(crate) fn normalize_origins(origins: &[String]) -> Result<Vec<String>> {
 /// note ([`Store::release_as_person`]).
 pub const RELEASED_BODY: &str = "Released the claim: the report is open again.";
 
+/// Whether a `queue.update` record names chitin intent `intent`: the
+/// mark [`Store::set_responders_signed`] leaves.
+fn intent_used(c: &rusqlite::Connection, intent: &str) -> Result<bool> {
+    Ok(c.prepare_cached(
+        "SELECT 1 FROM audit_events
+             WHERE kind = 'queue.update' AND json_extract(body, '$.intent') = ?1 LIMIT 1",
+    )?
+    .exists(params![intent])?)
+}
+
 fn queue_record(kind: AuditKind, at: &str, qid: &str) -> AuditRecord {
     AuditRecord::new(kind, at).with("queue_id", qid)
 }
@@ -1827,6 +1837,117 @@ impl Store {
                 grant_token: token,
                 grant_key_pkcs8: key.pkcs8().expose().to_vec(),
             }))
+        })
+    }
+
+    /// Queue `qid`'s responders, first responder first (none set: empty).
+    ///
+    /// # Errors
+    /// [`CoreError::NotAMember`] for no such queue; database errors.
+    pub fn responders(&self, qid: &str) -> Result<Vec<clax_core::queue::Responder>> {
+        self.with_read(|c| {
+            queue_in(c, qid)?.ok_or(CoreError::NotAMember)?;
+            let raw: Option<String> = c
+                .query_row(
+                    "SELECT responders_json FROM queue_responders WHERE queue_id = ?1",
+                    params![qid],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(match raw {
+                Some(j) => serde_json::from_str(&j).map_err(|_| CoreError::Corrupt {
+                    artifact_id: qid.to_string(),
+                    column: "queue_responders.responders_json",
+                    version: None,
+                })?,
+                None => Vec::new(),
+            })
+        })
+    }
+
+    /// Replaces queue `qid`'s responders with `rs`, in order, after
+    /// [`clax_core::queue::check_responders`] against its live service
+    /// grants; recorded as `queue.update {op: "responders", count}`.
+    ///
+    /// # Errors
+    /// [`CoreError::NotAMember`] for no such queue; `invalid_responders`.
+    pub fn set_responders(
+        &self,
+        ctx: &AuditCtx,
+        qid: &str,
+        rs: &[clax_core::queue::Responder],
+    ) -> Result<()> {
+        self.put_responders(ctx, qid, rs, None)
+    }
+
+    /// [`Store::set_responders`] on the strength of chitin intent
+    /// `intent`, which the owner signed and `chitin verify` accepted for
+    /// exactly this queue and these responders, queued by seat
+    /// `requester`; recorded as `queue.update {op: "responders", count,
+    /// intent, requester}`. That record is also the intent's mark here: an
+    /// intent already recorded is refused, whatever chitin's own nonce
+    /// ledger says.
+    ///
+    /// # Errors
+    /// As [`Store::set_responders`]; `intent_used` for an intent already
+    /// redeemed.
+    pub fn set_responders_signed(
+        &self,
+        ctx: &AuditCtx,
+        qid: &str,
+        rs: &[clax_core::queue::Responder],
+        intent: &str,
+        requester: &str,
+    ) -> Result<()> {
+        self.put_responders(ctx, qid, rs, Some((intent, requester)))
+    }
+
+    /// Whether chitin intent `intent` has set some queue's responders.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn intent_redeemed(&self, intent: &str) -> Result<bool> {
+        self.with_read(|c| intent_used(c, intent))
+    }
+
+    fn put_responders(
+        &self,
+        ctx: &AuditCtx,
+        qid: &str,
+        rs: &[clax_core::queue::Responder],
+        signed: Option<(&str, &str)>,
+    ) -> Result<()> {
+        let grants: Vec<String> = self
+            .service_grants(qid)?
+            .into_iter()
+            .map(|g| g.id)
+            .collect();
+        clax_core::queue::check_responders(rs, &grants)?;
+        let now = self.now();
+        let json = serde_json::to_string(rs).expect("responders serialise");
+        self.with_tx(|tx| {
+            queue_in(tx, qid)?.ok_or(CoreError::NotAMember)?;
+            if let Some((intent, _)) = signed
+                && intent_used(tx, intent)?
+            {
+                return Err(CoreError::invalid(
+                    "intent_used",
+                    format!("chitin intent {intent} has already been redeemed"),
+                ));
+            }
+            tx.execute(
+                "INSERT INTO queue_responders (queue_id, responders_json, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(queue_id) DO UPDATE SET responders_json = excluded.responders_json, updated_at = excluded.updated_at",
+                params![qid, json, now],
+            )?;
+            let mut rec = queue_record(AuditKind::QueueUpdate, &now, qid)
+                .with("op", "responders")
+                .with("count", rs.len());
+            if let Some((intent, requester)) = signed {
+                rec = rec.with("intent", intent).with("requester", requester);
+            }
+            self.record_audit(tx, ctx, rec)?;
+            Ok(())
         })
     }
 
