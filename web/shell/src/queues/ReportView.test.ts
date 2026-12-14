@@ -45,29 +45,36 @@ describe("ReportView", () => {
     expect([...m.root.querySelectorAll("button")].filter(b => /claim|release/i.test(b.textContent ?? ""))).toEqual([]);
   });
 
-  it("names the consumer the report is sent to, and Send to sends it to another or to nobody", async () => {
+  it("names the consumer the report is sent to, and Send sends it to the one chosen, its own again included", async () => {
     const CONSUMERS = [{ id: "k1", queue_id: "q1", name: "ci-fixer", mode: "manual" }, { id: "k2", queue_id: "q1", name: "triager", mode: "auto" }];
     const calls = stubFetch({
       [`GET ${R}`]: { report: report(1, { consumer: { id: "k1", name: "ci-fixer" } }) },
       "GET /api/queues/q1/consumers": { consumers: CONSUMERS },
-      [`POST ${R}/send`]: (b: { consumer: string | null }) => ({ report: report(1, b.consumer ? { consumer: { id: b.consumer, name: "triager" } } : {}) }),
+      [`POST ${R}/send`]: (b: { consumer: string | null }) => ({ report: report(1, b.consumer ? { consumer: { id: b.consumer, name: CONSUMERS.find(k => k.id === b.consumer)!.name } } : {}) }),
     });
     const m = view();
     await settle();
     expect(m.root.querySelector(".by .to")!.textContent).toBe("sent to ci-fixer");
     const sel = () => m.root.querySelector<HTMLSelectElement>('.send select[name="consumer"]')!;
+    const posts = () => calls.filter(c => c.method === "POST");
     expect([...sel().options].map(o => o.textContent)).toEqual(["Nobody", "ci-fixer", "triager"]);
     expect(sel().value).toBe("k1");
+    click(button(m.root, "Send"));
+    await settle();
+    expect(posts().at(-1)).toEqual({ url: `${R}/send`, method: "POST", body: { consumer: "k1" } });
+    expect(m.root.querySelector(".acts .stat")!.textContent).toBe("Sent to ci-fixer.");
     choose(sel(), "k2");
     await settle();
-    expect(calls.filter(c => c.method === "POST").at(-1)).toEqual({ url: `${R}/send`, method: "POST", body: { consumer: "k2" } });
-    expect(m.root.querySelector(".by .to")!.textContent).toBe("sent to triager");
-    expect(m.root.querySelector(".acts .stat")!.textContent).toBe("Sent to triager.");
-    choose(sel(), "");
+    expect(posts().length).toBe(1);
+    click(button(m.root, "Send"));
     await settle();
-    expect(calls.filter(c => c.method === "POST").at(-1)).toEqual({ url: `${R}/send`, method: "POST", body: { consumer: null } });
+    expect(posts().at(-1)).toEqual({ url: `${R}/send`, method: "POST", body: { consumer: "k2" } });
+    expect(m.root.querySelector(".by .to")!.textContent).toBe("sent to triager");
+    choose(sel(), "");
+    click(button(m.root, "Send"));
+    await settle();
+    expect(posts().at(-1)).toEqual({ url: `${R}/send`, method: "POST", body: { consumer: null } });
     expect(m.root.querySelector(".by .to")).toBeNull();
-    expect(sel().value).toBe("");
     expect(m.root.querySelector(".acts .stat")!.textContent).toBe("Sent to nobody.");
   });
 

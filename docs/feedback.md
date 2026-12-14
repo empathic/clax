@@ -956,8 +956,8 @@ fix, and the report verified.
 
 A consumer is a named worker of a queue's reports: a machine in CI, a
 server, or your own laptop. A queue may have several. A person sends a
-report to one ("Send to" on the report, or `clax queue send <report> --to
-<consumer>`); a consumer in `auto` mode is also offered every report sent
+report to one ("Send to" and Send on the report, or `clax queue send
+<report> --to <consumer>`); a consumer in `auto` mode is also offered every report sent
 to no consumer. A consumer is offered an open report until it releases
 it, and again once the report has news: a reporter's comment, a reopen,
 or a person sending it again.
@@ -992,8 +992,10 @@ runs, and posts the `outcome.json` the agent writes there:
 `{"outcome":"fix","summary":…,"url"?:…,"verify_url"?:…}`,
 `{"outcome":"reply","body":…}` (then the claim is released) or
 `{"outcome":"release","note"?:…}`. No outcome, or a failed run, releases
-the report with a note saying why. Ctrl-C stops `claude` and releases
-its report.
+the report with a note saying why. A claim lost while `claude` runs stops
+it and posts nothing. Ctrl-C stops `claude` and releases its report.
+Without `claude` it exits before claiming anything. `claude`'s output
+goes to stderr.
 
 `--prompt <file>` replaces the default procedure, `--instructions <file>`
 adds to it, `--pr` asks for a pull request linked as the fix's `url`, and
@@ -1014,20 +1016,24 @@ api() { curl -sS -H "Authorization: Bearer $CLAX_CONSUMER_TOKEN" -H 'content-typ
 C="$CLAX_URL/api/queues/$Q/consumers/$K"
 
 api "$C/next?wait=50"                        # {"report": {...}} or {"report": null}: call it again
-api -X POST "$C/reports/$T/claim"            # a 10-minute lease
+api -X POST "$C/reports/$T/claim"            # a 10-minute lease and its fence; 409 thread_taken: another process has it
 api "$C/reports/$T"                          # {"report": {...}}
 api "$C/reports/$T/clip" -o clip.png         # when has_clip
 api "$C/reports/$T/diagnostics"              # {"lines": [...]}
-api -X POST "$C/reports/$T/renew"            # every few minutes while working
-api -X POST "$C/reports/$T/comments" -d '{"body":"Which order was it?"}'
-api -X POST "$C/reports/$T/fix" -d '{"summary":"Totals include tax again","url":"https://github.com/o/r/pull/9"}'
-api -X POST "$C/reports/$T/resolve" -d '{"reason":"duplicate"}'
-api -X POST "$C/reports/$T/release" -d '{"note":"Could not reproduce on main"}'
+api -X POST "$C/reports/$T/renew" -d "{\"fence\":$F}"    # every few minutes while working
+api -X POST "$C/reports/$T/comments" -d "{\"body\":\"Which order was it?\",\"fence\":$F}"
+api -X POST "$C/reports/$T/fix" -d "{\"summary\":\"Totals include tax again\",\"url\":\"https://github.com/o/r/pull/9\",\"fence\":$F}"
+api -X POST "$C/reports/$T/resolve" -d "{\"reason\":\"duplicate\",\"fence\":$F}"
+api -X POST "$C/reports/$T/release" -d "{\"note\":\"Could not reproduce on main\",\"fence\":$F}"
 ```
 
-`T` is the report's `id` from `next`. Claim before writing: a reply, fix
-or resolve needs the consumer's live lease (409 `claim_required` or
-`lease_lost` otherwise). A fix moves the report to `fix_proposed` and
+`T` is the report's `id` from `next`, `F` the claim's `fence`. Claim
+before writing: a reply, fix or resolve needs the consumer's live lease
+(409 `claim_required` or `lease_lost` otherwise), and with `fence` that
+lease alone, so a late write of a process whose lease lapsed is refused.
+A claim takes a report offered to you now that no lease holds; when
+several processes run one consumer, a refused claim means another took
+it: ask `next` again. A resolve ends the lease. A fix moves the report to `fix_proposed` and
 ends the lease; the reporter's verdict reopens it (back to you) or
 verifies it. Release when you give up: the report is not offered to you
 again until it has news. Release with `{"retry": true}` to keep it

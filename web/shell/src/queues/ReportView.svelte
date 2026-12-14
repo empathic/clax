@@ -13,8 +13,9 @@
   // works (waiting for a verdict), or that it is still broken (waiting for
   // a verdict, verified or resolved), and end a claim whoever holds it
   // (claimed: "Release claim", after asking, with a note for triage alone),
-  // and send it to one of the queue's consumers or to nobody ("Send to",
-  // offered while the queue has a consumer or the report is sent to one);
+  // and send it to one of the queue's consumers or to nobody ("Send to"
+  // and Send, its own consumer again included, offered while the queue has
+  // a consumer or the report is sent to one);
   // claiming is an agent's, never offered here. Every text the reporter's
   // browser sent is shown as text, and a note for triage alone says so.
   // Each action's answer is the report as it now is; a refusal says why
@@ -167,10 +168,11 @@
     const note = releaseNote.trim();
     if (await act("Released the claim: the report is open again.", () => api.releaseClaim(p.qid, p.tid, note || undefined))) releaseNote = "";
   }
-  async function send(sel: HTMLSelectElement) {
-    const kid = sel.value || null;
+  let sendTo = $state<HTMLSelectElement>();
+  async function send() {
+    const kid = sendTo?.value || null;
     const name = consumers.find(k => k.id === kid)?.name ?? report?.consumer?.name;
-    if (!await act(kid ? `Sent to ${name}.` : "Sent to nobody.", () => api.sendReport(p.qid, p.tid, kid))) sel.value = report?.consumer?.id ?? "";
+    await act(kid ? `Sent to ${name}.` : "Sent to nobody.", () => api.sendReport(p.qid, p.tid, kid));
   }
   async function reply(e: Event) {
     e.preventDefault();
@@ -276,13 +278,16 @@
           <p class="sr" aria-live="polite">{notice}</p>
           {#if err}<p class="err" role="alert">{err}</p>{/if}
           {#if consumers.length || r.consumer}
-            <label class="send">Send to
-              <select name="consumer" value={r.consumer?.id ?? ""} disabled={busy} onchange={e => void send(e.currentTarget)}>
-                <option value="">Nobody</option>
-                {#each consumers as k (k.id)}<option value={k.id}>{k.name}</option>{/each}
-                {#if r.consumer && !consumers.some(k => k.id === r.consumer?.id)}<option value={r.consumer.id}>{r.consumer.name}</option>{/if}
-              </select>
-            </label>
+            <div class="send">
+              <label>Send to
+                <select name="consumer" value={r.consumer?.id ?? ""} disabled={busy} bind:this={sendTo}>
+                  <option value="">Nobody</option>
+                  {#each consumers as k (k.id)}<option value={k.id}>{k.name}</option>{/each}
+                  {#if r.consumer && !consumers.some(k => k.id === r.consumer?.id)}<option value={r.consumer.id}>{r.consumer.name}</option>{/if}
+                </select>
+              </label>
+              <button type="button" disabled={busy} onclick={() => void send()}>Send</button>
+            </div>
           {/if}
           <div class="btns">
             {#if canFix}<button type="button" aria-expanded={shown === "fix"} onclick={() => open("fix")}>Propose fix</button>{/if}
@@ -382,7 +387,8 @@
   .reply label { font-size: 13px; font-weight: 600; }
   .reply button { justify-self: start; }
   textarea, input, select { width: 100%; box-sizing: border-box; }
-  .send { display: grid; gap: 3px; margin-bottom: 10px; font-size: 12.5px; color: var(--muted); }
+  .send { display: flex; gap: 6px; align-items: end; margin-bottom: 10px; }
+  .send label { display: grid; gap: 3px; flex: 1; font-size: 12.5px; color: var(--muted); }
   .btns { display: flex; flex-wrap: wrap; gap: 6px; }
   .af { display: grid; gap: 8px; margin-top: 10px; }
   .af label { display: grid; gap: 3px; font-size: 12.5px; color: var(--muted); }
