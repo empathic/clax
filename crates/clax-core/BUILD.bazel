@@ -3,7 +3,11 @@ load("//bazel:cargo.bzl", "cargo_package")
 
 cargo_package(
     build_script_data = ["//web:extension_key"],
-    compile_data = ["//web:extension/manifest.json"],
+    compile_data = [
+        # The contract versions this build serves (src/contract.rs).
+        "//web:contract/versions.json",
+        "//web:extension/manifest.json",
+    ],
     # The vectors clax-core's own tests include (src/audit/args.rs,
     # src/gitctx_capture_tests.rs); the rest are clax-store's, so an edit to
     # them recompiles no library.

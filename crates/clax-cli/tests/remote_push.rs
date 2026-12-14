@@ -49,7 +49,7 @@ async fn remote_add_signs_in_by_device_code_and_push_publishes_every_version() {
     std::fs::write(&page, "<title>Plan</title><p>v1</p>").unwrap();
     let v = json_out(
         &e.cmd()
-            .args(["publish", "--json", "--port", "0"])
+            .args(["publish", "--contract", "clax@1.0", "--json", "--port", "0"])
             .arg(&page)
             .assert()
             .success()
@@ -237,7 +237,7 @@ async fn remote_add_signs_in_by_device_code_and_push_publishes_every_version() {
         .post(format!("{}/api/artifacts", public.base))
         .header("host", &host)
         .bearer_auth(&public.token)
-        .json(&json!({"title": "Theirs",
+        .json(&json!({"contract": "clax@1.0", "title": "Theirs",
             "files": {"index.html": {"content": "<p>theirs</p>", "encoding": "utf8"}}}))
         .send()
         .await

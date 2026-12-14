@@ -7,7 +7,7 @@
 // inspect view. The app's side is ./app-host.ts.
 import type { Frame, Page } from "@playwright/test";
 import { host, hostChannel, initHost, noFrames, ofType, type HostMessage } from "./app-host";
-import { test, expect, type Daemon, api, contentFrame, publishAs, registerSession } from "./fixtures";
+import { test, expect, CONTRACT, type Daemon, api, contentFrame, publishAs, registerSession } from "./fixtures";
 
 let d: Daemon;
 test.beforeEach(({ daemon }) => { d = daemon; });
@@ -27,7 +27,7 @@ type Inspection = HostMessage & { png?: string; error?: string; errors?: { kind:
 
 /** A hidden draft of a new app whose index.html is `html`; its ID. */
 async function draft(html: string): Promise<string> {
-  const r = await api(d.base, d.token, "/api/drafts", { method: "POST", body: JSON.stringify({ title: "Draft", files: { "index.html": html } }) }) as { draft: { id: string } };
+  const r = await api(d.base, d.token, "/api/drafts", { method: "POST", body: JSON.stringify({ title: "Draft", contract: CONTRACT, files: { "index.html": html } }) }) as { draft: { id: string } };
   return r.draft.id;
 }
 

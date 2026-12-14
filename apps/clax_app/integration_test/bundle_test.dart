@@ -392,8 +392,8 @@ body { margin: 0; padding: 0 16px; background: var(--bg); color: var(--fg); font
 <ul id="list"></ul>
 <script>
 (async () => {
-  const db = await window.claude.use("db");
-  if (!db) return;
+  if (!(await clax.db.available)) return;
+  const db = clax.db;
   const notes = db.collection("notes");
   let snap = await notes.get();
   ${seeds ? '''if (snap.empty) {
@@ -440,7 +440,7 @@ const _testV4 = '''test("shows the heading", async () => {
 /// v2's migration: `{text}` notes become `{title, shape: 2}`; the person's
 /// `data/users/<id>/prefs` records the run.
 const _migrateV2 = '''export default async function migrate(db, { from, to }) {
-  const me = "data/users/" + (await (await window.claude.use("user")).id());
+  const me = "data/users/" + (await clax.user.id());
   const snap = await db.collection("notes").get();
   for (const d of snap.docs) {
     const v = d.data();
@@ -456,7 +456,7 @@ const _migrateV2 = '''export default async function migrate(db, { from, to }) {
 /// documents, then throws when the person's prefs existed before it ran
 /// (the live app, never the check's copy).
 const _migrateV4 = '''export default async function migrate(db, { from, to }) {
-  const me = "data/users/" + (await (await window.claude.use("user")).id());
+  const me = "data/users/" + (await clax.user.id());
   const prefs = await db.doc(me + "/prefs").get();
   const snap = await db.collection("notes").get();
   for (const d of snap.docs) {
@@ -473,7 +473,7 @@ const _migrateV4 = '''export default async function migrate(db, { from, to }) {
 /// Reports the person's private documents, which the token cannot read,
 /// as its error: run with `Inspector.runMigration(file: 'probe.js')`.
 const _probe = '''export default async function probe(db) {
-  const me = "data/users/" + (await (await window.claude.use("user")).id());
+  const me = "data/users/" + (await clax.user.id());
   const read = async (id) => {
     const s = await db.doc(me + "/" + id).get();
     return s.exists ? s.data() : null;

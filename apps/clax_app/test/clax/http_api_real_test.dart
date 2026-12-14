@@ -11,7 +11,8 @@ import '../support/real_core.dart';
 import '../support/settle.dart' show stuckAfter;
 
 /// The `clax.json` the daemon writes for the declaration `{db: {}}`.
-const dbManifest = '{\n  "capabilities": {\n    "db": {}\n  }\n}\n';
+const dbManifest =
+    '{\n  "contract": "clax@1.0",\n  "capabilities": {\n    "db": {}\n  }\n}\n';
 
 /// [HttpClaxApi] against the real embedded core (the library
 /// `CLAX_EMBED_LIB` names), opened by the app's core host on a scratch home
@@ -39,6 +40,7 @@ void main() {
 
       final created = await api.createArtifact(
         PublishRequest(
+          contract: appContract,
           title: 'Runs',
           capabilities: {'db': <String, Object?>{}},
           files: {'index.html': '<p>one</p>', 'app.js': 'x()'},
@@ -229,6 +231,7 @@ void main() {
       );
       final b = (await api.createArtifact(
         PublishRequest(
+          contract: appContract,
           title: 'Log',
           capabilities: {'db': <String, Object?>{}},
           files: {'index.html': '<p>log</p>'},
@@ -236,6 +239,7 @@ void main() {
       )).artifact.id;
       final aid = (await api.createArtifact(
         PublishRequest(
+          contract: appContract,
           title: 'Runs',
           capabilities: {
             'db': {
@@ -421,6 +425,7 @@ void main() {
       );
       final aid = (await api.createArtifact(
         PublishRequest(
+          contract: appContract,
           title: 'Runs',
           capabilities: {'db': <String, Object?>{}},
           files: {'index.html': '<p>runs</p>'},
@@ -430,6 +435,7 @@ void main() {
         DocWrite(op: 'set', collection: 'runs', docId: 'r1', data: {'km': 5}),
       ]);
       final draft = await api.createDraft(
+        contract: appContract,
         of: aid,
         title: 'Runs',
         capabilities: {'db': <String, Object?>{}},
@@ -512,6 +518,7 @@ void _entriesTest() => test(
     final html = utf8.encode('<p>é</p>');
     final created = await api.createArtifact(
       PublishRequest(
+        contract: appContract,
         title: 'Plants',
         icon: 'leaf',
         entries: {
@@ -534,6 +541,7 @@ void _entriesTest() => test(
     );
 
     final draft = await api.createDraft(
+      contract: appContract,
       of: aid,
       title: 'Plants',
       entries: {
@@ -551,7 +559,7 @@ void _entriesTest() => test(
         entries: {'index.html': FileEntry.text('<p>2</p>'), 'img/a.png': null},
       ),
     );
-    expect(v2.version.files.keys, ['index.html']);
+    expect(v2.version.files.keys, ['clax.json', 'index.html']);
 
     await api.deleteArtifact(aid);
     await expectLater(

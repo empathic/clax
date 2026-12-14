@@ -31,7 +31,7 @@ class RealRun {
     Map<String, String> files,
   ) async {
     final created = await api.createArtifact(
-      PublishRequest(title: 'Runs', capabilities: db, files: files),
+      PublishRequest(contract: appContract, title: 'Runs', capabilities: db, files: files),
     );
     final aid = created.artifact.id;
     final clock = StepClock();
@@ -99,8 +99,10 @@ class RealRun {
   }
 }
 
-/// The `clax.json` the daemon writes for the runs' declaration, `{db: {}}`.
-const dbManifest = '{\n  "capabilities": {\n    "db": {}\n  }\n}\n';
+/// The `clax.json` the daemon writes for the runs' declaration, `{db: {}}`
+/// under the root contract `clax@1.0`.
+const dbManifest =
+    '{\n  "contract": "clax@1.0",\n  "capabilities": {\n    "db": {}\n  }\n}\n';
 
 /// The finish tool against the real embedded core (the library
 /// `CLAX_EMBED_LIB` names): the publish conflicts, document pins and

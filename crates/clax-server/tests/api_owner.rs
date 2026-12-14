@@ -311,7 +311,7 @@ async fn the_owner_cookie_is_identity_not_the_token() {
         .post(format!("{}/api/artifacts", ts.base))
         .header("cookie", ts.owner_cookie())
         .json(
-            &json!({"title": "x", "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}}),
+            &json!({"contract": "clax@1.0", "title": "x", "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}}),
         )
         .send()
         .await
@@ -322,7 +322,7 @@ async fn the_owner_cookie_is_identity_not_the_token() {
     let a = ts
         .post_json(
             "/api/artifacts",
-            json!({"title": "D", "capabilities": {"db": {"rules": [{"path": "staff", "write": "admin"}]}},
+            json!({"contract": "clax@1.0", "title": "D", "capabilities": {"db": {"rules": [{"path": "staff", "write": "admin"}]}},
                    "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}}),
         )
         .await;

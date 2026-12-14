@@ -450,18 +450,28 @@ describe("originUse", () => {
   const at = (declared: unknown, w: Partial<Whoami> | null = { kind: "visitor", level: "public", can_edit: false }) =>
     siteOf(site(m => (m === "get" ? { capabilities: declared } : m === "whoami" ? (w ?? new CapabilityError("unavailable", "x")) : null)).client);
 
+  /** The namespace `originUse` grants, or what it answered instead. */
+  const nsOf = async (...a: Parameters<typeof originUse>) => { const g = await originUse(...a); return g ? g.ns : g; };
+
   it("resolves db and room when declared, assets for the owner alone, user always, and undefined for the shell's", async () => {
     const declared = { db: {}, room: {}, assets: {} };
-    expect(Object.keys((await originUse("db", false, room, at(declared))) as object).sort()).toEqual(["artifact", "collection", "doc"]);
+    expect(Object.keys((await nsOf("db", false, room, at(declared))) as object).sort()).toEqual(["artifact", "collection", "doc"]);
     // The room's namespace over the origin's socket.
-    expect(await originUse("room", false, room, at(declared))).toEqual({ room: true });
+    expect(await nsOf("room", false, room, at(declared))).toEqual({ room: true });
     expect(await originUse("assets", false, room, at(declared))).toBeNull();
-    expect(Object.keys((await originUse("assets", false, room, at(declared, { kind: "owner", level: "admin", can_edit: true }))) as object).sort()).toEqual(["delete", "list", "upload"]);
+    expect(Object.keys((await nsOf("assets", false, room, at(declared, { kind: "owner", level: "admin", can_edit: true }))) as object).sort()).toEqual(["delete", "list", "upload"]);
     for (const n of ["db", "room", "assets"]) expect(await originUse(n, false, room, at({}, { kind: "owner", level: "admin", can_edit: true }))).toBeNull();
-    const user = (await originUse("user", false, room, at({}))) as Record<string, unknown>;
+    const user = (await nsOf("user", false, room, at({}))) as Record<string, unknown>;
     expect(Object.isFrozen(user)).toBe(true);
     expect(await (user.isOwner as () => Promise<boolean>)()).toBe(false);
     for (const n of ["permissions", "artifact", "comments", "downloads", "sample"]) expect(await originUse(n, false, room, at(declared))).toBeUndefined();
+  });
+
+  it("grants each capability at the version its declaration puts in force, 1.0 when it names none", async () => {
+    const declared = { db: { version: "1.2" }, room: {} };
+    expect((await originUse("db", false, room, at(declared)))?.version).toBe("1.2");
+    expect((await originUse("room", false, room, at(declared)))?.version).toBe("1.0");
+    expect((await originUse("user", false, room, at(declared)))?.version).toBe("1.0");
   });
 
   it("reports a refused session once, framed, only while the browser has not granted storage access", async () => {

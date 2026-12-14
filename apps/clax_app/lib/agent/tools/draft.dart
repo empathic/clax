@@ -5,6 +5,7 @@ library;
 import 'dart:collection';
 import 'dart:convert';
 
+import '../../clax/models.dart' show appContract;
 import '../edit_result.dart' show DbOp;
 import '../icon_svg.dart' show appIconPath;
 
@@ -16,6 +17,7 @@ class DraftSnapshot {
     required Map<String, String> files,
     required this.title,
     required Map<String, Object?>? capabilities,
+    this.contract = appContract,
     required List<DbOp> stagedDb,
     required Map<String, int?> pins,
     required this.revision,
@@ -32,8 +34,21 @@ class DraftSnapshot {
   final Map<String, String> files;
   final String? title;
   final Map<String, Object?>? capabilities;
+
+  /// The root contract it declares, as [Draft.contract].
+  final String contract;
   final List<DbOp> stagedDb;
   final Map<String, int?> pins;
+
+  /// [files] as a draft artifact is served with them: without
+  /// `clax.json`, which the daemon writes from the [capabilities] and
+  /// [contract] sent beside them. A version's `clax.json` from before root
+  /// contracts names none, so sending it with [contract] would be refused
+  /// `manifest_mismatch`.
+  Map<String, String> get servedFiles => {
+    for (final MapEntry(:key, :value) in files.entries)
+      if (key != 'clax.json') key: value,
+  };
 
   /// The [Draft.revision] it was taken at.
   final int revision;
@@ -63,8 +78,10 @@ class Draft {
     required Map<String, String> files,
     String? title,
     Map<String, Object?>? capabilities,
+    String? contract,
     required this.baseVersion,
   }) : _files = Map.of(files),
+       _contract = contract ?? appContract,
        _title = title, // ignore: prefer_initializing_formals
        _capabilities = capabilities == null
            ? null
@@ -73,6 +90,7 @@ class Draft {
   final Map<String, String> _files;
   String? _title;
   Map<String, Object?>? _capabilities;
+  String _contract;
   final _stagedDb = <DbOp>[];
   var _revision = 0;
   var _pageRevision = 0;
@@ -90,6 +108,12 @@ class Draft {
 
   /// The full capability declaration; change it with [setMeta].
   Map<String, Object?>? get capabilities => _capabilities;
+
+  /// The root contract every version the draft makes declares (its
+  /// renders' drafts and the published version): the app's own, or
+  /// [appContract] for a new app and one whose version declares none.
+  /// Change it with [setMeta].
+  String get contract => _contract;
 
   /// Document writes staged for the draft's copy and for `finish`, in
   /// order; add them with [stage].
@@ -182,13 +206,18 @@ class Draft {
     return had;
   }
 
-  /// Sets the title and the capability declaration; a null argument keeps
-  /// the current value.
-  void setMeta({String? title, Map<String, Object?>? capabilities}) {
+  /// Sets the title, the capability declaration and the root contract; a
+  /// null argument keeps the current value.
+  void setMeta({
+    String? title,
+    Map<String, Object?>? capabilities,
+    String? contract,
+  }) {
     if (title != null) _title = title;
     if (capabilities != null) {
       _capabilities = _copyJson(capabilities) as Map<String, Object?>;
     }
+    if (contract != null) _contract = contract;
     _bump();
   }
 
@@ -205,6 +234,7 @@ class Draft {
     required Map<String, String> files,
     String? title,
     Map<String, Object?>? capabilities,
+    String? contract,
     required int baseVersion,
     List<DbOp> stagedDb = const [],
   }) {
@@ -212,6 +242,7 @@ class Draft {
       ..clear()
       ..addAll(files);
     _title = title;
+    _contract = contract ?? appContract;
     _capabilities = capabilities == null
         ? null
         : _copyJson(capabilities) as Map<String, Object?>;
@@ -235,6 +266,7 @@ class Draft {
     files: _files,
     title: _title,
     capabilities: _capabilities,
+    contract: _contract,
     stagedDb: _stagedDb,
     pins: pins,
     revision: _revision,

@@ -18,9 +18,9 @@
 <p id="status" role="status"></p>
 <script>
 (async () => {
-  const downloads = await claude.use("downloads");
+  const downloads = clax.downloads;
   const status = document.getElementById("status");
-  if (!downloads) { status.textContent = "Downloads are not available here."; return; }
+  if (!(await downloads.available)) { status.textContent = "Downloads are not available here."; return; }
   const save = async (filename, data) => {
     try { status.textContent = (await downloads.save({ filename, data })).status; }
     catch (e) { status.textContent = e.code; }

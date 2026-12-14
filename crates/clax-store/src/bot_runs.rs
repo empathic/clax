@@ -5213,11 +5213,12 @@ mod tests {
             ..entry.clone()
         };
         let new = || {
-            let req: clax_core::publish::PublishRequest = serde_json::from_value(json!({
-                "title": "Made by a run",
-                "files": {"index.html": {"content": "<p>soon</p>", "encoding": "utf8"}}
-            }))
-            .unwrap();
+            let req: clax_core::publish::PublishRequest =
+                serde_json::from_value(json!({"contract": "clax@1.0",
+                    "title": "Made by a run",
+                    "files": {"index.html": {"content": "<p>soon</p>", "encoding": "utf8"}}
+                }))
+                .unwrap();
             clax_core::publish::validate(req).unwrap()
         };
         let count = |st: &Store| {

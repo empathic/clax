@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { advance, fence, quietEval, until } from "./time";
+import { crashMark, report, watchBrowser, watchContext } from "./crashes";
 
 export { fence, until } from "./time";
 
@@ -210,6 +211,7 @@ export async function signInTo(context: BrowserContext, base: string): Promise<v
 export async function trustContext(context: BrowserContext, threadsFirst = true): Promise<void> {
   liveContexts.add(context);
   context.once("close", () => liveContexts.delete(context));
+  watchContext(context);
   // The artifact view's sidebar opens on the thread list, where the specs
   // find their cards: only where no choice is stored, so a spec that picks
   // the timeline keeps it through a reload.
@@ -251,7 +253,7 @@ export function trustBrowser(browser: Browser): Browser {
  * sidebar opens on the thread list where no view is stored. Each test
  * closes, once it has ended, every browser context it opened
  * (`closesContexts`). */
-export const test = playwrightTest.extend<{ freshDaemon: Daemon; threadsFirst: boolean; closesContexts: void }, { daemon: Daemon }>({
+export const test = playwrightTest.extend<{ freshDaemon: Daemon; threadsFirst: boolean; closesContexts: void; reportsCrashes: void }, { daemon: Daemon }>({
   threadsFirst: [true, { option: true }],
   // The test's context is made from these options, so the choice is known
   // to the browser's `newContext` (`trustBrowser`) before it is made.
@@ -287,8 +289,17 @@ export const test = playwrightTest.extend<{ freshDaemon: Daemon; threadsFirst: b
     await use();
     await Promise.all(browser.contexts().filter(c => !before.has(c)).map(c => c.close()));
   }, { auto: true }],
+  /** Attaches `chromium-crash.txt` to a test whose browser lost a page's
+   * renderer, or itself, while it ran (e2e/crashes.ts). */
+  // oxlint-disable-next-line no-empty-pattern
+  reportsCrashes: [async ({}, use, testInfo) => {
+    const from = crashMark();
+    await use();
+    await report(testInfo, from);
+  }, { auto: true }],
   browser: [async ({ browser }, use) => {
     trustBrowser(browser);
+    await watchBrowser(browser);
     await use(browser);
   }, { scope: "worker" }],
   // Playwright reads a fixture's needs from its first parameter's pattern: none here.
@@ -472,8 +483,12 @@ export function run(cmd: string, args: string[], opts: { env?: NodeJS.ProcessEnv
   });
 }
 
+/** Publishes `files` as a new artifact, or as the next version of `id`. A
+ * new artifact declares {@link CONTRACT} unless `files` carry a
+ * `clax.json`, as every new artifact must; a later version carries its
+ * previous version's. */
 export async function publish(base: string, token: string, title: string, files: Record<string, string>, ifVersion?: number, id?: string) {
-  const body = { title, if_version: ifVersion, files: Object.fromEntries(Object.entries(files).map(([k, v]) => [k, { content: v, encoding: "utf8" }])) };
+  const body = { title, if_version: ifVersion, contract: declared(files, id), files: Object.fromEntries(Object.entries(files).map(([k, v]) => [k, { content: v, encoding: "utf8" }])) };
   const url = id ? `${base}/api/artifacts/${id}/versions` : `${base}/api/artifacts`;
   const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
   if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
@@ -490,7 +505,7 @@ export async function registerSession(base: string, token: string, harness = "cl
 
 /** Publishes as `sessionId` (which then owns and watches the artifact). */
 export async function publishAs(base: string, token: string, sessionId: string, title: string, files: Record<string, string>, ifVersion?: number, id?: string) {
-  const body = { title, if_version: ifVersion, files: Object.fromEntries(Object.entries(files).map(([k, v]) => [k, { content: v, encoding: "utf8" }])) };
+  const body = { title, if_version: ifVersion, contract: declared(files, id), files: Object.fromEntries(Object.entries(files).map(([k, v]) => [k, { content: v, encoding: "utf8" }])) };
   const url = id ? `${base}/api/artifacts/${id}/versions` : `${base}/api/artifacts`;
   const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}`, "x-clax-session": sessionId }, body: JSON.stringify(body) });
   if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
@@ -651,15 +666,71 @@ export async function openArtifact(page: Page, base: string, id: string, n: numb
   return contentFrame(page, id, n);
 }
 
-/** Creates an artifact whose index.html is `html`, declaring `capabilities`. */
-export async function publishWith(base: string, token: string, title: string, html: string, capabilities: Record<string, unknown>) {
+/** Creates an artifact whose index.html is `html`, declaring `capabilities`
+ * and the root `contract` ({@link CONTRACT} unless given). */
+export async function publishWith(base: string, token: string, title: string, html: string, capabilities: Record<string, unknown>, contract: string = CONTRACT) {
   const res = await fetch(`${base}/api/artifacts`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-    body: JSON.stringify({ title, capabilities, files: { "index.html": { content: html, encoding: "utf8" } } }),
+    body: JSON.stringify({ title, contract, capabilities, files: { "index.html": { content: html, encoding: "utf8" } } }),
   });
   if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
   return (await res.json()) as { artifact: { id: string; current_version: number } };
+}
+
+/** The root contract the pages these tests publish declare (`publishWith`'s
+ * `contract`, or `clax.json`'s). */
+export const CONTRACT = "clax@1.0";
+/** A `clax.json` declaring {@link CONTRACT} and no capabilities, for `publish`'s files. */
+export const MANIFEST = JSON.stringify({ contract: CONTRACT, capabilities: {} });
+
+/** The `contract` argument a publish of `files` sends: {@link CONTRACT} for a
+ * new artifact (no `id`) whose files carry no `clax.json`; else none. */
+function declared(files: Record<string, string>, id?: string): string | undefined {
+  return id === undefined && !Object.hasOwn(files, "clax.json") ? CONTRACT : undefined;
+}
+
+/** Makes version `n` of artifact `id` on daemon `d` one published before
+ * root contracts, which no write can make now: its `clax.json` leaves the
+ * version's files, so the daemon serves it legacy (`0.3.0`, with
+ * `window.claude`), and the artifact records `0.3.0`. Call it before the
+ * version is first served: the daemon keeps a served page's root. */
+export async function makeLegacyVersion(d: { home: string }, id: string, n = 1): Promise<void> {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(join(d.home, "clax.db"));
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    db.prepare(`UPDATE versions SET files_json = json_remove(files_json, '$."clax.json"') WHERE artifact_id = ? AND n = ?`).run(id, n);
+    db.prepare("UPDATE artifacts SET contract_version = '0.3.0' WHERE id = ?").run(id);
+  } finally { db.close(); }
+}
+
+/** Gives `page`, before any of its scripts run, a fake `window.clax` in
+ * place of a host: its `home` is kit/fake-home.js's fake capability over
+ * `state` (kept as `window.fakeHome`, which keeps its calls), its `db` a
+ * fake seeded with `state.docs` and made with `dbOptions` (kept as
+ * `window.fakeDb`). Each namespace's `available` loads the kit from the
+ * page's origin on its first read and resolves true; its other members are
+ * those of what it built, read live (a test may replace one on
+ * `window.fakeHome`). */
+export async function fakeHomeClax(page: Page, state: Record<string, unknown>, dbOptions: Record<string, unknown> = {}): Promise<void> {
+  await page.addInitScript(([home, options]) => {
+    const w = window as unknown as Record<string, unknown>;
+    type Kit = { fakeHome(s: unknown): object; fakeDb(docs: unknown, o: unknown): object };
+    const lazy = (make: (kit: Kit) => object) => {
+      let made: object | null = null;
+      let loaded: Promise<boolean> | undefined;
+      return new Proxy({}, {
+        get: (_, k) => k === "available"
+          ? (loaded ??= import(`${location.origin}/kit/fake-home.js`).then((mod: Kit) => { made = make(mod); return true; }))
+          : made ? Reflect.get(made, k) : undefined,
+      });
+    };
+    w.clax = {
+      home: lazy(({ fakeHome }) => (w.fakeHome = fakeHome(home))),
+      db: lazy(({ fakeDb }) => (w.fakeDb ??= fakeDb((home as { docs?: Record<string, unknown> }).docs ?? {}, options)) as object),
+    };
+  }, [state, dbOptions] as const);
 }
 
 /** Records every clax:* message the shell page receives; clips are reduced

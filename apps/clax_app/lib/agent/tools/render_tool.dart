@@ -9,6 +9,7 @@ import '../../clax/api.dart';
 import '../backend.dart' show CancelWatch;
 import '../edit_result.dart' show DbOp;
 import '../inspector.dart';
+import '../legacy_runtime.dart';
 import '../progress.dart';
 import 'draft.dart';
 import 'tool_spec.dart';
@@ -114,6 +115,7 @@ class RenderTool implements Tool {
   Map<String, String> _uploaded = const {};
   String? _uploadedTitle;
   String? _uploadedCaps;
+  String? _uploadedContract;
   int _docsCopied = 0;
   bool _docsTruncated = false;
 
@@ -143,6 +145,10 @@ class RenderTool implements Tool {
       );
     }
     if (_stopped) return _cancelled();
+    // Its version declares clax@1.0, which has no window.claude: a page
+    // still calling it would break, so it is not rendered (nor published).
+    final legacy = legacyRuntimeUses(s.draft.files);
+    if (legacy.isNotEmpty) throw ToolInputError(legacyRuntimeRefusal(legacy));
     if (!s.budget.canRender) {
       throw ToolInputError(
         'You have used all ${s.budget.caps.renders} renders of this run; '
@@ -207,7 +213,14 @@ class RenderTool implements Tool {
         )
         .then<Object>((i) => i, onError: (Object e) => e);
     final seen = await Future.any<Object>([inspecting, deadline.future]);
-    final uncaught = seen is Inspection ? seen.uncaught.length : -1;
+    // A page that declares db but whose kit found none would keep the
+    // person's data in memory only: that render fails as an error does.
+    final lostDb =
+        seen is Inspection &&
+        kitLostDb([for (final e in seen.errors) e.text], snap.capabilities);
+    final uncaught = seen is Inspection
+        ? seen.uncaught.length + (lostDb ? 1 : 0)
+        : -1;
     if (scratch != null && (uncaught != 0 || _stopped)) {
       unawaited(scratch.then(_forget, onError: (Object _) {}));
     }
@@ -236,6 +249,7 @@ class RenderTool implements Tool {
       testsFailed: tests is TestRun && tests.failed.isNotEmpty,
       problems: [
         for (final e in seen.uncaught) 'uncaught ${e.kind}: ${e.text}',
+        if (lostDb) kitLostDbProblem,
         if (tests is TestRun)
           for (final f in tests.failed) 'failing test ${f.name}: ${f.error}',
       ],
@@ -245,6 +259,7 @@ class RenderTool implements Tool {
       'console_errors': [
         for (final e in seen.errors) {'kind': e.kind, 'text': e.text},
       ],
+      if (lostDb) 'uncaught': [kitLostDbProblem],
       'failed_requests': seen.failed,
       'text': seen.text,
       'title': seen.title,
@@ -265,7 +280,8 @@ class RenderTool implements Tool {
       of: s.ctx.artifactId,
       title: _titleOf(snap, s),
       capabilities: snap.capabilities,
-      files: snap.files,
+      contract: snap.contract,
+      files: snap.servedFiles,
     );
     _testDraft = info.id;
     await _writeOps(info.id, snap.stagedDb, []);
@@ -394,15 +410,17 @@ class RenderTool implements Tool {
       of: s.ctx.artifactId,
       title: title,
       capabilities: snap.capabilities,
-      files: snap.files,
+      contract: snap.contract,
+      files: snap.servedFiles,
     );
     final d = s.draft;
     d.draftArtifactId = info.id;
     d.draftVersion = info.version ?? 1;
     _draftBase = snap.baseVersion;
-    _uploaded = snap.files;
+    _uploaded = snap.servedFiles;
     _uploadedTitle = title;
     _uploadedCaps = _capsKey(snap.capabilities);
+    _uploadedContract = snap.contract;
     _docsCopied = info.docsCopied;
     _docsTruncated = info.docsTruncated;
     _applied = 0;
@@ -410,21 +428,23 @@ class RenderTool implements Tool {
 
   Future<void> _publish(Draft d, DraftSnapshot snap) async {
     final files = <String, String?>{
-      for (final MapEntry(:key, :value) in snap.files.entries)
+      for (final MapEntry(:key, :value) in snap.servedFiles.entries)
         if (_uploaded[key] != value) key: value,
       for (final path in _uploaded.keys)
-        if (!snap.files.containsKey(path)) path: null,
+        if (!snap.servedFiles.containsKey(path)) path: null,
     };
     final title = snap.title != null && snap.title != _uploadedTitle
         ? snap.title
         : null;
     final caps = _capsKey(snap.capabilities);
     final newCaps = snap.capabilities != null && caps != _uploadedCaps;
-    if (files.isEmpty && title == null && !newCaps) return;
+    final newContract = snap.contract != _uploadedContract;
+    if (files.isEmpty && title == null && !newCaps && !newContract) return;
     PublishRequest request(int version) => PublishRequest(
       ifVersion: version,
       title: title,
       capabilities: newCaps ? snap.capabilities : null,
+      contract: newContract ? snap.contract : null,
       // The daemon takes no publish without index.html; the other
       // unchanged files carry forward.
       files: {'index.html': snap.files['index.html'], ...files},
@@ -439,9 +459,10 @@ class RenderTool implements Tool {
       res = await api.publishDraft(id, request(current));
     }
     d.draftVersion = res.version.n;
-    _uploaded = snap.files;
+    _uploaded = snap.servedFiles;
     if (title != null) _uploadedTitle = title;
     if (newCaps) _uploadedCaps = caps;
+    _uploadedContract = snap.contract;
   }
 
   /// Writes the staged writes of [staged] the draft's copy has not had,

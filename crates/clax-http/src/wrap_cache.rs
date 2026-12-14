@@ -1,7 +1,11 @@
 //! Bounded cache of wrapped HTML pages keyed by (artifact, version, file), least
 //! recently used first out once the wrapped pages exceed a byte budget. A file
 //! that cannot be wrapped (not UTF-8) is cached as such, so it is not read again
-//! to find out. Versions are immutable, so an entry only becomes stale when its
+//! to find out. Each entry keeps the root contract its page was stamped with,
+//! its version's own ([`WrapCache::stamp_of`] answers it without reading the
+//! version again): a lookup with another stamp is a miss, and its wrap
+//! replaces the entry, compared and replaced under one lock. Versions are
+//! immutable, their roots among them, so an entry only becomes stale when its
 //! artifact is deleted.
 
 use std::collections::{HashMap, VecDeque};
@@ -19,8 +23,16 @@ pub struct WrapCache {
     max_bytes: usize,
 }
 
+/// A cached wrap: the page (`None`: the file cannot be wrapped) and the root
+/// contract it was stamped with.
+#[derive(Clone)]
+struct Entry {
+    contract: String,
+    page: Option<Arc<String>>,
+}
+
 struct Inner {
-    map: HashMap<Key, Option<Arc<String>>>,
+    map: HashMap<Key, Entry>,
     /// Least recently used first.
     order: VecDeque<Key>,
     bytes: usize,
@@ -29,7 +41,8 @@ struct Inner {
 }
 
 /// What an entry counts against the budget: its key's bytes, plus the wrapped
-/// page, or [`NEGATIVE_COST`] for a page that cannot be wrapped.
+/// page, or [`NEGATIVE_COST`] for a page that cannot be wrapped. Its stamp's
+/// few bytes are not counted.
 fn cost(key: &Key, v: &Option<Arc<String>>) -> usize {
     key.0.len()
         + key.2.len()
@@ -38,6 +51,14 @@ fn cost(key: &Key, v: &Option<Arc<String>>) -> usize {
 }
 
 impl Inner {
+    /// Removes `key`'s entry, if any, and its cost and place in the order.
+    fn evict(&mut self, key: &Key) {
+        if let Some(e) = self.map.remove(key) {
+            self.bytes -= cost(key, &e.page);
+            self.order.retain(|k| k != key);
+        }
+    }
+
     fn touch(&mut self, key: &Key) {
         if let Some(i) = self.order.iter().position(|k| k == key) {
             let k = self.order.remove(i).expect("position is in range");
@@ -60,34 +81,41 @@ impl WrapCache {
         }
     }
 
-    /// The cached wrap of `file` in version `n` of `artifact_id`, or `wrap()`'s
-    /// result, cached. `Ok(None)` means the file cannot be wrapped. A page
-    /// larger than the whole budget is returned but not cached; older entries
-    /// are evicted, least recently used first, to make room. An error is
-    /// returned and not cached.
+    /// The cached wrap of `file` in version `n` of `artifact_id` stamped with
+    /// root contract `contract`, or `wrap()`'s result (a page stamped with
+    /// it), cached in place of any entry stamped otherwise. `Ok(None)` means
+    /// the file cannot be wrapped. A page larger than the whole budget is
+    /// returned but not cached; older entries are evicted, least recently
+    /// used first, to make room. An error is returned and not cached.
+    ///
     pub fn get_or_wrap(
         &self,
         artifact_id: &str,
         n: u32,
         file: &str,
+        contract: &str,
         wrap: impl FnOnce() -> std::io::Result<Option<String>>,
     ) -> std::io::Result<Option<Arc<String>>> {
         let key = (artifact_id.to_string(), n, file.to_string());
         {
             let mut g = self.inner.lock().unwrap();
-            if let Some(v) = g.map.get(&key).cloned() {
+            if let Some(e) = g.map.get(&key).filter(|e| e.contract == contract) {
+                let page = e.page.clone();
                 g.touch(&key);
-                return Ok(v);
+                return Ok(page);
             }
         }
         let value = wrap()?.map(Arc::new);
         let size = cost(&key, &value);
         let mut g = self.inner.lock().unwrap();
-        if let Some(v) = g.map.get(&key).cloned() {
+        if let Some(e) = g.map.get(&key).filter(|e| e.contract == contract) {
             // A concurrent caller filled it while we were wrapping.
+            let page = e.page.clone();
             g.touch(&key);
-            return Ok(v);
+            return Ok(page);
         }
+        // An entry stamped with another root goes, whatever happens next.
+        g.evict(&key);
         if size > self.max_bytes {
             return Ok(value);
         }
@@ -95,21 +123,53 @@ impl WrapCache {
             let Some(old) = g.order.pop_front() else {
                 break;
             };
-            if let Some(v) = g.map.remove(&old) {
-                g.bytes -= cost(&old, &v);
+            if let Some(e) = g.map.remove(&old) {
+                g.bytes -= cost(&old, &e.page);
             }
         }
         g.bytes += size;
         g.order.push_back(key.clone());
-        g.map.insert(key, value.clone());
+        g.map.insert(
+            key,
+            Entry {
+                contract: contract.to_string(),
+                page: value.clone(),
+            },
+        );
         Ok(value)
     }
 
     /// Whether a wrap (or a "not wrappable" result) of `file` in version `n` of
-    /// `artifact_id` is cached.
+    /// `artifact_id` is cached, whatever root it was stamped with.
     pub fn contains(&self, artifact_id: &str, n: u32, file: &str) -> bool {
         let key = (artifact_id.to_string(), n, file.to_string());
         self.inner.lock().unwrap().map.contains_key(&key)
+    }
+
+    /// The root contract the cached wrap (or "not wrappable" result) of `file`
+    /// in version `n` of `artifact_id` was stamped with, `None` when none is
+    /// cached.
+    pub fn stamp_of(&self, artifact_id: &str, n: u32, file: &str) -> Option<String> {
+        let key = (artifact_id.to_string(), n, file.to_string());
+        self.inner
+            .lock()
+            .unwrap()
+            .map
+            .get(&key)
+            .map(|e| e.contract.clone())
+    }
+
+    /// Whether a wrap of `file` in version `n` of `artifact_id` stamped with
+    /// root contract `contract` is cached: one [`WrapCache::get_or_wrap`]
+    /// with that stamp answers without calling its `wrap`.
+    pub fn holds(&self, artifact_id: &str, n: u32, file: &str, contract: &str) -> bool {
+        let key = (artifact_id.to_string(), n, file.to_string());
+        self.inner
+            .lock()
+            .unwrap()
+            .map
+            .get(&key)
+            .is_some_and(|e| e.contract == contract)
     }
 
     /// Drops every cached page when `bridge` is not the bridge version they
@@ -135,10 +195,10 @@ impl WrapCache {
     pub fn remove_artifact(&self, artifact_id: &str) {
         let mut g = self.inner.lock().unwrap();
         let mut freed = 0;
-        g.map.retain(|k, v| {
+        g.map.retain(|k, e| {
             let keep = k.0 != artifact_id;
             if !keep {
-                freed += cost(k, v);
+                freed += cost(k, &e.page);
             }
             keep
         });
@@ -154,7 +214,7 @@ mod tests {
 
     fn page(c: &WrapCache, a: &str, f: &str, body: &str) -> Option<String> {
         let body = body.to_string();
-        c.get_or_wrap(a, 1, f, || Ok(Some(body)))
+        c.get_or_wrap(a, 1, f, "0.3.0", || Ok(Some(body)))
             .unwrap()
             .map(|s| s.to_string())
     }
@@ -164,7 +224,7 @@ mod tests {
         let c = WrapCache::new(1024);
         let mut calls = 0;
         for _ in 0..2 {
-            let v = c.get_or_wrap("x", 1, "index.html", || {
+            let v = c.get_or_wrap("x", 1, "index.html", "0.3.0", || {
                 calls += 1;
                 Ok(Some("A".into()))
             });
@@ -189,14 +249,14 @@ mod tests {
         let c = WrapCache::new(1024);
         let mut reads = 0;
         for _ in 0..3 {
-            let v = c.get_or_wrap("x", 1, "latin1.html", || {
+            let v = c.get_or_wrap("x", 1, "latin1.html", "0.3.0", || {
                 reads += 1;
                 Ok(None)
             });
             assert!(v.unwrap().is_none());
         }
         assert_eq!(reads, 1);
-        let e = c.get_or_wrap("x", 1, "gone.html", || {
+        let e = c.get_or_wrap("x", 1, "gone.html", "0.3.0", || {
             Err(std::io::Error::from(std::io::ErrorKind::NotFound))
         });
         assert!(e.is_err());
@@ -207,7 +267,7 @@ mod tests {
     fn a_new_bridge_version_drops_every_page() {
         let c = WrapCache::new(1 << 20);
         c.follow_bridge("aaaaaaaaaaaa");
-        c.get_or_wrap("a", 1, "index.html", || Ok(Some("x".into())))
+        c.get_or_wrap("a", 1, "index.html", "0.3.0", || Ok(Some("x".into())))
             .unwrap();
         c.follow_bridge("aaaaaaaaaaaa");
         assert!(c.contains("a", 1, "index.html"), "same version: kept");
@@ -222,7 +282,8 @@ mod tests {
         page(&c, "a", "index.html", "aaaa");
         let key = "a".len() + "index.html".len() + 4;
         assert_eq!(c.bytes(), key + 4);
-        c.get_or_wrap("a", 1, "latin1.html", || Ok(None)).unwrap();
+        c.get_or_wrap("a", 1, "latin1.html", "0.3.0", || Ok(None))
+            .unwrap();
         assert_eq!(
             c.bytes(),
             key + 4 + "a".len() + "latin1.html".len() + 4 + 64
@@ -252,5 +313,40 @@ mod tests {
             "larger than the budget: served, not cached"
         );
         assert_eq!(c.bytes(), 38);
+    }
+
+    /// The wrap of `a`'s index stamped `contract`, as `body` when it is not
+    /// cached with that stamp.
+    fn stamped(c: &WrapCache, contract: &str, body: &str) -> String {
+        let body = body.to_string();
+        c.get_or_wrap("a", 1, "index.html", contract, || Ok(Some(body)))
+            .unwrap()
+            .unwrap()
+            .to_string()
+    }
+
+    #[test]
+    fn a_page_is_served_only_with_the_root_it_was_stamped_with() {
+        let c = WrapCache::new(1 << 20);
+        assert_eq!(c.stamp_of("a", 1, "index.html"), None);
+        assert_eq!(stamped(&c, "0.3.0", "legacy"), "legacy");
+        assert_eq!(c.stamp_of("a", 1, "index.html").as_deref(), Some("0.3.0"));
+        assert_eq!(
+            stamped(&c, "0.3.0", "unused"),
+            "legacy",
+            "the same root hits"
+        );
+        assert!(c.holds("a", 1, "index.html", "0.3.0"));
+        assert!(!c.holds("a", 1, "index.html", "clax@1.0"));
+        assert_eq!(
+            stamped(&c, "clax@1.0", "rooted"),
+            "rooted",
+            "another root misses"
+        );
+        assert_eq!(
+            c.bytes(),
+            "a".len() + "index.html".len() + 4 + "rooted".len()
+        );
+        assert_eq!(stamped(&c, "clax@1.0", "unused"), "rooted");
     }
 }

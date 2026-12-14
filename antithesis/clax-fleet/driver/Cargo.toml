@@ -1,0 +1,19 @@
+[package]
+name = "driver"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "The Antithesis workload driver for clax-fleet: a hegel state machine over the hosted HTTP API"
+
+# A workspace of its own: the repository's workspace, its lockfile and its
+# Bazel build never see the driver's dependencies.
+[workspace]
+
+[dependencies]
+antithesis-instrumentation = "0.1.1"
+antithesis_sdk = "0.4.0"
+hegeltest = "0.54.3"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "multipart"] }
+serde_json = "1"
+# The room sockets: a blocking client over a TCP stream the driver opens.
+tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }

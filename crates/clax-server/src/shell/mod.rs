@@ -244,10 +244,7 @@ pub fn bare_gallery(s: &clax_http::state::AppState, req: &HeaderMap) -> Result<R
 /// ([`clax_http::auth::request_host_allowed`], checked before anything is read):
 /// a request whose `Host` the API would refuse (a DNS name rebound to this
 /// machine) gets the bare entry, whose own API calls then fail. So does a
-/// page load that carries an owner browser session's cookie without its
-/// proof ([`clax_http::local_trust::UnprovenSession`]): every navigation of
-/// a local owner's browser, whose shell then reads the data with the proof
-/// (`web/shell/src/owner-proof.ts`). A store error
+/// load another site's page started ([`gallery::answers_as_shell`]). A store error
 /// or a store slower than the API's timeout also gives the bare entry, and
 /// the shell loads the data itself.
 ///
@@ -273,21 +270,11 @@ pub async fn artifact_page(
         return entry(&s, &req, "artifact.html");
     };
     let template = String::from_utf8_lossy(&f.data).into_owned();
-    // A hosted daemon's gate checked the host already ([`clax_http::hosted::gate`]).
-    let host_ok = clax_http::auth::request_host_allowed(&req, &uri, &extensions)
-        || extensions
-            .get::<clax_http::hosted::HostedRequest>()
-            .is_some();
-    // An owner browser session's cookie without its proof passed the gate
-    // for the page load alone: the page carries no data, and the shell
-    // loads it with the proof.
-    let unproven = extensions
-        .get::<clax_http::local_trust::UnprovenSession>()
-        .is_some()
-        && extensions
-            .get::<clax_http::local_trust::OwnerSession>()
-            .is_none();
-    let injected = if host_ok && !unproven {
+    // The data is what the shell's own requests would be answered: not for
+    // a host the API refuses or a load another site's page started. Each
+    // gets the page with no data, and the shell loads it with requests of
+    // its own.
+    let injected = if gallery::answers_as_shell(&req, &uri, &extensions) {
         within(
             s.request_timeout,
             boot::assemble(&s, route, uri.query(), &req, &extensions),
@@ -296,19 +283,130 @@ pub async fn artifact_page(
     } else {
         None
     };
+    Ok(artifact_entry(&s, &req, &template, injected.as_ref()))
+}
+
+/// `template` (the built `artifact.html`) as the artifact page, with
+/// `injected` at its markers or with none.
+fn artifact_entry(
+    s: &clax_http::state::AppState,
+    req: &HeaderMap,
+    template: &str,
+    injected: Option<&boot::Injected>,
+) -> Response {
     let page = boot::with_embed_meta(
-        &boot::inject(&template, injected.as_ref()),
+        &boot::inject(template, injected),
         s.embed.as_ref(),
-        &embedded_transport(&s),
+        &embedded_transport(s),
     );
-    let mut res = http_cache::html(&req, &page);
+    let mut res = http_cache::html(req, &page);
     let h = res.headers_mut();
     h.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static(PRIVATE_REVALIDATE),
     );
     h.insert(header::VARY, HeaderValue::from_static("Cookie"));
-    Ok(unframeable(res))
+    unframeable(res)
+}
+
+/// `pages` (the router's own list of the shell's pages) as a router that
+/// answers each with its entry and no data, reading no store: the app's
+/// own page, the same for everyone ([`app_for_the_refused`]). No page's
+/// handler runs: [`bare_page`] answers in its place. Any other address is
+/// answered 404.
+pub fn bare_pages(
+    pages: axum::Router<clax_http::state::AppState>,
+    state: &clax_http::state::AppState,
+) -> axum::Router {
+    pages
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            bare_page,
+        ))
+        .fallback(|| async { StatusCode::NOT_FOUND })
+        .with_state(state.clone())
+}
+
+/// The entry of the page a request's path names, with no data: the Get in
+/// Clax page's, an artifact's, or the gallery's ([`route::parse_shell_path`]).
+async fn bare_page(
+    axum::extract::State(s): axum::extract::State<clax_http::state::AppState>,
+    req: axum::extract::Request,
+    _handler: axum::middleware::Next,
+) -> Response {
+    let h = req.headers();
+    let res = match route::parse_shell_path(req.uri().path()) {
+        route::ShellRoute::Get { .. } => Ok(get_page::bare_page(&s)),
+        route::ShellRoute::Artifact { .. } => match s.web.get("artifact.html") {
+            Some(f) => Ok(artifact_entry(
+                &s,
+                h,
+                &String::from_utf8_lossy(&f.data),
+                None,
+            )),
+            None => entry(&s, h, "artifact.html"),
+        },
+        route::ShellRoute::Gallery => entry(&s, h, "index.html").map(|mut res| {
+            let h = res.headers_mut();
+            h.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static(PRIVATE_REVALIDATE),
+            );
+            h.insert(header::VARY, HeaderValue::from_static("Cookie"));
+            res
+        }),
+    };
+    res.unwrap_or_else(IntoResponse::into_response)
+}
+
+/// Middleware of a local daemon, around its gate: a page load the gate
+/// refuses for want of a credential
+/// ([`clax_http::local_trust::NoCredential`]) is answered with the app's
+/// own page when its address is one of the shell's (`bare`,
+/// [`bare_pages`]): the same file for everyone, with nothing read from the
+/// store, as its scripts and styles are served to anyone already. The app
+/// then asks with what the browser holds (an owner browser session's proof,
+/// `web/shell/src/owner-proof.ts`) and shows what it is given, or how to
+/// open Clax when it holds nothing (`web/shell/src/cold-browser.ts`).
+/// Every navigation of a local owner's browser is such a load: it carries
+/// the session's cookie and never its proof. It admits nothing: the
+/// request stays refused, and the answer is a page anyone may hold.
+pub async fn app_for_the_refused(
+    axum::extract::State(bare): axum::extract::State<axum::Router>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    use tower::ServiceExt as _;
+    // Only a page load is answered with a page: a refused write or fetch
+    // keeps its refusal.
+    let again = clax_http::local_trust::page_load(req.method(), req.uri().path(), req.headers())
+        .then(|| {
+            let mut again = axum::extract::Request::new(axum::body::Body::empty());
+            *again.method_mut() = req.method().clone();
+            *again.uri_mut() = req.uri().clone();
+            *again.headers_mut() = req.headers().clone();
+            again
+        });
+    let res = next.run(req).await;
+    let Some(again) = again else {
+        return res;
+    };
+    if res
+        .extensions()
+        .get::<clax_http::local_trust::NoCredential>()
+        .is_none()
+    {
+        return res;
+    }
+    // The app's page when there is one to give: not for an address that
+    // is no page of the shell's, nor on a daemon with no web UI built,
+    // which keep the refusal.
+    let Ok(page) = bare.oneshot(again).await;
+    if page.status().is_success() || page.status() == StatusCode::NOT_MODIFIED {
+        page
+    } else {
+        res
+    }
 }
 
 /// The bootstrap `assemble` makes, or none (logged) when it fails or takes
@@ -465,13 +563,93 @@ const CLAX_CONTRACT_FILES: &[(&str, &str)] = &[
     ),
 ];
 
+/// Clax's own contract, versioned apart: the root (`clax`) and each
+/// capability, one entry per version `web/contract/versions.json` names,
+/// served at `/_clax/contract/<name>/<major>.<minor>/<name>.d.ts`. Keys are
+/// the path under `contract/`.
+const VERSIONED_CONTRACT_FILES: &[(&str, &str)] = &[
+    (
+        "clax/1.0/clax.d.ts",
+        include_str!("../../../../web/contract/clax/1.0/clax.d.ts"),
+    ),
+    (
+        "artifact/1.0/artifact.d.ts",
+        include_str!("../../../../web/contract/artifact/1.0/artifact.d.ts"),
+    ),
+    (
+        "assets/1.0/assets.d.ts",
+        include_str!("../../../../web/contract/assets/1.0/assets.d.ts"),
+    ),
+    (
+        "camera/1.0/camera.d.ts",
+        include_str!("../../../../web/contract/camera/1.0/camera.d.ts"),
+    ),
+    (
+        "comments/1.0/comments.d.ts",
+        include_str!("../../../../web/contract/comments/1.0/comments.d.ts"),
+    ),
+    (
+        "db/1.0/db.d.ts",
+        include_str!("../../../../web/contract/db/1.0/db.d.ts"),
+    ),
+    (
+        "downloads/1.0/downloads.d.ts",
+        include_str!("../../../../web/contract/downloads/1.0/downloads.d.ts"),
+    ),
+    (
+        "file/1.0/file.d.ts",
+        include_str!("../../../../web/contract/file/1.0/file.d.ts"),
+    ),
+    (
+        "home/1.0/home.d.ts",
+        include_str!("../../../../web/contract/home/1.0/home.d.ts"),
+    ),
+    (
+        "location/1.0/location.d.ts",
+        include_str!("../../../../web/contract/location/1.0/location.d.ts"),
+    ),
+    (
+        "net/1.0/net.d.ts",
+        include_str!("../../../../web/contract/net/1.0/net.d.ts"),
+    ),
+    (
+        "notify/1.0/notify.d.ts",
+        include_str!("../../../../web/contract/notify/1.0/notify.d.ts"),
+    ),
+    (
+        "permissions/1.0/permissions.d.ts",
+        include_str!("../../../../web/contract/permissions/1.0/permissions.d.ts"),
+    ),
+    (
+        "room/1.0/room.d.ts",
+        include_str!("../../../../web/contract/room/1.0/room.d.ts"),
+    ),
+    (
+        "sample/1.0/sample.d.ts",
+        include_str!("../../../../web/contract/sample/1.0/sample.d.ts"),
+    ),
+    (
+        "share/1.0/share.d.ts",
+        include_str!("../../../../web/contract/share/1.0/share.d.ts"),
+    ),
+    (
+        "shell/1.0/shell.d.ts",
+        include_str!("../../../../web/contract/shell/1.0/shell.d.ts"),
+    ),
+    (
+        "user/1.0/user.d.ts",
+        include_str!("../../../../web/contract/user/1.0/user.d.ts"),
+    ),
+];
+
 /// `/_clax/<path>`. The bridge is immutable at its versioned URL and
 /// revalidated at the bare one (both carry an `ETag`); the shell's bundles
 /// and the bridge's lazy parts (`bridge/…`) have content-hashed names.
 /// `contract/0.2.61/<name>.d.ts` is one of the runtime contract's type
 /// definitions, `contract/0.3.0/<name>.d.ts` one of Clax's contract
-/// version's, and `contract/clax-extensions.d.ts` Clax's additions to
-/// them, as plain text.
+/// version's, `contract/clax-extensions.d.ts` Clax's additions to them,
+/// and `contract/<name>/<major>.<minor>/<name>.d.ts` one version of
+/// Clax's root contract or of one capability's, as plain text.
 pub async fn static_file(
     axum::extract::State(s): axum::extract::State<clax_http::state::AppState>,
     _d: clax_http::agent::DeniedToGrants,
@@ -491,6 +669,12 @@ pub async fn static_file(
         })
     {
         let (_, text) = files
+            .iter()
+            .find(|(n, _)| *n == name)
+            .ok_or_else(ApiError::not_found)?;
+        Some(*text)
+    } else if let Some(name) = path.strip_prefix("contract/") {
+        let (_, text) = VERSIONED_CONTRACT_FILES
             .iter()
             .find(|(n, _)| *n == name)
             .ok_or_else(ApiError::not_found)?;
@@ -684,6 +868,28 @@ mod tests {
             let built: Vec<String> = files.iter().map(|(n, _)| n.to_string()).collect();
             assert_eq!(built, on_disk, "{version}");
         }
+    }
+
+    /// The versioned contract files served are exactly what
+    /// `web/contract/versions.json` names.
+    #[test]
+    fn the_versioned_contract_files_are_what_versions_json_names() {
+        let json = include_str!("../../../../web/contract/versions.json");
+        let versions: std::collections::BTreeMap<String, Vec<String>> =
+            serde_json::from_str(json).unwrap();
+        let mut named = Vec::new();
+        for (name, list) in &versions {
+            for v in list {
+                named.push(format!("{name}/{v}/{name}.d.ts"));
+            }
+        }
+        named.sort();
+        let mut built: Vec<String> = VERSIONED_CONTRACT_FILES
+            .iter()
+            .map(|(n, _)| n.to_string())
+            .collect();
+        built.sort();
+        assert_eq!(built, named);
     }
 
     /// SHA-256 of claude.ai's 0.2.61 files as shipped; Clax's additions go

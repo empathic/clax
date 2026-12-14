@@ -1,5 +1,5 @@
 // The quickstart page's own script (web/quickstart/index.html), run under
-// jsdom with a stubbed `window.claude`: a signed-in person on clax.dev has
+// jsdom with a stubbed `window.clax`: a signed-in person on clax.dev has
 // step 1 ticked and is told so. The page runs on its artifact's own site,
 // which sends no referrer, so clax.dev and the page's address in Clax are
 // known from the `shell` capability's `address()`.
@@ -24,6 +24,10 @@ const userOf = (guest: boolean) => ({
   id: async () => "u1",
 });
 
+/** A capability's namespace as `window.clax` carries it: `ns` with
+ * `available` true, or (for null) one whose `available` is false. */
+const capability = (ns: unknown) => ns ? { ...(ns as object), available: Promise.resolve(true) } : { available: Promise.resolve(false) };
+
 /** A `shell` whose `address()` answers `address` (rejecting when it is an Error). */
 const shellAt = (address: unknown) => ({
   can: async () => false,
@@ -47,13 +51,7 @@ function load(shell: unknown, user = userOf(false), referrer = "") {
   });
   // The site's no-referrer policy: a page that read the referrer would find nothing, or a spoof.
   Object.defineProperty(document, "referrer", { value: referrer, configurable: true });
-  vi.stubGlobal("claude", {
-    use: async (name: string) => {
-      if (name === "user") return user;
-      if (name === "shell") return shell;
-      throw new Error(`no ${name}`);
-    },
-  });
+  vi.stubGlobal("clax", { user: capability(user), shell: capability(shell), db: capability(null) });
   new Function(script)();
 }
 

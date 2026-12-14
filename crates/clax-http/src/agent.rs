@@ -1176,12 +1176,12 @@ pub fn person_agent_session(c: &Caller) -> Result<(), ApiError> {
 }
 
 /// Whether `c` administers artifact `aid`: may change who may do what
-/// there, its pinned flag and its capabilities included. A person and that
-/// person's agents do at an artifact the person made; the owner and the
-/// owner's agents at every artifact on a local daemon, and on a `hosted`
-/// one at the artifacts the owner made alone. Another person's update
-/// right (an editor's, the owner's by a share included) changes contents
-/// alone.
+/// there, its pinned flag, capabilities and root contract included. A
+/// person and that person's agents do at an artifact the person made; the
+/// owner and the owner's agents at every artifact on a local daemon, and
+/// on a `hosted` one at the artifacts the owner made alone. Another
+/// person's update right (an editor's, the owner's by a share included)
+/// changes contents alone.
 ///
 /// # Errors
 /// The store's.
@@ -1209,12 +1209,13 @@ pub fn administers(
     }
 }
 
-/// 403 `admin_only`: a change to an artifact's pinned flag or capabilities
-/// from a caller that does not administer it ([`administers`]).
+/// 403 `admin_only`: a change to an artifact's pinned flag, capabilities or
+/// root contract from a caller that does not administer it
+/// ([`administers`]).
 pub fn admin_only() -> ApiError {
     ApiError::forbidden(
         "admin_only",
-        "only the page's maker (on a local Clax, the owner too) changes its pin or capabilities",
+        "only the page's maker (on a local Clax, the owner too) changes its pin or capabilities, or moves it to another root contract",
     )
 }
 

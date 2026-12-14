@@ -22,10 +22,10 @@
 <p id="status" role="status">loading</p>
 <script>
 (async () => {
-  const [db, user] = await Promise.all([claude.use("db"), claude.use("user")]);
+  const { db, user } = clax;
   const status = document.getElementById("status");
-  if (!db) { status.textContent = "no db"; return; }
-  const me = user ? await user.id() : null;
+  if (!(await db.available)) { status.textContent = "no db"; return; }
+  const me = (await user.available) ? await user.id() : null;
   const list = document.getElementById("tasks");
   db.collection("tasks").orderBy("created").onSnapshot(s => {
     list.replaceChildren(...s.docs.map(d => { const li = document.createElement("li"); li.textContent = d.data().title; return li; }));

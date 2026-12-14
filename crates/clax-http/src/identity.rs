@@ -298,7 +298,10 @@ impl Identity {
         let session = extensions
             .get::<crate::local_trust::OwnerSession>()
             .filter(|_| crate::local_trust::session_counts(headers, extensions));
-        let browser = match session {
+        // The owner's browser is one granted all the owner holds. A
+        // session granted less speaks for the owner on no route, until
+        // routes ask for the capability they need.
+        let browser = match session.filter(|m| m.capabilities.is_all()) {
             Some(m) if m.session.is_some() => Browser::Session,
             Some(_) => Browser::InProcess,
             None if !id.grant_header
@@ -840,6 +843,15 @@ pub fn foreign_session() -> ApiError {
 #[cfg(test)]
 #[warn(clippy::disallowed_methods)]
 mod tests {
+    /// The app's own frame, as the daemon notes it once it has read what
+    /// the frame holds: everything, on a home whose grants stand.
+    fn frame() -> crate::local_trust::OwnerSession {
+        crate::local_trust::OwnerSession {
+            capabilities: clax_core::grants::Capabilities::All,
+            ..crate::local_trust::OwnerSession::browser()
+        }
+    }
+
     use super::*;
 
     fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
@@ -918,7 +930,7 @@ mod tests {
             local: local.parse().unwrap(),
         }));
         if session {
-            ext.insert(crate::local_trust::OwnerSession::browser());
+            ext.insert(frame());
         }
         ext
     }
@@ -944,7 +956,10 @@ mod tests {
         ]);
         assert!(!Identity::from_parts(&forged, &parts(lo.0, lo.1, false), "tok").is_owner());
         // Another origin's request carrying the session's cookie.
-        let elsewhere = headers(&[("host", "localhost:7480"), ("sec-fetch-site", "same-site")]);
+        let elsewhere = headers(&[
+            ("host", "localhost:7480"),
+            ("origin", "http://7q3k9mzx2b4t.localhost:7480"),
+        ]);
         assert!(!Identity::from_parts(&elsewhere, &parts(lo.0, lo.1, true), "tok").is_owner());
         // Another machine on the LAN replaying the cookie.
         let lan = ("192.168.1.30:50000", "192.168.1.20:7480");
@@ -979,7 +994,7 @@ mod tests {
         );
         // No connection info at all.
         let mut none = axum::http::Extensions::new();
-        none.insert(crate::local_trust::OwnerSession::browser());
+        none.insert(frame());
         assert!(!Identity::from_parts(&host("localhost:7480"), &none, "tok").is_owner());
     }
 
@@ -995,13 +1010,14 @@ mod tests {
             ext.insert(mark);
             Identity::from_parts(&headers(&[("host", "localhost:7480")]), &ext, "tok")
         };
-        let frame = of(OwnerSession::browser());
+        let frame = of(frame());
         assert_eq!(frame.browser, Browser::InProcess);
         assert!(frame.owner_browser() && frame.browser.may_answer() && !frame.token);
         let session = of(OwnerSession {
             session: Some("h".into()),
             owner: true,
             events: false,
+            capabilities: clax_core::grants::Capabilities::All,
         });
         assert_eq!(session.browser, Browser::Session);
         assert!(session.owner_browser() && session.browser.may_answer());

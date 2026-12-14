@@ -2355,7 +2355,7 @@ mod tests {
                 .unwrap();
         let p = clax_core::publish::validate(
             serde_json::from_value(serde_json::json!({
-                "title": "Doc",
+                "contract": "clax@1.0", "title": "Doc",
                 "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}
             }))
             .unwrap(),

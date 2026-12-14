@@ -73,12 +73,13 @@
 //!
 //! The entry is served with no block, its marker removed, when the routes'
 //! answers to the load would not be the shell's own ([`answers_as_shell`]):
-//! a `Host` the API refuses (a DNS name rebound to this machine), an owner
-//! browser session's cookie without its proof (every navigation of a local
-//! owner's browser: the shell sends the proof, a navigation cannot), and a
+//! a `Host` the API refuses (a DNS name rebound to this machine) and a
 //! load another site started (`Sec-Fetch-Site` `same-site` or `cross-site`,
 //! whose answers the routes refuse where the shell's same-origin `fetch`
-//! gets them).
+//! gets them). A navigation of a local owner's browser never reaches the
+//! page's handler: it carries the session's cookie and not its proof, the
+//! gate refuses it, and it is answered with the entry alone
+//! ([`super::app_for_the_refused`]).
 //!
 //! A cookie a route sets in its answer (`GET /api/viewers/me` reissuing a
 //! legacy viewer cookie) is set by the page.
@@ -203,25 +204,18 @@ const DROPPED: &[&str] = &[
 
 /// Whether the routes would answer the page load as they answer the shell's
 /// own `fetch` from the page it loads (see the module docs): the API's host
-/// rule holds (a hosted daemon's gate checked the host already), it carries
-/// no owner browser session's cookie without its proof, and no other site
-/// started it.
+/// rule holds (a hosted daemon's gate checked the host already) and no
+/// other site started it.
 pub fn answers_as_shell(headers: &HeaderMap, uri: &Uri, extensions: &Extensions) -> bool {
     let host_ok = clax_http::auth::request_host_allowed(headers, uri, extensions)
         || extensions
             .get::<clax_http::hosted::HostedRequest>()
             .is_some();
-    let unproven = extensions
-        .get::<clax_http::local_trust::UnprovenSession>()
-        .is_some()
-        && extensions
-            .get::<clax_http::local_trust::OwnerSession>()
-            .is_none();
     let started_elsewhere = matches!(
         headers.get("sec-fetch-site").map(HeaderValue::to_str),
         Some(Ok("same-site" | "cross-site")) | Some(Err(_))
     );
-    host_ok && !unproven && !started_elsewhere
+    host_ok && !started_elsewhere
 }
 
 /// The request the shell's `fetch` of `path` makes from the page that
@@ -547,7 +541,7 @@ mod tests {
     }
 
     #[test]
-    fn a_load_another_site_started_or_an_unproven_owner_gets_no_block() {
+    fn a_load_another_site_started_gets_no_block() {
         let uri: Uri = "/".parse().unwrap();
         let host = |extra: &[(&str, &str)]| {
             let mut h = headers(&[("host", "localhost:7481")]);

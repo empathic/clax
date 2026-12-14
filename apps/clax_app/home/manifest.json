@@ -1,6 +1,7 @@
 {
   "title": "Home",
   "icon": "home",
+  "contract": "clax@1.0",
   "capabilities": { "home": {}, "db": {} },
   "lineage": "l_wnceg6o3kdr4qxg2xo3be6bdlq",
   "dev_lineage": "l_2k6x7bvjozjmlf3hrgmbxnihgv",

@@ -422,6 +422,7 @@
     {
       "addresses": [],
       "files": [
+        "clax.json",
         "index.html"
       ],
       "if_version": 1,
@@ -432,6 +433,7 @@
         "<thread-1>"
       ],
       "files": [
+        "clax.json",
         "extra.css",
         "index.html"
       ],
@@ -585,6 +587,11 @@
           "blue": true,
           "files": [
             {
+              "bytes": 51,
+              "content_type": "application/json",
+              "path": "clax.json"
+            },
+            {
               "bytes": 19,
               "content_type": "text/css",
               "path": "extra.css"
@@ -604,7 +611,7 @@
       },
       "replied": [],
       "result": {
-        "content": "{\"calls\":[{\"code\":null,\"ok\":true,\"op\":\"files.read\"},{\"code\":null,\"ok\":true,\"op\":\"files.write\"},{\"code\":null,\"ok\":true,\"op\":\"draft.publish\"},{\"code\":null,\"ok\":true,\"op\":\"files.list\"}],\"logs\":[],\"published\":{\"version\":3},\"value\":{\"blue\":true,\"files\":[{\"bytes\":19,\"content_type\":\"text/css\",\"path\":\"extra.css\"},{\"bytes\":561,\"content_type\":\"text/html\",\"path\":\"index.html\"}],\"version\":3}}",
+        "content": "{\"calls\":[{\"code\":null,\"ok\":true,\"op\":\"files.read\"},{\"code\":null,\"ok\":true,\"op\":\"files.write\"},{\"code\":null,\"ok\":true,\"op\":\"draft.publish\"},{\"code\":null,\"ok\":true,\"op\":\"files.list\"}],\"logs\":[],\"published\":{\"version\":3},\"value\":{\"blue\":true,\"files\":[{\"bytes\":51,\"content_type\":\"application/json\",\"path\":\"clax.json\"},{\"bytes\":19,\"content_type\":\"text/css\",\"path\":\"extra.css\"},{\"bytes\":561,\"content_type\":\"text/html\",\"path\":\"index.html\"}],\"version\":3}}",
         "tool_use_id": "tu_2",
         "type": "tool_result"
       },

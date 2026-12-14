@@ -215,6 +215,7 @@ void main() {
       'artifact_id': null,
       'request': {
         'title': 'Todo',
+        'contract': 'clax@1.0',
         'note': 'Made it.',
         'files': {
           'index.html': {'content': page},
@@ -394,6 +395,7 @@ void main() {
     final data = plan.data! as Map;
     expect(data['artifact_id'], 'a1');
     expect(data['request'], {
+      'contract': 'clax@1.0',
       'note': 'Done.',
       'files': {
         'index.html': {'content': page},

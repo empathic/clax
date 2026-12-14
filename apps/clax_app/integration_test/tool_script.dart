@@ -45,8 +45,8 @@ button { margin: 0 16px; padding: 12px 20px; border: 0; border-radius: 10px; bac
 (async () => {
   const label = document.getElementById("t");
   const shown = document.getElementById("n");
-  const db = await window.claude.use("db");
-  if (!db) return;
+  if (!(await clax.db.available)) return;
+  const db = clax.db;
   const ref = db.doc("counter/c");
   let snap = await ref.get();
   if (!snap.exists) {

@@ -23,8 +23,12 @@ fn publish(st: &Store, id: Option<&ArtifactId>, html: &str) -> ArtifactId {
         "title": "Quarterly Review",
         "files": {"index.html": {"content": html, "encoding": "utf8"}}
     });
-    if let Some(id) = id {
-        req["if_version"] = st.get_artifact(id).unwrap().unwrap().current_version.into();
+    match id {
+        Some(id) => {
+            req["if_version"] = st.get_artifact(id).unwrap().unwrap().current_version.into();
+        }
+        // A new artifact declares its root contract; a later version carries it.
+        None => req["contract"] = "clax@1.0".into(),
     }
     let p = clax_core::publish::validate(serde_json::from_value(req).unwrap()).unwrap();
     let a = match id {

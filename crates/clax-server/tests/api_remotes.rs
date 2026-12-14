@@ -65,7 +65,7 @@ async fn three_versions(local: &TestServer) -> String {
         local,
         &aid,
         1,
-        json!({"files": files(&[("index.html", "<h1>v2</h1>")]), "label": "Second", "note": "Tightened"}),
+        json!({"contract": "clax@1.0", "files": files(&[("index.html", "<h1>v2</h1>")]), "label": "Second", "note": "Tightened"}),
         Some(&sid),
     )
     .await;
@@ -73,7 +73,7 @@ async fn three_versions(local: &TestServer) -> String {
         local,
         &aid,
         2,
-        json!({"files": {"index.html": {"content": "<h1>v3</h1>", "encoding": "utf8"}, "notes.txt": null}, "label": "Third"}),
+        json!({"contract": "clax@1.0", "files": {"index.html": {"content": "<h1>v3</h1>", "encoding": "utf8"}, "notes.txt": null}, "label": "Third"}),
         Some(&sid),
     )
     .await;
@@ -177,7 +177,7 @@ async fn a_push_publishes_every_version_with_its_authorship_and_later_ones_follo
         &local,
         &aid,
         3,
-        json!({"files": files(&[("index.html", "<h1>v4</h1>")]), "label": "Fourth"}),
+        json!({"contract": "clax@1.0", "files": files(&[("index.html", "<h1>v4</h1>")]), "label": "Fourth"}),
         None,
     )
     .await;
@@ -228,7 +228,7 @@ async fn a_push_is_refused_when_the_public_copy_moved_and_goes_new_or_onto_a_for
         &local,
         &aid,
         3,
-        json!({"files": files(&[("index.html", "<h1>mine</h1>")])}),
+        json!({"contract": "clax@1.0", "files": files(&[("index.html", "<h1>mine</h1>")])}),
         None,
     )
     .await;
@@ -362,7 +362,7 @@ async fn an_agents_push_waits_for_the_owners_approval_in_the_browser() {
         &local,
         &aid,
         3,
-        json!({"files": files(&[("index.html", "<h1>v4</h1>")])}),
+        json!({"contract": "clax@1.0", "files": files(&[("index.html", "<h1>v4</h1>")])}),
         Some(&sid),
     )
     .await;
@@ -557,7 +557,7 @@ async fn a_push_whose_answer_was_lost_is_answered_the_version_it_made() {
         .to_string();
     // The public Clax took the first push, but its answer never came back.
     let key = clax_server::public::version_key(&aid, 1, "new:-");
-    let body = json!({"title": "Plan", "files": files(&[("index.html", "<h1>v1</h1>")])});
+    let body = json!({"contract": "clax@1.0", "title": "Plan", "files": files(&[("index.html", "<h1>v1</h1>")])});
     let (s, first) = as_token(&public, &token, "/api/artifacts", body.clone(), Some(&key)).await;
     assert_eq!(s, 201, "{first}");
     let rid = first["artifact"]["id"].as_str().unwrap().to_string();
@@ -577,7 +577,7 @@ async fn a_push_whose_answer_was_lost_is_answered_the_version_it_made() {
         &local,
         &aid,
         1,
-        json!({"files": files(&[("index.html", "<h1>v2</h1>")])}),
+        json!({"contract": "clax@1.0", "files": files(&[("index.html", "<h1>v2</h1>")])}),
         None,
     )
     .await;
@@ -603,7 +603,7 @@ async fn a_push_whose_answer_was_lost_is_answered_the_version_it_made() {
         &public,
         &token,
         "/api/artifacts",
-        json!({"title": "X", "files": files(&[("index.html", "x")])}),
+        json!({"contract": "clax@1.0", "title": "X", "files": files(&[("index.html", "x")])}),
         Some(&key),
     )
     .await;
@@ -788,7 +788,7 @@ async fn a_pages_assets_are_uploaded_and_its_references_rewritten() {
         &local,
         &aid,
         1,
-        json!({"files": files(&[("index.html", &page)])}),
+        json!({"contract": "clax@1.0", "files": files(&[("index.html", &page)])}),
         None,
     )
     .await;
@@ -826,7 +826,7 @@ async fn a_pages_assets_are_uploaded_and_its_references_rewritten() {
         &local,
         &aid,
         2,
-        json!({"files": files(&[("index.html", &format!("{page}<p>2</p>"))])}),
+        json!({"contract": "clax@1.0", "files": files(&[("index.html", &format!("{page}<p>2</p>"))])}),
         None,
     )
     .await;
@@ -896,7 +896,7 @@ async fn a_refused_automatic_push_reaches_the_owners_inbox() {
         &local,
         &aid,
         3,
-        json!({"files": files(&[("index.html", "<h1>mine</h1>")])}),
+        json!({"contract": "clax@1.0", "files": files(&[("index.html", "<h1>mine</h1>")])}),
         None,
     )
     .await;
@@ -941,7 +941,7 @@ async fn an_approval_pushes_the_versions_the_owner_was_asked_about() {
         &local,
         &aid,
         3,
-        json!({"files": files(&[("index.html", "<h1>v4</h1>")])}),
+        json!({"contract": "clax@1.0", "files": files(&[("index.html", "<h1>v4</h1>")])}),
         Some(&sid),
     )
     .await;
@@ -1204,4 +1204,254 @@ async fn a_clax_app_sign_in_names_its_kind_to_the_remote() {
         .unwrap()
         .unwrap();
     assert!(!public.ts.store.is_person_device_grant(&gid).unwrap());
+}
+
+/// The files of version `n` of public artifact `rid`, each path's text.
+fn public_files(public: &Public, rid: &str, n: u32) -> std::collections::BTreeMap<String, String> {
+    let id = ArtifactId::parse(rid).unwrap();
+    let v = public.ts.store.get_version(&id, n).unwrap().unwrap();
+    v.files
+        .keys()
+        .map(|p| {
+            let (bytes, _) = public.ts.store.read_file(&id, n, p).unwrap().unwrap();
+            (p.clone(), String::from_utf8(bytes).unwrap())
+        })
+        .collect()
+}
+
+/// A page whose history predates root contracts goes public whole: a
+/// version that names no root is served there as it is here, under the
+/// legacy root, which the public copy names.
+#[tokio::test]
+async fn a_public_copy_holds_a_pages_legacy_versions_under_the_legacy_root() {
+    let public = Public::new().await;
+    let local = TestServer::spawn().await;
+    connect(&local, &public).await;
+    // A page whose versions 1 and 2 were published before root contracts.
+    let aid = local
+        .publish(
+            "Plan",
+            &[("index.html", "<h1>v1</h1>"), ("old.txt", "legacy")],
+        )
+        .await["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    version(
+        &local,
+        &aid,
+        1,
+        json!({"contract": "clax@1.0", "files": files(&[("index.html", "<h1>v2</h1>")])}),
+        None,
+    )
+    .await;
+    let id = ArtifactId::parse(&aid).unwrap();
+    local.store.make_legacy_for_test(&id, 1);
+    local.store.make_legacy_for_test(&id, 2);
+    let push = format!("/api/artifacts/{aid}/push");
+    let (s, v) = owner_post(&local, &push, json!({})).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(
+        v["pushed"],
+        json!([{"n": 1, "remote_n": 1}, {"n": 2, "remote_n": 2}]),
+        "{v}"
+    );
+    let rid = v["link"]["remote_artifact_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let pid = ArtifactId::parse(&rid).unwrap();
+    let stored = || {
+        public
+            .ts
+            .store
+            .get_artifact(&pid)
+            .unwrap()
+            .unwrap()
+            .contract_version
+    };
+    for n in [1, 2] {
+        let got = public_files(&public, &rid, n);
+        assert_eq!(got["old.txt"], "legacy", "{got:?}");
+        assert!(
+            got["clax.json"].contains("\"contract\": \"claude@0.3\""),
+            "v{n}: {got:?}"
+        );
+    }
+    assert_eq!(stored(), "0.3.0");
+    // Version 3 names clax@1.0 and drops old.txt: the public copy follows.
+    version(
+        &local,
+        &aid,
+        2,
+        json!({"contract": "clax@1.0", "files": {"index.html": {"content": "<h1>v3</h1>", "encoding": "utf8"}, "old.txt": null}}),
+        None,
+    )
+    .await;
+    let (s, v) = owner_post(&local, &push, json!({})).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["pushed"], json!([{"n": 3, "remote_n": 3}]), "{v}");
+    let got = public_files(&public, &rid, 3);
+    assert_eq!(
+        got.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["clax.json", "index.html"]
+    );
+    assert!(
+        got["clax.json"].contains("\"contract\": \"clax@1.0\""),
+        "{got:?}"
+    );
+    assert_eq!(stored(), "clax@1.0");
+    // A restored legacy version goes up too, legacy there as here.
+    let (s, v) = post(
+        &local,
+        &format!("/api/artifacts/{aid}/versions:restore"),
+        json!({"version": 1, "if_version": 3}),
+    )
+    .await;
+    assert_eq!(s, 201, "{v}");
+    let (s, v) = owner_post(&local, &push, json!({})).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["pushed"], json!([{"n": 4, "remote_n": 4}]), "{v}");
+    let got = public_files(&public, &rid, 4);
+    assert_eq!(got["index.html"], "<h1>v1</h1>");
+    assert!(
+        got["clax.json"].contains("\"contract\": \"claude@0.3\""),
+        "{got:?}"
+    );
+    assert_eq!(stored(), "0.3.0");
+    let (s, v) = owner_post(&local, &push, json!({})).await;
+    assert_eq!((s, &v["pushed"]), (200, &json!([])), "{v}");
+}
+
+#[tokio::test]
+async fn an_apps_legacy_version_is_published_under_the_legacy_root() {
+    let public = Public::new().await;
+    let local = TestServer::spawn().await;
+    connect(&local, &public).await;
+    let aid = local.publish("App", &[("index.html", "<h1>v1</h1>")]).await["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    local
+        .store
+        .make_legacy_for_test(&ArtifactId::parse(&aid).unwrap(), 1);
+    let (s, v) = owner_post(
+        &local,
+        &format!("/api/artifacts/{aid}/push"),
+        json!({"mode": "app", "version": 1}),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    let rid = v["link"]["remote_artifact_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let got = public_files(&public, &rid, 1);
+    assert!(
+        got["clax.json"].contains("\"contract\": \"claude@0.3\""),
+        "{got:?}"
+    );
+}
+
+/// A public copy is made from a version's own files, `clax.json` among
+/// them: the declaration each public version carries is its own, whatever
+/// the page declares now.
+#[tokio::test]
+async fn a_push_sends_each_version_under_its_own_declaration() {
+    let public = Public::new().await;
+    let local = TestServer::spawn().await;
+    connect(&local, &public).await;
+    let manifest = |caps: Value| json!({"contract": "clax@1.0", "capabilities": caps}).to_string();
+    let (one, two) = (
+        manifest(json!({"db": {}})),
+        manifest(json!({"db": {}, "user": {}})),
+    );
+    let aid = local
+        .publish(
+            "Plan",
+            &[("index.html", "<h1>v1</h1>"), ("clax.json", &one)],
+        )
+        .await["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    version(
+        &local,
+        &aid,
+        1,
+        json!({"files": files(&[("index.html", "<h1>v2</h1>"), ("clax.json", &two)])}),
+        None,
+    )
+    .await;
+    let push = format!("/api/artifacts/{aid}/push");
+    let (s, v) = owner_post(&local, &push, json!({})).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(
+        v["pushed"],
+        json!([{"n": 1, "remote_n": 1}, {"n": 2, "remote_n": 2}]),
+        "{v}"
+    );
+    let rid = v["link"]["remote_artifact_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(public_files(&public, &rid, 1)["clax.json"], one);
+    assert_eq!(public_files(&public, &rid, 2)["clax.json"], two);
+    let id = ArtifactId::parse(&rid).unwrap();
+    assert_eq!(
+        public.ts.store.version_capabilities(&rid, 1).unwrap(),
+        json!({"db": {}})
+    );
+    assert_eq!(
+        public
+            .ts
+            .store
+            .get_artifact(&id)
+            .unwrap()
+            .unwrap()
+            .capabilities,
+        json!({"db": {}, "user": {}})
+    );
+    // An app's public copy made from an earlier version declares that
+    // version's capabilities too.
+    let (s, v) = owner_post(&local, &push, json!({"mode": "new"})).await;
+    assert_eq!(s, 200, "{v}");
+    let other = TestServer::spawn().await;
+    connect(&other, &public).await;
+    let aid = other
+        .publish("App", &[("index.html", "<h1>v1</h1>"), ("clax.json", &one)])
+        .await["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    version(
+        &other,
+        &aid,
+        1,
+        json!({"files": files(&[("index.html", "<h1>v2</h1>"), ("clax.json", &two)])}),
+        None,
+    )
+    .await;
+    let (s, v) = owner_post(
+        &other,
+        &format!("/api/artifacts/{aid}/push"),
+        json!({"mode": "app", "version": 1}),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    let rid = v["link"]["remote_artifact_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let id = ArtifactId::parse(&rid).unwrap();
+    assert_eq!(
+        public
+            .ts
+            .store
+            .get_artifact(&id)
+            .unwrap()
+            .unwrap()
+            .capabilities,
+        json!({"db": {}})
+    );
 }

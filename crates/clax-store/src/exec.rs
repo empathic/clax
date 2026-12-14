@@ -1362,14 +1362,17 @@ mod tests {
     async fn shutdown_drains_queued_calls_and_refuses_new_ones() {
         let (_d, st) = store();
         let st = Arc::new(st);
+        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let go = Arc::new((Mutex::new(false), Condvar::new()));
         let n = readers(&st).max() * 3;
         let calls: Vec<_> = (0..n)
             .map(|_| {
-                let (st, done, go) = (st.clone(), done.clone(), go.clone());
+                let (st, started, done, go) =
+                    (st.clone(), started.clone(), done.clone(), go.clone());
                 tokio::spawn(async move {
                     st.call(move |s| {
+                        started.fetch_add(1, Ordering::SeqCst);
                         let (open, opened) = &*go;
                         let mut g = lock(open);
                         while !*g {
@@ -1383,9 +1386,14 @@ mod tests {
                 })
             })
             .collect();
-        // Every call is queued (holds a slot) before the drain starts; none
-        // finishes before `go`.
-        let queued = || workers(&st).map_or(0, |w| QUEUE_CAPACITY - w.slots.available_permits());
+        // Every call is in the queue or running before the drain starts;
+        // none finishes before `go`. A call holds its slot a moment before
+        // it is queued, and a drain that closes the pool in that moment
+        // refuses it, so the slots taken do not say every call is queued.
+        let queued = || {
+            workers(&st).map_or(0, |w| lock(&w.shared.queue).tasks.len())
+                + started.load(Ordering::SeqCst)
+        };
         crate::test_util::until("every call queued", || queued() == n).await;
         // A thread of its own, not tokio's blocking pool: a shutdown that
         // hangs fails this test instead of hanging the runtime's exit.
@@ -1659,13 +1667,14 @@ mod tests {
                 })
             })
             .collect();
-        // `cap` calls run and two wait behind them, each holding a slot.
+        // `cap` calls run and two wait in the queue behind them. (A call
+        // holds its slot a moment before it is queued, so the slots taken
+        // would not say they are queued.)
         for _ in 0..cap {
             started.recv().await.unwrap();
         }
-        let queued =
-            || workers(&st).map_or(0, |w| QUEUE_CAPACITY - w.bulk_slots.available_permits());
-        while queued() < cap + 2 {
+        let queued = || workers(&st).map_or(0, |w| lock(&w.shared.queue).bulk.len());
+        while queued() < 2 {
             tokio::task::yield_now().await;
         }
         // A thread of its own, not tokio's blocking pool: a shutdown that

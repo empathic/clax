@@ -279,7 +279,7 @@ async fn people_guests_and_agents_apply_tags_only_where_they_administer() {
             "POST",
             "/api/artifacts",
             Some(&w.sam_session),
-            Some(json!({"title": "Sam's", "files": {"index.html": {"content": "<p>s", "encoding": "utf8"}}})),
+            Some(json!({"contract": "clax@1.0", "title": "Sam's", "files": {"index.html": {"content": "<p>s", "encoding": "utf8"}}})),
         )
         .await;
     let (s, v) = json_of(res).await;
@@ -812,7 +812,7 @@ async fn a_persons_agent_without_update_tags_not_even_its_own_persons_artifact()
             "POST",
             "/api/artifacts",
             Some(&w.sam_session),
-            Some(json!({"title": "Sam's", "files": {"index.html": {"content": "<p>s", "encoding": "utf8"}}})),
+            Some(json!({"contract": "clax@1.0", "title": "Sam's", "files": {"index.html": {"content": "<p>s", "encoding": "utf8"}}})),
         )
         .await;
     let (s, v) = json_of(res).await;

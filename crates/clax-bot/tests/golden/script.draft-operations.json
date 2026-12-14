@@ -242,6 +242,11 @@
       "files.list": {
         "returned": [
           {
+            "bytes": 51,
+            "content_type": "application/json",
+            "path": "clax.json"
+          },
+          {
             "bytes": 561,
             "content_type": "text/html",
             "path": "index.html"
@@ -333,6 +338,6 @@
       }
     }
   },
-  "content_bytes": 6561,
+  "content_bytes": 6627,
   "is_error": null
 }

@@ -359,7 +359,7 @@ fn a_cancelled_feedback_poll_takes_no_batch() {
             "POST",
             "/api/artifacts",
             &[json_body[0], ("x-clax-session", &sid)],
-            json!({"title": "t", "files": {"index.html": {"content": "<title>t</title>runs", "encoding": "utf8"}}})
+            json!({"contract": "clax@1.0", "title": "t", "files": {"index.html": {"content": "<title>t</title>runs", "encoding": "utf8"}}})
                 .to_string()
                 .as_bytes(),
         ),

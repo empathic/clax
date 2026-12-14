@@ -1416,7 +1416,7 @@ async fn every_thread_of_every_artifact_needs_the_token() {
     assert_eq!(g["artifact_id"], aid.as_str());
     assert_eq!(g["title"], "Quarterly Review");
     assert_eq!(g["current_version"], 1);
-    assert_eq!(g["files"], json!(["index.html"]));
+    assert_eq!(g["files"], json!(["clax.json", "index.html"]));
     assert_eq!(g["threads"].as_array().unwrap().len(), 1);
     assert_eq!(g["threads"][0]["id"], second["id"]);
     assert!(

@@ -491,6 +491,11 @@ mod tests {
         person: Option<&str>,
         by_page: bool,
     ) -> clax_core::publish::ValidatedPublish {
+        let mut v = v;
+        // Declared as every new version is, unless a clax.json sent declares.
+        if v["contract"].is_null() && v["files"].get("clax.json").is_none() {
+            v["contract"] = json!("clax@1.0");
+        }
         let req: PublishRequest = serde_json::from_value(v).unwrap();
         let mut p = validate(req).unwrap();
         p.person = person.map(str::to_string);
@@ -854,7 +859,7 @@ mod tests {
         // A page's write: the browser's viewer and the page's publisher.
         let page = w.st.create_artifact(
             DAEMON,
-            request(json!({"title": "db", "capabilities": {"db": {}}, "files": files(&[("index.html", "<p/>")])}), Some(&w.sam), false),
+            request(json!({"contract": "clax@1.0", "title": "db", "capabilities": {"db": {}}, "files": files(&[("index.html", "<p/>")])}), Some(&w.sam), false),
             None,
         ).unwrap().0;
         let page = ArtifactId::parse(&page.id).unwrap();
@@ -1809,21 +1814,21 @@ mod tests {
         let mut wr = json!({"key": "k", "message": "m"});
         working(&mut wr);
         assert_eq!(wr, json!({"key": "k", "message": null, "withheld": true}));
-        let mut v = json!({"n": 2, "label": "L", "note": "N", "content_sha256": "sha256:ab",
+        let mut v = json!({"contract": "clax@1.0", "n": 2, "label": "L", "note": "N", "content_sha256": "sha256:ab",
                            "files": {"index.html": {}, "a.css": {}, "b.css": {}}});
         version_text(&mut v);
         version_files(&mut v, &["a.css", "b.css", "gone.css"]);
         assert_eq!(
             v,
-            json!({"n": 2, "label": null, "note": null, "content_sha256": null,
+            json!({"contract": "clax@1.0", "n": 2, "label": null, "note": null, "content_sha256": null,
                    "files": {"index.html": {}}, "files_withheld": 2})
         );
         // None withheld: the manifest hash names nothing withheld.
-        let mut v = json!({"n": 1, "content_sha256": "sha256:ab", "files": {"index.html": {}}});
+        let mut v = json!({"contract": "clax@1.0", "n": 1, "content_sha256": "sha256:ab", "files": {"index.html": {}}});
         version_files(&mut v, &[]);
         assert_eq!(
             v,
-            json!({"n": 1, "content_sha256": "sha256:ab", "files": {"index.html": {}}, "files_withheld": 0})
+            json!({"contract": "clax@1.0", "n": 1, "content_sha256": "sha256:ab", "files": {"index.html": {}}, "files_withheld": 0})
         );
         assert_eq!(
             document("notes/1", 3, &authors),
@@ -1859,7 +1864,7 @@ mod tests {
             .create_artifact(
                 DAEMON,
                 request(
-                    json!({"title": "db", "capabilities": {"db": {}},
+                    json!({"contract": "clax@1.0", "title": "db", "capabilities": {"db": {}},
                        "files": files(&[("index.html", "<script src=app.js></script>"), ("app.js", "MIA")])}),
                     Some(&w.mia),
                     false,
@@ -1992,7 +1997,7 @@ mod tests {
         // Sam's agent sets the title in v2; the owner's v3 leaves it.
         let cur = a().current_version;
         let mut req = request(
-            json!({"if_version": cur, "title": "SAM", "files": files(&[("index.html", "<p>s</p>")])}),
+            json!({"contract": "clax@1.0", "if_version": cur, "title": "SAM", "files": files(&[("index.html", "<p>s</p>")])}),
             Some(&w.sam),
             false,
         );

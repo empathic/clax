@@ -11,6 +11,9 @@
 //! - `clax-fleet status`: which process runs which instance, across the
 //!   fleet, from each shard's `/status`.
 
+// Links the coverage instrumentation's runtime into the binary.
+#[cfg(feature = "antithesis")]
+use antithesis_instrumentation as _;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -155,6 +158,8 @@ struct Status {
 }
 
 fn main() -> std::process::ExitCode {
+    #[cfg(feature = "antithesis")]
+    antithesis_sdk::antithesis_init();
     clax_core::set_build_commit(env!("CLAX_BUILD_COMMIT"));
     let cli = Cli::parse();
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()

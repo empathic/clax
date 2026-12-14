@@ -49,6 +49,7 @@ void main() {
   Future<String> makeApp() async {
     final made = await me.api.createArtifact(
       PublishRequest(
+        contract: appContract,
         title: 'Plant log',
         icon: 'leaf',
         entries: {'index.html': FileEntry.text('<p>v1</p>')},
@@ -178,6 +179,21 @@ void main() {
       );
       expect(remote.copies, isEmpty);
     });
+  });
+
+  test('a version that names no root contract is not pushed', () async {
+    final aid = me.api.seedArtifact('Old', {'index.html': '<p>old</p>'});
+    final out = await publisher().publish(aid, version: 1);
+    expect(
+      out,
+      isA<Refused>().having(
+        (r) => r.message,
+        'message',
+        contains('change the app once'),
+      ),
+    );
+    expect(remote.calls.where((c) => c != 'remotes'), isEmpty);
+    expect(remote.copies, isEmpty);
   });
 
   test('publish_exports_pushes_uploads_and_links', () async {

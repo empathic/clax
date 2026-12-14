@@ -664,7 +664,7 @@ async fn a_persons_agent_serves_only_its_persons_clax_unrestricted_once_they_app
             "POST",
             "/api/artifacts",
             Some(&sid),
-            Some(json!({"title": "Sam's", "files": {"index.html": {"content": "<p>s</p>", "encoding": "utf8"}}})),
+            Some(json!({"contract": "clax@1.0", "title": "Sam's", "files": {"index.html": {"content": "<p>s</p>", "encoding": "utf8"}}})),
         )
         .await;
     assert_eq!(res.status(), 201);
@@ -807,7 +807,7 @@ async fn draft_artifact(ts: &TestServer, of: Option<&str>, inherit_net: bool) ->
     let res = ts
         .authed(ts.client.post(format!("{}/api/drafts", ts.base)))
         .json(
-            &json!({"of": of, "title": "Draft", "inherit_net": inherit_net,
+            &json!({"of": of, "contract": "clax@1.0", "title": "Draft", "inherit_net": inherit_net,
                       "files": {"index.html": "<p>draft</p>"}}),
         )
         .send()

@@ -190,7 +190,7 @@ export default {
     const named = await fetch(`${d.base}/api/viewers/me`, { method: "PUT", headers: { cookie: ownerCookie(d.base, d.token), origin: d.base, "content-type": "application/json" }, body: JSON.stringify({ display_name: "Alex" }) });
     if (!named.ok) throw new Error(`naming the owner: ${named.status} ${await named.text()}`);
     const seeded = readFileSync(new URL("../seed/checklist.html", import.meta.url), "utf8");
-    for (const title of ["Launch checklist", "Q4 roadmap", "Press kit"]) await publishWith(d.base, d.token, title, seeded.replace("<title>Launch checklist</title>", `<title>${title}</title>`), {});
+    for (const title of ["Launch checklist", "Q4 roadmap", "Press kit"]) await publishWith(d.base, d.token, title, seeded.replace("<title>Launch checklist</title>", `<title>${title}</title>`), {}, "clax@1.0");
 
     const page = await stage.newCamera();
     // The gallery's haiku is picked with Math.random each visit

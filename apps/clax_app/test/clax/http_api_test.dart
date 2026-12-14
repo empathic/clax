@@ -1273,6 +1273,7 @@ void main() {
           },
         });
         final d = await api.createDraft(
+          contract: appContract,
           of: aid,
           title: 'Runs',
           capabilities: {'db': <String, Object?>{}},
@@ -1284,6 +1285,7 @@ void main() {
           'of': aid,
           'title': 'Runs',
           'capabilities': {'db': <String, Object?>{}},
+          'contract': 'clax@1.0',
           'files': {'index.html': '<p>draft</p>'},
         });
         expect(
@@ -1303,11 +1305,12 @@ void main() {
           'docs_truncated': false,
         },
       });
-      final d = await api.createDraft(title: 'New', files: {'index.html': 'x'});
+      final d = await api.createDraft(contract: appContract, title: 'New', files: {'index.html': 'x'});
       expect(only('POST', '/api/drafts').json, {
         'of': null,
         'title': 'New',
         'capabilities': null,
+        'contract': 'clax@1.0',
         'files': {'index.html': 'x'},
       });
       expect(d.of, isNull);
@@ -2088,6 +2091,7 @@ void main() {
         },
       });
       final d = await api.createDraft(
+        contract: appContract,
         of: aid,
         title: 'Runs',
         entries: {
@@ -2101,6 +2105,7 @@ void main() {
         'of': aid,
         'title': 'Runs',
         'capabilities': null,
+        'contract': 'clax@1.0',
         'files': {
           'index.html': {'content': '<p>v2</p>', 'encoding': 'utf8'},
           'a.png': {

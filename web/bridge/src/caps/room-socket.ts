@@ -68,16 +68,16 @@ export function originRoom(client: Pick<OriginClient, "socket" | "call">, shell:
   const whoami = () => client.call("user", "whoami", []).then(w => whoKey(w as Who), () => null);
 
   function failWaiters(message: string) {
-    for (const w of waiting.values()) { clearTimeout(w.timer); w.reject(new CapabilityError("upstream_error", message)); }
+    for (const w of waiting.values()) { clearTimeout(w.timer); w.reject(new CapabilityError("upstream_error", message, {}, "room")); }
     waiting.clear();
   }
 
   function request(msg: Record<string, unknown>): Promise<Frame> {
-    if (!ws || !isOpen) return Promise.reject(new CapabilityError("upstream_error", "the room is not connected"));
+    if (!ws || !isOpen) return Promise.reject(new CapabilityError("upstream_error", "the room is not connected", {}, "room"));
     const id = ++seq;
     const s = ws;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { waiting.delete(id); reject(new CapabilityError("upstream_error", "the room did not answer within 10 s")); }, ACK_TIMEOUT_MS);
+      const timer = setTimeout(() => { waiting.delete(id); reject(new CapabilityError("upstream_error", "the room did not answer within 10 s", {}, "room")); }, ACK_TIMEOUT_MS);
       waiting.set(id, { resolve, reject, timer });
       s.send(JSON.stringify({ ...msg, id }));
     });
@@ -99,7 +99,7 @@ export function originRoom(client: Pick<OriginClient, "socket" | "call">, shell:
       // A spectator's emit (spec 2026-10-11-clax-dev-hosted-design §16.1)
       // is the contract's transient `upstream_error`.
       if (f.t === "ack") w.resolve(f);
-      else w.reject(new CapabilityError(f.code === "spectator" ? "upstream_error" : String(f.code), String(f.message)));
+      else w.reject(new CapabilityError(f.code === "spectator" ? "upstream_error" : String(f.code), String(f.message), {}, "room"));
       return;
     }
     const { t, ...data } = f;

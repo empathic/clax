@@ -40,11 +40,13 @@ Future<WrittenBundle> sampleBundle({
   List<SeedDoc> seed = const [],
   Map<String, Object?>? capabilities,
   Map<String, BundleFile>? files,
+  String contract = 'clax@1.0',
 }) => BundleWriter.write(
   lineage: lineage,
   version: 3,
   title: 'Plant log',
   iconWord: 'leaf',
+  contract: contract,
   capabilities:
       capabilities ??
       {
@@ -57,16 +59,20 @@ Future<WrittenBundle> sampleBundle({
   authorName: 'Alex',
 );
 
-/// A valid manifest's JSON for [files] (path to bytes) and [seed].
+/// A valid manifest's JSON for [files] (path to bytes) and [seed]: format
+/// 2 naming [contract], or with none a format-1 manifest from before root
+/// contracts.
 Map<String, Object?> manifestJson(
   Map<String, Uint8List> files, {
   Map<String, Object?>? seed,
+  String? contract,
 }) => {
-  'format': 1,
+  'format': contract == null ? 1 : 2,
   'lineage': lineage,
   'version': 1,
   'title': 'T',
   'icon': {'svg': null, 'word': null},
+  'contract': ?contract,
   'capabilities': <String, Object?>{},
   'kit': null,
   'files': {
@@ -83,8 +89,9 @@ Map<String, Object?> manifestJson(
 };
 
 /// A bundle made by hand: [manifest] encoded as given (pretty JSON),
-/// signed by [keySeed] (its `author.key` set to match unless [keepKey]),
-/// then zipped with [files] under `files/` and [extra] entries after them.
+/// signed by [signer] or else [keySeed] (its `author.key` set to match
+/// unless [keepKey]), then zipped with [files] under `files/` and [extra]
+/// entries after them.
 Future<Uint8List> craft(
   Map<String, Object?> manifest,
   Map<String, Uint8List> files, {
@@ -93,12 +100,14 @@ Future<Uint8List> craft(
   bool keepKey = false,
   String? signature,
   bool deflate = false,
+  List<int>? signer,
 }) async {
+  final seed = signer ?? keySeed;
   if (!keepKey) {
-    (manifest['author']! as Map)['key'] = await publicKeyFromSeed(keySeed);
+    (manifest['author']! as Map)['key'] = await publicKeyFromSeed(seed);
   }
   final mbytes = b('${const JsonEncoder.withIndent('  ').convert(manifest)}\n');
-  final sig = signature ?? await signManifest(mbytes, keySeed);
+  final sig = signature ?? await signManifest(mbytes, seed);
   return BundleWriter.zip([
     ZipEntry('manifest.json', mbytes, deflate: deflate),
     ZipEntry('manifest.sig', b(sig)),

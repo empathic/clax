@@ -40,7 +40,7 @@ fn obj(v: Value) -> Option<Map<String, Value>> {
 
 async fn artifact(ts: &TestServer, caps: Value) -> String {
     let res = ts
-        .post_json("/api/artifacts", json!({"title": "T", "capabilities": caps, "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}}))
+        .post_json("/api/artifacts", json!({"contract": "clax@1.0", "title": "T", "capabilities": caps, "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}}))
         .await;
     res.json::<Value>().await.unwrap()["artifact"]["id"]
         .as_str()

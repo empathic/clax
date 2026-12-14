@@ -26,6 +26,7 @@ void main() {
   Future<String> makeApp() async {
     final r = await me.api.createArtifact(
       PublishRequest(
+        contract: appContract,
         title: 'Plant Log!',
         icon: 'leaf',
         capabilities: {
@@ -45,6 +46,34 @@ void main() {
     );
     return r.artifact.id;
   }
+
+  test('an export carries the exported version\'s own root, and a version '
+      'that names none is refused', () async {
+    final aid = await makeApp();
+    await me.api.publish(
+      aid,
+      PublishRequest(
+        ifVersion: 1,
+        contract: 'clax@1.1',
+        entries: {'index.html': FileEntry.text('<p>two</p>')},
+      ),
+    );
+    expect((await me.api.getArtifact(aid)).artifact.contract, 'clax@1.1');
+    final v1 = await me.exporter.export(aid, version: 1);
+    expect((await BundleReader.read(v1.bytes)).manifest.contract, 'clax@1.0');
+    final v2 = await me.exporter.export(aid, version: 2);
+    expect((await BundleReader.read(v2.bytes)).manifest.contract, 'clax@1.1');
+
+    final old = me.api.seedArtifact('Old', {'index.html': '<p>old</p>'});
+    await expectLater(
+      me.exporter.export(old),
+      throwsA(
+        isA<BundleFailure>()
+            .having((f) => f.code, 'code', 'contract_required')
+            .having((f) => f.message, 'message', contains('change the app once')),
+      ),
+    );
+  });
 
   test('bundleSlug', () {
     expect(bundleSlug('Plant Log!'), 'plant-log');

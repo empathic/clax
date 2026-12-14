@@ -6,8 +6,9 @@
 #                             "## Runtime capabilities"
 #   runtime-capabilities.md   docs/contract.md "## Runtime capabilities" up to
 #                             "## Runtime capabilities in detail"
-#   db.d.ts                   web/contract/0.2.61/db.d.ts
-#   clax-extensions.d.ts      web/contract/clax-extensions.d.ts
+#   <name>.d.ts               web/contract/<name>/1.0/<name>.d.ts, for each
+#                             name of $types: the root contract (clax) and
+#                             the capabilities an app's pages use
 #
 # Usage: scripts/sync-app-prompt.sh [--check]
 #   --check  writes nothing; exits 1 with a diff when a copy differs.
@@ -48,12 +49,17 @@ section() {
     }
 }
 
+# The contract 1.0 type definitions the prompt carries, in its order
+# (apps/clax_app/lib/agent/prompt.dart, PromptBuilder.contractTypes).
+types="clax db home net shell notify share file camera location"
+
 section "## Page contract" "## Runtime capabilities" > "$tmp/page-contract.md"
 section "## Runtime capabilities" "## Runtime capabilities in detail" > "$tmp/runtime-capabilities.md"
-cat "$root/web/contract/0.2.61/db.d.ts" > "$tmp/db.d.ts"
-cat "$root/web/contract/clax-extensions.d.ts" > "$tmp/clax-extensions.d.ts"
-
-files="page-contract.md runtime-capabilities.md db.d.ts clax-extensions.d.ts"
+files="page-contract.md runtime-capabilities.md"
+for t in $types; do
+    cat "$root/web/contract/$t/1.0/$t.d.ts" > "$tmp/$t.d.ts"
+    files="$files $t.d.ts"
+done
 
 if [ "$check" -eq 1 ]; then
     status=0

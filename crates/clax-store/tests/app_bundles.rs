@@ -18,6 +18,7 @@ fn store() -> (tempfile::TempDir, Store) {
 
 fn page(body: &str, if_version: Option<u32>) -> clax_core::publish::ValidatedPublish {
     let req: PublishRequest = serde_json::from_value(serde_json::json!({
+        "contract": "clax@1.0",
         "title": "Tide Clock",
         "if_version": if_version,
         "files": {"index.html": {"content": body, "encoding": "utf8"}}

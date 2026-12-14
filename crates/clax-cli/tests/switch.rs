@@ -4,16 +4,23 @@
 use assert_cmd::Command;
 use clax_testkit::{HANG, recv_within};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
-use std::process::Child;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Mutex};
 
+/// A stand-in daemon (see [`fake_daemon`]).
 struct Fake {
     port: u16,
-    child: Arc<Mutex<Child>>,
-    shutdown_seen: Arc<AtomicBool>,
+    /// Written once it took a shutdown request.
+    seen: PathBuf,
+    /// Its standard input: dropping it (with the test) ends the process.
+    _stdin: ChildStdin,
+}
+
+impl Fake {
+    fn shutdown_seen(&self) -> bool {
+        self.seen.exists()
+    }
 }
 
 /// A test's scratch home. Dropping it (when the test ends, passing or
@@ -36,56 +43,87 @@ impl Drop for Scratch {
     }
 }
 
-impl Drop for Fake {
-    fn drop(&mut self) {
-        let mut c = self.child.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = c.kill();
-        let _ = c.wait();
-    }
+/// The Python interpreter itself, for the fake's `#!` line (a version
+/// manager's `python3` shim would add a shell start-up to every start).
+fn python3() -> &'static str {
+    static PYTHON: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PYTHON.get_or_init(|| {
+        let out = std::process::Command::new("python3")
+            .args(["-c", "import sys; print(sys.executable)"])
+            .output()
+            .expect("python3 runs");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    })
 }
 
-/// A stand-in daemon of `version`: its PID is a `sleep` child, it answers
-/// `/healthz`, and on `POST /api/admin/shutdown` it closes its listener and
-/// kills the child, as a real daemon exits.
-fn fake_daemon(home: &std::path::Path, version: &str) -> Fake {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let child = Arc::new(Mutex::new(
-        std::process::Command::new("sleep")
-            .arg("60")
-            .spawn()
-            .unwrap(),
-    ));
-    let pid = child.lock().unwrap().id();
-    let seen = Arc::new(AtomicBool::new(false));
-    let (c2, s2, v) = (child.clone(), seen.clone(), version.to_string());
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut s) = stream else { continue };
-            let mut buf = [0u8; 2048];
-            let n = s.read(&mut buf).unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]).to_string();
-            let body = format!(r#"{{"version":"{v}","pid":{pid},"started_at":"s"}}"#);
-            let _ = write!(
-                s,
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            if req.starts_with("POST /api/admin/shutdown") {
-                s2.store(true, Ordering::SeqCst);
-                drop(s);
-                break;
-            }
-        }
-        // As a daemon's exit does, free the port before the PID is gone:
-        // the replacement binds once the PID has exited, and a port still
-        // held then would move it to the next one.
-        drop(listener);
-        let mut c = c2.lock().unwrap();
-        let _ = c.kill();
-        let _ = c.wait();
-    });
+/// The fake daemon's program: `<version> <seen>`. It prints the port it
+/// listens on, answers every request with its version and PID, and on
+/// `POST /api/admin/shutdown` writes `seen` and exits, which frees its port
+/// before its PID is gone, as a daemon's exit does. It exits too when its
+/// standard input closes.
+const FAKE_DAEMON: &str = r#"
+import os, socket, sys, threading
+version, seen = sys.argv[1], sys.argv[2]
+threading.Thread(target=lambda: (sys.stdin.read(), os._exit(0)), daemon=True).start()
+s = socket.socket()
+# As a daemon's listener does (tokio sets it): without it, the connections
+# it accepted linger in TIME_WAIT and refuse a bind on its port after it.
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", 0))
+s.listen(16)
+print(s.getsockname()[1], flush=True)
+body = ('{"version":"%s","pid":%d,"started_at":"s"}' % (version, os.getpid())).encode()
+head = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: %d\r\nconnection: close\r\n\r\n"
+while True:
+    c, _ = s.accept()
+    req = c.recv(2048)
+    c.sendall((head % len(body)).encode() + body)
+    c.close()
+    if req.startswith(b"POST /api/admin/shutdown"):
+        open(seen, "w").close()
+        os._exit(0)
+"#;
+
+/// A stand-in daemon of `version`, recorded in `home`'s `daemon.json`: a
+/// process of its own ([`FAKE_DAEMON`]) that answers `/healthz`, and on
+/// `POST /api/admin/shutdown` exits, as a real daemon does.
+///
+/// Its port is a socket of that process, never of this one: a listener
+/// this process made could be inherited by a child another test spawns at
+/// the same moment (on macOS a socket is made, then marked close-on-exec,
+/// and a spawn in between keeps it open in the child), which then holds
+/// the port after the fake lets it go, and a replacement takes the next.
+fn fake_daemon(home: &Path, version: &str) -> Fake {
     std::fs::create_dir_all(home).unwrap();
+    let dir = home.parent().unwrap();
+    let exe = clax_fake_exe::install(
+        &dir.join("fake-daemon"),
+        &format!("#!{}\n{FAKE_DAEMON}", python3()),
+    );
+    let seen = dir.join(format!("shutdown-seen-{version}"));
+    let mut child: Child = std::process::Command::new(exe)
+        .args([version, seen.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = BufReader::new(stdout).read_line(&mut line);
+        let _ = tx.send(line);
+    });
+    let port: u16 = recv_within("the fake daemon's port", &rx)
+        .trim()
+        .parse()
+        .expect("the fake daemon prints its port");
+    // Reaped as soon as it exits, so its PID is gone then.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
     let info = serde_json::json!({
         "port": port, "pid": pid, "token": "t", "started_at": "s",
         "bind": "127.0.0.1", "version": version,
@@ -93,8 +131,8 @@ fn fake_daemon(home: &std::path::Path, version: &str) -> Fake {
     std::fs::write(home.join("daemon.json"), info.to_string()).unwrap();
     Fake {
         port,
-        child,
-        shutdown_seen: seen,
+        seen,
+        _stdin: stdin,
     }
 }
 
@@ -125,7 +163,7 @@ fn serve_replaces_an_older_daemon_on_its_port() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(
-        fake.shutdown_seen.load(Ordering::SeqCst),
+        fake.shutdown_seen(),
         "the old daemon was asked to shut down"
     );
     let now = daemon_json(dir.path());
@@ -153,7 +191,7 @@ fn serve_keeps_a_newer_daemon() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(!fake.shutdown_seen.load(Ordering::SeqCst));
+    assert!(!fake.shutdown_seen());
     assert_eq!(daemon_json(dir.path())["version"], "999.0.0");
     drop(fake);
 }
@@ -235,10 +273,7 @@ fn serve_replaces_an_older_daemon_another_client_started_while_it_waited() {
     let fake = fake_daemon(&dir.path().join("ax"), "0.0.1");
     drop(held);
     let v = finish(serving);
-    assert!(
-        fake.shutdown_seen.load(Ordering::SeqCst),
-        "the older daemon was replaced"
-    );
+    assert!(fake.shutdown_seen(), "the older daemon was replaced");
     assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(v["port"].as_u64().unwrap(), u64::from(fake.port));
     clax(dir.path()).arg("stop").assert().success();
@@ -252,10 +287,7 @@ fn replace_waits_for_the_start_lock_and_keeps_a_daemon_another_client_put_in_pla
     // serve finds the older daemon and waits for the lock to replace it.
     let mut serving = serve_child(dir.path());
     wait_until_blocked_on_lock(dir.path(), &mut serving);
-    assert!(
-        !old.shutdown_seen.load(Ordering::SeqCst),
-        "nothing is stopped without the lock"
-    );
+    assert!(!old.shutdown_seen(), "nothing is stopped without the lock");
     // Meanwhile another client replaced it with a newer daemon.
     let newer = fake_daemon(&dir.path().join("ax"), "999.0.0");
     drop(held);
@@ -264,8 +296,8 @@ fn replace_waits_for_the_start_lock_and_keeps_a_daemon_another_client_put_in_pla
         v["version"], "999.0.0",
         "the daemon found under the lock is used"
     );
-    assert!(!old.shutdown_seen.load(Ordering::SeqCst));
-    assert!(!newer.shutdown_seen.load(Ordering::SeqCst));
+    assert!(!old.shutdown_seen());
+    assert!(!newer.shutdown_seen());
 }
 
 #[test]
@@ -364,10 +396,7 @@ fn serve_status_and_doctor_say_when_a_failed_upgrade_keeps_an_older_daemon() {
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{stderr}");
-    assert!(
-        !fake.shutdown_seen.load(Ordering::SeqCst),
-        "the held upgrade is not tried"
-    );
+    assert!(!fake.shutdown_seen(), "the held upgrade is not tried");
     for s in [
         "keeping clax daemon v0.0.1",
         &format!("to v{}", env!("CARGO_PKG_VERSION")),

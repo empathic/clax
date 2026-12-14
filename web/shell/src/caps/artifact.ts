@@ -34,6 +34,10 @@ export const PUBLISH_GAP_MS = 2_000;
 /** Most publishes of one artifact from one tab in any minute. */
 export const PUBLISH_PER_MINUTE = 10;
 export const NO_GESTURE = "publish from the viewer's own input in the page, never on load or a timer";
+/** The notice a writer is shown when their page's own publish is refused
+ * `contract_required`: the version it is served predates root contracts
+ * (a page made before them, or such a version restored). */
+export const LEGACY_SAVE = "This version predates page contracts, so the page cannot save a new version of itself from it: an agent must first move it to clax@1.0";
 export const SHELL_RECENT = `publish from the viewer's click in the page, not within ${SHELL_QUIET_MS / 1000} s of their input to the Clax window; ask them to click again`;
 
 const isHtml = (contentType: string) => contentType.split(";")[0].trim().toLowerCase() === "text/html";
@@ -154,6 +158,14 @@ export const artifactHandler: HandlerFactory = env => {
         }
         if (res.status === 413 || err.code === "file_too_large" || err.code === "body_too_large") throw new CapError("too_large", err.message ?? "too large");
         if (res.status === 401) throw new CapError("not_writer", "this view can see the page but cannot publish it");
+        // A page whose version declares no root contract (legacy) cannot make
+        // a new version of itself: every new version declares one. The
+        // writer is told what to do (the page's bridge gives a legacy page
+        // 0.3.0's `invalid_content`).
+        if (err.code === "contract_required") {
+          env.notice?.(LEGACY_SAVE);
+          throw new CapError("contract_required", err.message ?? "the new version would declare no root contract");
+        }
         if (res.status === 400) throw new CapError("invalid_content", err.message ?? "the daemon refused the page");
         throw new CapError("upstream_error", err.message ?? `HTTP ${res.status}`);
       } finally {

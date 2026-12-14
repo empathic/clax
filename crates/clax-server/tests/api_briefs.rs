@@ -202,7 +202,7 @@ async fn a_connected_person_starts_their_own_and_a_guest_or_a_reader_may_not() {
         .client
         .post(format!("{}{NEW}", ts.base))
         .header("cookie", ts.owner_cookie())
-        .header("sec-fetch-site", "cross-site")
+        .header("origin", "http://evil.example")
         .json(&brief("Nope"))
         .send()
         .await

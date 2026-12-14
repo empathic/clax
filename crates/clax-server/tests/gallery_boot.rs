@@ -357,6 +357,88 @@ async fn a_host_the_api_refuses_or_another_sites_load_gets_no_block() {
     }
 }
 
+/// A link to a page of Clax's opens it wherever the link was: a tab another
+/// site's page opened keeps that site as its initiator through every
+/// reload, so it would be refused for as long as it lived.
+#[tokio::test]
+async fn a_page_another_sites_link_opens_is_the_page_a_typed_address_opens() {
+    let dist = dist();
+    let ts = TestServer::spawn_with_web(dist.path()).await;
+    let made = ts
+        .publish("Secret plans", &[("index.html", "<p>x</p>")])
+        .await;
+    let page = format!("/a/{}", made["artifact"]["id"].as_str().unwrap());
+    let cookie = ts.owner_cookie();
+    let load = async |path: &str, method: reqwest::Method, site: &str, dest: &str| {
+        ts.client
+            .request(method, format!("{}{path}", ts.base))
+            .header("accept", "text/html")
+            .header(COOKIE, &cookie)
+            .header("sec-fetch-site", site)
+            .header("sec-fetch-mode", "navigate")
+            .header("sec-fetch-dest", dest)
+            .send()
+            .await
+            .unwrap()
+    };
+    let get = reqwest::Method::GET;
+    let typed = load(&page, get.clone(), "none", "document").await;
+    assert_eq!(typed.status(), 200);
+    for path in ["/", page.as_str()] {
+        for site in ["cross-site", "same-site"] {
+            let res = load(path, get.clone(), site, "document").await;
+            assert_eq!(res.status(), 200, "{path} from {site}");
+            let html = res.text().await.unwrap();
+            // The app's own page: what it shows, its own requests fetch.
+            assert!(!html.contains("Secret plans"), "{path} from {site}: {html}");
+            assert!(
+                block(&html).is_none(),
+                "{path} from {site}: {:?}",
+                block(&html)
+            );
+        }
+    }
+    // The session is no credential for any of these: each answer is the
+    // app's own page, the same for everyone, with nothing of the owner's.
+    // A frame's load gets it too, and cannot show it (`X-Frame-Options`).
+    let framed = load(&page, get.clone(), "cross-site", "iframe").await;
+    assert_eq!(framed.status(), 200);
+    assert_eq!(framed.headers()["x-frame-options"], "DENY");
+    assert!(block(&framed.text().await.unwrap()).is_none());
+    // A request that names another origin is no session's, whatever
+    // cookie it carries: the API refuses it.
+    let res = ts
+        .client
+        .get(format!("{}/api/artifacts", ts.base))
+        .header(COOKIE, &cookie)
+        .header("origin", "http://evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 401);
+    // With no cookie at all the answer is the same page: it is anyone's,
+    // and holds nothing. The API still refuses.
+    let none = |path: &str| {
+        ts.client
+            .get(format!("{}{path}", ts.base))
+            .header("accept", "text/html")
+            .header("sec-fetch-site", "cross-site")
+            .header("sec-fetch-mode", "navigate")
+            .header("sec-fetch-dest", "document")
+            .send()
+    };
+    let res = none(&page).await.unwrap();
+    assert_eq!(res.status(), 200);
+    let html = res.text().await.unwrap();
+    assert!(
+        !html.contains("Secret plans") && block(&html).is_none(),
+        "{html}"
+    );
+    assert_eq!(none("/api/artifacts").await.unwrap().status(), 401);
+    // An address that is no page of the shell's has no page to give.
+    assert_eq!(none("/no/such/page").await.unwrap().status(), 401);
+}
+
 #[tokio::test]
 async fn hostile_titles_stay_data_and_the_etag_covers_the_block() {
     let dist = dist();

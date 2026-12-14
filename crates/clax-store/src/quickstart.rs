@@ -424,7 +424,7 @@ mod tests {
             ),
             (
                 "quickstart/clax.json".to_string(),
-                r#"{"capabilities":{"db":{}}}"#.to_string(),
+                r#"{"contract":"clax@1.0","capabilities":{"db":{}}}"#.to_string(),
             ),
             ("quickstart/style.css".to_string(), mark.to_string()),
         ];
@@ -444,7 +444,8 @@ mod tests {
 
     /// The release of [`release`]`(mark)` whose `clax.json` declares `caps`.
     fn release_declaring(mark: &str, caps: &serde_json::Value) -> Release {
-        let manifest = serde_json::json!({ "capabilities": caps }).to_string();
+        let manifest =
+            serde_json::json!({ "contract": "clax@1.0", "capabilities": caps }).to_string();
         release_with(mark, &[("quickstart/clax.json", manifest.as_str())])
     }
 

@@ -33,6 +33,7 @@ Map<String, Object?> _resultJson() => {
     },
   ],
   'capabilities_json': '{"db":{}}',
+  'contract': null,
   'resolve': true,
 };
 

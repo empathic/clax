@@ -471,6 +471,11 @@ impl Fleet {
                     let resp = self.proxy.forward(&addr, hops + 1, &inst.name, req).await;
                     if resp.status() == StatusCode::BAD_GATEWAY {
                         self.metrics.forward_errors.fetch_add(1, Ordering::Relaxed);
+                        #[cfg(feature = "antithesis")]
+                        antithesis_sdk::assert_reachable!(
+                            "fleet: a forward to the owning shard fails with 502",
+                            &serde_json::json!({ "instance": inst.name, "peer": addr })
+                        );
                     }
                     resp
                 }
@@ -558,6 +563,11 @@ impl Fleet {
             Err(e) => {
                 self.metrics.start_failures.fetch_add(1, Ordering::Relaxed);
                 let error = format!("{e:#}");
+                #[cfg(feature = "antithesis")]
+                antithesis_sdk::assert_unreachable!(
+                    "fleet: an instance fails to start on its own shard",
+                    &serde_json::json!({ "instance": inst.name, "error": error })
+                );
                 let (failures, backoff) = {
                     let mut failed = lock(&slot.failed);
                     let failures = failed
@@ -647,6 +657,12 @@ impl Fleet {
                 home.root().display()
             );
         }
+        #[cfg(feature = "antithesis")]
+        antithesis_sdk::assert_sometimes!(
+            home.db_path().exists(),
+            "fleet: an instance reopens the home an earlier start left",
+            &serde_json::json!({ "instance": inst.name })
+        );
         if !home.db_path().exists() {
             tracing::warn!(
                 instance = %inst.name,

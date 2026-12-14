@@ -15,7 +15,7 @@
 // deployed instance: it creates one artifact (or writes to the one
 // `artifactId` names) and touches nothing else. No model is called.
 
-import { BRIEF_TITLE, replaceSection, revisedBody, sectionHtml, SECTIONS, skeleton, type SectionPlan } from "./brief.ts";
+import { BRIEF_TITLE, CONTRACT, replaceSection, revisedBody, sectionHtml, SECTIONS, skeleton, type SectionPlan } from "./brief.ts";
 import { ClaxApiError, McpAgent, NATIVE_MCP_PATH, toolError } from "./http.ts";
 
 
@@ -215,6 +215,7 @@ export async function runDemo(o: DemoOptions): Promise<DemoResult> {
     if (o.artifactId === undefined) {
       const created = await agents[0]!.ok("publish", {
         title: BRIEF_TITLE,
+        contract: CONTRACT,
         html: skeleton(plans),
         note: `Outline: ${plans.length} sections, one per agent`,
       });

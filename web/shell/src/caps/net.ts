@@ -65,7 +65,8 @@ function checkRequest(arg: unknown): { url: string; method: string; headers: Rec
 
 export const netHandler: HandlerFactory = env => {
   const auth = { authorization: `Bearer ${env.token ?? ""}` };
-  const hosts = declaredHosts(env.declared);
+  // Read per call: the declaration in force can change while the view is open (`CapabilityHost.redeclare`).
+  const hosts = () => declaredHosts(env.declared);
   /** The owner's answer, asked once per view, and again when a grant their Allow made has since been revoked (the Permissions panel). */
   let asked: Promise<boolean> | null = null;
   /** The owner's Allow made a grant that a later `not_granted` shows was revoked. */
@@ -87,7 +88,8 @@ export const netHandler: HandlerFactory = env => {
     // Every host is shown (the dialog's text scrolls when long), and exactly
     // these are granted: the daemon grants only those the live version still
     // declares.
-    const list = hosts.join(", ");
+    const want = hosts();
+    const list = want.join(", ");
     const answer = await env.prompt({
       kind: "capability",
       title: `Let “${a}” use the internet?`,
@@ -97,7 +99,7 @@ export const netHandler: HandlerFactory = env => {
       always: ALWAYS,
     });
     if (answer !== "allow") return false;
-    const res = await fetch(`/api/artifacts/${env.aid}/net-grants`, { method: "PUT", headers: { "content-type": "application/json", ...auth }, body: JSON.stringify({ hosts }) }).catch(() => null);
+    const res = await fetch(`/api/artifacts/${env.aid}/net-grants`, { method: "PUT", headers: { "content-type": "application/json", ...auth }, body: JSON.stringify({ hosts: want }) }).catch(() => null);
     if (!res?.ok) {
       asked = null;
       throw new CapError("unavailable", "the grant could not be saved");
@@ -126,7 +128,7 @@ export const netHandler: HandlerFactory = env => {
       throw new CapError("invalid_argument", `${req.url} is not an absolute URL`);
     }
     if (url.protocol !== "https:") throw new CapError("https_only", `${req.url} is not an https URL`);
-    if (!hosts.includes(url.hostname)) throw new CapError("not_declared", `this app does not declare ${url.hostname} (capabilities.net.hosts)`);
+    if (!hosts().includes(url.hostname)) throw new CapError("not_declared", `this app does not declare ${url.hostname} (capabilities.net.hosts)`);
     try {
       return await send(req);
     } catch (e) {

@@ -267,7 +267,7 @@ impl Site {
             .unwrap()
             .to_string();
         let body = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
-            "params": {"name": "publish", "arguments": {"html": "<h1>x</h1>", "title": title}}});
+            "params": {"name": "publish", "arguments": {"contract": "clax@1.0", "html": "<h1>x</h1>", "title": title}}});
         let text = post(body, Some(&session))
             .await
             .unwrap()

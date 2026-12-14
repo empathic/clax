@@ -598,7 +598,7 @@ async fn a_missing_and_a_private_artifact_404_alike() {
     let session = r.headers()["mcp-session-id"].to_str().unwrap().to_string();
     let r = mcp(
         json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
-            "params": {"name": "publish", "arguments": {"html": "<h1>m</h1>", "title": "Mia's"}}}),
+            "params": {"name": "publish", "arguments": {"contract": "clax@1.0", "html": "<h1>m</h1>", "title": "Mia's"}}}),
         Some(&session),
     )
     .await

@@ -429,7 +429,7 @@ def seed(port, token, cfg):
     def one(i):
         cl = client()
         st, d, _, _ = cl.req("POST", "/api/artifacts",
-                             {"title": f"Seed {i}", "files": {"index.html": {"content": page(i), "encoding": "utf8"}}},
+                             {"title": f"Seed {i}", "contract": "clax@1.0", "files": {"index.html": {"content": page(i), "encoding": "utf8"}}},
                              {"x-clax-session": sessions[i % len(sessions)]})
         expect(st == 201, f"publish: {st} {d[:200]!r}")
         aid = json.loads(d)["artifact"]["id"]
@@ -452,7 +452,7 @@ def seed(port, token, cfg):
 
     # A few large artifacts, and assets on the first ones.
     for i in range(cfg["large_artifacts"]):
-        st, d, _, _ = c.req("POST", "/api/artifacts", {"title": f"Large {i}", "files": big_files(200, 8 << 20, 1000 + i)})
+        st, d, _, _ = c.req("POST", "/api/artifacts", {"title": f"Large {i}", "contract": "clax@1.0", "files": big_files(200, 8 << 20, 1000 + i)})
         expect(st == 201, f"large publish: {st} {d[:200]!r}")
     rng = __import__("random").Random(7)
     for i in range(cfg["assets"]):
@@ -461,7 +461,7 @@ def seed(port, token, cfg):
         expect(st == 201, f"asset upload: {st} {d[:200]!r}")
 
     # A db artifact with documents.
-    st, d, _, _ = c.req("POST", "/api/artifacts", {"title": "Tracker", "capabilities": {"db": {}},
+    st, d, _, _ = c.req("POST", "/api/artifacts", {"title": "Tracker", "contract": "clax@1.0", "capabilities": {"db": {}},
                                                    "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}})
     expect(st == 201, f"db publish: {st} {d[:200]!r}")
     db_aid = json.loads(d)["artifact"]["id"]
@@ -587,7 +587,7 @@ class Loads:
         big = "x" * (250 * 1024)
         self.batch_body = json.dumps({"writes": [{"op": "set", "path": f"big/d{i}", "data": {"s": big, "n": i}} for i in range(50)],
                                       "lww": True}).encode()
-        self.publish_body = json.dumps({"title": "Big publish", "files": big_files(300, 16 << 20, 1)}).encode()
+        self.publish_body = json.dumps({"title": "Big publish", "contract": "clax@1.0", "files": big_files(300, 16 << 20, 1)}).encode()
         self.published = 0
 
     def client(self):

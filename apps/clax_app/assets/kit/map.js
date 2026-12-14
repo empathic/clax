@@ -101,12 +101,18 @@ function retryIn(ms) {
   retryTimer = setTimeout(() => { retryTimer = null; pump(); }, ms);
 }
 
+/** The page's `clax.<name>` when this view can run it, else null. */
+function capability(name) {
+  return Promise.resolve()
+    .then(() => {
+      const c = typeof window !== 'undefined' && window.clax ? window.clax[name] : null;
+      return c ? c.available.then((ok) => (ok ? c : null)) : null;
+    })
+    .catch(() => null);
+}
+
 function getNet() {
-  if (!netPromise) {
-    netPromise = Promise.resolve()
-      .then(() => (window.claude && window.claude.use ? window.claude.use('net') : null))
-      .catch(() => null);
-  }
+  if (!netPromise) netPromise = capability('net');
   return netPromise;
 }
 
@@ -472,9 +478,7 @@ export function MapView({
   const recentre = useRef(false);
   useEffect(() => {
     let alive = true;
-    if (locate && typeof window !== 'undefined' && window.claude && window.claude.use) {
-      window.claude.use('location').then((l) => { if (alive) setLocCap(l); }, () => {});
-    }
+    if (locate) capability('location').then((l) => { if (alive) setLocCap(l); });
     return () => { alive = false; if (watchStop.current) watchStop.current(); watchStop.current = null; };
   }, [locate]);
   const endWatch = () => { if (watchStop.current) watchStop.current(); watchStop.current = null; setMine(null); setWatching(false); };

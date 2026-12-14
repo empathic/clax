@@ -527,6 +527,7 @@ fn a_push_is_its_token_holders_whichever_reconcile_records_it_and_blind_agents_l
     let publish = |html: &str, v: Option<u32>| {
         clax_core::publish::validate(
             serde_json::from_value(serde_json::json!({
+                "contract": v.is_none().then_some("clax@1.0"),
                 "if_version": v, "files": {"index.html": {"content": html}}
             }))
             .unwrap(),

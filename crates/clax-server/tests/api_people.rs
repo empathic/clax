@@ -374,7 +374,7 @@ async fn narrowing_applies_at_the_next_request_and_cannot_widen() {
     let r =
         p.ts.post_json(
             "/api/artifacts",
-            json!({"title": "Notes", "capabilities": {"db": {}},
+            json!({"contract": "clax@1.0", "title": "Notes", "capabilities": {"db": {}},
                    "files": {"index.html": {"content": "<p>v1</p>", "encoding": "utf8"}}}),
         )
         .await;
@@ -1328,7 +1328,7 @@ async fn a_narrowed_agent_cannot_write_by_naming_no_session() {
     let r =
         p.ts.post_json(
             "/api/artifacts",
-            json!({"title": "Notes", "capabilities": {"db": {}},
+            json!({"contract": "clax@1.0", "title": "Notes", "capabilities": {"db": {}},
                    "files": {"index.html": {"content": "<p>v1</p>", "encoding": "utf8"}}}),
         )
         .await;
@@ -1611,7 +1611,7 @@ async fn every_live_narrowing_binds_a_request_naming_no_session() {
     let r =
         p.ts.post_json(
             "/api/artifacts",
-            json!({"title": "Notes", "capabilities": {"db": {}},
+            json!({"contract": "clax@1.0", "title": "Notes", "capabilities": {"db": {}},
                    "files": {"index.html": {"content": "<p>v1</p>", "encoding": "utf8"}}}),
         )
         .await;
@@ -1666,7 +1666,7 @@ impl People {
                 &self.sam_session,
                 "POST",
                 "/api/artifacts",
-                Some(json!({"title": "Sam's Notes",
+                Some(json!({"contract": "clax@1.0", "title": "Sam's Notes",
                     "files": {"index.html": {"content": "<p>notes</p>", "encoding": "utf8"}}})),
             )
             .await;

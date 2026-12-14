@@ -21,9 +21,9 @@
 //
 // The same part runs an app bundle's migration (spec 2026-10-13-flutter-app-
 // bundles-design §8.3, `clax:migrate`): the file (`migrate.js`) is imported
-// as a module, and its default export is called with the page's
-// `window.claude.use("db")` and `{from, to}`; the whole run, the load
-// included, takes at most `totalMs`.
+// as a module, and its default export is called with the page's `db`
+// (`clax.db`, or null where it is not available) and `{from, to}`; the
+// whole run, the load included, takes at most `totalMs`.
 import type { BridgeToShell, MigrationResult, ShellToBridge, TestResults } from "./protocol";
 
 /** How long one test may take, and the whole run, when the order names no limit. */
@@ -298,7 +298,7 @@ export const MIGRATE_MS = 30_000;
 const MIGRATE_MAX_MS = 120_000;
 
 export type MigrationDeps = HarnessDeps & {
-  /** The page's `db` (`window.claude.use("db")`). */
+  /** The page's `db` (`clax.db`), or null where it is not available. */
   db(): Promise<unknown>;
 };
 

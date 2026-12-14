@@ -1,4 +1,4 @@
-import { test, expect, type Daemon, contentFrame, publish } from "./fixtures";
+import { test, expect, type Daemon, MANIFEST, contentFrame, publish } from "./fixtures";
 
 let d: Daemon;
 test.beforeEach(({ daemon }) => { d = daemon; });
@@ -14,7 +14,7 @@ test("gallery shows an empty state then a card", async ({ page, freshDaemon: own
 });
 
 test("viewer renders content with the bridge, and offers Reload on republish", async ({ page }) => {
-  const { artifact } = await publish(d.base, d.token, "Live", { "index.html": `<link rel="stylesheet" href="style.css"><h1 id=h>v1</h1><script>document.title = typeof window.claude.use</script>`, "style.css": "#h{color:rgb(0,128,0)}" });
+  const { artifact } = await publish(d.base, d.token, "Live", { "index.html": `<link rel="stylesheet" href="style.css"><h1 id=h>v1</h1><script>document.title = typeof window.clax.assetUrl</script>`, "style.css": "#h{color:rgb(0,128,0)}", "clax.json": MANIFEST });
   await page.goto(`${d.base}/a/${artifact.id}`);
   const frame = await contentFrame(page, artifact.id, 1);
   await expect(frame.locator("#h")).toHaveText("v1");

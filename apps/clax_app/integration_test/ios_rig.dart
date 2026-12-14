@@ -86,8 +86,8 @@ body { margin: 0; padding: 16px; background: var(--bg); color: var(--fg); font: 
 <p>Version $version</p>
 <script>
 (async () => {
-  const db = await window.claude.use("db");
-  if (!db) return;
+  if (!(await clax.db.available)) return;
+  const db = clax.db;
   await db.doc("probe/view").set({
     title: document.title, origin: location.origin, version: $version,
   }).catch(() => {});

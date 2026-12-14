@@ -157,7 +157,7 @@ async fn mcp_lists_the_tools(path: &str) {
             path,
             &json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
                 "name": "publish",
-                "arguments": {"html": "<p>via mcp</p>", "title": "Via MCP"}
+                "arguments": {"contract": "clax@1.0", "html": "<p>via mcp</p>", "title": "Via MCP"}
             }}),
         )
         .bearer_auth(&ts.token),
@@ -368,7 +368,7 @@ async fn an_outside_agents_bad_icon_is_refused(path: &str) {
         &session,
         2,
         "publish",
-        json!({
+        json!({"contract": "clax@1.0",
             "html": "<p>x</p>",
             "title": "Iconic",
             "files": {"icon.svg": {"content": icon}},
@@ -467,7 +467,7 @@ both!(mcp_serves_a_legacy_session_after_a_discover_probe);
 async fn mcp_tool_calls_are_the_sessionless_agent_under_a_call(path: &str) {
     let ts = TestServer::spawn().await;
     let session = mcp_session(&ts, path).await;
-    let args = json!({"html": "<p>via mcp</p>", "title": "Via MCP"});
+    let args = json!({"contract": "clax@1.0", "html": "<p>via mcp</p>", "title": "Via MCP"});
     let call = mcp_call(&ts, path, &session, 2, "publish", args.clone()).await;
     assert_eq!(call["result"]["isError"], false, "{call}");
     let c = rusqlite::Connection::open(ts.home.db_path()).unwrap();

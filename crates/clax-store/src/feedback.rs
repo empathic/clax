@@ -4854,7 +4854,7 @@ mod delivery {
         /// An artifact `person` publishes, titled `title`, whose index.html
         /// holds `quote`; Sam's agent watches it with replies armed.
         fn publish(&self, person: &str, title: &str, quote: &str) -> ArtifactId {
-            let req: PublishRequest = serde_json::from_value(serde_json::json!({
+            let req: PublishRequest = serde_json::from_value(serde_json::json!({"contract": "clax@1.0", 
                 "title": title,
                 "files": {"index.html": {"content": format!("<main><h2>{quote}</h2></main>"), "encoding": "utf8"}}
             }))

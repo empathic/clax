@@ -11,7 +11,7 @@ test.beforeEach(({ daemon }) => { d = daemon; });
     page.on("response", r => { seen.push(r); });
     const frame = await openArtifact(page, d.base, artifact.id, 1);
     await expect(frame.locator("#hi")).toHaveText("hi");
-    await expect.poll(() => frame.evaluate(() => typeof (window as unknown as { claude?: unknown }).claude)).toBe("object");
+    await expect.poll(() => frame.evaluate(() => typeof (window as unknown as { clax?: unknown }).clax)).toBe("object");
 
     const shell = seen.find(r => new URL(r.url()).pathname === `/a/${artifact.id}`)!;
     expect(shell.headers()["cache-control"]).toBe("private, no-cache");

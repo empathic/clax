@@ -337,6 +337,14 @@ function startOverlay(env: OverlayEnv, onStop: () => void): () => void {
   function openComposer(pickId: string, rect: Rect): void {
     closeComposer();
     const f = doc.createElement("iframe");
+    // Credentialless: a page that sends `Cross-Origin-Embedder-Policy:
+    // require-corp` refuses a cross-origin frame whose response lacks a
+    // `Cross-Origin-Resource-Policy` header, and Chrome sends none for an
+    // extension's files (net::ERR_BLOCKED_BY_RESPONSE, "corp-not-same-origin-
+    // after-defaulted-to-same-origin-by-coep"). A credentialless frame needs
+    // none; it gets a storage partition of its own, which the composer, which
+    // talks to the worker over its port alone, never uses.
+    f.setAttribute("credentialless", "");
     f.src = `${runtime.getURL("composer.html")}#${pickId}`;
     // The frame stays hidden, and so cannot take focus, until the worker
     // confirms the composer page connected (`composer-ready`): a page may

@@ -8,13 +8,13 @@ async fn register(ts: &TestServer, body: Value) -> Value {
 }
 
 async fn publish_as(ts: &TestServer, session: Option<&str>) -> reqwest::Response {
-    let mut req = ts
-        .client
-        .post(format!("{}/api/artifacts", ts.base))
-        .json(&json!({
-            "title": "T",
-            "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}
-        }));
+    let mut req =
+        ts.client
+            .post(format!("{}/api/artifacts", ts.base))
+            .json(&json!({"contract": "clax@1.0",
+                "title": "T",
+                "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}
+            }));
     if let Some(s) = session {
         req = req.header("X-Clax-Session", s);
     }
@@ -310,7 +310,7 @@ async fn non_utf8_session_header_is_400_unknown_session() {
             reqwest::header::HeaderValue::from_bytes(&[0xff, 0xfe]).unwrap(),
         )
         .json(
-            &json!({"title": "T", "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}}),
+            &json!({"contract": "clax@1.0", "title": "T", "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}}),
         );
     let res = req.send().await.unwrap();
     assert_eq!(res.status(), 400);

@@ -247,6 +247,7 @@ void main() {
         version: 1,
         title: 'T',
         iconWord: null,
+        contract: 'clax@1.0',
         capabilities: {},
         files: {'index.html': BundleFile(b('x'), type: 'text/html')},
         keySeed: id.seed,

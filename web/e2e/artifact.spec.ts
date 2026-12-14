@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { type Frame, type Page } from "@playwright/test";
-import { test, expect, type Daemon, reach, contentFrame, frameAt, openArtifact, publishWith, streamLive } from "./fixtures";
+import { test, expect, type Daemon, CONTRACT, reach, contentFrame, frameAt, openArtifact, publishWith, streamLive } from "./fixtures";
 import { guestOn, hostedDaemon, ownerOf, shareByLink } from "./hosted-helpers";
 import { advance, quietEval, settle } from "./time";
 
@@ -20,7 +20,7 @@ async function fileFrame(page: Page, id: string, n: number, file: string): Promi
 }
 
 test(`a vote republishes the page and every open view reloads to it`, async ({ browser }) => {
-  const { artifact } = await publishWith(d.base, d.token, `Poll`, pageHtml("poll.html"), { artifact: {} });
+  const { artifact } = await publishWith(d.base, d.token, `Poll`, pageHtml("poll.html"), { artifact: {} }, CONTRACT);
   const ctx = await browser.newContext();
   const [pa, pb] = [await ctx.newPage(), await ctx.newPage()];
   const a = await openArtifact(pa, d.base, artifact.id, 1);
@@ -48,7 +48,7 @@ test(`a vote republishes the page and every open view reloads to it`, async ({ b
 });
 
 test(`concurrent publishes: one wins, the other gets conflict`, async ({ browser }) => {
-  const { artifact } = await publishWith(d.base, d.token, `Race`, pageHtml("poll.html"), { artifact: {} });
+  const { artifact } = await publishWith(d.base, d.token, `Race`, pageHtml("poll.html"), { artifact: {} }, CONTRACT);
   const ctx = await browser.newContext();
   const [pa, pb] = [await ctx.newPage(), await ctx.newPage()];
   // What each page hears back for its publish, from inside the frame.
@@ -92,7 +92,7 @@ test(`a sub page's vote replaces that page only, and every view stays on it`, as
   const res = await fetch(`${d.base}/api/artifacts`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${d.token}` },
-    body: JSON.stringify({ title: `Sub poll`, capabilities: { artifact: {} }, files: { "index.html": { content: index, encoding: "utf8" }, "votes/poll.html": { content: pageHtml("poll.html"), encoding: "utf8" }, "data.json": { content: "{\"a\":1}", encoding: "utf8" } } }),
+    body: JSON.stringify({ title: `Sub poll`, contract: CONTRACT, capabilities: { artifact: {} }, files: { "index.html": { content: index, encoding: "utf8" }, "votes/poll.html": { content: pageHtml("poll.html"), encoding: "utf8" }, "data.json": { content: "{\"a\":1}", encoding: "utf8" } } }),
   });
   const { artifact } = (await res.json()) as { artifact: { id: string } };
   const ctx = await browser.newContext();
@@ -128,14 +128,14 @@ async function voteSoon(page: Page, f: Frame) {
 
 // A shell load is not input to the shell: a vote soon after one publishes.
 test(`a vote 2 s after opening the page publishes`, async ({ page }) => {
-  const { artifact } = await publishWith(d.base, d.token, `Vote soon`, pageHtml("poll.html"), { artifact: {} });
+  const { artifact } = await publishWith(d.base, d.token, `Vote soon`, pageHtml("poll.html"), { artifact: {} }, CONTRACT);
   await voteSoon(page, await openArtifact(page, d.base, artifact.id, 1));
   await expect((await contentFrame(page, artifact.id, 2)).locator("#count")).toHaveText("1");
   expect(await current(artifact.id)).toBe(2);
 });
 
 test(`a vote 2 s after the reload the viewer's own vote caused publishes`, async ({ page }) => {
-  const { artifact } = await publishWith(d.base, d.token, `Vote again`, pageHtml("poll.html"), { artifact: {} });
+  const { artifact } = await publishWith(d.base, d.token, `Vote again`, pageHtml("poll.html"), { artifact: {} }, CONTRACT);
   const f = await openArtifact(page, d.base, artifact.id, 1);
   await advance(page, 6_000);
   await f.locator("#vote").click();
@@ -145,7 +145,7 @@ test(`a vote 2 s after the reload the viewer's own vote caused publishes`, async
 });
 
 test(`a second viewer's vote 2 s after another viewer's vote reloaded it publishes`, async ({ browser }) => {
-  const { artifact } = await publishWith(d.base, d.token, `Vote two`, pageHtml("poll.html"), { artifact: {} });
+  const { artifact } = await publishWith(d.base, d.token, `Vote two`, pageHtml("poll.html"), { artifact: {} }, CONTRACT);
   const ctx = await browser.newContext();
   const [pa, pb] = [await ctx.newPage(), await ctx.newPage()];
   const a = await openArtifact(pa, d.base, artifact.id, 1);
@@ -167,7 +167,7 @@ test(`a click inside the frame gives the shell window sticky activation`, async 
     if (window !== window.top) addEventListener("click", () => { (window as unknown as { clicked: boolean }).clicked = true; });
   });
   const active = () => quietEval<boolean>(page, "navigator.userActivation.hasBeenActive");
-  const { artifact } = await publishWith(d.base, d.token, `Activation`, pageHtml("poll.html"), { artifact: {} });
+  const { artifact } = await publishWith(d.base, d.token, `Activation`, pageHtml("poll.html"), { artifact: {} }, CONTRACT);
   const f = await openArtifact(page, d.base, artifact.id, 1);
   await f.waitForLoadState();
   await settle(page);
@@ -178,7 +178,7 @@ test(`a click inside the frame gives the shell window sticky activation`, async 
 });
 
 test(`a page that publishes on load publishes nothing`, async ({ page }) => {
-  const { artifact } = await publishWith(d.base, d.token, `On load`, pageHtml("publish-on-load.html"), { artifact: {} });
+  const { artifact } = await publishWith(d.base, d.token, `On load`, pageHtml("publish-on-load.html"), { artifact: {} }, CONTRACT);
   const f = await openArtifact(page, d.base, artifact.id, 1);
   // The page's one publish was refused in the shell, so it never reached the daemon.
   await expect(f.locator("#status")).toHaveText("rate_limited: publish from the viewer's own input in the page, never on load or a timer");
@@ -186,7 +186,7 @@ test(`a page that publishes on load publishes nothing`, async ({ page }) => {
 });
 
 test(`twelve publishes from one click: one lands, the rest are rate_limited`, async ({ page }) => {
-  const { artifact } = await publishWith(d.base, d.token, `Burst`, pageHtml("publish-burst.html"), { artifact: {} });
+  const { artifact } = await publishWith(d.base, d.token, `Burst`, pageHtml("publish-burst.html"), { artifact: {} }, CONTRACT);
   const heard: { ok: boolean; error?: { code: string } }[] = [];
   await page.exposeFunction("claxHeard", (m: { ok: boolean; error?: { code: string } }) => { heard.push(m); });
   await page.addInitScript(() => {
@@ -206,7 +206,7 @@ test(`twelve publishes from one click: one lands, the rest are rate_limited`, as
 test("a guest's view, without the token, is read-only", async ({ browser }) => {
   const { d: h, origin } = await hostedDaemon();
   try {
-    const { artifact } = await publishWith(h.base, h.token, "Poll guest", pageHtml("poll.html"), { artifact: {} });
+    const { artifact } = await publishWith(h.base, h.token, "Poll guest", pageHtml("poll.html"), { artifact: {} }, CONTRACT);
     await shareByLink(await ownerOf(browser, origin), artifact.id);
     const { frame: f } = await guestOn(browser, origin, artifact.id);
     await f.locator("#vote").click();
@@ -219,7 +219,7 @@ test("a guest's view, without the token, is read-only", async ({ browser }) => {
 });
 
 test("an agent publish still offers Reload in the top bar instead of reloading", async ({ page }) => {
-  const { artifact } = await publishWith(d.base, d.token, "Poll agent", pageHtml("poll.html"), { artifact: {} });
+  const { artifact } = await publishWith(d.base, d.token, "Poll agent", pageHtml("poll.html"), { artifact: {} }, CONTRACT);
   await openArtifact(page, d.base, artifact.id, 1);
   const res = await fetch(`${d.base}/api/artifacts/${artifact.id}/versions`, {
     method: "POST",
@@ -233,7 +233,7 @@ test("an agent publish still offers Reload in the top bar instead of reloading",
 });
 
 test(`downloads asks, saves the file under the sanitized name, and refuses unlisted types`, async ({ page }) => {
-  const { artifact } = await publishWith(d.base, d.token, `Export`, pageHtml("downloads.html"), { downloads: {} });
+  const { artifact } = await publishWith(d.base, d.token, `Export`, pageHtml("downloads.html"), { downloads: {} }, CONTRACT);
   const f = await openArtifact(page, d.base, artifact.id, 1);
   await f.locator("#csv").click();
   const dialog = page.getByRole("dialog");

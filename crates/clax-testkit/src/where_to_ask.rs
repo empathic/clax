@@ -109,7 +109,7 @@ pub async fn person_paged(p: &TestClient, hsid: &str) -> (String, String) {
             "POST",
             "/api/artifacts",
             Some(&sid),
-            Some(json!({"title": "Sam's board", "files": {"index.html": {"content": "<main><h2>Goals</h2></main>", "encoding": "utf8"}}})),
+            Some(json!({"contract": "clax@1.0", "title": "Sam's board", "files": {"index.html": {"content": "<main><h2>Goals</h2></main>", "encoding": "utf8"}}})),
         )
         .await;
     assert_eq!(r.status(), 201, "{}", r.text().await.unwrap());

@@ -168,7 +168,7 @@ impl Public {
             .cli(
                 reqwest::Method::POST,
                 "/api/artifacts",
-                Some(json!({"title": "Theirs",
+                Some(json!({"contract": "clax@1.0", "title": "Theirs",
                     "files": {"index.html": {"content": PAGE, "encoding": "utf8"}}})),
             )
             .await;

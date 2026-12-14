@@ -28,6 +28,7 @@ import 'package:clax_app/core/frame.dart';
 import 'package:clax_app/core/origins.dart';
 import 'package:clax_app/core/scheme_worker.dart';
 import 'package:clax_app/home/home_install.dart';
+import 'package:clax_app/platform/clock.dart';
 import 'package:clax_app/platform/secure_key.dart';
 import 'package:clax_app/platform/settings_store.dart';
 import 'package:clax_app/platform/timings.dart';
@@ -99,17 +100,21 @@ class Rig {
     this.timingsFile, {
     this.runner,
     this.inspector,
+    this.runClock,
     this.homeApp = false,
   });
 
   /// A rig whose runs take [backend]; with [runner] and [inspector], the
   /// tool loop on that runner, rendering in that inspector (whose surfaces
-  /// are [coreSurface]s). With [homeApp] the app installs the home app it
-  /// ships and shows it at Home, as the released app does.
+  /// are [coreSurface]s), its runs' budgets and render limits on
+  /// [runClock] when given (`AppServices.runClock`). With [homeApp] the
+  /// app installs the home app it ships and shows it at Home, as the
+  /// released app does.
   static Future<Rig> create({
     required AgentBackend backend,
     AgentRunner Function()? runner,
     Inspector? inspector,
+    Clock? runClock,
     bool homeApp = false,
   }) async {
     final Directory dir;
@@ -135,6 +140,7 @@ class Rig {
       File('${dir.path}/timings.jsonl'),
       runner: runner,
       inspector: inspector,
+      runClock: runClock,
       homeApp: homeApp,
     );
     rig._lifecycleListener;
@@ -149,6 +155,7 @@ class Rig {
   final AgentBackend backend;
   final AgentRunner Function()? runner;
   final Inspector? inspector;
+  final Clock? runClock;
   final bool homeApp;
   final File timingsFile;
 
@@ -210,6 +217,7 @@ class Rig {
     ledger: FileChangeLedger(File('${dir.path}/change-ledger.json')),
     inspector: inspector,
     runner: runner,
+    runClock: runClock,
     shippedHome: homeApp ? AssetShippedHome() : null,
   );
 

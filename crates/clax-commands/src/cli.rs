@@ -100,6 +100,9 @@ pub enum Cmd {
     /// End every browser session of the owner's on this machine: each
     /// browser needs `clax open` (or `clax login`) to sign in again.
     Logout,
+    /// The grants of this machine's Clax: list them, or end one.
+    #[command(subcommand)]
+    Access(commands::access::Cmd),
     /// Delete an artifact.
     Delete(commands::delete::Args),
     /// Pin an artifact to the top of the gallery.
@@ -325,7 +328,8 @@ fn remote_ok(cmd: &Cmd) -> bool {
         | Cmd::People { .. }
         | Cmd::NativeHost(_)
         | Cmd::Login(_)
-        | Cmd::Logout => false,
+        | Cmd::Logout
+        | Cmd::Access(_) => false,
     }
 }
 
@@ -427,6 +431,7 @@ pub(crate) fn main() {
         Cmd::Open(a) => commands::open::run(&cli, &home, a),
         Cmd::Login(a) => commands::login::run(&cli, &home, a),
         Cmd::Logout => commands::logout::run(&cli, &home),
+        Cmd::Access(c) => commands::access::run(&cli, &home, c),
         Cmd::Delete(a) => commands::delete::run(&cli, &home, a),
         Cmd::Pin(a) => commands::pin::run(&cli, &home, a, true),
         Cmd::Unpin(a) => commands::pin::run(&cli, &home, a, false),

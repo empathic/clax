@@ -11,8 +11,8 @@ async function watchPrompt(frame: Frame) {
 
 /** What the framed page's `shell.address()` resolves. */
 const addressIn = (frame: Frame) => frame.evaluate(async () => {
-  const shell = await (window as unknown as { claude: { use(n: string): Promise<{ address(): Promise<unknown> } | null> } }).claude.use("shell");
-  return shell ? shell.address() : "no shell";
+  const shell = (window as unknown as { clax: { shell: { available: Promise<boolean>; address(): Promise<unknown> } } }).clax.shell;
+  return (await shell.available) ? shell.address() : "no shell";
 });
 
 // Each test starts a daemon of its own: it judges a brand-new gallery. Only a
@@ -82,6 +82,7 @@ test("the quickstart's watch prompt names the shell it is framed in", async ({ p
       headers: { "content-type": "application/json", authorization: `Bearer ${own.token}` },
       body: JSON.stringify({
         title: "Clax Quickstart",
+        contract: JSON.parse(read("clax.json")).contract,
         capabilities: JSON.parse(read("clax.json")).capabilities,
         files: Object.fromEntries(["index.html", "style.css", "ideas-data.js"].map(f => [f, { content: read(f), encoding: "utf8" }])),
       }),

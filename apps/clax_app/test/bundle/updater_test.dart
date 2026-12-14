@@ -16,6 +16,7 @@ import 'package:clax_app/remote/merge.dart' show Merged;
 import 'package:clax_app/remote/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'format_fixtures.dart' as fx;
 import 'services_support.dart';
 
 void main() {
@@ -80,6 +81,41 @@ void main() {
     );
     expect(d.capabilities, ['notify']);
     expect(d.hosts, ['b.com']);
+  });
+
+  // The same cases as crates/clax-core/src/capabilities.rs
+  // a_gated_capabilitys_new_major_waits_for_approval.
+  test('addedCapabilities lists a gated capability whose major changes', () {
+    Map<String, Object?> net(String v) => {
+      'net': {
+        'version': v,
+        'hosts': ['a.com'],
+      },
+    };
+    expect(addedCapabilities(net('1.0'), net('2.0')).capabilities, ['net']);
+    expect(
+      addedCapabilities({
+        'net': {
+          'hosts': ['a.com'],
+        },
+      }, net('2.0')).capabilities,
+      ['net'],
+      reason: 'no version is 1.0',
+    );
+    expect(addedCapabilities(net('1.0'), net('1.3')).isEmpty, isTrue);
+    expect(addedCapabilities(net('2.0'), net('2.0')).isEmpty, isTrue);
+    expect(
+      addedCapabilities(
+        {
+          'db': {'version': '1.0'},
+        },
+        {
+          'db': {'version': '2.0'},
+        },
+      ).isEmpty,
+      isTrue,
+      reason: 'db is not gated',
+    );
   });
 
   test('an accepted update approves its version', () async {
@@ -176,6 +212,104 @@ void main() {
     expect(e.released.last, b.manifest.contentSha256);
     expect(await me.store.keptBundle(aid), b.bytes);
     expect(me.snapshots.has(aid), isFalse);
+  });
+
+  test('an update declares the bundle\'s root contract and capability '
+      'versions on its check draft and its publish', () async {
+    final b = await BundleReader.read(
+      (await makeBundle(
+        lineage: lineageA,
+        version: 2,
+        capabilities: const {
+          'db': {'version': '1.0'},
+        },
+      )).bytes,
+    );
+    final out = await me.updater.update(aid, b);
+    expect(out, isA<UpdateLanded>(), reason: '$out');
+    final draft = me.api.calls.firstWhere((c) => c.name == 'createDraft');
+    expect(draft.args['contract'], 'clax@1.0');
+    expect(draft.args['capabilities'], {
+      'db': {'version': '1.0'},
+    });
+    final r =
+        me.api.calls.firstWhere((c) => c.name == 'publish').args['request']!
+            as PublishRequest;
+    expect(r.contract, 'clax@1.0');
+    expect(r.capabilities, {
+      'db': {'version': '1.0'},
+    });
+    expect((await me.api.getArtifact(aid)).artifact.contract, 'clax@1.0');
+  });
+
+  test('files taken whose clax.json names no root contract are refused, '
+      'never relabelled', () async {
+    final out = await me.updater.takeFiles(
+      aid,
+      entries: {
+        'index.html': FileEntry.text('<p>web</p>'),
+        'clax.json': FileEntry.text('{"capabilities": {"db": {}}}'),
+      },
+      title: 'Plant log',
+      capabilities: const {'db': {}},
+      label: 'v3 from clax.example',
+      note: 'Took v3',
+    );
+    expect(
+      out,
+      isA<UpdateRefused>().having(
+        (o) => o.message,
+        'message',
+        Updater.noRootTaken,
+      ),
+    );
+    expect(me.api.callNames, isNot(contains('createDraft')));
+    expect(me.api.callNames, isNot(contains('publish')));
+    final taken = await me.updater.takeFiles(
+      aid,
+      entries: {
+        'index.html': FileEntry.text('<p>web</p>'),
+        'clax.json': FileEntry.text(
+          '{"contract": "clax@1.0", "capabilities": {"db": {}}}',
+        ),
+      },
+      title: 'Plant log',
+      capabilities: const {'db': {}},
+      label: 'v3 from clax.example',
+      note: 'Took v3',
+    );
+    expect(taken, isA<FilesTaken>(), reason: '$taken');
+    final r =
+        me.api.calls.lastWhere((c) => c.name == 'publish').args['request']!
+            as PublishRequest;
+    expect(r.contract, 'clax@1.0');
+  });
+
+  test('an update from a bundle made before root contracts is refused '
+      'before anything is drafted', () async {
+    final files = {'index.html': utf('<p>v2</p>')};
+    final legacy = await BundleReader.read(
+      await fx.craft(
+        fx.manifestJson(files)
+          ..['lineage'] = lineageA
+          ..['version'] = 2,
+        files,
+        signer: List.filled(32, 9),
+      ),
+    );
+    expect(legacy.manifest.contract, isNull);
+    final out = await me.updater.update(aid, legacy);
+    expect(
+      out,
+      isA<UpdateRefused>().having(
+        (o) => o.message,
+        'message',
+        'v2 was made by an older Clax: ask whoever sent it for a new copy.',
+      ),
+    );
+    expect(me.api.callNames, isNot(contains('createDraft')));
+    expect(me.api.callNames, isNot(contains('publish')));
+    expect((await me.store.entry(aid))!.version, 1);
   });
 
   test('an update whose icon the icon rules refuse publishes it cleaned, '

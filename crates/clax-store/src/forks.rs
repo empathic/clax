@@ -6,7 +6,10 @@
 //!   authors it had there (spec 2026-10-08-multi-agent-multi-person §8.2),
 //!   and its title, description and icon are the source's, with their
 //!   authors; its capabilities are the declaration the source version was
-//!   published under ([`Store::version_capabilities`]). Its creator, and version 1's publisher, is the
+//!   published under ([`Store::version_capabilities`]), and its root
+//!   contract is the source version's own ([`Store::version_root`]), not
+//!   the source artifact's stored one, the legacy root for a version
+//!   that names none. Its creator, and version 1's publisher, is the
 //!   forking person (`artifacts.person`, `versions.person`), and version 1
 //!   is the forking session's when an agent forks.
 //! - Its content comes from [`ContentStore::fork`]: a backend that keeps
@@ -149,6 +152,10 @@ impl Store {
             }
             files.insert(path.clone(), meta);
         }
+        // The root the source version is served under, which the fork's
+        // version 1, the same files, is served under too: the legacy one
+        // for a version that names none.
+        let contract = clax_core::contract::stamp(self.version_root(from, n).await?);
         let note = fork_note(from.as_str(), n);
         let meta = self.publisher_meta(person, session_id, None)?;
         let paths: Vec<&str> = files.keys().map(String::as_str).collect();
@@ -219,7 +226,7 @@ impl Store {
                     src.icon,
                     now,
                     caps.to_string(),
-                    src.contract_version,
+                    contract,
                     session_id,
                     creator,
                     stored_authors(&text_map, creator.as_deref()),
@@ -448,7 +455,7 @@ mod tests {
                 serde_json::json!({"content": body, "encoding": "utf8"}),
             );
         }
-        let mut req = serde_json::json!({"files": f});
+        let mut req = serde_json::json!({"contract": "clax@1.0", "files": f});
         match id {
             None => {
                 req["title"] = "Quarterly Review".into();
@@ -523,7 +530,10 @@ mod tests {
             v.note.as_deref(),
             Some(format!("Forked from {src}@v1").as_str())
         );
-        assert_eq!(v.files.keys().collect::<Vec<_>>(), ["app.js", "index.html"]);
+        assert_eq!(
+            v.files.keys().collect::<Vec<_>>(),
+            ["app.js", "clax.json", "index.html"]
+        );
         assert_eq!(
             content_file(&st, &fork, 1, "index.html").unwrap(),
             b"<p>one"
@@ -618,6 +628,18 @@ mod tests {
     }
 
     #[test]
+    fn a_fork_is_served_under_its_source_versions_root_legacy_included() {
+        let (_d, st) = store();
+        let src = publish(&st, None, &[("index.html", "<p>one")]);
+        publish(&st, Some(&src), &[("index.html", "<p>two")]);
+        st.make_legacy_for_test(&src, 1);
+        let (fork, _) = st.fork_artifact(DAEMON, &src, Some(1), None, None).unwrap();
+        assert_eq!(fork.contract_version, clax_core::model::LEGACY_CONTRACT);
+        let (fork, _) = st.fork_artifact(DAEMON, &src, Some(2), None, None).unwrap();
+        assert_eq!(fork.contract_version, "clax@1.0");
+    }
+
+    #[test]
     fn a_fork_is_recorded_as_a_creation_and_a_publish_naming_its_source() {
         let (_d, st) = store();
         let src = publish(&st, None, &[("index.html", "<p>one")]);
@@ -638,8 +660,7 @@ mod tests {
         let (_d, st) = store();
         let src = publish(&st, None, &[("index.html", "<p>one")]);
         publish(&st, Some(&src), &[("index.html", "<p>two")]);
-        let req =
-            serde_json::json!({"files": {"index.html": {"content": "<p>", "encoding": "utf8"}}});
+        let req = serde_json::json!({"contract": "clax@1.0", "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}});
         let p = clax_core::publish::validate(serde_json::from_value(req).unwrap()).unwrap();
         let (a, _) = st
             .block_on(st.create_artifact_forked_from_async(DAEMON, p, None, true, Some(&src)))
@@ -709,7 +730,7 @@ mod tests {
         let (_d, st) = store();
         let as_person = |id: &ArtifactId, person: &str, body: &str| {
             let cur = st.get_artifact(id).unwrap().unwrap().current_version;
-            let req = serde_json::json!({"if_version": cur, "files": {"index.html": {"content": body, "encoding": "utf8"}}});
+            let req = serde_json::json!({"contract": "clax@1.0", "if_version": cur, "files": {"index.html": {"content": body, "encoding": "utf8"}}});
             let mut p = clax_core::publish::validate(serde_json::from_value(req).unwrap()).unwrap();
             p.person = Some(person.to_string());
             st.publish_version(DAEMON, id, p, None).unwrap();

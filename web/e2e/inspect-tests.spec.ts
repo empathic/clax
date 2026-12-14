@@ -9,7 +9,7 @@
 // ./app-host.ts.
 import type { Frame, Page } from "@playwright/test";
 import { host, hostChannel, initHost, ofType, type HostMessage } from "./app-host";
-import { test, expect, type Daemon, api, contentFrame } from "./fixtures";
+import { test, expect, CONTRACT, type Daemon, api, contentFrame } from "./fixtures";
 
 let d: Daemon;
 test.beforeEach(({ daemon }) => { d = daemon; });
@@ -19,7 +19,7 @@ test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 800 }
 const PAGE = `<!doctype html><html><head><title>Counter</title></head>
 <body><h1 id="n">0</h1><button id="add">Add one</button><input id="name"><p id="hi"></p><section id="about" hidden>About this app</section>
 <script type="module">
-const db = await window.claude.use("db");
+const db = window.clax.db;
 let n = 0;
 const show = () => { document.getElementById("n").textContent = String(n); };
 document.getElementById("add").onclick = async () => { n++; show(); await db.doc("counts/main").set({ n }); };
@@ -43,7 +43,7 @@ test("routes", async () => {
   expect(ui.exists("#about")).toBeTruthy();
 });
 test("counts in the scratch documents", async () => {
-  const db = await window.claude.use("db");
+  const db = window.clax.db;
   await ui.waitFor(async () => (await db.doc("counts/main").get()).data()?.n === 1, 3000);
 });`;
 
@@ -53,7 +53,7 @@ test("hangs", () => new Promise(() => {}));`;
 type Tests = HostMessage & { passed?: number; failed?: { name: string; error: string }[]; skipped?: number; error?: string };
 
 async function draft(files: Record<string, string>): Promise<string> {
-  const r = await api(d.base, d.token, "/api/drafts", { method: "POST", body: JSON.stringify({ title: "Counter", capabilities: { db: {} }, files }) }) as { draft: { id: string } };
+  const r = await api(d.base, d.token, "/api/drafts", { method: "POST", body: JSON.stringify({ title: "Counter", contract: CONTRACT, capabilities: { db: {} }, files }) }) as { draft: { id: string } };
   return r.draft.id;
 }
 
@@ -66,7 +66,7 @@ const MIGRATE = `export default async function migrate(db, { from, to }) {
 
 // A page that writes a document as it loads: the migration view never runs it.
 const WRITES_ON_LOAD = `<!doctype html><html><head><title>Boot</title>
-<script type="module">const db = await window.claude.use("db"); await db.doc("boot/seen").set({ at: 1 });</script>
+<script type="module">const db = window.clax.db; await db.doc("boot/seen").set({ at: 1 });</script>
 <script>document.title = "ran";</script></head><body><button id="add">Add one</button></body></html>`;
 
 // A migration that never ends: it writes, then waits for the test to let

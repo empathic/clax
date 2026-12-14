@@ -169,11 +169,14 @@ abstract interface class ClaxApi {
   /// (text or bytes with a content type; one wins over [files] for the
   /// same path), carrying a copy of [of]'s documents (the owner's, without
   /// `data/users/`, up to the copy's cap). The draft's `net.fetch` uses
-  /// [of]'s network grants unless [inheritNet] is false (offline).
+  /// [of]'s network grants unless [inheritNet] is false (offline). Its
+  /// version 1 declares the root contract [contract] (`clax@1.0`): a draft
+  /// inherits none from [of].
   Future<DraftInfo> createDraft({
     String? of,
     required String title,
     Map<String, Object?>? capabilities,
+    required String contract,
     Map<String, String> files = const {},
     Map<String, FileEntry> entries = const {},
     bool inheritNet = true,

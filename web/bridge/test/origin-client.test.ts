@@ -184,13 +184,14 @@ describe("the origin client", () => {
     stub(s => (s.method === "GET" ? json({ error: { code: "not_found" } }, 404) : json({ error: { code: "not_found", message: "m" } }, 404)));
     // A document that is not there (or not readable) reads as null; a write there is refused.
     expect(await c.call("db", "get", ["tasks/t1"])).toBeNull();
-    await expect(c.call("db", "set", ["tasks/t1", {}])).rejects.toMatchObject({ code: "invalid_argument", name: "CapabilityError" });
+    await expect(c.call("db", "set", ["tasks/t1", {}])).rejects.toMatchObject({ code: "invalid_argument", name: "HostError", retryable: false });
     // No session reached the site: whoami says so apart from any other failure.
     stub(() => json({ error: { code: "site_session_required", message: "open it from Clax" } }, 401));
     await expect(c.call("user", "whoami", [])).rejects.toMatchObject({ code: "unauthenticated" });
     vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("offline"); }));
     await expect(c.call("db", "get", ["tasks/t1"])).rejects.toMatchObject({ code: "unavailable" });
-    await expect(c.call("user", "whoami", [])).rejects.toMatchObject({ code: "unavailable" });
+    // A failure on the way is user's, whose contract calls no code transient.
+    await expect(c.call("user", "whoami", [])).rejects.toMatchObject({ code: "unavailable", retryable: false });
     await expect(c.call("db", "frobnicate", [])).rejects.toMatchObject({ code: "capability_removed" });
   });
 
