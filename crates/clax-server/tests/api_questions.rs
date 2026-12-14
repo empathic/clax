@@ -948,7 +948,7 @@ async fn lan_viewer_and_foreign_origin_are_refused() {
         .client
         .get(format!("{}/api/questions", ts.base))
         .header("cookie", ts.owner_cookie())
-        .header("sec-fetch-site", "cross-site")
+        .header("origin", "http://evil.example")
         .send()
         .await
         .unwrap();

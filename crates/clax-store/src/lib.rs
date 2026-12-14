@@ -92,6 +92,7 @@
 //! [`Store::stray_asset_temp_files`], [`assets::AssetRow::path`]); on a
 //! home with no files they find nothing.
 
+pub mod access_grants;
 pub mod analytics;
 pub mod app_bundles;
 pub mod app_data;
@@ -217,6 +218,10 @@ type RequestListener = Arc<dyn Fn(Vec<i64>) + Send + Sync>;
 /// The installed agents listener, cloned out of its lock.
 type AgentsListener = Arc<dyn Fn(Vec<String>) + Send + Sync>;
 
+/// The installed grants listener ([`Store::set_grants_listener`]), cloned
+/// out of its lock.
+type GrantsListener = Arc<dyn Fn(&Store) + Send + Sync>;
+
 /// The installed pushed versions listener, cloned out of its lock.
 pub(crate) type PushedListener =
     Arc<dyn Fn(&clax_core::model::Artifact, &clax_core::model::Version, bool) + Send + Sync>;
@@ -256,6 +261,11 @@ pub struct Store {
     /// it once the write commits.
     agents_changed: Mutex<Option<std::collections::BTreeSet<String>>>,
     agents_listener: RwLock<Option<AgentsListener>>,
+    /// Set in the write under way when it issues or ends a grant; the
+    /// grants listener hears of it once the write commits
+    /// ([`Store::set_grants_listener`]).
+    grants_changed: std::sync::atomic::AtomicBool,
+    grants_listener: RwLock<Option<GrantsListener>>,
     /// Told of each version recorded from a pushed commit
     /// ([`Store::set_pushed_listener`]).
     pushed_listener: RwLock<Option<PushedListener>>,
@@ -458,6 +468,8 @@ impl Store {
             visibility: approvals::VisState::default(),
             agents_changed: Mutex::new(None),
             agents_listener: RwLock::new(None),
+            grants_changed: std::sync::atomic::AtomicBool::new(false),
+            grants_listener: RwLock::new(None),
             pushed_listener: RwLock::new(None),
             resumed_at: Mutex::new(stamp(clock.now())),
             member_caps: RwLock::new(None),
@@ -673,7 +685,9 @@ impl Store {
         &self,
         f: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>,
     ) -> Result<T> {
-        let (out, changes, requests, recorded, agents, jobs) = self.exec.write(|conn| {
+        let (out, changes, requests, recorded, agents, jobs, grants) = self.exec.write(|conn| {
+            self.grants_changed
+                .store(false, std::sync::atomic::Ordering::Relaxed);
             self.inbox_changes.lock().unwrap().clear();
             self.request_changes.lock().unwrap().clear();
             self.jobs.clear();
@@ -696,8 +710,18 @@ impl Store {
                 self.audit.take_recorded(),
                 self.agents_changed.lock().unwrap().take(),
                 jobs,
+                self.grants_changed
+                    .swap(false, std::sync::atomic::Ordering::Relaxed),
             ))
         })?;
+        if grants {
+            // First: what holders hold is read again before anything else
+            // hears of the write.
+            let listen = self.grants_listener.read().unwrap().clone();
+            if let Some(listen) = listen {
+                listen(self);
+            }
+        }
         if recorded {
             self.audit.nudge();
         }

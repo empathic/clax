@@ -2,6 +2,7 @@
 //! them is `crate::router`; `guards` checks every route against the rules
 //! a handler's signature must show.
 
+pub mod access;
 pub mod admin;
 pub mod analytics;
 pub mod app_bundles;

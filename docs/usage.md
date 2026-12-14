@@ -146,6 +146,8 @@ clax publish index.html --dir site --contract clax@1.0   # publish a directory; 
 clax open <ID>                       # open an artifact in the browser, signing it in
 clax login [path]                    # print a one-use sign-in link for a browser
 clax logout                          # end every browser's owner session (each needs clax open again)
+clax access list                     # the grants that stand: who gave what to whom
+clax access revoke <id>              # end one; a browser whose grant it was is signed out
 clax list                            # list artifacts (--tag <tag>, repeatable: only those carrying every tag)
 clax tags                            # list the tags; the owner makes them: clax tags create|edit|delete
 clax tag <ID> --add draft --remove x # add or remove an artifact's tags (existing tags only)

@@ -363,7 +363,8 @@ async fn the_events_cookie_stands_for_the_token_on_the_stream_and_its_subscripti
     // cookie too. Its stream does not get the token's level.
     let p2 = pair.clone();
     let (_r3, ready) = open_with(&ts, move |b| {
-        b.header("cookie", p2).header("sec-fetch-site", "same-site")
+        b.header("cookie", p2)
+            .header("origin", "http://localhost:1")
     })
     .await;
     let sid3 = ready["stream"].as_str().unwrap().to_string();
